@@ -72,14 +72,14 @@ pub fn k_rmsnorm_impl[OutT](x List[Float32], w List[Float32], inout out List[Out
             )
         )
         let inv = gpu_rsqrt(wg_simd_sum_256(sh, ss) * 0.00048828125f32 + p.f0)
-        out[b0] = (v0 * inv * w[tid]).wrapping_as(OutT)
-        out[b0 + 256] = (v1 * inv * w[tid + 256]).wrapping_as(OutT)
-        out[b0 + 512] = (v2 * inv * w[tid + 512]).wrapping_as(OutT)
-        out[b0 + 768] = (v3 * inv * w[tid + 768]).wrapping_as(OutT)
-        out[b0 + 1024] = (v4 * inv * w[tid + 1024]).wrapping_as(OutT)
-        out[b0 + 1280] = (v5 * inv * w[tid + 1280]).wrapping_as(OutT)
-        out[b0 + 1536] = (v6 * inv * w[tid + 1536]).wrapping_as(OutT)
-        out[b0 + 1792] = (v7 * inv * w[tid + 1792]).wrapping_as(OutT)
+        out[b0] = (v0 * inv * w[tid]).as!(OutT)
+        out[b0 + 256] = (v1 * inv * w[tid + 256]).as!(OutT)
+        out[b0 + 512] = (v2 * inv * w[tid + 512]).as!(OutT)
+        out[b0 + 768] = (v3 * inv * w[tid + 768]).as!(OutT)
+        out[b0 + 1024] = (v4 * inv * w[tid + 1024]).as!(OutT)
+        out[b0 + 1280] = (v5 * inv * w[tid + 1280]).as!(OutT)
+        out[b0 + 1536] = (v6 * inv * w[tid + 1536]).as!(OutT)
+        out[b0 + 1792] = (v7 * inv * w[tid + 1792]).as!(OutT)
     } else {
         var ss Float32 = 0.0f32
         for i in tid..d step 256 {
@@ -90,7 +90,7 @@ pub fn k_rmsnorm_impl[OutT](x List[Float32], w List[Float32], inout out List[Out
         let inv = if d > 0 { gpu_rsqrt(total / (d.as(Float32)) + p.f0) } else { 1.0f32 }
 
         for k in tid..d step 256 {
-            out[rbase + k] = (x[rbase + k] * inv * w[k]).wrapping_as(OutT)
+            out[rbase + k] = (x[rbase + k] * inv * w[k]).as!(OutT)
         }
     }
 }
@@ -139,7 +139,7 @@ pub fn k_swiglu_mul_impl[OutT](gate List[Float32], up List[Float32], inout out L
         let g = gate[i]
         let neg = if -g > 40.0f32 { 40.0f32 } else if -g < -40.0f32 { -40.0f32 } else { -g }
         let sig = 1.0f32 / (1.0f32 + gpu_exp(neg))
-        out[i] = (g * sig * up[i]).wrapping_as(OutT)
+        out[i] = (g * sig * up[i]).as!(OutT)
     }
 }
 
@@ -149,7 +149,7 @@ pub fn k_swiglu_mul_impl[OutT](gate List[Float32], up List[Float32], inout out L
 pub fn k_add_vec_impl[T](a List[T], b List[T], inout out List[T], p GpuParams) {
     let i = gpu_global_id_x()
     if i < (p.p0.as(Int)) {
-        out[i] = ((a[i].as(Float32)) + (b[i].as(Float32))).wrapping_as(T)
+        out[i] = ((a[i].as(Float32)) + (b[i].as(Float32))).as!(T)
     }
 }
 
@@ -344,7 +344,7 @@ pub fn k_moe_topk_router(
 
     if tid < top_k && tid < 16 {
         let obase = row * top_k + tid
-        out_ids[obase] = sh_ids[tid].wrapping_as(Int32)
+        out_ids[obase] = sh_ids[tid].as!(Int32)
         out_wts[obase] = sh_wts[tid]
     }
 }

@@ -50,18 +50,18 @@ pure fn push_quad(
     r Float, g Float, b Float, a Float,
     rad Float, bw Float, br Float, bg Float,
 ) {
-    buf = push(buf, x.wrapping_as(Float32))
-    buf = push(buf, y.wrapping_as(Float32))
-    buf = push(buf, w.wrapping_as(Float32))
-    buf = push(buf, h.wrapping_as(Float32))
-    buf = push(buf, r.wrapping_as(Float32))
-    buf = push(buf, g.wrapping_as(Float32))
-    buf = push(buf, b.wrapping_as(Float32))
-    buf = push(buf, a.wrapping_as(Float32))
-    buf = push(buf, rad.wrapping_as(Float32))
-    buf = push(buf, bw.wrapping_as(Float32))
-    buf = push(buf, br.wrapping_as(Float32))
-    buf = push(buf, bg.wrapping_as(Float32))
+    buf = push(buf, x.as!(Float32))
+    buf = push(buf, y.as!(Float32))
+    buf = push(buf, w.as!(Float32))
+    buf = push(buf, h.as!(Float32))
+    buf = push(buf, r.as!(Float32))
+    buf = push(buf, g.as!(Float32))
+    buf = push(buf, b.as!(Float32))
+    buf = push(buf, a.as!(Float32))
+    buf = push(buf, rad.as!(Float32))
+    buf = push(buf, bw.as!(Float32))
+    buf = push(buf, br.as!(Float32))
+    buf = push(buf, bg.as!(Float32))
 }
 
 pure fn hit_rect(px Int, py Int, rx Int, ry Int, rw Int, rh Int) Bool {
@@ -69,7 +69,7 @@ pure fn hit_rect(px Int, py Int, rx Int, ry Int, rw Int, rh Int) Bool {
 }
 
 pure fn fmt_f2(v Float) Text {
-    let sc = ((v * 100.0 + (if v >= 0.0 { 0.5 } else { -0.5 })).wrapping_as(Int))
+    let sc = ((v * 100.0 + (if v >= 0.0 { 0.5 } else { -0.5 })).as!(Int))
     let neg = sc < 0
     let a = if neg { 0 - sc } else { sc }
     let w = a / 100
@@ -79,7 +79,7 @@ pure fn fmt_f2(v Float) Text {
 }
 
 pure fn fmt_pct1(v Float) Text {
-    let sc = ((v * 10.0 + 0.5).wrapping_as(Int))
+    let sc = ((v * 10.0 + 0.5).as!(Int))
     text.from_int(sc / 10) ++ "." ++ text.from_int(sc % 10) ++ "%"
 }
 
@@ -559,7 +559,7 @@ fn render_torch_frame(
         while ac2 < 4 {
             let idx = ar2 * 4 + ac2
             let wv = if idx < len(st.attn_mat) { st.attn_mat[idx] } else { 0.25 }
-            let pct = ((wv * 100.0 + 0.5).wrapping_as(Int))
+            let pct = ((wv * 100.0 + 0.5).as!(Int))
             window.win_draw_text(text.from_int(pct), am_x + ac2 * (acell + agap) + 5, am_y + ar2 * (acell + agap) + 7, 10, true, 248, 250, 252)
             ac2 += 1
         }

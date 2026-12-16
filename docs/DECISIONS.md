@@ -73,10 +73,10 @@
   - Unproved operations trap deterministically at runtime (and fail closed at compile time with `E0622` inside `@verify.checkfree`).
   - Explicit wraparound opt-outs use `.wrapping_add`/`.wrapping_sub`/`.wrapping_mul`/`.wrapping_neg` or `wrapping { ... }`; explicit saturating operations use `.saturating_add`/`.saturating_sub`.
 - Narrowing, sign-changing, and lossy numeric casts use the `D-76` chained cast quartet under unified **checked / proved semantics**:
-  - `x.as(T)` MUST be statically proved lossless/in-range (`infallible_casts` `ProofSet`) or inside `wrapping { ... }`, failing closed with `E0413` otherwise (0 runtime traps);
+  - `x.as(T)` MUST be statically proved lossless/in-range (`infallible_casts` `ProofSet`) or inside `wrapping { ... }` (for two's-complement integer casts), failing closed with `E0413` otherwise (0 runtime traps);
   - `x.as!(T)` traps deterministically at runtime unless statically proved safe (failing closed with `E0622` inside `@verify.checkfree`), never performing silent two's-complement bit truncation;
   - `x.as?(T) -> Option[T]` performs zero-allocation fallible conversion across fixed-width integer/float targets, transparent `alias ... where` refinements, and nominal `type` declarations;
-  - `x.wrapping_as(T)` (equivalent to `wrapping { x.as(T) }`) performs explicit bit-truncating/wrapping or lossy float conversion with zero traps; legacy infix `x as T` / `x as? T` remain temporarily accepted with `W0454`.
+  - `x.wrapping_as(T)` performs explicit two's-complement integer bit-truncation/sign-reinterpretation with zero traps (strictly integer-to-integer only; float source/target rejected with `E0413`); legacy infix `x as T` / `x as? T` remain temporarily accepted with `W0454`.
 - Redundant runtime `if` conditions implied (always `true`) or contradicted (always `false`) purely by a variable's nominal `type ... where` or transparent `alias ... where` refinement invariant fold away at MIR/codegen with zero runtime cost by default; opt-in Warning **`W0451`** is enabled via `taut check --warn-redundant-checks` (non-fatal, exit `0`, default OFF, suppressible via `@allow(redundant_check)`), while remaining silent for conditions implied only by `requires`, generics, `comptime`, `unsafe`, `@ffi.export`, `extern "C"`, `ghost`/`assert`, `@verify.model_check`, and `@test`.
 - `UInt64` division (`/`), modulo (`%`), and right shift (`>>`) execute with native unsigned 64-bit semantics across all backends including `taut-mir::eval`.
 - Specification and `ghost` contexts reason over exact unbounded mathematical integers ($\mathbb{Z}$); runtime fixed-width integer bounds are enforced independently at runtime boundaries.
@@ -837,7 +837,7 @@
 
 ### D-76 · Chained Postfix Ergonomics, Cross-File `impl Trait for Type {}` Aggregation & Comptime `.type` (`TypeInfo`)
 - **Zero New Lexer Hard Keywords (`D-01` Locked at 35)** & **Zero Proof-Kernel TCB Expansion (`H16`)**:
-  - All 5 syntax upgrades reuse existing `D-01` hard keywords (`await`, `as`, `match`, `type`) and contextual method syntax with zero additions to `taut-prove::proof_kernel` (`VERIFY_CACHE_VERSION = v67`, `FN_VERIFY_CACHE_VERSION = v57`).
+  - All 5 syntax upgrades reuse existing `D-01` hard keywords (`await`, `as`, `match`, `type`) and contextual method syntax with zero additions to `taut-prove::proof_kernel` (`VERIFY_CACHE_VERSION = v68`, `FN_VERIFY_CACHE_VERSION = v58`).
 - **Cross-File Inherent Method Aggregation (`impl XTrait for Type {}`)**:
   - A package defining `Type` MAY declare an empty or partial `impl XTrait for Type { ... }` whose omitted methods are fulfilled by inherent `impl Type { ... }` blocks anywhere in the same package (declaration-order independent).
   - Resolution order for each required method `m` in `XTrait`: (1) explicit method in `impl XTrait for Type`, (2) matching same-package inherent method `Type.m` (restricted to `Type`'s defining package), (3) `XTrait` default method, else fail closed with **`E0501`**.
@@ -850,7 +850,7 @@
   - `x.as(T)` (`CastMode::Proved`): statically proved lossless/in-range conversion (lossless widening, total `Int -> Float`, L0/L1-SMT range proof, constant exact literal, pointer/`dyn Trait`/FFI/bitfield cast, or inside `wrapping { ... }`); unproved narrowing, sign-changing, or lossy numeric casts fail at compile time with **`E0413`**; 0 runtime traps.
   - `x.as?(T)` (`ExprKind::TryCast { returns_option: true }`): zero-heap-allocation fallible cast returning `Option[T]` (`Some`/`None`), trap-free and permitted under `@verify.checkfree`.
   - `x.as!(T)` (`CastMode::CheckedTrap`): explicit runtime-checked cast returning `T`; trap elided when statically proved safe; rejected under `@verify.checkfree` (**`E0622`**) unless proved trap-free.
-  - `x.wrapping_as(T)` (`CastMode::Wrapping`): two's-complement bit-truncation / sign-reinterpretation / truncating float cast equivalent to `wrapping { x.as(T) }`; 0 runtime traps; permitted under `@verify.checkfree`; rejects refined-alias targets (`E0205`).
+  - `x.wrapping_as(T)` (`CastMode::Wrapping`): strictly two's-complement integer-to-integer bit-truncation / sign-reinterpretation (equivalent to `wrapping { x.as(T) }` on integers); 0 runtime traps; permitted under `@verify.checkfree`; rejects floating-point source or target types (`E0413`) and refined-alias targets (`E0205`).
   - Legacy infix `x as T` (`CastMode::LegacyInfix`) and `x as? T` (`Result[T, Text]`) remain temporarily accepted with non-fatal warning **`W0454`** (suppressible via `@allow(legacy_cast)` / `@allow(W0454)`).
 - **Postfix `match` Dual Forms (`x.match(Pat)` & `x.match { ... }`)**:
   - `x.match(Pat)` (`ExprKind::MatchPred`): pure `Bool` pattern predicate supporting OR-patterns, ranges/`ConstRange`, wildcards `_`, literals, unit enum variants, named immutable `const`s, nested enum/record/tuple patterns (`status: 200..=299` or `status = 200..=299`). Fresh variable bindings inside `.match(...)` fail closed with **`E0306`**. Inspects local `@linear` values without moving them and desugars 1:1 to `match x { Pat => true, _ => false }` across L0/L1-SMT, MIR, and all backends.

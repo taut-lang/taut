@@ -141,7 +141,7 @@ pub pure fn mat4_translate(tx Float, ty Float, tz Float) Mat4f {
         m00 = o, m01 = z, m02 = z, m03 = z,
         m10 = z, m11 = o, m12 = z, m13 = z,
         m20 = z, m21 = z, m22 = o, m23 = z,
-        m30 = tx.wrapping_as(Float32), m31 = ty.wrapping_as(Float32), m32 = tz.wrapping_as(Float32), m33 = o,
+        m30 = tx.as!(Float32), m31 = ty.as!(Float32), m32 = tz.as!(Float32), m33 = o,
     }
 }
 
@@ -149,9 +149,9 @@ pub pure fn mat4_scale(sx Float, sy Float, sz Float) Mat4f {
     let z = 0.0f32
     let o = 1.0f32
     Mat4f {
-        m00 = sx.wrapping_as(Float32), m01 = z, m02 = z, m03 = z,
-        m10 = z, m11 = sy.wrapping_as(Float32), m12 = z, m13 = z,
-        m20 = z, m21 = z, m22 = sz.wrapping_as(Float32), m23 = z,
+        m00 = sx.as!(Float32), m01 = z, m02 = z, m03 = z,
+        m10 = z, m11 = sy.as!(Float32), m12 = z, m13 = z,
+        m20 = z, m21 = z, m22 = sz.as!(Float32), m23 = z,
         m30 = z, m31 = z, m32 = z, m33 = o,
     }
 }
@@ -193,22 +193,22 @@ pub pure fn mat4_mul(a Mat4f, b Mat4f) Mat4f {
     let b33 = b.m33.as(Float)
 
     Mat4f {
-        m00 = (a00 * b00 + a10 * b01 + a20 * b02 + a30 * b03).wrapping_as(Float32),
-        m01 = (a01 * b00 + a11 * b01 + a21 * b02 + a31 * b03).wrapping_as(Float32),
-        m02 = (a02 * b00 + a12 * b01 + a22 * b02 + a32 * b03).wrapping_as(Float32),
-        m03 = (a03 * b00 + a13 * b01 + a23 * b02 + a33 * b03).wrapping_as(Float32),
-        m10 = (a00 * b10 + a10 * b11 + a20 * b12 + a30 * b13).wrapping_as(Float32),
-        m11 = (a01 * b10 + a11 * b11 + a21 * b12 + a31 * b13).wrapping_as(Float32),
-        m12 = (a02 * b10 + a12 * b11 + a22 * b12 + a32 * b13).wrapping_as(Float32),
-        m13 = (a03 * b10 + a13 * b11 + a23 * b12 + a33 * b13).wrapping_as(Float32),
-        m20 = (a00 * b20 + a10 * b21 + a20 * b22 + a30 * b23).wrapping_as(Float32),
-        m21 = (a01 * b20 + a11 * b21 + a21 * b22 + a31 * b23).wrapping_as(Float32),
-        m22 = (a02 * b20 + a12 * b21 + a22 * b22 + a32 * b23).wrapping_as(Float32),
-        m23 = (a03 * b20 + a13 * b21 + a23 * b22 + a33 * b23).wrapping_as(Float32),
-        m30 = (a00 * b30 + a10 * b31 + a20 * b32 + a30 * b33).wrapping_as(Float32),
-        m31 = (a01 * b30 + a11 * b31 + a21 * b32 + a31 * b33).wrapping_as(Float32),
-        m32 = (a02 * b30 + a12 * b31 + a22 * b32 + a32 * b33).wrapping_as(Float32),
-        m33 = (a03 * b30 + a13 * b31 + a23 * b32 + a33 * b33).wrapping_as(Float32),
+        m00 = (a00 * b00 + a10 * b01 + a20 * b02 + a30 * b03).as!(Float32),
+        m01 = (a01 * b00 + a11 * b01 + a21 * b02 + a31 * b03).as!(Float32),
+        m02 = (a02 * b00 + a12 * b01 + a22 * b02 + a32 * b03).as!(Float32),
+        m03 = (a03 * b00 + a13 * b01 + a23 * b02 + a33 * b03).as!(Float32),
+        m10 = (a00 * b10 + a10 * b11 + a20 * b12 + a30 * b13).as!(Float32),
+        m11 = (a01 * b10 + a11 * b11 + a21 * b12 + a31 * b13).as!(Float32),
+        m12 = (a02 * b10 + a12 * b11 + a22 * b12 + a32 * b13).as!(Float32),
+        m13 = (a03 * b10 + a13 * b11 + a23 * b12 + a33 * b13).as!(Float32),
+        m20 = (a00 * b20 + a10 * b21 + a20 * b22 + a30 * b23).as!(Float32),
+        m21 = (a01 * b20 + a11 * b21 + a21 * b22 + a31 * b23).as!(Float32),
+        m22 = (a02 * b20 + a12 * b21 + a22 * b22 + a32 * b23).as!(Float32),
+        m23 = (a03 * b20 + a13 * b21 + a23 * b22 + a33 * b23).as!(Float32),
+        m30 = (a00 * b30 + a10 * b31 + a20 * b32 + a30 * b33).as!(Float32),
+        m31 = (a01 * b30 + a11 * b31 + a21 * b32 + a31 * b33).as!(Float32),
+        m32 = (a02 * b30 + a12 * b31 + a22 * b32 + a32 * b33).as!(Float32),
+        m33 = (a03 * b30 + a13 * b31 + a23 * b32 + a33 * b33).as!(Float32),
     }
 }
 
@@ -220,10 +220,10 @@ pub pure fn mat4_perspective_focal(focal_len Float, aspect Float, near_z Float, 
     let z = 0.0f32
     let inv_range = 1.0 / (near_z - far_z)
     Mat4f {
-        m00 = (focal_len / aspect).wrapping_as(Float32), m01 = z, m02 = z, m03 = z,
-        m10 = z, m11 = focal_len.wrapping_as(Float32), m12 = z, m13 = z,
-        m20 = z, m21 = z, m22 = (far_z * inv_range).wrapping_as(Float32), m23 = (-1.0).as(Float32),
-        m30 = z, m31 = z, m32 = (near_z * far_z * inv_range).wrapping_as(Float32), m33 = z,
+        m00 = (focal_len / aspect).as!(Float32), m01 = z, m02 = z, m03 = z,
+        m10 = z, m11 = focal_len.as!(Float32), m12 = z, m13 = z,
+        m20 = z, m21 = z, m22 = (far_z * inv_range).as!(Float32), m23 = (-1.0).as(Float32),
+        m30 = z, m31 = z, m32 = (near_z * far_z * inv_range).as!(Float32), m33 = z,
     }
 }
 
@@ -233,10 +233,10 @@ pub pure fn mat4_transform_vec4(m Mat4f, v Vec4f) Vec4f {
     let z = v.z.as(Float)
     let w = v.w.as(Float)
     Vec4f {
-        x = ((m.m00.as(Float)) * x + (m.m10.as(Float)) * y + (m.m20.as(Float)) * z + (m.m30.as(Float)) * w).wrapping_as(Float32),
-        y = ((m.m01.as(Float)) * x + (m.m11.as(Float)) * y + (m.m21.as(Float)) * z + (m.m31.as(Float)) * w).wrapping_as(Float32),
-        z = ((m.m02.as(Float)) * x + (m.m12.as(Float)) * y + (m.m22.as(Float)) * z + (m.m32.as(Float)) * w).wrapping_as(Float32),
-        w = ((m.m03.as(Float)) * x + (m.m13.as(Float)) * y + (m.m23.as(Float)) * z + (m.m33.as(Float)) * w).wrapping_as(Float32),
+        x = ((m.m00.as(Float)) * x + (m.m10.as(Float)) * y + (m.m20.as(Float)) * z + (m.m30.as(Float)) * w).as!(Float32),
+        y = ((m.m01.as(Float)) * x + (m.m11.as(Float)) * y + (m.m21.as(Float)) * z + (m.m31.as(Float)) * w).as!(Float32),
+        z = ((m.m02.as(Float)) * x + (m.m12.as(Float)) * y + (m.m22.as(Float)) * z + (m.m32.as(Float)) * w).as!(Float32),
+        w = ((m.m03.as(Float)) * x + (m.m13.as(Float)) * y + (m.m23.as(Float)) * z + (m.m33.as(Float)) * w).as!(Float32),
     }
 }
 
@@ -254,10 +254,10 @@ pub pure fn quat_mul(a Quatf, b Quatf) Quatf {
     let bz = b.z.as(Float)
     let bw = b.w.as(Float)
     Quatf {
-        x = (aw * bx + ax * bw + ay * bz - az * by).wrapping_as(Float32),
-        y = (aw * by - ax * bz + ay * bw + az * bx).wrapping_as(Float32),
-        z = (aw * bz + ax * by - ay * bx + az * bw).wrapping_as(Float32),
-        w = (aw * bw - ax * bx - ay * by - az * bz).wrapping_as(Float32),
+        x = (aw * bx + ax * bw + ay * bz - az * by).as!(Float32),
+        y = (aw * by - ax * bz + ay * bw + az * bx).as!(Float32),
+        z = (aw * bz + ax * by - ay * bx + az * bw).as!(Float32),
+        w = (aw * bw - ax * bx - ay * by - az * bz).as!(Float32),
     }
 }
 
@@ -272,10 +272,10 @@ pub pure fn quat_normalize(q Quatf) Quatf {
     }
     let inv = 1.0 / math.sqrt(types.clamp_non_neg(n2))
     Quatf {
-        x = (x * inv).wrapping_as(Float32),
-        y = (y * inv).wrapping_as(Float32),
-        z = (z * inv).wrapping_as(Float32),
-        w = (w * inv).wrapping_as(Float32),
+        x = (x * inv).as!(Float32),
+        y = (y * inv).as!(Float32),
+        z = (z * inv).as!(Float32),
+        w = (w * inv).as!(Float32),
     }
 }
 

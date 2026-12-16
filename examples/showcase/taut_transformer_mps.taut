@@ -87,7 +87,7 @@ fn main() Int {
 
     // Now reset KV-Cache and run incremental 1-token-at-a-time decode across the exact same prompt!
     model_ver.reset_kv_cache()
-    var step_logits List[Float16] = List.filled(cfg_ver.vocab_size, 0.0.wrapping_as(Float16))
+    var step_logits List[Float16] = List.filled(cfg_ver.vocab_size, 0.0.as!(Float16))
     var p = 0
     while p < len(prompt) {
         step_logits = model_ver.forward_tokens([prompt[p]])

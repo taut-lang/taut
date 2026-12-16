@@ -1464,11 +1464,15 @@ impl KovaAstPrep {
                 }
             }
             ExprKind::Block(b) => self.rewrite_block(b),
-            ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+            ExprKind::Unsafe(b) => {
                 let mut inner_b = b.clone();
                 self.rewrite_block(&mut inner_b);
                 expr.kind = ExprKind::Block(inner_b);
             }
+            // DEF-180: Preserve `ExprKind::Wrapping` through Kova pre-MIR lowering (matching
+            // `mir_prep.rs`) so inlined `const` RHS `wrapping { ... }` blocks and synthesized
+            // wrapping casts retain `in_wrapping = true` in `taut-mir` without trapping.
+            ExprKind::Wrapping(b) => self.rewrite_block(b),
             ExprKind::Comptime(b) => self.rewrite_block(b),
             ExprKind::ComptimeIf {
                 cond,

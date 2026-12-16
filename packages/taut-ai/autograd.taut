@@ -80,14 +80,14 @@ ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.
     var af = List.filled(a_len, 0.0f32)
     var i = 0
     while i < a_len invariant len(af) == a_len {
-        af[i] = a.data[i].wrapping_as(Float32)
+        af[i] = a.data[i].as!(Float32)
         i += 1
     }
     let b_len = b.rows * b.cols
     var bf = List.filled(b_len, 0.0f32)
     var j = 0
     while j < b_len invariant len(bf) == b_len {
-        bf[j] = b.data[j].wrapping_as(Float32)
+        bf[j] = b.data[j].as!(Float32)
         j += 1
     }
     let ta = tensor.tensor2d_from_data(a.rows, a.cols, af)

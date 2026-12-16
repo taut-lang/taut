@@ -324,7 +324,7 @@ impl PartialOrd for {ty} {{
 
         impl Float {
             pub pure fn to_int(self) Int {
-                self.wrapping_as(Int)
+                self.as!(Int)
             }
 
             pub pure fn to_text(self) Text {

@@ -243,7 +243,8 @@ impl LevelArena {
                                 return self.from_nat(LevelVal.from(r))
                             }
                             None => {
-                                return self.normalize(self.mk_max(na, nb), step_inc(depth))
+                                let mx = self.mk_max(na, nb)
+                                return self.normalize(mx, step_inc(depth))
                             }
                         }
                     }
@@ -251,7 +252,8 @@ impl LevelArena {
                 }
                 let bnd = self.node(nb)
                 if bnd.tag == Succ {
-                    return self.normalize(self.mk_max(na, nb), step_inc(depth))
+                    let mx = self.mk_max(na, nb)
+                    return self.normalize(mx, step_inc(depth))
                 }
                 if self.struct_eq(na, nb, 0) {
                     return na
@@ -389,12 +391,14 @@ impl LevelArena {
             Max => {
                 let sa = self.subst_params(nd.a, params, args, step_inc(depth))
                 let sb = self.subst_params(nd.b, params, args, step_inc(depth))
-                self.normalize(self.mk_max(sa, sb), 0)
+                let mx = self.mk_max(sa, sb)
+                self.normalize(mx, 0)
             }
             IMax => {
                 let sa = self.subst_params(nd.a, params, args, step_inc(depth))
                 let sb = self.subst_params(nd.b, params, args, step_inc(depth))
-                self.normalize(self.mk_imax(sa, sb), 0)
+                let imx = self.mk_imax(sa, sb)
+                self.normalize(imx, 0)
             }
         }
     }

@@ -209,13 +209,13 @@ impl MixedPrecisionLinear {
         var wf16 List[Float16] = []
         var i = 0
         while i < len(w) {
-            wf16 = push(wf16, w[i].wrapping_as(Float16))
+            wf16 = push(wf16, w[i].as!(Float16))
             i += 1
         }
         var bf16 List[Float16] = []
         var j = 0
         while j < len(b) {
-            bf16 = push(bf16, b[j].wrapping_as(Float16))
+            bf16 = push(bf16, b[j].as!(Float16))
             j += 1
         }
         MixedPrecisionLinear {
@@ -234,7 +234,7 @@ impl MixedPrecisionLinear {
         var wf16 List[Float16] = []
         var i = 0
         while i < len(mw) {
-            wf16 = push(wf16, mw[i].wrapping_as(Float16))
+            wf16 = push(wf16, mw[i].as!(Float16))
             i += 1
         }
         mutex_set(self.weight_f16, wf16)
@@ -243,7 +243,7 @@ impl MixedPrecisionLinear {
         var bf16 List[Float16] = []
         var j = 0
         while j < len(mb) {
-            bf16 = push(bf16, mb[j].wrapping_as(Float16))
+            bf16 = push(bf16, mb[j].as!(Float16))
             j += 1
         }
         mutex_set(self.bias_f16, bf16)

@@ -365,7 +365,7 @@ pure fn cpu_rmsnorm_into(x List[Float32], w_f32 Bytes, d Int, eps Float, inout o
         let v = x[i]
         ss = ss + v * v
     }
-    let inv = if d > 0 { gpu_rsqrt(ss / (d.as(Float32)) + (eps.wrapping_as(Float32))) } else { 1.0f32 }
+    let inv = if d > 0 { gpu_rsqrt(ss / (d.as(Float32)) + (eps.as!(Float32))) } else { 1.0f32 }
     for k in 0..d {
         let wk = Float32.from_bits(w_f32.read_u32_le(k * 4).as(Int))
         out[k] = x[k] * inv * wk
@@ -466,7 +466,7 @@ pure fn cpu_add_vec_inplace(inout a List[Float32], b List[Float32], n Int) {
 
 pure fn cpu_rope_inplace(inout vec List[Float32], pos Int, n_heads Int, hd Int, is_neox Int, rope_theta Float) {
     let half_d = hd / 2
-    let theta32 = rope_theta.wrapping_as(Float32)
+    let theta32 = rope_theta.as!(Float32)
     for h in 0..n_heads {
         for pair in 0..half_d {
             let exponent = ((pair * 2).as(Float32)) / (hd.as(Float32))

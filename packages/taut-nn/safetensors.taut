@@ -300,12 +300,12 @@ pub fn safetensors_get_f16(sf SafeTensorsFile, name Text) Result[List[Float16], 
             }
             let nbytes = e.byte_end - e.byte_start
             let count = nbytes / 2
-            var out List[Float16] = list_filled(count, 0.0.wrapping_as(Float16))
+            var out List[Float16] = list_filled(count, 0.0.as!(Float16))
             var j = 0
             while j < count {
                 let off = sf.data_base + e.byte_start + j * 2
                 let hbits = bytes_read_u16_le(sf.raw, off).as(Int)
-                out[j] = f16_bits_to_f64(hbits).wrapping_as(Float16)
+                out[j] = f16_bits_to_f64(hbits).as!(Float16)
                 j += 1
             }
             return Ok(out)

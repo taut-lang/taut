@@ -186,9 +186,9 @@ pub pure fn rt_gpu_u8_to_i8_f32(b Int) Int {
 @mem.no_heap
 @ffi.export("taut_gpu_fma")
 pub pure fn rt_gpu_fma(a Int, b Int, c Int) Int {
-    let fa = f32_from_bits(a.as!(UInt32))
-    let fb = f32_from_bits(b.as!(UInt32))
-    let fc = f32_from_bits(c.as!(UInt32))
+    let fa = f32_from_bits(a.wrapping_as(UInt32))
+    let fb = f32_from_bits(b.wrapping_as(UInt32))
+    let fc = f32_from_bits(c.wrapping_as(UInt32))
     f32_to_bits(fa * fb + fc).as(Int)
 }
 

@@ -546,14 +546,20 @@ pub(super) fn consume_linear_expr<'a>(
         }
         ExprKind::MatchPred { scrutinee, .. } => {
             // `.match(Pat)` forbids bindings (`E0306`) and inspects tags/fields without consuming
-            // a local `@linear` place (while still rejecting leaked temporary `@linear` rvalues).
-            let is_place = matches!(
-                &scrutinee.kind,
-                ExprKind::Ident(_)
-                    | ExprKind::Field { .. }
-                    | ExprKind::TupleIndex { .. }
-                    | ExprKind::Index { .. }
-            );
+            // a persistent `@linear` place rooted at a local binding (while rejecting temporary
+            // `@linear` rvalues AND temporary-rooted projections such as `make_pair().0.match(_)`).
+            fn projection_root<'a>(mut e: &'a Expr) -> &'a Expr {
+                loop {
+                    match &e.kind {
+                        ExprKind::Field { target, .. }
+                        | ExprKind::TupleIndex { target, .. }
+                        | ExprKind::Index { target, .. } => e = target,
+                        _ => return e,
+                    }
+                }
+            }
+            let root = projection_root(scrutinee);
+            let is_persistent_place = matches!(&root.kind, ExprKind::Ident(_));
             consume_linear_expr(
                 scrutinee,
                 ctx,
@@ -565,22 +571,27 @@ pub(super) fn consume_linear_expr<'a>(
                 loop_depth,
                 diags,
             );
-            if !is_place
-                && let Some(ty) = (ctx.infer_ty_name)(scrutinee, var_ty_names)
-                && is_linear_ty_name(&ty, ctx.linear_records)
-            {
-                diags.push(Diagnostic {
-                    code: "E0821".into(),
-                    message: format!(
-                        "temporary linear value of type `{}` in `.match(...)` in `{}` is dropped without being consumed",
-                        ty, ctx.fn_name
-                    ),
-                    span: scrutinee.span,
-                    notes: vec![
-                        "bind the `@linear` value to a local variable before inspecting it with `.match(...)`, then consume it".into(),
-                    ],
-                    counterexample: BTreeMap::new(),
-                });
+            if !is_persistent_place {
+                let leaked_ty = (ctx.infer_ty_name)(scrutinee, var_ty_names)
+                    .filter(|ty| is_linear_ty_name(ty, ctx.linear_records))
+                    .or_else(|| {
+                        (ctx.infer_ty_name)(root, var_ty_names)
+                            .filter(|ty| is_linear_ty_name(ty, ctx.linear_records))
+                    });
+                if let Some(ty) = leaked_ty {
+                    diags.push(Diagnostic {
+                        code: "E0821".into(),
+                        message: format!(
+                            "temporary linear value of type `{}` in `.match(...)` in `{}` is dropped without being consumed",
+                            ty, ctx.fn_name
+                        ),
+                        span: scrutinee.span,
+                        notes: vec![
+                            "bind the `@linear` value to a local variable before inspecting it with `.match(...)`, then consume it".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
             }
             false
         }

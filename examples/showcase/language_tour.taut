@@ -133,7 +133,7 @@ pub fn run_verified_tensor_pipeline() Int {
     // let bad tensor.Matrix[4, 2] = tensor.tensor2d_zeros(4, 2)
     // discard a @ bad
 
-    (c.data[0].wrapping_as(Int))
+    (c.data[0].as!(Int))
 }
 
 // =========================================================================

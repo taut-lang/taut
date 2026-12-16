@@ -107,10 +107,10 @@ impl KernelCli {
         }
         // Reject large elimination from `Or.rec.{1}`!
         let one_lv = dk.levels.one()
-        let bad_or = dk.terms.mk_apps(
-            dk.terms.mk_rec("Or.rec", [one_lv]),
-            [dk.terms.mk_c("True"), dk.terms.mk_c("True")]
-        )
+        let or_rec = dk.terms.mk_rec("Or.rec", [one_lv])
+        let true_a = dk.terms.mk_c("True")
+        let true_b = dk.terms.mk_c("True")
+        let bad_or = dk.terms.mk_apps(or_rec, [true_a, true_b])
         let fuel = if dk.max_fuel > 0 { dk.max_fuel } else { DEP_DEFAULT_FUEL }
         match dk.infer_type(LocalCtx.new(), bad_or, fuel) {
             Ok(_) => { return Err(KernelErr.new(PropLargeElim, "self-test forged Or.rec large elim accepted")) }

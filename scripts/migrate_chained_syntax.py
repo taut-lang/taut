@@ -640,6 +640,9 @@ FLOAT_TYPES = {"Float", "Float64", "Float32", "Float16", "BFloat16"}
 RE_E0413 = re.compile(
     r"error\[E0413\]: unproved lossy or narrowing cast from `([^`]+)` to `([^`]+)` in `\.as\(([^)]+)\)`"
 )
+RE_E0413_WRAP = re.compile(
+    r"error\[E0413\]: `\.wrapping_as\(([^)]+)\)` is only valid for two's-complement integer conversions \(got `([^`]+)` -> `([^`]+)`\)"
+)
 RE_LOC = re.compile(r"-->\s+(.+):(\d+):(\d+)")
 RE_CARET = re.compile(r"^\s*\|\s*(\^+)\s*$")
 
@@ -675,18 +678,18 @@ def line_col_to_offset(src: str, line_1based: int, col_1based: int) -> Optional[
     return off + max(0, col_1based - 1)
 
 
-def find_as_dot_in_span(
-    src: str, start_off: int, end_off: Optional[int], dst_text: str
+def find_cast_dot_in_span(
+    src: str, start_off: int, end_off: Optional[int], dst_text: str, method_name: str = "as"
 ) -> Optional[int]:
-    """Finds the byte offset of `.as(` belonging to the cast expression starting at `start_off`.
-    When `end_off` is known (single-line caret span), selects the trailing `.as(` ending at `end_off`.
+    """Finds the byte offset of `.<method_name>(` belonging to the cast expression starting at `start_off`.
+    When `end_off` is known (single-line caret span), selects the trailing `.<method_name>(` ending at `end_off`.
     Otherwise scans forward across balanced delimiters from `start_off`.
     """
     dst_norm = re.sub(r"\s+", "", dst_text)
     if end_off is not None and end_off <= len(src) and end_off > start_off:
         seg = src[start_off:end_off]
         toks = tokenize(seg)
-        # Find the last closing `)` matching the trailing `.as(...)`
+        # Find the last closing `)` matching the trailing `.<method_name>(...)`
         close_idx = len(toks) - 1
         while close_idx >= 0 and is_trivia(toks[close_idx]):
             close_idx -= 1
@@ -694,7 +697,7 @@ def find_as_dot_in_span(
             open_idx = find_matching_open(toks, close_idx)
             if open_idx is not None:
                 kw_idx = prev_sig(toks, open_idx)
-                if kw_idx is not None and toks[kw_idx].kind == "ident" and toks[kw_idx].text == "as":
+                if kw_idx is not None and toks[kw_idx].kind == "ident" and toks[kw_idx].text == method_name:
                     dot_idx = prev_sig(toks, kw_idx)
                     if dot_idx is not None and toks[dot_idx].kind == "punct" and toks[dot_idx].text == ".":
                         return start_off + toks[dot_idx].start
@@ -713,7 +716,7 @@ def find_as_dot_in_span(
                     break
             elif depth == 0 and t.text == ".":
                 kw = next_sig(toks, i)
-                if kw is not None and toks[kw].kind == "ident" and toks[kw].text == "as":
+                if kw is not None and toks[kw].kind == "ident" and toks[kw].text == method_name:
                     lp = next_sig(toks, kw)
                     if lp is not None and toks[lp].kind == "punct" and toks[lp].text == "(":
                         rp = find_matching_close(toks, lp)
@@ -757,8 +760,8 @@ def fix_e0413_sites(
     target: Optional[str] = None,
 ) -> int:
     targets = collect_check_targets(paths)
-    # Map resolved file path -> {(line, col): (end_col_opt, src_ty, dst_ty, dst_expr)}
-    sites_by_file: Dict[pathlib.Path, Dict[Tuple[int, int], Tuple[Optional[int], str, str, str]]] = {}
+    # Map resolved file path -> {(line, col, kind): (end_col_opt, src_ty, dst_ty, dst_expr)}
+    sites_by_file: Dict[pathlib.Path, Dict[Tuple[int, int, str], Tuple[Optional[int], str, str, str]]] = {}
 
     for t in targets:
         cmd = [taut_bin, "check", t]
@@ -773,7 +776,8 @@ def fix_e0413_sites(
         lines = proc.stdout.splitlines()
         for i, ln in enumerate(lines):
             m = RE_E0413.search(ln)
-            if not m or i + 1 >= len(lines):
+            mw = None if m else RE_E0413_WRAP.search(ln)
+            if (not m and not mw) or i + 1 >= len(lines):
                 continue
             ml = RE_LOC.search(lines[i + 1])
             if not ml:
@@ -787,12 +791,20 @@ def fix_e0413_sites(
                 if mc:
                     caret_len = len(mc.group(1))
                     break
-            sites_by_file.setdefault(fpath, {})[(lno, col)] = (
-                caret_len,
-                m.group(1),
-                m.group(2),
-                m.group(3),
-            )
+            if m:
+                sites_by_file.setdefault(fpath, {})[(lno, col, "as")] = (
+                    caret_len,
+                    m.group(1),
+                    m.group(2),
+                    m.group(3),
+                )
+            elif mw:
+                sites_by_file.setdefault(fpath, {})[(lno, col, "wrapping_as")] = (
+                    caret_len,
+                    mw.group(2),
+                    mw.group(3),
+                    mw.group(1),
+                )
 
     total_fixed = 0
     total_missed = 0
@@ -803,23 +815,32 @@ def fix_e0413_sites(
         orig = fpath.read_text(encoding="utf-8")
         src_lines = orig.splitlines()
         edits: List[Tuple[int, int, str]] = []  # (start_off, end_off, replacement)
-        for (lno, col), (caret_len, src_ty, dst_ty, dst_expr) in site_map.items():
+        for (lno, col, method_kind), (caret_len, src_ty, dst_ty, dst_expr) in site_map.items():
             start_off = line_col_to_offset(orig, lno, col)
             if start_off is None:
                 total_missed += 1
                 continue
             end_off = (start_off + caret_len) if caret_len is not None else None
-            dot_off = find_as_dot_in_span(orig, start_off, end_off, dst_expr)
-            if dot_off is None or orig[dot_off : dot_off + 4] != ".as(":
+            dot_off = find_cast_dot_in_span(orig, start_off, end_off, dst_expr, method_kind)
+            prefix = f".{method_kind}("
+            if dot_off is None or orig[dot_off : dot_off + len(prefix)] != prefix:
                 total_missed += 1
                 continue
-            use_wrapping = (
-                src_ty in FLOAT_TYPES
-                or int_mode == "wrapping"
-                or is_in_checkfree_fn(src_lines, lno)
-            )
-            repl = ".wrapping_as(" if use_wrapping else ".as!("
-            edits.append((dot_off, dot_off + 4, repl))
+            if method_kind == "wrapping_as":
+                is_ptr_or_bool = any(
+                    t.startswith(("Ptr[", "MutPtr[")) or t in ("CStr", "Bool", "Any")
+                    for t in (src_ty, dst_ty)
+                )
+                repl = ".as(" if is_ptr_or_bool else ".as!("
+            else:
+                # D-76: `.wrapping_as` is strictly for two's-complement integer-to-integer casts ONLY.
+                is_float_cast = src_ty in FLOAT_TYPES or dst_ty in FLOAT_TYPES
+                use_wrapping = (
+                    not is_float_cast
+                    and (int_mode == "wrapping" or is_in_checkfree_fn(src_lines, lno))
+                )
+                repl = ".wrapping_as(" if use_wrapping else ".as!("
+            edits.append((dot_off, dot_off + len(prefix), repl))
 
         if not edits:
             continue

@@ -26,8 +26,8 @@ pub fn k_q4_0_gemv_qkv(
         let sub = lane & 3
         let qoff = sub << 2
         let uoff = 1 + (sub << 1)
-        let inv16 = 0.0625.wrapping_as(Float16)
-        let neg8 = (-8.0).wrapping_as(Float16)
+        let inv16 = 0.0625.as!(Float16)
+        let neg8 = (-8.0).as!(Float16)
 
         var a0 Float32 = 0.0
         var a1 Float32 = 0.0
@@ -42,14 +42,14 @@ pub fn k_q4_0_gemv_qkv(
             var b = lane >> 2
             while b < nb {
                 let xb = (b << 5) + qoff
-                let xl0 = x[xb].wrapping_as(Float16)
-                let xl1 = x[xb + 1].wrapping_as(Float16)
-                let xl2 = x[xb + 2].wrapping_as(Float16)
-                let xl3 = x[xb + 3].wrapping_as(Float16)
-                let xh0r = x[xb + 16].wrapping_as(Float16)
-                let xh1r = x[xb + 17].wrapping_as(Float16)
-                let xh2r = x[xb + 18].wrapping_as(Float16)
-                let xh3r = x[xb + 19].wrapping_as(Float16)
+                let xl0 = x[xb].as!(Float16)
+                let xl1 = x[xb + 1].as!(Float16)
+                let xl2 = x[xb + 2].as!(Float16)
+                let xl3 = x[xb + 3].as!(Float16)
+                let xh0r = x[xb + 16].as!(Float16)
+                let xh1r = x[xb + 17].as!(Float16)
+                let xh2r = x[xb + 18].as!(Float16)
+                let xh3r = x[xb + 19].as!(Float16)
                 let xs = neg8 * (((xl0 + xh0r) + (xl1 + xh1r)) + ((xl2 + xh2r) + (xl3 + xh3r)))
                 let xh0 = xh0r * inv16
                 let xh1 = xh1r * inv16
@@ -115,14 +115,14 @@ pub fn k_q4_0_gemv_qkv(
             var b = lane >> 2
             while b < nb {
                 let xb = (b << 5) + qoff
-                let xl0 = x[xb].wrapping_as(Float16)
-                let xl1 = x[xb + 1].wrapping_as(Float16)
-                let xl2 = x[xb + 2].wrapping_as(Float16)
-                let xl3 = x[xb + 3].wrapping_as(Float16)
-                let xh0r = x[xb + 16].wrapping_as(Float16)
-                let xh1r = x[xb + 17].wrapping_as(Float16)
-                let xh2r = x[xb + 18].wrapping_as(Float16)
-                let xh3r = x[xb + 19].wrapping_as(Float16)
+                let xl0 = x[xb].as!(Float16)
+                let xl1 = x[xb + 1].as!(Float16)
+                let xl2 = x[xb + 2].as!(Float16)
+                let xl3 = x[xb + 3].as!(Float16)
+                let xh0r = x[xb + 16].as!(Float16)
+                let xh1r = x[xb + 17].as!(Float16)
+                let xh2r = x[xb + 18].as!(Float16)
+                let xh3r = x[xb + 19].as!(Float16)
                 let xs = neg8 * (((xl0 + xh0r) + (xl1 + xh1r)) + ((xl2 + xh2r) + (xl3 + xh3r)))
                 let xh0 = xh0r * inv16
                 let xh1 = xh1r * inv16
@@ -188,14 +188,14 @@ pub fn k_q4_0_gemv_qkv(
             var b = lane >> 2
             while b < nb {
                 let xb = (b << 5) + qoff
-                let xl0 = x[xb].wrapping_as(Float16)
-                let xl1 = x[xb + 1].wrapping_as(Float16)
-                let xl2 = x[xb + 2].wrapping_as(Float16)
-                let xl3 = x[xb + 3].wrapping_as(Float16)
-                let xh0r = x[xb + 16].wrapping_as(Float16)
-                let xh1r = x[xb + 17].wrapping_as(Float16)
-                let xh2r = x[xb + 18].wrapping_as(Float16)
-                let xh3r = x[xb + 19].wrapping_as(Float16)
+                let xl0 = x[xb].as!(Float16)
+                let xl1 = x[xb + 1].as!(Float16)
+                let xl2 = x[xb + 2].as!(Float16)
+                let xl3 = x[xb + 3].as!(Float16)
+                let xh0r = x[xb + 16].as!(Float16)
+                let xh1r = x[xb + 17].as!(Float16)
+                let xh2r = x[xb + 18].as!(Float16)
+                let xh3r = x[xb + 19].as!(Float16)
                 let xs = neg8 * (((xl0 + xh0r) + (xl1 + xh1r)) + ((xl2 + xh2r) + (xl3 + xh3r)))
                 let xh0 = xh0r * inv16
                 let xh1 = xh1r * inv16
@@ -305,14 +305,14 @@ pub fn k_q8_0_gemv_qkv(
             var b = lane >> 2
             while b < nb {
                 let xb = (b << 5) + qoff
-                let x0 = (x[xb] * xscale).wrapping_as(Float16)
-                let x1 = (x[xb + 1] * xscale).wrapping_as(Float16)
-                let x2 = (x[xb + 2] * xscale).wrapping_as(Float16)
-                let x3 = (x[xb + 3] * xscale).wrapping_as(Float16)
-                let x4 = (x[xb + 4] * xscale).wrapping_as(Float16)
-                let x5 = (x[xb + 5] * xscale).wrapping_as(Float16)
-                let x6 = (x[xb + 6] * xscale).wrapping_as(Float16)
-                let x7 = (x[xb + 7] * xscale).wrapping_as(Float16)
+                let x0 = (x[xb] * xscale).as!(Float16)
+                let x1 = (x[xb + 1] * xscale).as!(Float16)
+                let x2 = (x[xb + 2] * xscale).as!(Float16)
+                let x3 = (x[xb + 3] * xscale).as!(Float16)
+                let x4 = (x[xb + 4] * xscale).as!(Float16)
+                let x5 = (x[xb + 5] * xscale).as!(Float16)
+                let x6 = (x[xb + 6] * xscale).as!(Float16)
+                let x7 = (x[xb + 7] * xscale).as!(Float16)
                 let boff = b * 17
 
                 let bp0 = base0 + boff
@@ -321,10 +321,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u01 = wq[bp0 + uoff + 1].as(Int)
                 let u02 = wq[bp0 + uoff + 2].as(Int)
                 let u03 = wq[bp0 + uoff + 3].as(Int)
-                let s0a = (gpu_u8_to_i8_f32(u00).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u00 >> 8).wrapping_as(Float16)) * x1
-                let s0b = (gpu_u8_to_i8_f32(u01).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u01 >> 8).wrapping_as(Float16)) * x3
-                let s0c = (gpu_u8_to_i8_f32(u02).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u02 >> 8).wrapping_as(Float16)) * x5
-                let s0d = (gpu_u8_to_i8_f32(u03).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u03 >> 8).wrapping_as(Float16)) * x7
+                let s0a = (gpu_u8_to_i8_f32(u00).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u00 >> 8).as!(Float16)) * x1
+                let s0b = (gpu_u8_to_i8_f32(u01).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u01 >> 8).as!(Float16)) * x3
+                let s0c = (gpu_u8_to_i8_f32(u02).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u02 >> 8).as!(Float16)) * x5
+                let s0d = (gpu_u8_to_i8_f32(u03).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u03 >> 8).as!(Float16)) * x7
                 a0 = gpu_fma(d0, ((s0a + s0b) + (s0c + s0d)).as(Float32), a0)
 
                 let bp1 = base1 + boff
@@ -333,10 +333,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u11 = wq[bp1 + uoff + 1].as(Int)
                 let u12 = wq[bp1 + uoff + 2].as(Int)
                 let u13 = wq[bp1 + uoff + 3].as(Int)
-                let s1a = (gpu_u8_to_i8_f32(u10).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u10 >> 8).wrapping_as(Float16)) * x1
-                let s1b = (gpu_u8_to_i8_f32(u11).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u11 >> 8).wrapping_as(Float16)) * x3
-                let s1c = (gpu_u8_to_i8_f32(u12).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u12 >> 8).wrapping_as(Float16)) * x5
-                let s1d = (gpu_u8_to_i8_f32(u13).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u13 >> 8).wrapping_as(Float16)) * x7
+                let s1a = (gpu_u8_to_i8_f32(u10).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u10 >> 8).as!(Float16)) * x1
+                let s1b = (gpu_u8_to_i8_f32(u11).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u11 >> 8).as!(Float16)) * x3
+                let s1c = (gpu_u8_to_i8_f32(u12).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u12 >> 8).as!(Float16)) * x5
+                let s1d = (gpu_u8_to_i8_f32(u13).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u13 >> 8).as!(Float16)) * x7
                 a1 = gpu_fma(d1, ((s1a + s1b) + (s1c + s1d)).as(Float32), a1)
 
                 let bp2 = base2 + boff
@@ -345,10 +345,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u21 = wq[bp2 + uoff + 1].as(Int)
                 let u22 = wq[bp2 + uoff + 2].as(Int)
                 let u23 = wq[bp2 + uoff + 3].as(Int)
-                let s2a = (gpu_u8_to_i8_f32(u20).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u20 >> 8).wrapping_as(Float16)) * x1
-                let s2b = (gpu_u8_to_i8_f32(u21).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u21 >> 8).wrapping_as(Float16)) * x3
-                let s2c = (gpu_u8_to_i8_f32(u22).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u22 >> 8).wrapping_as(Float16)) * x5
-                let s2d = (gpu_u8_to_i8_f32(u23).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u23 >> 8).wrapping_as(Float16)) * x7
+                let s2a = (gpu_u8_to_i8_f32(u20).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u20 >> 8).as!(Float16)) * x1
+                let s2b = (gpu_u8_to_i8_f32(u21).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u21 >> 8).as!(Float16)) * x3
+                let s2c = (gpu_u8_to_i8_f32(u22).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u22 >> 8).as!(Float16)) * x5
+                let s2d = (gpu_u8_to_i8_f32(u23).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u23 >> 8).as!(Float16)) * x7
                 a2 = gpu_fma(d2, ((s2a + s2b) + (s2c + s2d)).as(Float32), a2)
 
                 let bp3 = base3 + boff
@@ -357,10 +357,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u31 = wq[bp3 + uoff + 1].as(Int)
                 let u32 = wq[bp3 + uoff + 2].as(Int)
                 let u33 = wq[bp3 + uoff + 3].as(Int)
-                let s3a = (gpu_u8_to_i8_f32(u30).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u30 >> 8).wrapping_as(Float16)) * x1
-                let s3b = (gpu_u8_to_i8_f32(u31).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u31 >> 8).wrapping_as(Float16)) * x3
-                let s3c = (gpu_u8_to_i8_f32(u32).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u32 >> 8).wrapping_as(Float16)) * x5
-                let s3d = (gpu_u8_to_i8_f32(u33).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u33 >> 8).wrapping_as(Float16)) * x7
+                let s3a = (gpu_u8_to_i8_f32(u30).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u30 >> 8).as!(Float16)) * x1
+                let s3b = (gpu_u8_to_i8_f32(u31).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u31 >> 8).as!(Float16)) * x3
+                let s3c = (gpu_u8_to_i8_f32(u32).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u32 >> 8).as!(Float16)) * x5
+                let s3d = (gpu_u8_to_i8_f32(u33).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u33 >> 8).as!(Float16)) * x7
                 a3 = gpu_fma(d3, ((s3a + s3b) + (s3c + s3d)).as(Float32), a3)
                 b += 8
             }
@@ -373,14 +373,14 @@ pub fn k_q8_0_gemv_qkv(
             var b = lane >> 2
             while b < nb {
                 let xb = (b << 5) + qoff
-                let x0 = (x[xb] * xscale).wrapping_as(Float16)
-                let x1 = (x[xb + 1] * xscale).wrapping_as(Float16)
-                let x2 = (x[xb + 2] * xscale).wrapping_as(Float16)
-                let x3 = (x[xb + 3] * xscale).wrapping_as(Float16)
-                let x4 = (x[xb + 4] * xscale).wrapping_as(Float16)
-                let x5 = (x[xb + 5] * xscale).wrapping_as(Float16)
-                let x6 = (x[xb + 6] * xscale).wrapping_as(Float16)
-                let x7 = (x[xb + 7] * xscale).wrapping_as(Float16)
+                let x0 = (x[xb] * xscale).as!(Float16)
+                let x1 = (x[xb + 1] * xscale).as!(Float16)
+                let x2 = (x[xb + 2] * xscale).as!(Float16)
+                let x3 = (x[xb + 3] * xscale).as!(Float16)
+                let x4 = (x[xb + 4] * xscale).as!(Float16)
+                let x5 = (x[xb + 5] * xscale).as!(Float16)
+                let x6 = (x[xb + 6] * xscale).as!(Float16)
+                let x7 = (x[xb + 7] * xscale).as!(Float16)
                 let boff = b * 17
 
                 let bp0 = base0 + boff
@@ -389,10 +389,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u01 = wk[bp0 + uoff + 1].as(Int)
                 let u02 = wk[bp0 + uoff + 2].as(Int)
                 let u03 = wk[bp0 + uoff + 3].as(Int)
-                let s0a = (gpu_u8_to_i8_f32(u00).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u00 >> 8).wrapping_as(Float16)) * x1
-                let s0b = (gpu_u8_to_i8_f32(u01).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u01 >> 8).wrapping_as(Float16)) * x3
-                let s0c = (gpu_u8_to_i8_f32(u02).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u02 >> 8).wrapping_as(Float16)) * x5
-                let s0d = (gpu_u8_to_i8_f32(u03).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u03 >> 8).wrapping_as(Float16)) * x7
+                let s0a = (gpu_u8_to_i8_f32(u00).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u00 >> 8).as!(Float16)) * x1
+                let s0b = (gpu_u8_to_i8_f32(u01).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u01 >> 8).as!(Float16)) * x3
+                let s0c = (gpu_u8_to_i8_f32(u02).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u02 >> 8).as!(Float16)) * x5
+                let s0d = (gpu_u8_to_i8_f32(u03).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u03 >> 8).as!(Float16)) * x7
                 a0 = gpu_fma(d0, ((s0a + s0b) + (s0c + s0d)).as(Float32), a0)
 
                 let bp1 = base1 + boff
@@ -401,10 +401,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u11 = wk[bp1 + uoff + 1].as(Int)
                 let u12 = wk[bp1 + uoff + 2].as(Int)
                 let u13 = wk[bp1 + uoff + 3].as(Int)
-                let s1a = (gpu_u8_to_i8_f32(u10).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u10 >> 8).wrapping_as(Float16)) * x1
-                let s1b = (gpu_u8_to_i8_f32(u11).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u11 >> 8).wrapping_as(Float16)) * x3
-                let s1c = (gpu_u8_to_i8_f32(u12).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u12 >> 8).wrapping_as(Float16)) * x5
-                let s1d = (gpu_u8_to_i8_f32(u13).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u13 >> 8).wrapping_as(Float16)) * x7
+                let s1a = (gpu_u8_to_i8_f32(u10).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u10 >> 8).as!(Float16)) * x1
+                let s1b = (gpu_u8_to_i8_f32(u11).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u11 >> 8).as!(Float16)) * x3
+                let s1c = (gpu_u8_to_i8_f32(u12).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u12 >> 8).as!(Float16)) * x5
+                let s1d = (gpu_u8_to_i8_f32(u13).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u13 >> 8).as!(Float16)) * x7
                 a1 = gpu_fma(d1, ((s1a + s1b) + (s1c + s1d)).as(Float32), a1)
 
                 let bp2 = base2 + boff
@@ -413,10 +413,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u21 = wk[bp2 + uoff + 1].as(Int)
                 let u22 = wk[bp2 + uoff + 2].as(Int)
                 let u23 = wk[bp2 + uoff + 3].as(Int)
-                let s2a = (gpu_u8_to_i8_f32(u20).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u20 >> 8).wrapping_as(Float16)) * x1
-                let s2b = (gpu_u8_to_i8_f32(u21).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u21 >> 8).wrapping_as(Float16)) * x3
-                let s2c = (gpu_u8_to_i8_f32(u22).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u22 >> 8).wrapping_as(Float16)) * x5
-                let s2d = (gpu_u8_to_i8_f32(u23).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u23 >> 8).wrapping_as(Float16)) * x7
+                let s2a = (gpu_u8_to_i8_f32(u20).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u20 >> 8).as!(Float16)) * x1
+                let s2b = (gpu_u8_to_i8_f32(u21).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u21 >> 8).as!(Float16)) * x3
+                let s2c = (gpu_u8_to_i8_f32(u22).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u22 >> 8).as!(Float16)) * x5
+                let s2d = (gpu_u8_to_i8_f32(u23).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u23 >> 8).as!(Float16)) * x7
                 a2 = gpu_fma(d2, ((s2a + s2b) + (s2c + s2d)).as(Float32), a2)
 
                 let bp3 = base3 + boff
@@ -425,10 +425,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u31 = wk[bp3 + uoff + 1].as(Int)
                 let u32 = wk[bp3 + uoff + 2].as(Int)
                 let u33 = wk[bp3 + uoff + 3].as(Int)
-                let s3a = (gpu_u8_to_i8_f32(u30).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u30 >> 8).wrapping_as(Float16)) * x1
-                let s3b = (gpu_u8_to_i8_f32(u31).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u31 >> 8).wrapping_as(Float16)) * x3
-                let s3c = (gpu_u8_to_i8_f32(u32).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u32 >> 8).wrapping_as(Float16)) * x5
-                let s3d = (gpu_u8_to_i8_f32(u33).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u33 >> 8).wrapping_as(Float16)) * x7
+                let s3a = (gpu_u8_to_i8_f32(u30).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u30 >> 8).as!(Float16)) * x1
+                let s3b = (gpu_u8_to_i8_f32(u31).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u31 >> 8).as!(Float16)) * x3
+                let s3c = (gpu_u8_to_i8_f32(u32).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u32 >> 8).as!(Float16)) * x5
+                let s3d = (gpu_u8_to_i8_f32(u33).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u33 >> 8).as!(Float16)) * x7
                 a3 = gpu_fma(d3, ((s3a + s3b) + (s3c + s3d)).as(Float32), a3)
                 b += 8
             }
@@ -441,14 +441,14 @@ pub fn k_q8_0_gemv_qkv(
             var b = lane >> 2
             while b < nb {
                 let xb = (b << 5) + qoff
-                let x0 = (x[xb] * xscale).wrapping_as(Float16)
-                let x1 = (x[xb + 1] * xscale).wrapping_as(Float16)
-                let x2 = (x[xb + 2] * xscale).wrapping_as(Float16)
-                let x3 = (x[xb + 3] * xscale).wrapping_as(Float16)
-                let x4 = (x[xb + 4] * xscale).wrapping_as(Float16)
-                let x5 = (x[xb + 5] * xscale).wrapping_as(Float16)
-                let x6 = (x[xb + 6] * xscale).wrapping_as(Float16)
-                let x7 = (x[xb + 7] * xscale).wrapping_as(Float16)
+                let x0 = (x[xb] * xscale).as!(Float16)
+                let x1 = (x[xb + 1] * xscale).as!(Float16)
+                let x2 = (x[xb + 2] * xscale).as!(Float16)
+                let x3 = (x[xb + 3] * xscale).as!(Float16)
+                let x4 = (x[xb + 4] * xscale).as!(Float16)
+                let x5 = (x[xb + 5] * xscale).as!(Float16)
+                let x6 = (x[xb + 6] * xscale).as!(Float16)
+                let x7 = (x[xb + 7] * xscale).as!(Float16)
                 let boff = b * 17
 
                 let bp0 = base0 + boff
@@ -457,10 +457,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u01 = wv[bp0 + uoff + 1].as(Int)
                 let u02 = wv[bp0 + uoff + 2].as(Int)
                 let u03 = wv[bp0 + uoff + 3].as(Int)
-                let s0a = (gpu_u8_to_i8_f32(u00).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u00 >> 8).wrapping_as(Float16)) * x1
-                let s0b = (gpu_u8_to_i8_f32(u01).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u01 >> 8).wrapping_as(Float16)) * x3
-                let s0c = (gpu_u8_to_i8_f32(u02).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u02 >> 8).wrapping_as(Float16)) * x5
-                let s0d = (gpu_u8_to_i8_f32(u03).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u03 >> 8).wrapping_as(Float16)) * x7
+                let s0a = (gpu_u8_to_i8_f32(u00).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u00 >> 8).as!(Float16)) * x1
+                let s0b = (gpu_u8_to_i8_f32(u01).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u01 >> 8).as!(Float16)) * x3
+                let s0c = (gpu_u8_to_i8_f32(u02).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u02 >> 8).as!(Float16)) * x5
+                let s0d = (gpu_u8_to_i8_f32(u03).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u03 >> 8).as!(Float16)) * x7
                 a0 = gpu_fma(d0, ((s0a + s0b) + (s0c + s0d)).as(Float32), a0)
 
                 let bp1 = base1 + boff
@@ -469,10 +469,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u11 = wv[bp1 + uoff + 1].as(Int)
                 let u12 = wv[bp1 + uoff + 2].as(Int)
                 let u13 = wv[bp1 + uoff + 3].as(Int)
-                let s1a = (gpu_u8_to_i8_f32(u10).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u10 >> 8).wrapping_as(Float16)) * x1
-                let s1b = (gpu_u8_to_i8_f32(u11).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u11 >> 8).wrapping_as(Float16)) * x3
-                let s1c = (gpu_u8_to_i8_f32(u12).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u12 >> 8).wrapping_as(Float16)) * x5
-                let s1d = (gpu_u8_to_i8_f32(u13).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u13 >> 8).wrapping_as(Float16)) * x7
+                let s1a = (gpu_u8_to_i8_f32(u10).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u10 >> 8).as!(Float16)) * x1
+                let s1b = (gpu_u8_to_i8_f32(u11).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u11 >> 8).as!(Float16)) * x3
+                let s1c = (gpu_u8_to_i8_f32(u12).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u12 >> 8).as!(Float16)) * x5
+                let s1d = (gpu_u8_to_i8_f32(u13).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u13 >> 8).as!(Float16)) * x7
                 a1 = gpu_fma(d1, ((s1a + s1b) + (s1c + s1d)).as(Float32), a1)
 
                 let bp2 = base2 + boff
@@ -481,10 +481,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u21 = wv[bp2 + uoff + 1].as(Int)
                 let u22 = wv[bp2 + uoff + 2].as(Int)
                 let u23 = wv[bp2 + uoff + 3].as(Int)
-                let s2a = (gpu_u8_to_i8_f32(u20).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u20 >> 8).wrapping_as(Float16)) * x1
-                let s2b = (gpu_u8_to_i8_f32(u21).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u21 >> 8).wrapping_as(Float16)) * x3
-                let s2c = (gpu_u8_to_i8_f32(u22).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u22 >> 8).wrapping_as(Float16)) * x5
-                let s2d = (gpu_u8_to_i8_f32(u23).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u23 >> 8).wrapping_as(Float16)) * x7
+                let s2a = (gpu_u8_to_i8_f32(u20).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u20 >> 8).as!(Float16)) * x1
+                let s2b = (gpu_u8_to_i8_f32(u21).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u21 >> 8).as!(Float16)) * x3
+                let s2c = (gpu_u8_to_i8_f32(u22).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u22 >> 8).as!(Float16)) * x5
+                let s2d = (gpu_u8_to_i8_f32(u23).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u23 >> 8).as!(Float16)) * x7
                 a2 = gpu_fma(d2, ((s2a + s2b) + (s2c + s2d)).as(Float32), a2)
 
                 let bp3 = base3 + boff
@@ -493,10 +493,10 @@ pub fn k_q8_0_gemv_qkv(
                 let u31 = wv[bp3 + uoff + 1].as(Int)
                 let u32 = wv[bp3 + uoff + 2].as(Int)
                 let u33 = wv[bp3 + uoff + 3].as(Int)
-                let s3a = (gpu_u8_to_i8_f32(u30).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u30 >> 8).wrapping_as(Float16)) * x1
-                let s3b = (gpu_u8_to_i8_f32(u31).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u31 >> 8).wrapping_as(Float16)) * x3
-                let s3c = (gpu_u8_to_i8_f32(u32).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u32 >> 8).wrapping_as(Float16)) * x5
-                let s3d = (gpu_u8_to_i8_f32(u33).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u33 >> 8).wrapping_as(Float16)) * x7
+                let s3a = (gpu_u8_to_i8_f32(u30).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u30 >> 8).as!(Float16)) * x1
+                let s3b = (gpu_u8_to_i8_f32(u31).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u31 >> 8).as!(Float16)) * x3
+                let s3c = (gpu_u8_to_i8_f32(u32).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u32 >> 8).as!(Float16)) * x5
+                let s3d = (gpu_u8_to_i8_f32(u33).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u33 >> 8).as!(Float16)) * x7
                 a3 = gpu_fma(d3, ((s3a + s3b) + (s3c + s3d)).as(Float32), a3)
                 b += 8
             }
@@ -537,8 +537,8 @@ pub fn k_q4_0_gate_up_swiglu(
         let sub = lane & 3
         let qoff = sub << 2
         let uoff = 1 + (sub << 1)
-        let inv16 = 0.0625.wrapping_as(Float16)
-        let neg8 = (-8.0).wrapping_as(Float16)
+        let inv16 = 0.0625.as!(Float16)
+        let neg8 = (-8.0).as!(Float16)
 
         var ag0 Float32 = 0.0
         var au0 Float32 = 0.0
@@ -547,14 +547,14 @@ pub fn k_q4_0_gate_up_swiglu(
         var b = lane >> 2
         while b < nb {
             let xb = (b << 5) + qoff
-            let xl0 = x[xb].wrapping_as(Float16)
-            let xl1 = x[xb + 1].wrapping_as(Float16)
-            let xl2 = x[xb + 2].wrapping_as(Float16)
-            let xl3 = x[xb + 3].wrapping_as(Float16)
-            let xh0r = x[xb + 16].wrapping_as(Float16)
-            let xh1r = x[xb + 17].wrapping_as(Float16)
-            let xh2r = x[xb + 18].wrapping_as(Float16)
-            let xh3r = x[xb + 19].wrapping_as(Float16)
+            let xl0 = x[xb].as!(Float16)
+            let xl1 = x[xb + 1].as!(Float16)
+            let xl2 = x[xb + 2].as!(Float16)
+            let xl3 = x[xb + 3].as!(Float16)
+            let xh0r = x[xb + 16].as!(Float16)
+            let xh1r = x[xb + 17].as!(Float16)
+            let xh2r = x[xb + 18].as!(Float16)
+            let xh3r = x[xb + 19].as!(Float16)
             let xs = neg8 * (((xl0 + xh0r) + (xl1 + xh1r)) + ((xl2 + xh2r) + (xl3 + xh3r)))
             let xh0 = xh0r * inv16
             let xh1 = xh1r * inv16
@@ -660,14 +660,14 @@ pub fn k_q8_0_gate_up_swiglu(
         var b = lane >> 2
         while b < nb {
             let xb = (b << 5) + qoff
-            let x0 = (x[xb] * xscale).wrapping_as(Float16)
-            let x1 = (x[xb + 1] * xscale).wrapping_as(Float16)
-            let x2 = (x[xb + 2] * xscale).wrapping_as(Float16)
-            let x3 = (x[xb + 3] * xscale).wrapping_as(Float16)
-            let x4 = (x[xb + 4] * xscale).wrapping_as(Float16)
-            let x5 = (x[xb + 5] * xscale).wrapping_as(Float16)
-            let x6 = (x[xb + 6] * xscale).wrapping_as(Float16)
-            let x7 = (x[xb + 7] * xscale).wrapping_as(Float16)
+            let x0 = (x[xb] * xscale).as!(Float16)
+            let x1 = (x[xb + 1] * xscale).as!(Float16)
+            let x2 = (x[xb + 2] * xscale).as!(Float16)
+            let x3 = (x[xb + 3] * xscale).as!(Float16)
+            let x4 = (x[xb + 4] * xscale).as!(Float16)
+            let x5 = (x[xb + 5] * xscale).as!(Float16)
+            let x6 = (x[xb + 6] * xscale).as!(Float16)
+            let x7 = (x[xb + 7] * xscale).as!(Float16)
             let boff = b * 17
             let bp0 = base0 + boff
             let bp1 = base1 + boff
@@ -677,10 +677,10 @@ pub fn k_q8_0_gate_up_swiglu(
             let g01 = wg[bp0 + uoff + 1].as(Int)
             let g02 = wg[bp0 + uoff + 2].as(Int)
             let g03 = wg[bp0 + uoff + 3].as(Int)
-            let sg0a = (gpu_u8_to_i8_f32(g00).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(g00 >> 8).wrapping_as(Float16)) * x1
-            let sg0b = (gpu_u8_to_i8_f32(g01).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(g01 >> 8).wrapping_as(Float16)) * x3
-            let sg0c = (gpu_u8_to_i8_f32(g02).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(g02 >> 8).wrapping_as(Float16)) * x5
-            let sg0d = (gpu_u8_to_i8_f32(g03).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(g03 >> 8).wrapping_as(Float16)) * x7
+            let sg0a = (gpu_u8_to_i8_f32(g00).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(g00 >> 8).as!(Float16)) * x1
+            let sg0b = (gpu_u8_to_i8_f32(g01).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(g01 >> 8).as!(Float16)) * x3
+            let sg0c = (gpu_u8_to_i8_f32(g02).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(g02 >> 8).as!(Float16)) * x5
+            let sg0d = (gpu_u8_to_i8_f32(g03).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(g03 >> 8).as!(Float16)) * x7
             ag0 = gpu_fma(dg0, ((sg0a + sg0b) + (sg0c + sg0d)).as(Float32), ag0)
 
             let du0 = gpu_u16_bits_to_f32(wu[bp0].as(Int)) * dscale
@@ -688,10 +688,10 @@ pub fn k_q8_0_gate_up_swiglu(
             let u01 = wu[bp0 + uoff + 1].as(Int)
             let u02 = wu[bp0 + uoff + 2].as(Int)
             let u03 = wu[bp0 + uoff + 3].as(Int)
-            let su0a = (gpu_u8_to_i8_f32(u00).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u00 >> 8).wrapping_as(Float16)) * x1
-            let su0b = (gpu_u8_to_i8_f32(u01).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u01 >> 8).wrapping_as(Float16)) * x3
-            let su0c = (gpu_u8_to_i8_f32(u02).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u02 >> 8).wrapping_as(Float16)) * x5
-            let su0d = (gpu_u8_to_i8_f32(u03).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u03 >> 8).wrapping_as(Float16)) * x7
+            let su0a = (gpu_u8_to_i8_f32(u00).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u00 >> 8).as!(Float16)) * x1
+            let su0b = (gpu_u8_to_i8_f32(u01).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u01 >> 8).as!(Float16)) * x3
+            let su0c = (gpu_u8_to_i8_f32(u02).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u02 >> 8).as!(Float16)) * x5
+            let su0d = (gpu_u8_to_i8_f32(u03).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u03 >> 8).as!(Float16)) * x7
             au0 = gpu_fma(du0, ((su0a + su0b) + (su0c + su0d)).as(Float32), au0)
 
             let dg1 = gpu_u16_bits_to_f32(wg[bp1].as(Int)) * dscale
@@ -699,10 +699,10 @@ pub fn k_q8_0_gate_up_swiglu(
             let g11 = wg[bp1 + uoff + 1].as(Int)
             let g12 = wg[bp1 + uoff + 2].as(Int)
             let g13 = wg[bp1 + uoff + 3].as(Int)
-            let sg1a = (gpu_u8_to_i8_f32(g10).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(g10 >> 8).wrapping_as(Float16)) * x1
-            let sg1b = (gpu_u8_to_i8_f32(g11).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(g11 >> 8).wrapping_as(Float16)) * x3
-            let sg1c = (gpu_u8_to_i8_f32(g12).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(g12 >> 8).wrapping_as(Float16)) * x5
-            let sg1d = (gpu_u8_to_i8_f32(g13).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(g13 >> 8).wrapping_as(Float16)) * x7
+            let sg1a = (gpu_u8_to_i8_f32(g10).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(g10 >> 8).as!(Float16)) * x1
+            let sg1b = (gpu_u8_to_i8_f32(g11).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(g11 >> 8).as!(Float16)) * x3
+            let sg1c = (gpu_u8_to_i8_f32(g12).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(g12 >> 8).as!(Float16)) * x5
+            let sg1d = (gpu_u8_to_i8_f32(g13).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(g13 >> 8).as!(Float16)) * x7
             ag1 = gpu_fma(dg1, ((sg1a + sg1b) + (sg1c + sg1d)).as(Float32), ag1)
 
             let du1 = gpu_u16_bits_to_f32(wu[bp1].as(Int)) * dscale
@@ -710,10 +710,10 @@ pub fn k_q8_0_gate_up_swiglu(
             let u11 = wu[bp1 + uoff + 1].as(Int)
             let u12 = wu[bp1 + uoff + 2].as(Int)
             let u13 = wu[bp1 + uoff + 3].as(Int)
-            let su1a = (gpu_u8_to_i8_f32(u10).wrapping_as(Float16)) * x0 + (gpu_u8_to_i8_f32(u10 >> 8).wrapping_as(Float16)) * x1
-            let su1b = (gpu_u8_to_i8_f32(u11).wrapping_as(Float16)) * x2 + (gpu_u8_to_i8_f32(u11 >> 8).wrapping_as(Float16)) * x3
-            let su1c = (gpu_u8_to_i8_f32(u12).wrapping_as(Float16)) * x4 + (gpu_u8_to_i8_f32(u12 >> 8).wrapping_as(Float16)) * x5
-            let su1d = (gpu_u8_to_i8_f32(u13).wrapping_as(Float16)) * x6 + (gpu_u8_to_i8_f32(u13 >> 8).wrapping_as(Float16)) * x7
+            let su1a = (gpu_u8_to_i8_f32(u10).as!(Float16)) * x0 + (gpu_u8_to_i8_f32(u10 >> 8).as!(Float16)) * x1
+            let su1b = (gpu_u8_to_i8_f32(u11).as!(Float16)) * x2 + (gpu_u8_to_i8_f32(u11 >> 8).as!(Float16)) * x3
+            let su1c = (gpu_u8_to_i8_f32(u12).as!(Float16)) * x4 + (gpu_u8_to_i8_f32(u12 >> 8).as!(Float16)) * x5
+            let su1d = (gpu_u8_to_i8_f32(u13).as!(Float16)) * x6 + (gpu_u8_to_i8_f32(u13 >> 8).as!(Float16)) * x7
             au1 = gpu_fma(du1, ((su1a + su1b) + (su1c + su1d)).as(Float32), au1)
 
             b += 8

@@ -47,7 +47,7 @@ pub fn rt_int_to_float(v Int) Int {
 @mem.no_heap
 @ffi.export("taut_float_to_int")
 pub fn rt_float_to_int(bits Int) Int {
-    Float.from_bits(bits).wrapping_as(Int)
+    Float.from_bits(bits).as!(Int)
 }
 
 @mem.no_heap
@@ -223,7 +223,7 @@ fn rt_float_fmt_fixed_into(scratch MutPtr[UInt8], bits Int, prec Int) Int {
     if d >= 1000000000000000000.0 {
         return unsafe { taut_float_fmt_large_abi(bits, p) }
     }
-    var int_part = d.wrapping_as(Int)
+    var int_part = d.as!(Int)
     let frac = d - (int_part.as(Float))
     var scale = 1
     var si = 0
@@ -231,7 +231,7 @@ fn rt_float_fmt_fixed_into(scratch MutPtr[UInt8], bits Int, prec Int) Int {
         scale = scale * 10
         si += 1
     }
-    var frac_scaled = (frac * (scale.as(Float)) + 0.5).wrapping_as(Int)
+    var frac_scaled = (frac * (scale.as(Float)) + 0.5).as!(Int)
     if frac_scaled >= scale {
         int_part += 1
         frac_scaled -= scale
@@ -454,7 +454,7 @@ fn rt_fmt_double_prec_buf(scratch MutPtr[UInt8], bits Int, prec Int) Int
         limit = limit * 10u64
         si += 1
     }
-    var sig UInt64 = (d * scale + 0.5).wrapping_as(UInt64)
+    var sig UInt64 = (d * scale + 0.5).as!(UInt64)
     if sig >= limit {
         sig = sig / 10u64
         exp10 += 1

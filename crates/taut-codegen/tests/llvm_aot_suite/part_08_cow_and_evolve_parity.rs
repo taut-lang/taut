@@ -307,30 +307,33 @@ pub fn replace_bytes(inout b Buf) Int {
 }
 
 pub fn main() Int {
-    // 1. Field consuming push with inout mutation in second arg:
-    //    MUST preserve left-to-right arg eval -> [1, 2, 7] (NOT [10, 20, 7]!).
+    // 1. Disjoint inout mutation in second arg preserves left-to-right eval & CoW parity:
     var b1 = Buf { xs = [1, 2], raw = bytes_new(0) }
-    b1.xs = push(b1.xs, replace_buf(b1))
-    assert len(b1.xs) == 3 && b1.xs[0] == 1 && b1.xs[1] == 2 && b1.xs[2] == 7
+    var b1_other = Buf { xs = [1, 2], raw = bytes_new(0) }
+    b1.xs = push(b1.xs, replace_buf(b1_other))
+    assert len(b1.xs) == 3 && b1.xs[0] == 1 && b1.xs[1] == 2 && b1.xs[2] == 7 && b1_other.xs[0] == 10
 
-    // 2. Field consuming push with direct block mutation in second arg:
+    // 2. Disjoint direct block mutation in second arg:
     var b2 = Buf { xs = [1, 2], raw = bytes_new(0) }
+    var b2_other = Buf { xs = [1, 2], raw = bytes_new(0) }
     b2.xs = push(b2.xs, {
-        b2.xs = [10, 20]
+        b2_other.xs = [10, 20]
         7
     })
-    assert len(b2.xs) == 3 && b2.xs[0] == 1 && b2.xs[1] == 2 && b2.xs[2] == 7
+    assert len(b2.xs) == 3 && b2.xs[0] == 1 && b2.xs[1] == 2 && b2.xs[2] == 7 && b2_other.xs[0] == 10
 
-    // 3. Local ident consuming push with inout mutation in second arg:
+    // 3. Disjoint local ident consuming push with inout mutation in second arg:
     var xs = [1, 2]
-    xs = push(xs, replace_list(xs))
-    assert len(xs) == 3 && xs[0] == 1 && xs[1] == 2 && xs[2] == 7
+    var xs_other = [1, 2]
+    xs = push(xs, replace_list(xs_other))
+    assert len(xs) == 3 && xs[0] == 1 && xs[1] == 2 && xs[2] == 7 && xs_other[0] == 10
 
-    // 4. Field consuming COW builtin (`bytes_push`) with inout mutation in second arg:
+    // 4. Disjoint field consuming COW builtin (`bytes_push`) with inout mutation in second arg:
     var b3 = Buf { xs = [], raw = bytes_new(0) }
+    var b3_other = Buf { xs = [], raw = bytes_new(0) }
     b3.raw = bytes_push(b3.raw, 65)
     b3.raw = bytes_push(b3.raw, 66)
-    b3.raw = bytes_push(b3.raw, replace_bytes(b3))
+    b3.raw = bytes_push(b3.raw, replace_bytes(b3_other))
     assert bytes_len(b3.raw) == 3 && (bytes_get(b3.raw, 0) as Int) == 65 && (bytes_get(b3.raw, 1) as Int) == 66 && (bytes_get(b3.raw, 2) as Int) == 67
 
     // 5. Pure read-only self-reference still works identically on both backends:
@@ -341,6 +344,29 @@ pub fn main() Int {
     b1.xs[0] * 1000 + b2.xs[1] * 100 + xs[2] * 10 + ((bytes_get(b3.raw, 0) as Int) - 60)
 }
 "#;
+    // DEF-177 fail-closed control: overlapping inout/block mutation of arg 0 inside arg 1 MUST emit E0820!
+    let bad_alias_src = r#"
+pub record Buf {
+    xs List[Int]
+    raw Bytes
+}
+pub fn replace_buf(inout b Buf) Int {
+    b.xs = [10, 20]
+    7
+}
+pub fn bad_overlap() Int {
+    var b1 = Buf { xs = [1, 2], raw = bytes_new(0) }
+    b1.xs = push(b1.xs, replace_buf(b1))
+    b1.xs[0]
+}
+"#;
+    let bad_rep = taut_verify::check_program(&parse(bad_alias_src).expect("parse bad overlap"));
+    assert!(
+        !bad_rep.ok && bad_rep.diagnostics.iter().any(|d| d.code == "E0820"),
+        "DEF-177: overlapping push(b1.xs, replace_buf(b1)) must fail closed with E0820, got {:?}",
+        bad_rep.diagnostics
+    );
+
     let prog = parse(src).expect("parse consuming push eval-order test");
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);

@@ -552,13 +552,31 @@ impl<'a> AsyncCfgBuilder<'a> {
                     span: sp,
                  id: Default::default() }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+            ExprKind::Block(b) | ExprKind::Unsafe(b) => {
                 match self.lower_block(b, rename) {
                     Some(t) => t,
                     None => Expr {
                         kind: ExprKind::Int(0),
                         span: sp,
                      id: Default::default() },
+                }
+            }
+            ExprKind::Wrapping(b) => {
+                match self.lower_block(b, rename) {
+                    Some(t) => Expr {
+                        kind: ExprKind::Wrapping(Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(t)),
+                            span: sp,
+                        }),
+                        span: sp,
+                        id: expr.id,
+                    },
+                    None => Expr {
+                        kind: ExprKind::Int(0),
+                        span: sp,
+                        id: Default::default(),
+                    },
                 }
             }
             ExprKind::If {

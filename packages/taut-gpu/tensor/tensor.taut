@@ -219,7 +219,7 @@ pub pure fn tensor2d_zeros_f16(
     ensures result.rows == r && result.cols == c && len(result.data) == r * c
 {
     let n = r * c
-    let zero Float16 = 0.0.wrapping_as(Float16)
+    let zero Float16 = 0.0.as!(Float16)
     let data List[Float16] = list_filled(n, zero)
     Tensor2D { rows = r, cols = c, data = data }
 }
@@ -231,7 +231,7 @@ pub pure fn tensor2d_zeros_bf16(
     ensures result.rows == r && result.cols == c && len(result.data) == r * c
 {
     let n = r * c
-    let zero BFloat16 = 0.0.wrapping_as(BFloat16)
+    let zero BFloat16 = 0.0.as!(BFloat16)
     let data List[BFloat16] = list_filled(n, zero)
     Tensor2D { rows = r, cols = c, data = data }
 }
@@ -243,11 +243,11 @@ pub pure fn tensor2d_to_f16(a Tensor2D) Tensor2D[DType = Float16]
     ensures result.rows == a.rows && result.cols == a.cols && len(result.data) == a.rows * a.cols
 {
     let total = a.rows * a.cols
-    let z Float16 = 0.0.wrapping_as(Float16)
+    let z Float16 = 0.0.as!(Float16)
     var out List[Float16] = list_filled(total, z)
     var i = 0
     while i < total invariant len(out) == total {
-        out[i] = a.data[i].wrapping_as(Float16)
+        out[i] = a.data[i].as!(Float16)
         i += 1
     }
     Tensor2D { rows = a.rows, cols = a.cols, data = out }
@@ -299,7 +299,7 @@ pub pure fn nd_tensor_zeros_f16(
 ) NdTensor[DType = Float16]
     ensures len(result.shape) == len(shape) && len(result.data) == total
 {
-    let z Float16 = 0.0.wrapping_as(Float16)
+    let z Float16 = 0.0.as!(Float16)
     let data List[Float16] = list_filled(total, z)
     NdTensor { shape, data }
 }
@@ -479,7 +479,7 @@ pure fn _tg_sin_f64(x Float) Float {
     let two_pi = 6.283185307179586
     let pi = 3.141592653589793
     var t = x
-    let turns = (t / two_pi).wrapping_as(Int)
+    let turns = (t / two_pi).as!(Int)
     t = t - (turns.as(Float)) * two_pi
     if t > pi { t = t - two_pi }
     if t < -pi { t = t + two_pi }

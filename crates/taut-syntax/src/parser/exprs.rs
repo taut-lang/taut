@@ -1369,7 +1369,7 @@ impl<'a> Parser<'a> {
                         span: sspan,
                     },
                     mode: if is_float_ty {
-                        CastMode::Wrapping
+                        CastMode::CheckedTrap
                     } else {
                         CastMode::Proved
                     },
@@ -1418,7 +1418,7 @@ impl<'a> Parser<'a> {
                         version: None,
                         span: sspan,
                     },
-                    mode: CastMode::Wrapping,
+                    mode: CastMode::CheckedTrap,
                 },
                 span: span.merge(sspan),
                 id: Default::default(),

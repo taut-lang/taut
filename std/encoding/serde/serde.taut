@@ -137,7 +137,7 @@ impl Deserialize for {ty} {{
         }
         let float_tys = ["Float32", "Float64"]
         for ty in float_tys {
-            let from_f = if ty == "Float32" { "v.wrapping_as(Float32)" } else { "v.as(Float64)" }
+            let from_f = if ty == "Float32" { "v.as!(Float32)" } else { "v.as(Float64)" }
             discard buf_push_str(h, f"""
 impl Serialize for {ty} {{
     pub pure fn serialize[S Serializer](self, inout s S) {{

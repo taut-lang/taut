@@ -100,7 +100,7 @@ pure fn to_f32_list(xs List[Float]) List[Float32] {
     var out List[Float32] = []
     var i = 0
     while i < len(xs) {
-        out = push(out, xs[i].wrapping_as(Float32))
+        out = push(out, xs[i].as!(Float32))
         i += 1
     }
     out
@@ -113,7 +113,7 @@ pure fn expand_bias_f32(bias List[Float], batch Int, out_dim Int) List[Float32] 
         var c = 0
         while c < out_dim {
             let bv = if c < len(bias) { bias[c] } else { 0.0 }
-            out = push(out, bv.wrapping_as(Float32))
+            out = push(out, bv.as!(Float32))
             c += 1
         }
         r += 1

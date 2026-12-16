@@ -108,7 +108,7 @@ fn graph_try(
     var data List[Float32] = list_filled(count, 0.0)
     var i = 0
     while i < count invariant len(data) == count {
-        data[i] = host[i].wrapping_as(Float32)
+        data[i] = host[i].as!(Float32)
         i += 1
     }
     let completed = if second { status + 2 } else { status }

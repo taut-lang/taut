@@ -52,10 +52,10 @@ pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32],
                 sa[sp + 2] = x[ab + 2]
                 sa[sp + 3] = x[ab + 3]
             } else {
-                sa[sp] = 0.0.wrapping_as(Float16)
-                sa[sp + 1] = 0.0.wrapping_as(Float16)
-                sa[sp + 2] = 0.0.wrapping_as(Float16)
-                sa[sp + 3] = 0.0.wrapping_as(Float16)
+                sa[sp] = 0.0.as!(Float16)
+                sa[sp + 1] = 0.0.as!(Float16)
+                sa[sp + 2] = 0.0.as!(Float16)
+                sa[sp + 3] = 0.0.as!(Float16)
             }
             s += 1
         }
@@ -65,15 +65,15 @@ pub fn k_q8_0_gemm_mma(w List[UInt16], x List[Float16], inout out List[Float32],
             let sc = gpu_u16_bits_to_f16(w[wb].as(Int))
             let u0 = w[wb + 1 + b_q].as(Int)
             let u1 = w[wb + 2 + b_q].as(Int)
-            sb[sbp] = (gpu_u8_to_i8_f32(u0).wrapping_as(Float16)) * sc
-            sb[sbp + 1] = (gpu_u8_to_i8_f32(u0 >> 8).wrapping_as(Float16)) * sc
-            sb[sbp + 2] = (gpu_u8_to_i8_f32(u1).wrapping_as(Float16)) * sc
-            sb[sbp + 3] = (gpu_u8_to_i8_f32(u1 >> 8).wrapping_as(Float16)) * sc
+            sb[sbp] = (gpu_u8_to_i8_f32(u0).as!(Float16)) * sc
+            sb[sbp + 1] = (gpu_u8_to_i8_f32(u0 >> 8).as!(Float16)) * sc
+            sb[sbp + 2] = (gpu_u8_to_i8_f32(u1).as!(Float16)) * sc
+            sb[sbp + 3] = (gpu_u8_to_i8_f32(u1 >> 8).as!(Float16)) * sc
         } else {
-            sb[sbp] = 0.0.wrapping_as(Float16)
-            sb[sbp + 1] = 0.0.wrapping_as(Float16)
-            sb[sbp + 2] = 0.0.wrapping_as(Float16)
-            sb[sbp + 3] = 0.0.wrapping_as(Float16)
+            sb[sbp] = 0.0.as!(Float16)
+            sb[sbp + 1] = 0.0.as!(Float16)
+            sb[sbp + 2] = 0.0.as!(Float16)
+            sb[sbp + 3] = 0.0.as!(Float16)
         }
         gpu_barrier()
 
@@ -173,10 +173,10 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             sa[sap + 2] = x[ab + 2]
             sa[sap + 3] = x[ab + 3]
         } else {
-            sa[sap] = 0.0.wrapping_as(Float16)
-            sa[sap + 1] = 0.0.wrapping_as(Float16)
-            sa[sap + 2] = 0.0.wrapping_as(Float16)
-            sa[sap + 3] = 0.0.wrapping_as(Float16)
+            sa[sap] = 0.0.as!(Float16)
+            sa[sap + 1] = 0.0.as!(Float16)
+            sa[sap + 2] = 0.0.as!(Float16)
+            sa[sap + 3] = 0.0.as!(Float16)
         }
         if nb < n_dim {
             let wb = nb_base + blk * 17
@@ -185,14 +185,14 @@ pub fn k_q8_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             var wi = 0
             while wi < 8 {
                 let u = w[wp + wi].as(Int)
-                sb[sbp + (wi << 1)] = (gpu_u8_to_i8_f32(u).wrapping_as(Float16)) * sc
-                sb[sbp + (wi << 1) + 1] = (gpu_u8_to_i8_f32(u >> 8).wrapping_as(Float16)) * sc
+                sb[sbp + (wi << 1)] = (gpu_u8_to_i8_f32(u).as!(Float16)) * sc
+                sb[sbp + (wi << 1) + 1] = (gpu_u8_to_i8_f32(u >> 8).as!(Float16)) * sc
                 wi += 1
             }
         } else {
             var zi = 0
             while zi < 16 {
-                sb[sbp + zi] = 0.0.wrapping_as(Float16)
+                sb[sbp + zi] = 0.0.as!(Float16)
                 zi += 1
             }
         }
@@ -293,10 +293,10 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             sa[sap + 2] = x[ab + 2]
             sa[sap + 3] = x[ab + 3]
         } else {
-            sa[sap] = 0.0.wrapping_as(Float16)
-            sa[sap + 1] = 0.0.wrapping_as(Float16)
-            sa[sap + 2] = 0.0.wrapping_as(Float16)
-            sa[sap + 3] = 0.0.wrapping_as(Float16)
+            sa[sap] = 0.0.as!(Float16)
+            sa[sap + 1] = 0.0.as!(Float16)
+            sa[sap + 2] = 0.0.as!(Float16)
+            sa[sap + 3] = 0.0.as!(Float16)
         }
         if nb < n_dim {
             let wb = nb_base + blk * 9
@@ -317,8 +317,8 @@ pub fn k_q4_0_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
         } else {
             var zi = 0
             while zi < 8 {
-                sb[sb_lo + zi] = 0.0.wrapping_as(Float16)
-                sb[sb_hi + zi] = 0.0.wrapping_as(Float16)
+                sb[sb_lo + zi] = 0.0.as!(Float16)
+                sb[sb_hi + zi] = 0.0.as!(Float16)
                 zi += 1
             }
         }
@@ -417,10 +417,10 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
             sa[sap + 2] = x[ab + 2]
             sa[sap + 3] = x[ab + 3]
         } else {
-            sa[sap] = 0.0.wrapping_as(Float16)
-            sa[sap + 1] = 0.0.wrapping_as(Float16)
-            sa[sap + 2] = 0.0.wrapping_as(Float16)
-            sa[sap + 3] = 0.0.wrapping_as(Float16)
+            sa[sap] = 0.0.as!(Float16)
+            sa[sap + 1] = 0.0.as!(Float16)
+            sa[sap + 2] = 0.0.as!(Float16)
+            sa[sap + 3] = 0.0.as!(Float16)
         }
         if nb < n_dim {
             let wb = nb_base + blk * 10
@@ -442,8 +442,8 @@ pub fn k_q4_1_gemm_batch_mma(w List[UInt16], x List[Float16], inout out List[Flo
         } else {
             var zi = 0
             while zi < 8 {
-                sb[sb_lo + zi] = 0.0.wrapping_as(Float16)
-                sb[sb_hi + zi] = 0.0.wrapping_as(Float16)
+                sb[sb_lo + zi] = 0.0.as!(Float16)
+                sb[sb_hi + zi] = 0.0.as!(Float16)
                 zi += 1
             }
         }

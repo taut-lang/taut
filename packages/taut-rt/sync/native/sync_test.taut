@@ -145,7 +145,7 @@ fn test_posix_pipe_reactor(rx RtReactor) {
 
     var payload Int = 0x6968
     testing.assert_eq_int(
-        unsafe { write(wfd.as(Int32), mut_ptr_of(payload).as(Ptr[UInt8]), 2.as(USize)).as(Int) },
+        unsafe { write(wfd.as!(Int32), mut_ptr_of(payload).as(Ptr[UInt8]), 2.as(USize)).as(Int) },
         2,
         "pipe write"
     )
@@ -162,8 +162,8 @@ fn test_posix_pipe_reactor(rx RtReactor) {
     testing.assert_eq_int(rx.fd_state(rfd).tag().as(Int), ReactorFdState.Closed.tag().as(Int), "fd closed")
 
     unsafe {
-        discard close(rfd.raw().as(Int32))
-        discard close(wfd.as(Int32))
+        discard close(rfd.raw().as!(Int32))
+        discard close(wfd.as!(Int32))
     }
 }
 

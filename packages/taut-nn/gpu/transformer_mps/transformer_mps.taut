@@ -85,7 +85,7 @@ pub fn tf_rmsnorm_f16(
         while j < d_model {
             let xv Float32 = x[base + j].as(Float32)
             let wv Float32 = weight[j].as(Float32)
-            out[base + j] = (xv * inv * wv).wrapping_as(Float16)
+            out[base + j] = (xv * inv * wv).as!(Float16)
             j += 1
         }
     }
@@ -118,8 +118,8 @@ pub fn tf_rope_f16(
         let idx0 = (t * n_h + h) * d_head + 2 * pair
         let x0 Float32 = x[idx0].as(Float32)
         let x1 Float32 = x[idx0 + 1].as(Float32)
-        x[idx0] = (x0 * c - x1 * s).wrapping_as(Float16)
-        x[idx0 + 1] = (x0 * s + x1 * c).wrapping_as(Float16)
+        x[idx0] = (x0 * c - x1 * s).as!(Float16)
+        x[idx0 + 1] = (x0 * s + x1 * c).as!(Float16)
     }
 }
 
@@ -188,7 +188,7 @@ pub fn tf_causal_mask_f16(
         let rem = tid / max_seq
         let q_pos = rem % seq_len
         if k_pos > start_pos + q_pos {
-            scores[tid] = (-10000.0).wrapping_as(Float16)
+            scores[tid] = (-10000.0).as!(Float16)
         }
     }
 }
@@ -228,7 +228,7 @@ pub fn tf_swiglu_f16(
         let g Float32 = gate[tid].as(Float32)
         let u Float32 = up[tid].as(Float32)
         let silu Float32 = g / (1.0 + gpu_exp(-g))
-        out[tid] = (silu * u).wrapping_as(Float16)
+        out[tid] = (silu * u).as!(Float16)
     }
 }
 
@@ -244,7 +244,7 @@ pub fn tf_residual_add_f16(
     if tid < total {
         let a Float32 = x[tid].as(Float32)
         let b Float32 = delta[tid].as(Float32)
-        x[tid] = (a + b).wrapping_as(Float16)
+        x[tid] = (a + b).as!(Float16)
     }
 }
 
@@ -253,19 +253,19 @@ pub fn tf_residual_add_f16(
 // =========================================================================
 
 pure fn tf_init_f16_vec(n Int, seed Int, scale Float) List[Float16] {
-    var out List[Float16] = list_filled(n, 0.0.wrapping_as(Float16))
+    var out List[Float16] = list_filled(n, 0.0.as!(Float16))
     var i = 0
     while i < n {
         let h = ((seed * 1103515245 + i * 2654435761 + 1013904223) % 20001) - 10000
         let v = ((h.as(Float)) / 10000.0) * scale
-        out[i] = v.wrapping_as(Float16)
+        out[i] = v.as!(Float16)
         i += 1
     }
     out
 }
 
 pure fn tf_init_ones_f16(n Int) List[Float16] {
-    list_filled(n, 1.0.wrapping_as(Float16))
+    list_filled(n, 1.0.as!(Float16))
 }
 
 pub record TransformerWeightsF16 {
@@ -785,7 +785,7 @@ impl MpsTransformer {
 
         // Read back the last token's logits `[vocab_size]` (2B FP16)
         let last_off = (seq_len - 1) * c.vocab_size * 2
-        var logits List[Float16] = list_filled(c.vocab_size, 0.0.wrapping_as(Float16))
+        var logits List[Float16] = list_filled(c.vocab_size, 0.0.as!(Float16))
         mps.mps_download_f16_at(self.b_logits.handle, last_off, logits)
         logits
     }

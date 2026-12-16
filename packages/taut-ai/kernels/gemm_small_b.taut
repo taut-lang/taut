@@ -32,8 +32,8 @@ pub fn k_q4_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
         let qoff = sub << 2
         let uoff = 1 + (sub << 1)
         let xoff = (blk_off << 5) + qoff
-        let inv16 = 0.0625.wrapping_as(Float16)
-        let neg8 = (-8.0).wrapping_as(Float16)
+        let inv16 = 0.0625.as!(Float16)
+        let neg8 = (-8.0).as!(Float16)
 
         var a0 Float32 = 0.0
         var a1 Float32 = 0.0
@@ -57,10 +57,10 @@ pub fn k_q4_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
                     sx[sp + 2] = x[xp + 2]
                     sx[sp + 3] = x[xp + 3]
                 } else {
-                    sx[sp] = 0.0.wrapping_as(Float16)
-                    sx[sp + 1] = 0.0.wrapping_as(Float16)
-                    sx[sp + 2] = 0.0.wrapping_as(Float16)
-                    sx[sp + 3] = 0.0.wrapping_as(Float16)
+                    sx[sp] = 0.0.as!(Float16)
+                    sx[sp + 1] = 0.0.as!(Float16)
+                    sx[sp + 2] = 0.0.as!(Float16)
+                    sx[sp + 3] = 0.0.as!(Float16)
                 }
                 t += 4
             }
@@ -214,7 +214,7 @@ pub fn k_q4_1_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
         let qoff = sub << 2
         let uoff = 2 + (sub << 1)
         let xoff = (blk_off << 5) + qoff
-        let inv16 = 0.0625.wrapping_as(Float16)
+        let inv16 = 0.0625.as!(Float16)
 
         var a0 Float32 = 0.0
         var a1 Float32 = 0.0
@@ -238,10 +238,10 @@ pub fn k_q4_1_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
                     sx[sp + 2] = x[xp + 2]
                     sx[sp + 3] = x[xp + 3]
                 } else {
-                    sx[sp] = 0.0.wrapping_as(Float16)
-                    sx[sp + 1] = 0.0.wrapping_as(Float16)
-                    sx[sp + 2] = 0.0.wrapping_as(Float16)
-                    sx[sp + 3] = 0.0.wrapping_as(Float16)
+                    sx[sp] = 0.0.as!(Float16)
+                    sx[sp + 1] = 0.0.as!(Float16)
+                    sx[sp + 2] = 0.0.as!(Float16)
+                    sx[sp + 3] = 0.0.as!(Float16)
                 }
                 t += 4
             }
@@ -418,10 +418,10 @@ pub fn k_q8_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
                     sx[sp + 2] = x[xp + 2]
                     sx[sp + 3] = x[xp + 3]
                 } else {
-                    sx[sp] = 0.0.wrapping_as(Float16)
-                    sx[sp + 1] = 0.0.wrapping_as(Float16)
-                    sx[sp + 2] = 0.0.wrapping_as(Float16)
-                    sx[sp + 3] = 0.0.wrapping_as(Float16)
+                    sx[sp] = 0.0.as!(Float16)
+                    sx[sp + 1] = 0.0.as!(Float16)
+                    sx[sp + 2] = 0.0.as!(Float16)
+                    sx[sp + 3] = 0.0.as!(Float16)
                 }
                 t += 4
             }
@@ -435,14 +435,14 @@ pub fn k_q8_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
                 let u1 = w[bp + uoff + 1].as(Int)
                 let u2 = w[bp + uoff + 2].as(Int)
                 let u3 = w[bp + uoff + 3].as(Int)
-                let w0 = (gpu_u8_to_i8_f32(u0).wrapping_as(Float16)) * hd
-                let w1 = (gpu_u8_to_i8_f32(u0 >> 8).wrapping_as(Float16)) * hd
-                let w2 = (gpu_u8_to_i8_f32(u1).wrapping_as(Float16)) * hd
-                let w3 = (gpu_u8_to_i8_f32(u1 >> 8).wrapping_as(Float16)) * hd
-                let w4 = (gpu_u8_to_i8_f32(u2).wrapping_as(Float16)) * hd
-                let w5 = (gpu_u8_to_i8_f32(u2 >> 8).wrapping_as(Float16)) * hd
-                let w6 = (gpu_u8_to_i8_f32(u3).wrapping_as(Float16)) * hd
-                let w7 = (gpu_u8_to_i8_f32(u3 >> 8).wrapping_as(Float16)) * hd
+                let w0 = (gpu_u8_to_i8_f32(u0).as!(Float16)) * hd
+                let w1 = (gpu_u8_to_i8_f32(u0 >> 8).as!(Float16)) * hd
+                let w2 = (gpu_u8_to_i8_f32(u1).as!(Float16)) * hd
+                let w3 = (gpu_u8_to_i8_f32(u1 >> 8).as!(Float16)) * hd
+                let w4 = (gpu_u8_to_i8_f32(u2).as!(Float16)) * hd
+                let w5 = (gpu_u8_to_i8_f32(u2 >> 8).as!(Float16)) * hd
+                let w6 = (gpu_u8_to_i8_f32(u3).as!(Float16)) * hd
+                let w7 = (gpu_u8_to_i8_f32(u3 >> 8).as!(Float16)) * hd
 
                 let s0 = (w0 * sx[xoff] + w1 * sx[xoff + 1]) + (w2 * sx[xoff + 2] + w3 * sx[xoff + 3]) + (w4 * sx[xoff + 4] + w5 * sx[xoff + 5]) + (w6 * sx[xoff + 6] + w7 * sx[xoff + 7])
                 a0 = a0 + (s0.as(Float32))

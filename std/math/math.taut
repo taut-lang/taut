@@ -303,7 +303,7 @@ pub pure fn floor(x Float) Float {
     if !is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0 {
         return x
     }
-    let t = (x.wrapping_as(Int))
+    let t = (x.as!(Int))
     let tf = (t.as(Float))
     if x < tf { tf - 1.0 } else { tf }
 }
@@ -318,7 +318,7 @@ pub pure fn ceil(x Float) Float {
     if !is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0 {
         return x
     }
-    let t = (x.wrapping_as(Int))
+    let t = (x.as!(Int))
     let tf = (t.as(Float))
     if x > tf { tf + 1.0 } else { tf }
 }
@@ -333,7 +333,7 @@ pub pure fn round(x Float) Float {
     if !is_finite(x) || x >= 4503599627370496.0 || x <= -4503599627370496.0 {
         return x
     }
-    let t = (x.wrapping_as(Int))
+    let t = (x.as!(Int))
     let tf = (t.as(Float))
     let frac = x - tf
     if x >= 0.0 {

@@ -139,18 +139,18 @@ pure fn push_quad(
     r Float, g Float, b Float, a Float,
     rad Float, bw Float, br Float, bg Float,
 ) {
-    buf = push(buf, x.wrapping_as(Float32))
-    buf = push(buf, y.wrapping_as(Float32))
-    buf = push(buf, w.wrapping_as(Float32))
-    buf = push(buf, h.wrapping_as(Float32))
-    buf = push(buf, r.wrapping_as(Float32))
-    buf = push(buf, g.wrapping_as(Float32))
-    buf = push(buf, b.wrapping_as(Float32))
-    buf = push(buf, a.wrapping_as(Float32))
-    buf = push(buf, rad.wrapping_as(Float32))
-    buf = push(buf, bw.wrapping_as(Float32))
-    buf = push(buf, br.wrapping_as(Float32))
-    buf = push(buf, bg.wrapping_as(Float32))
+    buf = push(buf, x.as!(Float32))
+    buf = push(buf, y.as!(Float32))
+    buf = push(buf, w.as!(Float32))
+    buf = push(buf, h.as!(Float32))
+    buf = push(buf, r.as!(Float32))
+    buf = push(buf, g.as!(Float32))
+    buf = push(buf, b.as!(Float32))
+    buf = push(buf, a.as!(Float32))
+    buf = push(buf, rad.as!(Float32))
+    buf = push(buf, bw.as!(Float32))
+    buf = push(buf, br.as!(Float32))
+    buf = push(buf, bg.as!(Float32))
 }
 
 pure fn hit_rect(px Int, py Int, rx Int, ry Int, rw Int, rh Int) Bool {
@@ -167,7 +167,7 @@ pure fn pack_u32_le(v0 Int, v1 Int, v2 Int, v3 Int) Bytes {
 }
 
 pure fn fmt_usd(v Float) Text {
-    let n = ((v + 0.5).wrapping_as(Int))
+    let n = ((v + 0.5).as!(Int))
     let neg = n < 0
     let a = if neg { 0 - n } else { n }
     let thou = a / 1000
@@ -182,7 +182,7 @@ pure fn fmt_usd(v Float) Text {
 }
 
 pure fn fmt_pct(pct Float) Text {
-    let scaled = ((pct * 10.0 + (if pct >= 0.0 { 0.5 } else { -0.5 })).wrapping_as(Int))
+    let scaled = ((pct * 10.0 + (if pct >= 0.0 { 0.5 } else { -0.5 })).as!(Int))
     let neg = scaled < 0
     let a = if neg { 0 - scaled } else { scaled }
     let whole = a / 10
@@ -330,7 +330,7 @@ fn run_gpu_grid_sweep(candles List[Candle], gpu_ready Bool) GridSweepResult {
     var closes List[Float32] = []
     var i = 0
     while i < len(candles) {
-        closes = push(closes, candles[i].close.wrapping_as(Float32))
+        closes = push(closes, candles[i].close.as!(Float32))
         i += 1
     }
     var out_f32 List[Float32] = List.filled(100, 0.0)
@@ -761,9 +761,9 @@ fn render_quant_frame(
         let sig = bt.signals[si]
         if sig != 0 {
             let c = candles[si]
-            let cx = (((plot_x.as(Float)) + ((si.as(Float)) + 0.5) * step_f).wrapping_as(Int))
-            let hi_y = ((plot_yf + ((max_p - c.high) / p_span) * candle_hf).wrapping_as(Int))
-            let lo_y = ((plot_yf + ((max_p - c.low) / p_span) * candle_hf).wrapping_as(Int))
+            let cx = (((plot_x.as(Float)) + ((si.as(Float)) + 0.5) * step_f).as!(Int))
+            let hi_y = ((plot_yf + ((max_p - c.high) / p_span) * candle_hf).as!(Int))
+            let lo_y = ((plot_yf + ((max_p - c.low) / p_span) * candle_hf).as!(Int))
             if sig == 1 {
                 let by = if lo_y + 4 < plot_y + plot_h - 16 { lo_y + 4 } else { plot_y + plot_h - 16 }
                 window.win_draw_text("B", cx - 3, by - 1, 10, true, 10, 20, 20)

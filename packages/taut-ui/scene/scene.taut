@@ -64,18 +64,18 @@ pure fn make_quad(
     radius Float, border_w Float, br Float, bg Float,
 ) SceneQuad {
     SceneQuad {
-        x = x.wrapping_as(Float32),
-        y = y.wrapping_as(Float32),
-        w = w.wrapping_as(Float32),
-        h = h.wrapping_as(Float32),
-        r = r.wrapping_as(Float32),
-        g = g.wrapping_as(Float32),
-        b = b.wrapping_as(Float32),
-        a = a.wrapping_as(Float32),
-        radius = radius.wrapping_as(Float32),
-        border_w = border_w.wrapping_as(Float32),
-        br = br.wrapping_as(Float32),
-        bg = bg.wrapping_as(Float32),
+        x = x.as!(Float32),
+        y = y.as!(Float32),
+        w = w.as!(Float32),
+        h = h.as!(Float32),
+        r = r.as!(Float32),
+        g = g.as!(Float32),
+        b = b.as!(Float32),
+        a = a.as!(Float32),
+        radius = radius.as!(Float32),
+        border_w = border_w.as!(Float32),
+        br = br.as!(Float32),
+        bg = bg.as!(Float32),
     }
 }
 
@@ -179,10 +179,10 @@ pub pure fn scene_clip_quads(scene SceneGraph, clip ClipRect) SceneGraph {
         if x2 > x1 && y2 > y1 {
             out = push(out, SceneQuad {
                     ..q,
-                    x = x1.wrapping_as(Float32),
-                    y = y1.wrapping_as(Float32),
-                    w = (x2 - x1).wrapping_as(Float32),
-                    h = (y2 - y1).wrapping_as(Float32)
+                    x = x1.as!(Float32),
+                    y = y1.as!(Float32),
+                    w = (x2 - x1).as!(Float32),
+                    h = (y2 - y1).as!(Float32)
             })
         }
         i += 1

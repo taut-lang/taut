@@ -148,7 +148,7 @@ pub fn main() Int {
     let f2 Float32 = 2.25
     let f3 Float32 = f1 + f2
     assert f3 == 3.75
-    assert (f3.wrapping_as(Int32)) == 3
+    assert (f3.as!(Int32)) == 3
     assert ((f3.as(Float64)) > 3.7 && (f3.as(Float64)) < 3.8)
     let f32_str = Text.from_f32(f3)
     assert f32_str == "3.75"

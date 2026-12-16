@@ -59,7 +59,7 @@ pub fn quant_simd_signal_score(p0 Float, p1 Float, p2 Float, p3 Float) Int {
     let bars = Float64x4.new(p0, p1, p2, p3)
     let weights = Float64x4.new(0.10, 0.20, 0.30, 0.40)
     let score = bars.dot(weights)
-    (score * 100.0).wrapping_as(Int)
+    (score * 100.0).as!(Int)
 }
 
 /// Verified deterministic trend-following backtest over `n` synthetic bars (zero negative cash!).

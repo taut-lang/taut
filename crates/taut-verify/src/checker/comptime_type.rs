@@ -329,35 +329,80 @@ impl CheckerCtx {
                         return Some(bad);
                     }
                 }
-                let is_pure_call = match &callee.kind {
-                    ExprKind::Ident(fname) => self
-                        .defs
-                        .all_fns
-                        .get(fname)
-                        .is_some_and(|f| {
-                            (f.is_pure || self.defs.inferred_pure_fns.contains(fname))
-                                && !f.is_async
-                                && !f.params.iter().any(|p| p.is_inout)
-                        }),
-                    ExprKind::Field { target, field } => {
-                        if let Some(bad) = self.find_impure_subexpr(target, var_types) {
-                            return Some(bad);
+                let is_pure_decl = |f: &FnDecl, check_inferred: bool| -> bool {
+                    (f.is_pure
+                        || (check_inferred && self.defs.inferred_pure_fns.contains(&f.name)))
+                        && !f.is_async
+                        && !f.params.iter().any(|p| p.is_inout)
+                };
+                let (base_callee, explicit_targs) = match &callee.kind {
+                    ExprKind::GenericInst { expr: inner, type_args } => (inner.as_ref(), type_args.as_slice()),
+                    _ => (callee.as_ref(), &[][..]),
+                };
+                let is_pure_call = match &base_callee.kind {
+                    ExprKind::Ident(fname) => {
+                        if let Some(res) = self.resolve_fn_overload(
+                            fname,
+                            explicit_targs,
+                            args,
+                            var_types,
+                            base_callee.span,
+                            expr.span,
+                        ) {
+                            res.is_ok_and(|f| is_pure_decl(&f, true))
+                        } else {
+                            self.defs
+                                .all_fns
+                                .get(fname)
+                                .is_some_and(|f| is_pure_decl(f, true))
                         }
+                    }
+                    ExprKind::Field { target, field } => {
                         if unwrap_dot_type_expr(target).is_some() && field == "offset_of" {
+                            if let Some(bad) = self.find_impure_subexpr(target, var_types) {
+                                return Some(bad);
+                            }
                             true
                         } else {
-                            let recv_ty = self.resolve_base_type(&self.infer_expr_type(target, var_types));
-                            let rhead = type_head_name(&recv_ty);
-                            self.defs
-                                .inherent_methods
-                                .get(&(rhead, field.clone()))
-                                .is_some_and(|ms| {
-                                    ms.iter().any(|m| {
-                                        m.is_pure
-                                            && !m.is_async
-                                            && !m.params.iter().any(|p| p.is_inout)
-                                    })
-                                })
+                            let is_type_target = matches!(
+                                &target.kind,
+                                ExprKind::Ident(tn)
+                                    if !var_types.contains_key(tn)
+                                        && !self.defs.consts.contains_key(tn)
+                                        && (self.defs.records.contains_key(tn)
+                                            || self.defs.enums.contains_key(tn)
+                                            || self.defs.type_aliases.contains_key(tn)
+                                            || ScalarKind::from_name(tn).is_some()
+                                            || matches!(tn.as_str(), "Bool" | "Text" | "Bytes" | "List" | "Option" | "Result"))
+                            );
+                            if is_type_target {
+                                let ExprKind::Ident(tn) = &target.kind else {
+                                    unreachable!()
+                                };
+                                self.resolve_assoc_method_overload(
+                                    tn,
+                                    field,
+                                    explicit_targs,
+                                    args,
+                                    var_types,
+                                    expr.span,
+                                )
+                                .is_some_and(|res| res.is_ok_and(|m| is_pure_decl(&m, false)))
+                            } else {
+                                if let Some(bad) = self.find_impure_subexpr(target, var_types) {
+                                    return Some(bad);
+                                }
+                                let recv_ty = self.infer_expr_type(target, var_types);
+                                self.resolve_method_overload(
+                                    &recv_ty,
+                                    field,
+                                    explicit_targs,
+                                    args,
+                                    var_types,
+                                    expr.span,
+                                )
+                                .is_some_and(|res| res.is_ok_and(|m| is_pure_decl(&m, false)))
+                            }
                         }
                     }
                     _ => false,
@@ -652,8 +697,35 @@ impl CheckerCtx {
         true
     }
 
+    /// Normalizes a `UInt64` source interval for checked/fallible cast range proofs so an
+    /// unconstrained signed `FULL_I64` / `TOP` / negative interval never falsely proves
+    /// `UInt64 -> Int64` infallible.
+    pub(super) fn normalize_u64_cast_abs_int(mut abs: AbsInt, src_sk: ScalarKind) -> AbsInt {
+        if src_sk == ScalarKind::U64 {
+            if abs.interval == Interval::FULL_I64 || abs.interval == Interval::TOP {
+                abs = AbsInt::from_interval(Interval {
+                    min: 0,
+                    max: u64::MAX as i128,
+                });
+            } else if abs.interval.min < 0 {
+                if abs.interval.min == abs.interval.max
+                    && let Ok(raw_i64) = i64::try_from(abs.interval.min)
+                {
+                    let u = raw_i64 as u64 as i128;
+                    abs = AbsInt::from_interval(Interval { min: u, max: u });
+                } else {
+                    abs = AbsInt::from_interval(Interval {
+                        min: 0,
+                        max: u64::MAX as i128,
+                    });
+                }
+            }
+        }
+        abs
+    }
+
     /// Evaluates `.type.{size, align, offset_of}` for an expression inside contracts / L0 / SMT,
-    /// using recorded `comptime_type_props` first and falling back to `LayoutEngine` + `var_types`.
+    /// checking the active generic type-parameter guard BEFORE any layout folding.
     pub(super) fn eval_comptime_type_int_in_scope(
         &self,
         expr: &Expr,
@@ -663,9 +735,6 @@ impl CheckerCtx {
             && let Some(ComptimeTypePropVal::Int(n)) = self.acc.hir.comptime_type_props.get(&expr.id)
         {
             return Some(*n);
-        }
-        if let Some(n) = eval_const_comptime_type_int(expr, &self.defs.layout) {
-            return Some(n);
         }
         match &expr.kind {
             ExprKind::Field { target, field }
@@ -779,19 +848,34 @@ impl CheckerCtx {
         }
     }
 
-    /// Returns `true` iff `expr` is a statically proved exact finite integer float literal in `[lo, hi]`.
-    pub(super) fn is_exact_const_float_in_int_range(&self, expr: &Expr, lo: i128, hi: i128) -> bool {
-        let val_opt = match &expr.kind {
-            ExprKind::Float(v) => Some(*v),
+    /// Evaluates a constant float expression faithfully through IEEE-754 intermediate casts
+    /// (failing closed on NaN/Inf or F16/BF16 intermediate casts that could round).
+    fn eval_const_exact_float_val(&self, expr: &Expr) -> Option<f64> {
+        match &expr.kind {
+            ExprKind::Float(v) => v.is_finite().then_some(*v),
             ExprKind::Unary { op: UnOp::Neg, expr: inner } => {
-                if let ExprKind::Float(v) = inner.kind { Some(-v) } else { None }
+                self.eval_const_exact_float_val(inner).map(|v| -v)
             }
-            ExprKind::Cast { expr: inner, .. } => {
-                if let ExprKind::Float(v) = inner.kind { Some(v) } else { None }
+            ExprKind::Cast { expr: inner, ty, .. } => {
+                let v = self.eval_const_exact_float_val(inner)?;
+                let dst = self.resolve_base_type(ty);
+                let sk = self.scalar_kind_of_ty(&dst)?;
+                match sk {
+                    ScalarKind::F64 => Some(v),
+                    ScalarKind::F32 => {
+                        let rounded = (v as f32) as f64;
+                        rounded.is_finite().then_some(rounded)
+                    }
+                    _ => None,
+                }
             }
             _ => None,
-        };
-        if let Some(v) = val_opt
+        }
+    }
+
+    /// Returns `true` iff `expr` is a statically proved exact finite integer float literal in `[lo, hi]`.
+    pub(super) fn is_exact_const_float_in_int_range(&self, expr: &Expr, lo: i128, hi: i128) -> bool {
+        if let Some(v) = self.eval_const_exact_float_val(expr)
             && v.is_finite()
             && v.fract() == 0.0
             && v >= (lo as f64)
@@ -805,17 +889,9 @@ impl CheckerCtx {
 
     /// Returns `true` iff `expr` is a float literal representable losslessly in `dst_sk`.
     pub(super) fn is_exact_const_float_narrowing(&self, expr: &Expr, dst_sk: ScalarKind) -> bool {
-        let val_opt = match &expr.kind {
-            ExprKind::Float(v) => Some(*v),
-            ExprKind::Unary { op: UnOp::Neg, expr: inner } => {
-                if let ExprKind::Float(v) = inner.kind { Some(-v) } else { None }
-            }
-            _ => None,
+        let Some(v) = self.eval_const_exact_float_val(expr) else {
+            return false;
         };
-        let Some(v) = val_opt else { return false };
-        if !v.is_finite() {
-            return true;
-        }
         match dst_sk {
             ScalarKind::F32 => ((v as f32) as f64) == v,
             _ => false,

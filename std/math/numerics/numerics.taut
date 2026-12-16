@@ -218,7 +218,7 @@ pub pure fn matmul_f32_contract(
                         acc = acc + av * bv
                         t += 1
                     }
-                    out[r * n + c] = acc.wrapping_as(Float32)
+                    out[r * n + c] = acc.as!(Float32)
                 }
             }
             c += 1

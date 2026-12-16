@@ -58,7 +58,7 @@ pub pure fn nn_exp(x Float) Float {
     let ln2 = 0.6931471805599453
     let inv_ln2 = 1.4426950408889634
     let kf = xc * inv_ln2
-    let k = if kf >= 0.0 { ((kf + 0.5).wrapping_as(Int)) } else { ((kf - 0.5).wrapping_as(Int)) }
+    let k = if kf >= 0.0 { ((kf + 0.5).as!(Int)) } else { ((kf - 0.5).as!(Int)) }
     let r = xc - (k.as(Float)) * ln2
     // Degree-10 Horner Taylor polynomial on |r| <= 0.347 (accuracy < 1e-13)
     var p = 1.0 + r / 10.0

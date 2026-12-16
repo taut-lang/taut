@@ -1170,21 +1170,18 @@ impl CheckerCtx {
                             taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some()
                         })
                 );
-                let dyn_src_ok = match &dst_ty {
-                    TypeExpr::Dyn { interface, .. } => {
-                        matches!(&src_ty, TypeExpr::Dyn { interface: si, .. } if si == interface)
-                            || self.type_implements(&src_ty, interface)
-                    }
-                    _ => false,
+                let cast_valid = if let TypeExpr::Dyn { interface, .. } = &dst_ty {
+                    matches!(&src_ty, TypeExpr::Dyn { interface: si, .. } if si == interface)
+                        || self.type_implements(&src_ty, interface)
+                } else {
+                    let src_ok = self.scalar_kind_of_ty(&src_ty).is_some()
+                        || src_is_repr_int_enum
+                        || matches!(&src_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.defs.bitfields.contains_key(name));
+                    let dst_ok = self.scalar_kind_of_ty(&dst_ty).is_some()
+                        || matches!(&dst_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.defs.bitfields.contains_key(name));
+                    src_ok && dst_ok
                 };
-                let src_ok = self.scalar_kind_of_ty(&src_ty).is_some()
-                    || src_is_repr_int_enum
-                    || dyn_src_ok
-                    || matches!(&src_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.defs.bitfields.contains_key(name));
-                let dst_ok = self.scalar_kind_of_ty(&dst_ty).is_some()
-                    || matches!(&dst_ty, TypeExpr::Dyn { .. })
-                    || matches!(&dst_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.defs.bitfields.contains_key(name));
-                if !src_ok || !dst_ok {
+                if !cast_valid {
                     self.acc.diagnostics.push(Diagnostic {
                         code: "E0205".into(),
                         message: format!(
@@ -1194,6 +1191,27 @@ impl CheckerCtx {
                         ),
                         span: expr.span,
                         notes: vec!["cast supports scalar, pointer, bool, refined alias, dyn Trait, and bitfield types".into()],
+                        counterexample: BTreeMap::new(),
+                    });
+                } else if *mode == CastMode::Wrapping
+                    && !(self.scalar_kind_of_ty(&src_ty).is_some_and(|s| s.is_int())
+                        && self.scalar_kind_of_ty(&dst_ty).is_some_and(|s| s.is_int()))
+                {
+                    self.acc.diagnostics.push(Diagnostic {
+                        code: "E0413".into(),
+                        message: format!(
+                            "`.wrapping_as({})` is only valid for two's-complement integer conversions (got `{}` -> `{}`)",
+                            ty.display_name(),
+                            src_ty.display_name(),
+                            dst_ty.display_name()
+                        ),
+                        span: expr.span,
+                        notes: vec![format!(
+                            "for non-integer or floating-point conversions, use `.as({})` (proved lossless), `.as?({})` (safe Option), or `.as!({})` (explicit lossy / runtime-checked conversion)",
+                            ty.display_name(),
+                            ty.display_name(),
+                            ty.display_name()
+                        )],
                         counterexample: BTreeMap::new(),
                     });
                 } else if let TypeExpr::Named { name: dst_name, .. } = ty {
@@ -1258,8 +1276,12 @@ impl CheckerCtx {
                                 }
                             }
                         }
-                    } else if eff_wrapping {
-                        // Explicit bit-truncating / reinterpreting cast (`x.wrapping_as(T)` or inside `wrapping { ... }`).
+                    } else if eff_wrapping
+                        && self.scalar_kind_of_ty(&src_ty).is_some_and(|s| s.is_int())
+                        && self.scalar_kind_of_ty(&dst_ty).is_some_and(|s| s.is_int())
+                    {
+                        // Explicit two's-complement integer bit-truncating / reinterpreting cast
+                        // (`x.wrapping_as(T)` or integer cast inside `wrapping { ... }`).
                         if expr.id.is_valid() {
                             self.acc.hir.wrapping_arith_nodes.insert(expr.id);
                         }
@@ -1286,28 +1308,7 @@ impl CheckerCtx {
                                         let u = n as u64 as i128;
                                         abs = AbsInt::from_interval(Interval { min: u, max: u });
                                     }
-                                    if src_sk == ScalarKind::U64 {
-                                        if abs.interval == Interval::FULL_I64
-                                            || abs.interval == Interval::TOP
-                                        {
-                                            abs = AbsInt::from_interval(Interval {
-                                                min: 0,
-                                                max: u64::MAX as i128,
-                                            });
-                                        } else if abs.interval.min < 0 {
-                                            if abs.interval.min == abs.interval.max
-                                                && let Ok(raw_i64) = i64::try_from(abs.interval.min)
-                                            {
-                                                let u = raw_i64 as u64 as i128;
-                                                abs = AbsInt::from_interval(Interval { min: u, max: u });
-                                            } else {
-                                                abs = AbsInt::from_interval(Interval {
-                                                    min: 0,
-                                                    max: u64::MAX as i128,
-                                                });
-                                            }
-                                        }
-                                    }
+                                    abs = Self::normalize_u64_cast_abs_int(abs, src_sk);
                                     if abs.interval.min >= lo && abs.interval.max <= hi {
                                         self.record_infallible_cast(expr.id, ty_dep);
                                         if let (Ok(alo), Ok(ahi), Ok(rlo), Ok(rhi)) = (
@@ -1468,7 +1469,10 @@ impl CheckerCtx {
                     && dst_sk.is_int()
                     && let (Some(lo), Some(hi)) = (dst_sk.min_i128(), dst_sk.max_i128())
                 {
-                    let abs = self.eval_checked_expr_abs_int(inner, env);
+                    let abs = Self::normalize_u64_cast_abs_int(
+                        self.eval_checked_expr_abs_int(inner, env),
+                        src_sk,
+                    );
                     if abs.interval.min >= lo && abs.interval.max <= hi {
                         self.record_infallible_cast(expr.id, ty_dep);
                     }
@@ -1532,6 +1536,29 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
+                if let Some(tp) = extract_access_path(target) {
+                    let mut nested_muts = Vec::new();
+                    let empty_shadowed = BTreeSet::new();
+                    self.collect_nested_inout_mutations_expr(index, &empty_shadowed, &mut nested_muts);
+                    for (mp, mspan, mdesc) in nested_muts {
+                        if access_paths_overlap(&tp, &mp) {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0820".into(),
+                                message: format!(
+                                    "Law of Exclusivity violation in index expression: index mutates `{}` via {} while `{}` is borrowed",
+                                    mp.join("."),
+                                    mdesc,
+                                    tp.join(".")
+                                ),
+                                span: mspan,
+                                notes: vec![
+                                    "evaluate the mutating index expression into a separate `let` binding before indexing".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                    }
+                }
                 let raw_tty = self.infer_expr_type(target, var_types);
                 self.record_semantic_expr_end_type(target.span, &raw_tty);
                 let tty = self.resolve_base_type(&raw_tty);

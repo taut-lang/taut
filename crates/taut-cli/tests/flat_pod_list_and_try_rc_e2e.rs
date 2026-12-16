@@ -919,12 +919,58 @@ fn main() {
 
 #[test]
 fn nested_inout_receiver_cow_eval_order_all_backends() {
-    // Regression test for `DEF-18`: nested `inout` receiver calls such as
-    // `st.fb.push_and_return(st.fb.push_and_return(10) + 1)` when `st` is shared (`rc == 2`)
-    // MUST evaluate value arguments BEFORE snapshotting the outer `inout` receiver/field place,
-    // so CoW reallocation during argument evaluation is NEVER overwritten by a stale pointer.
+    // Regression test for `DEF-177` (Law of Exclusivity `E0820`) + `DEF-18` (CoW shared receiver):
+    // 1. Overlapping nested `inout` calls (`st.fb.push_and_return(st.fb.push_and_return(10) + 1)`,
+    //    `bump_push(fb2, bump_push(fb2, 7) + 3)`) MUST fail closed at `taut check` with `E0820`.
+    // 2. Hoisted sequential `inout` calls on shared receivers (`rc == 2` forcing CoW splits) MUST
+    //    pass across all backends (`aot`, `jit`, `mir`, ASan/UBSan, `llvm -O3`, `kova`) with `live=0`.
     let dir = fresh_tmp_dir("nested_inout_cow");
     let cache = dir.join("cache");
+
+    let bad_src = dir.join("nested_inout_e0820.taut");
+    fs::write(
+        &bad_src,
+        r#"
+record FuncBuilder {
+    ops List[Int]
+}
+
+impl FuncBuilder {
+    fn push_and_return(inout self, v Int) Int {
+        self.ops.push(v)
+        v
+    }
+}
+
+record State {
+    fb FuncBuilder
+    tag Int
+}
+
+fn bad_nested() Int {
+    var st = State { fb = FuncBuilder { ops = [] }, tag = 1 }
+    st.fb.push_and_return(st.fb.push_and_return(10) + 1)
+}
+"#,
+    )
+    .unwrap();
+    let bad_chk = Command::new(taut_bin())
+        .env("TAUT_CACHE_DIR", &cache)
+        .env("TAUT_NO_CACHE", "1")
+        .env("TAUT_NO_DISK_CACHE", "1")
+        .args(["check", bad_src.to_str().unwrap()])
+        .output()
+        .expect("run taut check on overlapping nested inout");
+    let bad_combined = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&bad_chk.stdout),
+        String::from_utf8_lossy(&bad_chk.stderr)
+    );
+    assert!(
+        !bad_chk.status.success() && bad_combined.contains("E0820"),
+        "DEF-177: overlapping nested inout receiver call MUST fail closed with E0820:\n{bad_combined}"
+    );
+
     let src = dir.join("nested_inout_cow.taut");
     fs::write(
         &src,
@@ -957,18 +1003,21 @@ fn bump_push(inout b FuncBuilder, v Int) Int {
 }
 
 fn run_checks() Int {
-    // 1. Nested field receiver with shared `st` (`rc == 2` forces CoW during inner arg eval!)
+    // 1. Sequential field receiver mutations with shared `st` (`rc == 2` forces CoW!)
     var st = State { fb = FuncBuilder { ops = [] }, tag = 1 }
     let snap = st
-    let r1 = st.fb.push_and_return(st.fb.push_and_return(10) + 1)
+    let v1 = st.fb.push_and_return(10)
+    let r1 = st.fb.push_and_return(v1 + 1)
     assert(r1 == 11)
     assert(st.fb.ops.len() == 2)
     assert(st.fb.ops[0] == 10 && st.fb.ops[1] == 11)
     assert(snap.fb.ops.len() == 0)
 
-    // 2. Multi-arg nested call matching p9ir's `self.fb.select_i64(self.fb.icmp(...), ...)`
+    // 2. Multi-arg hoisted calls with shared snapshot `snap2`
     let snap2 = st
-    let r_comb = st.fb.combine(st.fb.push_and_return(20), st.fb.push_and_return(30))
+    let c0 = st.fb.push_and_return(20)
+    let c1 = st.fb.push_and_return(30)
+    let r_comb = st.fb.combine(c0, c1)
     assert(r_comb == 50)
     assert(st.fb.ops.len() == 5)
     assert(st.fb.ops[0] == 10 && st.fb.ops[1] == 11 && st.fb.ops[2] == 20 && st.fb.ops[3] == 30 && st.fb.ops[4] == 50)
@@ -978,15 +1027,17 @@ fn run_checks() Int {
     // 3. Plain local variable `inout self` receiver with `rc == 2`
     var fb = FuncBuilder { ops = [] }
     let snap_fb = fb
-    let r2 = fb.push_and_return(fb.push_and_return(40) + 2)
+    let v2 = fb.push_and_return(40)
+    let r2 = fb.push_and_return(v2 + 2)
     assert(r2 == 42)
     assert(fb.ops.len() == 2 && fb.ops[0] == 40 && fb.ops[1] == 42)
     assert(snap_fb.ops.len() == 0)
 
-    // 4. Free function `inout` param nested in its own argument with `rc == 2`
+    // 4. Free function `inout` param hoisted across calls with `rc == 2`
     var fb2 = FuncBuilder { ops = [] }
     let snap_fb2 = fb2
-    let r3 = bump_push(fb2, bump_push(fb2, 7) + 3)
+    let v3 = bump_push(fb2, 7)
+    let r3 = bump_push(fb2, v3 + 3)
     assert(r3 == 10)
     assert(fb2.ops.len() == 2 && fb2.ops[0] == 7 && fb2.ops[1] == 10)
     assert(snap_fb2.ops.len() == 0)
@@ -997,7 +1048,8 @@ fn run_checks() Int {
     while i < 8 {
         var loop_st = State { fb = FuncBuilder { ops = [i] }, tag = i }
         let loop_snap = loop_st
-        let lv = loop_st.fb.push_and_return(loop_st.fb.push_and_return(i + 1) + 1)
+        let inner_v = loop_st.fb.push_and_return(i + 1)
+        let lv = loop_st.fb.push_and_return(inner_v + 1)
         assert(loop_st.fb.ops.len() == 3)
         assert(loop_st.fb.ops[0] == i && loop_st.fb.ops[1] == i + 1 && loop_st.fb.ops[2] == i + 2)
         assert(loop_snap.fb.ops.len() == 1 && loop_snap.fb.ops[0] == i)

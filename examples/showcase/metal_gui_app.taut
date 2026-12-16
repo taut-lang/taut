@@ -29,18 +29,18 @@ pure fn push_quad_f32(
     r Float, g Float, b Float, a Float,
     rad Float, bw Float, br Float, bg Float,
 ) {
-    buf = push(buf, x.wrapping_as(Float32))
-    buf = push(buf, y.wrapping_as(Float32))
-    buf = push(buf, w.wrapping_as(Float32))
-    buf = push(buf, h.wrapping_as(Float32))
-    buf = push(buf, r.wrapping_as(Float32))
-    buf = push(buf, g.wrapping_as(Float32))
-    buf = push(buf, b.wrapping_as(Float32))
-    buf = push(buf, a.wrapping_as(Float32))
-    buf = push(buf, rad.wrapping_as(Float32))
-    buf = push(buf, bw.wrapping_as(Float32))
-    buf = push(buf, br.wrapping_as(Float32))
-    buf = push(buf, bg.wrapping_as(Float32))
+    buf = push(buf, x.as!(Float32))
+    buf = push(buf, y.as!(Float32))
+    buf = push(buf, w.as!(Float32))
+    buf = push(buf, h.as!(Float32))
+    buf = push(buf, r.as!(Float32))
+    buf = push(buf, g.as!(Float32))
+    buf = push(buf, b.as!(Float32))
+    buf = push(buf, a.as!(Float32))
+    buf = push(buf, rad.as!(Float32))
+    buf = push(buf, bw.as!(Float32))
+    buf = push(buf, br.as!(Float32))
+    buf = push(buf, bg.as!(Float32))
 }
 
 pure fn hit_rect(px Int, py Int, rx Int, ry Int, rw Int, rh Int) Bool {
@@ -158,8 +158,8 @@ fn render_gui_frame(
     var bi = 0
     while bi < len(boxes) {
         let bx = boxes[bi]
-        let rx = (bx.rect.x.wrapping_as(Int))
-        let ry = (bx.rect.y.wrapping_as(Int))
+        let rx = (bx.rect.x.as!(Int))
+        let ry = (bx.rect.y.as!(Int))
         if bx.kind == "Header" {
             window.win_draw_text(bx.label, rx + 16, ry + 7, 19, true, 255, 255, 255)
             window.win_draw_text(bx.value, rx + 16, ry + 33, 12, false, 224, 242, 254)

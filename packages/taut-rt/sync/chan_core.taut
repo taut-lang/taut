@@ -530,7 +530,7 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
     if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, 0) } }
     if (chans.as(Int)) == 0 || n <= 0 || n > 65536 { return -1 }
     let rr = unsafe { atomic_fetch_add_raw(static_addr(g_chan_select_rr), 1, 0) }
-    let raw_start = ((rr.as!(UInt64)) % (n.as(UInt64))).as(Int)
+    let raw_start = ((rr.wrapping_as(UInt64)) % (n.as(UInt64))).as(Int)
     let start = if raw_start < 0 || raw_start >= n { 0 } else { raw_start }
     let chans_base = chans.as(Int)
     var v = 0

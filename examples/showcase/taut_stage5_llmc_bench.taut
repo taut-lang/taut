@@ -77,13 +77,13 @@ pure fn abs_f(x Float) Float {
 }
 
 fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
-    var out List[Float16] = List.filled(n, 0.0.wrapping_as(Float16))
+    var out List[Float16] = List.filled(n, 0.0.as!(Float16))
     var s = seed
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
         let u = (((s % 2001) - 1000).as(Float)) / 1000.0
-        out[i] = (u * scale).wrapping_as(Float16)
+        out[i] = (u * scale).as!(Float16)
         i += 1
     }
     out
@@ -96,7 +96,7 @@ fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
         let u = (((s % 2001) - 1000).as(Float)) / 1000.0
-        out[i] = (u * scale).wrapping_as(Float32)
+        out[i] = (u * scale).as!(Float32)
         i += 1
     }
     out
@@ -109,7 +109,7 @@ fn synth_pos_f32(n Int, seed Int, lo Float, span Float) List[Float32] {
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
         let u = ((s % 1000).as(Float)) / 1000.0
-        out[i] = (lo + u * span).wrapping_as(Float32)
+        out[i] = (lo + u * span).as!(Float32)
         i += 1
     }
     out
@@ -193,13 +193,13 @@ fn main() Int {
     var p_odd0 = gpu.GpuGraphPlan.compile(msl_no_pad, pln_no_pad, "odd_gemm_1003")
     p_odd0.bind_input(0, boa); p_odd0.bind_input(1, bob); p_odd0.bind_output(0, boo0)
     let odd_ms0 = p_odd0.bench_ms(4, 25)
-    var oh0 List[Float16] = List.filled(512 * 2003, 0.0.wrapping_as(Float16))
+    var oh0 List[Float16] = List.filled(512 * 2003, 0.0.as!(Float16))
     boo0.read_into_f16(oh0)
 
     var p_odd1 = gpu.GpuGraphPlan.compile(msl_def, pln_def, "odd_gemm_1003")
     p_odd1.bind_input(0, boa); p_odd1.bind_input(1, bob); p_odd1.bind_output(0, boo1)
     let odd_ms1 = p_odd1.bench_ms(4, 25)
-    var oh1 List[Float16] = List.filled(512 * 2003, 0.0.wrapping_as(Float16))
+    var oh1 List[Float16] = List.filled(512 * 2003, 0.0.as!(Float16))
     boo1.read_into_f16(oh1)
     // Check both front columns AND tail boundary column `2002` against exact CPU FP64!
     let odd_cpu_err = verify_matmul_sample(oa, ob, oh1, 512, 1003, 2003, 4, 16)
@@ -225,7 +225,7 @@ fn main() Int {
     var g_tgts List[Float32] = List.filled(g_rows, 0.0)
     var gr = 0
     while gr < g_rows {
-        g_tgts[gr] = (((gr * 389 + 7) % g_vocab).as(Float)).wrapping_as(Float32)
+        g_tgts[gr] = (((gr * 389 + 7) % g_vocab).as(Float)).as!(Float32)
         gr += 1
     }
     var bgl = gpu.GpuBuffer.from_f32_list(g_logits)
@@ -261,10 +261,10 @@ fn main() Int {
     // Start at `p = 8.0` (stepping into `[4, 8)` where FP16 ULP = 3.906e-3, half-ULP = 1.953e-3),
     // apply normal-range gradient `g = 0.5` -> per-step AdamW delta ≈ -1.08e-3 < half-ULP!
     // RTNE freezes 100% at `8.0000` forever; Philox SR converges smoothly to exact FP64 truth!
-    let sr_p0 = List.filled(n_sr, 8.0.wrapping_as(Float16))
-    let sr_g  = List.filled(n_sr, 0.5.wrapping_as(Float16))
-    let sr_m0 = List.filled(n_sr, 0.0.wrapping_as(Float16))
-    let sr_v0 = List.filled(n_sr, 0.0.wrapping_as(Float16))
+    let sr_p0 = List.filled(n_sr, 8.0.as!(Float16))
+    let sr_g  = List.filled(n_sr, 0.5.as!(Float16))
+    let sr_m0 = List.filled(n_sr, 0.0.as!(Float16))
+    let sr_v0 = List.filled(n_sr, 0.0.as!(Float16))
 
     // Compute exact FP64 truth over 100 AdamW steps on 1 scalar
     var ref_p = 8.0
@@ -276,7 +276,7 @@ fn main() Int {
         ref_v = 0.999 * ref_v + 0.001 * 0.25
         let mh = ref_m * 10.0
         let vh = ref_v * 1000.0
-        ref_p = ref_p * (1.0 - 1.0e-5) - 1.0e-3 * mh / ((gpu_sqrt(vh.wrapping_as(Float32)).as(Float)) + 1.0e-8)
+        ref_p = ref_p * (1.0 - 1.0e-5) - 1.0e-3 * mh / ((gpu_sqrt(vh.as!(Float32)).as(Float)) + 1.0e-8)
         st_i += 1
     }
 
@@ -288,7 +288,7 @@ fn main() Int {
     var p_rtne = gpu.GpuGraphPlan.compile(msl_no_sr, pln_no_sr, "adamw_f16_sr")
     p_rtne.bind_input(0, b_rtne_p); p_rtne.bind_input(1, b_sr_g); p_rtne.bind_input(2, b_rtne_m); p_rtne.bind_input(3, b_rtne_v)
     p_rtne.bench_ms(0, 100)
-    var h_rtne List[Float16] = List.filled(n_sr, 0.0.wrapping_as(Float16))
+    var h_rtne List[Float16] = List.filled(n_sr, 0.0.as!(Float16))
     b_rtne_p.read_into_f16(h_rtne)
     var sum_rtne = 0.0
     var ri = 0
@@ -302,7 +302,7 @@ fn main() Int {
     var p_sr = gpu.GpuGraphPlan.compile(msl_def, pln_def, "adamw_f16_sr")
     p_sr.bind_input(0, b_sr_p); p_sr.bind_input(1, b_sr_g); p_sr.bind_input(2, b_sr_m); p_sr.bind_input(3, b_sr_v)
     p_sr.bench_ms(0, 100)
-    var h_sr List[Float16] = List.filled(n_sr, 0.0.wrapping_as(Float16))
+    var h_sr List[Float16] = List.filled(n_sr, 0.0.as!(Float16))
     b_sr_p.read_into_f16(h_sr)
     var sum_sr = 0.0
     var si = 0

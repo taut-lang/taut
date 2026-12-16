@@ -53,7 +53,7 @@ fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
         let u = (((s % 2001) - 1000).as(Float)) / 1000.0
-        out[i] = (u * scale).wrapping_as(Float32)
+        out[i] = (u * scale).as!(Float32)
         i += 1
     }
     out
@@ -529,7 +529,7 @@ fn main() Int {
     let ta = tpu.TpuBuffer.from_bf16_2d(a_bf, vm, vk)
     let tb = tpu.TpuBuffer.from_bf16_2d(b_bf, vk, vn)
     var tc = mm_exec.run_2(ta.handle, tb.handle, vm * vn, tpu.TPU_BF16)
-    var out_bf List[BFloat16] = List.filled(vm * vn, 0.0.wrapping_as(BFloat16))
+    var out_bf List[BFloat16] = List.filled(vm * vn, 0.0.as!(BFloat16))
     tc.read_bf16(out_bf)
     let out_f32 = tpu.bf16_list_to_f32(out_bf)
     var max_err = 0.0
@@ -557,8 +557,8 @@ fn main() Int {
     var s3 = mm_exec.run_2(s2.handle, tb.handle, vm * vn, tpu.TPU_BF16)
     var s4 = mm_exec.run_2(s3.handle, tb.handle, vm * vn, tpu.TPU_BF16)
     var p4 = mm_exec.run_pipelined([ta.handle, tb.handle], 0, 4, vm * vn, tpu.TPU_BF16)
-    var s4_bf List[BFloat16] = List.filled(vm * vn, 0.0.wrapping_as(BFloat16))
-    var p4_bf List[BFloat16] = List.filled(vm * vn, 0.0.wrapping_as(BFloat16))
+    var s4_bf List[BFloat16] = List.filled(vm * vn, 0.0.as!(BFloat16))
+    var p4_bf List[BFloat16] = List.filled(vm * vn, 0.0.as!(BFloat16))
     s4.read_bf16(s4_bf)
     p4.read_bf16(p4_bf)
     let s4_f32 = tpu.bf16_list_to_f32(s4_bf)
@@ -602,7 +602,7 @@ fn main() Int {
     let w4_b = tpu.TpuBuffer.from_s4_2d(w4_vals, vk, vn)
     let w4_sc = tpu.TpuBuffer.from_bf16_1d(tpu.f32_list_to_bf16(List.filled(vn, 0.05f32)))
     var w4_c = w4_exec.run_3(w4_a.handle, w4_b.handle, w4_sc.handle, vm * vn, tpu.TPU_BF16)
-    var w4_out_bf List[BFloat16] = List.filled(vm * vn, 0.0.wrapping_as(BFloat16))
+    var w4_out_bf List[BFloat16] = List.filled(vm * vn, 0.0.as!(BFloat16))
     w4_c.read_bf16(w4_out_bf)
     let w4_out_f32 = tpu.bf16_list_to_f32(w4_out_bf)
     var w4_err = 0.0
@@ -628,7 +628,7 @@ fn main() Int {
     // 1C. Exact Numerical Verification of Taut **W4A8 INT8 MXU** (`i4 -> i8` + dynamic per-row `i8` -> 394 TOPS INT8 MXU!)
     var w4a8_exec = tpu.TpuExecutable.compile_mlir(transformer_tpu.shlo_w4a8_matmul(vm, vk, vn))
     var w4a8_c = w4a8_exec.run_3(w4_a.handle, w4_b.handle, w4_sc.handle, vm * vn, tpu.TPU_BF16)
-    var w4a8_out_bf List[BFloat16] = List.filled(vm * vn, 0.0.wrapping_as(BFloat16))
+    var w4a8_out_bf List[BFloat16] = List.filled(vm * vn, 0.0.as!(BFloat16))
     w4a8_c.read_bf16(w4a8_out_bf)
     let w4a8_out_f32 = tpu.bf16_list_to_f32(w4a8_out_bf)
     var w4a8_err = 0.0
@@ -673,7 +673,7 @@ fn main() Int {
     let wp_b = tpu.TpuBuffer.from_s8_2d(wp_vals, vk2, vn)
     var wp_exec = tpu.TpuExecutable.compile_mlir(transformer_tpu.shlo_w4a8_packed_matmul(vm, vk, vn, false))
     var wp_c = wp_exec.run_3(w4_a.handle, wp_b.handle, w4_sc.handle, vm * vn, tpu.TPU_BF16)
-    var wp_out_bf List[BFloat16] = List.filled(vm * vn, 0.0.wrapping_as(BFloat16))
+    var wp_out_bf List[BFloat16] = List.filled(vm * vn, 0.0.as!(BFloat16))
     wp_c.read_bf16(wp_out_bf)
     let wp_out_f32 = tpu.bf16_list_to_f32(wp_out_bf)
     var wp_err = 0.0

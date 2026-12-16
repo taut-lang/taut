@@ -102,10 +102,10 @@ pub fn main() Int {
     var bias_data List[Float32] = List.filled(16, zero)
     var idx = 0
     while idx < 16 {
-        a_data[idx] = ((idx + 1).as(Float)).wrapping_as(Float32)
-        b_data[idx] = (((idx % 4) + 1).as(Float)).wrapping_as(Float32)
+        a_data[idx] = ((idx + 1).as(Float)).as!(Float32)
+        b_data[idx] = (((idx % 4) + 1).as(Float)).as!(Float32)
         let bv = if idx % 3 == 0 { -500 } else { 10 }
-        bias_data[idx] = (bv.as(Float)).wrapping_as(Float32)
+        bias_data[idx] = (bv.as(Float)).as!(Float32)
         idx += 1
     }
 
@@ -161,8 +161,8 @@ pub fn main() Int {
     var matches = 0
     var i = 0
     while i < 16 {
-        let cv = ((cpu_out.data[i].as(Float)).wrapping_as(Int))
-        let gv = ((gpu_out[i].as(Float)).wrapping_as(Int))
+        let cv = ((cpu_out.data[i].as(Float)).as!(Int))
+        let gv = ((gpu_out[i].as(Float)).as!(Int))
         if cv != gv {
             io.println("MISMATCH at " ++ text.from_int(i) ++ ": cpu=" ++ text.from_int(cv) ++ " gpu=" ++ text.from_int(gv))
             return 3
@@ -171,6 +171,6 @@ pub fn main() Int {
         i += 1
     }
     io.println("Dispatched       : matmul_kernel (4x4) + fused add_bias__fused__relu_act (16 threads)")
-    io.println("CPU == Metal GPU : " ++ text.from_int(matches) ++ "/16 elements bit-exact! [0]=" ++ text.from_int(((gpu_out[0].as(Float)).wrapping_as(Int))) ++ ", [1]=" ++ text.from_int(((gpu_out[1].as(Float)).wrapping_as(Int))) ++ ", [15]=" ++ text.from_int(((gpu_out[15].as(Float)).wrapping_as(Int))))
+    io.println("CPU == Metal GPU : " ++ text.from_int(matches) ++ "/16 elements bit-exact! [0]=" ++ text.from_int(((gpu_out[0].as(Float)).as!(Int))) ++ ", [1]=" ++ text.from_int(((gpu_out[1].as(Float)).as!(Int))) ++ ", [15]=" ++ text.from_int(((gpu_out[15].as(Float)).as!(Int))))
     0
 }

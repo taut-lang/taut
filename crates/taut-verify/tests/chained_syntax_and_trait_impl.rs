@@ -316,11 +316,12 @@ pub pure fn proved_and_wrapping(b UInt8, x Int, f Float) Int
     let wide = b.as(Int)
     let narrow = x.as(UInt8)
     let f64 = x.as(Float)
+    let f32_rounded = f.as!(Float32)
     let w_byte = (x + 1000).wrapping_as(UInt8)
-    let w_int = f.wrapping_as(Int)
     let maybe = x.as?(UInt16) ?? 0u16
     let wrapped_block = wrapping { (x + 500).as(UInt8) }
-    wide + narrow.as(Int) + w_byte.as(Int) + w_int + maybe.as(Int) + wrapped_block.as(Int) + f64.wrapping_as(Int)
+    discard f64 == f32_rounded.as(Float)
+    wide + narrow.as(Int) + w_byte.as(Int) + maybe.as(Int) + wrapped_block.as(Int)
 }
 
 pub pure fn try_cast_chain(v Int) Option[UInt8] {
@@ -593,4 +594,186 @@ pub pure fn bad() Int {
 "#,
     ));
     assert!(!rep_bare.ok && has_err(&rep_bare, "E0206"), "{:?}", rep_bare.diagnostics);
+}
+
+// =========================================================================
+// 6. R1 Codex Soundness Regressions + Integer-Only `.wrapping_as(T)`
+// =========================================================================
+
+#[test]
+fn r1_codex_soundness_and_integer_only_wrapping_as_regressions() {
+    // (1) `dyn Trait` cast rejects non-implementing scalar source (E0205) while accepting implementing scalar
+    let rep_dyn_bad = check_program(&parse_expanded(
+        r#"
+pub trait Foo { pure fn foo(self) Int }
+pub pure fn bad() dyn Foo { 42.as(dyn Foo) }
+"#,
+    ));
+    assert!(!rep_dyn_bad.ok && has_err(&rep_dyn_bad, "E0205"), "{:?}", rep_dyn_bad.diagnostics);
+
+    let rep_dyn_ok = check_program(&parse_expanded(
+        r#"
+pub trait Foo { pure fn foo(self) Int }
+impl Foo for Int { pub pure fn foo(self) Int { self } }
+pub pure fn ok() dyn Foo { 42.as(dyn Foo) }
+"#,
+    ));
+    assert!(rep_dyn_ok.ok, "{:?}", rep_dyn_ok.diagnostics);
+
+    // (2) Fallible `u.as?(Int)` on unconstrained `UInt64` MUST NOT be marked infallible,
+    //     whereas bounded `u <= 100u64` IS proved infallible.
+    let prog_u64 = parse_expanded(
+        r#"
+pub pure fn fallible_u64(u UInt64) Option[Int] { u.as?(Int) }
+pub pure fn bounded_u64(u UInt64) Option[Int]
+    requires u <= 100u64
+{
+    u.as?(Int)
+}
+"#,
+    );
+    let rep_u64 = check_program(&prog_u64);
+    assert!(rep_u64.ok, "{:?}", rep_u64.diagnostics);
+    // Only the bounded cast (plus `100u64` literal) should be in `infallible_casts` — NOT `fallible_u64`'s `u.as?(Int)`.
+    let fallible_cast_id = {
+        let f = prog_u64.items.iter().find_map(|it| match it {
+            Item::Fn(f) if f.name == "fallible_u64" => Some(f),
+            _ => None,
+        }).unwrap();
+        f.body.tail.as_ref().unwrap().id
+    };
+    let bounded_cast_id = {
+        let f = prog_u64.items.iter().find_map(|it| match it {
+            Item::Fn(f) if f.name == "bounded_u64" => Some(f),
+            _ => None,
+        }).unwrap();
+        f.body.tail.as_ref().unwrap().id
+    };
+    assert!(
+        !rep_u64.mir.infallible_casts.contains_for(fallible_cast_id, None),
+        "unconstrained UInt64.as?(Int) MUST NOT be elided as infallible"
+    );
+    assert!(
+        rep_u64.mir.infallible_casts.contains_for(bounded_cast_id, None),
+        "bounded UInt64 (<= 100u64).as?(Int) should be proved infallible"
+    );
+
+    // (3) Float-to-int constant proof accounts for intermediate `Float32` rounding:
+    //     2147483647.0 rounds to 2147483648.0 in Float32 (outside Int32) -> E0413; 42.0f32 -> OK.
+    let rep_f32_round_bad = check_program(&parse_expanded(
+        r#"
+pub pure fn bad_lit() Int32 { (2147483647.0f32).as(Int32) }
+pub pure fn bad_cast() Int32 { (2147483647.0.as!(Float32)).as(Int32) }
+"#,
+    ));
+    assert!(
+        !rep_f32_round_bad.ok
+            && rep_f32_round_bad.diagnostics.iter().filter(|d| d.code == "E0413").count() == 2,
+        "expected 2 E0413 errors for Float32-rounded overflow, got {:?}",
+        rep_f32_round_bad.diagnostics
+    );
+    let rep_f32_ok = check_program(&parse_expanded(
+        "pub pure fn ok_lit() Int32 { (42.0f32).as(Int32) }\n",
+    ));
+    assert!(rep_f32_ok.ok, "{:?}", rep_f32_ok.diagnostics);
+
+    // (4) `.type` purity resolves exact receiver method overload: pure 0-arg OK, impure 1-arg -> E0610.
+    let rep_ov_ok = check_program(&parse_expanded(
+        r#"
+pub record Boxed { x Int }
+impl Boxed {
+    pub pure fn get(self) Int { self.x }
+    pub fn get(self, delta Int) Int { print(delta); self.x + delta }
+}
+pub fn ok(b Boxed) Int { b.get().type.size }
+"#,
+    ));
+    assert!(rep_ov_ok.ok, "{:?}", rep_ov_ok.diagnostics);
+
+    let rep_ov_bad = check_program(&parse_expanded(
+        r#"
+pub record Boxed { x Int }
+impl Boxed {
+    pub pure fn get(self) Int { self.x }
+    pub fn get(self, delta Int) Int { print(delta); self.x + delta }
+}
+pub fn bad(b Boxed) Int { b.get(1).type.size }
+"#,
+    ));
+    assert!(!rep_ov_bad.ok && has_err(&rep_ov_bad, "E0610"), "{:?}", rep_ov_bad.diagnostics);
+
+    // (5) Generic `T.type.size` MUST NOT prematurely fold to 8 before monomorphization.
+    let rep_gen_bad = check_program(&parse_expanded(
+        r#"
+pub pure fn bad_generic_size[T]() Bool
+    ensures result == true
+{
+    T.type.size == 8
+}
+"#,
+    ));
+    assert!(
+        !rep_gen_bad.ok,
+        "generic `T.type.size == 8` must fail closed before monomorphization"
+    );
+    let rep_concrete_ok = check_program(&parse_expanded(
+        r#"
+pub pure fn concrete_size() Bool
+    ensures result == true
+{
+    Int64.type.size == 8
+}
+"#,
+    ));
+    assert!(rep_concrete_ok.ok, "{:?}", rep_concrete_ok.diagnostics);
+
+    // (6) `.match(Pat)` rejects temporary-rooted projections of `@linear` values (`E0821`),
+    //     while allowing persistent local-rooted projections.
+    let rep_proj_bad = check_program(&parse_expanded(
+        r#"
+@linear pub record Tok { v Int }
+pub record Wrap { tok Tok, n Int }
+fn make_pair() (Tok, Int) { (Tok { v = 1 }, 2) }
+fn make_wrap() Wrap { Wrap { tok = Tok { v = 1 }, n = 2 } }
+pub fn bad_first() Bool { make_pair().0.match(Tok { v: 1 }) }
+pub fn bad_second() Bool { make_pair().1.match(2) }
+pub fn bad_field() Bool { make_wrap().tok.match(Tok { v: 1 }) }
+"#,
+    ));
+    assert!(
+        !rep_proj_bad.ok
+            && rep_proj_bad.diagnostics.iter().filter(|d| d.code == "E0821").count() >= 3,
+        "expected E0821 for temporary-rooted linear projections, got {:?}",
+        rep_proj_bad.diagnostics
+    );
+
+    let rep_proj_ok = check_program(&parse_expanded(
+        r#"
+@linear pub record Tok { v Int }
+impl Tok { pub fn close(self) Int { self.v } }
+pub record Wrap { tok Tok, n Int }
+pub fn ok_local_proj(w Wrap) Int {
+    let hit = w.tok.match(Tok { v: 1 })
+    let Wrap { tok, n } = w
+    let v = tok.close()
+    if hit { v + n } else { 0 }
+}
+"#,
+    ));
+    assert!(rep_proj_ok.ok, "{:?}", rep_proj_ok.diagnostics);
+
+    // (7) `.wrapping_as(T)` is strictly two's-complement integer-only (rejects float src or dst with E0413).
+    for (label, src) in [
+        ("float->int", "pub pure fn f(x Float) Int { x.wrapping_as(Int) }"),
+        ("f64->f32", "pub pure fn f(x Float) Float32 { x.wrapping_as(Float32) }"),
+        ("int->f32", "pub pure fn f(x Int) Float32 { x.wrapping_as(Float32) }"),
+    ] {
+        let rep = check_program(&parse_expanded(src));
+        assert!(
+            !rep.ok && has_err(&rep, "E0413"),
+            "[{}] expected E0413 on float .wrapping_as, got {:?}",
+            label,
+            rep.diagnostics
+        );
+    }
 }

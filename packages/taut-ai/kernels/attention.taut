@@ -46,10 +46,10 @@ pub fn k_rope_kv_write(
             k[koff + idx0] = rk0
             k[koff + idx1] = rk1
             let cbase = (p.p0.as(Int)) * (n_kv * hd) + koff
-            kc[cbase + idx0] = rk0.wrapping_as(Float16)
-            kc[cbase + idx1] = rk1.wrapping_as(Float16)
-            vc[cbase + idx0] = v[koff + idx0].wrapping_as(Float16)
-            vc[cbase + idx1] = v[koff + idx1].wrapping_as(Float16)
+            kc[cbase + idx0] = rk0.as!(Float16)
+            kc[cbase + idx1] = rk1.as!(Float16)
+            vc[cbase + idx0] = v[koff + idx0].as!(Float16)
+            vc[cbase + idx1] = v[koff + idx1].as!(Float16)
         }
     }
 }
@@ -102,10 +102,10 @@ pub fn k_rope_kv_batch(
             k[koff + idx0] = rk0
             k[koff + idx1] = rk1
             let cbase = pos * kv_dim + h * hd
-            kc[cbase + idx0] = rk0.wrapping_as(Float16)
-            kc[cbase + idx1] = rk1.wrapping_as(Float16)
-            vc[cbase + idx0] = v[koff + idx0].wrapping_as(Float16)
-            vc[cbase + idx1] = v[koff + idx1].wrapping_as(Float16)
+            kc[cbase + idx0] = rk0.as!(Float16)
+            kc[cbase + idx1] = rk1.as!(Float16)
+            vc[cbase + idx0] = v[koff + idx0].as!(Float16)
+            vc[cbase + idx1] = v[koff + idx1].as!(Float16)
         }
     }
 }
@@ -209,8 +209,8 @@ pub fn k_gqa_prefill_attn(
                 t += 1
             }
             let inv_l = 1.0 / l_val
-            out[qbase + lane] = (acc0 * inv_l).wrapping_as(Float16)
-            out[qbase + lane + 32] = (acc1 * inv_l).wrapping_as(Float16)
+            out[qbase + lane] = (acc0 * inv_l).as!(Float16)
+            out[qbase + lane + 32] = (acc1 * inv_l).as!(Float16)
         }
     }
 }
@@ -289,8 +289,8 @@ pub fn k_paged_kv_scatter(
             let phys_blk = slot >> 4
             let blk_off = slot & 15
             let dst = ((phys_blk * n_kv + kvh) * 16 + blk_off) * hd + d
-            kc[dst] = k[idx].wrapping_as(Float16)
-            vc[dst] = v[idx].wrapping_as(Float16)
+            kc[dst] = k[idx].as!(Float16)
+            vc[dst] = v[idx].as!(Float16)
         }
     }
 }
@@ -358,8 +358,8 @@ pub fn k_paged_gqa_decode_impl[OutT](
                 bi += 1
             }
             let inv_l = 1.0 / l_val
-            out[qbase + lane] = (acc0 * inv_l).wrapping_as(OutT)
-            out[qbase + lane + 32] = (acc1 * inv_l).wrapping_as(OutT)
+            out[qbase + lane] = (acc0 * inv_l).as!(OutT)
+            out[qbase + lane + 32] = (acc1 * inv_l).as!(OutT)
         }
     }
 }
@@ -424,8 +424,8 @@ pub fn k_paged_gqa_prefill(
                 bi += 1
             }
             let inv_l = 1.0 / l_val
-            out[qbase + lane] = (acc0 * inv_l).wrapping_as(Float16)
-            out[qbase + lane + 32] = (acc1 * inv_l).wrapping_as(Float16)
+            out[qbase + lane] = (acc0 * inv_l).as!(Float16)
+            out[qbase + lane + 32] = (acc1 * inv_l).as!(Float16)
         }
     }
 }
@@ -481,10 +481,10 @@ pub fn k_rope_gqa_decode(
         if sg == 0 {
             let kr0 = qkv[d_model + kvh_off + idx0]
             let kr1 = qkv[d_model + kvh_off + idx1]
-            let rk0 = (kr0 * cs - kr1 * sn).wrapping_as(Float16)
-            let rk1 = (kr0 * sn + kr1 * cs).wrapping_as(Float16)
-            let v0 = qkv[d_model + kv_dim + kvh_off + idx0].wrapping_as(Float16)
-            let v1 = qkv[d_model + kv_dim + kvh_off + idx1].wrapping_as(Float16)
+            let rk0 = (kr0 * cs - kr1 * sn).as!(Float16)
+            let rk1 = (kr0 * sn + kr1 * cs).as!(Float16)
+            let v0 = qkv[d_model + kv_dim + kvh_off + idx0].as!(Float16)
+            let v1 = qkv[d_model + kv_dim + kvh_off + idx1].as!(Float16)
             sh_k[idx0] = rk0
             sh_k[idx1] = rk1
             sh_v[idx0] = v0

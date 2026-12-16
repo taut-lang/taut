@@ -41,7 +41,7 @@ pub pure fn c_abs2(a Complex) Float {
 
 /// Range-reduced pure-Taut `sin(x)` accurate to `< 1e-13` across all finite angles.
 pub pure fn sin_f64(x Float) Float {
-    let k = ((x / TAU).wrapping_as(Int))
+    let k = ((x / TAU).as!(Int))
     var r = x - (k.as(Float)) * TAU
     while r > PI { r = r - TAU }
     while r < (0.0 - PI) { r = r + TAU }
