@@ -1519,6 +1519,53 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 x
                             );
                             emitted_tys.insert(*dst, KirScalar::I64);
+                        } else if matches!(callee.as_str(), "rotl64" | "rotr64") && args.len() == 2 {
+                            // DEF-173: Emit hardware `intrin.{rotl,rotr}.i64` directly (never fall
+                            // through to CORE_SYSCALLS `@taut_rotl64` which would self-recurse when
+                            // compiling `packages/taut-rt/core/bitops_core.taut`!).
+                            let x = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                reg_name(args[0]),
+                                emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64),
+                                KirScalar::I64,
+                            );
+                            let n = coerce_reg(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                reg_name(args[1]),
+                                emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64),
+                                KirScalar::I64,
+                            );
+                            let intr = if callee == "rotl64" { "rotl" } else { "rotr" };
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = intrin.{}.i64 {}, {}",
+                                reg_name(*dst),
+                                intr,
+                                x,
+                                n
+                            );
+                            emitted_tys.insert(*dst, KirScalar::I64);
+                        } else if matches!(callee.as_str(), "bswap16" | "bswap32" | "bswap64") && args.len() == 1 {
+                            // DEF-173 sibling: emit `bswap{16,32,64}` directly (never self-call `@taut_bswap*`).
+                            let bits = match callee.as_str() {
+                                "bswap16" => 16,
+                                "bswap32" => 32,
+                                _ => 64,
+                            };
+                            super::lower_ops::emit_bitop_bswap(
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                &mut emitted_tys,
+                                *dst,
+                                args[0],
+                                bits,
+                                opts.target_is_wasm32,
+                            );
                         } else if uses_taut_rt
                             && callee == "simd_bytes_cmpeq_mask16"
                             && args.len() == 3
@@ -2090,10 +2137,23 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 let _ = writeln!(body_out, "    {} = freeze.i64 {}", reg_name(*dst), p);
                             }
                             emitted_tys.insert(*dst, KirScalar::I64);
-                        } else if callee == "saturating_add" && args.len() == 2 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_saturating_add_i64", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::I64), args);
-                        } else if callee == "saturating_sub" && args.len() == 2 {
-                            emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "kova_taut_saturating_sub_i64", &[KirScalar::I64, KirScalar::I64], KirRet::Scalar(KirScalar::I64), args);
+                        } else if matches!(
+                            callee.as_str(),
+                            "saturating_add" | "saturating_sub" | "saturating_mul"
+                        ) && args.len() == 2
+                        {
+                            super::lower_ops::emit_saturating_int_op(
+                                f,
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                &mut extern_decls,
+                                &mut emitted_tys,
+                                *dst,
+                                callee.as_str(),
+                                args[0],
+                                args[1],
+                            );
                         } else if callee == "yield_val" && args.len() == 1 {
                             emit_ext_call(&mut body_out, &mut next_tmp, &mut used_bcast, &mut extern_decls, &mut emitted_tys, *dst, "taut_async_yield_create", &[KirScalar::I64], KirRet::Scalar(KirScalar::I64), args);
                         } else if callee == "block_on" && args.len() == 1 {

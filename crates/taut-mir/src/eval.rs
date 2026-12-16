@@ -6,8 +6,8 @@
 //! Cranelift JIT, LLVM AOT, and the executable `StateMachine` model checker.
 
 use crate::eval_builtins::{
-    eval_binop_with_width, eval_method_call, eval_method_call_inout, truncate_to_int_width,
-    try_eval_builtin_call,
+    eval_binop_with_width, eval_method_call, eval_method_call_inout, eval_saturating_int_op,
+    truncate_to_int_width, try_eval_builtin_call,
 };
 use crate::{MirFunction, MirInst, MirProgram, MirTerminator, MirVal};
 use std::cmp::Ordering;
@@ -1189,6 +1189,24 @@ pub(crate) fn eval_mir_fn_bounded_inout(
                         };
                         vals.insert(*dst, out);
                         continue;
+                    }
+                    if matches!(
+                        callee.as_str(),
+                        "saturating_add" | "saturating_sub" | "saturating_mul"
+                    ) && cargs.len() == 2
+                        && let (MirValue::Int(a), MirValue::Int(b)) = (&cargs[0], &cargs[1])
+                        && !prog.functions.iter().any(|pf| pf.name == *callee)
+                    {
+                        let width = f
+                            .val_int_widths
+                            .get(dst)
+                            .copied()
+                            .or_else(|| args.first().and_then(|v| f.val_int_widths.get(v).copied()))
+                            .or_else(|| f.val_types.get(dst).and_then(|t| t.int_spec()));
+                        if let Some(res) = eval_saturating_int_op(callee, *a, *b, width) {
+                            vals.insert(*dst, MirValue::Int(res));
+                            continue;
+                        }
                     }
                     let has_field_inout = args
                         .iter()

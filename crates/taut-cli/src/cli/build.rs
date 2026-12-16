@@ -1494,6 +1494,9 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 low.contains("x86_64") || low.contains("amd64") || low.contains("x64")
             })
             .unwrap_or(cfg!(target_arch = "x86_64"));
+        let target_is_wasm32 = target_spec
+            .as_deref()
+            .is_some_and(|t| t.to_ascii_lowercase().contains("wasm"));
         let kir = match taut_kova::emit_kir_from_mir(
             &kova_mir,
             &taut_kova::KirEmitOptions {
@@ -1505,6 +1508,7 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 max_tailcall_args: max_tc,
                 debug: opts.debug_info,
                 target_is_x86_64,
+                target_is_wasm32,
                 no_runtime: opts.no_runtime,
                 lib_export_mode: false,
             },

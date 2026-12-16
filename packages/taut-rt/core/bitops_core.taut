@@ -14,49 +14,49 @@ const TAG_LIST_FLAT_POD Int = 21
 @mem.no_heap
 @ffi.export("taut_clz")
 pub fn rt_clz(x Int) Int {
-    (x as UInt64).clz()
+    wrapping { (x as UInt64).clz() }
 }
 
 @mem.no_heap
 @ffi.export("taut_ctz")
 pub fn rt_ctz(x Int) Int {
-    (x as UInt64).ctz()
+    wrapping { (x as UInt64).ctz() }
 }
 
 @mem.no_heap
 @ffi.export("taut_popcnt")
 pub fn rt_popcnt(x Int) Int {
-    (x as UInt64).popcnt()
+    wrapping { (x as UInt64).popcnt() }
 }
 
 @mem.no_heap
 @ffi.export("taut_bswap16")
 pub fn rt_bswap16(x Int) Int {
-    ((x as UInt16).bswap()) as Int
+    wrapping { ((x as UInt16).bswap()) as Int }
 }
 
 @mem.no_heap
 @ffi.export("taut_bswap32")
 pub fn rt_bswap32(x Int) Int {
-    ((x as UInt32).bswap()) as Int
+    wrapping { ((x as UInt32).bswap()) as Int }
 }
 
 @mem.no_heap
 @ffi.export("taut_bswap64")
 pub fn rt_bswap64(x Int) Int {
-    ((x as UInt64).bswap()) as Int
+    wrapping { ((x as UInt64).bswap()) as Int }
 }
 
 @mem.no_heap
 @ffi.export("taut_rotl64")
 pub fn rt_rotl64(x Int, n Int) Int {
-    ((x as UInt64).rotl(n & 63)) as Int
+    wrapping { ((x as UInt64).rotl(n & 63)) as Int }
 }
 
 @mem.no_heap
 @ffi.export("taut_rotr64")
 pub fn rt_rotr64(x Int, n Int) Int {
-    ((x as UInt64).rotr(n & 63)) as Int
+    wrapping { ((x as UInt64).rotr(n & 63)) as Int }
 }
 
 @mem.no_heap

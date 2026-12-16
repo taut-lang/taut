@@ -304,6 +304,7 @@ pub(crate) fn is_known_safe_kernel_builtin(fname: &str) -> bool {
             | "wrapping_mul"
             | "saturating_add"
             | "saturating_sub"
+            | "saturating_mul"
             | "float_is_nan"
             | "is_finite"
             | "float_bits"

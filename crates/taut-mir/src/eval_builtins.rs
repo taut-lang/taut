@@ -1090,6 +1090,48 @@ fn saturate_to_int_width(v: i128, bits: u8, signed: bool) -> i64 {
     }
 }
 
+/// Evaluates `saturating_add` / `saturating_sub` / `saturating_mul` with exact width and
+/// signedness `(bits, signed)` across all 8 integer widths (`Int8..UInt64`).
+pub(crate) fn eval_saturating_int_op(
+    op: &str,
+    a: i64,
+    b: i64,
+    width: Option<(u8, bool)>,
+) -> Option<i64> {
+    let (bits, signed) = width.unwrap_or((64, true));
+    let res = match op {
+        "saturating_add" => {
+            if !signed && bits == 64 {
+                ((a as u64).saturating_add(b as u64)) as i64
+            } else {
+                let a128 = if signed { a as i128 } else { (a as u64) as i128 };
+                let b128 = if signed { b as i128 } else { (b as u64) as i128 };
+                saturate_to_int_width(a128 + b128, bits, signed)
+            }
+        }
+        "saturating_sub" => {
+            if !signed && bits == 64 {
+                ((a as u64).saturating_sub(b as u64)) as i64
+            } else {
+                let a128 = if signed { a as i128 } else { (a as u64) as i128 };
+                let b128 = if signed { b as i128 } else { (b as u64) as i128 };
+                saturate_to_int_width(a128 - b128, bits, signed)
+            }
+        }
+        "saturating_mul" => {
+            if !signed && bits == 64 {
+                ((a as u64).saturating_mul(b as u64)) as i64
+            } else {
+                let a128 = if signed { a as i128 } else { (a as u64) as i128 };
+                let b128 = if signed { b as i128 } else { (b as u64) as i128 };
+                saturate_to_int_width(a128 * b128, bits, signed)
+            }
+        }
+        _ => return None,
+    };
+    Some(res)
+}
+
 /// Evaluates `recv.method(args)` returning `(return_value, Option<updated_receiver>, extra_inout_outs)`
 /// so user methods with additional `inout` parameters (`pidx >= 1`) write back cleanly in MIR eval.
 #[allow(clippy::too_many_arguments)]
@@ -1553,37 +1595,10 @@ pub(crate) fn eval_method_call(
                     let b = args[0].as_i64()?;
                     Ok((MirValue::Int(truncate_to_int_width(n.wrapping_mul(b), bits, signed)), None))
                 }
-                "saturating_add" if args.len() == 1 => {
+                "saturating_add" | "saturating_sub" | "saturating_mul" if args.len() == 1 => {
                     let b = args[0].as_i64()?;
-                    let res = if !signed && bits == 64 {
-                        ((n as u64).saturating_add(b as u64)) as i64
-                    } else {
-                        let a128 = if signed { n as i128 } else { (n as u64) as i128 };
-                        let b128 = if signed { b as i128 } else { (b as u64) as i128 };
-                        saturate_to_int_width(a128 + b128, bits, signed)
-                    };
-                    Ok((MirValue::Int(res), None))
-                }
-                "saturating_sub" if args.len() == 1 => {
-                    let b = args[0].as_i64()?;
-                    let res = if !signed && bits == 64 {
-                        ((n as u64).saturating_sub(b as u64)) as i64
-                    } else {
-                        let a128 = if signed { n as i128 } else { (n as u64) as i128 };
-                        let b128 = if signed { b as i128 } else { (b as u64) as i128 };
-                        saturate_to_int_width(a128 - b128, bits, signed)
-                    };
-                    Ok((MirValue::Int(res), None))
-                }
-                "saturating_mul" if args.len() == 1 => {
-                    let b = args[0].as_i64()?;
-                    let res = if !signed && bits == 64 {
-                        ((n as u64).saturating_mul(b as u64)) as i64
-                    } else {
-                        let a128 = if signed { n as i128 } else { (n as u64) as i128 };
-                        let b128 = if signed { b as i128 } else { (b as u64) as i128 };
-                        saturate_to_int_width(a128 * b128, bits, signed)
-                    };
+                    let res = eval_saturating_int_op(method, n, b, Some((bits, signed)))
+                        .expect("matched saturating op");
                     Ok((MirValue::Int(res), None))
                 }
                 _ => Err(format!("unsupported method call `.{}` on Int", method)),

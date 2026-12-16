@@ -83,7 +83,7 @@ fn rt_fmt_int_back(out MutPtr[UInt8], n Int) Int {
     var uv UInt64 = 0u64
     if n < 0 {
         neg = true
-        uv = 0u64.wrapping_sub(n as UInt64)
+        uv = 0u64.wrapping_sub(wrapping { n as UInt64 })
     } else {
         uv = n as UInt64
     }
@@ -132,7 +132,7 @@ fn rt_int_fmt_radix_into(
     var uv UInt64 = 0u64
     if n < 0 {
         neg = true
-        uv = 0u64.wrapping_sub(n as UInt64)
+        uv = 0u64.wrapping_sub(wrapping { n as UInt64 })
     } else {
         uv = n as UInt64
     }

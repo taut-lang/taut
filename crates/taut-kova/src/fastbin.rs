@@ -17,7 +17,9 @@ use super::driver::{
     KovaBuildArtifact, KovaBuildOptions, KovaOutputKind, find_kova_binary, kova_bin_fingerprint,
     map_target_to_kova, resolve_kova_inline_leaf_max_insts,
 };
-use super::ffi_bridge::{find_libkova_path, static_libkova_abi_version};
+use super::ffi_bridge::{
+    explicit_kova_lib_override, find_libkova_path, static_libkova_abi_version,
+};
 use super::prep::current_target_os_tag;
 
 /// Resolved pre-MIR Kova fastbin cache entry path and target display metadata.
@@ -54,6 +56,12 @@ fn current_exe_fingerprint() -> String {
 }
 
 fn libkova_runtime_fingerprint(kova_bin: Option<&Path>) -> String {
+    if env::var("KOVA_NO_FFI").ok().as_deref() != Some("1")
+        && let Some(Ok(p)) = explicit_kova_lib_override()
+    {
+        let canon = fs::canonicalize(&p).unwrap_or(p);
+        return format!("explicit:{}", file_mtime_len_fingerprint(&canon));
+    }
     let static_ver = static_libkova_abi_version()
         .map(|v| format!("static:{}", v))
         .unwrap_or_else(|| "static:none".to_string());

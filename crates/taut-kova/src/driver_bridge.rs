@@ -434,6 +434,7 @@ pub fn build_owned_test_harness_with_kova(
             max_tailcall_args: super::types::max_tailcall_args_for_kova_target(target.kova_name),
             debug: opts.debug_info,
             target_is_x86_64: target.kova_name.starts_with("x86_64"),
+            target_is_wasm32: target.kova_name == "wasm32",
             no_runtime: opts.no_runtime,
             lib_export_mode: false,
         },

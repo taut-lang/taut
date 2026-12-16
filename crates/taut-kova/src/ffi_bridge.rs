@@ -1,11 +1,14 @@
-//! Zero-Subprocess In-Process `libkova` FFI Bridge (Static `libkova.a` -> `dlopen` -> CLI Fallback).
+//! Zero-Subprocess In-Process `libkova` FFI Bridge (`KOVA_LIB` Override -> Static `libkova.a` -> `dlopen` -> CLI Fallback).
 //!
 //! Resolution priority:
-//!   1. **Statically linked `libkova.a`** (`#[cfg(has_static_libkova)]`, built via
+//!   1. **Explicit `KOVA_LIB` override** (when set and non-empty; fail-closed if the path does not
+//!      exist or fails to load/validate ABI, taking precedence over statically linked `libkova.a`
+//!      so DDC/bootstrap/testing workflows can swap `libkova.{dylib,so}` without relinking `taut`).
+//!   2. **Statically linked `libkova.a`** (`#[cfg(has_static_libkova)]`, built via
 //!      `taut build libkova/libkova.taut --lib static --no-runtime` and linked directly against
 //!      `taut`'s own `taut-rt` C11 runtime — single binary, zero `dlopen`, zero subprocess!).
-//!   2. **In-process dynamic `dlopen`** of `libkova.{dylib,so}` (opt-out via `KOVA_NO_FFI=1`).
-//!   3. **CLI fallback** to external `kova` binary (`driver.rs`).
+//!   3. **In-process dynamic `dlopen`** of auto-discovered `libkova.{dylib,so}` (opt-out via `KOVA_NO_FFI=1`).
+//!   4. **CLI fallback** to external `kova` binary (`driver.rs`).
 
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -160,13 +163,42 @@ pub fn is_static_libkova_linked() -> bool {
     cfg!(has_static_libkova)
 }
 
-/// Returns `true` if Kova can compile in-process (statically linked with compatible ABI or via
-/// `dlopen`) or via an installed `kova` CLI binary.
+/// Pure parser for an explicit `KOVA_LIB` env-var value (`DEF-162.3`).
+pub(crate) fn resolve_kova_lib_override(raw: Option<&str>) -> Option<Result<PathBuf, String>> {
+    let trimmed = raw?.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(trimmed);
+    if p.is_file() {
+        Some(Ok(p))
+    } else {
+        Some(Err(format!(
+            "KOVA_LIB points to nonexistent or non-file path `{}`",
+            p.display()
+        )))
+    }
+}
+
+/// Checks whether `KOVA_LIB` is explicitly set (non-empty).
+///
+/// - Returns `None` when `KOVA_LIB` is unset or empty/whitespace-only (default fast-path).
+/// - Returns `Some(Ok(path))` when `KOVA_LIB` points to an existing regular file.
+/// - Returns `Some(Err(msg))` when `KOVA_LIB` is set to a nonexistent/non-file path (fail-closed).
+pub fn explicit_kova_lib_override() -> Option<Result<PathBuf, String>> {
+    resolve_kova_lib_override(std::env::var("KOVA_LIB").ok().as_deref())
+}
+
+/// Returns `true` if Kova can compile in-process (explicit `KOVA_LIB`, statically linked with
+/// compatible ABI, or auto-discovered `dlopen`) or via an installed `kova` CLI binary.
 pub fn is_kova_available() -> bool {
-    if std::env::var("KOVA_NO_FFI").ok().as_deref() != Some("1")
-        && check_static_libkova_abi().is_some_and(|r| r.is_ok())
-    {
-        return true;
+    if std::env::var("KOVA_NO_FFI").ok().as_deref() != Some("1") {
+        if let Some(ov) = explicit_kova_lib_override() {
+            return cfg!(unix) && ov.is_ok();
+        }
+        if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
+            return true;
+        }
     }
     if find_libkova_path(None).is_some() {
         return true;
@@ -204,11 +236,8 @@ pub fn find_libkova_path(kova_bin: Option<&Path>) -> Option<PathBuf> {
     if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1") {
         return None;
     }
-    if let Ok(explicit) = std::env::var("KOVA_LIB") {
-        let p = PathBuf::from(explicit.trim());
-        if p.is_file() {
-            return Some(p);
-        }
+    if let Some(ov) = explicit_kova_lib_override() {
+        return ov.ok();
     }
     let lib_name = if cfg!(target_os = "macos") {
         "libkova.dylib"
@@ -524,11 +553,21 @@ mod unix_dl {
     unsafe impl Send for LoadedLibKova {}
     unsafe impl Sync for LoadedLibKova {}
 
-    static LIBKOVA: OnceLock<Option<LoadedLibKova>> = OnceLock::new();
+    static LIBKOVA_CACHE: OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, Option<&'static LoadedLibKova>>>,
+    > = OnceLock::new();
 
     fn load_once(lib_path: &Path) -> Option<&'static LoadedLibKova> {
-        LIBKOVA
-            .get_or_init(|| {
+        let key = std::fs::canonicalize(lib_path).unwrap_or_else(|_| lib_path.to_path_buf());
+        let cache = LIBKOVA_CACHE.get_or_init(|| {
+            std::sync::Mutex::new(std::collections::BTreeMap::new())
+        });
+        if let Ok(guard) = cache.lock()
+            && let Some(&cached) = guard.get(&key)
+        {
+            return cached;
+        }
+        let loaded: Option<&'static LoadedLibKova> = (|| {
                 let cpath = CString::new(lib_path.to_str()?).ok()?;
                 let handle = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
                 if handle.is_null() {
@@ -607,16 +646,19 @@ mod unix_dl {
                     None
                 };
 
-                Some(LoadedLibKova {
+                Some(Box::leak(Box::new(LoadedLibKova {
                     abi_version: got_abi,
                     compile_file,
                     compile_file_ex,
                     compile_kbc_mem,
                     build_exe_from_file,
                     jit_eval_0,
-                })
-            })
-            .as_ref()
+                })) as &'static LoadedLibKova)
+        })();
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(key, loaded);
+        }
+        loaded
     }
 
     pub fn try_compile_file_ex(
@@ -784,8 +826,60 @@ pub fn try_compile_file_ex_in_process(
     if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1") {
         return None;
     }
+    try_compile_file_ex_with_override(
+        explicit_kova_lib_override(),
+        kova_bin,
+        in_path,
+        target_name,
+        opt_level,
+        debug,
+        cache_dir,
+        out_path,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_compile_file_ex_with_override(
+    explicit_override: Option<Result<PathBuf, String>>,
+    kova_bin: Option<&Path>,
+    in_path: &Path,
+    target_name: &str,
+    opt_level: &str,
+    debug: bool,
+    cache_dir: Option<&Path>,
+    out_path: &Path,
+) -> Option<Result<usize, String>> {
     let tid = kova_target_name_to_id(target_name)?;
     let opt_id = kova_opt_level_to_id(opt_level);
+    // DEF-162.3: Explicit `KOVA_LIB` override ALWAYS takes precedence over statically linked
+    // `libkova.a` and fails closed if missing or unloadable.
+    if let Some(ov) = explicit_override {
+        let lib_path = match ov {
+            Ok(p) => p,
+            Err(e) => return Some(Err(e)),
+        };
+        #[cfg(unix)]
+        {
+            return Some(
+                unix_dl::try_compile_file_ex(
+                    &lib_path, in_path, tid, opt_id, debug, cache_dir, out_path,
+                )
+                .unwrap_or_else(|| {
+                    Err(format!(
+                        "explicit KOVA_LIB `{}` failed to load or lacked required ABI symbols",
+                        lib_path.display()
+                    ))
+                }),
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            return Some(Err(format!(
+                "explicit KOVA_LIB `{}` is unsupported on non-Unix targets",
+                lib_path.display()
+            )));
+        }
+    }
     #[cfg(has_static_libkova)]
     {
         if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
@@ -808,6 +902,20 @@ pub fn try_compile_file_ex_in_process(
 pub fn can_use_kbc_mem_in_process(kova_bin: Option<&Path>) -> bool {
     if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1") {
         return false;
+    }
+    if let Some(ov) = explicit_kova_lib_override() {
+        let Ok(lib_path) = ov else {
+            return false;
+        };
+        #[cfg(unix)]
+        {
+            return unix_dl::supports_kbc_mem(&lib_path);
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = lib_path;
+            return false;
+        }
     }
     #[cfg(has_static_libkova)]
     {
@@ -852,6 +960,25 @@ pub fn try_compile_kbc_mem_in_process(
     }
     let _ = kova_target_name_to_id(target_name)?;
     let opt_id = kova_opt_level_to_id(opt_level);
+    if let Some(ov) = explicit_kova_lib_override() {
+        let lib_path = match ov {
+            Ok(p) => p,
+            Err(e) => return Some(Err(e)),
+        };
+        #[cfg(unix)]
+        {
+            return unix_dl::try_compile_kbc_mem(
+                &lib_path, kbc_bytes, target_name, opt_id, debug, cache_dir,
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            return Some(Err(format!(
+                "explicit KOVA_LIB `{}` is unsupported on non-Unix targets",
+                lib_path.display()
+            )));
+        }
+    }
     #[cfg(has_static_libkova)]
     {
         if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
@@ -894,6 +1021,33 @@ pub fn try_build_exe_from_file_in_process(
         return None;
     }
     let opt_id = kova_opt_level_to_id(opt_level);
+    if let Some(ov) = explicit_kova_lib_override() {
+        let lib_path = match ov {
+            Ok(p) => p,
+            Err(e) => return Some(Err(e)),
+        };
+        #[cfg(unix)]
+        {
+            return Some(
+                unix_dl::try_build_exe_from_file(
+                    &lib_path, in_path, tid, opt_id, entry_fn, print_ret, out_path,
+                )
+                .unwrap_or_else(|| {
+                    Err(format!(
+                        "explicit KOVA_LIB `{}` failed to load or lacked `kova_build_exe_from_file`",
+                        lib_path.display()
+                    ))
+                }),
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            return Some(Err(format!(
+                "explicit KOVA_LIB `{}` is unsupported on non-Unix targets",
+                lib_path.display()
+            )));
+        }
+    }
     #[cfg(has_static_libkova)]
     {
         if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
@@ -924,6 +1078,30 @@ pub fn try_jit_eval_0_in_process(
 ) -> Option<Result<i64, String>> {
     if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1") {
         return None;
+    }
+    if let Some(ov) = explicit_kova_lib_override() {
+        let lib_path = match ov {
+            Ok(p) => p,
+            Err(e) => return Some(Err(e)),
+        };
+        #[cfg(unix)]
+        {
+            return Some(
+                unix_dl::try_jit_eval_0(&lib_path, in_path, fn_name).unwrap_or_else(|| {
+                    Err(format!(
+                        "explicit KOVA_LIB `{}` failed to load or lacked `kova_jit_eval_0_i64`",
+                        lib_path.display()
+                    ))
+                }),
+            );
+        }
+        #[cfg(not(unix))]
+        {
+            return Some(Err(format!(
+                "explicit KOVA_LIB `{}` is unsupported on non-Unix targets",
+                lib_path.display()
+            )));
+        }
     }
     #[cfg(has_static_libkova)]
     {
@@ -1026,5 +1204,74 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn kova_lib_override_precedence_and_fail_closed_on_missing_or_invalid_path() {
+        // 1. Unset / empty / whitespace-only -> `None` (keeps static `libkova.a` default fast-path).
+        assert!(resolve_kova_lib_override(None).is_none());
+        assert!(resolve_kova_lib_override(Some("")).is_none());
+        assert!(resolve_kova_lib_override(Some("   \t\n ")).is_none());
+
+        // 2. Nonexistent path -> fail-closed `Some(Err(..))` BEFORE static `libkova.a`!
+        let missing = "/nonexistent/path/to/libkova_def162_missing.dylib";
+        let missing_ov = resolve_kova_lib_override(Some(missing));
+        let err = missing_ov
+            .as_ref()
+            .expect("missing KOVA_LIB must return Some(Err)")
+            .as_ref()
+            .expect_err("missing KOVA_LIB must fail closed");
+        assert!(
+            err.contains("KOVA_LIB") && err.contains(missing),
+            "unexpected missing KOVA_LIB error: {err}"
+        );
+        let res_missing = try_compile_file_ex_with_override(
+            missing_ov,
+            None,
+            Path::new("dummy.kir"),
+            "aarch64",
+            "O2",
+            false,
+            None,
+            Path::new("dummy.o"),
+        );
+        let compile_err = res_missing
+            .expect("missing KOVA_LIB must return Some(Err), not None fallback")
+            .expect_err("missing KOVA_LIB must not fall back to static libkova.a");
+        assert!(
+            compile_err.contains("KOVA_LIB") && compile_err.contains(missing),
+            "unexpected compile error for missing KOVA_LIB: {compile_err}"
+        );
+
+        // 3. Existing non-library file -> bypasses static `libkova.a`, tries `dlopen`, fails closed!
+        let dummy_lib = std::env::temp_dir().join(format!(
+            "taut_kova_dummy_not_a_dylib_{}.dylib",
+            std::process::id()
+        ));
+        std::fs::write(&dummy_lib, b"not a real mach-o or elf dylib").expect("write dummy");
+        let dummy_ov = resolve_kova_lib_override(dummy_lib.to_str());
+        assert!(
+            matches!(&dummy_ov, Some(Ok(p)) if p == &dummy_lib),
+            "expected Some(Ok(dummy_lib)), got {:?}",
+            dummy_ov
+        );
+        let res_dummy = try_compile_file_ex_with_override(
+            dummy_ov,
+            None,
+            Path::new("dummy.kir"),
+            "aarch64",
+            "O2",
+            false,
+            None,
+            Path::new("dummy.o"),
+        );
+        let _ = std::fs::remove_file(&dummy_lib);
+        let dl_err = res_dummy
+            .expect("explicit KOVA_LIB must return Some(Err) on dlopen failure")
+            .expect_err("explicit KOVA_LIB must override static libkova.a and fail closed");
+        assert!(
+            dl_err.contains("explicit KOVA_LIB"),
+            "expected explicit KOVA_LIB dlopen error, got: {dl_err}"
+        );
     }
 }

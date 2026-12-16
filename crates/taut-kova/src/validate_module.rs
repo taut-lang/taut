@@ -557,6 +557,10 @@ pub(crate) fn validate_module_extern_call_sigs(kir_text: &str) -> Result<(), Str
     // (even in pure modules with zero `extern fn` declarations).
     validate_module_no_stack_slot_tailcall(kir_text)?;
 
+    // DEF-173: Reject any function whose entry block unconditionally calls itself without any
+    // conditional branch (e.g. a broken runtime/bridge wrapper colliding with its own export).
+    validate_module_no_unconditional_self_call(kir_text)?;
+
     // 1. Collect all `extern fn @sym(p0, p1, ...) -> (...)` signatures.
     let mut ext_sigs: BTreeMap<&str, (Vec<&'static str>, bool)> = BTreeMap::new();
     for line in kir_text.lines() {
@@ -702,6 +706,127 @@ pub(crate) fn validate_module_extern_call_sigs(kir_text: &str) -> Result<(), Str
                     "DEF-75 Kova KIR extern arg type mismatch in `@{}`: call `@{}` arg #{} (`{}`) has type `{}`, expected `{}`",
                     fname, sym, i, arg, actual_ty, exp_ty
                 ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Recognizes a KIR basic-block header (`<ident>:` or `<ident>(<typed params>):`) without
+/// rejecting labels starting with instruction prefixes such as `bridge():` or `jmp_target:`.
+pub(crate) fn parse_kir_block_label(line: &str) -> Option<&str> {
+    let hdr = line.strip_suffix(':')?.trim();
+    if hdr.is_empty() || hdr.contains('=') {
+        return None;
+    }
+    let (lbl, rest) = match hdr.find('(') {
+        Some(idx) => (&hdr[..idx], Some(&hdr[idx..])),
+        None => (hdr, None),
+    };
+    if lbl.is_empty()
+        || !lbl
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+        || lbl.bytes().next().is_some_and(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    if let Some(params) = rest
+        && !params.ends_with(')')
+    {
+        return None;
+    }
+    Some(lbl)
+}
+
+/// Fail-closed check (`DEF-173`): rejects any KIR function whose entry path unconditionally calls
+/// itself (`call.* @self(...)` or `tailcall.* @self(...)`) before encountering any conditional
+/// branch (`br`, `br.cold`, `switch`), which guarantees infinite self-recursion / `b _self`!
+pub(crate) fn validate_module_no_unconditional_self_call(kir_text: &str) -> Result<(), String> {
+    let lines: Vec<&str> = kir_text.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        let Some(fname) = (!trimmed.starts_with("extern ") && trimmed.contains("fn "))
+            .then(|| {
+                let at = trimmed.find(" @")?;
+                let after = &trimmed[at + 2..];
+                let (sym, _) = after.split_once('(')?;
+                Some(sym.trim())
+            })
+            .flatten()
+        else {
+            i += 1;
+            continue;
+        };
+        i += 1;
+        let mut entry_lbl: Option<String> = None;
+        let mut cur_lbl: Option<String> = None;
+        let mut blocks: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        while i < lines.len() {
+            let bl = lines[i].trim();
+            i += 1;
+            if bl == "}" {
+                break;
+            }
+            if bl.is_empty() || bl.starts_with(';') {
+                continue;
+            }
+            if let Some(lbl_str) = parse_kir_block_label(bl) {
+                let lbl = lbl_str.to_string();
+                if entry_lbl.is_none() {
+                    entry_lbl = Some(lbl.clone());
+                }
+                blocks.entry(lbl.clone()).or_default();
+                cur_lbl = Some(lbl);
+            } else if let Some(lbl) = &cur_lbl {
+                blocks.entry(lbl.clone()).or_default().push(bl);
+            }
+        }
+        let Some(mut lbl) = entry_lbl else {
+            continue;
+        };
+        let mut visited: BTreeSet<String> = BTreeSet::new();
+        let self_call_needle = format!(" @{}(", fname);
+        while visited.insert(lbl.clone()) {
+            let Some(blines) = blocks.get(&lbl) else {
+                break;
+            };
+            let mut next_jmp: Option<String> = None;
+            for &bl in blines {
+                let rhs = bl
+                    .split_once('=')
+                    .map(|(_, r)| r.trim())
+                    .unwrap_or(bl);
+                if (rhs.starts_with("call.") || rhs.starts_with("tailcall ") || rhs.starts_with("tailcall."))
+                    && rhs.contains(&self_call_needle)
+                {
+                    return Err(format!(
+                        "DEF-173 Kova KIR soundness error in `@{}`: unconditional self-call `{}` on entry path without any conditional branch (infinite recursion / self-branch)",
+                        fname, bl
+                    ));
+                }
+                if let Some(rest) = bl.strip_prefix("jmp ") {
+                    let tgt = rest.trim().split('(').next().unwrap_or("").trim();
+                    if !tgt.is_empty() {
+                        next_jmp = Some(tgt.to_string());
+                    }
+                    break;
+                }
+                if bl.starts_with("br ")
+                    || bl.starts_with("br.cold ")
+                    || bl.starts_with("switch ")
+                    || bl.starts_with("ret")
+                    || bl.starts_with("trap")
+                    || bl.starts_with("unreachable")
+                {
+                    break;
+                }
+            }
+            if let Some(tgt) = next_jmp {
+                lbl = tgt;
+            } else {
+                break;
             }
         }
     }
@@ -1075,5 +1200,62 @@ entry(i64 %n):
 ";
         validate_module_no_stack_slot_tailcall(ok_rc_and_len)
             .expect("P1-5 positive: non-capturing kova_taut_{rec_rc_inc,len} must remain allowed");
+    }
+
+    #[test]
+    fn def173_rejects_unconditional_self_calling_wrapper_and_allows_branched_recursion() {
+        use super::validate_module_no_unconditional_self_call;
+
+        // Exact shape of the old broken `@taut_rotl64` wrapper (unconditional self-call!).
+        let bad_rotl = "\
+fn @taut_rotl64(i64, i64) -> (i64) cc(c) {
+entry(i64 %x, i64 %n):
+    %m = const.i64 63
+    %k = and.i64 %n, %m
+    %r = call.i64 @taut_rotl64(%x, %k)
+    ret %r
+}
+";
+        let err = validate_module_no_unconditional_self_call(bad_rotl)
+            .expect_err("unconditional self-calling @taut_rotl64 MUST be rejected");
+        assert!(err.contains("DEF-173") && err.contains("taut_rotl64"), "{err}");
+
+        // Direct unconditional self tailcall across a jmp bridge must also be rejected,
+        // including labels starting with `br` / `jmp` / `switch` (e.g., `bridge():`, `jmp_target:`).
+        for lbl in ["go", "bridge", "jmp_target", "switch_entry"] {
+            let bad_tail = format!(
+                "fn @taut_rotr64(i64, i64) -> (i64) cc(c) {{\n\
+                 entry(i64 %x, i64 %n):\n\
+                     jmp {lbl}()\n\
+                 {lbl}():\n\
+                     tailcall @taut_rotr64(%x, %n)\n\
+                 }}\n"
+            );
+            let err2 = validate_module_no_unconditional_self_call(&bad_tail)
+                .unwrap_err();
+            assert!(
+                err2.contains("DEF-173") && err2.contains("taut_rotr64"),
+                "unconditional self-tailcall through `{lbl}():` MUST be rejected, got: {err2}"
+            );
+        }
+
+        // Legitimate recursive function with a base-case branch MUST pass.
+        let ok_rec = "\
+fn @fact(i64) -> (i64) cc(c) {
+entry(i64 %n):
+    %c1 = const.i64 1
+    %done = icmp.sle.i1 %n, %c1
+    br %done, base(), step()
+base():
+    ret %c1
+step():
+    %nm1 = sub.i64 %n, %c1
+    %r = call.i64 @fact(%nm1)
+    %p = mul.i64 %n, %r
+    ret %p
+}
+";
+        validate_module_no_unconditional_self_call(ok_rec)
+            .expect("legitimate branched recursion must pass DEF-173 validator");
     }
 }

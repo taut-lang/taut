@@ -17,8 +17,8 @@ use taut_mir::{BasicBlock, MirFunction, MirInst, MirProgram, MirTerminator, MirT
 pub use super::tv_trap::KirTvOptions;
 pub(crate) use super::tv_trap::BvExpr;
 use super::tv_trap::{
-    SymOutcome, bv_bool, bv_or, mir_arith_trap, mir_div_trap, mir_neg_checked, sadd64_ovf,
-    smul64_ovf, sneg64_ovf, ssub64_ovf,
+    SymOutcome, bv_bool, bv_or, mir_arith_trap, mir_div_trap, mir_neg_checked, mir_rot_op,
+    mir_saturating_op, mir_shift_trap, sadd64_ovf, smul64_ovf, sneg64_ovf, ssub64_ovf,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -280,6 +280,10 @@ pub(crate) fn eval_mir_inst(
                     "BitOr" | "|" => BvExpr::Bin("bvor", Box::new(l), Box::new(r)),
                     "BitXor" | "^" => BvExpr::Bin("bvxor", Box::new(l), Box::new(r)),
                     "Shl" | "<<" => {
+                        if !*proved_no_overflow && !f.proved_no_overflow_vals.contains(dst) {
+                            let ov = mir_shift_trap(&r, narrow);
+                            *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), ov);
+                        }
                         let raw = BvExpr::Bin("bvshl", Box::new(l), Box::new(r));
                         if let Some((bits @ (8 | 16 | 32), signed)) = narrow {
                             BvExpr::CastInt {
@@ -292,11 +296,15 @@ pub(crate) fn eval_mir_inst(
                         }
                     }
                     "Shr" | ">>" => {
-                        let base = if let Some((bits @ (8 | 16 | 32), true)) = narrow {
+                        if !*proved_no_overflow && !f.proved_no_overflow_vals.contains(dst) {
+                            let ov = mir_shift_trap(&r, narrow);
+                            *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), ov);
+                        }
+                        let base = if let Some((bits @ (8 | 16 | 32), signed)) = narrow {
                             BvExpr::CastInt {
                                 expr: Box::new(l),
                                 bits,
-                                signed: true,
+                                signed,
                             }
                         } else {
                             l
@@ -304,6 +312,10 @@ pub(crate) fn eval_mir_inst(
                         BvExpr::Bin("bvashr", Box::new(base), Box::new(r))
                     }
                     "UShr" => {
+                        if !*proved_no_overflow && !f.proved_no_overflow_vals.contains(dst) {
+                            let ov = mir_shift_trap(&r, narrow);
+                            *trap = bv_or(std::mem::replace(trap, BvExpr::Const(0)), ov);
+                        }
                         let base = if let Some((bits @ (8 | 16 | 32), _)) = narrow {
                             BvExpr::CastInt {
                                 expr: Box::new(l),
@@ -401,6 +413,19 @@ pub(crate) fn eval_mir_inst(
                 "wrapping_add" => wrap_narrow(BvExpr::Bin("bvadd", Box::new(get(0)?), Box::new(get(1)?))),
                 "wrapping_sub" => wrap_narrow(BvExpr::Bin("bvsub", Box::new(get(0)?), Box::new(get(1)?))),
                 "wrapping_mul" => wrap_narrow(BvExpr::Bin("bvmul", Box::new(get(0)?), Box::new(get(1)?))),
+                "rotl64" | "rotr64" => {
+                    mir_rot_op(callee == "rotl64", &get(0)?, &get(1)?, Some((64, false)))
+                }
+                "saturating_add" | "saturating_sub" | "saturating_mul" => {
+                    let width = f
+                        .val_types
+                        .get(dst)
+                        .and_then(|t| t.int_spec())
+                        .or_else(|| f.val_int_widths.get(dst).copied())
+                        .or_else(|| args.first().and_then(|a| f.val_types.get(a).and_then(|t| t.int_spec())))
+                        .or_else(|| args.first().and_then(|a| f.val_int_widths.get(a).copied()));
+                    mir_saturating_op(callee.as_str(), &get(0)?, &get(1)?, width)
+                }
                 "int_to_float" => BvExpr::Sitofp(Box::new(get(0)?)),
                 "__mir_to_float" => {
                     if arg0_fp { get(0)? } else { BvExpr::Sitofp(Box::new(get(0)?)) }
@@ -487,6 +512,26 @@ pub(crate) fn eval_mir_inst(
                 "wrapping_add" => wrap_narrow(BvExpr::Bin("bvadd", Box::new(rv), Box::new(get_a(0)?))),
                 "wrapping_sub" => wrap_narrow(BvExpr::Bin("bvsub", Box::new(rv), Box::new(get_a(0)?))),
                 "wrapping_mul" => wrap_narrow(BvExpr::Bin("bvmul", Box::new(rv), Box::new(get_a(0)?))),
+                "rotl" | "rotr" => {
+                    let width = f
+                        .val_types
+                        .get(dst)
+                        .and_then(|t| t.int_spec())
+                        .or_else(|| f.val_int_widths.get(dst).copied())
+                        .or_else(|| f.val_types.get(receiver).and_then(|t| t.int_spec()))
+                        .or_else(|| f.val_int_widths.get(receiver).copied());
+                    mir_rot_op(method == "rotl", &rv, &get_a(0)?, width)
+                }
+                "saturating_add" | "saturating_sub" | "saturating_mul" => {
+                    let width = f
+                        .val_types
+                        .get(dst)
+                        .and_then(|t| t.int_spec())
+                        .or_else(|| f.val_int_widths.get(dst).copied())
+                        .or_else(|| f.val_types.get(receiver).and_then(|t| t.int_spec()))
+                        .or_else(|| f.val_int_widths.get(receiver).copied());
+                    mir_saturating_op(method.as_str(), &rv, &get_a(0)?, width)
+                }
                 "to_bits" if args.is_empty() => {
                     if f.val_types.get(receiver) == Some(&MirType::Float32) {
                         BvExpr::F64ToF32Bits(Box::new(rv))
@@ -689,7 +734,7 @@ fn parse_kir_functions(kir_text: &str) -> BTreeMap<String, ParsedKirFn> {
                 if bl.is_empty() || bl.starts_with(';') {
                     continue;
                 }
-                if bl.ends_with(':') && !bl.contains('=') && !bl.starts_with("br") && !bl.starts_with("jmp") && !bl.starts_with("switch") {
+                if crate::validate_module::parse_kir_block_label(bl).is_some() {
                     if let Some(prev) = cur_lbl.take() {
                         block_order.insert(prev.clone(), blocks.len());
                         blocks.insert(
@@ -1215,6 +1260,40 @@ pub(crate) fn eval_kir_non_term_line(
                 let a = eval_kir_operand(parts[0], regs)?;
                 let b = eval_kir_operand(parts[1], regs)?;
                 regs.insert(dst.clone(), BvExpr::Umulh(Box::new(a), Box::new(b)).simplify());
+                reg_widths.insert(dst, 64);
+                return Ok(false);
+            }
+        }
+        if matches!(op, "intrin.rotl.i64" | "intrin.rotr.i64") {
+            let parts: Vec<&str> = rest.split(',').map(str::trim).collect();
+            if parts.len() == 2 {
+                let x = eval_kir_operand(parts[0], regs)?;
+                let k = BvExpr::Bin(
+                    "bvand",
+                    Box::new(eval_kir_operand(parts[1], regs)?),
+                    Box::new(BvExpr::Const(63)),
+                )
+                .simplify();
+                let inv = BvExpr::Bin(
+                    "bvand",
+                    Box::new(BvExpr::Bin("bvsub", Box::new(BvExpr::Const(64)), Box::new(k.clone()))),
+                    Box::new(BvExpr::Const(63)),
+                )
+                .simplify();
+                let expr = if op == "intrin.rotl.i64" {
+                    BvExpr::Bin(
+                        "bvor",
+                        Box::new(BvExpr::Bin("bvshl", Box::new(x.clone()), Box::new(k))),
+                        Box::new(BvExpr::Bin("bvlshr", Box::new(x), Box::new(inv))),
+                    )
+                } else {
+                    BvExpr::Bin(
+                        "bvor",
+                        Box::new(BvExpr::Bin("bvlshr", Box::new(x.clone()), Box::new(k))),
+                        Box::new(BvExpr::Bin("bvshl", Box::new(x), Box::new(inv))),
+                    )
+                };
+                regs.insert(dst.clone(), expr.simplify());
                 reg_widths.insert(dst, 64);
                 return Ok(false);
             }

@@ -740,11 +740,75 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                             } else {
                                 let _ = writeln!(body_out, "    {} = {}.wrap.i64 {}, {}", reg_name(*dst), op, rreg, reg_name(args[0]));
                             }
-                        } else if matches!(method.as_str(), "saturating_add" | "saturating_sub") && args.len() == 1 {
-                            let sym = if method == "saturating_add" { "kova_taut_saturating_add_i64" } else { "kova_taut_saturating_sub_i64" };
-                            extern_decls.insert(sym.to_string(), format!("extern fn @{}(i64, i64) -> (i64) cc(c)", sym));
-                            let _ = writeln!(body_out, "    {} = call.i64 @{}({}, {})", reg_name(*dst), sym, rreg, reg_name(args[0]));
+                        } else if matches!(
+                            method.as_str(),
+                            "saturating_add" | "saturating_sub" | "saturating_mul"
+                        ) && args.len() == 1
+                        {
+                            super::lower_ops::emit_saturating_int_op(
+                                f,
+                                body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                extern_decls,
+                                emitted_tys,
+                                *dst,
+                                method.as_str(),
+                                *receiver,
+                                args[0],
+                            );
+                        } else if matches!(method.as_str(), "rotl" | "rotr") && args.len() == 1 {
+                            super::lower_ops::emit_bitop_rot(
+                                f,
+                                body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                emitted_tys,
+                                *dst,
+                                method == "rotl",
+                                *receiver,
+                                args[0],
+                            );
+                        } else if matches!(method.as_str(), "clz" | "ctz" | "popcnt") && args.is_empty() {
+                            let x = coerce_reg(
+                                body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                rreg.clone(),
+                                emitted_tys.get(receiver).copied().unwrap_or(KirScalar::I64),
+                                KirScalar::I64,
+                            );
+                            let _ = writeln!(
+                                body_out,
+                                "    {} = intrin.{}.i64 {}",
+                                reg_name(*dst),
+                                method,
+                                x
+                            );
                             emitted_tys.insert(*dst, KirScalar::I64);
+                        } else if method == "bswap" && args.is_empty() {
+                            let bits = f
+                                .val_types
+                                .get(receiver)
+                                .and_then(|t| t.int_spec())
+                                .or_else(|| f.val_int_widths.get(receiver).copied())
+                                .map(|(b, _)| b)
+                                .unwrap_or(64);
+                            let bswap_bits = match bits {
+                                16 => 16,
+                                32 => 32,
+                                _ => 64,
+                            };
+                            super::lower_ops::emit_bitop_bswap(
+                                body_out,
+                                &mut next_tmp,
+                                &mut used_bcast,
+                                emitted_tys,
+                                *dst,
+                                *receiver,
+                                bswap_bits,
+                                opts.target_is_wasm32,
+                            );
                         } else if method == "to_bits" && args.is_empty() {
                             if val_ty_names.get(receiver).is_some_and(|t| t == "Float32") {
                                 let f32t = next_tmp("f32m");

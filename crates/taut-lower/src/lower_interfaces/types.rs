@@ -1397,7 +1397,8 @@ impl LowerCtx {
                     }
                     if matches!(
                         fname.as_str(),
-                        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add" | "saturating_sub"
+                        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
+                        | "saturating_sub" | "saturating_mul"
                     ) && args.len() == 2
                     {
                         let a0_ty = self.infer_expr_ty(&args[0].value, var_types);
@@ -1768,7 +1769,7 @@ impl LowerCtx {
                                 "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
                                 | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
                                 "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
-                                | "saturating_sub",
+                                | "saturating_sub" | "saturating_mul",
                                 1,
                             ) => return named_ty(&rname),
                             ("Float" | "Float64", "to_text", 0) => return named_ty("Text"),

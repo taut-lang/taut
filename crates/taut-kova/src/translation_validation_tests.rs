@@ -348,6 +348,336 @@ fn read_all_le(b Bytes, off Int) Int {
 }
 
 #[test]
+fn kova_kir_tv_checked_shift_traps_positive_and_unguarded_negative_controls() {
+    let src = r#"
+fn checked_shl_i64(x Int, k Int) Int {
+    x << k
+}
+fn checked_shr_i64(x Int, k Int) Int {
+    x >> k
+}
+fn checked_ushr_u64(x UInt64, k UInt64) UInt64 {
+    x >> k
+}
+fn checked_shl_u8(x UInt8, k UInt8) UInt8 {
+    x << k
+}
+fn checked_shr_i8(x Int8, k Int8) Int8 {
+    x >> k
+}
+fn checked_shl_u16(x UInt16, k UInt16) UInt16 {
+    x << k
+}
+fn checked_shr_i32(x Int32, k Int32) Int32 {
+    x >> k
+}
+fn checked_ushr_u32(x UInt32, k UInt32) UInt32 {
+    x >> k
+}
+pub pure fn proved_safe_shift_elides_guard(x Int, k Int) Int
+    requires k >= 0 && k < 64
+{
+    x << k
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let report = taut_verify::check_program(&prog);
+    assert!(report.ok, "verify failed: {:?}", report.diagnostics);
+    let mir = prepare_ssa_mir_for_kova(&prog, &report).expect("mir");
+    let checked_opts = KirTvOptions { checked_overflow: true };
+    let unchecked_opts = KirTvOptions { checked_overflow: false };
+
+    // Construct truly unguarded KIR (by forcing `proved_no_overflow = true` on a cloned MIR)
+    // and verify TV rejects all 8 unguarded dynamic shifts under BOTH `checked_overflow=true`
+    // AND `checked_overflow=false` (shift-count traps are unconditional unless proved safe!).
+    let mut unguarded_mir = mir.clone();
+    for f in &mut unguarded_mir.functions {
+        for bb in &mut f.blocks {
+            for inst in &mut bb.insts {
+                if let taut_mir::MirInst::BinOp { op, proved_no_overflow, .. } = inst
+                    && matches!(op.as_str(), "Shl" | "Shr" | "UShr")
+                {
+                    *proved_no_overflow = true;
+                }
+            }
+        }
+    }
+    let unguarded = emit_kir_from_mir(
+        &unguarded_mir,
+        &KirEmitOptions {
+            module_name: "kir_tv_shift_unguarded".into(),
+            checked_overflow: false,
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("emit unguarded kir");
+    for opts in [&checked_opts, &unchecked_opts] {
+        let rep_unguarded =
+            validate_mir_vs_kir(&mir, &unguarded.kir_text, opts).expect("validate unguarded shifts");
+        assert!(
+            !rep_unguarded.ok && rep_unguarded.failed >= 8,
+            "VF-06: TV MUST reject all 8 unguarded dynamic shifts under {:?}, got: {:?}",
+            opts,
+            rep_unguarded
+        );
+    }
+
+    // Positive control 1: checked_overflow=true passes TV across all 9 functions (8 guarded + 1 proved-safe elided).
+    let checked_kir = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "kir_tv_shift_checked".into(),
+            checked_overflow: true,
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("emit checked kir");
+    let rep = validate_mir_vs_kir(&mir, &checked_kir.kir_text, &checked_opts)
+        .expect("validate checked shifts");
+    assert!(
+        rep.ok && rep.proved == 9 && rep.failed == 0 && rep.unknown == 0,
+        "expected all 9 shift functions ProvedEquivalent under checked_overflow=true, got: {:?}\nKIR:\n{}",
+        rep,
+        checked_kir.kir_text
+    );
+
+    // Positive control 2 (P1 fix): checked_overflow=false MUST STILL emit shift-count trap guards
+    // on unproved shifts (matching MIR's unconditional shift traps), elide on proved shifts, and pass TV!
+    let unchecked_kir = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "kir_tv_shift_unchecked_mode".into(),
+            checked_overflow: false,
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("emit unchecked-mode kir");
+    assert!(
+        unchecked_kir.kir_text.contains("trap 1"),
+        "checked_overflow=false MUST still emit shift-count trap guards on unproved shifts:\n{}",
+        unchecked_kir.kir_text
+    );
+    let rep_un = validate_mir_vs_kir(&mir, &unchecked_kir.kir_text, &unchecked_opts)
+        .expect("validate unchecked-mode shifts");
+    assert!(
+        rep_un.ok && rep_un.proved == 9 && rep_un.failed == 0 && rep_un.unknown == 0,
+        "expected all 9 shift functions ProvedEquivalent under checked_overflow=false, got: {:?}\nKIR:\n{}",
+        rep_un,
+        unchecked_kir.kir_text
+    );
+
+    // Proved-safe shift MUST NOT emit a trap block in either checked or unchecked mode.
+    for kir_txt in [&checked_kir.kir_text, &unchecked_kir.kir_text] {
+        let proved_pos = kir_txt
+            .find("fn @taut_fn_proved_safe_shift_elides_guard")
+            .expect("proved_safe_shift_elides_guard");
+        let proved_body = &kir_txt[proved_pos..];
+        let proved_end = proved_body.find("\n}\n").unwrap_or(proved_body.len());
+        assert!(
+            !proved_body[..proved_end].contains("trap "),
+            "proved-safe shift should elide shift trap guard:\n{}",
+            &proved_body[..proved_end]
+        );
+    }
+
+    // Negative control 2: corrupt `icmp.uge.i1` -> `icmp.sge.i1` (misses negative shift counts!)
+    let bad_signed_cmp = checked_kir.kir_text.replacen("icmp.uge.i1", "icmp.sge.i1", 1);
+    assert_ne!(bad_signed_cmp, checked_kir.kir_text);
+    let rep_sge = validate_mir_vs_kir(&mir, &bad_signed_cmp, &checked_opts).expect("tv sge");
+    assert!(
+        !rep_sge.ok && rep_sge.failed >= 1,
+        "TV MUST catch signed sge shift check missing negative counts: {:?}",
+        rep_sge
+    );
+
+    // Negative control 3: corrupt narrow `UInt8` shift limit `const.i64 8` -> `const.i64 64`
+    let u8_pos = checked_kir
+        .kir_text
+        .find("fn @taut_fn_checked_shl_u8")
+        .expect("checked_shl_u8");
+    let mut bad_u8_lim = checked_kir.kir_text[..u8_pos].to_string();
+    bad_u8_lim.push_str(&checked_kir.kir_text[u8_pos..].replacen("const.i64 8", "const.i64 64", 1));
+    assert_ne!(bad_u8_lim, checked_kir.kir_text);
+    let rep_u8 = validate_mir_vs_kir(&mir, &bad_u8_lim, &checked_opts).expect("tv u8 lim");
+    assert!(
+        !rep_u8.ok && rep_u8.failed >= 1,
+        "TV MUST catch wrong 64-bit shift limit on UInt8: {:?}",
+        rep_u8
+    );
+}
+
+#[test]
+fn kova_kir_tv_typed_saturating_ops_all_widths_and_fault_injection() {
+    let src = r#"
+fn sat_i64(a Int, b Int) Int {
+    let s = a.saturating_add(b)
+    let d = s.saturating_sub(b)
+    d.saturating_mul(a)
+}
+fn sat_u64(a UInt64, b UInt64) UInt64 {
+    let s = a.saturating_add(b)
+    let d = s.saturating_sub(b)
+    d.saturating_mul(a)
+}
+fn sat_u64_sub_only(a UInt64, b UInt64) UInt64 {
+    a.saturating_sub(b)
+}
+fn sat_i8_u8(a Int8, b Int8, x UInt8, y UInt8) Int {
+    let s1 = a.saturating_add(b).saturating_sub(b).saturating_mul(a) as Int
+    let s2 = x.saturating_add(y).saturating_sub(y).saturating_mul(x) as Int
+    s1.wrapping_add(s2)
+}
+fn sat_i16_u16(a Int16, b Int16, x UInt16, y UInt16) Int {
+    let s1 = a.saturating_add(b).saturating_sub(b).saturating_mul(a) as Int
+    let s2 = x.saturating_add(y).saturating_sub(y).saturating_mul(x) as Int
+    s1.wrapping_add(s2)
+}
+fn sat_i32_u32(a Int32, b Int32, x UInt32, y UInt32) Int {
+    let s1 = a.saturating_add(b).saturating_sub(b).saturating_mul(a) as Int
+    let s2 = x.saturating_add(y).saturating_sub(y).saturating_mul(x) as Int
+    s1.wrapping_add(s2)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let report = taut_verify::check_program(&prog);
+    assert!(report.ok, "verify failed: {:?}", report.diagnostics);
+    let mir = prepare_ssa_mir_for_kova(&prog, &report).expect("mir");
+    let kir = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "kir_tv_sat".into(),
+            checked_overflow: true,
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("emit kir");
+    assert!(
+        kir.kir_text.contains("fn @kova_taut_saturating_mul_i64(")
+            && kir.kir_text.contains("fn @kova_taut_saturating_add_u64(")
+            && kir.kir_text.contains("fn @kova_taut_saturating_sub_u64(")
+            && kir.kir_text.contains("fn @kova_taut_saturating_mul_u64("),
+        "expected typed 64-bit saturating pure-KIR helpers:\n{}",
+        kir.kir_text
+    );
+    let rep = validate_mir_vs_kir(&mir, &kir.kir_text, &KirTvOptions { checked_overflow: true })
+        .expect("validate saturating ops");
+    assert!(
+        rep.ok && rep.proved == 6 && rep.failed == 0 && rep.unknown == 0,
+        "expected all 6 saturating functions (including 2^128 smulh proof!) ProvedEquivalent, got: {:?}",
+        rep
+    );
+
+    // Fault injection (DEF-162.2 regression guard): route UInt64.saturating_sub to signed i64 helper!
+    let p_u64 = kir.kir_text.find("fn @taut_fn_sat_u64_sub_only").expect("sat_u64_sub_only");
+    let mut bad_signed_u64 = kir.kir_text[..p_u64].to_string();
+    bad_signed_u64.push_str(&kir.kir_text[p_u64..].replacen(
+        "@kova_taut_saturating_sub_u64",
+        "@kova_taut_saturating_sub_i64",
+        1,
+    ));
+    assert_ne!(bad_signed_u64, kir.kir_text);
+    let rep_bad = validate_mir_vs_kir(&mir, &bad_signed_u64, &KirTvOptions { checked_overflow: true })
+        .expect("tv bad u64 sat");
+    assert!(
+        !rep_bad.ok && rep_bad.failed >= 1,
+        "TV MUST reject signed i64 saturating_sub on UInt64: {:?}",
+        rep_bad
+    );
+}
+
+#[test]
+fn kova_kir_tv_narrow_rotl_rotr_all_widths_and_fault_injection() {
+    let src = r#"
+fn rotl_u8(x UInt8, k Int) UInt64 { x.rotl(k) }
+fn rotr_u8(x UInt8, k Int) UInt64 { x.rotr(k) }
+fn rotl_i8(x Int8, k Int) UInt64 { x.rotl(k) }
+fn rotl_u16(x UInt16, k Int) UInt64 { x.rotl(k) }
+fn rotr_i16(x Int16, k Int) UInt64 { x.rotr(k) }
+fn rotl_u32(x UInt32, k Int) UInt64 { x.rotl(k) }
+fn rotr_u32(x UInt32, k Int) UInt64 { x.rotr(k) }
+fn rotl_u64(x UInt64, k Int) UInt64 { x.rotl(k) }
+fn rotr_u64(x UInt64, k Int) UInt64 { x.rotr(k) }
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let report = taut_verify::check_program(&prog);
+    assert!(report.ok, "verify failed: {:?}", report.diagnostics);
+
+    // Lower AST directly to SSA MIR (preserving polymorphic `MirInst::MethodCall { method: "rotl" | "rotr" }`).
+    let mir = taut_mir::lower_program_to_ssa_mir(&prog, &report.mir.to_mir_hints());
+
+    // Sanity-check MIR operational semantics on narrow rotations, including exact P1 case `UInt8(128).rotl(1) == 1`.
+    assert_eq!(
+        taut_mir::eval_mir_fn(&mir, "rotl_u8", &[taut_mir::MirValue::Int(128), taut_mir::MirValue::Int(1)]),
+        Ok(taut_mir::MirValue::Int(1)),
+        "MIR UInt8(128).rotl(1) must wrap at 8 bits to 1 (not 256)"
+    );
+    assert_eq!(
+        taut_mir::eval_mir_fn(&mir, "rotr_u8", &[taut_mir::MirValue::Int(1), taut_mir::MirValue::Int(1)]),
+        Ok(taut_mir::MirValue::Int(128)),
+        "MIR UInt8(1).rotr(1) must wrap at 8 bits to 128"
+    );
+    assert_eq!(
+        taut_mir::eval_mir_fn(&mir, "rotl_i8", &[taut_mir::MirValue::Int(64), taut_mir::MirValue::Int(1)]),
+        Ok(taut_mir::MirValue::Int(-128)),
+        "MIR Int8(64).rotl(1) must sign-extend to -128"
+    );
+    assert_eq!(
+        taut_mir::eval_mir_fn(&mir, "rotl_u16", &[taut_mir::MirValue::Int(0x8001), taut_mir::MirValue::Int(1)]),
+        Ok(taut_mir::MirValue::Int(3)),
+        "MIR UInt16(0x8001).rotl(1) must wrap at 16 bits to 3"
+    );
+
+    let kir = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "kir_tv_narrow_rot".into(),
+            checked_overflow: true,
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("emit kir");
+
+    // Narrow `rotl_u8` MUST NOT lower to 64-bit `intrin.rotl.i64`, while `rotl_u64` MUST use `intrin.rotl.i64`.
+    let u8_start = kir.kir_text.find("fn @taut_fn_rotl_u8(").expect("rotl_u8");
+    let u8_end = u8_start + kir.kir_text[u8_start..].find("\n}\n").unwrap_or(kir.kir_text.len() - u8_start);
+    assert!(
+        !kir.kir_text[u8_start..u8_end].contains("intrin.rotl.i64"),
+        "UInt8.rotl must NOT emit 64-bit intrin.rotl.i64:\n{}",
+        &kir.kir_text[u8_start..u8_end]
+    );
+    let u64_start = kir.kir_text.find("fn @taut_fn_rotl_u64(").expect("rotl_u64");
+    let u64_end = u64_start + kir.kir_text[u64_start..].find("\n}\n").unwrap_or(kir.kir_text.len() - u64_start);
+    assert!(
+        kir.kir_text[u64_start..u64_end].contains("intrin.rotl.i64"),
+        "UInt64.rotl must emit hardware intrin.rotl.i64:\n{}",
+        &kir.kir_text[u64_start..u64_end]
+    );
+
+    // Positive TV proof: all 9 rotation widths/directions proved bit-exact across 2^128 inputs!
+    let rep = validate_mir_vs_kir(&mir, &kir.kir_text, &KirTvOptions { checked_overflow: true })
+        .expect("validate narrow rotl/rotr");
+    assert!(
+        rep.ok && rep.proved == 9 && rep.failed == 0 && rep.unknown == 0,
+        "expected all 9 narrow+64-bit rotl/rotr functions ProvedEquivalent, got: {:?}",
+        rep
+    );
+
+    // Negative fault-injection control (P1 regression guard): replace `rotl_u8` body with
+    // 64-bit `intrin.rotl.i64` — TV MUST reject it (catches UInt8(128).rotl(1) == 256 != 1)!
+    let bad_u8_fn = "fn @taut_fn_rotl_u8(i64, i64) -> (i64) cc(c) {\n  entry(i64 %p0, i64 %p1):\n    %r = intrin.rotl.i64 %p0, %p1\n    ret %r\n}";
+    let mut bad_kir = kir.kir_text[..u8_start].to_string();
+    bad_kir.push_str(bad_u8_fn);
+    bad_kir.push_str(&kir.kir_text[u8_end + 2..]);
+    let rep_bad = validate_mir_vs_kir(&mir, &bad_kir, &KirTvOptions { checked_overflow: true })
+        .expect("tv bad narrow rotl");
+    assert!(
+        !rep_bad.ok && rep_bad.failed == 1,
+        "TV MUST reject 64-bit intrin.rotl.i64 emitted for UInt8.rotl: {:?}",
+        rep_bad
+    );
+}
+
+#[test]
 fn kova_kir_tv_checked_narrowing_cast_trap_positive_and_dropped_trap_fault_injection() {
     let src = r#"
 pub pure fn checked_to_u16(x Int) Int {

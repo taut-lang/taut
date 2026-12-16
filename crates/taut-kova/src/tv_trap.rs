@@ -517,3 +517,151 @@ pub(crate) fn mir_div_trap(
     }
     trap
 }
+
+/// Computes the exact MIR checked shift-count trap predicate (`unsigned(r) >= operand_width`),
+/// matching MIR / Cranelift / LLVM (`Int8..UInt64`, trapping on negative or `>= width` counts).
+pub(crate) fn mir_shift_trap(r: &BvExpr, width: Option<(u8, bool)>) -> BvExpr {
+    let shift_bits = width.map(|(b, _)| b as i64).unwrap_or(64);
+    BvExpr::Cmp("bvuge", Box::new(r.clone()), Box::new(BvExpr::Const(shift_bits))).simplify()
+}
+
+/// Exact `QF_BV` specification for width-preserving integer bit-rotation (`.rotl` / `.rotr`)
+/// matching `taut-mir/src/eval_builtins.rs` across `Int8..UInt64`.
+pub(crate) fn mir_rot_op(
+    is_left: bool,
+    x: &BvExpr,
+    n: &BvExpr,
+    width: Option<(u8, bool)>,
+) -> BvExpr {
+    let (bits, signed) = width.unwrap_or((64, true));
+    let w = if matches!(bits, 8 | 16 | 32) { bits as i64 } else { 64 };
+    let mask = w - 1;
+    let base = if matches!(bits, 8 | 16 | 32) {
+        BvExpr::CastInt {
+            expr: Box::new(x.clone()),
+            bits,
+            signed: false,
+        }
+        .simplify()
+    } else {
+        x.clone()
+    };
+    let k = BvExpr::Bin("bvand", Box::new(n.clone()), Box::new(BvExpr::Const(mask))).simplify();
+    let inv = BvExpr::Bin(
+        "bvand",
+        Box::new(BvExpr::Bin("bvsub", Box::new(BvExpr::Const(w)), Box::new(k.clone()))),
+        Box::new(BvExpr::Const(mask)),
+    )
+    .simplify();
+    let raw = if is_left {
+        BvExpr::Bin(
+            "bvor",
+            Box::new(BvExpr::Bin("bvshl", Box::new(base.clone()), Box::new(k))),
+            Box::new(BvExpr::Bin("bvlshr", Box::new(base), Box::new(inv))),
+        )
+    } else {
+        BvExpr::Bin(
+            "bvor",
+            Box::new(BvExpr::Bin("bvlshr", Box::new(base.clone()), Box::new(k))),
+            Box::new(BvExpr::Bin("bvshl", Box::new(base), Box::new(inv))),
+        )
+    }
+    .simplify();
+    if matches!(bits, 8 | 16 | 32) {
+        BvExpr::CastInt {
+            expr: Box::new(raw),
+            bits,
+            signed,
+        }
+        .simplify()
+    } else {
+        raw
+    }
+}
+
+/// Exact `QF_BV` specification for width- and signedness-preserving saturating integer arithmetic
+/// (`saturating_add` / `saturating_sub` / `saturating_mul`) across `Int8..UInt64`.
+pub(crate) fn mir_saturating_op(
+    op: &str,
+    l: &BvExpr,
+    r: &BvExpr,
+    width: Option<(u8, bool)>,
+) -> BvExpr {
+    let (bits, signed) = width.unwrap_or((64, true));
+    let smt_op = match op {
+        "saturating_add" => "bvadd",
+        "saturating_sub" => "bvsub",
+        _ => "bvmul",
+    };
+    let raw = BvExpr::Bin(smt_op, Box::new(l.clone()), Box::new(r.clone())).simplify();
+    if matches!(bits, 8 | 16 | 32) {
+        if signed {
+            let lo = BvExpr::Const(-(1i64 << (bits - 1)));
+            let hi = BvExpr::Const((1i64 << (bits - 1)) - 1);
+            let is_lo = BvExpr::Cmp("bvslt", Box::new(raw.clone()), Box::new(lo.clone())).simplify();
+            let c1 = BvExpr::Ite(Box::new(is_lo), Box::new(lo), Box::new(raw)).simplify();
+            let is_hi = BvExpr::Cmp("bvsgt", Box::new(c1.clone()), Box::new(hi.clone())).simplify();
+            BvExpr::Ite(Box::new(is_hi), Box::new(hi), Box::new(c1)).simplify()
+        } else if op == "saturating_sub" {
+            let under = BvExpr::Cmp("bvult", Box::new(l.clone()), Box::new(r.clone())).simplify();
+            BvExpr::Ite(Box::new(under), Box::new(BvExpr::Const(0)), Box::new(raw)).simplify()
+        } else {
+            let hi = BvExpr::Const(((1u64 << bits) - 1) as i64);
+            let over = BvExpr::Cmp("bvugt", Box::new(raw.clone()), Box::new(hi.clone())).simplify();
+            BvExpr::Ite(Box::new(over), Box::new(hi), Box::new(raw)).simplify()
+        }
+    } else if !signed {
+        match op {
+            "saturating_add" => {
+                let ov = BvExpr::Cmp("bvult", Box::new(raw.clone()), Box::new(l.clone())).simplify();
+                BvExpr::Ite(Box::new(ov), Box::new(BvExpr::Const(-1)), Box::new(raw)).simplify()
+            }
+            "saturating_sub" => {
+                let under = BvExpr::Cmp("bvult", Box::new(l.clone()), Box::new(r.clone())).simplify();
+                BvExpr::Ite(Box::new(under), Box::new(BvExpr::Const(0)), Box::new(raw)).simplify()
+            }
+            _ => {
+                let hi = BvExpr::Umulh(Box::new(l.clone()), Box::new(r.clone())).simplify();
+                let ov = BvExpr::Cmp("ne", Box::new(hi), Box::new(BvExpr::Const(0))).simplify();
+                BvExpr::Ite(Box::new(ov), Box::new(BvExpr::Const(-1)), Box::new(raw)).simplify()
+            }
+        }
+    } else {
+        let imin = BvExpr::Const(i64::MIN);
+        let imax = BvExpr::Const(i64::MAX);
+        match op {
+            "saturating_add" => {
+                let ov = sadd64_ovf(l, r);
+                let b_neg = BvExpr::Cmp("bvslt", Box::new(r.clone()), Box::new(BvExpr::Const(0))).simplify();
+                let sat = BvExpr::Ite(Box::new(b_neg), Box::new(imin), Box::new(imax)).simplify();
+                BvExpr::Ite(Box::new(ov), Box::new(sat), Box::new(raw)).simplify()
+            }
+            "saturating_sub" => {
+                let ov = ssub64_ovf(l, r);
+                let b_neg = BvExpr::Cmp("bvslt", Box::new(r.clone()), Box::new(BvExpr::Const(0))).simplify();
+                let sat = BvExpr::Ite(Box::new(b_neg), Box::new(imax), Box::new(imin)).simplify();
+                BvExpr::Ite(Box::new(ov), Box::new(sat), Box::new(raw)).simplify()
+            }
+            _ => {
+                // Exact 64x64 signed overflow predicate using `Umulh` (Hacker's Delight §8-3):
+                // `smulh(a, b) = umulh(a, b) - ((a >>s 63) & b) - ((b >>s 63) & a)`.
+                // Sharing the `Umulh` term with KIR keeps Z3 `QF_BV` equivalence instant (<5ms)
+                // while still symbolically executing every instruction of `@kova_taut_saturating_mul_i64`.
+                let c63 = BvExpr::Const(63);
+                let uhi = BvExpr::Umulh(Box::new(l.clone()), Box::new(r.clone())).simplify();
+                let sa = BvExpr::Bin("bvashr", Box::new(l.clone()), Box::new(c63.clone())).simplify();
+                let sb = BvExpr::Bin("bvashr", Box::new(r.clone()), Box::new(c63.clone())).simplify();
+                let ab = BvExpr::Bin("bvand", Box::new(sa), Box::new(r.clone())).simplify();
+                let ba = BvExpr::Bin("bvand", Box::new(sb), Box::new(l.clone())).simplify();
+                let t1 = BvExpr::Bin("bvsub", Box::new(uhi), Box::new(ab)).simplify();
+                let shi = BvExpr::Bin("bvsub", Box::new(t1), Box::new(ba)).simplify();
+                let lo_sign = BvExpr::Bin("bvashr", Box::new(raw.clone()), Box::new(c63)).simplify();
+                let ov = BvExpr::Cmp("ne", Box::new(shi), Box::new(lo_sign)).simplify();
+                let xsign = BvExpr::Bin("bvxor", Box::new(l.clone()), Box::new(r.clone())).simplify();
+                let neg = BvExpr::Cmp("bvslt", Box::new(xsign), Box::new(BvExpr::Const(0))).simplify();
+                let sat = BvExpr::Ite(Box::new(neg), Box::new(imin), Box::new(imax)).simplify();
+                BvExpr::Ite(Box::new(ov), Box::new(sat), Box::new(raw)).simplify()
+            }
+        }
+    }
+}
