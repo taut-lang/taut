@@ -148,6 +148,26 @@ pub struct ResolvedMethodCall {
     pub resolved_sym: Option<String>,
 }
 
+/// Authoritative HIR record for a single-hop `From[S]` / `TryFrom[S]` / nominal `type` conversion
+/// resolved on `ExprKind::Try`, `ExprKind::Cast`, or `ExprKind::TryCast`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ResolvedConversion {
+    pub node_id: NodeId,
+    pub span: Span,
+    pub src_ty: TypeExpr,
+    pub dst_ty: TypeExpr,
+    /// `"From"`, `"TryFrom"`, or `"Distinct"` (nominal `type` `try_from` / zero-cost cast).
+    pub trait_name: String,
+    /// `"from"`, `"try_from"`, or `""` (zero-cost nominal wrap/unwrap).
+    pub method_name: String,
+    /// Canonical lowered target symbol (`__i__Dst__From__Src__from`, `__i__Dst__TryFrom__Src__try_from`,
+    /// `__m__Port__try_from`), or empty string for zero-cost nominal wrap/unwrap erasure.
+    pub resolved_sym: String,
+    /// Definition span of the resolved method declaration (for LSP go-to-definition).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub method_def_span: Option<Span>,
+}
+
 /// Authoritative HIR record for a resolved direct or generic function call (`foo(...)`, `id[Int](x)`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedGenericCall {
@@ -455,6 +475,13 @@ pub struct VerifiedHir {
     /// extractions on `@distinct` nominal type aliases (`DEF-58` single-source erasure contract).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub distinct_raw_nodes: BTreeSet<NodeId>,
+    /// `ExprKind::Try` (`expr?`) `NodeId` -> resolved single-hop `impl From[E1] for E2` error conversion.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub try_error_conversions: BTreeMap<NodeId, ResolvedConversion>,
+    /// `ExprKind::Cast` / `ExprKind::TryCast` `NodeId` -> resolved single-hop `From[S]` / `TryFrom[S]`
+    /// or nominal `type` conversion.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub cast_conversions: BTreeMap<NodeId, ResolvedConversion>,
     /// Verified ghost field & spec-fn erasure plan (`Some` iff ghost non-interference passed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost_plan: Option<GhostErasurePlan>,
@@ -471,6 +498,8 @@ impl VerifiedHir {
             && self.wrapping_arith_nodes.is_empty()
             && self.const_if_conds.is_empty()
             && self.distinct_raw_nodes.is_empty()
+            && self.try_error_conversions.is_empty()
+            && self.cast_conversions.is_empty()
             && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
     }
 
@@ -484,6 +513,8 @@ impl VerifiedHir {
         self.wrapping_arith_nodes.extend(other.wrapping_arith_nodes);
         self.const_if_conds.extend(other.const_if_conds);
         self.distinct_raw_nodes.extend(other.distinct_raw_nodes);
+        self.try_error_conversions.extend(other.try_error_conversions);
+        self.cast_conversions.extend(other.cast_conversions);
         if other.ghost_plan.is_some() {
             self.ghost_plan = other.ghost_plan;
         }
@@ -568,6 +599,24 @@ impl VerifiedHir {
                 }
             }
         }
+        for (k, v) in &self.try_error_conversions {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    let mut nv = v.clone();
+                    nv.node_id = nk;
+                    out.try_error_conversions.insert(nk, nv);
+                }
+            }
+        }
+        for (k, v) in &self.cast_conversions {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    let mut nv = v.clone();
+                    nv.node_id = nk;
+                    out.cast_conversions.insert(nk, nv);
+                }
+            }
+        }
         out
     }
 
@@ -603,6 +652,18 @@ impl VerifiedHir {
                 out.insert(ds.file_id);
             }
         }
+        for tc in self.try_error_conversions.values() {
+            out.insert(tc.span.file_id);
+            if let Some(ds) = tc.method_def_span {
+                out.insert(ds.file_id);
+            }
+        }
+        for cc in self.cast_conversions.values() {
+            out.insert(cc.span.file_id);
+            if let Some(ds) = cc.method_def_span {
+                out.insert(ds.file_id);
+            }
+        }
     }
 
     /// Remaps every span and cross-file definition span's `file_id` through `map`, failing closed
@@ -635,6 +696,18 @@ impl VerifiedHir {
         for oc in self.op_calls.values_mut() {
             oc.span.file_id = map(oc.span.file_id)?;
             if let Some(ref mut ds) = oc.method_def_span {
+                ds.file_id = map(ds.file_id)?;
+            }
+        }
+        for tc in self.try_error_conversions.values_mut() {
+            tc.span.file_id = map(tc.span.file_id)?;
+            if let Some(ref mut ds) = tc.method_def_span {
+                ds.file_id = map(ds.file_id)?;
+            }
+        }
+        for cc in self.cast_conversions.values_mut() {
+            cc.span.file_id = map(cc.span.file_id)?;
+            if let Some(ref mut ds) = cc.method_def_span {
                 ds.file_id = map(ds.file_id)?;
             }
         }
@@ -739,6 +812,26 @@ impl VerifiedHir {
                 return None;
             }
             out.distinct_raw_nodes.insert(nk);
+        }
+        for (k, v) in &self.try_error_conversions {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.node_id = nk;
+            out.try_error_conversions.insert(nk, nv);
+        }
+        for (k, v) in &self.cast_conversions {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.node_id = nk;
+            out.cast_conversions.insert(nk, nv);
         }
         Some(out)
     }

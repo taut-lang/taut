@@ -454,7 +454,7 @@ fn subst_type_expr_const(
             }
             Some(TypeExpr::Tuple(out, *span))
         }
-        TypeExpr::Fn { params, ret, effects, span } => {
+        TypeExpr::Fn { params, ret, effects, contract, span } => {
             let mut new_params = Vec::with_capacity(params.len());
             for p in params {
                 new_params.push(subst_type_expr_const(p, map, type_map)?);
@@ -467,6 +467,7 @@ fn subst_type_expr_const(
                 params: new_params,
                 ret: new_ret,
                 effects: effects.clone(),
+                contract: contract.clone(),
                 span: *span,
             })
         }
@@ -1317,7 +1318,7 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Exp
                     Some(t) => Some(subst_type_expr_const(t, &state.map, &state.type_map)?),
                     None => None,
                 };
-                new_params.push(LambdaParam { name, ty: nty, span: p.span });
+                new_params.push(LambdaParam { is_inout: p.is_inout, name, ty: nty, span: p.span });
             }
             let new_ret_ty = match ret_ty {
                 Some(t) => Some(subst_type_expr_const(t, &state.map, &state.type_map)?),

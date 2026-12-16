@@ -664,6 +664,7 @@ impl LowerCtx {
                     params: resolved_params,
                     ret: inferred_ret,
                     effects: Vec::new(),
+                    contract: None,
                     span: expr.span,
                 }
             }
@@ -743,8 +744,13 @@ impl LowerCtx {
                 }
             }
             ExprKind::Cast { ty, .. } => ty.clone(),
-            ExprKind::TryCast { ty, .. } => {
-                generic_ty("Result", vec![ty.clone(), named_ty("Text")])
+            ExprKind::TryCast { expr: inner, ty } => {
+                let src_ty = self.infer_expr_ty(inner, var_types);
+                if self.is_option_try_cast(expr.id, &src_ty, ty) {
+                    generic_ty("Option", vec![ty.clone()])
+                } else {
+                    generic_ty("Result", vec![ty.clone(), named_ty("Text")])
+                }
             }
             ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 let mut local = var_types.clone();
@@ -1157,6 +1163,7 @@ impl LowerCtx {
                                         params: ps,
                                         ret: sig.ret_ty.clone().map(Box::new),
                                         effects: Vec::new(),
+                                        contract: None,
                                         span: expr.span,
                                     };
                                 }
@@ -1777,6 +1784,11 @@ impl LowerCtx {
                             ("Float" | "Float64", "is_nan" | "is_finite", 0) => return named_ty("Bool"),
                             (
                                 "Float" | "Float64",
+                                "trunc_as_int" | "round_as_int" | "floor_as_int" | "ceil_as_int",
+                                0,
+                            ) => return generic_ty("Option", vec![named_ty("Int")]),
+                            (
+                                "Float" | "Float64",
                                 "abs" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tanh",
                                 0,
                             )
@@ -1785,6 +1797,11 @@ impl LowerCtx {
                             ("Float32", "to_text", 0) => return named_ty("Text"),
                             ("Float32", "to_bits", 0) => return named_ty("Int"),
                             ("Float32", "is_nan" | "is_finite", 0) => return named_ty("Bool"),
+                            (
+                                "Float32",
+                                "trunc_as_int" | "round_as_int" | "floor_as_int" | "ceil_as_int",
+                                0,
+                            ) => return generic_ty("Option", vec![named_ty("Int")]),
                             (
                                 "Float32",
                                 "abs" | "sqrt" | "rsqrt" | "exp" | "ln" | "sin" | "cos" | "tanh",

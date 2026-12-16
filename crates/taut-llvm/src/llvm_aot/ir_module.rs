@@ -147,6 +147,12 @@ fn emit_llvm_ir_units_inner(
         const_if_conds: effective_mir
             .map(|m| m.hir.const_if_conds.clone())
             .unwrap_or_default(),
+        try_error_conversions: effective_mir
+            .map(|m| m.hir.try_error_conversions.clone())
+            .unwrap_or_default(),
+        cast_conversions: effective_mir
+            .map(|m| m.hir.cast_conversions.clone())
+            .unwrap_or_default(),
         unchecked_overflow: !checked_overflow,
         stack_promotable_vars: stack_promotable_vars.clone(),
         arena_verified_fns: BTreeSet::new(),

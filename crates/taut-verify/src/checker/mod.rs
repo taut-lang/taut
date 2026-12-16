@@ -28,6 +28,7 @@ mod fn_check_loops;
 mod fn_check_pure_summary;
 mod fn_check_stmt_loops;
 mod fn_check_stmts;
+mod fn_type_contracts;
 mod helpers;
 mod helpers_idents;
 mod helpers_loops;

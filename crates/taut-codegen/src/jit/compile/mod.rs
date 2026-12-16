@@ -994,6 +994,8 @@ impl JitProgram {
                 infallible_casts: infallible_casts.cloned().unwrap_or_default(),
                 wrapping_arith_nodes: wrapping_arith_nodes.cloned().unwrap_or_default(),
                 const_if_conds: const_if_conds.cloned().unwrap_or_default(),
+                try_error_conversions: hir.map(|h| h.try_error_conversions.clone()).unwrap_or_default(),
+                cast_conversions: hir.map(|h| h.cast_conversions.clone()).unwrap_or_default(),
                 unchecked_overflow: !checked_overflow,
                 text_cmp_nodes: text_cmp_nodes.cloned().unwrap_or_default(),
                 ..Default::default()

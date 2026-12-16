@@ -277,8 +277,41 @@ impl NodeIdAssigner {
         }
     }
 
+    fn visit_type_expr(&mut self, ty: &mut TypeExpr) {
+        match ty {
+            TypeExpr::Named { args, .. } | TypeExpr::Dyn { args, .. } => {
+                for a in args {
+                    self.visit_type_expr(a);
+                }
+            }
+            TypeExpr::Tuple(ts, _) => {
+                for t in ts {
+                    self.visit_type_expr(t);
+                }
+            }
+            TypeExpr::Array { elem, .. } => self.visit_type_expr(elem),
+            TypeExpr::Fn { params, ret, contract, .. } => {
+                for p in params {
+                    self.visit_type_expr(p);
+                }
+                if let Some(r) = ret {
+                    self.visit_type_expr(r);
+                }
+                if let Some(c) = contract {
+                    for req in &mut c.requires {
+                        self.visit_expr(req);
+                    }
+                    for ens in &mut c.ensures {
+                        self.visit_expr(ens);
+                    }
+                }
+            }
+        }
+    }
+
     fn visit_params(&mut self, params: &mut [ParamDecl]) {
         for p in params {
+            self.visit_type_expr(&mut p.ty);
             if let Some(pred) = &mut p.predicate {
                 self.visit_expr(pred);
             }
@@ -291,6 +324,7 @@ impl NodeIdAssigner {
     fn visit_fields(&mut self, fields: &mut [FieldDecl]) {
         for f in fields {
             self.visit_attrs(&mut f.attrs);
+            self.visit_type_expr(&mut f.ty);
             if let Some(pred) = &mut f.predicate {
                 self.visit_expr(pred);
             }
@@ -306,6 +340,9 @@ impl NodeIdAssigner {
             self.visit_expr(w);
         }
         self.visit_params(&mut f.params);
+        if let Some(rt) = &mut f.ret_ty {
+            self.visit_type_expr(rt);
+        }
         for r in &mut f.requires {
             self.visit_expr(r);
         }
@@ -337,6 +374,7 @@ impl NodeIdAssigner {
             }
             Item::TypeAlias(t) => {
                 self.visit_attrs(&mut t.attrs);
+                self.visit_type_expr(&mut t.base);
                 for (_, w) in &mut t.type_param_where {
                     self.visit_expr(w);
                 }
@@ -435,8 +473,13 @@ impl NodeIdAssigner {
 
     fn visit_stmt(&mut self, stmt: &mut Stmt) {
         match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
+            Stmt::Let { ty, value, .. } => {
+                if let Some(t) = ty {
+                    self.visit_type_expr(t);
+                }
+                self.visit_expr(value);
+            }
+            Stmt::LetTuple { value, .. }
             | Stmt::LetRecord { value, .. } => self.visit_expr(value),
             Stmt::Assign {
                 id,
@@ -735,8 +778,41 @@ impl NodeIdCollector {
         }
     }
 
+    fn visit_type_expr(&mut self, ty: &TypeExpr) {
+        match ty {
+            TypeExpr::Named { args, .. } | TypeExpr::Dyn { args, .. } => {
+                for a in args {
+                    self.visit_type_expr(a);
+                }
+            }
+            TypeExpr::Tuple(ts, _) => {
+                for t in ts {
+                    self.visit_type_expr(t);
+                }
+            }
+            TypeExpr::Array { elem, .. } => self.visit_type_expr(elem),
+            TypeExpr::Fn { params, ret, contract, .. } => {
+                for p in params {
+                    self.visit_type_expr(p);
+                }
+                if let Some(r) = ret {
+                    self.visit_type_expr(r);
+                }
+                if let Some(c) = contract {
+                    for req in &c.requires {
+                        self.visit_expr(req);
+                    }
+                    for ens in &c.ensures {
+                        self.visit_expr(ens);
+                    }
+                }
+            }
+        }
+    }
+
     fn visit_params(&mut self, params: &[ParamDecl]) {
         for p in params {
+            self.visit_type_expr(&p.ty);
             if let Some(pred) = &p.predicate {
                 self.visit_expr(pred);
             }
@@ -749,6 +825,7 @@ impl NodeIdCollector {
     fn visit_fields(&mut self, fields: &[FieldDecl]) {
         for f in fields {
             self.visit_attrs(&f.attrs);
+            self.visit_type_expr(&f.ty);
             if let Some(pred) = &f.predicate {
                 self.visit_expr(pred);
             }
@@ -764,6 +841,9 @@ impl NodeIdCollector {
             self.visit_expr(w);
         }
         self.visit_params(&f.params);
+        if let Some(rt) = &f.ret_ty {
+            self.visit_type_expr(rt);
+        }
         for r in &f.requires {
             self.visit_expr(r);
         }
@@ -795,6 +875,7 @@ impl NodeIdCollector {
             }
             Item::TypeAlias(t) => {
                 self.visit_attrs(&t.attrs);
+                self.visit_type_expr(&t.base);
                 for (_, w) in &t.type_param_where {
                     self.visit_expr(w);
                 }
@@ -893,8 +974,13 @@ impl NodeIdCollector {
 
     fn visit_stmt(&mut self, stmt: &Stmt) {
         match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
+            Stmt::Let { ty, value, .. } => {
+                if let Some(t) = ty {
+                    self.visit_type_expr(t);
+                }
+                self.visit_expr(value);
+            }
+            Stmt::LetTuple { value, .. }
             | Stmt::LetRecord { value, .. } => self.visit_expr(value),
             Stmt::Assign {
                 id,

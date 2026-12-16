@@ -2187,7 +2187,7 @@ fn subst_type_params_in_ty(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) ->
         }
         TypeExpr::Dyn { interface, args, span } => TypeExpr::Dyn { interface: interface.clone(), args: args.iter().map(|a| subst_type_params_in_ty(a, subst)).collect(), span: *span },
         TypeExpr::Tuple(es, span) => TypeExpr::Tuple(es.iter().map(|e| subst_type_params_in_ty(e, subst)).collect(), *span),
-        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn { params: params.iter().map(|p| subst_type_params_in_ty(p, subst)).collect(), ret: ret.as_ref().map(|r| Box::new(subst_type_params_in_ty(r, subst))), effects: effects.clone(), span: *span },
+        TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn { params: params.iter().map(|p| subst_type_params_in_ty(p, subst)).collect(), ret: ret.as_ref().map(|r| Box::new(subst_type_params_in_ty(r, subst))), effects: effects.clone(), contract: contract.clone(), span: *span },
         TypeExpr::Array { elem, len, span } => TypeExpr::Array { elem: Box::new(subst_type_params_in_ty(elem, subst)), len: *len, span: *span },
     }
 }

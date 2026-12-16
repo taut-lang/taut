@@ -113,7 +113,7 @@ impl CheckerCtx {
             }
             ExprKind::Ident(fname) => {
                 if let Some(vty) = var_types.get(fname).cloned() {
-                    if let TypeExpr::Fn { params, effects, .. } = self.resolve_base_type(&vty) {
+                    if let TypeExpr::Fn { params, ret, effects, contract, .. } = self.resolve_base_type(&vty) {
                         if cur_fn.is_pure && !effects.is_empty() {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0601".into(),
@@ -128,14 +128,19 @@ impl CheckerCtx {
                                 counterexample: BTreeMap::new(),
                             });
                         }
-                        self.check_indirect_fn_call(
+                        self.check_indirect_fn_call_with_contract(
                             fname,
                             &params,
+                            ret.as_deref(),
+                            contract.as_deref(),
                             args,
+                            cur_fn,
                             env,
                             smt_int_vars,
                             smt_premises,
                             var_types,
+                            mutable_vars,
+                            active_mutate,
                             expr.span,
                         );
                         lambdas_checked = true;
@@ -867,15 +872,20 @@ impl CheckerCtx {
                     saw_return,
                 );
                 let raw_cty = self.infer_expr_type(callee, var_types);
-                if let TypeExpr::Fn { params, .. } = self.resolve_base_type(&raw_cty) {
-                    self.check_indirect_fn_call(
+                if let TypeExpr::Fn { params, ret, contract, .. } = self.resolve_base_type(&raw_cty) {
+                    self.check_indirect_fn_call_with_contract(
                         "<fn>",
                         &params,
+                        ret.as_deref(),
+                        contract.as_deref(),
                         args,
+                        cur_fn,
                         env,
                         smt_int_vars,
                         smt_premises,
                         var_types,
+                        mutable_vars,
+                        active_mutate,
                         expr.span,
                     );
                     lambdas_checked = true;

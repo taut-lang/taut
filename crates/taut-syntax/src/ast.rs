@@ -642,6 +642,32 @@ impl ParamDecl {
     }
 }
 
+/// Optional purity, parameter names/`inout` flags, and behavioral contracts on a
+/// function type (`pure fn(x Int) Int requires x >= 0 ensures result >= 0` or `fn(inout Tx)`).
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct FnTypeContract {
+    #[serde(default)]
+    pub is_pure: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_names: Vec<Option<String>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub param_inout: Vec<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub requires: Vec<Expr>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ensures: Vec<Expr>,
+}
+
+impl FnTypeContract {
+    pub fn is_empty(&self) -> bool {
+        !self.is_pure
+            && self.param_names.iter().all(Option::is_none)
+            && self.param_inout.iter().all(|&b| !b)
+            && self.requires.is_empty()
+            && self.ensures.is_empty()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TypeExpr {
     Named {
@@ -661,6 +687,8 @@ pub enum TypeExpr {
         ret: Option<Box<TypeExpr>>,
         #[serde(default)]
         effects: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        contract: Option<Box<FnTypeContract>>,
         span: Span,
     },
     Array {
@@ -751,11 +779,26 @@ impl TypeExpr {
                 let parts: Vec<_> = elems.iter().map(|e| e.display_name()).collect();
                 format!("({})", parts.join(", "))
             }
-            TypeExpr::Fn { params, ret, effects, .. } => {
-                let parts: Vec<_> = params.iter().map(|e| e.display_name()).collect();
+            TypeExpr::Fn { params, ret, effects, contract, .. } => {
+                let c = contract.as_deref();
+                let parts: Vec<String> = params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, e)| {
+                        let io = c.and_then(|c| c.param_inout.get(i).copied()).unwrap_or(false);
+                        let nm = c.and_then(|c| c.param_names.get(i).and_then(|n| n.as_deref()));
+                        match (io, nm) {
+                            (true, Some(n)) => format!("inout {} {}", n, e.display_name()),
+                            (true, None) => format!("inout {}", e.display_name()),
+                            (false, Some(n)) => format!("{} {}", n, e.display_name()),
+                            (false, None) => e.display_name(),
+                        }
+                    })
+                    .collect();
+                let prefix = if c.is_some_and(|c| c.is_pure) { "pure fn" } else { "fn" };
                 let mut out = match ret {
-                    Some(r) => format!("fn({}) {}", parts.join(", "), r.display_name()),
-                    None => format!("fn({})", parts.join(", ")),
+                    Some(r) => format!("{}({}) {}", prefix, parts.join(", "), r.display_name()),
+                    None => format!("{}({})", prefix, parts.join(", ")),
                 };
                 if !effects.is_empty() {
                     out.push_str(" / ");
@@ -792,6 +835,8 @@ pub enum ForBinding {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LambdaParam {
+    #[serde(default)]
+    pub is_inout: bool,
     pub name: String,
     pub ty: Option<TypeExpr>,
     pub span: Span,
@@ -1719,10 +1764,11 @@ pub fn instantiate_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) 
         TypeExpr::Tuple(es, span) => {
             TypeExpr::Tuple(es.iter().map(|e| instantiate_type_expr(e, subst)).collect(), *span)
         }
-        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
+        TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn {
             params: params.iter().map(|p| instantiate_type_expr(p, subst)).collect(),
             ret: ret.as_ref().map(|r| Box::new(instantiate_type_expr(r, subst))),
             effects: effects.clone(),
+            contract: contract.clone(),
             span: *span,
         },
         TypeExpr::Array { elem, len, span } => TypeExpr::Array {

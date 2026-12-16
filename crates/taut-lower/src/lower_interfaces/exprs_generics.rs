@@ -202,10 +202,11 @@ impl LowerCtx {
                 es.iter().map(|e| self.rewrite_generic_record_ty(e)).collect(),
                 *span,
             ),
-            TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
+            TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn {
                 params: params.iter().map(|p| self.rewrite_generic_record_ty(p)).collect(),
                 ret: ret.as_ref().map(|r| Box::new(self.rewrite_generic_record_ty(r))),
                 effects: effects.clone(),
+                contract: contract.clone(),
                 span: *span,
             },
         }
@@ -771,6 +772,49 @@ impl LowerCtx {
         ret_ty: Option<&TypeExpr>,
         sp: Span,
     ) -> Expr {
+        self.lower_fallible_refinement_check_mode(
+            lowered_val,
+            src_ty,
+            dst_ty,
+            var_types,
+            ret_ty,
+            sp,
+            false,
+        )
+    }
+
+    pub(super) fn lower_fallible_refinement_check_option(
+        &mut self,
+        lowered_val: Expr,
+        src_ty: &TypeExpr,
+        dst_ty: &TypeExpr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        sp: Span,
+    ) -> Expr {
+        self.lower_fallible_refinement_check_mode(
+            lowered_val,
+            src_ty,
+            dst_ty,
+            var_types,
+            ret_ty,
+            sp,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_fallible_refinement_check_mode(
+        &mut self,
+        lowered_val: Expr,
+        src_ty: &TypeExpr,
+        dst_ty: &TypeExpr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        sp: Span,
+        as_option: bool,
+    ) -> Expr {
+        let ok_ctor = if as_option { "Some" } else { "Ok" };
         let src_base = self.resolve_alias(src_ty);
         let dst_base = self.resolve_alias(dst_ty);
         let src_sk = match &src_base {
@@ -791,10 +835,15 @@ impl LowerCtx {
         };
 
         let preds = self.collect_type_predicates(dst_ty);
-        let make_err = || Expr {
-            kind: ExprKind::Block(Block {
-                stmts: vec![],
-                tail: Some(Box::new(Expr {
+        let make_err = || {
+            let err_tail = if as_option {
+                Expr {
+                    kind: ExprKind::Ident("None".into()),
+                    span: sp,
+                    id: Default::default(),
+                }
+            } else {
+                Expr {
                     kind: ExprKind::Call {
                         callee: Box::new(Expr {
                             kind: ExprKind::Ident("Err".into()),
@@ -815,11 +864,17 @@ impl LowerCtx {
                     },
                     span: sp,
                     id: Default::default(),
-                })),
+                }
+            };
+            Expr {
+                kind: ExprKind::Block(Block {
+                    stmts: vec![],
+                    tail: Some(Box::new(err_tail)),
+                    span: sp,
+                }),
                 span: sp,
-            }),
-            span: sp,
-            id: Default::default(),
+                id: Default::default(),
+            }
         };
 
         if needs_int_narrow_check {
@@ -916,7 +971,7 @@ impl LowerCtx {
                     tail: Some(Box::new(Expr {
                         kind: ExprKind::Call {
                             callee: Box::new(Expr {
-                                kind: ExprKind::Ident("Ok".into()),
+                                kind: ExprKind::Ident(ok_ctor.into()),
                                 span: sp,
                                 id: Default::default(),
                             }),
@@ -967,7 +1022,7 @@ impl LowerCtx {
                                 tail: Some(Box::new(Expr {
                                     kind: ExprKind::Call {
                                         callee: Box::new(Expr {
-                                            kind: ExprKind::Ident("Ok".into()),
+                                            kind: ExprKind::Ident(ok_ctor.into()),
                                             span: sp,
                                             id: Default::default(),
                                         }),
@@ -1033,7 +1088,7 @@ impl LowerCtx {
             return Expr {
                 kind: ExprKind::Call {
                     callee: Box::new(Expr {
-                        kind: ExprKind::Ident("Ok".into()),
+                        kind: ExprKind::Ident(ok_ctor.into()),
                         span: sp,
                      id: Default::default() }),
                     args: vec![CallArg {
@@ -1080,7 +1135,7 @@ impl LowerCtx {
                             tail: Some(Box::new(Expr {
                                 kind: ExprKind::Call {
                                     callee: Box::new(Expr {
-                                        kind: ExprKind::Ident("Ok".into()),
+                                        kind: ExprKind::Ident(ok_ctor.into()),
                                         span: sp,
                                      id: Default::default() }),
                                     args: vec![CallArg {

@@ -251,6 +251,14 @@ impl CheckerCtx {
                                 notes: vec![],
                                 counterexample: BTreeMap::new(),
                             });
+                        } else {
+                            self.check_fn_arg_liskov_subsumption(
+                                value,
+                                t,
+                                var_types,
+                                &format!("binding `{}`", name),
+                                *span,
+                            );
                         }
                         self.check_expr_satisfies_type(
                             value,

@@ -1,0 +1,10 @@
+# Wave L-2b (feat/ergonomics-l2b): Fallible `TryFrom[T]` trait and safe explicit Float-to-Int rounding/truncation methods
+pkg std.core, trait TryFrom[T] { fn try_from(val T) Option[Self] pure } #ergonomics-l2b
+pkg std.core, method (Float) ceil_as_int(self) Option[Int] pure #ergonomics-l2b
+pkg std.core, method (Float) floor_as_int(self) Option[Int] pure #ergonomics-l2b
+pkg std.core, method (Float) round_as_int(self) Option[Int] pure #ergonomics-l2b
+pkg std.core, method (Float) trunc_as_int(self) Option[Int] pure #ergonomics-l2b
+pkg std.core, method (Float32) ceil_as_int(self) Option[Int] pure #ergonomics-l2b
+pkg std.core, method (Float32) floor_as_int(self) Option[Int] pure #ergonomics-l2b
+pkg std.core, method (Float32) round_as_int(self) Option[Int] pure #ergonomics-l2b
+pkg std.core, method (Float32) trunc_as_int(self) Option[Int] pure #ergonomics-l2b

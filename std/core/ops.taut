@@ -67,9 +67,9 @@ pub trait From[T] {
     pure fn from(val T) Self
 }
 
-/// Reciprocal conversion trait (`val.into()` resolves via `impl Into` or `impl From`).
-pub trait Into[T] {
-    pure fn into(self) T
+/// Fallible value-to-value conversion trait (always returns `Option[Self]`; powers `x.as?(T)` / `x.as!(T)`).
+pub trait TryFrom[T] {
+    pure fn try_from(val T) Option[Self]
 }
 
 /// Deterministic RAII destructor hook invoked automatically by Perceus RC when reference count drops to zero.
@@ -346,6 +346,59 @@ impl PartialOrd for {ty} {{
                 }
                 Ok(v)
             }
+
+            pub pure fn trunc_as_int(self) Option[Int] {
+                if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+                    return None
+                }
+                Some(float_to_int(self))
+            }
+
+            pub pure fn floor_as_int(self) Option[Int] {
+                if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+                    return None
+                }
+                let t = float_to_int(self)
+                if self >= -4503599627370496.0 && self < 4503599627370496.0 {
+                    let tf = int_to_float(t)
+                    if self < tf {
+                        return Some(wrapping { t - 1 })
+                    }
+                }
+                Some(t)
+            }
+
+            pub pure fn ceil_as_int(self) Option[Int] {
+                if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+                    return None
+                }
+                let t = float_to_int(self)
+                if self >= -4503599627370496.0 && self < 4503599627370496.0 {
+                    let tf = int_to_float(t)
+                    if self > tf {
+                        return Some(wrapping { t + 1 })
+                    }
+                }
+                Some(t)
+            }
+
+            pub pure fn round_as_int(self) Option[Int] {
+                if !(self >= -9223372036854775808.0 && self < 9223372036854775808.0) {
+                    return None
+                }
+                let t = float_to_int(self)
+                if self >= -4503599627370496.0 && self < 4503599627370496.0 {
+                    let tf = int_to_float(t)
+                    if self >= 0.0 {
+                        if (self - tf) >= 0.5 {
+                            return Some(wrapping { t + 1 })
+                        }
+                    } else if (tf - self) >= 0.5 {
+                        return Some(wrapping { t - 1 })
+                    }
+                }
+                Some(t)
+            }
         }
 
         impl Float32 {
@@ -355,6 +408,22 @@ impl PartialOrd for {ty} {{
                     return Err("invalid float32")
                 }
                 Ok(v)
+            }
+
+            pub pure fn trunc_as_int(self) Option[Int] {
+                (self as Float).trunc_as_int()
+            }
+
+            pub pure fn floor_as_int(self) Option[Int] {
+                (self as Float).floor_as_int()
+            }
+
+            pub pure fn ceil_as_int(self) Option[Int] {
+                (self as Float).ceil_as_int()
+            }
+
+            pub pure fn round_as_int(self) Option[Int] {
+                (self as Float).round_as_int()
             }
         }
 

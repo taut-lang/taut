@@ -972,6 +972,15 @@ pub(super) fn block_has_loop_spec(blk: &Block) -> bool {
 
 /// Verifies all eligible functions in `program` via the base-MIR CFG pipeline.
 pub fn verify_program_via_mir(program: &Program) -> MirVerifyReport {
+    let mono_owned;
+    let program = if taut_syntax::closure_mono::program_has_fn_params(program) {
+        let mut p = program.clone();
+        taut_syntax::closure_mono::monomorphize_non_escaping_closures(&mut p);
+        mono_owned = p;
+        &mono_owned
+    } else {
+        program
+    };
     let mir: MirProgram = lower_program_to_mir(program);
     let mut decl_map: BTreeMap<String, &FnDecl> = BTreeMap::new();
     let mut type_aliases: BTreeMap<String, &TypeAliasDecl> = BTreeMap::new();

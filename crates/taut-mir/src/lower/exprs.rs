@@ -1213,37 +1213,48 @@ proved_nonzero_div: false,
                     }
                     _ => None,
                 });
-                let converted_err = match (src_err_name, dst_err_name) {
-                    (Some(se), Some(de)) if se != de => self
-                        .from_impls
-                        .get(&(de, se))
-                        .cloned()
-                        .map(|from_fn| {
-                            let raw_e = self.fresh_val(MirType::Any);
-                            self.emit(MirInst::EnumFieldLoad {
-                                dst: raw_e,
-                                target: v,
-                                index: 0,
-                                ty: MirType::Any,
-                            });
-                            let conv_e = self.fresh_val(MirType::Any);
-                            self.emit(MirInst::Call {
-                                dst: conv_e,
-                                callee: from_fn,
-                                args: vec![raw_e],
-                                ty: MirType::Any,
-                            });
-                            let wrapped = self.fresh_val(MirType::Any);
-                            self.emit(MirInst::AllocEnum {
-                                dst: wrapped,
-                                enum_name: "Result".into(),
-                                variant: "Err".into(),
-                                fields: vec![conv_e],
-                            });
-                            wrapped
-                        }),
-                    _ => None,
+                let resolved_from_fn = if expr.id.is_valid()
+                    && let Some(conv) = self.hints.try_error_conversions.get(&expr.id)
+                {
+                    if !conv.resolved_sym.is_empty()
+                        && self.fn_ret_types.contains_key(&conv.resolved_sym)
+                    {
+                        Some(conv.resolved_sym.clone())
+                    } else {
+                        self.from_impls
+                            .get(&(conv.dst_ty.display_name(), conv.src_ty.display_name()))
+                            .cloned()
+                    }
+                } else {
+                    match (src_err_name, dst_err_name) {
+                        (Some(se), Some(de)) if se != de => self.from_impls.get(&(de, se)).cloned(),
+                        _ => None,
+                    }
                 };
+                let converted_err = resolved_from_fn.map(|from_fn| {
+                    let raw_e = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::EnumFieldLoad {
+                        dst: raw_e,
+                        target: v,
+                        index: 0,
+                        ty: MirType::Any,
+                    });
+                    let conv_e = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::Call {
+                        dst: conv_e,
+                        callee: from_fn,
+                        args: vec![raw_e],
+                        ty: MirType::Any,
+                    });
+                    let wrapped = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::AllocEnum {
+                        dst: wrapped,
+                        enum_name: "Result".into(),
+                        variant: "Err".into(),
+                        fields: vec![conv_e],
+                    });
+                    wrapped
+                });
                 let ret_err_val = converted_err.unwrap_or(v);
                 let defers = self.collect_defers_from_depth(0);
                 self.run_defer_blocks(defers);
@@ -1315,6 +1326,94 @@ proved_nonzero_div: false,
                     span: expr.span,
                 };
                 let raw = self.lower_expr(inner, None)?;
+                let option_ast_ty = TypeExpr::Named {
+                    name: "Option".into(),
+                    version: None,
+                    args: vec![ty.clone()],
+                    span: expr.span,
+                };
+                let dst_raw_name = ty.display_name();
+                let src_raw_name = self
+                    .val_ast_types
+                    .get(&raw)
+                    .map(|t| t.display_name())
+                    .or_else(|| self.peek_expr_ast_type(inner).map(|t| t.display_name()));
+                if expr.id.is_valid()
+                    && let Some(conv) = self.hints.cast_conversions.get(&expr.id).cloned()
+                {
+                    if conv.trait_name == "TryFrom" || conv.trait_name == "Distinct" {
+                        let target_fn = if !conv.resolved_sym.is_empty()
+                            && self.fn_ret_types.contains_key(&conv.resolved_sym)
+                        {
+                            Some(conv.resolved_sym)
+                        } else if conv.trait_name == "TryFrom" {
+                            self.try_from_impls
+                                .get(&(conv.dst_ty.display_name(), conv.src_ty.display_name()))
+                                .cloned()
+                        } else {
+                            let q = format!("{}.try_from", dst_raw_name);
+                            self.fn_ret_types.contains_key(&q).then_some(q)
+                        };
+                        if let Some(tf_fn) = target_fn {
+                            let d = self.fresh_val(MirType::Any);
+                            self.val_ast_types.insert(d, option_ast_ty);
+                            self.emit(MirInst::Call {
+                                dst: d,
+                                callee: tf_fn,
+                                args: vec![raw],
+                                ty: MirType::Any,
+                            });
+                            return Some(d);
+                        }
+                        let some_val = self.fresh_val(MirType::Any);
+                        self.val_ast_types.insert(some_val, option_ast_ty);
+                        self.emit(MirInst::AllocEnum {
+                            dst: some_val,
+                            enum_name: "Option".into(),
+                            variant: "Some".into(),
+                            fields: vec![raw],
+                        });
+                        return Some(some_val);
+                    }
+                }
+                if let Some(ref srn) = src_raw_name
+                    && let Some(tf_fn) = self.try_from_impls.get(&(dst_raw_name.clone(), srn.clone())).cloned()
+                {
+                    let d = self.fresh_val(MirType::Any);
+                    self.val_ast_types.insert(d, option_ast_ty);
+                    self.emit(MirInst::Call {
+                        dst: d,
+                        callee: tf_fn,
+                        args: vec![raw],
+                        ty: MirType::Any,
+                    });
+                    return Some(d);
+                }
+                if let TypeExpr::Named { name: dn, .. } = ty
+                    && self.distinct_aliases.contains(dn)
+                {
+                    let q = format!("{}.try_from", dn);
+                    if self.fn_ret_types.contains_key(&q) {
+                        let d = self.fresh_val(MirType::Any);
+                        self.val_ast_types.insert(d, option_ast_ty);
+                        self.emit(MirInst::Call {
+                            dst: d,
+                            callee: q,
+                            args: vec![raw],
+                            ty: MirType::Any,
+                        });
+                        return Some(d);
+                    }
+                    let some_val = self.fresh_val(MirType::Any);
+                    self.val_ast_types.insert(some_val, option_ast_ty);
+                    self.emit(MirInst::AllocEnum {
+                        dst: some_val,
+                        enum_name: "Option".into(),
+                        variant: "Some".into(),
+                        fields: vec![raw],
+                    });
+                    return Some(some_val);
+                }
                 let orig_src_ty = self.val_ty(raw);
                 if let Some((bits, signed)) =
                     resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)

@@ -450,13 +450,231 @@ impl LowerCtx {
             ExprKind::Wrapping(b) => {
                 ExprKind::Wrapping(self.lower_wrapping_block(b, var_types, expected_ty))
             }
-            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
-                expr: Box::new(self.lower_expr(inner, var_types, ret_ty, None)),
-                ty: ty.clone(),
-            },
+            ExprKind::Cast { expr: inner, ty } => {
+                let src_ty = self.infer_expr_ty(inner, var_types);
+                let lv = self.lower_expr(inner, var_types, ret_ty, None);
+                if expr.id.is_valid()
+                    && let Some(conv) = self.hir.cast_conversions.get(&expr.id).cloned()
+                {
+                    if conv.trait_name == "From"
+                        && !conv.resolved_sym.is_empty()
+                        && self.has_lowered_fn_sym(&conv.resolved_sym)
+                    {
+                        return Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(conv.resolved_sym),
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: lv,
+                                }],
+                            },
+                            span: sp,
+                            id: expr.id,
+                        };
+                    }
+                    if conv.trait_name == "Distinct" {
+                        let src_base = self.resolve_alias(&src_ty);
+                        let dst_base = self.resolve_alias(ty);
+                        if src_base.display_name() == dst_base.display_name() {
+                            return lv;
+                        }
+                        return Expr {
+                            kind: ExprKind::Cast {
+                                expr: Box::new(lv),
+                                ty: dst_base,
+                            },
+                            span: sp,
+                            id: expr.id,
+                        };
+                    }
+                }
+                let src_base = self.resolve_alias(&src_ty);
+                let dst_base = self.resolve_alias(ty);
+                let src_is_prim = matches!(
+                    &src_base,
+                    TypeExpr::Named { name, args, .. }
+                        if args.is_empty() && (ScalarKind::from_name(name).is_some() || name == "Bool")
+                );
+                let dst_is_prim = matches!(
+                    &dst_base,
+                    TypeExpr::Named { name, args, .. }
+                        if args.is_empty() && (ScalarKind::from_name(name).is_some() || name == "Bool")
+                );
+                if !(src_is_prim && dst_is_prim)
+                    && src_ty.display_name() != ty.display_name()
+                    && let Some(from_fn) = self.lookup_from_impl_fn(ty, &src_ty)
+                {
+                    return Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident(from_fn),
+                                span: sp,
+                                id: NodeId::DUMMY,
+                            }),
+                            args: vec![CallArg {
+                                name: None,
+                                value: lv,
+                            }],
+                        },
+                        span: sp,
+                        id: expr.id,
+                    };
+                }
+                ExprKind::Cast {
+                    expr: Box::new(lv),
+                    ty: ty.clone(),
+                }
+            }
             ExprKind::TryCast { expr: inner, ty } => {
                 let src_ty = self.infer_expr_ty(inner, var_types);
                 let lv = self.lower_expr(inner, var_types, ret_ty, None);
+                if expr.id.is_valid()
+                    && let Some(conv) = self.hir.cast_conversions.get(&expr.id).cloned()
+                {
+                    if conv.trait_name == "TryFrom"
+                        && !conv.resolved_sym.is_empty()
+                        && self.has_lowered_fn_sym(&conv.resolved_sym)
+                    {
+                        return Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(conv.resolved_sym),
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: lv,
+                                }],
+                            },
+                            span: sp,
+                            id: expr.id,
+                        };
+                    }
+                    if conv.trait_name == "Distinct" {
+                        if !conv.resolved_sym.is_empty() && self.has_lowered_fn_sym(&conv.resolved_sym)
+                        {
+                            return Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident(conv.resolved_sym),
+                                        span: sp,
+                                        id: NodeId::DUMMY,
+                                    }),
+                                    args: vec![CallArg {
+                                        name: None,
+                                        value: lv,
+                                    }],
+                                },
+                                span: sp,
+                                id: expr.id,
+                            };
+                        }
+                        if conv.resolved_sym.is_empty()
+                            || self.is_refinement_cast_infallible(&src_ty, ty, expr.id)
+                        {
+                            let cast_v = if self.resolve_alias(&src_ty).display_name()
+                                != self.resolve_alias(ty).display_name()
+                            {
+                                self.wrap_synth_cast(lv, self.resolve_alias(ty), sp)
+                            } else {
+                                lv
+                            };
+                            return Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident("Some".into()),
+                                        span: sp,
+                                        id: NodeId::DUMMY,
+                                    }),
+                                    args: vec![CallArg {
+                                        name: None,
+                                        value: cast_v,
+                                    }],
+                                },
+                                span: sp,
+                                id: expr.id,
+                            };
+                        }
+                        return self.lower_fallible_refinement_check_option(
+                            lv, &src_ty, ty, var_types, ret_ty, sp,
+                        );
+                    }
+                }
+                if let Some(tf_fn) = self.lookup_try_from_impl_fn(ty, &src_ty) {
+                    return Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident(tf_fn),
+                                span: sp,
+                                id: NodeId::DUMMY,
+                            }),
+                            args: vec![CallArg {
+                                name: None,
+                                value: lv,
+                            }],
+                        },
+                        span: sp,
+                        id: expr.id,
+                    };
+                }
+                if let TypeExpr::Named { name: tname, .. } = ty
+                    && self.type_aliases.get(tname).is_some_and(|ta| ta.is_distinct)
+                {
+                    if let Some(sym) = self
+                        .inherent_methods
+                        .get(&(tname.clone(), "try_from".into()))
+                        .and_then(|v| v.first())
+                        .cloned()
+                    {
+                        return Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(sym),
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: lv,
+                                }],
+                            },
+                            span: sp,
+                            id: expr.id,
+                        };
+                    }
+                    if self.is_refinement_cast_infallible(&src_ty, ty, expr.id) {
+                        let cast_v = if self.resolve_alias(&src_ty).display_name()
+                            != self.resolve_alias(ty).display_name()
+                        {
+                            self.wrap_synth_cast(lv, self.resolve_alias(ty), sp)
+                        } else {
+                            lv
+                        };
+                        return Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("Some".into()),
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: cast_v,
+                                }],
+                            },
+                            span: sp,
+                            id: expr.id,
+                        };
+                    }
+                    return self.lower_fallible_refinement_check_option(
+                        lv, &src_ty, ty, var_types, ret_ty, sp,
+                    );
+                }
                 if self.is_refinement_cast_infallible(&src_ty, ty, expr.id) {
                     let cast_v = if self.resolve_alias(&src_ty).display_name()
                         != self.resolve_alias(ty).display_name()
@@ -761,36 +979,67 @@ impl LowerCtx {
                         }
                         _ => None,
                     });
-                    let err_val_expr = match (src_err_ty, dst_err_ty) {
-                        (Some(se), Some(de)) if se.display_name() != de.display_name() => {
-                            if let Some(from_fn) = self.lookup_from_impl_fn(&de, &se) {
-                                Expr {
-                                    kind: ExprKind::Call {
-                                        callee: Box::new(Expr {
-                                            kind: ExprKind::Ident(from_fn),
-                                            span: sp,
-                                         id: Default::default() }),
-                                        args: vec![CallArg {
-                                            name: None,
-                                            value: Expr {
-                                                kind: ExprKind::Ident(ename.clone()),
-                                                span: sp,
-                                             id: Default::default() },
-                                        }],
+                    let hir_from_fn = if expr.id.is_valid() {
+                        self.hir
+                            .try_error_conversions
+                            .get(&expr.id)
+                            .filter(|c| !c.resolved_sym.is_empty() && self.has_lowered_fn_sym(&c.resolved_sym))
+                            .map(|c| c.resolved_sym.clone())
+                    } else {
+                        None
+                    };
+                    let err_val_expr = if let Some(from_fn) = hir_from_fn {
+                        Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident(from_fn),
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: Expr {
+                                        kind: ExprKind::Ident(ename.clone()),
+                                        span: sp,
+                                        id: Default::default(),
                                     },
-                                    span: sp,
-                                 id: Default::default() }
-                            } else {
-                                Expr {
-                                    kind: ExprKind::Ident(ename.clone()),
-                                    span: sp,
-                                 id: Default::default() }
-                            }
-                        }
-                        _ => Expr {
-                            kind: ExprKind::Ident(ename.clone()),
+                                }],
+                            },
                             span: sp,
-                         id: Default::default() },
+                            id: Default::default(),
+                        }
+                    } else {
+                        match (src_err_ty, dst_err_ty) {
+                            (Some(se), Some(de)) if se.display_name() != de.display_name() => {
+                                if let Some(from_fn) = self.lookup_from_impl_fn(&de, &se) {
+                                    Expr {
+                                        kind: ExprKind::Call {
+                                            callee: Box::new(Expr {
+                                                kind: ExprKind::Ident(from_fn),
+                                                span: sp,
+                                             id: Default::default() }),
+                                            args: vec![CallArg {
+                                                name: None,
+                                                value: Expr {
+                                                    kind: ExprKind::Ident(ename.clone()),
+                                                    span: sp,
+                                                 id: Default::default() },
+                                            }],
+                                        },
+                                        span: sp,
+                                     id: Default::default() }
+                                } else {
+                                    Expr {
+                                        kind: ExprKind::Ident(ename.clone()),
+                                        span: sp,
+                                     id: Default::default() }
+                                }
+                            }
+                            _ => Expr {
+                                kind: ExprKind::Ident(ename.clone()),
+                                span: sp,
+                             id: Default::default() },
+                        }
                     };
                     ExprKind::Match {
                         scrutinee: Box::new(li),

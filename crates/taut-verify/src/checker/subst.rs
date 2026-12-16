@@ -84,10 +84,11 @@ pub(super) fn subst_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>)
             es.iter().map(|e| subst_type_expr(e, subst)).collect(),
             *span,
         ),
-        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
+        TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn {
             params: params.iter().map(|p| subst_type_expr(p, subst)).collect(),
             ret: ret.as_ref().map(|r| Box::new(subst_type_expr(r, subst))),
             effects: effects.clone(),
+            contract: contract.clone(),
             span: *span,
         },
         TypeExpr::Array { elem, len, span } => TypeExpr::Array {
@@ -195,6 +196,7 @@ pub(super) fn subst_expr_self(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -
             params: params
                 .iter()
                 .map(|p| LambdaParam {
+                    is_inout: p.is_inout,
                     name: p.name.clone(),
                     ty: p.ty.as_ref().map(|t| subst_type_expr(t, subst)),
                     span: p.span,

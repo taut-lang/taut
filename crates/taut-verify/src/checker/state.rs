@@ -22,6 +22,12 @@ pub(super) struct TypeDefsState {
     pub(super) interface_impls: Arc<BTreeSet<(String, String)>>,
     /// `(TargetType, SourceType)` pairs with `impl From[SourceType] for TargetType`.
     pub(super) from_impls: Arc<BTreeSet<(String, String)>>,
+    /// `(TargetType, SourceType) -> (substituted FnDecl, canonical lowered sym)` for `impl From[S] for T`.
+    pub(super) from_impl_decls: Arc<BTreeMap<(String, String), (FnDecl, String)>>,
+    /// `(TargetType, SourceType)` pairs with `impl TryFrom[SourceType] for TargetType`.
+    pub(super) try_from_impls: Arc<BTreeSet<(String, String)>>,
+    /// `(TargetType, SourceType) -> (substituted FnDecl, canonical lowered sym)` for `impl TryFrom[S] for T`.
+    pub(super) try_from_impl_decls: Arc<BTreeMap<(String, String), (FnDecl, String)>>,
     pub(super) impl_methods: Arc<BTreeMap<(String, String), Vec<(String, FnDecl)>>>,
     /// Associated type bindings: `(TypeName, assoc_name) -> (impl_type_params, raw_assoc_ty)`
     pub(super) type_assoc_types: Arc<BTreeMap<(String, String), (Vec<String>, TypeExpr)>>,
@@ -69,6 +75,9 @@ pub(super) struct TypeDefsState {
     pub(super) embedded_dir_consts: Arc<BTreeMap<String, taut_syntax::EmbeddedDirConstMeta>>,
     /// Constant names declared more than once in `program.items` (never eligible for trusted embed seeding).
     pub(super) duplicate_const_names: Arc<BTreeSet<String>>,
+    /// Function names -> set of parameter indices whose `fn(...)` callback is invoked
+    /// strictly once on every non-diverging path (outside loops) and never escapes.
+    pub(super) single_shot_hof_params: Arc<BTreeMap<String, BTreeSet<usize>>>,
     /// Function names referenced by `@verify.model_check(...)` protocols (exempt from `W0451`).
     pub(super) model_check_fns: Arc<BTreeSet<String>>,
 }
@@ -91,6 +100,9 @@ impl TypeDefsState {
             inherent_methods: Arc::clone(&self.inherent_methods),
             interface_impls: Arc::clone(&self.interface_impls),
             from_impls: Arc::clone(&self.from_impls),
+            from_impl_decls: Arc::clone(&self.from_impl_decls),
+            try_from_impls: Arc::clone(&self.try_from_impls),
+            try_from_impl_decls: Arc::clone(&self.try_from_impl_decls),
             impl_methods: Arc::clone(&self.impl_methods),
             type_assoc_types: Arc::clone(&self.type_assoc_types),
             pure_fns: Arc::clone(&self.pure_fns),
@@ -121,6 +133,7 @@ impl TypeDefsState {
             file_visibility: Arc::clone(&self.file_visibility),
             embedded_dir_consts: Arc::clone(&self.embedded_dir_consts),
             duplicate_const_names: Arc::clone(&self.duplicate_const_names),
+            single_shot_hof_params: Arc::clone(&self.single_shot_hof_params),
             model_check_fns: Arc::clone(&self.model_check_fns),
         }
     }
@@ -141,6 +154,9 @@ impl TypeDefsState {
         self.inherent_methods = Arc::new(BTreeMap::new());
         self.interface_impls = Arc::new(BTreeSet::new());
         self.from_impls = Arc::new(BTreeSet::new());
+        self.from_impl_decls = Arc::new(BTreeMap::new());
+        self.try_from_impls = Arc::new(BTreeSet::new());
+        self.try_from_impl_decls = Arc::new(BTreeMap::new());
         self.impl_methods = Arc::new(BTreeMap::new());
         self.type_assoc_types = Arc::new(BTreeMap::new());
         self.pure_fns = Arc::new(BTreeMap::new());
@@ -163,6 +179,7 @@ impl TypeDefsState {
         self.erased_layer3_proof_spans = Arc::new(BTreeSet::new());
         self.fn_modifies = Arc::new(BTreeMap::new());
         self.async_fns = Arc::new(BTreeSet::new());
+        self.single_shot_hof_params = Arc::new(BTreeMap::new());
         self.lean_bridge_program = None;
     }
 }

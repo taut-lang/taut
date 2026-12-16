@@ -658,6 +658,25 @@ impl<'a> Parser<'a> {
                 ));
             }
         }
+        // Explicit Float-to-Int rounding/truncation methods:
+        // `x.trunc_as?(Int)`, `x.round_as?(Int)`, `x.floor_as?(Int)`, `x.ceil_as?(Int)`
+        if matches!(field.as_str(), "trunc_as" | "round_as" | "floor_as" | "ceil_as")
+            && self.peek().kind == TokenKind::Question
+            && self.peek_ahead_non_nl(1).kind == TokenKind::LParen
+        {
+            self.bump(); // `?`
+            self.bump(); // `(`
+            let saved_in_ret = self.in_fn_ret_ty;
+            self.in_fn_ret_ty = false;
+            let target_ty = self.parse_type_expr()?;
+            self.in_fn_ret_ty = saved_in_ret;
+            let end = self.expect(TokenKind::RParen)?.span;
+            let full_span = expr.span.merge(end);
+            return Ok((
+                self.desugar_float_round_as_opt(expr, &field, target_ty, full_span)?,
+                false,
+            ));
+        }
         Ok((
             Expr {
                 kind: ExprKind::Field {
@@ -669,6 +688,196 @@ impl<'a> Parser<'a> {
             },
             false,
         ))
+    }
+
+    fn desugar_float_round_as_opt(
+        &mut self,
+        recv: Expr,
+        op_name: &str,
+        target_ty: TypeExpr,
+        span: Span,
+    ) -> Result<Expr, ParseError> {
+        let method_name = match op_name {
+            "trunc_as" => "trunc_as_int",
+            "round_as" => "round_as_int",
+            "floor_as" => "floor_as_int",
+            _ => "ceil_as_int",
+        };
+        let base_call = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Field {
+                        target: Box::new(recv),
+                        field: method_name.into(),
+                    },
+                    span,
+                    id: Default::default(),
+                }),
+                args: Vec::new(),
+            },
+            span,
+            id: Default::default(),
+        };
+        let tname = match &target_ty {
+            TypeExpr::Named { name, args, .. } if args.is_empty() => name.as_str(),
+            _ => {
+                return Err(ParseError {
+                    message: format!(
+                        "`.{}?({})` requires an integer target type (`Int`, `Int64`, `Int32`, `UInt8`, ...)",
+                        op_name,
+                        target_ty.display_name()
+                    ),
+                    span: target_ty.span(),
+                });
+            }
+        };
+        if matches!(tname, "Int" | "Int64" | "ISize") {
+            return Ok(base_call);
+        }
+        let Some(sk) = crate::layout::ScalarKind::from_name(tname).filter(|s| s.is_int()) else {
+            return Err(ParseError {
+                message: format!(
+                    "`.{}?({})` requires an integer target type (`Int`, `Int64`, `Int32`, `UInt8`, ...)",
+                    op_name, tname
+                ),
+                span: target_ty.span(),
+            });
+        };
+        let (lo, hi) = (sk.min_i128().unwrap(), sk.max_i128().unwrap());
+        let bind = self.fresh_synth_ident("__f2i");
+        let bind_ident = || Expr {
+            kind: ExprKind::Ident(bind.clone()),
+            span,
+            id: Default::default(),
+        };
+        let cast_val = Expr {
+            kind: ExprKind::Cast {
+                expr: Box::new(bind_ident()),
+                ty: target_ty.clone(),
+            },
+            span,
+            id: Default::default(),
+        };
+        let some_cast = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident("Some".into()),
+                    span,
+                    id: Default::default(),
+                }),
+                args: vec![CallArg {
+                    name: None,
+                    value: cast_val,
+                }],
+            },
+            span,
+            id: Default::default(),
+        };
+        let none_expr = || Expr {
+            kind: ExprKind::Ident("None".into()),
+            span,
+            id: Default::default(),
+        };
+        let cond = if hi <= i64::MAX as i128 && lo >= i64::MIN as i128 {
+            Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::And,
+                    left: Box::new(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Ge,
+                            left: Box::new(bind_ident()),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(lo as i64),
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    }),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Le,
+                            left: Box::new(bind_ident()),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(hi as i64),
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    }),
+                },
+                span,
+                id: Default::default(),
+            }
+        } else {
+            // UInt64 / USize: non-negative check on Int64 result.
+            Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Ge,
+                    left: Box::new(bind_ident()),
+                    right: Box::new(Expr {
+                        kind: ExprKind::Int(0),
+                        span,
+                        id: Default::default(),
+                    }),
+                },
+                span,
+                id: Default::default(),
+            }
+        };
+        let some_body = Expr {
+            kind: ExprKind::If {
+                cond: Box::new(cond),
+                then_block: Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(some_cast)),
+                    span,
+                },
+                else_branch: Some(Box::new(Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: Vec::new(),
+                        tail: Some(Box::new(none_expr())),
+                        span,
+                    }),
+                    span,
+                    id: Default::default(),
+                })),
+            },
+            span,
+            id: Default::default(),
+        };
+        Ok(Expr {
+            kind: ExprKind::Match {
+                scrutinee: Box::new(base_call),
+                arms: vec![
+                    MatchArm {
+                        patterns: vec![Pattern::Variant {
+                            name: "Some".into(),
+                            binding: Some(bind),
+                            span,
+                        }],
+                        guard: None,
+                        body: some_body,
+                        span,
+                    },
+                    MatchArm {
+                        patterns: vec![Pattern::Variant {
+                            name: "None".into(),
+                            binding: None,
+                            span,
+                        }],
+                        guard: None,
+                        body: none_expr(),
+                        span,
+                    },
+                ],
+            },
+            span,
+            id: Default::default(),
+        })
     }
 
     #[inline(never)]
@@ -1276,6 +1485,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 break;
             }
+            let is_inout = self.eat(&TokenKind::Inout);
             let (pname, pspan) = self.expect_ident()?;
             let pty = if !matches!(self.peek().kind, TokenKind::Comma | TokenKind::Pipe) {
                 Some(self.parse_type_expr()?)
@@ -1283,6 +1493,7 @@ impl<'a> Parser<'a> {
                 None
             };
             params.push(LambdaParam {
+                is_inout,
                 name: pname,
                 ty: pty,
                 span: pspan,

@@ -1161,6 +1161,11 @@ impl LowerCtx {
             ("Float" | "Float64", "to_bits", 0) => Some(mk_call("f64_to_bits", vec![lowered_target])),
             ("Float" | "Float64", "is_nan", 0) => Some(mk_call("float_is_nan", vec![lowered_target])),
             ("Float" | "Float64", "is_finite", 0) => Some(mk_call("is_finite", vec![lowered_target])),
+            (
+                "Float" | "Float64",
+                "trunc_as_int" | "floor_as_int" | "ceil_as_int" | "round_as_int",
+                0,
+            ) => Some(self.lower_float_to_int_option(lowered_target, field, sp)),
             ("Float" | "Float64", "abs", 0) => {
                 let v = format!("__abs_{}", self.fresh_id());
                 let vid = || Expr { kind: ExprKind::Ident(v.clone()), span: sp , id: Default::default() };
@@ -1242,6 +1247,21 @@ impl LowerCtx {
                     span: sp,
                  id: Default::default() };
                 Some(mk_call("is_finite", vec![cast]))
+            }
+            (
+                "Float32",
+                "trunc_as_int" | "floor_as_int" | "ceil_as_int" | "round_as_int",
+                0,
+            ) => {
+                let cast = Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(lowered_target),
+                        ty: named_ty("Float"),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                };
+                Some(self.lower_float_to_int_option(cast, field, sp))
             }
             ("Float32", "abs", 0) => {
                 let v = format!("__abs32_{}", self.fresh_id());
@@ -1635,5 +1655,260 @@ impl LowerCtx {
         fn_name
     }
 
+    /// Lowers safe IEEE-754 float-to-`Int` methods (`.trunc_as_int()`, `.floor_as_int()`,
+    /// `.ceil_as_int()`, `.round_as_int()`) to UB-free `Option[Int]` code without extra C11 symbols.
+    /// Returns `None` on `NaN`, `±Inf`, or values outside `[-2^63, 2^63)`.
+    pub(super) fn lower_float_to_int_option(&mut self, val_f64: Expr, method: &str, sp: Span) -> Expr {
+        let v_name = format!("__fti_v_{}", self.fresh_id());
+        let t_name = format!("__fti_t_{}", self.fresh_id());
+        let f_name = format!("__fti_f_{}", self.fresh_id());
+        let id = |s: &str| Expr {
+            kind: ExprKind::Ident(s.to_string()),
+            span: sp,
+            id: NodeId::DUMMY,
+        };
+        let flt = |x: f64| Expr {
+            kind: ExprKind::Float(x),
+            span: sp,
+            id: NodeId::DUMMY,
+        };
+        let int_lit = |n: i64| Expr {
+            kind: ExprKind::Int(n),
+            span: sp,
+            id: NodeId::DUMMY,
+        };
+        let bin = |op: BinOp, l: Expr, r: Expr| Expr {
+            kind: ExprKind::Binary {
+                op,
+                left: Box::new(l),
+                right: Box::new(r),
+            },
+            span: sp,
+            id: NodeId::DUMMY,
+        };
+        let mk_some = |inner: Expr| Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(id("Some")),
+                args: vec![CallArg {
+                    name: None,
+                    value: inner,
+                }],
+            },
+            span: sp,
+            id: NodeId::DUMMY,
+        };
+        let mk_none_blk = || Expr {
+            kind: ExprKind::Block(Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(id("None"))),
+                span: sp,
+            }),
+            span: sp,
+            id: NodeId::DUMMY,
+        };
+        let cast_to = |e: Expr, ty_name: &str| Expr {
+            kind: ExprKind::Cast {
+                expr: Box::new(e),
+                ty: named_ty(ty_name),
+            },
+            span: sp,
+            id: NodeId::DUMMY,
+        };
 
+        // `v >= -9223372036854775808.0 && v < 9223372036854775808.0` is false for NaN, ±Inf, and OOB.
+        let in_range = bin(
+            BinOp::And,
+            bin(BinOp::Ge, id(&v_name), flt(-9223372036854775808.0)),
+            bin(BinOp::Lt, id(&v_name), flt(9223372036854775808.0)),
+        );
+        let t_let = Stmt::Let {
+            name: t_name.clone(),
+            ty: Some(named_ty("Int")),
+            value: cast_to(id(&v_name), "Int"),
+            is_mut: false,
+            span: sp,
+        };
+        let in_range_blk = match method {
+            "trunc_as_int" => Block {
+                stmts: Vec::new(),
+                tail: Some(Box::new(mk_some(cast_to(id(&v_name), "Int")))),
+                span: sp,
+            },
+            "floor_as_int" => {
+                // If v < 0.0 && v > -2^52 && v < (t as Float) => Some(t - 1) else Some(t)
+                let cond = bin(
+                    BinOp::And,
+                    bin(
+                        BinOp::And,
+                        bin(BinOp::Lt, id(&v_name), flt(0.0)),
+                        bin(BinOp::Gt, id(&v_name), flt(-4503599627370496.0)),
+                    ),
+                    bin(BinOp::Lt, id(&v_name), cast_to(id(&t_name), "Float")),
+                );
+                let adjusted = Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(cond),
+                        then_block: Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(mk_some(bin(BinOp::Sub, id(&t_name), int_lit(1))))),
+                            span: sp,
+                        },
+                        else_branch: Some(Box::new(Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: Vec::new(),
+                                tail: Some(Box::new(mk_some(id(&t_name)))),
+                                span: sp,
+                            }),
+                            span: sp,
+                            id: NodeId::DUMMY,
+                        })),
+                    },
+                    span: sp,
+                    id: NodeId::DUMMY,
+                };
+                Block {
+                    stmts: vec![t_let],
+                    tail: Some(Box::new(adjusted)),
+                    span: sp,
+                }
+            }
+            "ceil_as_int" => {
+                // If v > 0.0 && v < 2^52 && v > (t as Float) => Some(t + 1) else Some(t)
+                let cond = bin(
+                    BinOp::And,
+                    bin(
+                        BinOp::And,
+                        bin(BinOp::Gt, id(&v_name), flt(0.0)),
+                        bin(BinOp::Lt, id(&v_name), flt(4503599627370496.0)),
+                    ),
+                    bin(BinOp::Gt, id(&v_name), cast_to(id(&t_name), "Float")),
+                );
+                let adjusted = Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(cond),
+                        then_block: Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(mk_some(bin(BinOp::Add, id(&t_name), int_lit(1))))),
+                            span: sp,
+                        },
+                        else_branch: Some(Box::new(Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: Vec::new(),
+                                tail: Some(Box::new(mk_some(id(&t_name)))),
+                                span: sp,
+                            }),
+                            span: sp,
+                            id: NodeId::DUMMY,
+                        })),
+                    },
+                    span: sp,
+                    id: NodeId::DUMMY,
+                };
+                Block {
+                    stmts: vec![t_let],
+                    tail: Some(Box::new(adjusted)),
+                    span: sp,
+                }
+            }
+            _ => {
+                // `round_as_int`: exact half-away-from-zero; |v| >= 2^52 are already exact integers.
+                let is_large_exact = bin(
+                    BinOp::Or,
+                    bin(BinOp::Ge, id(&v_name), flt(4503599627370496.0)),
+                    bin(BinOp::Le, id(&v_name), flt(-4503599627370496.0)),
+                );
+                let frac_let = Stmt::Let {
+                    name: f_name.clone(),
+                    ty: Some(named_ty("Float")),
+                    value: bin(BinOp::Sub, id(&v_name), cast_to(id(&t_name), "Float")),
+                    is_mut: false,
+                    span: sp,
+                };
+                let neg_branch = Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(bin(BinOp::Le, id(&f_name), flt(-0.5))),
+                        then_block: Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(mk_some(bin(BinOp::Sub, id(&t_name), int_lit(1))))),
+                            span: sp,
+                        },
+                        else_branch: Some(Box::new(Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: Vec::new(),
+                                tail: Some(Box::new(mk_some(id(&t_name)))),
+                                span: sp,
+                            }),
+                            span: sp,
+                            id: NodeId::DUMMY,
+                        })),
+                    },
+                    span: sp,
+                    id: NodeId::DUMMY,
+                };
+                let frac_if = Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(bin(BinOp::Ge, id(&f_name), flt(0.5))),
+                        then_block: Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(mk_some(bin(BinOp::Add, id(&t_name), int_lit(1))))),
+                            span: sp,
+                        },
+                        else_branch: Some(Box::new(neg_branch)),
+                    },
+                    span: sp,
+                    id: NodeId::DUMMY,
+                };
+                let round_if = Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(is_large_exact),
+                        then_block: Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(mk_some(id(&t_name)))),
+                            span: sp,
+                        },
+                        else_branch: Some(Box::new(Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: vec![frac_let],
+                                tail: Some(Box::new(frac_if)),
+                                span: sp,
+                            }),
+                            span: sp,
+                            id: NodeId::DUMMY,
+                        })),
+                    },
+                    span: sp,
+                    id: NodeId::DUMMY,
+                };
+                Block {
+                    stmts: vec![t_let],
+                    tail: Some(Box::new(round_if)),
+                    span: sp,
+                }
+            }
+        };
+
+        Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![Stmt::Let {
+                    name: v_name,
+                    ty: Some(named_ty("Float")),
+                    value: val_f64,
+                    is_mut: false,
+                    span: sp,
+                }],
+                tail: Some(Box::new(Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(in_range),
+                        then_block: in_range_blk,
+                        else_branch: Some(Box::new(mk_none_blk())),
+                    },
+                    span: sp,
+                    id: NodeId::DUMMY,
+                })),
+                span: sp,
+            }),
+            span: sp,
+            id: NodeId::DUMMY,
+        }
+    }
 }

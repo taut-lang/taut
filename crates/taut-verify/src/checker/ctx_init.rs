@@ -60,6 +60,25 @@ impl CheckerCtx {
         let mut inherent_methods: BTreeMap<(String, String), Vec<FnDecl>> = BTreeMap::new();
         let mut interface_impls: BTreeSet<(String, String)> = BTreeSet::new();
         let mut from_impls: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut from_impl_decls: BTreeMap<(String, String), (FnDecl, String)> = BTreeMap::new();
+        let mut try_from_impls: BTreeSet<(String, String)> = BTreeSet::new();
+        let mut try_from_impl_decls: BTreeMap<(String, String), (FnDecl, String)> = BTreeMap::new();
+        let mut single_shot_hof_params: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
+        for item in &program.items {
+            if let Item::Fn(f) = item {
+                let mut slots = BTreeSet::new();
+                for (i, p) in f.params.iter().enumerate() {
+                    if matches!(p.ty, TypeExpr::Fn { .. })
+                        && taut_syntax::closure_mono::is_fn_param_single_shot(f, &p.name)
+                    {
+                        slots.insert(i);
+                    }
+                }
+                if !slots.is_empty() {
+                    single_shot_hof_params.insert(f.name.clone(), slots);
+                }
+            }
+        }
         let mut impl_methods: BTreeMap<(String, String), Vec<(String, FnDecl)>> = BTreeMap::new();
         let mut type_assoc_types: BTreeMap<(String, String), (Vec<String>, TypeExpr)> =
             BTreeMap::new();
@@ -363,11 +382,21 @@ impl CheckerCtx {
                         seen_interface_impls.insert(dup_key, imp.span);
                     }
                     interface_impls.insert((iname.clone(), tname.clone()));
-                    if iname == "From" {
+                    let is_from_trait = iname == "From" || iname.ends_with(".From");
+                    let is_try_from_trait = iname == "TryFrom" || iname.ends_with(".TryFrom");
+                    if is_from_trait {
                         if let TypeExpr::Named { args: iargs, .. } = iface_ty {
                             if let Some(src_ty) = iargs.first() {
                                 from_impls.insert((imp.target_ty.display_name(), src_ty.display_name()));
                                 from_impls.insert((tname.clone(), type_head_name(src_ty)));
+                            }
+                        }
+                    }
+                    if is_try_from_trait {
+                        if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                            if let Some(src_ty) = iargs.first() {
+                                try_from_impls.insert((imp.target_ty.display_name(), src_ty.display_name()));
+                                try_from_impls.insert((tname.clone(), type_head_name(src_ty)));
                             }
                         }
                     }
@@ -404,6 +433,32 @@ impl CheckerCtx {
                             }
                         }
                         let sym = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
+                        if is_from_trait && m.name == "from" {
+                            if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                                if let Some(src_ty) = iargs.first() {
+                                    from_impl_decls.insert(
+                                        (imp.target_ty.display_name(), src_ty.display_name()),
+                                        (sub.clone(), sym.clone()),
+                                    );
+                                    from_impl_decls
+                                        .entry((tname.clone(), type_head_name(src_ty)))
+                                        .or_insert_with(|| (sub.clone(), sym.clone()));
+                                }
+                            }
+                        }
+                        if is_try_from_trait && m.name == "try_from" {
+                            if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                                if let Some(src_ty) = iargs.first() {
+                                    try_from_impl_decls.insert(
+                                        (imp.target_ty.display_name(), src_ty.display_name()),
+                                        (sub.clone(), sym.clone()),
+                                    );
+                                    try_from_impl_decls
+                                        .entry((tname.clone(), type_head_name(src_ty)))
+                                        .or_insert_with(|| (sub.clone(), sym.clone()));
+                                }
+                            }
+                        }
                         method_lowered_syms
                             .entry((
                                 tname.clone(),
@@ -982,6 +1037,9 @@ impl CheckerCtx {
                 inherent_methods: Arc::new(inherent_methods),
                 interface_impls: Arc::new(interface_impls),
                 from_impls: Arc::new(from_impls),
+                from_impl_decls: Arc::new(from_impl_decls),
+                try_from_impls: Arc::new(try_from_impls),
+                try_from_impl_decls: Arc::new(try_from_impl_decls),
                 impl_methods: Arc::new(impl_methods),
                 type_assoc_types: Arc::new(type_assoc_types),
                 pure_fns: Arc::new(pure_fns),
@@ -1016,6 +1074,7 @@ impl CheckerCtx {
                 file_visibility: Arc::new(program.file_visibility.clone()),
                 embedded_dir_consts: Arc::new(program.embedded_dir_consts.clone()),
                 duplicate_const_names: Arc::new(duplicate_const_names),
+                single_shot_hof_params: Arc::new(single_shot_hof_params),
                 model_check_fns: Arc::new(model_check_fns),
             },
             smt: SmtConfigState {

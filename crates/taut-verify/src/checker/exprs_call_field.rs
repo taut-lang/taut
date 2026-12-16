@@ -372,15 +372,20 @@ impl CheckerCtx {
                             *lambdas_checked = true;
                         } else {
                             let raw_fty = self.infer_expr_type(callee, var_types);
-                            if let TypeExpr::Fn { params, .. } = self.resolve_base_type(&raw_fty) {
-                                self.check_indirect_fn_call(
+                            if let TypeExpr::Fn { params, ret, contract, .. } = self.resolve_base_type(&raw_fty) {
+                                self.check_indirect_fn_call_with_contract(
                                     &format!("{}.{}", recv_ty.display_name(), field),
                                     &params,
+                                    ret.as_deref(),
+                                    contract.as_deref(),
                                     args,
+                                    cur_fn,
                                     env,
                                     smt_int_vars,
                                     smt_premises,
                                     var_types,
+                                    mutable_vars,
+                                    active_mutate,
                                     expr.span,
                                 );
                                 *lambdas_checked = true;
@@ -552,15 +557,20 @@ impl CheckerCtx {
                         *lambdas_checked = true;
                     } else {
                         let raw_fty = self.infer_expr_type(callee, var_types);
-                        if let TypeExpr::Fn { params, .. } = self.resolve_base_type(&raw_fty) {
-                            self.check_indirect_fn_call(
+                        if let TypeExpr::Fn { params, ret, contract, .. } = self.resolve_base_type(&raw_fty) {
+                            self.check_indirect_fn_call_with_contract(
                                 &format!("{}.{}", recv_ty.display_name(), field),
                                 &params,
+                                ret.as_deref(),
+                                contract.as_deref(),
                                 args,
+                                cur_fn,
                                 env,
                                 smt_int_vars,
                                 smt_premises,
                                 var_types,
+                                mutable_vars,
+                                active_mutate,
                                 expr.span,
                             );
                             *lambdas_checked = true;

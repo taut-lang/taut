@@ -100,6 +100,8 @@ impl VerifiedMir {
             infallible_casts: self.infallible_casts.clone(),
             wrapping_arith_nodes: self.hir.wrapping_arith_nodes.clone(),
             const_if_conds: self.hir.const_if_conds.clone(),
+            try_error_conversions: self.hir.try_error_conversions.clone(),
+            cast_conversions: self.hir.cast_conversions.clone(),
             unchecked_overflow: false,
         }
     }

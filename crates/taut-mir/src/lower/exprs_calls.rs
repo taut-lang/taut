@@ -216,6 +216,23 @@ impl<'a> FnLowerer<'a> {
                 _ => None,
             };
             if let Some(tn) = static_ty_name {
+                if (field == "from" || field == "new")
+                    && args.len() == 1
+                    && self.distinct_aliases.contains(&tn)
+                    && !self.fn_ret_types.contains_key(&format!("{}.{}", tn, field))
+                {
+                    let raw_v = self.lower_expr(&args[0].value, None)?;
+                    self.val_ast_types.insert(
+                        raw_v,
+                        TypeExpr::Named {
+                            name: tn,
+                            version: None,
+                            args: Vec::new(),
+                            span: expr.span,
+                        },
+                    );
+                    return Some(raw_v);
+                }
                 if field == "from_raw" && args.len() == 1 {
                     if let Some(bfl) = self.bitfields.get(&tn).cloned() {
                         let raw_v = self.lower_expr(&args[0].value, None)?;
@@ -410,6 +427,17 @@ impl<'a> FnLowerer<'a> {
                 }
             }
             if field == "raw" && args.is_empty() {
+                if let Some(t) = self.peek_expr_ast_type(target)
+                    && let TypeExpr::Named { ref name, .. } = t
+                    && self.distinct_aliases.contains(name)
+                    && !self.fn_ret_types.contains_key(&format!("{}.raw", name))
+                {
+                    let recv = self.lower_expr(target, None)?;
+                    if let Some(base_ty) = self.aliases.get(name).cloned() {
+                        self.val_ast_types.insert(recv, base_ty);
+                    }
+                    return Some(recv);
+                }
                 if let Some(t) = self.peek_expr_ast_type(target)
                     && let TypeExpr::Named { ref name, .. } = t
                     && let Some(bfl) = self.bitfields.get(name).cloned()
@@ -744,6 +772,25 @@ impl<'a> FnLowerer<'a> {
                 if let Some(at) = self.val_ast_types.get(&recv).cloned() {
                     self.val_ast_types.insert(d, at);
                 }
+            } else if matches!(
+                field.as_str(),
+                "trunc_as_int" | "floor_as_int" | "ceil_as_int" | "round_as_int"
+            ) && args.is_empty()
+            {
+                self.val_ast_types.insert(
+                    d,
+                    TypeExpr::Named {
+                        name: "Option".into(),
+                        version: None,
+                        args: vec![TypeExpr::Named {
+                            name: "Int".into(),
+                            version: None,
+                            args: Vec::new(),
+                            span: expr.span,
+                        }],
+                        span: expr.span,
+                    },
+                );
             }
             let final_ty = self.val_ty(d);
             if !extra_inout_idxs.is_empty() {
@@ -1292,6 +1339,81 @@ impl<'a> FnLowerer<'a> {
             .get(&v)
             .map(|t| self.resolve_alias_ast(t));
         let src_ast_name = src_ast_resolved.as_ref().map(|t| t.display_name());
+        if cast_id.is_valid()
+            && let Some(conv) = self.hints.cast_conversions.get(&cast_id).cloned()
+        {
+            if conv.trait_name == "From" {
+                let target_fn = if !conv.resolved_sym.is_empty()
+                    && self.fn_ret_types.contains_key(&conv.resolved_sym)
+                {
+                    Some(conv.resolved_sym)
+                } else {
+                    self.from_impls
+                        .get(&(conv.dst_ty.display_name(), conv.src_ty.display_name()))
+                        .cloned()
+                };
+                if let Some(ffn) = target_fn {
+                    let ret_ty = self.fn_ret_types.get(&ffn).copied().unwrap_or(MirType::Any);
+                    let d = self.fresh_val(ret_ty);
+                    if let Some(rn) = self.fn_ret_records.get(&ffn).cloned() {
+                        self.val_records.insert(d, rn);
+                    }
+                    if let Some(at) = self.fn_ret_ast.get(&ffn).cloned() {
+                        self.record_val_ast_type(d, at);
+                    } else {
+                        self.record_val_ast_type(d, ty.clone());
+                    }
+                    let final_ty = self.val_ty(d);
+                    self.emit(MirInst::Call {
+                        dst: d,
+                        callee: ffn,
+                        args: vec![v],
+                        ty: final_ty,
+                    });
+                    return Some(d);
+                }
+            } else if conv.trait_name == "Distinct" {
+                let dst_mty = resolve_mir_type(&resolved_dst_ty, self.aliases);
+                if src_ty == dst_mty {
+                    self.val_ast_types.insert(v, ty.clone());
+                    return Some(v);
+                }
+            }
+        }
+        let dst_raw_name = ty.display_name();
+        let src_raw_name = self
+            .val_ast_types
+            .get(&v)
+            .map(|t| t.display_name())
+            .or_else(|| src_ast_name.clone());
+        let src_is_prim = src_ast_name
+            .as_deref()
+            .is_some_and(|n| taut_syntax::layout::ScalarKind::from_name(n).is_some() || n == "Bool");
+        let dst_is_prim = taut_syntax::layout::ScalarKind::from_name(&dst_name).is_some() || dst_name == "Bool";
+        if !(src_is_prim && dst_is_prim)
+            && let Some(ref srn) = src_raw_name
+            && srn != &dst_raw_name
+            && let Some(ffn) = self.from_impls.get(&(dst_raw_name.clone(), srn.clone())).cloned()
+        {
+            let ret_ty = self.fn_ret_types.get(&ffn).copied().unwrap_or(MirType::Any);
+            let d = self.fresh_val(ret_ty);
+            if let Some(rn) = self.fn_ret_records.get(&ffn).cloned() {
+                self.val_records.insert(d, rn);
+            }
+            if let Some(at) = self.fn_ret_ast.get(&ffn).cloned() {
+                self.record_val_ast_type(d, at);
+            } else {
+                self.record_val_ast_type(d, ty.clone());
+            }
+            let final_ty = self.val_ty(d);
+            self.emit(MirInst::Call {
+                dst: d,
+                callee: ffn,
+                args: vec![v],
+                ty: final_ty,
+            });
+            return Some(d);
+        }
         // IEEE-754 Float16 / BFloat16 widening casts to Float64 / Float32 must run regardless of
         // whether `resolve_mir_type(Float16)` mapped the MIR scalar slot to `Int`, `Float`, or `Any`.
         if matches!(src_ast_name.as_deref(), Some("Float16" | "BFloat16"))

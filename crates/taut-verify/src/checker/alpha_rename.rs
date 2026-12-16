@@ -448,6 +448,7 @@ impl CheckerCtx {
                 let new_params = params
                     .iter()
                     .map(|p| LambdaParam {
+                        is_inout: p.is_inout,
                         name: self.alpha_bind_name(&p.name, &mut lam_map, used_names),
                         ty: p.ty.clone(),
                         span: p.span,

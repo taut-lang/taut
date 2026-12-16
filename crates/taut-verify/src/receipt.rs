@@ -243,12 +243,20 @@ fn collect_type_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
                 collect_type_refs(t, out);
             }
         }
-        TypeExpr::Fn { params, ret, .. } => {
+        TypeExpr::Fn { params, ret, contract, .. } => {
             for p in params {
                 collect_type_refs(p, out);
             }
             if let Some(r) = ret {
                 collect_type_refs(r, out);
+            }
+            if let Some(c) = contract {
+                for req in &c.requires {
+                    collect_expr_refs(req, out);
+                }
+                for ens in &c.ensures {
+                    collect_expr_refs(ens, out);
+                }
             }
         }
         TypeExpr::Array { elem, .. } => collect_type_refs(elem, out),
