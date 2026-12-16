@@ -646,7 +646,7 @@ pub(super) fn rewrite_expr_bindings(
         | ExprKind::TupleIndex { target: inner, .. } => {
             rewrite_expr_bindings(inner, bindings, vis, locals, attr_diags);
         }
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             rewrite_expr_bindings(inner, bindings, vis, locals, attr_diags);
             rewrite_type_bindings(ty, bindings, vis);
         }
@@ -735,6 +735,12 @@ pub(super) fn rewrite_expr_bindings(
                     rewrite_expr_bindings(g, bindings, vis, &arm_locals, attr_diags);
                 }
                 rewrite_expr_bindings(&mut a.body, bindings, vis, &arm_locals, attr_diags);
+            }
+        }
+        ExprKind::MatchPred { scrutinee, patterns } => {
+            rewrite_expr_bindings(scrutinee, bindings, vis, locals, attr_diags);
+            for p in patterns {
+                rewrite_pattern_bindings(p, bindings, vis);
             }
         }
         ExprKind::QuoteMatchArms(arms) => {

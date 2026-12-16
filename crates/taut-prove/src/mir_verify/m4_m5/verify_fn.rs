@@ -598,6 +598,14 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         } else {
                             term.clone()
                         }
+                    } else if !*signed
+                        && *bits > 0
+                        && *bits < 64
+                        && b.bit_mask_of(term)
+                            .is_some_and(|m| (m & !((1u64 << *bits) - 1)) == 0)
+                    {
+                        // Value is already provably within `0..2^bits`, so `(mod term 2^bits) == term`.
+                        term.clone()
                     } else {
                         match encode_cast_int_smt(term, *bits, *signed) {
                             Ok(t) => t,

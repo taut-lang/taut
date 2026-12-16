@@ -42,7 +42,7 @@ pub fn rt_raw_alloc(byte_size Int) Int {
     } else {
         byte_size
     }
-    unsafe { calloc(1u64 as USize, clamped as USize) as Int }
+    unsafe { calloc(1u64.as(USize), clamped.as(USize)).as(Int) }
 }
 
 @mem.no_heap
@@ -50,7 +50,7 @@ pub fn rt_raw_alloc(byte_size Int) Int {
 pub fn rt_raw_free(ptr Int, byte_size Int) Int {
     discard byte_size
     if ptr != 0 {
-        unsafe { free(ptr as MutPtr[UInt8]) }
+        unsafe { free(ptr.as(MutPtr[UInt8])) }
     }
     0
 }
@@ -59,7 +59,7 @@ pub fn rt_raw_free(ptr Int, byte_size Int) Int {
 @ffi.export("taut_raw_memcpy")
 pub fn rt_raw_memcpy(dst Int, src Int, n Int) Int {
     if dst != 0 && src != 0 && n > 0 {
-        unsafe { discard memcpy(dst as MutPtr[UInt8], src as Ptr[UInt8], n as USize) }
+        unsafe { discard memcpy(dst.as(MutPtr[UInt8]), src.as(Ptr[UInt8]), n.as(USize)) }
     }
     dst
 }
@@ -68,7 +68,7 @@ pub fn rt_raw_memcpy(dst Int, src Int, n Int) Int {
 @ffi.export("taut_raw_memset")
 pub fn rt_raw_memset(dst Int, val Int, n Int) Int {
     if dst != 0 && n > 0 {
-        unsafe { discard memset(dst as MutPtr[UInt8], (val & 255) as Int32, n as USize) }
+        unsafe { discard memset(dst.as(MutPtr[UInt8]), (val & 255).as(Int32), n.as(USize)) }
     }
     dst
 }
@@ -79,7 +79,7 @@ pub fn rt_raw_memcmp(a Int, b Int, n Int) Int {
     if a == b || n <= 0 { return 0 }
     if a == 0 { return -1 }
     if b == 0 { return 1 }
-    let c = unsafe { memcmp(a as Ptr[UInt8], b as Ptr[UInt8], n as USize) as Int }
+    let c = unsafe { memcmp(a.as(Ptr[UInt8]), b.as(Ptr[UInt8]), n.as(USize)).as(Int) }
     if c < 0 { -1 } else if c > 0 { 1 } else { 0 }
 }
 
@@ -89,7 +89,7 @@ pub fn rt_cstr_to_text(ptr Int) Int {
     if ptr == 0 {
         return unsafe { taut_text_new(0, 0) }
     }
-    let n = unsafe { strlen(ptr as Ptr[UInt8]) as Int }
+    let n = unsafe { strlen(ptr.as(Ptr[UInt8])).as!(Int) }
     unsafe { taut_text_new(ptr, n) }
 }
 
@@ -169,7 +169,7 @@ pub fn rt_gpu_tanh(x Int) Int { f32_to_bits(unsafe { tanhf(f32_from_bits(x)) }) 
 @ffi.export("taut_raw_atomic_load")
 pub fn rt_raw_atomic_load(ptr Int, ord Int) Int {
     if ptr == 0 { return 0 }
-    let p = ptr as MutPtr[Int]
+    let p = ptr.as(MutPtr[Int])
     unsafe {
         match ord {
             0 => atomic_load_raw(p, 0),
@@ -183,7 +183,7 @@ pub fn rt_raw_atomic_load(ptr Int, ord Int) Int {
 @ffi.export("taut_raw_atomic_store")
 pub fn rt_raw_atomic_store(ptr Int, val Int, ord Int) Int {
     if ptr == 0 { return 0 }
-    let p = ptr as MutPtr[Int]
+    let p = ptr.as(MutPtr[Int])
     unsafe {
         match ord {
             0 => atomic_store_raw(p, val, 0),
@@ -198,7 +198,7 @@ pub fn rt_raw_atomic_store(ptr Int, val Int, ord Int) Int {
 @ffi.export("taut_raw_atomic_xchg")
 pub fn rt_raw_atomic_xchg(ptr Int, val Int, ord Int) Int {
     if ptr == 0 { return 0 }
-    let p = ptr as MutPtr[Int]
+    let p = ptr.as(MutPtr[Int])
     unsafe {
         match ord {
             0 => atomic_xchg_raw(p, val, 0),
@@ -214,7 +214,7 @@ pub fn rt_raw_atomic_xchg(ptr Int, val Int, ord Int) Int {
 @ffi.export("taut_raw_atomic_fetch_add")
 pub fn rt_raw_atomic_fetch_add(ptr Int, delta Int, ord Int) Int {
     if ptr == 0 { return 0 }
-    let p = ptr as MutPtr[Int]
+    let p = ptr.as(MutPtr[Int])
     unsafe {
         match ord {
             0 => atomic_fetch_add_raw(p, delta, 0),
@@ -230,7 +230,7 @@ pub fn rt_raw_atomic_fetch_add(ptr Int, delta Int, ord Int) Int {
 @ffi.export("taut_raw_atomic_fetch_sub")
 pub fn rt_raw_atomic_fetch_sub(ptr Int, delta Int, ord Int) Int {
     if ptr == 0 { return 0 }
-    let p = ptr as MutPtr[Int]
+    let p = ptr.as(MutPtr[Int])
     unsafe {
         match ord {
             0 => atomic_fetch_sub_raw(p, delta, 0),
@@ -246,7 +246,7 @@ pub fn rt_raw_atomic_fetch_sub(ptr Int, delta Int, ord Int) Int {
 @ffi.export("taut_raw_atomic_cas")
 pub fn rt_raw_atomic_cas(ptr Int, expected Int, desired Int, s_ord Int, f_ord Int) Int {
     if ptr == 0 { return 0 }
-    let p = ptr as MutPtr[Int]
+    let p = ptr.as(MutPtr[Int])
     let ok = unsafe {
         match s_ord {
             0 => atomic_cas_raw(p, expected, desired, 0, 0),
@@ -277,7 +277,7 @@ pub fn rt_raw_atomic_cas(ptr Int, expected Int, desired Int, s_ord Int, f_ord In
 @ffi.export("taut_raw_atomic_cas_val")
 pub fn rt_raw_atomic_cas_val(ptr Int, expected Int, desired Int, s_ord Int, f_ord Int) Int {
     if ptr == 0 { return 0 }
-    let p = ptr as MutPtr[Int]
+    let p = ptr.as(MutPtr[Int])
     unsafe {
         match s_ord {
             0 => atomic_cas_val_raw(p, expected, desired, 0, 0),

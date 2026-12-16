@@ -392,6 +392,7 @@ impl LowerCtx {
                 kind: ExprKind::Cast {
                     expr: Box::new(lv),
                     ty: base_ty.clone(),
+                    mode: taut_syntax::CastMode::Proved,
                 },
                 span: sp,
                 id: Default::default(),
@@ -744,14 +745,15 @@ impl LowerCtx {
                 }
             }
             ExprKind::Cast { ty, .. } => ty.clone(),
-            ExprKind::TryCast { expr: inner, ty } => {
+            ExprKind::TryCast { expr: inner, ty, returns_option } => {
                 let src_ty = self.infer_expr_ty(inner, var_types);
-                if self.is_option_try_cast(expr.id, &src_ty, ty) {
+                if *returns_option || self.is_option_try_cast(expr.id, &src_ty, ty) {
                     generic_ty("Option", vec![ty.clone()])
                 } else {
                     generic_ty("Result", vec![ty.clone(), named_ty("Text")])
                 }
             }
+            ExprKind::MatchPred { .. } => named_ty("Bool"),
             ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 let mut local = var_types.clone();
                 self.infer_block_ty(b, &mut local)
@@ -765,6 +767,13 @@ impl LowerCtx {
                 }
             }
             ExprKind::Field { target, field } => {
+                if matches!(&target.kind, ExprKind::Field { field: tf, .. } if tf == "type") {
+                    return match field.as_str() {
+                        "size" | "size_bytes" | "align" | "align_bytes" => named_ty("Int"),
+                        "name" => named_ty("Text"),
+                        _ => named_ty("Any"),
+                    };
+                }
                 if let ExprKind::Ident(ename) = &target.kind {
                     if let Some((en, _)) = self.enum_variants.get(&format!("{}.{}", ename, field)) {
                         if let Some(ge) = self.generic_enums.get(en) {
@@ -843,6 +852,12 @@ impl LowerCtx {
                 }
             }
             ExprKind::Call { callee, args } => {
+                if let ExprKind::Field { target, field } = &callee.kind
+                    && field == "offset_of"
+                    && matches!(&target.kind, ExprKind::Field { field: tf, .. } if tf == "type")
+                {
+                    return named_ty("Int");
+                }
                 self.infer_call_expr_ty(expr, callee, args, expected, var_types)
             }
             ExprKind::If { then_block, else_branch, .. } => {

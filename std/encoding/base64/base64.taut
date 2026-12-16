@@ -90,9 +90,9 @@ pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
     while i < n - 2
         invariant 0 <= i && i <= n
     {
-        let x0 = (bytes_get(data, i) as Int) & 255
-        let x1 = (bytes_get(data, i + 1) as Int) & 255
-        let x2 = (bytes_get(data, i + 2) as Int) & 255
+        let x0 = (bytes_get(data, i).as(Int)) & 255
+        let x1 = (bytes_get(data, i + 1).as(Int)) & 255
+        let x2 = (bytes_get(data, i + 2).as(Int)) & 255
         let triple = b64_pack_triple(x0, x1, x2)
         buf_push_byte(b, b64_enc_char((triple >> 18) & 63, url_safe))
         buf_push_byte(b, b64_enc_char((triple >> 12) & 63, url_safe))
@@ -102,7 +102,7 @@ pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
     }
     let rem = n - i
     if rem == 1 {
-        let x0 = bytes_get(data, i) as Int
+        let x0 = bytes_get(data, i).as(Int)
         buf_push_byte(b, b64_enc_char((x0 >> 2) & 63, url_safe))
         buf_push_byte(b, b64_enc_char((x0 & 3) << 4, url_safe))
         if pad {
@@ -110,8 +110,8 @@ pure fn b64_encode_impl(data Bytes, url_safe Bool, pad Bool) Text {
             buf_push_byte(b, 61)
         }
     } else if rem == 2 {
-        let x0 = bytes_get(data, i) as Int
-        let x1 = bytes_get(data, i + 1) as Int
+        let x0 = bytes_get(data, i).as(Int)
+        let x1 = bytes_get(data, i + 1).as(Int)
         buf_push_byte(b, b64_enc_char((x0 >> 2) & 63, url_safe))
         buf_push_byte(b, b64_enc_char(((x0 & 3) << 4) | ((x1 >> 4) & 15), url_safe))
         buf_push_byte(b, b64_enc_char((x1 & 15) << 2, url_safe))
@@ -165,9 +165,9 @@ pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, T
             return Err("invalid base64 character")
         }
         let triple = b64_pack_quad(v0, v1, v2, v3)
-        out = bytes_push(out, ((triple >> 16) & 255) as UInt8)
-        out = bytes_push(out, ((triple >> 8) & 255) as UInt8)
-        out = bytes_push(out, (triple & 255) as UInt8)
+        out = bytes_push(out, ((triple >> 16) & 255).as(UInt8))
+        out = bytes_push(out, ((triple >> 8) & 255).as(UInt8))
+        out = bytes_push(out, (triple & 255).as(UInt8))
         i += 4
     }
     if tail == 2 {
@@ -179,7 +179,7 @@ pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, T
         if (v1 & 15) != 0 {
             return Err("non-canonical trailing bits in base64")
         }
-        out = bytes_push(out, ((v0 << 2) | (v1 >> 4)) as UInt8)
+        out = bytes_push(out, ((v0 << 2) | (v1 >> 4)).as(UInt8))
     } else if tail == 3 {
         let v0 = b64_dec_val(byte_at(s, full), url_safe)
         let v1 = b64_dec_val(byte_at(s, full + 1), url_safe)
@@ -190,8 +190,8 @@ pure fn b64_decode_impl(s Text, url_safe Bool, require_pad Bool) Result[Bytes, T
         if (v2 & 3) != 0 {
             return Err("non-canonical trailing bits in base64")
         }
-        out = bytes_push(out, ((v0 << 2) | (v1 >> 4)) as UInt8)
-        out = bytes_push(out, (((v1 & 15) << 4) | (v2 >> 2)) as UInt8)
+        out = bytes_push(out, ((v0 << 2) | (v1 >> 4)).as(UInt8))
+        out = bytes_push(out, (((v1 & 15) << 4) | (v2 >> 2)).as(UInt8))
     }
     Ok(out)
 }

@@ -411,9 +411,10 @@ impl CheckerCtx {
                 target: Box::new(Self::wrap_inout_idents_with_old(target, inout_names)),
                 index: *index,
             },
-            ExprKind::Cast { expr: e, ty } => ExprKind::Cast {
+            ExprKind::Cast { expr: e, ty, mode } => ExprKind::Cast {
                 expr: Box::new(Self::wrap_inout_idents_with_old(e, inout_names)),
                 ty: ty.clone(),
+                mode: *mode,
             },
             ExprKind::Tuple(es) => ExprKind::Tuple(
                 es.iter()

@@ -140,23 +140,29 @@ pub pure fn float_checks() Int {
     match (0.49999999999999994).round_as?(Int) { Some(n) => { if n == 0 { s += 1 } } None => {} }
     match (2.5).round_as?(Int) { Some(n) => { if n == 3 { s += 1 } } None => {} }
     match (-2.5).round_as?(Int) { Some(n) => { if n == -3 { s += 1 } } None => {} }
-    let f32v Float32 = (3.7) as Float32
+    let f32v Float32 = 3.7f32
     match f32v.trunc_as?(Int) { Some(n) => { if n == 3 { s += 1 } } None => {} }
     s
+}
+
+pub pure fn runtime_port_bang(x Int) Int {
+    x.as!(Port).as(Int)
 }
 
 pub fn main() Int {
     let t_ok = match run_app(false) { Ok(n) => n, Err(_) => -1 }
     let t_err = match run_app(true) { Ok(_) => -1, Err(e) => e.code }
 
-    let p = 443 as Port
-    let back = p as Int
-    let p_ok = match 8080 as? Port { Some(q) => q as Int, None => -1 }
-    let p_bad = match 70000 as? Port { Some(_) => -1, None => 1 }
+    let p = 443.as(Port)
+    let back = p.as(Int)
+    let p_ok = match 8080.as?(Port) { Some(q) => q.as(Int), None => -1 }
+    let p_bad = match 70000.as?(Port) { Some(_) => -1, None => 1 }
+    let p_bang = runtime_port_bang(9000)
 
-    let cm = (Meters { v = 12 }) as Centimeters
-    let c_ok = match 5 as? PosCode { Some(c) => c.v, None => -1 }
-    let c_bad = match (-3) as? PosCode { Some(_) => -1, None => 2 }
+    let cm = (Meters { v = 12 }).as(Centimeters)
+    let c_ok = match 5.as?(PosCode) { Some(c) => c.v, None => -1 }
+    let c_bad = match (-3).as?(PosCode) { Some(_) => -1, None => 2 }
+    let c_bang = 7.as!(PosCode).v
 
     let fc = float_checks()
 
@@ -176,8 +182,8 @@ pub fn main() Int {
     let xs = [1, 2, 3, 4, 5]
     let fl = xs.filter(|v| v > 3).len()
 
-    // 43 + 107 + 443 + 8080 + 1 + 1200 + 5 + 2 + 11 + 42 + 45 + 100 + 10 + 16 + 2 = 10107
-    let total = t_ok + t_err + back + p_ok + p_bad + cm.v + c_ok + c_bad + fc + h1 + h2 + h3 + om + rm + fl
+    // 43 + 107 + 443 + 8080 + 1 + 9000 + 1200 + 5 + 2 + 7 + 11 + 42 + 45 + 100 + 10 + 16 + 2 = 19114
+    let total = t_ok + t_err + back + p_ok + p_bad + p_bang + cm.v + c_ok + c_bad + c_bang + fc + h1 + h2 + h3 + om + rm + fl
     print(total)
     0
 }
@@ -200,7 +206,7 @@ pub fn main() Int {
         );
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(
-            stdout.lines().any(|l| l.trim() == "10107"),
+            stdout.lines().any(|l| l.trim() == "19114"),
             "backend `{}` produced wrong total: stdout={:?} stderr={}",
             backend,
             stdout,
@@ -212,6 +218,13 @@ pub fn main() Int {
     let prog = taut_pkg::load_program_with_imports(&src_file).expect("load l2b_parity.taut");
     let rep = taut_verify::check_program(&prog);
     assert!(rep.ok, "l2b_parity must verify: {:?}", rep.diagnostics);
+    assert!(
+        !rep.diagnostics
+            .iter()
+            .any(|d| d.code == "W0453" || d.code == "W0454"),
+        "l2b_parity must emit 0 legacy W0453/W0454 warnings, got: {:?}",
+        rep.diagnostics
+    );
     let prepared = taut_lower::lower_interfaces::prepare_program_for_codegen_with_hir(
         &prog,
         Some(&rep.mir.infallible_casts),
@@ -249,7 +262,7 @@ pub fn main() Int {
             kova_run.stdout
         );
         assert!(
-            kova_run.stdout.lines().any(|l| l.trim() == "10107"),
+            kova_run.stdout.lines().any(|l| l.trim() == "19114"),
             "Kova parity mismatch: stdout={:?}",
             kova_run.stdout
         );

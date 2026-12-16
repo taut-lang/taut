@@ -1269,21 +1269,26 @@ impl<'a> TrapScanCtx<'a> {
                 }
                 self.scan_expr(inner, inst, fn_disp, locals, subst, in_wrapping);
             }
-            ExprKind::TryCast { expr: inner, ty } => {
-                let eff_ty = subst_type_expr(ty, subst);
-                let proved = Self::proved_in(&self.report.mir.infallible_casts, expr.id, inst);
-                self.record_site(
-                    fn_disp,
-                    TrapKind::NarrowingCast,
-                    proved,
-                    expr.span,
-                    format!("as? {}", eff_ty.display_name()),
-                    "fallible refinement/narrowing cast not statically proved infallible",
-                );
+            ExprKind::TryCast { expr: inner, ty, returns_option } => {
+                if !*returns_option {
+                    let eff_ty = subst_type_expr(ty, subst);
+                    let proved = Self::proved_in(&self.report.mir.infallible_casts, expr.id, inst);
+                    self.record_site(
+                        fn_disp,
+                        TrapKind::NarrowingCast,
+                        proved,
+                        expr.span,
+                        format!("as? {}", eff_ty.display_name()),
+                        "fallible refinement/narrowing cast not statically proved infallible",
+                    );
+                }
                 self.scan_expr(inner, inst, fn_disp, locals, subst, in_wrapping);
             }
-            ExprKind::Cast { expr: inner, ty } => {
-                if !eff_wrap && self.is_narrowing_int_cast(inner, ty, locals, subst) {
+            ExprKind::Cast { expr: inner, ty, mode } => {
+                if !eff_wrap
+                    && !matches!(mode, taut_syntax::CastMode::Wrapping)
+                    && self.is_narrowing_int_cast(inner, ty, locals, subst)
+                {
                     let eff_ty = subst_type_expr(ty, subst);
                     let proved =
                         Self::proved_in(&self.report.mir.infallible_casts, expr.id, inst);
@@ -1304,7 +1309,8 @@ impl<'a> TrapScanCtx<'a> {
             | ExprKind::Await(e)
             | ExprKind::Old(e)
             | ExprKind::ArrayRepeat { value: e, .. }
-            | ExprKind::GenericInst { expr: e, .. } => {
+            | ExprKind::GenericInst { expr: e, .. }
+            | ExprKind::MatchPred { scrutinee: e, .. } => {
                 self.scan_expr(e, inst, fn_disp, locals, subst, in_wrapping);
             }
             ExprKind::Call { callee, args } => {

@@ -25,6 +25,21 @@ impl CheckerCtx {
                 return;
             }
         }
+        if self.check_comptime_type_offset_of_call(
+            expr,
+            callee,
+            args,
+            cur_fn,
+            env,
+            smt_int_vars,
+            smt_premises,
+            var_types,
+            mutable_vars,
+            active_mutate,
+            saw_return,
+        ) {
+            return;
+        }
         // Check non-lambda arguments upfront; lambda arguments are checked with bidirectional expected fn types!
         // Skip arg 0 for type/function-name reflection builtins (`size_of`, `align_of`, `offset_of`, `c_fn_ptr`)
         // whose first argument is a TypeName or function identifier rather than a value expression.

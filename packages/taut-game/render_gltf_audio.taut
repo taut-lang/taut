@@ -148,5 +148,5 @@ pub record InputFrame {
 
 @mem.no_heap
 pub pure fn input_button_down(inp InputFrame, bit Int where self >= 0 && self < 32) Bool {
-    (((inp.buttons as Int) >> bit) & 1) != 0
+    (((inp.buttons.as(Int)) >> bit) & 1) != 0
 }

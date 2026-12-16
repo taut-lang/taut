@@ -66,10 +66,10 @@ fn test_sse_format_and_parse_roundtrip() {
 
 async fn async_echo_server_once(lfd Int) Int {
     let rfd = reactor_new()
-    let cfd = await async_net.async_accept(rfd, lfd, 2000)
-    let r1 = await async_net.async_wait_readable(rfd, cfd, 2000)
+    let cfd = async_net.async_accept(rfd, lfd, 2000).await
+    let r1 = async_net.async_wait_readable(rfd, cfd, 2000).await
     r1
-    let r2 = await async_net.async_wait_writable(rfd, cfd, 2000)
+    let r2 = async_net.async_wait_writable(rfd, cfd, 2000).await
     r2
     var msg = net_read_text(cfd, 1024)
     var tries = 0
@@ -105,11 +105,11 @@ fn test_async_reactor_tcp_echo() {
 }
 
 async fn async_nb_echo_once(lfd Int) Int {
-    let cfd = await async_net.async_accept_nb(lfd, 2000)
+    let cfd = async_net.async_accept_nb(lfd, 2000).await
     if cfd < 0 { return -1 }
-    let data = await async_net.async_tcp_read(cfd, 1024, 2000)
+    let data = async_net.async_tcp_read(cfd, 1024, 2000).await
     let n = data.len()
-    discard await async_net.async_tcp_write(cfd, data, 2000)
+    discard async_net.async_tcp_write(cfd, data, 2000).await
     net_close(cfd)
     n
 }
@@ -156,7 +156,7 @@ fn test_persistent_reactor_executor_multi_task_and_spawn_async() {
 }
 
 async fn async_compute_step(seed Int, delay_ms Int, tok async_net.CancelToken) Int {
-    let ok = await async_net.async_sleep_cancellable(delay_ms, tok)
+    let ok = async_net.async_sleep_cancellable(delay_ms, tok).await
     if !ok {
         return -99
     }

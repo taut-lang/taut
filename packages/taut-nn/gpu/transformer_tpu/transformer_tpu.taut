@@ -370,8 +370,8 @@ pub fn shlo_llama3_gqa_int8mxu_unrolled(
     let wdks = text.from_int(wd_k_in)
     let wfks = text.from_int(wf_k_in)
     let wt = if mode == 16 { "bf16" } else if mode == 88 || mode == 488 { "i8" } else { "i4" }
-    let inv_d = Text.from_float(1.0 / (d as Float))
-    let inv_sqrt_dh = Text.from_float(1.0 / (gpu_sqrt((dh as Float) as Float32) as Float))
+    let inv_d = Text.from_float(1.0 / (d.as(Float)))
+    let inv_sqrt_dh = Text.from_float(1.0 / (gpu_sqrt((dh.as(Float)).as!(Float32)).as(Float)))
 
     let out = buf_new()
     discard buf_push_str(out, f"""
@@ -528,8 +528,8 @@ module @taut_tpu_llama3_gqa_int8mxu {{
                                     let wo_cs = text.from_int(wo_c)
                                     let gu_cs = text.from_int(gu_c)
                                     let wd_cs = text.from_int(wd_c)
-                                    let inv_d = Text.from_float(1.0 / (d as Float))
-                                    let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
+                                    let inv_d = Text.from_float(1.0 / (d.as(Float)))
+                                    let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d.as(Float)).as!(Float32)).as(Float)))
 
                                     let out = buf_new()
                                     discard buf_push_str(out, f"""
@@ -662,8 +662,8 @@ module @taut_tpu_llama3_fused_unrolled {{
                                                             let s = text.from_int(seq)
                                                             let ds = text.from_int(d)
                                                             let fs = text.from_int(dff)
-                                                            let inv_d = Text.from_float(1.0 / (d as Float))
-                                                            let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
+                                                            let inv_d = Text.from_float(1.0 / (d.as(Float)))
+                                                            let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d.as(Float)).as!(Float32)).as(Float)))
                                                             f"""
 module @taut_tpu_llama3_block {{
   func.func public @main(
@@ -760,8 +760,8 @@ module @taut_tpu_llama3_block {{
                                                             let ds = text.from_int(d)
                                                             let fs = text.from_int(dff)
                                                             let wt = if w8 { "i8" } else { "bf16" }
-                                                            let inv_d = Text.from_float(1.0 / (d as Float))
-                                                            let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d as Float) as Float32) as Float))
+                                                            let inv_d = Text.from_float(1.0 / (d.as(Float)))
+                                                            let inv_sqrt_d = Text.from_float(1.0 / (gpu_sqrt((d.as(Float)).as!(Float32)).as(Float)))
                                                             let conv_q = if w8 {
                                                                 f"""
       %wq = stablehlo.convert %wq_r : (tensor<{ds}x{ds}xi8>) -> tensor<{ds}x{ds}xbf16>

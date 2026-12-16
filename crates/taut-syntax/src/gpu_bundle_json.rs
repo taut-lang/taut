@@ -321,7 +321,7 @@ fn write_expr_json(out: &mut String, expr: &Expr, aliases: &BTreeMap<String, Typ
             write_expr_json(out, index, aliases);
             out.push('}');
         }
-        ExprKind::Cast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } => {
             out.push_str("{\"k\":\"cast\",\"ty\":");
             push_jstr(out, &canonical_elem_type_str(ty, aliases));
             out.push_str(",\"e\":");

@@ -65,13 +65,13 @@ impl SyncAddr {
     @inline
     @mem.no_heap
     pub fn rd(self) Int {
-        unsafe { ptr_read(self.raw() as Ptr[Int]) }
+        unsafe { ptr_read(self.raw().as(Ptr[Int])) }
     }
 
     @inline
     @mem.no_heap
     pub fn wr(self, val Int) {
-        unsafe { ptr_write(self.raw() as MutPtr[Int], val) }
+        unsafe { ptr_write(self.raw().as(MutPtr[Int]), val) }
     }
 }
 

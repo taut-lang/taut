@@ -31,8 +31,8 @@ pub pure fn tile_shared_bytes(
 
 /// Arithmetic intensity (FLOPs per byte loaded into shared memory) for a candidate tile.
 pub pure fn tile_arith_intensity(cfg TileConfig) Float {
-    let flops = ((2 * cfg.tile_m * cfg.tile_n * cfg.tile_k) as Float)
-    let bytes = (cfg.shared_bytes as Float)
+    let flops = ((2 * cfg.tile_m * cfg.tile_n * cfg.tile_k).as(Float))
+    let bytes = (cfg.shared_bytes.as(Float))
     flops / bytes
 }
 

@@ -241,7 +241,7 @@ impl L0Env {
             ExprKind::UnitValue { value, unit } => {
                 AbsInt::exact(taut_syntax::unit_value_scaled(*value, unit) as i128)
             }
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, ty, .. } => {
                 let a = self.eval_abs_int(inner, self_var);
                 if let TypeExpr::Named { name, .. } = ty {
                     if let Some(sk) = taut_syntax::ScalarKind::from_name(name) {
@@ -449,6 +449,7 @@ impl L0Env {
                     }
                     BinOp::Sub => {
                         let mut iv = l.interval.sub(r.interval);
+                        let mut rel_nz = false;
                         if let (Some((a, ca)), Some((b, cb))) = (
                             self.expr_var_offset(left, self_var),
                             self.expr_var_offset(right, self_var),
@@ -457,6 +458,9 @@ impl L0Env {
                                 if a == b {
                                     iv = Interval::exact(c);
                                 } else {
+                                    if c == 0 && self.has_diseq(&a, &b) {
+                                        rel_nz = true;
+                                    }
                                     if let Some((d, _)) = self.diff_path_upper_bound(&b, &a, 3) {
                                         if let Some(lb) = d.checked_neg().and_then(|nd| nd.checked_add(c)) {
                                             let safe_lb = lb.min(i128::MAX - 1);
@@ -477,7 +481,7 @@ impl L0Env {
                             }
                         }
                         let cg = l.cong.sub(r.cong);
-                        let nz = iv.min > 0 || iv.max < 0 || (cg.modulus > 1 && cg.rem != 0);
+                        let nz = rel_nz || iv.min > 0 || iv.max < 0 || (cg.modulus > 1 && cg.rem != 0);
                         AbsInt {
                             interval: iv,
                             cong: cg,
@@ -510,6 +514,33 @@ impl L0Env {
                                 },
                                 non_zero: iv.min > 0 || iv.max < 0,
                             };
+                        }
+                        // Sound non-constant positive-divisor interval division (`l >= 0, r >= 1 => 0 <= l / r <= l.max / r.min`).
+                        if !l.interval.is_empty() && !r.interval.is_empty() && r.interval.min >= 1 {
+                            if l.interval.min >= 0 {
+                                let q_min = if r.interval.is_unbounded_max() {
+                                    0
+                                } else {
+                                    l.interval.min / r.interval.max
+                                };
+                                let q_max = if l.interval.is_unbounded_max() {
+                                    i128::MAX
+                                } else {
+                                    l.interval.max / r.interval.min
+                                };
+                                let iv = Interval {
+                                    min: q_min,
+                                    max: q_max,
+                                };
+                                return AbsInt {
+                                    interval: iv,
+                                    cong: match iv.is_exact() {
+                                        Some(q) => Congruence::exact(q),
+                                        None => Congruence::TOP,
+                                    },
+                                    non_zero: iv.min > 0,
+                                };
+                            }
                         }
                         self.fallback_abs_int(expr, self_var)
                     }
@@ -1024,9 +1055,14 @@ impl L0Env {
                 left: Box::new(Self::subst_pure_pred_expr(left, subst, depth + 1)),
                 right: Box::new(Self::subst_pure_pred_expr(right, subst, depth + 1)),
             },
-            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+            ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
                 expr: Box::new(Self::subst_pure_pred_expr(inner, subst, depth + 1)),
                 ty: ty.clone(),
+                mode: *mode,
+            },
+            ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+                scrutinee: Box::new(Self::subst_pure_pred_expr(scrutinee, subst, depth + 1)),
+                patterns: patterns.clone(),
             },
             ExprKind::Field { target, field } => ExprKind::Field {
                 target: Box::new(Self::subst_pure_pred_expr(target, subst, depth + 1)),
@@ -1169,6 +1205,40 @@ impl L0Env {
                     Some(false) => L0Result::Disproved(format!("`{}` is known false", key)),
                     None => L0Result::Unknown,
                 }
+            }
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                if patterns.iter().any(|p| matches!(p, Pattern::Wildcard(_))) {
+                    return L0Result::Proved;
+                }
+                let a = self.eval_abs_int(scrutinee, self_var);
+                if a.interval.min > i128::MIN / 4 && a.interval.max < i128::MAX / 4 {
+                    let mut all_int_pats = !patterns.is_empty();
+                    let mut ranges: Vec<(i128, i128)> = Vec::new();
+                    for p in patterns {
+                        match p {
+                            Pattern::Int(v, _) => ranges.push((*v as i128, *v as i128)),
+                            Pattern::Range { start, end, inclusive, .. } => {
+                                let hi = if *inclusive { *end as i128 } else { (*end as i128) - 1 };
+                                if (*start as i128) <= hi {
+                                    ranges.push((*start as i128, hi));
+                                }
+                            }
+                            _ => {
+                                all_int_pats = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_int_pats {
+                        if ranges.iter().any(|&(lo, hi)| a.interval.min >= lo && a.interval.max <= hi) {
+                            return L0Result::Proved;
+                        }
+                        if ranges.iter().all(|&(lo, hi)| a.interval.max < lo || a.interval.min > hi) {
+                            return L0Result::Disproved("scrutinee interval disjoint from `.match(...)` patterns".into());
+                        }
+                    }
+                }
+                L0Result::Unknown
             }
             ExprKind::Unary {
                 op: UnOp::Not,
@@ -1331,38 +1401,9 @@ impl L0Env {
                         L0Result::Disproved(format!("`{} + {} {} {} + {}` is always false", a, ca, op.symbol(), b, cb))
                     };
                 }
-                if matches!(op, BinOp::Le | BinOp::Lt) {
-                    if let Some((bound, _)) = self.diff_path_upper_bound(&a, &b, 4) {
-                        // a + ca <= b + cb  <=>  a - b <= cb - ca
-                        if let Some(req) = cb.checked_sub(ca) {
-                            if (op == BinOp::Le && bound <= req)
-                                || (op == BinOp::Lt && req.checked_sub(1).is_some_and(|r1| bound <= r1))
-                            {
-                                return L0Result::Proved;
-                            }
-                        }
-                    }
-                }
-                if matches!(op, BinOp::Ge | BinOp::Gt) {
-                    if let Some((bound, _)) = self.diff_path_upper_bound(&b, &a, 4) {
-                        // a + ca >= b + cb  <=>  b - a <= ca - cb
-                        if let Some(req) = ca.checked_sub(cb) {
-                            if (op == BinOp::Ge && bound <= req)
-                                || (op == BinOp::Gt && req.checked_sub(1).is_some_and(|r1| bound <= r1))
-                            {
-                                return L0Result::Proved;
-                            }
-                        }
-                    }
-                }
-                if op == BinOp::Eq {
-                    // a + ca == b + cb  <=>  (a - b <= cb - ca) && (b - a <= ca - cb)
-                    if let (Some(req_ab), Some(req_ba)) = (cb.checked_sub(ca), ca.checked_sub(cb))
-                        && self.diff_path_upper_bound(&a, &b, 4).is_some_and(|(d, _)| d <= req_ab)
-                        && self.diff_path_upper_bound(&b, &a, 4).is_some_and(|(d, _)| d <= req_ba)
-                    {
-                        return L0Result::Proved;
-                    }
+                match self.check_relational_cmp(op, &a, ca, &b, cb) {
+                    L0Result::Unknown => {}
+                    res => return res,
                 }
             } else if let (Some((a, ca)), Some(c)) = (
                 self.expr_var_offset(left, self_var),

@@ -117,6 +117,7 @@ pub fn audit_expr_ide_coverage(kind: &ExprKind) -> IdeCoverage {
         | ExprKind::QuoteMatchArms(_)
         | ExprKind::If { .. }
         | ExprKind::Match { .. }
+        | ExprKind::MatchPred { .. }
         | ExprKind::Block(_)
         | ExprKind::Await(_)
         | ExprKind::Old(_)
@@ -345,7 +346,8 @@ fn collect_expr_spans(expr: &Expr, off: usize, out: &mut Vec<(usize, usize)>) {
         | ExprKind::Field { target: e, .. }
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => collect_expr_spans(e, off, out),
+        | ExprKind::ArrayRepeat { value: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. } => collect_expr_spans(e, off, out),
         ExprKind::Call { callee, args } => {
             collect_expr_spans(callee, off, out);
             for a in args {
@@ -556,7 +558,8 @@ pub fn find_record_lit_field_owner(prog: &Program, cursor_off: usize, word: &str
             | ExprKind::Field { target: e, .. }
             | ExprKind::TupleIndex { target: e, .. }
             | ExprKind::GenericInst { expr: e, .. }
-            | ExprKind::ArrayRepeat { value: e, .. } => visit_expr(e, off, word, best),
+            | ExprKind::ArrayRepeat { value: e, .. }
+            | ExprKind::MatchPred { scrutinee: e, .. } => visit_expr(e, off, word, best),
             ExprKind::Call { callee, args } => {
                 visit_expr(callee, off, word, best);
                 for a in args {
@@ -1056,7 +1059,8 @@ fn walk_expr_for_inlay_hints<V: InlayHintVisitor>(
         | ExprKind::Field { target: e, .. }
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => walk_expr_for_inlay_hints(e, locals, visitor),
+        | ExprKind::ArrayRepeat { value: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. } => walk_expr_for_inlay_hints(e, locals, visitor),
         ExprKind::Index { target, index } => {
             walk_expr_for_inlay_hints(target, locals, visitor);
             walk_expr_for_inlay_hints(index, locals, visitor);

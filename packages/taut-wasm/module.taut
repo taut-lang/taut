@@ -556,7 +556,7 @@ impl WasmModule {
             var sec = WasmBuf.new()
             sec.push_u32_leb(self.types.len())
             for sig in self.types {
-                sec.push_u8(96 as UInt8) // functype 0x60
+                sec.push_u8(96.as(UInt8)) // functype 0x60
                 sec.push_u32_leb(sig.params.len())
                 for pt in sig.params {
                     sec.push_val_type(pt)
@@ -597,13 +597,13 @@ impl WasmModule {
             var sec = WasmBuf.new()
             sec.push_u32_leb(self.tables.len())
             for t in self.tables {
-                sec.push_u8(112 as UInt8) // funcref 0x70
+                sec.push_u8(112.as(UInt8)) // funcref 0x70
                 if t.has_max {
-                    sec.push_u8(1 as UInt8)
+                    sec.push_u8(1.as(UInt8))
                     sec.push_u32_leb(t.min_elems)
                     sec.push_u32_leb(t.max_elems)
                 } else {
-                    sec.push_u8(0 as UInt8)
+                    sec.push_u8(0.as(UInt8))
                     sec.push_u32_leb(t.min_elems)
                 }
             }
@@ -616,11 +616,11 @@ impl WasmModule {
             sec.push_u32_leb(self.memories.len())
             for m in self.memories {
                 if m.has_max {
-                    sec.push_u8(1 as UInt8)
+                    sec.push_u8(1.as(UInt8))
                     sec.push_u32_leb(m.min_pages)
                     sec.push_u32_leb(m.max_pages)
                 } else {
-                    sec.push_u8(0 as UInt8)
+                    sec.push_u8(0.as(UInt8))
                     sec.push_u32_leb(m.min_pages)
                 }
             }
@@ -633,7 +633,7 @@ impl WasmModule {
             sec.push_u32_leb(self.globals.len())
             for g in self.globals {
                 sec.push_val_type(g.val_type)
-                sec.push_u8(if g.mutable { 1 as UInt8 } else { 0 as UInt8 })
+                sec.push_u8(if g.mutable { 1.as(UInt8) } else { 0.as(UInt8) })
                 match g.val_type {
                     ValI32 => sec.emit_i32_const(g.init_i64)
                     ValI64 => sec.emit_i64_const(g.init_i64)

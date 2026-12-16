@@ -190,7 +190,7 @@ pub(in crate::smt) fn encode_expr_with_mode(
             }
             _ => Err("old(...) expects variable or field in SMT".into()),
         },
-        ExprKind::Cast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } => {
             let resolved_name = resolve_alias_base_name(ty, type_aliases)
                 .map(ToString::to_string)
                 .unwrap_or_else(|| ty.display_name());
@@ -675,6 +675,19 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 _ => (t, e),
             };
             Ok(format!("(ite {} {} {})", c, t, e))
+        }
+        ExprKind::MatchPred { scrutinee, patterns } => {
+            let desugared = taut_syntax::desugar_match_pred(scrutinee, patterns, expr.span, expr.id);
+            encode_expr_with_mode(
+                &desugared,
+                subst,
+                float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+                mode,
+            )
         }
         ExprKind::Match { scrutinee, arms } => {
             let sc = encode_expr_with_mode(

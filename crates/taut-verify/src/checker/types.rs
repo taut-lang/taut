@@ -706,14 +706,15 @@ impl CheckerCtx {
                 }
             }
             ExprKind::Cast { ty, .. } => ty.clone(),
-            ExprKind::TryCast { expr: inner, ty } => {
+            ExprKind::TryCast { expr: inner, ty, returns_option } => {
                 let raw_src = self.infer_expr_type(inner, var_types);
-                if self.is_option_try_cast(&raw_src, ty) {
+                if *returns_option || self.is_option_try_cast(&raw_src, ty) {
                     generic_ty("Option", vec![ty.clone()])
                 } else {
                     generic_ty("Result", vec![ty.clone(), named_ty("Text")])
                 }
             }
+            ExprKind::MatchPred { .. } => named_ty("Bool"),
             ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 self.infer_block_type_expected(b, expected, var_types)
             }
@@ -905,6 +906,9 @@ impl CheckerCtx {
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge | BinOp::And | BinOp::Or | BinOp::Implies => named_ty("Bool"),
             },
             ExprKind::Field { target, field } => {
+                if let Some(ty) = self.infer_comptime_type_field(target, field) {
+                    return ty;
+                }
                 if let ExprKind::Ident(ename) = &target.kind {
                     if let Some(vi) = self.defs.enum_variants.get(&format!("{}.{}", ename, field)) {
                         if let Some(ed) = self.defs.enums.get(&vi.enum_name) {
@@ -975,7 +979,11 @@ impl CheckerCtx {
                         .unwrap_or_else(|| named_ty("Any")),
                 }
             }
-            ExprKind::Call { callee, args } => match &callee.kind {
+            ExprKind::Call { callee, args } => {
+                if let Some(ty) = self.infer_comptime_type_call(callee) {
+                    return ty;
+                }
+                match &callee.kind {
                 ExprKind::Field { target, field }
                     if field == "parse"
                         && matches!(&target.kind, ExprKind::Ident(rname) if self.defs.records.contains_key(rname) && self.resolve_assoc_method_sig(rname, "parse").is_none()) =>
@@ -1470,7 +1478,8 @@ impl CheckerCtx {
                         named_ty("Any")
                     }
                 }
-            },
+            }
+            }
             ExprKind::If { then_block, else_branch, .. } => {
                 if let Some(eb) = else_branch {
                     let then_div = block_always_diverges(then_block);

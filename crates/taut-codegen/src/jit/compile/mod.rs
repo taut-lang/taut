@@ -987,6 +987,7 @@ impl JitProgram {
         let text_cmp_nodes = hir.map(|h| &h.text_cmp_nodes);
         let wrapping_arith_nodes = hir.map(|h| &h.wrapping_arith_nodes);
         let const_if_conds = hir.map(|h| &h.const_if_conds);
+        let comptime_type_props = hir.map(|h| &h.comptime_type_props);
         let prepared_ssa_mir = {
             let hints = taut_mir::MirProofHints {
                 proved_no_overflow: proved_no_overflow.cloned().unwrap_or_default(),
@@ -996,6 +997,7 @@ impl JitProgram {
                 const_if_conds: const_if_conds.cloned().unwrap_or_default(),
                 try_error_conversions: hir.map(|h| h.try_error_conversions.clone()).unwrap_or_default(),
                 cast_conversions: hir.map(|h| h.cast_conversions.clone()).unwrap_or_default(),
+                comptime_type_props: comptime_type_props.cloned().unwrap_or_default(),
                 unchecked_overflow: !checked_overflow,
                 text_cmp_nodes: text_cmp_nodes.cloned().unwrap_or_default(),
                 ..Default::default()

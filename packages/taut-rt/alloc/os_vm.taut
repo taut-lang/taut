@@ -98,25 +98,25 @@ pub pure fn vm_ptr_add(base Int, byte_off Int) Int {
 @inline
 @mem.no_heap
 pub fn vm_rd64(addr Int) Int {
-    unsafe { ptr_read(addr as Ptr[Int]) }
+    unsafe { ptr_read(addr.as(Ptr[Int])) }
 }
 
 @inline
 @mem.no_heap
 pub fn vm_wr64(addr Int, val Int) {
-    unsafe { ptr_write(addr as MutPtr[Int], val) }
+    unsafe { ptr_write(addr.as(MutPtr[Int]), val) }
 }
 
 @inline
 @mem.no_heap
 pub fn vm_rd8(addr Int) Int {
-    unsafe { ptr_read(addr as Ptr[UInt8]) as Int }
+    unsafe { ptr_read(addr.as(Ptr[UInt8])).as(Int) }
 }
 
 @inline
 @mem.no_heap
 pub fn vm_wr8(addr Int, val Int) {
-    unsafe { ptr_write(addr as MutPtr[UInt8], (val & 255) as UInt8) }
+    unsafe { ptr_write(addr.as(MutPtr[UInt8]), (val & 255).as(UInt8)) }
 }
 
 @mem.no_heap
@@ -160,7 +160,7 @@ pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
     let n = size.raw()
     if n <= 0 { return NULL_PAGE }
     // PROT_READ|PROT_WRITE=3, MAP_PRIVATE|MAP_ANON=0x1002 (4098)
-    let raw = unsafe { mmap(0 as MutPtr[UInt8], n as USize, 3i32, 4098i32, -1i32, 0) }
+    let raw = unsafe { mmap(0.as(MutPtr[UInt8]), n.as(USize), 3i32, 4098i32, -1i32, 0) }
     if raw == -1 || raw == 0 { return NULL_PAGE }
     PagePtr.from(raw)
 }
@@ -170,7 +170,7 @@ pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
     let addr = p.raw()
     let n = size.raw()
     if addr != 0 && n > 0 {
-        unsafe { discard munmap(addr as MutPtr[UInt8], n as USize) }
+        unsafe { discard munmap(addr.as(MutPtr[UInt8]), n.as(USize)) }
     }
 }
 
@@ -181,7 +181,7 @@ pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
 {
     var out Int = 0
     let rounded = vm_align8(bytes)
-    let rc = unsafe { posix_memalign(mut_ptr_of(out), align as USize, rounded as USize) }
+    let rc = unsafe { posix_memalign(mut_ptr_of(out), align.as(USize), rounded.as(USize)) }
     if rc != 0i32 || out == 0 { return 0 }
     vm_zero_words(out, rounded / 8)
     out
@@ -190,14 +190,14 @@ pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
 @target(os = "macos")
 pub fn os_aligned_free(ptr Int) {
     if ptr != 0 {
-        unsafe { free(ptr as MutPtr[UInt8]) }
+        unsafe { free(ptr.as(MutPtr[UInt8])) }
     }
 }
 
 @target(os = "macos")
 pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
     var tid Int = 0
-    let rc = unsafe { pthread_create(mut_ptr_of(tid) as MutPtr[UInt8], 0 as Ptr[UInt8], entry, arg) }
+    let rc = unsafe { pthread_create(mut_ptr_of(tid).as(MutPtr[UInt8]), 0.as(Ptr[UInt8]), entry, arg) }
     if rc != 0i32 { return NULL_WORKER }
     WorkerThread.from(tid)
 }
@@ -205,7 +205,7 @@ pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
 @target(os = "macos")
 pub fn os_worker_join(h WorkerThread) {
     if h != NULL_WORKER {
-        unsafe { discard pthread_join(h.raw(), 0 as MutPtr[UInt8]) }
+        unsafe { discard pthread_join(h.raw(), 0.as(MutPtr[UInt8])) }
     }
 }
 
@@ -270,7 +270,7 @@ pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
 {
     var out Int = 0
     let rounded = vm_align8(bytes)
-    let rc = unsafe { posix_memalign(mut_ptr_of(out), align as USize, rounded as USize) }
+    let rc = unsafe { posix_memalign(mut_ptr_of(out), align.as(USize), rounded.as(USize)) }
     if rc != 0i32 || out == 0 { return 0 }
     vm_zero_words(out, rounded / 8)
     out
@@ -279,14 +279,14 @@ pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
 @target(os = "linux")
 pub fn os_aligned_free(ptr Int) {
     if ptr != 0 {
-        unsafe { free(ptr as MutPtr[UInt8]) }
+        unsafe { free(ptr.as(MutPtr[UInt8])) }
     }
 }
 
 @target(os = "linux")
 pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
     var tid Int = 0
-    let rc = unsafe { pthread_create(mut_ptr_of(tid) as MutPtr[UInt8], 0 as Ptr[UInt8], entry, arg) }
+    let rc = unsafe { pthread_create(mut_ptr_of(tid).as(MutPtr[UInt8]), 0.as(Ptr[UInt8]), entry, arg) }
     if rc != 0i32 { return NULL_WORKER }
     WorkerThread.from(tid)
 }
@@ -294,7 +294,7 @@ pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
 @target(os = "linux")
 pub fn os_worker_join(h WorkerThread) {
     if h != NULL_WORKER {
-        unsafe { discard pthread_join(h.raw(), 0 as MutPtr[UInt8]) }
+        unsafe { discard pthread_join(h.raw(), 0.as(MutPtr[UInt8])) }
     }
 }
 
@@ -328,7 +328,7 @@ pub fn os_vm_alloc_pages(size SlabSize) PagePtr {
     let n = size.raw()
     if n <= 0 { return NULL_PAGE }
     // MEM_COMMIT|MEM_RESERVE=0x3000 (12288), PAGE_READWRITE=4
-    let raw = unsafe { VirtualAlloc(0 as MutPtr[UInt8], n as USize, 12288u32, 4u32) }
+    let raw = unsafe { VirtualAlloc(0.as(MutPtr[UInt8]), n.as(USize), 12288u32, 4u32) }
     if raw == 0 { return NULL_PAGE }
     PagePtr.from(raw)
 }
@@ -338,7 +338,7 @@ pub fn os_vm_free_pages(p PagePtr, size SlabSize) {
     let addr = p.raw()
     if addr != 0 {
         // MEM_RELEASE=0x8000 (32768)
-        unsafe { discard VirtualFree(addr as MutPtr[UInt8], 0 as USize, 32768u32) }
+        unsafe { discard VirtualFree(addr.as(MutPtr[UInt8]), 0.as(USize), 32768u32) }
     }
 }
 
@@ -348,7 +348,7 @@ pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
     requires align == 8 || align == 16 || align == 32 || align == 64
 {
     let rounded = vm_align8(bytes)
-    let out = unsafe { _aligned_malloc(rounded as USize, align as USize) }
+    let out = unsafe { _aligned_malloc(rounded.as(USize), align.as(USize)) }
     if out == 0 { return 0 }
     vm_zero_words(out, rounded / 8)
     out
@@ -357,13 +357,13 @@ pub fn os_aligned_alloc_zero(bytes Int, align Int) Int
 @target(os = "windows")
 pub fn os_aligned_free(ptr Int) {
     if ptr != 0 {
-        unsafe { _aligned_free(ptr as MutPtr[UInt8]) }
+        unsafe { _aligned_free(ptr.as(MutPtr[UInt8])) }
     }
 }
 
 @target(os = "windows")
 pub fn os_worker_spawn(entry Int, arg Int) WorkerThread {
-    WorkerThread.from(unsafe { CreateThread(0 as Ptr[UInt8], 0 as USize, entry, arg, 0u32, 0 as MutPtr[UInt8]) })
+    WorkerThread.from(unsafe { CreateThread(0.as(Ptr[UInt8]), 0.as(USize), entry, arg, 0u32, 0.as(MutPtr[UInt8])) })
 }
 
 @target(os = "windows")

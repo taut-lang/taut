@@ -344,9 +344,10 @@ impl<'a> GpuDeviceInliner<'a> {
                 left: Box::new(self.inline_expr(left, depth)),
                 right: Box::new(self.inline_expr(right, depth)),
             },
-            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+            ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
                 expr: Box::new(self.inline_expr(inner, depth)),
                 ty: ty.clone(),
+                mode: *mode,
             },
             ExprKind::Index { target, index } => ExprKind::Index {
                 target: Box::new(self.inline_expr(target, depth)),
@@ -546,9 +547,10 @@ impl<'a> GpuDeviceInliner<'a> {
                 left: Box::new(self.rename_expr(left, prefix, env)),
                 right: Box::new(self.rename_expr(right, prefix, env)),
             },
-            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+            ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
                 expr: Box::new(self.rename_expr(inner, prefix, env)),
                 ty: ty.clone(),
+                mode: *mode,
             },
             ExprKind::Index { target, index } => ExprKind::Index {
                 target: Box::new(self.rename_expr(target, prefix, env)),
@@ -738,8 +740,8 @@ pub fn fold_gpu_target_capabilities(
             ExprKind::Block(b) => Expr { kind: ExprKind::Block(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span , id: Default::default() },
             ExprKind::Unsafe(b) => Expr { kind: ExprKind::Unsafe(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span , id: Default::default() },
             ExprKind::Wrapping(b) => Expr { kind: ExprKind::Wrapping(fold_block(b, has_sg, has_f16, is_wgsl)), span: e.span , id: Default::default() },
-            ExprKind::Cast { expr: inner, ty } => Expr {
-                kind: ExprKind::Cast { expr: Box::new(fold_expr(inner, has_sg, has_f16, is_wgsl)), ty: ty.clone() },
+            ExprKind::Cast { expr: inner, ty, mode } => Expr {
+                kind: ExprKind::Cast { expr: Box::new(fold_expr(inner, has_sg, has_f16, is_wgsl)), ty: ty.clone(), mode: *mode },
                 span: e.span,
              id: Default::default() },
             ExprKind::Index { target, index } => Expr {

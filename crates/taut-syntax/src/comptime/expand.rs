@@ -421,60 +421,6 @@ fn resolve_const_patterns_with_vals(
     Ok(())
 }
 
-fn program_has_const_range(program: &Program) -> bool {
-    fn pat_has(p: &Pattern) -> bool {
-        match p {
-            Pattern::ConstRange { .. } => true,
-            Pattern::Tuple(ps, _) | Pattern::VariantMulti { patterns: ps, .. } => {
-                ps.iter().any(pat_has)
-            }
-            Pattern::Record { fields, .. } => fields.iter().any(|(_, p)| pat_has(p)),
-            Pattern::Bind { pat, .. } => pat_has(pat),
-            _ => false,
-        }
-    }
-    fn expr_has(e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Match { scrutinee, arms } => {
-                expr_has(scrutinee)
-                    || arms.iter().any(|a| {
-                        a.patterns.iter().any(pat_has)
-                            || a.guard.as_ref().is_some_and(expr_has)
-                            || expr_has(&a.body)
-                    })
-            }
-            ExprKind::Block(b) => block_has(b),
-            ExprKind::If { cond, then_block, else_branch } => {
-                expr_has(cond)
-                    || block_has(then_block)
-                    || else_branch.as_deref().is_some_and(expr_has)
-            }
-            ExprKind::Lambda { body, .. } => expr_has(body),
-            _ => false,
-        }
-    }
-    fn block_has(b: &Block) -> bool {
-        b.stmts.iter().any(|s| match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Assign { value, .. }
-            | Stmt::Expr { expr: value, .. } => expr_has(value),
-            Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has),
-            Stmt::Break { value, .. } => value.as_deref().is_some_and(expr_has),
-            Stmt::While { cond, body, .. } => expr_has(cond) || block_has(body),
-            Stmt::For { iter, body, .. } => expr_has(iter) || block_has(body),
-            Stmt::Defer { body, .. } => block_has(body),
-            _ => false,
-        }) || b.tail.as_deref().is_some_and(expr_has)
-    }
-    program.items.iter().any(|it| match it {
-        Item::Fn(f) => block_has(&f.body),
-        Item::Impl(imp) => imp.methods.iter().any(|m| block_has(&m.body)),
-        _ => false,
-    })
-}
-
 fn resolve_const_pats_in_fn(
     f: &mut FnDecl,
     consts: &BTreeMap<String, ResolvedConstPat>,
@@ -663,6 +609,12 @@ fn resolve_const_pats_in_expr(
                     resolve_const_pats_in_expr(g, consts, enum_variants)?;
                 }
                 resolve_const_pats_in_expr(&mut arm.body, consts, enum_variants)?;
+            }
+        }
+        ExprKind::MatchPred { scrutinee, patterns } => {
+            resolve_const_pats_in_expr(scrutinee, consts, enum_variants)?;
+            for p in patterns {
+                resolve_const_pats_in_pat(p, consts, enum_variants)?;
             }
         }
         ExprKind::If {
@@ -1328,6 +1280,94 @@ pub(super) fn expand_block(
     Ok(())
 }
 
+#[inline(never)]
+fn expand_comptime_or_macro_expr(
+    ctx: &ComptimeContext,
+    expr: &mut Expr,
+    type_params: &BTreeSet<String>,
+    var_types: &BTreeMap<String, TypeExpr>,
+    depth: usize,
+) -> Result<bool, String> {
+    match &mut expr.kind {
+        ExprKind::Comptime(blk) => {
+            if !block_mentions_type_params_with_vars(blk, type_params, var_types) {
+                let sp = expr.span;
+                let mut eval = Evaluator::with_var_types(ctx, var_types);
+                let val = eval.eval_block(blk)?;
+                *expr = ctval_to_ast_expr(&val, sp)?;
+            }
+            Ok(true)
+        }
+        ExprKind::ComptimeIf { cond, then_block, else_branch } => {
+            if !expr_mentions_type_params_with_vars(cond, type_params, var_types) {
+                let sp = expr.span;
+                let mut eval = Evaluator::with_var_types(ctx, var_types);
+                let take_then = match eval.eval_expr(cond)? {
+                    CtVal::Bool(b) => b,
+                    other => {
+                        return Err(format!(
+                            "`comptime if` condition must evaluate to `Bool`, got {:?} at {}",
+                            other, cond.span
+                        ));
+                    }
+                };
+                if take_then {
+                    let mut chosen = then_block.clone();
+                    let mut vt = var_types.clone();
+                    expand_block(ctx, &mut chosen, type_params, &mut vt, depth + 1)?;
+                    *expr = Expr { kind: ExprKind::Block(chosen), span: sp, id: Default::default() };
+                } else if let Some(eb) = else_branch.take() {
+                    let mut chosen = *eb;
+                    expand_expr(ctx, &mut chosen, type_params, var_types, depth + 1)?;
+                    *expr = chosen;
+                } else {
+                    *expr = Expr {
+                        kind: ExprKind::Block(Block { stmts: Vec::new(), tail: None, span: sp }),
+                        span: sp,
+                        id: Default::default(),
+                    };
+                }
+            }
+            Ok(true)
+        }
+        ExprKind::ComptimeFor { binding, iter, body } => {
+            if !expr_mentions_type_params(iter, type_params) {
+                let sp = expr.span;
+                let mut vt = var_types.clone();
+                let stmts = expand_comptime_for_stmts(ctx, binding, iter, body, type_params, &mut vt, depth)?;
+                *expr = Expr {
+                    kind: ExprKind::Block(Block { stmts, tail: None, span: sp }),
+                    span: sp,
+                    id: Default::default(),
+                };
+            }
+            Ok(true)
+        }
+        ExprKind::MacroCall { name, args } => {
+            for a in args.iter_mut() {
+                expand_expr(ctx, a, type_params, var_types, depth + 1)?;
+            }
+            if args.iter().any(|a| expr_mentions_type_params(a, type_params)) && ctx.fns.contains_key(name.as_str()) {
+                return Ok(true);
+            }
+            let mname = name.clone();
+            let margs = args.clone();
+            let sp = expr.span;
+            let parent_id = if expr.id.is_valid() { Some(expr.id) } else { None };
+            let mut expanded = expand_expr_macro(ctx, &mname, &margs, var_types, sp)?;
+            expand_expr(ctx, &mut expanded, type_params, var_types, depth + 1)?;
+            if let Ok(mut guard) = ctx.expansion_prov.lock() {
+                let (ref mut next_id, ref mut map) = *guard;
+                crate::mark_expanded_expr_provenance(&mut expanded, sp, parent_id, map, next_id);
+            }
+            *expr = expanded;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+#[inline(never)]
 pub(super) fn expand_expr(
     ctx: &ComptimeContext,
     expr: &mut Expr,
@@ -1337,6 +1377,16 @@ pub(super) fn expand_expr(
 ) -> Result<(), String> {
     if depth > MAX_MACRO_DEPTH {
         return Err(format!("comptime/macro expansion depth limit ({}) exceeded", MAX_MACRO_DEPTH));
+    }
+    if matches!(
+        expr.kind,
+        ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+    ) && expand_comptime_or_macro_expr(ctx, expr, type_params, var_types, depth)?
+    {
+        return Ok(());
     }
     // Check direct compile-time reflection & build-config calls before mutably borrowing `expr.kind`
     let should_fold_call = match &expr.kind {
@@ -1386,108 +1436,6 @@ pub(super) fn expand_expr(
         }
     }
     match &mut expr.kind {
-        ExprKind::Comptime(blk) => {
-            if block_mentions_type_params(blk, type_params) {
-                return Ok(());
-            }
-            let sp = expr.span;
-            let mut eval = Evaluator::new(ctx);
-            let val = eval.eval_block(blk)?;
-            *expr = ctval_to_ast_expr(&val, sp)?;
-            return Ok(());
-        }
-        ExprKind::ComptimeIf {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            if expr_mentions_type_params(cond, type_params) {
-                // Defer to generic monomorphization! Do NOT expand unselected branches prematurely!
-                return Ok(());
-            }
-            let sp = expr.span;
-            let mut eval = Evaluator::new(ctx);
-            let cond_val = eval.eval_expr(cond)?;
-            let take_then = match cond_val {
-                CtVal::Bool(b) => b,
-                other => {
-                    return Err(format!(
-                        "`comptime if` condition must evaluate to `Bool`, got {:?} at {}",
-                        other, cond.span
-                    ));
-                }
-            };
-            if take_then {
-                let mut chosen = then_block.clone();
-                let mut vt = var_types.clone();
-                expand_block(ctx, &mut chosen, type_params, &mut vt, depth + 1)?;
-                *expr = Expr {
-                    kind: ExprKind::Block(chosen),
-                    span: sp,
-                 id: Default::default() };
-            } else if let Some(eb) = else_branch.take() {
-                let mut chosen = *eb;
-                expand_expr(ctx, &mut chosen, type_params, var_types, depth + 1)?;
-                *expr = chosen;
-            } else {
-                *expr = Expr {
-                    kind: ExprKind::Block(Block {
-                        stmts: Vec::new(),
-                        tail: None,
-                        span: sp,
-                    }),
-                    span: sp,
-                 id: Default::default() };
-            }
-            return Ok(());
-        }
-        ExprKind::ComptimeFor {
-            binding,
-            iter,
-            body,
-        } => {
-            if expr_mentions_type_params(iter, type_params) {
-                return Ok(());
-            }
-            let sp = expr.span;
-            let mut vt = var_types.clone();
-            let stmts = expand_comptime_for_stmts(ctx, binding, iter, body, type_params, &mut vt, depth)?;
-            *expr = Expr {
-                kind: ExprKind::Block(Block {
-                    stmts,
-                    tail: None,
-                    span: sp,
-                }),
-                span: sp,
-             id: Default::default() };
-            return Ok(());
-        }
-        ExprKind::MacroCall { name, args } => {
-            // First expand any nested macros/comptime inside args
-            for a in args.iter_mut() {
-                expand_expr(ctx, a, type_params, var_types, depth + 1)?;
-            }
-            if args.iter().any(|a| expr_mentions_type_params(a, type_params)) && ctx.fns.contains_key(name.as_str()) {
-                // Typed generator macro invoked inside generic fn on type param `T`: defer until monomorphization!
-                return Ok(());
-            }
-            let mname = name.clone();
-            let margs = args.clone();
-            let sp = expr.span;
-            let parent_id = if expr.id.is_valid() {
-                Some(expr.id)
-            } else {
-                None
-            };
-            let mut expanded = expand_expr_macro(ctx, &mname, &margs, var_types, sp)?;
-            expand_expr(ctx, &mut expanded, type_params, var_types, depth + 1)?;
-            if let Ok(mut guard) = ctx.expansion_prov.lock() {
-                let (ref mut next_id, ref mut map) = *guard;
-                crate::mark_expanded_expr_provenance(&mut expanded, sp, parent_id, map, next_id);
-            }
-            *expr = expanded;
-            return Ok(());
-        }
         ExprKind::Call { callee, args } => {
             expand_expr(ctx, callee, type_params, var_types, depth)?;
             for a in args {
@@ -1572,6 +1520,9 @@ pub(super) fn expand_expr(
                 }
             }
             *arms = new_arms;
+        }
+        ExprKind::MatchPred { scrutinee, .. } => {
+            expand_expr(ctx, scrutinee, type_params, var_types, depth)?;
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
             let mut vt = var_types.clone();
@@ -1919,7 +1870,7 @@ pub(super) fn reanchor_expr_spans(expr: &mut Expr, span: Span) {
         | ExprKind::ArrayRepeat { value: inner, .. }
         | ExprKind::Field { target: inner, .. }
         | ExprKind::TupleIndex { target: inner, .. } => reanchor_expr_spans(inner, span),
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             reanchor_expr_spans(inner, span);
             reanchor_type_spans(ty, span);
         }

@@ -171,6 +171,7 @@ impl LowerCtx {
                                             id: NodeId::DUMMY,
                                         }),
                                         ty: ptr_ty.clone(),
+                                        mode: taut_syntax::CastMode::Proved,
                                     },
                                     span: sp,
                                     id: NodeId::DUMMY,
@@ -985,6 +986,7 @@ impl LowerCtx {
                     kind: ExprKind::Cast {
                         expr: Box::new(Expr { kind: ExprKind::Int(0), span: sp , id: Default::default() }),
                         ty: generic_ty(tname, vec![inner]),
+                        mode: taut_syntax::CastMode::Proved,
                     },
                     span: sp,
                  id: Default::default() })
@@ -1148,6 +1150,7 @@ impl LowerCtx {
                         kind: ExprKind::Cast {
                             expr: Box::new(lowered_target),
                             ty: named_ty(tname),
+                            mode: taut_syntax::CastMode::Proved,
                         },
                         span: sp,
                         id: Default::default(),
@@ -1236,14 +1239,14 @@ impl LowerCtx {
             ("Float32", "to_bits", 0) => Some(mk_call("f32_to_bits", vec![lowered_target])),
             ("Float32", "is_nan", 0) => {
                 let cast = Expr {
-                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float") },
+                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float"), mode: taut_syntax::CastMode::Proved },
                     span: sp,
                  id: Default::default() };
                 Some(mk_call("float_is_nan", vec![cast]))
             }
             ("Float32", "is_finite", 0) => {
                 let cast = Expr {
-                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float") },
+                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float"), mode: taut_syntax::CastMode::Proved },
                     span: sp,
                  id: Default::default() };
                 Some(mk_call("is_finite", vec![cast]))
@@ -1257,6 +1260,7 @@ impl LowerCtx {
                     kind: ExprKind::Cast {
                         expr: Box::new(lowered_target),
                         ty: named_ty("Float"),
+                        mode: taut_syntax::CastMode::Proved,
                     },
                     span: sp,
                     id: Default::default(),
@@ -1285,6 +1289,7 @@ impl LowerCtx {
                                             kind: ExprKind::Cast {
                                                 expr: Box::new(Expr { kind: ExprKind::Float(0.0), span: sp , id: Default::default() }),
                                                 ty: named_ty("Float32"),
+                                                mode: taut_syntax::CastMode::Proved,
                                             },
                                             span: sp,
                                          id: Default::default() }),
@@ -1328,13 +1333,14 @@ impl LowerCtx {
             }
             ("Float32", "ln", 0) => {
                 let f64_x = Expr {
-                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float") },
+                    kind: ExprKind::Cast { expr: Box::new(lowered_target), ty: named_ty("Float"), mode: taut_syntax::CastMode::Proved },
                     span: sp,
                  id: Default::default() };
                 Some(Expr {
                     kind: ExprKind::Cast {
                         expr: Box::new(mk_call("math_log", vec![f64_x])),
                         ty: named_ty("Float32"),
+                        mode: taut_syntax::CastMode::Proved,
                     },
                     span: sp,
                  id: Default::default() })
@@ -1710,6 +1716,7 @@ impl LowerCtx {
             kind: ExprKind::Cast {
                 expr: Box::new(e),
                 ty: named_ty(ty_name),
+                mode: taut_syntax::CastMode::Wrapping,
             },
             span: sp,
             id: NodeId::DUMMY,

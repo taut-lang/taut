@@ -145,6 +145,12 @@ pub(in crate::smt) fn collect_smt_idents_expr(expr: &Expr, out: &mut BTreeSet<St
                 collect_smt_idents_expr(eb, out);
             }
         }
+        ExprKind::MatchPred { scrutinee, patterns } => {
+            collect_smt_idents_expr(scrutinee, out);
+            for p in patterns {
+                collect_smt_idents_pat(p, out);
+            }
+        }
         ExprKind::Match { scrutinee, arms } => {
             collect_smt_idents_expr(scrutinee, out);
             for a in arms {

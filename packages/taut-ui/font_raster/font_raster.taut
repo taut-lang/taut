@@ -160,15 +160,15 @@ pub pure fn rasterize_text_run(
     let raw = text.to_bytes()
     let n = raw.len()
     var pen_x = origin_x
-    let advance = ((GLYPH_CELL_W + GLYPH_PAD_X) as Float) * scale
-    let gw_f = (GLYPH_CELL_W as Float) * scale
-    let gh_f = (GLYPH_CELL_H as Float) * scale
-    let aw_f = (aw as Float)
-    let ah_f = (ah as Float)
+    let advance = ((GLYPH_CELL_W + GLYPH_PAD_X).as(Float)) * scale
+    let gw_f = (GLYPH_CELL_W.as(Float)) * scale
+    let gh_f = (GLYPH_CELL_H.as(Float)) * scale
+    let aw_f = (aw.as(Float))
+    let ah_f = (ah.as(Float))
 
     var i = 0
     while i < n {
-        let cp = raw[i] as Int
+        let cp = raw[i].as(Int)
         var maybe_rect = find_packed_glyph(cur_packer.glyphs, cp)
         match maybe_rect {
             Some(rect) => {
@@ -178,10 +178,10 @@ pub pure fn rasterize_text_run(
                         y = origin_y,
                         w = gw_f,
                         h = gh_f,
-                        u0 = (rect.x as Float) / aw_f,
-                        v0 = (rect.y as Float) / ah_f,
-                        u1 = ((rect.x + rect.w) as Float) / aw_f,
-                        v1 = ((rect.y + rect.h) as Float) / ah_f,
+                        u0 = (rect.x.as(Float)) / aw_f,
+                        v0 = (rect.y.as(Float)) / ah_f,
+                        u1 = ((rect.x + rect.w).as(Float)) / aw_f,
+                        v1 = ((rect.y + rect.h).as(Float)) / ah_f,
                 })
             }
             None => {
@@ -198,10 +198,10 @@ pub pure fn rasterize_text_run(
                                 y = origin_y,
                                 w = gw_f,
                                 h = gh_f,
-                                u0 = (rect.x as Float) / aw_f,
-                                v0 = (rect.y as Float) / ah_f,
-                                u1 = ((rect.x + rect.w) as Float) / aw_f,
-                                v1 = ((rect.y + rect.h) as Float) / ah_f,
+                                u0 = (rect.x.as(Float)) / aw_f,
+                                v0 = (rect.y.as(Float)) / ah_f,
+                                u1 = ((rect.x + rect.w).as(Float)) / aw_f,
+                                v1 = ((rect.y + rect.h).as(Float)) / ah_f,
                         })
                     }
                 }

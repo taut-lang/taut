@@ -50,7 +50,7 @@ pure fn aes256_expand_key(key Bytes) List[Int]
     while i < 8
         invariant len(w) == 60
     {
-        w[i] = bytes_read_u32_be(key, i * 4) as Int
+        w[i] = bytes_read_u32_be(key, i * 4).as(Int)
         i += 1
     }
     while i < 60
@@ -96,7 +96,7 @@ pure fn aes256_encrypt_block(rk List[Int], blk Bytes) Bytes
     var s List[Int] = list_filled(16, 0)
     var bi = 0
     while bi < 16 {
-        s[bi] = bytes_get(blk, bi) as Int
+        s[bi] = bytes_get(blk, bi).as(Int)
         bi += 1
     }
     aes_add_round_key(s, rk, 0)
@@ -153,7 +153,7 @@ pure fn aes256_encrypt_block(rk List[Int], blk Bytes) Bytes
     var out = bytes_new(16)
     var oi = 0
     while oi < 16 {
-        out = bytes_push(out, (s[oi] & 255) as UInt8)
+        out = bytes_push(out, (s[oi] & 255).as(UInt8))
         oi += 1
     }
     out
@@ -194,7 +194,7 @@ pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes)
     while off >= 0 && off < n {
         let rem = n - off
         let take = if rem < 16 { rem } else { 16 }
-        var blk = bytes_filled(16, 0 as UInt8)
+        var blk = bytes_filled(16, 0.as(UInt8))
         var j = 0
         while j < take {
             blk = bytes_set(blk, j, bytes_get(data, wrapping_add(off, j)))
@@ -213,7 +213,7 @@ pure fn gcm_ghash_feed(y_hi_in Int, y_lo_in Int, h_hi Int, h_lo Int, data Bytes)
 pure fn gcm_compute_tag(rk List[Int], nonce Bytes, aad Bytes, ciphertext Bytes) Bytes
     requires len(rk) == 60
 {
-    let h = aes256_encrypt_block(rk, bytes_filled(16, 0 as UInt8))
+    let h = aes256_encrypt_block(rk, bytes_filled(16, 0.as(UInt8)))
     let h_hi = cr_read_u64_be(h, 0)
     let h_lo = cr_read_u64_be(h, 8)
 
@@ -235,9 +235,9 @@ pure fn gcm_compute_tag(rk List[Int], nonce Bytes, aad Bytes, ciphertext Bytes) 
     var tag = bytes_new(16)
     var i = 0
     while i < 16 {
-        let sb = bytes_get(s_bytes, i) as Int
-        let eb = bytes_get(ej0, i) as Int
-        tag = bytes_push(tag, (sb ^ eb) as UInt8)
+        let sb = bytes_get(s_bytes, i).as(Int)
+        let eb = bytes_get(ej0, i).as(Int)
+        tag = bytes_push(tag, (sb ^ eb).as!(UInt8))
         i += 1
     }
     tag
@@ -259,9 +259,9 @@ pure fn gcm_gctr(rk List[Int], nonce Bytes, data Bytes) Bytes
         let take = if rem < 16 { rem } else { 16 }
         var j = 0
         while j < take {
-            let db = bytes_get(data, wrapping_add(off, j)) as Int
-            let kb = bytes_get(ks, j) as Int
-            out = bytes_push(out, (db ^ kb) as UInt8)
+            let db = bytes_get(data, wrapping_add(off, j)).as(Int)
+            let kb = bytes_get(ks, j).as(Int)
+            out = bytes_push(out, (db ^ kb).as!(UInt8))
             j += 1
         }
         off = wrapping_add(off, take)

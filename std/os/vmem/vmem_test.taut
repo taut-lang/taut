@@ -41,7 +41,7 @@ fn test_vmem_writable_to_exec_code_mem_wx_lifecycle() {
                     assert em.mapped_size() >= pg
                     // Read-back verification on RX page
                     unsafe {
-                        let p = em.addr() as Ptr[UInt8]
+                        let p = em.addr().as(Ptr[UInt8])
                         assert ptr_read(p) == 0x90u8
                         assert ptr_read(ptr_add(p, 4)) == 84u8 // 'T'
                         assert ptr_read(ptr_add(p, 7)) == 84u8 // 'T'
@@ -130,11 +130,11 @@ fn test_vmem_virtual_region_guard_page_reserve_commit_protect() {
                 Ok(base_addr) => {
                     assert base_addr == reg.addr()
                     unsafe {
-                        let p = base_addr as MutPtr[Int]
+                        let p = base_addr.as(MutPtr[Int])
                         ptr_write(p, 0x123456789ABCDEF0)
-                        assert ptr_read(p as Ptr[Int]) == 0x123456789ABCDEF0
-                        ptr_write((base_addr + pg) as MutPtr[Int], 42)
-                        assert ptr_read((base_addr + pg) as Ptr[Int]) == 42
+                        assert ptr_read(p.as(Ptr[Int])) == 0x123456789ABCDEF0
+                        ptr_write((base_addr + pg).as(MutPtr[Int]), 42)
+                        assert ptr_read((base_addr + pg).as(Ptr[Int])) == 42
                     }
                 }
                 Err(_) => { assert false }
@@ -144,7 +144,7 @@ fn test_vmem_virtual_region_guard_page_reserve_commit_protect() {
             match reg.protect(0, pg, PROT_READ) {
                 Ok(_) => {
                     unsafe {
-                        assert ptr_read(reg.addr() as Ptr[Int]) == 0x123456789ABCDEF0
+                        assert ptr_read(reg.addr().as(Ptr[Int])) == 0x123456789ABCDEF0
                     }
                 }
                 Err(_) => { assert false }
@@ -187,7 +187,7 @@ fn test_vmem_mapped_file_read_copy_and_ptr() {
     payload.push(3u8)
     var i = 8
     while i < total_len {
-        payload.push(((i * 31 + 7) & 255) as UInt8)
+        payload.push(((i * 31 + 7) & 255).as(UInt8))
         i += 1
     }
     assert payload.len() == total_len
@@ -219,9 +219,9 @@ fn test_vmem_mapped_file_read_copy_and_ptr() {
             // Direct zero-copy raw pointer view
             unsafe {
                 let p = mf.as_ptr()
-                assert (p as Int) == mf.addr()
+                assert (p.as(Int)) == mf.addr()
                 assert ptr_read(p) == 67u8
-                assert ptr_read(ptr_add(p, 4096)) == (((4096 * 31 + 7) & 255) as UInt8)
+                assert ptr_read(ptr_add(p, 4096)) == (((4096 * 31 + 7) & 255).as(UInt8))
             }
 
             // Safe slice copy (header, cross-page window, zero-length, and OOB rejection)
@@ -235,7 +235,7 @@ fn test_vmem_mapped_file_read_copy_and_ptr() {
                     var k = 0
                     while k < 128 {
                         let off = 4090 + k
-                        assert (mid.get(k) as Int) == ((off * 31 + 7) & 255)
+                        assert (mid.get(k).as(Int)) == ((off * 31 + 7) & 255)
                         k += 1
                     }
                 }

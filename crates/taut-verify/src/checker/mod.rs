@@ -1,6 +1,7 @@
 mod alpha_rename;
 mod audit_stream;
 mod builtin_methods;
+mod comptime_type;
 mod contracts;
 mod contracts_post;
 mod contracts_phi;
@@ -11,6 +12,7 @@ mod decls;
 mod diag_polish;
 mod distinct;
 mod exprs;
+mod exprs_casts;
 mod exprs_overflow_hir;
 mod exprs_calls;
 mod exprs_calls_inout;

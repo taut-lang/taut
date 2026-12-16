@@ -992,9 +992,10 @@ impl CheckerCtx {
                             active_mutate,
                             saw_return,
                         );
+                        let cond_folded = self.fold_comptime_type_exprs_for_proof(cond, var_types);
                         if self.fn_state.in_ghost || cur_fn.is_ghost {
                             self.check_predicate_obligation(
-                                cond,
+                                &cond_folded,
                                 None,
                                 env,
                                 smt_int_vars,
@@ -1005,9 +1006,9 @@ impl CheckerCtx {
                                 *span,
                             );
                         }
-                        env.assume_expr(cond, None);
-                        env.assume_float_expr(cond, None);
-                        smt_premises.push((cond.clone(), BTreeMap::new()));
+                        env.assume_expr(&cond_folded, None);
+                        env.assume_float_expr(&cond_folded, None);
+                        smt_premises.push((cond_folded, BTreeMap::new()));
                     }
                 }
                 Stmt::Assign {
@@ -2065,6 +2066,7 @@ impl CheckerCtx {
             ExprKind::Unary { expr: e, .. }
             | ExprKind::Cast { expr: e, .. }
             | ExprKind::TryCast { expr: e, .. }
+            | ExprKind::MatchPred { scrutinee: e, .. }
             | ExprKind::Field { target: e, .. }
             | ExprKind::TupleIndex { target: e, .. }
             | ExprKind::GenericInst { expr: e, .. }
@@ -2107,6 +2109,7 @@ fn expr_mentions_any_ident(expr: &Expr, names: &BTreeSet<String>) -> bool {
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. }
         | ExprKind::Field { target: e, .. }
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::GenericInst { expr: e, .. }

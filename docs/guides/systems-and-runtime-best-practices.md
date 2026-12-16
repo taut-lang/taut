@@ -112,9 +112,9 @@ Rules to remember:
 
 ---
 
-## 4. Target-Accurate Layout Reflection (`comptime size_of` / `offset_of` / `align_of`, `D-56`)
+## 4. Target-Accurate Layout Reflection (`T.type` / `x.type` & `comptime size_of`, `D-56` / `D-76`)
 
-Never hardcode C struct sizes or field byte offsets by hand. Derive them once at compile time from `@ffi.repr(C)` declarations:
+Never hardcode C struct sizes or field byte offsets by hand. Derive them once at compile time from `@ffi.repr(C)` declarations using zero-RTTI `T.type` / `x.type` (or legacy `comptime size_of[T]()` / `offset_of[T, field]()` / `align_of[T]()`):
 
 ```taut
 import std.ffi
@@ -128,20 +128,21 @@ pub record PyObjectHdr {
     ob_type   PyTypePtr
 }
 
-pub const SIZE_PY_HDR   Int = comptime size_of[PyObjectHdr]()
-pub const ALIGN_PY_HDR  Int = comptime align_of[PyObjectHdr]()
-pub const OFF_OB_REFCNT Int = comptime offset_of[PyObjectHdr, ob_refcnt]()
-pub const OFF_OB_TYPE   Int = comptime offset_of[PyObjectHdr, ob_type]()
+pub const SIZE_PY_HDR   Int = PyObjectHdr.type.size
+pub const ALIGN_PY_HDR  Int = PyObjectHdr.type.align
+pub const OFF_OB_REFCNT Int = PyObjectHdr.type.offset_of(ob_refcnt)
+pub const OFF_OB_TYPE   Int = PyObjectHdr.type.offset_of(ob_type)
 
-pub pure fn py_hdr_layout_valid() Bool
+pub pure fn py_hdr_layout_valid(hdr PyObjectHdr) Bool
     ensures result == true
 {
-    OFF_OB_REFCNT == 0 && OFF_OB_TYPE == 8 && SIZE_PY_HDR == 16 && ALIGN_PY_HDR == 8
+    OFF_OB_REFCNT == 0 && OFF_OB_TYPE == 8 && SIZE_PY_HDR == 16 && ALIGN_PY_HDR == 8 && hdr.type.size == 16
 }
 ```
 
+- Evaluates 100% at compile time (0 runtime bytes, 0 RTTI, never evaluates or consumes `@linear` operands, and rejects impure calls inside `expr.type.*` with `E0610`).
 - Handles **LP64** (macOS/Linux 64-bit: `CLong = 8`, `Ptr = 8`), **Win64 LLP64** (Windows 64-bit: `CLong = 4`, `Ptr = 8`), and **32-bit** (`wasm32`/`riscv32`: `Ptr = 4`) accurately via `LayoutEngine::from_program_for_target`.
-- Unwraps `@distinct` and generic aliases transparently, rejects unknown field names fail-closed (`E0206`), and exports exact integer constants into `--export-lean4` (`TautSpec.lean`) so proofs referencing layout constants discharge automatically with `0 sorry`.
+- Unwraps `@distinct` and generic aliases transparently, rejects unknown field names fail-closed (`E0206`), supports compile-time type equality in `comptime if` (`T.type == Float32`), and exports exact integer constants into `--export-lean4` (`TautSpec.lean`) so proofs referencing layout constants discharge automatically with `0 sorry`.
 
 ---
 

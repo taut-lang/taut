@@ -66,6 +66,7 @@ pub fn infer_expr_display_type(
         ExprKind::Ident(s) => locals.get(s).cloned(),
         ExprKind::RecordLit { name, .. } => Some(name.clone()),
         ExprKind::Cast { ty, .. } => Some(ty.display_name()),
+        ExprKind::MatchPred { .. } => Some("Bool".into()),
         ExprKind::List(es) => {
             let elem = es
                 .first()
@@ -205,7 +206,8 @@ pub fn collect_call_sites_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
         | ExprKind::Try(e)
-        | ExprKind::Await(e) => collect_call_sites_expr(e, out),
+        | ExprKind::Await(e)
+        | ExprKind::MatchPred { scrutinee: e, .. } => collect_call_sites_expr(e, out),
         ExprKind::Index { target, index } => {
             collect_call_sites_expr(target, out);
             collect_call_sites_expr(index, out);
@@ -441,7 +443,8 @@ where
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::Await(e) => Ok(on_expr(e)),
+        | ExprKind::Await(e)
+        | ExprKind::MatchPred { scrutinee: e, .. } => Ok(on_expr(e)),
         ExprKind::Binary { left, right, .. } => Ok(on_expr(left) && on_expr(right)),
         ExprKind::RecordLit { fields, .. } => Ok(fields.iter().all(|(_, e)| on_expr(e))),
         ExprKind::List(es) | ExprKind::Tuple(es) => Ok(es.iter().all(on_expr)),
@@ -498,6 +501,7 @@ pub fn count_ident_occurrences_expr(e: &Expr, name: &str) -> usize {
         | ExprKind::TryCast { expr: inner, .. }
         | ExprKind::ArrayRepeat { value: inner, .. }
         | ExprKind::Await(inner)
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::Field { target: inner, .. }
         | ExprKind::TupleIndex { target: inner, .. } => count_ident_occurrences_expr(inner, name),
         ExprKind::Binary { left, right, .. }
@@ -600,7 +604,8 @@ pub fn expr_mentions_ident(name: &str, expr: &Expr) -> bool {
         | ExprKind::Await(e)
         | ExprKind::GenericInst { expr: e, .. }
         | ExprKind::Old(e)
-        | ExprKind::ArrayRepeat { value: e, .. } => expr_mentions_ident(name, e),
+        | ExprKind::ArrayRepeat { value: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. } => expr_mentions_ident(name, e),
         ExprKind::Call { callee, args } => {
             expr_mentions_ident(name, callee)
                 || args.iter().any(|a| expr_mentions_ident(name, &a.value))
@@ -676,6 +681,7 @@ pub fn expr_has_no_return_or_break(e: &Expr) -> bool {
         | ExprKind::TryCast { expr: inner, .. }
         | ExprKind::ArrayRepeat { value: inner, .. }
         | ExprKind::Await(inner)
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::Field { target: inner, .. }
         | ExprKind::TupleIndex { target: inner, .. } => expr_has_no_return_or_break(inner),
         ExprKind::Binary { left, right, .. }
@@ -1427,9 +1433,12 @@ pub fn rewrite_versioned_expr(
                 rewrite_versioned_expr(e, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
             }
         }
-        ExprKind::Cast { expr: e, ty } | ExprKind::TryCast { expr: e, ty } => {
+        ExprKind::Cast { expr: e, ty, .. } | ExprKind::TryCast { expr: e, ty, .. } => {
             rewrite_versioned_expr(e, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
             rewrite_versioned_ty(ty, entity_rec, from_ver, to_ver, v1_name, v2_name);
+        }
+        ExprKind::MatchPred { scrutinee, .. } => {
+            rewrite_versioned_expr(scrutinee, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
         }
         ExprKind::If { cond, then_block, else_branch }
         | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
@@ -2158,9 +2167,12 @@ pub fn collect_expr_symbol_refs(
             collect_expr_symbol_refs(base, idents, fields, ty_names);
             rfields.iter().for_each(|(_, v)| collect_expr_symbol_refs(v, idents, fields, ty_names));
         }
-        ExprKind::Cast { expr: e, ty } | ExprKind::TryCast { expr: e, ty } => {
+        ExprKind::Cast { expr: e, ty, .. } | ExprKind::TryCast { expr: e, ty, .. } => {
             collect_type_expr_names(ty, ty_names);
             collect_expr_symbol_refs(e, idents, fields, ty_names);
+        }
+        ExprKind::MatchPred { scrutinee, .. } => {
+            collect_expr_symbol_refs(scrutinee, idents, fields, ty_names);
         }
         ExprKind::Match { scrutinee, arms } => {
             collect_expr_symbol_refs(scrutinee, idents, fields, ty_names);

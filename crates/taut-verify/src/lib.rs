@@ -1,3 +1,4 @@
+pub mod autoharness;
 pub mod checker;
 pub(crate) mod checker_builtins;
 pub mod completeness;
@@ -23,6 +24,7 @@ pub mod receipt;
 pub mod resolve;
 pub mod rss_profile;
 pub mod trap_report;
+pub mod trust_report;
 pub mod verify_gate;
 pub(crate) mod verify_gate_linear;
 pub(crate) mod verify_gate_trait;
@@ -87,9 +89,14 @@ pub use receipt::{
     SpecConeDelta, SpecSurfaceEntry, TCB_MODULES, VerificationReceipt, build_verification_receipt,
     compute_receipt_sha256, diff_receipts, verify_receipt_integrity,
 };
+pub use autoharness::{
+    AUTOHARNESS_FORMAT, AutoharnessFnResult, AutoharnessOptions, AutoharnessReport,
+    AutoharnessTrapFinding, run_autoharness,
+};
 pub use trap_report::{
     ResidualTrapReport, ResidualTrapSite, TrapKind, TrapReportSummary, collect_residual_traps,
 };
+pub use trust_report::{TrustConeRawInput, TrustReportOptions, extract_trust_cone_raw};
 pub use taut_prove::mir_verify::{
     HybridVerifySummary, MirFnVerifyResult, MirVerifyOutcome, MirVerifyReport,
     verify_program_via_mir,

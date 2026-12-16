@@ -451,6 +451,7 @@ fn erase_ghost_records_in_expr(
         | ExprKind::Try(e)
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. }
         | ExprKind::Await(e)
         | ExprKind::Old(e)
         | ExprKind::Field { target: e, .. }
@@ -784,6 +785,7 @@ fn rewrite_simd_wrappers_expr(
         ExprKind::Unary { expr: inner, .. }
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::Try(inner)
         | ExprKind::Await(inner)
         | ExprKind::Old(inner) => rewrite_simd_wrappers_expr(inner, wrappers),

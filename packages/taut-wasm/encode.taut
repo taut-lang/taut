@@ -285,60 +285,60 @@ pub pure fn wasm_f64_to_u64(v Float) UInt64 {
     if raw.len() >= 9 {
         raw.read_u64_le(1)
     } else {
-        0 as UInt64
+        0.as(UInt64)
     }
 }
 
 /// Converts an IEEE-754 binary64 bit pattern to exact round-to-nearest-even binary32 bits.
 pub pure fn wasm_f64_bits_to_f32_bits(bits UInt64) UInt32 {
-    let sign = ((bits >> (63 as UInt64)) & (1 as UInt64)) << (31 as UInt64)
-    let exp64 = ((bits >> (52 as UInt64)) & (2047 as UInt64)) as Int
-    let frac64 = bits & (4503599627370495 as UInt64)
+    let sign = ((bits >> (63.as(UInt64))) & (1.as(UInt64))) << (31.as(UInt64))
+    let exp64 = ((bits >> (52.as(UInt64))) & (2047.as(UInt64))).as(Int)
+    let frac64 = bits & (4503599627370495.as(UInt64))
 
     // NaN or Inf
     if exp64 == 2047 {
-        if frac64 != (0 as UInt64) {
-            let payload = (frac64 >> (29 as UInt64)) | (4194304 as UInt64)
-            return (sign | (2139095040 as UInt64) | payload) as UInt32
+        if frac64 != (0.as(UInt64)) {
+            let payload = (frac64 >> (29.as(UInt64))) | (4194304.as(UInt64))
+            return (sign | (2139095040.as(UInt64)) | payload).wrapping_as(UInt32)
         }
-        return (sign | (2139095040 as UInt64)) as UInt32
+        return (sign | (2139095040.as(UInt64))).wrapping_as(UInt32)
     }
 
     let exp32 = exp64 - 1023 + 127
     // Overflow to Inf
     if exp32 >= 255 {
-        return (sign | (2139095040 as UInt64)) as UInt32
+        return (sign | (2139095040.as(UInt64))).wrapping_as(UInt32)
     }
     // Zero or subnormal
     if exp32 <= 0 {
         if exp32 < -23 {
-            return sign as UInt32
+            return sign.wrapping_as(UInt32)
         }
-        let mant = (4503599627370496 as UInt64) | frac64
+        let mant = (4503599627370496.as(UInt64)) | frac64
         let shift = (1 - exp32) + 29
         if shift <= 0 || shift >= 64 {
-            return sign as UInt32
+            return sign.wrapping_as(UInt32)
         }
-        let sub = mant >> (shift as UInt64)
-        return (sign | sub) as UInt32
+        let sub = mant >> (shift.as(UInt64))
+        return (sign | sub).wrapping_as(UInt32)
     }
 
     // Normal binary32 with round-to-nearest-even
-    var mant32 = frac64 >> (29 as UInt64)
-    let rem = frac64 & (536870911 as UInt64)
-    let half = 268435456 as UInt64
-    if rem > half || (rem == half && (mant32 & (1 as UInt64)) != (0 as UInt64)) {
-        mant32 = mant32 + (1 as UInt64)
-        if mant32 >= (8388608 as UInt64) {
-            mant32 = 0 as UInt64
+    var mant32 = frac64 >> (29.as(UInt64))
+    let rem = frac64 & (536870911.as(UInt64))
+    let half = 268435456.as(UInt64)
+    if rem > half || (rem == half && (mant32 & (1.as(UInt64))) != (0.as(UInt64))) {
+        mant32 = mant32 + (1.as(UInt64))
+        if mant32 >= (8388608.as(UInt64)) {
+            mant32 = 0.as(UInt64)
             let next_e = exp32 + 1
             if next_e >= 255 {
-                return (sign | (2139095040 as UInt64)) as UInt32
+                return (sign | (2139095040.as(UInt64))).wrapping_as(UInt32)
             }
-            return (sign | ((next_e as UInt64) << (23 as UInt64))) as UInt32
+            return (sign | ((next_e.as(UInt64)) << (23.as(UInt64)))).wrapping_as(UInt32)
         }
     }
-    (sign | ((exp32 as UInt64) << (23 as UInt64)) | mant32) as UInt32
+    (sign | ((exp32.as(UInt64)) << (23.as(UInt64))) | mant32).wrapping_as(UInt32)
 }
 
 // =========================================================================
@@ -392,14 +392,14 @@ impl WasmBuf {
 
     /// Emits Wasm 1.0 MVP magic header `\0asm\x01\0\0\0`.
     pub pure fn push_wasm_header(inout self) {
-        self.data.push(0 as UInt8)
-        self.data.push(97 as UInt8)
-        self.data.push(115 as UInt8)
-        self.data.push(109 as UInt8)
-        self.data.push(1 as UInt8)
-        self.data.push(0 as UInt8)
-        self.data.push(0 as UInt8)
-        self.data.push(0 as UInt8)
+        self.data.push(0.as(UInt8))
+        self.data.push(97.as(UInt8))
+        self.data.push(115.as(UInt8))
+        self.data.push(109.as(UInt8))
+        self.data.push(1.as(UInt8))
+        self.data.push(0.as(UInt8))
+        self.data.push(0.as(UInt8))
+        self.data.push(0.as(UInt8))
     }
 
     /// Encodes unsigned 64-bit integer using canonical minimal ULEB128 (`<= 10` bytes).
@@ -407,13 +407,13 @@ impl WasmBuf {
         var cur = val
         var iter = 0
         while iter < 10 {
-            var byte = (cur & (127 as UInt64)) as UInt8
-            cur = cur >> (7 as UInt64)
-            if cur != (0 as UInt64) {
-                byte = byte | (128 as UInt8)
+            var byte = (cur & (127.as(UInt64))).as(UInt8)
+            cur = cur >> (7.as(UInt64))
+            if cur != (0.as(UInt64)) {
+                byte = byte | (128.as(UInt8))
             }
             self.data.push(byte)
-            if cur == (0 as UInt64) {
+            if cur == (0.as(UInt64)) {
                 return
             }
             iter += 1
@@ -422,7 +422,7 @@ impl WasmBuf {
 
     /// Encodes a non-negative `Int` (including full `0..=U32_MAX`) as canonical ULEB128.
     pub pure fn push_u32_leb(inout self, val Int) {
-        let clamped = if val < 0 { 0 as UInt64 } else { val as UInt64 }
+        let clamped = if val < 0 { 0.as(UInt64) } else { val.as(UInt64) }
         self.push_u64_leb(clamped)
     }
 
@@ -435,7 +435,7 @@ impl WasmBuf {
             cur = cur >> 7
             let sign_bit = (low7 & 64) != 0
             let done = (cur == 0 && !sign_bit) || (cur == -1 && sign_bit)
-            let b = if done { low7 as UInt8 } else { (low7 | 128) as UInt8 }
+            let b = if done { low7.as(UInt8) } else { (low7 | 128).as(UInt8) }
             self.data.push(b)
             if done {
                 return
@@ -461,14 +461,14 @@ impl WasmBuf {
     /// Emits an IEEE-754 binary64 little-endian 8-byte literal.
     pub pure fn push_f64_le(inout self, v Float) {
         let bits = wasm_f64_to_u64(v)
-        self.data.push_u64_le(bits as Int)
+        self.data.push_u64_le(bits.as!(Int))
     }
 
     /// Emits an IEEE-754 binary32 little-endian 4-byte literal.
     pub pure fn push_f32_le(inout self, v Float) {
         let bits64 = wasm_f64_to_u64(v)
         let bits32 = wasm_f64_bits_to_f32_bits(bits64)
-        self.data.push_u32_le(bits32 as Int)
+        self.data.push_u32_le(bits32.as(Int))
     }
 
     /// Appends a complete Wasm section (`id`, `uleb128(len)`, `payload`).
@@ -587,7 +587,7 @@ pub pure fn wasm_decode_u32_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] 
     if pos < 0 || pos >= n {
         return Err("ULEB128 unexpected EOF")
     }
-    var acc = 0 as UInt64
+    var acc = 0.as(UInt64)
     var shift = 0
     var cur = pos
     var steps = 0
@@ -595,12 +595,12 @@ pub pure fn wasm_decode_u32_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] 
         if cur >= n {
             return Err("truncated ULEB128")
         }
-        let b = buf.get(cur) as Int
+        let b = buf.get(cur).as(Int)
         cur += 1
-        let low = (b & 127) as UInt64
-        acc = acc | (low << (shift as UInt64))
+        let low = (b & 127).as(UInt64)
+        acc = acc | (low << (shift.as(UInt64)))
         if (b & 128) == 0 {
-            return Ok(WasmLebDecode { value = acc as Int, next_pos = cur })
+            return Ok(WasmLebDecode { value = acc.as!(Int), next_pos = cur })
         }
         shift += 7
         steps += 1
@@ -614,7 +614,7 @@ pub pure fn wasm_decode_s64_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] 
     if pos < 0 || pos >= n {
         return Err("SLEB128 unexpected EOF")
     }
-    var acc = 0 as UInt64
+    var acc = 0.as(UInt64)
     var shift = 0
     var cur = pos
     var steps = 0
@@ -622,19 +622,19 @@ pub pure fn wasm_decode_s64_leb(buf Bytes, pos Int) Result[WasmLebDecode, Text] 
         if cur >= n {
             return Err("truncated SLEB128")
         }
-        let b = buf.get(cur) as Int
+        let b = buf.get(cur).as(Int)
         cur += 1
-        let low = (b & 127) as UInt64
+        let low = (b & 127).as(UInt64)
         if shift < 64 {
-            acc = acc | (low << (shift as UInt64))
+            acc = acc | (low << (shift.as(UInt64)))
         }
         shift += 7
         if (b & 128) == 0 {
             if shift < 64 && (b & 64) != 0 {
-                let sign_mask = wrapping { (0 as UInt64) - ((1 as UInt64) << (shift as UInt64)) }
+                let sign_mask = wrapping { (0.wrapping_as(UInt64)) - ((1.wrapping_as(UInt64)) << (shift.wrapping_as(UInt64))) }
                 acc = acc | sign_mask
             }
-            return Ok(WasmLebDecode { value = acc as Int, next_pos = cur })
+            return Ok(WasmLebDecode { value = acc.as!(Int), next_pos = cur })
         }
         steps += 1
     }

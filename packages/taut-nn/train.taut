@@ -59,7 +59,7 @@ pub pure fn rmsnorm_forward(
     if len(weight) != k {
         return Err("rmsnorm_forward: weight length mismatch")
     }
-    let kf = (k as Float)
+    let kf = (k.as(Float))
     var out List[Float] = list_filled(rows * k, 0.0)
     var r = 0
     while r < rows {
@@ -102,7 +102,7 @@ pub pure fn rmsnorm_vjp(
     if len(x) != rows * k || len(dy) != rows * k || len(weight) != k {
         return Err("rmsnorm_vjp: input dimension mismatch")
     }
-    let kf = (k as Float)
+    let kf = (k.as(Float))
     var dx List[Float] = list_filled(rows * k, 0.0)
     var dw List[Float] = list_filled(k, 0.0)
     var r = 0
@@ -170,7 +170,7 @@ pub pure fn split_step_key(root RngKey, global_step Int, rank Int, op_id Int) Rn
 pub pure fn key_uniform01(key RngKey, elem_idx Int) Float {
     let h = mix64(key.state ^ wrapping_mul(elem_idx + 1, -7046029254386353131))
     let bits = (h >> 11) & 9007199254740991
-    (bits as Float) / 9007199254740992.0
+    (bits.as(Float)) / 9007199254740992.0
 }
 
 /// Deterministic inverted dropout mask generated solely from `(key, elem_idx)` — identical under recomputation!
@@ -253,7 +253,7 @@ pub pure fn rmsnorm_amp_train_step(
 
     // Forward scalar MSE loss: mean((y - target)^2)
     let n = len(y)
-    let nf = (n as Float)
+    let nf = (n.as(Float))
     var loss = 0.0
     var i = 0
     while i < n {
@@ -392,7 +392,7 @@ pub pure fn dp_allreduce_weighted(ranks List[RankGrad]) AllReduceOutcome {
     if total_samples <= 0 {
         return GroupAbortRecover(-1, "collective total valid_samples is zero")
     }
-    let denom = (total_samples as Float)
+    let denom = (total_samples.as(Float))
     var out List[Float] = list_filled(plen, 0.0)
     var i = 0
     while i < plen {
@@ -400,7 +400,7 @@ pub pure fn dp_allreduce_weighted(ranks List[RankGrad]) AllReduceOutcome {
         var r2 = 0
         while r2 < nr {
             let rg = ranks[r2]
-            acc = acc + (rg.valid_samples as Float) * rg.grads[i]
+            acc = acc + (rg.valid_samples.as(Float)) * rg.grads[i]
             r2 += 1
         }
         out[i] = acc / denom

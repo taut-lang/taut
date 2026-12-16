@@ -23,7 +23,7 @@ impl[T] Volatile[T] {
     pub unsafe fn at(addr Int) Volatile[T]
         requires addr != 0
     {
-        Volatile { ptr = addr as MutPtr[T] }
+        Volatile { ptr = addr.as(MutPtr[T]) }
     }
 
     /// Performs a volatile load from the underlying MMIO address.
@@ -54,7 +54,7 @@ impl[T] Volatile[T] {
     @no_heap
     @no_cow
     pub pure fn addr(self) Int {
-        self.ptr as Int
+        self.ptr.as(Int)
     }
 
     /// Returns the underlying raw mutable pointer.

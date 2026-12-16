@@ -73,6 +73,13 @@ fn d1_std_ops_prunes_into_and_defines_try_from() {
         "std/core/ops.taut must verify cleanly: {:?}",
         rep.diagnostics
     );
+    assert!(
+        !rep.diagnostics
+            .iter()
+            .any(|d| d.code == "W0453" || d.code == "W0454"),
+        "std/core/ops.taut must have 0 legacy W0453/W0454 warnings, got: {:?}",
+        rep.diagnostics
+    );
 }
 
 // =========================================================================
@@ -212,6 +219,8 @@ pub pure fn bad_req(c Int) Result[Int, E2] {
 #[test]
 fn d3_unified_from_try_from_nominal_type_and_float_lossy_methods_positive() {
     let src = r#"
+import std.verify
+
 pub trait From[T] {
     pure fn from(val T) Self
 }
@@ -225,13 +234,16 @@ pub record Meters { v Int where self >= 0 && self <= 1000000 }
 pub record Centimeters { v Int where self >= 0 }
 pub record PosCode { v Int where self > 0 }
 
-impl From[Meters] for Centimeters {
+impl Centimeters {
     pure fn from(m Meters) Centimeters
         ensures result.v == m.v * 100
     {
         Centimeters { v = m.v * 100 }
     }
 }
+
+// Wave L-1 + L-2b synergy: empty trait impl aggregates inherent `Centimeters.from(Meters)`!
+impl From[Meters] for Centimeters {}
 
 impl TryFrom[Int] for PosCode {
     pure fn try_from(n Int) Option[PosCode] {
@@ -243,38 +255,51 @@ impl TryFrom[Int] for PosCode {
     }
 }
 
-pub pure fn test_nominal_and_trait_casts(x Int) Int
+@verify.checkfree
+pub pure fn test_proved_nominal_as_and_bang(x Int) Int
     requires x >= 0 && x <= 65535
 {
-    // Nominal `type` infallible cast (proved via L0/L1!) + lossless unwrap back to Int
-    let p = x as Port
-    let back = p as Int
+    // Nominal `type` proved `.as(Port)` + proved `.as!(Port)` (trap elided under @verify.checkfree!)
+    let p = x.as(Port)
+    let q = x.as!(Port)
+    p.as(Int) + q.as(Int)
+}
 
-    // Nominal `type` fallible `as?` returns `Option[Port]`
-    let p_ok = match 8080 as? Port {
-        Some(q) => q as Int
+pub pure fn test_nominal_and_trait_casts(x Int, dyn_port Int) Int
+    requires x >= 0 && x <= 65535
+{
+    // Nominal `type` infallible `.as(Port)` (proved via L0/L1!) + lossless unwrap `.as(Int)`
+    let p = x.as(Port)
+    let back = p.as(Int)
+
+    // Nominal `type` fallible `.as?(Port)` returns `Option[Port]` (0 heap alloc)
+    let p_ok = match 8080.as?(Port) {
+        Some(q) => q.as(Int)
         None => -1
     }
-    let p_bad = match 70000 as? Port {
+    let p_bad = match 70000.as?(Port) {
         Some(_) => -1
         None => 1
     }
+    // Nominal `type` runtime-checked `.as!(Port)` (unproved `dyn_port` verified at runtime!)
+    let p_bang = dyn_port.as!(Port).as(Int)
 
-    // User `From[Meters]` for `Centimeters` via `as`
+    // User `From[Meters]` for `Centimeters` via `.as(Centimeters)`
     let m = Meters { v = 12 }
-    let cm = m as Centimeters
+    let cm = m.as(Centimeters)
 
-    // User `TryFrom[Int]` for `PosCode` via `as?` -> `Option[PosCode]`
-    let c_ok = match 5 as? PosCode {
+    // User `TryFrom[Int]` for `PosCode` via `.as?(PosCode)` -> `Option[PosCode]` & `.as!(PosCode)`
+    let c_ok = match 5.as?(PosCode) {
         Some(c) => c.v
         None => -1
     }
-    let c_bad = match (-3) as? PosCode {
+    let c_bad = match (-3).as?(PosCode) {
         Some(_) => -1
         None => 2
     }
+    let c_bang = 7.as!(PosCode).v
 
-    back + p_ok + p_bad + cm.v + c_ok + c_bad
+    back + p_ok + p_bad + p_bang + cm.v + c_ok + c_bad + c_bang
 }
 
 pub pure fn test_float_rounding_methods() Int {
@@ -294,7 +319,7 @@ pub pure fn test_float_rounding_methods() Int {
     match (0.49999999999999994).round_as?(Int) { Some(n) => { if n == 0 { score += 1 } } None => {} }
     match (2.5).round_as?(Int) { Some(n) => { if n == 3 { score += 1 } } None => {} }
     match (-2.5).round_as?(Int) { Some(n) => { if n == -3 { score += 1 } } None => {} }
-    let f32_val Float32 = (3.7) as Float32
+    let f32_val Float32 = 3.7f32
     match f32_val.trunc_as?(Int) { Some(n) => { if n == 3 { score += 1 } } None => {} }
     score
 }
@@ -302,21 +327,48 @@ pub pure fn test_float_rounding_methods() Int {
     let (rep, mir) = verify_and_lower_mir(src);
     assert!(
         rep.ok,
-        "unified conversions & float rounding methods must verify cleanly: {:?}",
+        "unified chained conversions & float rounding methods must verify cleanly: {:?}",
         rep.diagnostics
     );
     assert!(
-        rep.mir.hir.cast_conversions.len() >= 5,
+        !rep.diagnostics
+            .iter()
+            .any(|d| d.code == "W0453" || d.code == "W0454"),
+        "chained conversions must emit 0 W0453/W0454 warnings, got: {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        rep.mir.hir.cast_conversions.len() >= 8,
         "expected cast_conversions recorded in VerifiedHir, got {}",
         rep.mir.hir.cast_conversions.len()
     );
+    assert_no_unsupported(&mir, "test_proved_nominal_as_and_bang");
     assert_no_unsupported(&mir, "test_nominal_and_trait_casts");
     assert_no_unsupported(&mir, "test_float_rounding_methods");
 
-    // 443 + 8080 + 1 + 1200 + 5 + 2 = 9731
     assert_eq!(
-        eval_mir_fn(&mir, "test_nominal_and_trait_casts", &[MirValue::Int(443)]).unwrap(),
-        MirValue::Int(9731)
+        eval_mir_fn(&mir, "test_proved_nominal_as_and_bang", &[MirValue::Int(80)]).unwrap(),
+        MirValue::Int(160)
+    );
+    // 443 + 8080 + 1 + 9000 + 1200 + 5 + 2 + 7 = 18738
+    assert_eq!(
+        eval_mir_fn(
+            &mir,
+            "test_nominal_and_trait_casts",
+            &[MirValue::Int(443), MirValue::Int(9000)]
+        )
+        .unwrap(),
+        MirValue::Int(18738)
+    );
+    // Runtime-checked `.as!(Port)` MUST trap when `dyn_port` is out of range!
+    assert!(
+        eval_mir_fn(
+            &mir,
+            "test_nominal_and_trait_casts",
+            &[MirValue::Int(443), MirValue::Int(70000)]
+        )
+        .is_err(),
+        "out-of-range `70000.as!(Port)` MUST trap at runtime"
     );
     assert_eq!(
         eval_mir_fn(&mir, "test_float_rounding_methods", &[]).unwrap(),
@@ -325,16 +377,20 @@ pub pure fn test_float_rounding_methods() Int {
 }
 
 #[test]
-fn d3_conversions_negative_unproved_nominal_and_missing_try_from_and_two_hop() {
-    // Negative 1: unproved `x as Port` MUST fail closed!
+fn d3_conversions_negative_unproved_nominal_checkfree_wrapping_and_two_hop() {
+    // Negative 1: unproved `x.as(Port)` MUST fail closed with `E0413` (never silent trap)!
     let bad_port = r#"
 pub type Port = Int where self >= 0 && self <= 65535
-pub pure fn bad(x Int) Port { x as Port }
+pub pure fn bad(x Int) Port { x.as(Port) }
 "#;
     let rep1 = check_program(&parse_and_expand(bad_port));
-    assert!(!rep1.ok, "unproved `x as Port` MUST fail closed");
+    assert!(
+        !rep1.ok && rep1.diagnostics.iter().any(|d| d.code == "E0413"),
+        "unproved `x.as(Port)` MUST fail closed with E0413, got: {:?}",
+        rep1.diagnostics
+    );
 
-    // Negative 2: 2-hop `A as C` via `From[A] for B` + `From[B] for C` MUST fail closed!
+    // Negative 2: 2-hop `a.as(C)` via `From[A] for B` + `From[B] for C` MUST fail closed with `E0205`!
     let bad_2hop = r#"
 pub trait From[T] { pure fn from(val T) Self }
 pub record A { v Int }
@@ -342,26 +398,69 @@ pub record B { v Int }
 pub record C { v Int }
 impl From[A] for B { pure fn from(a A) B { B { v = a.v } } }
 impl From[B] for C { pure fn from(b B) C { C { v = b.v } } }
-pub pure fn bad(a A) C { a as C }
+pub pure fn bad(a A) C { a.as(C) }
 "#;
     let rep2 = check_program(&parse_and_expand(bad_2hop));
     assert!(
         !rep2.ok && rep2.diagnostics.iter().any(|d| d.code == "E0205"),
-        "2-hop `A as C` MUST fail closed with E0205, got: {:?}",
+        "2-hop `a.as(C)` MUST fail closed with E0205, got: {:?}",
         rep2.diagnostics
     );
 
-    // Negative 3: `as?` without `TryFrom[S]` MUST fail closed!
+    // Negative 3: `.as?(Dst)` without `TryFrom[Src]` MUST fail closed with `E0205`!
     let bad_try_from = r#"
 pub record Src { v Int }
 pub record Dst { v Int }
-pub pure fn bad(s Src) Option[Dst] { s as? Dst }
+pub pure fn bad(s Src) Option[Dst] { s.as?(Dst) }
 "#;
     let rep3 = check_program(&parse_and_expand(bad_try_from));
     assert!(
         !rep3.ok && rep3.diagnostics.iter().any(|d| d.code == "E0205" && d.message.contains("TryFrom")),
-        "missing `TryFrom` on `as?` MUST fail closed with E0205, got: {:?}",
+        "missing `TryFrom` on `.as?` MUST fail closed with E0205, got: {:?}",
         rep3.diagnostics
+    );
+
+    // Negative 4: unproved `.as!(Port)` & `TryFrom` `.as!(PosCode)` under `@verify.checkfree` MUST fail with `E0622`!
+    let bad_checkfree = r#"
+import std.verify
+pub trait TryFrom[T] { pure fn try_from(val T) Option[Self] }
+pub type Port = Int where self >= 0 && self <= 65535
+pub record PosCode { v Int where self > 0 }
+impl TryFrom[Int] for PosCode {
+    pure fn try_from(n Int) Option[PosCode] {
+        if n > 0 { Some(PosCode { v = n }) } else { None }
+    }
+}
+@verify.checkfree
+pub pure fn bad_port_bang(x Int) Port { x.as!(Port) }
+@verify.checkfree
+pub pure fn bad_tryfrom_bang(x Int) PosCode { x.as!(PosCode) }
+"#;
+    let rep4 = check_program(&parse_and_expand(bad_checkfree));
+    let e0622_count = rep4.diagnostics.iter().filter(|d| d.code == "E0622").count();
+    assert!(
+        !rep4.ok && e0622_count >= 2,
+        "unproved `.as!(Port)` and `TryFrom` `.as!(PosCode)` under @verify.checkfree MUST fail with E0622, got: {:?}",
+        rep4.diagnostics
+    );
+
+    // Negative 5: `.wrapping_as(T)` stays strictly two's-complement machine integers ONLY (`E0413`)!
+    let bad_wrapping = r#"
+pub trait From[T] { pure fn from(val T) Self }
+pub type Port = Int where self >= 0 && self <= 65535
+pub record M { v Int }
+pub record Cm { v Int }
+impl From[M] for Cm { pure fn from(m M) Cm { Cm { v = m.v } } }
+pub pure fn bad_wrap_nominal(x Int) Port { x.wrapping_as(Port) }
+pub pure fn bad_wrap_from(m M) Cm { m.wrapping_as(Cm) }
+pub pure fn bad_wrap_float(f Float) Int { f.wrapping_as(Int) }
+"#;
+    let rep5 = check_program(&parse_and_expand(bad_wrapping));
+    let e0413_count = rep5.diagnostics.iter().filter(|d| d.code == "E0413").count();
+    assert!(
+        !rep5.ok && e0413_count >= 3,
+        "`.wrapping_as` on nominal/From/float MUST fail with E0413, got: {:?}",
+        rep5.diagnostics
     );
 }
 

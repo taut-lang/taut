@@ -249,6 +249,26 @@ pub fn mangle_top_fn_sym(
     }
 }
 
+/// Authoritative HIR record mapping a trait method in `impl Trait for Type` to its resolved
+/// inherent `Type.m` symbol and definition span (`D-76` cross-file inherent aggregation).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedTraitImplMethod {
+    /// Canonical lowered symbol of the resolved inherent method (e.g. `__m__Type__m`).
+    pub lowered_sym: String,
+    /// Definition span of the resolved inherent method (for LSP & `file_id` remapping).
+    pub def_span: Span,
+    /// True when fulfilled by an inherent `impl Type` method in the same package.
+    pub is_inherent: bool,
+}
+
+/// Compile-time constant value resolved from `T.type.{size, align, name, offset_of(field)}` or
+/// `x.type.{size, align, name, offset_of(field)}` (`D-76`, 0 runtime bytes, 0 RTTI).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ComptimeTypePropVal {
+    Int(i64),
+    Text(String),
+}
+
 /// Verified runtime erasure plan for `ghost` record fields and specification-only functions.
 /// Populated by `taut-verify` (via `taut-prove::ghost`) and consumed by `taut-lower` without
 /// coupling lowering to verification.
@@ -417,6 +437,9 @@ pub fn expr_references_ghost_field(
                         || expr_references_ghost_field(&arm.body, ghost_fields, self_record)
                 })
         }
+        ExprKind::MatchPred { scrutinee, .. } => {
+            expr_references_ghost_field(scrutinee, ghost_fields, self_record)
+        }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             walk_block(b, ghost_fields, self_record)
         }
@@ -482,6 +505,14 @@ pub struct VerifiedHir {
     /// or nominal `type` conversion.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cast_conversions: BTreeMap<NodeId, ResolvedConversion>,
+    /// Resolved trait-impl method targets `(target_head, iface_display, method_name) -> target`
+    /// for cross-file `impl XTrait for Type {}` inherent method aggregation (`D-76`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub trait_impl_method_targets: BTreeMap<(String, String, String), ResolvedTraitImplMethod>,
+    /// `NodeId` -> compile-time evaluated `T.type.{size, align, name, offset_of(field)}` or
+    /// `x.type.{...}` constant value (`D-76`, 0 runtime bytes, 0 RTTI).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub comptime_type_props: BTreeMap<NodeId, ComptimeTypePropVal>,
     /// Verified ghost field & spec-fn erasure plan (`Some` iff ghost non-interference passed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost_plan: Option<GhostErasurePlan>,
@@ -500,6 +531,8 @@ impl VerifiedHir {
             && self.distinct_raw_nodes.is_empty()
             && self.try_error_conversions.is_empty()
             && self.cast_conversions.is_empty()
+            && self.trait_impl_method_targets.is_empty()
+            && self.comptime_type_props.is_empty()
             && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
     }
 
@@ -515,6 +548,8 @@ impl VerifiedHir {
         self.distinct_raw_nodes.extend(other.distinct_raw_nodes);
         self.try_error_conversions.extend(other.try_error_conversions);
         self.cast_conversions.extend(other.cast_conversions);
+        self.trait_impl_method_targets.extend(other.trait_impl_method_targets);
+        self.comptime_type_props.extend(other.comptime_type_props);
         if other.ghost_plan.is_some() {
             self.ghost_plan = other.ghost_plan;
         }
@@ -522,6 +557,7 @@ impl VerifiedHir {
 
     pub fn remap_ids(&self, map: &BTreeMap<NodeId, NodeId>) -> VerifiedHir {
         let mut out = VerifiedHir {
+            trait_impl_method_targets: self.trait_impl_method_targets.clone(),
             ghost_plan: self.ghost_plan.clone(),
             ..VerifiedHir::default()
         };
@@ -617,11 +653,21 @@ impl VerifiedHir {
                 }
             }
         }
+        for (k, v) in &self.comptime_type_props {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    out.comptime_type_props.insert(nk, v.clone());
+                }
+            }
+        }
         out
     }
 
     /// Collects every `file_id` referenced by any span or cross-file definition span in this HIR.
     pub fn collect_referenced_file_ids(&self, out: &mut std::collections::BTreeSet<u32>) {
+        for tm in self.trait_impl_method_targets.values() {
+            out.insert(tm.def_span.file_id);
+        }
         for op in self.index_ops.values() {
             out.insert(op.span.file_id);
             if let IndexTargetKind::UserImpl { method_def_span: Some(ds), .. } = &op.kind {
@@ -711,6 +757,9 @@ impl VerifiedHir {
                 ds.file_id = map(ds.file_id)?;
             }
         }
+        for tm in self.trait_impl_method_targets.values_mut() {
+            tm.def_span.file_id = map(tm.def_span.file_id)?;
+        }
         Some(())
     }
 
@@ -725,6 +774,7 @@ impl VerifiedHir {
 
     pub fn reanchor_from_ordinals(&self, live_ids: &[NodeId]) -> Option<VerifiedHir> {
         let mut out = VerifiedHir {
+            trait_impl_method_targets: self.trait_impl_method_targets.clone(),
             ghost_plan: self.ghost_plan.clone(),
             ..VerifiedHir::default()
         };
@@ -832,6 +882,14 @@ impl VerifiedHir {
             let mut nv = v.clone();
             nv.node_id = nk;
             out.cast_conversions.insert(nk, nv);
+        }
+        for (k, v) in &self.comptime_type_props {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            out.comptime_type_props.insert(nk, v.clone());
         }
         Some(out)
     }

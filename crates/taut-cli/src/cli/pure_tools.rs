@@ -156,8 +156,6 @@ pub(crate) fn ensure_pure_tool_bin(pkg_name: &str, env_override: &str) -> Result
     if cached_bin.is_file() {
         return Ok(cached_bin);
     }
-    fs::create_dir_all(&cache_dir)
-        .map_err(|e| format!("failed to create `{}`: {}", cache_dir.display(), e))?;
 
     let prog = taut_pkg::load_package(&entry, taut_pkg::LoadMode::Production)
         .map_err(|e| format!("failed to load Pure-Taut tool `{pkg_name}`: {e}"))?;
@@ -174,7 +172,18 @@ pub(crate) fn ensure_pure_tool_bin(pkg_name: &str, env_override: &str) -> Result
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos())
         .unwrap_or(0);
-    let tmp_bin = cache_dir.join(format!(
+    // Compile into a private temp directory outside `cache_dir` so a concurrent
+    // `taut cache gc --background` sweep removing empty cache subdirs during verification
+    // cannot delete the linker's output parent directory mid-build.
+    struct TempDirCleanup(PathBuf);
+    impl Drop for TempDirCleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let build_dir = make_unique_temp_dir("taut_pure_tool_build")?;
+    let _build_dir_guard = TempDirCleanup(build_dir.clone());
+    let tmp_bin = build_dir.join(format!(
         "{}_{}_tmp_{}_{}{}",
         safe_pkg,
         &digest[..16],
@@ -219,17 +228,56 @@ pub(crate) fn ensure_pure_tool_bin(pkg_name: &str, env_override: &str) -> Result
         compile_with_llvm(&prog, &report)?;
     }
 
-    if let Err(rename_err) = fs::rename(&tmp_bin, &cached_bin) {
-        if cached_bin.is_file() {
-            let _ = fs::remove_file(&tmp_bin);
-        } else {
-            let _ = fs::remove_file(&tmp_bin);
-            return Err(format!(
-                "failed to finalize Pure-Taut tool `{}`: {}",
-                cached_bin.display(),
-                rename_err
-            ));
+    // Re-create `cache_dir` right before publishing (in case background GC pruned it while empty)
+    // and fall back to copy + same-dir atomic rename on cross-device (`EXDEV`) or race errors.
+    let mut publish_err: Option<std::io::Error> = None;
+    for attempt in 0..2 {
+        fs::create_dir_all(&cache_dir)
+            .map_err(|e| format!("failed to create `{}`: {}", cache_dir.display(), e))?;
+        if fs::rename(&tmp_bin, &cached_bin).is_ok() || cached_bin.is_file() {
+            publish_err = None;
+            break;
         }
+        let staged = cache_dir.join(format!(
+            "{}_{}_stage_{}_{}_{}{}",
+            safe_pkg,
+            &digest[..16],
+            std::process::id(),
+            nanos,
+            attempt,
+            ext
+        ));
+        match fs::copy(&tmp_bin, &staged) {
+            Ok(_) => match fs::rename(&staged, &cached_bin) {
+                Ok(()) => {
+                    publish_err = None;
+                    break;
+                }
+                Err(e) => {
+                    let _ = fs::remove_file(&staged);
+                    if cached_bin.is_file() {
+                        publish_err = None;
+                        break;
+                    }
+                    publish_err = Some(e);
+                }
+            },
+            Err(e) => {
+                let _ = fs::remove_file(&staged);
+                if cached_bin.is_file() {
+                    publish_err = None;
+                    break;
+                }
+                publish_err = Some(e);
+            }
+        }
+    }
+    if let Some(err) = publish_err {
+        return Err(format!(
+            "failed to finalize Pure-Taut tool `{}`: {}",
+            cached_bin.display(),
+            err
+        ));
     }
     Ok(cached_bin)
 }

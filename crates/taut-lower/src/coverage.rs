@@ -775,6 +775,7 @@ impl CoverageInstrumenter {
             | ExprKind::Try(inner)
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::MatchPred { scrutinee: inner, .. }
             | ExprKind::Await(inner)
             | ExprKind::Field { target: inner, .. }
             | ExprKind::TupleIndex { target: inner, .. }

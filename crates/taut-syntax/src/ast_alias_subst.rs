@@ -675,7 +675,7 @@ fn collect_all_idents_expr(expr: &Expr, out: &mut BTreeSet<String>) {
         | ExprKind::Await(e)
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. } => collect_all_idents_expr(e, out),
-        ExprKind::Cast { expr: e, ty } | ExprKind::TryCast { expr: e, ty } => {
+        ExprKind::Cast { expr: e, ty, .. } | ExprKind::TryCast { expr: e, ty, .. } => {
             collect_all_idents_expr(e, out);
             collect_all_idents_type_expr(ty, out);
         }
@@ -769,6 +769,12 @@ fn collect_all_idents_expr(expr: &Expr, out: &mut BTreeSet<String>) {
                     collect_all_idents_expr(g, out);
                 }
                 collect_all_idents_expr(&arm.body, out);
+            }
+        }
+        ExprKind::MatchPred { scrutinee, patterns } => {
+            collect_all_idents_expr(scrutinee, out);
+            for p in patterns {
+                collect_all_idents_pattern(p, out);
             }
         }
         ExprKind::Int(_)
@@ -932,7 +938,8 @@ fn collect_free_idents_expr(expr: &Expr, bound: &BTreeSet<String>, out: &mut BTr
         | ExprKind::Field { target: e, .. }
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => collect_free_idents_expr(e, bound, out),
+        | ExprKind::ArrayRepeat { value: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. } => collect_free_idents_expr(e, bound, out),
         ExprKind::Index { target, index } => {
             collect_free_idents_expr(target, bound, out);
             collect_free_idents_expr(index, bound, out);
@@ -1214,14 +1221,28 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Exp
             target: Box::new(subst_expr(target, state, ctx)?),
             index: Box::new(subst_expr(index, state, ctx)?),
         },
-        ExprKind::Cast { expr: e, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: e, ty, mode } => ExprKind::Cast {
             expr: Box::new(subst_expr(e, state, ctx)?),
             ty: subst_type_expr_const(ty, &state.map, &state.type_map)?,
+            mode: *mode,
         },
-        ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: e, ty, returns_option } => ExprKind::TryCast {
             expr: Box::new(subst_expr(e, state, ctx)?),
             ty: subst_type_expr_const(ty, &state.map, &state.type_map)?,
+            returns_option: *returns_option,
         },
+        ExprKind::MatchPred { scrutinee, patterns } => {
+            let ns = Box::new(subst_expr(scrutinee, state, ctx)?);
+            let empty_renames = BTreeMap::new();
+            let nps: Vec<Pattern> = patterns
+                .iter()
+                .map(|p| rewrite_pattern_with_renames_and_consts(p, &empty_renames, state))
+                .collect();
+            ExprKind::MatchPred {
+                scrutinee: ns,
+                patterns: nps,
+            }
+        }
         ExprKind::Old(e) => ExprKind::Old(Box::new(subst_expr(e, state, ctx)?)),
         ExprKind::Try(e) => ExprKind::Try(Box::new(subst_expr(e, state, ctx)?)),
         ExprKind::Await(e) => ExprKind::Await(Box::new(subst_expr(e, state, ctx)?)),

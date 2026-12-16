@@ -658,7 +658,7 @@ pub pure fn find_byte(s Text, target UInt8) Int
     ensures result >= -1 && result < s.len()
 {
     let n = s.len()
-    let t = target as Int
+    let t = target.as(Int)
     var i = 0
     while i < n
         invariant i >= 0 && i <= n

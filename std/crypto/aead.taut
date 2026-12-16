@@ -33,13 +33,13 @@ pure fn chacha20_block(key Bytes, counter Int, nonce Bytes) Bytes {
     init[3] = 1797285236
     var ki = 0
     while ki < 8 {
-        init[4 + ki] = bytes_read_u32_le(key, ki * 4) as Int
+        init[4 + ki] = bytes_read_u32_le(key, ki * 4).as(Int)
         ki += 1
     }
     init[12] = cr_u32(counter)
     var ni = 0
     while ni < 3 {
-        init[13 + ni] = bytes_read_u32_le(nonce, ni * 4) as Int
+        init[13 + ni] = bytes_read_u32_le(nonce, ni * 4).as(Int)
         ni += 1
     }
     var w List[Int] = list_filled(16, 0)
@@ -97,9 +97,9 @@ pub pure fn chacha20_xor(key Bytes, counter Int, nonce Bytes, data Bytes) Result
         let chunk = if rem < 64 { rem } else { 64 }
         var j = 0
         while j < chunk {
-            let db = bytes_get(data, wrapping_add(off, j)) as Int
-            let kb = bytes_get(ks, j) as Int
-            out = bytes_push(out, (db ^ kb) as UInt8)
+            let db = bytes_get(data, wrapping_add(off, j)).as(Int)
+            let kb = bytes_get(ks, j).as(Int)
+            out = bytes_push(out, (db ^ kb).as!(UInt8))
             j += 1
         }
         off = wrapping_add(off, chunk)
@@ -113,10 +113,10 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError] {
     if key.len() != 32 {
         return Err(CryptoError.InvalidKeyLength("Poly1305 one-time key must be exactly 32 bytes"))
     }
-    let t0 = (bytes_read_u32_le(key, 0) as Int) & 268435455
-    let t1 = (bytes_read_u32_le(key, 4) as Int) & 268435452
-    let t2 = (bytes_read_u32_le(key, 8) as Int) & 268435452
-    let t3 = (bytes_read_u32_le(key, 12) as Int) & 268435452
+    let t0 = (bytes_read_u32_le(key, 0).as(Int)) & 268435455
+    let t1 = (bytes_read_u32_le(key, 4).as(Int)) & 268435452
+    let t2 = (bytes_read_u32_le(key, 8).as(Int)) & 268435452
+    let t3 = (bytes_read_u32_le(key, 12).as(Int)) & 268435452
 
     let r0 = t0 & 67108863
     let r1 = ((t0 >> 26) | (t1 << 6)) & 67108863
@@ -141,19 +141,19 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError] {
         let rem = n - off
         let is_full = rem >= 16
         let take = if is_full { 16 } else { rem }
-        var blk = bytes_filled(16, 0 as UInt8)
+        var blk = bytes_filled(16, 0.as(UInt8))
         var bi = 0
         while bi < take {
             blk = bytes_set(blk, bi, bytes_get(msg, wrapping_add(off, bi)))
             bi += 1
         }
         if !is_full {
-            blk = bytes_set(blk, take, 1 as UInt8)
+            blk = bytes_set(blk, take, 1.as(UInt8))
         }
-        let m0 = bytes_read_u32_le(blk, 0) as Int
-        let m1 = bytes_read_u32_le(blk, 4) as Int
-        let m2 = bytes_read_u32_le(blk, 8) as Int
-        let m3 = bytes_read_u32_le(blk, 12) as Int
+        let m0 = bytes_read_u32_le(blk, 0).as(Int)
+        let m1 = bytes_read_u32_le(blk, 4).as(Int)
+        let m2 = bytes_read_u32_le(blk, 8).as(Int)
+        let m3 = bytes_read_u32_le(blk, 12).as(Int)
         let hibit = if is_full { 16777216 } else { 0 }
 
         wrapping {
@@ -236,10 +236,10 @@ pub pure fn poly1305_mac(key Bytes, msg Bytes) Result[Bytes, CryptoError] {
         var f2 = ((h2 >> 12) | (h3 << 14)) & 4294967295
         var f3 = ((h3 >> 18) | (h4 << 8)) & 4294967295
 
-        f0 = f0 + (bytes_read_u32_le(key, 16) as Int)
-        f1 = f1 + (bytes_read_u32_le(key, 20) as Int) + (f0 >> 32)
-        f2 = f2 + (bytes_read_u32_le(key, 24) as Int) + (f1 >> 32)
-        f3 = f3 + (bytes_read_u32_le(key, 28) as Int) + (f2 >> 32)
+        f0 = f0 + (bytes_read_u32_le(key, 16).wrapping_as(Int))
+        f1 = f1 + (bytes_read_u32_le(key, 20).wrapping_as(Int)) + (f0 >> 32)
+        f2 = f2 + (bytes_read_u32_le(key, 24).wrapping_as(Int)) + (f1 >> 32)
+        f3 = f3 + (bytes_read_u32_le(key, 28).wrapping_as(Int)) + (f2 >> 32)
 
         var tag = bytes_new(16)
         tag = bytes_push_u32_le(tag, cr_u32(f0))
@@ -259,13 +259,13 @@ pure fn aead_poly1305_tag(otk Bytes, aad Bytes, ciphertext Bytes) Result[Bytes, 
     mac_in = bytes_append(mac_in, aad)
     var i = 0
     while i < apad {
-        mac_in = bytes_push(mac_in, 0 as UInt8)
+        mac_in = bytes_push(mac_in, 0.as(UInt8))
         i += 1
     }
     mac_in = bytes_append(mac_in, ciphertext)
     var j = 0
     while j < cpad {
-        mac_in = bytes_push(mac_in, 0 as UInt8)
+        mac_in = bytes_push(mac_in, 0.as(UInt8))
         j += 1
     }
     mac_in = bytes_push_u64_le(mac_in, alen)

@@ -73,7 +73,7 @@ pub pure fn ws_encode_frame(opcode Int, payload Text, masked Bool, mask_key Int)
     let mask_arr = [m0, m1, m2, m3]
     var i = 0
     while i < plen {
-        let raw_b = bytes_get(pbytes, i) as Int
+        let raw_b = bytes_get(pbytes, i).as(Int)
         let b = if masked { raw_b ^ mask_arr[i & 3] } else { raw_b }
         out = bytes_push(out, b)
         i += 1
@@ -87,8 +87,8 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] {
     if start < 0 || start > blen || blen - start < 2 {
         return Err("incomplete websocket frame header")
     }
-    let b0 = bytes_get(buf, start) as Int
-    let b1 = bytes_get(buf, start + 1) as Int
+    let b0 = bytes_get(buf, start).as(Int)
+    let b1 = bytes_get(buf, start + 1).as(Int)
     let fin = (b0 & 128) != 0
     let opcode = b0 & 15
     let masked = (b1 & 128) != 0
@@ -98,7 +98,7 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] {
         if blen - pos < 2 {
             return Err("incomplete 16-bit websocket length")
         }
-        plen = ((bytes_get(buf, pos) as Int) << 8) | (bytes_get(buf, pos + 1) as Int)
+        plen = ((bytes_get(buf, pos).as(Int)) << 8) | (bytes_get(buf, pos + 1).as(Int))
         pos += 2
     } else if plen == 127 {
         if blen - pos < 8 {
@@ -107,7 +107,7 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] {
         plen = 0
         var k = 0
         while k < 8 {
-            plen = (plen << 8) | (bytes_get(buf, pos + k) as Int)
+            plen = (plen << 8) | (bytes_get(buf, pos + k).as(Int))
             k += 1
         }
         if plen < 0 {
@@ -123,10 +123,10 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] {
         if blen - pos < 4 {
             return Err("incomplete websocket mask key")
         }
-        mask_arr[0] = bytes_get(buf, pos) as Int
-        mask_arr[1] = bytes_get(buf, pos + 1) as Int
-        mask_arr[2] = bytes_get(buf, pos + 2) as Int
-        mask_arr[3] = bytes_get(buf, pos + 3) as Int
+        mask_arr[0] = bytes_get(buf, pos).as(Int)
+        mask_arr[1] = bytes_get(buf, pos + 1).as(Int)
+        mask_arr[2] = bytes_get(buf, pos + 2).as(Int)
+        mask_arr[3] = bytes_get(buf, pos + 3).as(Int)
         pos += 4
     }
     if pos < start || pos > blen || blen - pos < plen {
@@ -135,7 +135,7 @@ pub pure fn ws_decode_frame(buf Bytes, start Int) Result[WsFrame, Text] {
     var out = bytes_new(plen)
     var i = 0
     while i < plen {
-        let rb = bytes_get(buf, pos + i) as Int
+        let rb = bytes_get(buf, pos + i).as(Int)
         let b = if masked { rb ^ mask_arr[i & 3] } else { rb }
         out = bytes_push(out, b)
         i += 1

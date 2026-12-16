@@ -179,17 +179,17 @@ pub pure fn rt_gpu_u16_bits_to_f16(u Int) Int
 pub pure fn rt_gpu_u8_to_i8_f32(b Int) Int {
     let u8_val = b & 255
     let s8 = if u8_val >= 128 { u8_val - 256 } else { u8_val }
-    let f = s8 as Float32
-    f32_to_bits(f) as Int
+    let f = s8.as(Float32)
+    f32_to_bits(f).as(Int)
 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_fma")
 pub pure fn rt_gpu_fma(a Int, b Int, c Int) Int {
-    let fa = f32_from_bits(wrapping { a as UInt32 })
-    let fb = f32_from_bits(wrapping { b as UInt32 })
-    let fc = f32_from_bits(wrapping { c as UInt32 })
-    f32_to_bits(fa * fb + fc) as Int
+    let fa = f32_from_bits(a.wrapping_as(UInt32))
+    let fb = f32_from_bits(b.wrapping_as(UInt32))
+    let fc = f32_from_bits(c.wrapping_as(UInt32))
+    f32_to_bits(fa * fb + fc).as(Int)
 }
 
 @mem.no_heap
@@ -200,28 +200,28 @@ pub pure fn rt_gpu_barrier() Int { 0 }
 @ffi.export("taut_gpu_shared_f32")
 pub fn rt_gpu_shared_f32(n Int) Int {
     var z = 0
-    unsafe { rt_flat_list_filled(n, 4, mut_ptr_of(z) as Int) }
+    unsafe { rt_flat_list_filled(n, 4, mut_ptr_of(z).as(Int)) }
 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_shared_f16")
 pub fn rt_gpu_shared_f16(n Int) Int {
     var z = 0
-    unsafe { rt_flat_list_filled(n, 2, mut_ptr_of(z) as Int) }
+    unsafe { rt_flat_list_filled(n, 2, mut_ptr_of(z).as(Int)) }
 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_shared_i32")
 pub fn rt_gpu_shared_i32(n Int) Int {
     var z = 0
-    unsafe { rt_flat_list_filled(n, 4, mut_ptr_of(z) as Int) }
+    unsafe { rt_flat_list_filled(n, 4, mut_ptr_of(z).as(Int)) }
 }
 
 @mem.no_heap
 @ffi.export("taut_gpu_shared_u32")
 pub fn rt_gpu_shared_u32(n Int) Int {
     var z = 0
-    unsafe { rt_flat_list_filled(n, 4, mut_ptr_of(z) as Int) }
+    unsafe { rt_flat_list_filled(n, 4, mut_ptr_of(z).as(Int)) }
 }
 
 @mem.no_heap

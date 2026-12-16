@@ -41,8 +41,8 @@ pub pure fn c_abs2(a Complex) Float {
 
 /// Range-reduced pure-Taut `sin(x)` accurate to `< 1e-13` across all finite angles.
 pub pure fn sin_f64(x Float) Float {
-    let k = ((x / TAU) as Int)
-    var r = x - (k as Float) * TAU
+    let k = ((x / TAU).as!(Int))
+    var r = x - (k.as(Float)) * TAU
     while r > PI { r = r - TAU }
     while r < (0.0 - PI) { r = r + TAU }
     // Fold to [-PI/2, PI/2]
@@ -86,7 +86,7 @@ pub pure fn dft_reference(xs List[Complex], inverse Bool) List[Complex] {
     if n == 0 {
         return []
     }
-    let nf = (n as Float)
+    let nf = (n.as(Float))
     let sign = if inverse { 1.0 } else { -1.0 }
     var out List[Complex] = []
     var k = 0
@@ -98,7 +98,7 @@ pub pure fn dft_reference(xs List[Complex], inverse Bool) List[Complex] {
         while t < n
             invariant t >= 0 && t <= n && kt_mod >= 0 && kt_mod < n
         {
-            let angle = sign * TAU * (kt_mod as Float) / nf
+            let angle = sign * TAU * (kt_mod.as(Float)) / nf
             let c = cos_f64(angle)
             let s = sin_f64(angle)
             let xt = xs[t]
@@ -156,7 +156,7 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
         invariant stage_len >= 2
     {
         let half = stage_len >> 1
-        let ang_step = sign * TAU / (stage_len as Float)
+        let ang_step = sign * TAU / (stage_len.as(Float))
         var start = 0
         while start < n
             invariant start >= 0 && start <= n
@@ -168,7 +168,7 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
             while k < half
                 invariant k >= 0 && k <= half
             {
-                let ang = ang_step * (k as Float)
+                let ang = ang_step * (k.as(Float))
                 let w = Complex { re = cos_f64(ang), im = sin_f64(ang) }
                 let idx0 = start + k
                 let idx1 = idx0 + half
@@ -186,7 +186,7 @@ pub pure fn fft_radix2(xs List[Complex], inverse Bool) Result[List[Complex], Tex
         stage_len = stage_len + stage_len
     }
     if inverse {
-        let nf = (n as Float)
+        let nf = (n.as(Float))
         var idx = 0
         while idx < n {
             let cur = buf[idx]

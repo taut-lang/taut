@@ -80,14 +80,14 @@ ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.
     var af = List.filled(a_len, 0.0f32)
     var i = 0
     while i < a_len invariant len(af) == a_len {
-        af[i] = a.data[i] as Float32
+        af[i] = a.data[i].as!(Float32)
         i += 1
     }
     let b_len = b.rows * b.cols
     var bf = List.filled(b_len, 0.0f32)
     var j = 0
     while j < b_len invariant len(bf) == b_len {
-        bf[j] = b.data[j] as Float32
+        bf[j] = b.data[j].as!(Float32)
         j += 1
     }
     let ta = tensor.tensor2d_from_data(a.rows, a.cols, af)
@@ -98,7 +98,7 @@ ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.
     var k = 0
     while k < out_len invariant len(out) == out_len {
         if k < len(tc.data) {
-            out[k] = tc.data[k] as Float
+            out[k] = tc.data[k].as(Float)
         }
         k += 1
     }
@@ -269,10 +269,10 @@ pure fn _ai_ln_f64(x Float) Float {
     var i = 1
     while i <= 14 {
         term = term * y2
-        sum = sum + term / ((2 * i + 1) as Float)
+        sum = sum + term / ((2 * i + 1).as(Float))
         i += 1
     }
-    2.0 * sum + (k as Float) * 0.6931471805599453
+    2.0 * sum + (k.as(Float)) * 0.6931471805599453
 }
 
 pub record LinearTrainStepResult {

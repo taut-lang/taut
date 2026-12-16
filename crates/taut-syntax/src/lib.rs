@@ -80,7 +80,7 @@ pub fn split_dotted_pattern_segments(s: &str) -> Vec<&str> {
 pub use derive::expand_derives;
 pub use desugar::{
     assert_post_expansion_closed, compound_assign_binop, desugar_compound_assign,
-    desugar_let_tuple,
+    desugar_let_tuple, desugar_match_pred,
 };
 pub use fmt::format_taut_source;
 pub use gpu_ir::{
@@ -88,8 +88,9 @@ pub use gpu_ir::{
     GpuProgramAnalysis,
 };
 pub use hir::{
-    GhostErasurePlan, IndexAssignKind, IndexTargetKind, IndexWritebackStrategy,
-    ResolvedConversion, ResolvedGenericCall, ResolvedIndexAssignOp, ResolvedIndexOp, ResolvedMethodCall, VerifiedHir,
+    ComptimeTypePropVal, GhostErasurePlan, IndexAssignKind, IndexTargetKind,
+    IndexWritebackStrategy, ResolvedConversion, ResolvedGenericCall, ResolvedIndexAssignOp,
+    ResolvedIndexOp, ResolvedMethodCall, ResolvedTraitImplMethod, VerifiedHir,
     expr_references_ghost_field, mangle_inherent_method_sym, mangle_interface_method_sym,
     mangle_mono_fn_name, mangle_top_fn_sym, mangle_type_for_mono,
 };

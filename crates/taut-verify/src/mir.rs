@@ -102,6 +102,7 @@ impl VerifiedMir {
             const_if_conds: self.hir.const_if_conds.clone(),
             try_error_conversions: self.hir.try_error_conversions.clone(),
             cast_conversions: self.hir.cast_conversions.clone(),
+            comptime_type_props: self.hir.comptime_type_props.clone(),
             unchecked_overflow: false,
         }
     }
@@ -199,33 +200,23 @@ pub fn prove_binop_no_overflow(
         }
     }
 
-    // 2. Symbolic relational proof for 64-bit signed `Int` loop counters, record fields & slices
-    //    (`i < n => i + 1 <= n <= i64::MAX`, `self.count < self.cap => self.count + 1 <= i64::MAX`,
-    //     `0 <= i <= n => 0 <= n - i <= i64::MAX`, `x >= 0, 0 <= c <= i64::MAX => x - c in [-c, i64::MAX]`).
+    // 2. Symbolic relational proof for signed/unsigned integer loop counters, record fields & slices
+    //    (`a < b => a + 1 <= b <= ty_max`, `self.count < self.cap => self.count + 1 <= ty_max`,
+    //     `0 <= x <= y => 0 <= y - x <= ty_max`, `x >= 0, 0 <= c <= i64::MAX => x - c in [-c, i64::MAX]`).
+    let diff_key = |e: &Expr| -> Option<String> { taut_prove::l0::expr_var_name(e, None) };
     if matches!(target_sk, None | Some(ScalarKind::I64)) {
-        let diff_key = |e: &Expr| -> Option<String> {
-            match &e.kind {
-                ExprKind::Ident(v) => Some(v.clone()),
-                ExprKind::Field { target, field } => {
-                    if let ExprKind::Ident(o) = &target.kind {
-                        Some(format!("{}.{}", o, field))
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
-        };
         match op {
             BinOp::Add => {
-                // `x + c` where `x >= 0`, `c > 0`, and there exists `y` with `x - y <= -c` (e.g. `x < y` and `c == 1`)
+                // `v + c` where `c > 0`, `v >= ty_min` (so `v + c >= ty_min`), and there exists
+                // an in-type bound `b` (`b.max <= ty_max`) with `v - b <= -c` (e.g. `a < b` and `c == 1`).
                 let check_var_plus_const = |var_expr: &Expr, c_val: i128, v_min: i128| -> bool {
-                    if c_val > 0 && v_min >= 0 {
+                    if c_val > 0 && v_min >= ty_min {
                         if let Some(v) = diff_key(var_expr) {
-                            return env
-                                .diffs
-                                .iter()
-                                .any(|((a, _b), &d)| a == &v && d <= -c_val);
+                            return env.diffs.iter().any(|((a, b), &d)| {
+                                a == &v
+                                    && d <= -c_val
+                                    && env.get_int(b).interval.max <= ty_max
+                            });
                         }
                     }
                     false
@@ -246,6 +237,7 @@ pub fn prove_binop_no_overflow(
                 if let (Some(y), Some(x)) = (diff_key(left), diff_key(right)) {
                     if li.min >= 0
                         && ri.min >= 0
+                        && li.max <= ty_max
                         && env.diff_path_upper_bound(&x, &y, 4).is_some_and(|(d, _)| d <= 0)
                     {
                         return true;
@@ -259,6 +251,17 @@ pub fn prove_binop_no_overflow(
                 }
             }
             _ => {}
+        }
+    } else if target_sk.is_some_and(|sk| sk.is_unsigned()) {
+        // Unsigned relational subtraction `y - x` where `x <= y` and `0 <= x, y <= ty_max` never underflows/overflows!
+        if op == BinOp::Sub
+            && let (Some(y), Some(x)) = (diff_key(left), diff_key(right))
+            && li.min >= 0
+            && ri.min >= 0
+            && li.max <= ty_max
+            && env.diff_path_upper_bound(&x, &y, 4).is_some_and(|(d, _)| d <= 0)
+        {
+            return true;
         }
     }
 
@@ -1351,8 +1354,8 @@ fn check_checkfree_expr(
             check_checkfree_expr(left, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             check_checkfree_expr(right, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
         }
-        ExprKind::TryCast { expr: inner, .. } => {
-            if !infallible.contains_for(expr.id, Some(fn_name)) {
+        ExprKind::TryCast { expr: inner, returns_option, .. } => {
+            if !*returns_option && !infallible.contains_for(expr.id, Some(fn_name)) {
                 diags.push(Diagnostic {
                     code: "E0622".into(),
                     message: format!(
@@ -1360,7 +1363,7 @@ fn check_checkfree_expr(
                         fn_name
                     ),
                     span: expr.span,
-                    notes: vec!["narrow the source refinement so `src <: dst` is statically proved infallible".into()],
+                    notes: vec!["narrow the source refinement so `src <: dst` is statically proved infallible (or use zero-trap `.as?(T)` returning `Option[T]`)".into()],
                     counterexample: BTreeMap::new(),
                 });
             }
@@ -1390,6 +1393,7 @@ fn check_checkfree_expr(
         | ExprKind::Try(e)
         | ExprKind::Await(e)
         | ExprKind::Cast { expr: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. }
         | ExprKind::GenericInst { expr: e, .. } => {
             check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);

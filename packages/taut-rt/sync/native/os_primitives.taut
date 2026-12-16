@@ -25,36 +25,36 @@ pub pure fn sync_ptr_add(base Int, byte_off Int) Int {
 @inline
 @mem.no_heap
 pub fn sync_rd64(addr Int) Int {
-    unsafe { ptr_read(addr as Ptr[Int]) }
+    unsafe { ptr_read(addr.as(Ptr[Int])) }
 }
 
 @inline
 @mem.no_heap
 pub fn sync_wr64(addr Int, val Int) {
-    unsafe { ptr_write(addr as MutPtr[Int], val) }
+    unsafe { ptr_write(addr.as(MutPtr[Int]), val) }
 }
 
 @inline
 @mem.no_heap
 pub fn sync_rd32(addr Int) Int {
-    unsafe { ptr_read(addr as Ptr[Int32]) as Int }
+    unsafe { ptr_read(addr.as(Ptr[Int32])).as(Int) }
 }
 
 @inline
 @mem.no_heap
 pub fn sync_wr32(addr Int, val Int) {
-    unsafe { ptr_write(addr as MutPtr[Int32], val as Int32) }
+    unsafe { ptr_write(addr.as(MutPtr[Int32]), val.as!(Int32)) }
 }
 
 pub fn os_alloc_zero(bytes Int) Int
     requires 0 < bytes && bytes <= 67108864
 {
-    unsafe { calloc(1 as USize, bytes as USize) as Int }
+    unsafe { calloc(1.as(USize), bytes.as(USize)).as(Int) }
 }
 
 pub fn os_free(ptr Int) {
     if ptr != 0 {
-        unsafe { free(ptr as MutPtr[UInt8]) }
+        unsafe { free(ptr.as(MutPtr[UInt8])) }
     }
 }
 
@@ -128,58 +128,58 @@ pub fn os_sleep_ms(ms Int) {
     }
     let clamped = if ms > 3600000 { 3600000 } else { ms }
     var req = OsTimespec { sec = clamped / 1000, nsec = (clamped % 1000) * 1000000 }
-    unsafe { discard nanosleep(mut_ptr_of(req) as Ptr[UInt8], 0 as MutPtr[UInt8]) }
+    unsafe { discard nanosleep(mut_ptr_of(req).as(Ptr[UInt8]), 0.as(MutPtr[UInt8])) }
 }
 
 @target(os = "macos")
 pub fn os_mono_ms() Int {
     var ts = OsTimespec { sec = 0, nsec = 0 }
-    unsafe { discard clock_gettime(6i32, mut_ptr_of(ts) as MutPtr[UInt8]) }
+    unsafe { discard clock_gettime(6i32, mut_ptr_of(ts).as(MutPtr[UInt8])) }
     wrapping { ts.sec * 1000 + ts.nsec / 1000000 }
 }
 
 @target(os = "macos")
 pub fn os_mu_alloc() Int {
     let p = os_alloc_zero(64)
-    if p != 0 { unsafe { discard pthread_mutex_init(p as MutPtr[UInt8], 0 as Ptr[UInt8]) } }
+    if p != 0 { unsafe { discard pthread_mutex_init(p.as(MutPtr[UInt8]), 0.as(Ptr[UInt8])) } }
     p
 }
 
 @target(os = "macos")
 pub fn os_mu_free(mu Int) {
     if mu != 0 {
-        unsafe { discard pthread_mutex_destroy(mu as MutPtr[UInt8]) }
+        unsafe { discard pthread_mutex_destroy(mu.as(MutPtr[UInt8])) }
         os_free(mu)
     }
 }
 
 @target(os = "macos")
 pub fn os_mu_lock(mu Int) {
-    if mu != 0 { unsafe { discard pthread_mutex_lock(mu as MutPtr[UInt8]) } }
+    if mu != 0 { unsafe { discard pthread_mutex_lock(mu.as(MutPtr[UInt8])) } }
 }
 
 @target(os = "macos")
 pub fn os_mu_trylock(mu Int) Bool {
     if mu == 0 { return false }
-    unsafe { pthread_mutex_trylock(mu as MutPtr[UInt8]) == 0i32 }
+    unsafe { pthread_mutex_trylock(mu.as(MutPtr[UInt8])) == 0i32 }
 }
 
 @target(os = "macos")
 pub fn os_mu_unlock(mu Int) {
-    if mu != 0 { unsafe { discard pthread_mutex_unlock(mu as MutPtr[UInt8]) } }
+    if mu != 0 { unsafe { discard pthread_mutex_unlock(mu.as(MutPtr[UInt8])) } }
 }
 
 @target(os = "macos")
 pub fn os_cv_alloc() Int {
     let p = os_alloc_zero(64)
-    if p != 0 { unsafe { discard pthread_cond_init(p as MutPtr[UInt8], 0 as Ptr[UInt8]) } }
+    if p != 0 { unsafe { discard pthread_cond_init(p.as(MutPtr[UInt8]), 0.as(Ptr[UInt8])) } }
     p
 }
 
 @target(os = "macos")
 pub fn os_cv_free(cv Int) {
     if cv != 0 {
-        unsafe { discard pthread_cond_destroy(cv as MutPtr[UInt8]) }
+        unsafe { discard pthread_cond_destroy(cv.as(MutPtr[UInt8])) }
         os_free(cv)
     }
 }
@@ -187,7 +187,7 @@ pub fn os_cv_free(cv Int) {
 @target(os = "macos")
 pub fn os_cv_wait(cv Int, mu Int) {
     if cv != 0 && mu != 0 {
-        unsafe { discard pthread_cond_wait(cv as MutPtr[UInt8], mu as MutPtr[UInt8]) }
+        unsafe { discard pthread_cond_wait(cv.as(MutPtr[UInt8]), mu.as(MutPtr[UInt8])) }
     }
 }
 
@@ -196,36 +196,36 @@ pub fn os_cv_timedwait_ms(cv Int, mu Int, timeout_ms Int) Bool {
     if cv == 0 || mu == 0 { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
     var ts = OsTimespec { sec = 0, nsec = 0 }
-    unsafe { discard clock_gettime(0i32, mut_ptr_of(ts) as MutPtr[UInt8]) }
+    unsafe { discard clock_gettime(0i32, mut_ptr_of(ts).as(MutPtr[UInt8])) }
     let sum_ns = wrapping { ts.nsec + (ms % 1000) * 1000000 }
     let carry = if sum_ns >= 1000000000 { 1 } else { 0 }
     let final_ns = if carry != 0 { wrapping { sum_ns - 1000000000 } } else { sum_ns }
     var dl = OsTimespec { sec = wrapping { ts.sec + ms / 1000 + carry }, nsec = final_ns }
-    let rc = unsafe { pthread_cond_timedwait(cv as MutPtr[UInt8], mu as MutPtr[UInt8], mut_ptr_of(dl) as Ptr[UInt8]) }
+    let rc = unsafe { pthread_cond_timedwait(cv.as(MutPtr[UInt8]), mu.as(MutPtr[UInt8]), mut_ptr_of(dl).as(Ptr[UInt8])) }
     rc != 60i32
 }
 
 @target(os = "macos")
 pub fn os_cv_signal(cv Int) {
-    if cv != 0 { unsafe { discard pthread_cond_signal(cv as MutPtr[UInt8]) } }
+    if cv != 0 { unsafe { discard pthread_cond_signal(cv.as(MutPtr[UInt8])) } }
 }
 
 @target(os = "macos")
 pub fn os_cv_broadcast(cv Int) {
-    if cv != 0 { unsafe { discard pthread_cond_broadcast(cv as MutPtr[UInt8]) } }
+    if cv != 0 { unsafe { discard pthread_cond_broadcast(cv.as(MutPtr[UInt8])) } }
 }
 
 @target(os = "macos")
 pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
     var tid Int = 0
-    let rc = unsafe { pthread_create(mut_ptr_of(tid) as MutPtr[UInt8], 0 as Ptr[UInt8], entry, arg) }
+    let rc = unsafe { pthread_create(mut_ptr_of(tid).as(MutPtr[UInt8]), 0.as(Ptr[UInt8]), entry, arg) }
     if rc != 0i32 { return NULL_THREAD }
     ThreadHandle.from(tid)
 }
 
 @target(os = "macos")
 pub fn os_thread_join(h ThreadHandle) {
-    if h != NULL_THREAD { unsafe { discard pthread_join(h.raw(), 0 as MutPtr[UInt8]) } }
+    if h != NULL_THREAD { unsafe { discard pthread_join(h.raw(), 0.as(MutPtr[UInt8])) } }
 }
 
 // =========================================================================
@@ -286,13 +286,13 @@ pub fn os_sleep_ms(ms Int) {
     }
     let clamped = if ms > 3600000 { 3600000 } else { ms }
     var req = OsTimespec { sec = clamped / 1000, nsec = (clamped % 1000) * 1000000 }
-    unsafe { discard nanosleep(mut_ptr_of(req) as Ptr[UInt8], 0 as MutPtr[UInt8]) }
+    unsafe { discard nanosleep(mut_ptr_of(req).as(Ptr[UInt8]), 0.as(MutPtr[UInt8])) }
 }
 
 @target(os = "linux")
 pub fn os_mono_ms() Int {
     var ts = OsTimespec { sec = 0, nsec = 0 }
-    unsafe { discard clock_gettime(1i32, mut_ptr_of(ts) as MutPtr[UInt8]) }
+    unsafe { discard clock_gettime(1i32, mut_ptr_of(ts).as(MutPtr[UInt8])) }
     wrapping { ts.sec * 1000 + ts.nsec / 1000000 }
 }
 
@@ -305,7 +305,7 @@ pub fn os_mu_free(mu Int) { os_free(mu) }
 @target(os = "linux")
 pub fn os_mu_lock(mu Int) {
     if mu == 0 { return }
-    let p = mu as MutPtr[Int]
+    let p = mu.as(MutPtr[Int])
     if unsafe { atomic_cas_raw(p, 0, 1, 4, 4) } { return }
     while true {
         let cur = unsafe { atomic_load_raw(p, 4) }
@@ -321,13 +321,13 @@ pub fn os_mu_lock(mu Int) {
 @target(os = "linux")
 pub fn os_mu_trylock(mu Int) Bool {
     if mu == 0 { return false }
-    unsafe { atomic_cas_raw(mu as MutPtr[Int], 0, 1, 4, 4) }
+    unsafe { atomic_cas_raw(mu.as(MutPtr[Int]), 0, 1, 4, 4) }
 }
 
 @target(os = "linux")
 pub fn os_mu_unlock(mu Int) {
     if mu == 0 { return }
-    if unsafe { atomic_xchg_raw(mu as MutPtr[Int], 0, 4) } == 2 {
+    if unsafe { atomic_xchg_raw(mu.as(MutPtr[Int]), 0, 4) } == 2 {
         discard linux_futex_wake(mu, 1)
     }
 }
@@ -341,7 +341,7 @@ pub fn os_cv_free(cv Int) { os_free(cv) }
 @target(os = "linux")
 pub fn os_cv_wait(cv Int, mu Int) {
     if cv == 0 || mu == 0 { return }
-    let seq = unsafe { atomic_load_raw(cv as MutPtr[Int], 4) } & 2147483647
+    let seq = unsafe { atomic_load_raw(cv.as(MutPtr[Int]), 4) } & 2147483647
     os_mu_unlock(mu)
     discard linux_futex_wait(cv, seq, 0)
     os_mu_lock(mu)
@@ -351,10 +351,10 @@ pub fn os_cv_wait(cv Int, mu Int) {
 pub fn os_cv_timedwait_ms(cv Int, mu Int, timeout_ms Int) Bool {
     if cv == 0 || mu == 0 { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
-    let seq = unsafe { atomic_load_raw(cv as MutPtr[Int], 4) } & 2147483647
+    let seq = unsafe { atomic_load_raw(cv.as(MutPtr[Int]), 4) } & 2147483647
     var rel = OsTimespec { sec = ms / 1000, nsec = (ms % 1000) * 1000000 }
     os_mu_unlock(mu)
-    let r = linux_futex_wait(cv, seq, mut_ptr_of(rel) as Int)
+    let r = linux_futex_wait(cv, seq, mut_ptr_of(rel).as(Int))
     os_mu_lock(mu)
     r != -110
 }
@@ -362,8 +362,8 @@ pub fn os_cv_timedwait_ms(cv Int, mu Int, timeout_ms Int) Bool {
 @target(os = "linux")
 pub fn os_cv_signal(cv Int) {
     if cv != 0 {
-        let cur = unsafe { atomic_load_raw(cv as MutPtr[Int], 4) }
-        unsafe { atomic_store_raw(cv as MutPtr[Int], wrapping { cur + 1 } & 2147483647, 4) }
+        let cur = unsafe { atomic_load_raw(cv.as(MutPtr[Int]), 4) }
+        unsafe { atomic_store_raw(cv.as(MutPtr[Int]), wrapping { cur + 1 } & 2147483647, 4) }
         discard linux_futex_wake(cv, 1)
     }
 }
@@ -371,8 +371,8 @@ pub fn os_cv_signal(cv Int) {
 @target(os = "linux")
 pub fn os_cv_broadcast(cv Int) {
     if cv != 0 {
-        let cur = unsafe { atomic_load_raw(cv as MutPtr[Int], 4) }
-        unsafe { atomic_store_raw(cv as MutPtr[Int], wrapping { cur + 1 } & 2147483647, 4) }
+        let cur = unsafe { atomic_load_raw(cv.as(MutPtr[Int]), 4) }
+        unsafe { atomic_store_raw(cv.as(MutPtr[Int]), wrapping { cur + 1 } & 2147483647, 4) }
         discard linux_futex_wake(cv, 2147483647)
     }
 }
@@ -380,14 +380,14 @@ pub fn os_cv_broadcast(cv Int) {
 @target(os = "linux")
 pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
     var tid Int = 0
-    let rc = unsafe { pthread_create(mut_ptr_of(tid) as MutPtr[UInt8], 0 as Ptr[UInt8], entry, arg) }
+    let rc = unsafe { pthread_create(mut_ptr_of(tid).as(MutPtr[UInt8]), 0.as(Ptr[UInt8]), entry, arg) }
     if rc != 0i32 { return NULL_THREAD }
     ThreadHandle.from(tid)
 }
 
 @target(os = "linux")
 pub fn os_thread_join(h ThreadHandle) {
-    if h != NULL_THREAD { unsafe { discard pthread_join(h.raw(), 0 as MutPtr[UInt8]) } }
+    if h != NULL_THREAD { unsafe { discard pthread_join(h.raw(), 0.as(MutPtr[UInt8])) } }
 }
 
 // =========================================================================
@@ -446,7 +446,7 @@ pub fn os_sleep_ms(ms Int) {
         return
     }
     let clamped = if ms > 3600000 { 3600000 } else { ms }
-    unsafe { Sleep(clamped as UInt32) }
+    unsafe { Sleep(clamped.as(UInt32)) }
 }
 
 @target(os = "windows")
@@ -455,7 +455,7 @@ pub fn os_mono_ms() Int { unsafe { GetTickCount64() } }
 @target(os = "windows")
 pub fn os_mu_alloc() Int {
     let p = os_alloc_zero(16)
-    if p != 0 { unsafe { InitializeSRWLock(p as MutPtr[UInt8]) } }
+    if p != 0 { unsafe { InitializeSRWLock(p.as(MutPtr[UInt8])) } }
     p
 }
 
@@ -464,24 +464,24 @@ pub fn os_mu_free(mu Int) { os_free(mu) }
 
 @target(os = "windows")
 pub fn os_mu_lock(mu Int) {
-    if mu != 0 { unsafe { AcquireSRWLockExclusive(mu as MutPtr[UInt8]) } }
+    if mu != 0 { unsafe { AcquireSRWLockExclusive(mu.as(MutPtr[UInt8])) } }
 }
 
 @target(os = "windows")
 pub fn os_mu_trylock(mu Int) Bool {
     if mu == 0 { return false }
-    unsafe { TryAcquireSRWLockExclusive(mu as MutPtr[UInt8]) != 0u8 }
+    unsafe { TryAcquireSRWLockExclusive(mu.as(MutPtr[UInt8])) != 0u8 }
 }
 
 @target(os = "windows")
 pub fn os_mu_unlock(mu Int) {
-    if mu != 0 { unsafe { ReleaseSRWLockExclusive(mu as MutPtr[UInt8]) } }
+    if mu != 0 { unsafe { ReleaseSRWLockExclusive(mu.as(MutPtr[UInt8])) } }
 }
 
 @target(os = "windows")
 pub fn os_cv_alloc() Int {
     let p = os_alloc_zero(16)
-    if p != 0 { unsafe { InitializeConditionVariable(p as MutPtr[UInt8]) } }
+    if p != 0 { unsafe { InitializeConditionVariable(p.as(MutPtr[UInt8])) } }
     p
 }
 
@@ -491,7 +491,7 @@ pub fn os_cv_free(cv Int) { os_free(cv) }
 @target(os = "windows")
 pub fn os_cv_wait(cv Int, mu Int) {
     if cv != 0 && mu != 0 {
-        unsafe { discard SleepConditionVariableSRW(cv as MutPtr[UInt8], mu as MutPtr[UInt8], 4294967295u32, 0u32) }
+        unsafe { discard SleepConditionVariableSRW(cv.as(MutPtr[UInt8]), mu.as(MutPtr[UInt8]), 4294967295u32, 0u32) }
     }
 }
 
@@ -499,22 +499,22 @@ pub fn os_cv_wait(cv Int, mu Int) {
 pub fn os_cv_timedwait_ms(cv Int, mu Int, timeout_ms Int) Bool {
     if cv == 0 || mu == 0 { return false }
     let ms = if timeout_ms < 0 { 0 } else if timeout_ms > 3600000 { 3600000 } else { timeout_ms }
-    unsafe { SleepConditionVariableSRW(cv as MutPtr[UInt8], mu as MutPtr[UInt8], ms as UInt32, 0u32) != 0i32 }
+    unsafe { SleepConditionVariableSRW(cv.as(MutPtr[UInt8]), mu.as(MutPtr[UInt8]), ms.as(UInt32), 0u32) != 0i32 }
 }
 
 @target(os = "windows")
 pub fn os_cv_signal(cv Int) {
-    if cv != 0 { unsafe { WakeConditionVariable(cv as MutPtr[UInt8]) } }
+    if cv != 0 { unsafe { WakeConditionVariable(cv.as(MutPtr[UInt8])) } }
 }
 
 @target(os = "windows")
 pub fn os_cv_broadcast(cv Int) {
-    if cv != 0 { unsafe { WakeAllConditionVariable(cv as MutPtr[UInt8]) } }
+    if cv != 0 { unsafe { WakeAllConditionVariable(cv.as(MutPtr[UInt8])) } }
 }
 
 @target(os = "windows")
 pub fn os_thread_spawn(entry Int, arg Int) ThreadHandle {
-    ThreadHandle.from(unsafe { CreateThread(0 as Ptr[UInt8], 0 as USize, entry, arg, 0u32, 0 as MutPtr[UInt8]) })
+    ThreadHandle.from(unsafe { CreateThread(0.as(Ptr[UInt8]), 0.as(USize), entry, arg, 0u32, 0.as(MutPtr[UInt8])) })
 }
 
 @target(os = "windows")

@@ -101,7 +101,7 @@ pub fn ring_push_u8(
         return false
     }
     unsafe {
-        ptr_write(ptr_add(buf, tail), val as UInt8)
+        ptr_write(ptr_add(buf, tail), val.as(UInt8))
     }
     tail = next_tail
     true
@@ -117,7 +117,7 @@ pub fn ring_pop_u8(buf Ptr[UInt8], cap Positive, inout head NonNegative, tail No
     if head == tail {
         return -1
     }
-    let raw_b = unsafe { ptr_read(ptr_add(buf, head)) as Int }
+    let raw_b = unsafe { ptr_read(ptr_add(buf, head)).as(Int) }
     head = ring_advance(head, cap)
     _clamp(raw_b & 255, 0, 255)
 }
@@ -214,7 +214,7 @@ pub fn crc32_ieee_ptr(buf Ptr[UInt8], count NonNegative) Int
     var c = 4294967295
     var i = 0
     while i < count {
-        let raw_b = unsafe { (ptr_read(ptr_add(buf, i)) as Int) & 255 }
+        let raw_b = unsafe { (ptr_read(ptr_add(buf, i)).as(Int)) & 255 }
         let b = _clamp(raw_b, 0, 255)
         c = crc32_ieee_byte(c, b)
         i += 1

@@ -20,7 +20,7 @@ pure fn wasm_cli_parse_nonneg(raw Text) Result[Int, Text] {
     var acc = 0
     var i = 0
     while i < n {
-        let ch = bs.get(i) as Int
+        let ch = bs.get(i).as(Int)
         if ch < 48 || ch > 57 {
             return Err("invalid non-negative integer `" ++ raw ++ "`")
         }

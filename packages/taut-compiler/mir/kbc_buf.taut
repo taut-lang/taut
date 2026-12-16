@@ -207,7 +207,7 @@ impl KbcFnBuf {
         let st = len(self.pool_vids)
         var i = 0
         while i < len(vids) {
-            self.pool_vids.push(vids[i] as Int32)
+            self.pool_vids.push(vids[i].as!(Int32))
             i = mir_inc(i)
         }
         st
@@ -219,14 +219,14 @@ impl KbcFnBuf {
         let bb = self.cur_bb.raw()
         if bb >= 0 && bb < len(self.blk_insts) {
             self.blk_insts[bb].push(KbcInst {
-                    vid = vid as Int32
-                    op = op as Int32
-                    flags = flags as Int32
-                    ty = ty as Int32
-                    extra = extra as Int32
-                    a0 = a0 as Int32
-                    a1 = a1 as Int32
-                    mode = mk as Int32
+                    vid = vid.as!(Int32)
+                    op = op.as!(Int32)
+                    flags = flags.as!(Int32)
+                    ty = ty.as!(Int32)
+                    extra = extra.as!(Int32)
+                    a0 = a0.as!(Int32)
+                    a1 = a1.as!(Int32)
+                    mode = mk.as!(Int32)
             })
             if kbc_is_terminator_op(op) && bb < len(self.blk_sealed) {
                 self.blk_sealed[bb] = true
@@ -237,7 +237,7 @@ impl KbcFnBuf {
 
     pure fn const_int(inout self, ty Int, v Int) Int {
         let ci = len(self.consts)
-        self.consts.push(v as UInt64)
+        self.consts.push(v.as!(UInt64))
         self.emit(K_OP_CONST_INT, K_FLAG_NONE, ty, 0, ci, 0, MK_RAW)
     }
 
@@ -251,12 +251,12 @@ impl KbcFnBuf {
         let fs = self.push_pool(fargs)
         let di = len(self.br_descs)
         self.br_descs.push(KbcBrDesc {
-                tbb = tbb as Int32
-                tstart = ts as Int32
-                tcnt = len(targs) as Int32
-                fbb = fbb as Int32
-                fstart = fs as Int32
-                fcnt = len(fargs) as Int32
+                tbb = tbb.as!(Int32)
+                tstart = ts.as!(Int32)
+                tcnt = len(targs).as!(Int32)
+                fbb = fbb.as!(Int32)
+                fstart = fs.as!(Int32)
+                fcnt = len(fargs).as!(Int32)
         })
         discard self.emit(K_OP_BR, K_FLAG_NONE, K_TY_VOID, 0, cond, di, MK_BR)
     }
@@ -284,15 +284,15 @@ pure fn kbc_type_of_mir(ty MirType) Int {
 }
 
 pure fn kbc_push_u16_le(inout buf Bytes, v Int) {
-    buf.push((v & 255) as UInt8)
-    buf.push(((v >> 8) & 255) as UInt8)
+    buf.push((v & 255).as(UInt8))
+    buf.push(((v >> 8) & 255).as(UInt8))
 }
 
 pure fn kbc_push_u32_le(inout buf Bytes, v Int) {
-    buf.push((v & 255) as UInt8)
-    buf.push(((v >> 8) & 255) as UInt8)
-    buf.push(((v >> 16) & 255) as UInt8)
-    buf.push(((v >> 24) & 255) as UInt8)
+    buf.push((v & 255).as(UInt8))
+    buf.push(((v >> 8) & 255).as(UInt8))
+    buf.push(((v >> 16) & 255).as(UInt8))
+    buf.push(((v >> 24) & 255).as(UInt8))
 }
 
 pure fn kbc_push_lp(inout buf Bytes, s Text) {
@@ -302,8 +302,8 @@ pure fn kbc_push_lp(inout buf Bytes, s Text) {
 }
 
 pure fn kbc_push_u64_le(inout buf Bytes, v UInt64) {
-    kbc_push_u32_le(buf, (v & 0xFFFFFFFFu64) as Int)
-    kbc_push_u32_le(buf, ((v >> 32u64) & 0xFFFFFFFFu64) as Int)
+    kbc_push_u32_le(buf, (v & 0xFFFFFFFFu64).as(Int))
+    kbc_push_u32_le(buf, ((v >> 32u64) & 0xFFFFFFFFu64).as(Int))
 }
 
 pure fn kbc_pack_clamped(lo Int, hi Int) Int {
@@ -372,7 +372,7 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
         let ic = len(binsts)
         k = 0
         while k < ic {
-            let iv = binsts[k].vid as Int
+            let iv = binsts[k].vid.as(Int)
             if iv >= 0 && iv < len(vmap) {
                 vmap[iv] = flat_n
             }
@@ -402,13 +402,13 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
         var ii = 0
         while ii < len(binsts) {
             let ins = binsts[ii]
-            let op = ins.op as Int
-            let fl = ins.flags as Int
-            let ty = ins.ty as Int
-            let ex = ins.extra as Int
-            var a0 = ins.a0 as Int
-            var a1 = ins.a1 as Int
-            let mk = ins.mode as Int
+            let op = ins.op.as(Int)
+            let fl = ins.flags.as(Int)
+            let ty = ins.ty.as(Int)
+            let ex = ins.extra.as(Int)
+            var a0 = ins.a0.as(Int)
+            var a1 = ins.a1.as(Int)
+            let mk = ins.mode.as(Int)
             if mk == MK_A0_VID {
                 a0 = kbc_map_v(vmap, a0)
             } else if mk == MK_A0_A1_VID {
@@ -422,7 +422,7 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
                 {
                     let pidx = if a0 >= 0 && a0 <= MIR_MAX_INT - k { a0 + k } else { -1 }
                     if pidx >= 0 && pidx < len(fb.pool_vids) {
-                        flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx] as Int) as Int32)
+                        flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx].as(Int)).as!(Int32))
                     }
                     k = mir_inc(k)
                 }
@@ -433,36 +433,36 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
                     let bd = fb.br_descs[a1]
                     let t_ps = len(flat_pool)
                     var tk = 0
-                    let tc = bd.tcnt as Int
-                    let ts = bd.tstart as Int
+                    let tc = bd.tcnt.as(Int)
+                    let ts = bd.tstart.as(Int)
                     while tk < tc
                         invariant tk >= 0
                     {
                         let pidx = if ts >= 0 && ts <= MIR_MAX_INT - tk { ts + tk } else { -1 }
                         if pidx >= 0 && pidx < len(fb.pool_vids) {
-                            flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx] as Int) as Int32)
+                            flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx].as(Int)).as!(Int32))
                         }
                         tk = mir_inc(tk)
                     }
                     let f_ps = len(flat_pool)
                     var fk = 0
-                    let fc = bd.fcnt as Int
-                    let fs = bd.fstart as Int
+                    let fc = bd.fcnt.as(Int)
+                    let fs = bd.fstart.as(Int)
                     while fk < fc
                         invariant fk >= 0
                     {
                         let pidx = if fs >= 0 && fs <= MIR_MAX_INT - fk { fs + fk } else { -1 }
                         if pidx >= 0 && pidx < len(fb.pool_vids) {
-                            flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx] as Int) as Int32)
+                            flat_pool.push(kbc_map_v(vmap, fb.pool_vids[pidx].as(Int)).as!(Int32))
                         }
                         fk = mir_inc(fk)
                     }
                     let dp = len(flat_pool)
                     flat_pool.push(bd.tbb)
-                    flat_pool.push(t_ps as Int32)
+                    flat_pool.push(t_ps.as!(Int32))
                     flat_pool.push(bd.tcnt)
                     flat_pool.push(bd.fbb)
-                    flat_pool.push(f_ps as Int32)
+                    flat_pool.push(f_ps.as!(Int32))
                     flat_pool.push(bd.fcnt)
                     a1 = dp
                 }
@@ -500,7 +500,7 @@ pure fn encode_fn_buf(inout fb KbcFnBuf) Bytes {
     kbc_push_u32_le(out, len(flat_pool))
     var fpi = 0
     while fpi < len(flat_pool) {
-        kbc_push_u32_le(out, flat_pool[fpi] as Int)
+        kbc_push_u32_le(out, flat_pool[fpi].as(Int))
         fpi = mir_inc(fpi)
     }
     kbc_push_u32_le(out, nb)

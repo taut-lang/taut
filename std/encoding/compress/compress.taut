@@ -75,7 +75,7 @@ pub pure fn crc32_range(data Bytes, start Int, length Int) Int {
     var crc = 0xFFFFFFFF
     var i = s
     while i < end {
-        let b = data[i] as Int
+        let b = data[i].as(Int)
         crc = CRC32_TABLE[(crc ^ b) & 0xFF] ^ ((crc >> 8) & 0x00FFFFFF)
         i += 1
     }
@@ -96,7 +96,7 @@ pub pure fn adler32(data Bytes) Int {
     while i < n
         invariant i >= 0 && i <= n && s1 >= 0 && s1 < 65521 && s2 >= 0 && s2 < 65521
     {
-        let b = (bytes_get(data, i) as Int) & 255
+        let b = (bytes_get(data, i).as(Int)) & 255
         s1 = (s1 + b) % 65521
         s2 = (s2 + s1) % 65521
         i += 1
@@ -134,7 +134,7 @@ impl BitWriter {
         self.acc = self.acc | ((val & mask) << self.nbits)
         self.nbits += count
         while self.nbits >= 8 {
-            self.out = bytes_push(self.out, (self.acc & 255) as UInt8)
+            self.out = bytes_push(self.out, (self.acc & 255).as(UInt8))
             self.acc = (self.acc >> 8) & 16777215
             self.nbits -= 8
         }
@@ -146,7 +146,7 @@ impl BitWriter {
 
     pure fn finish(inout self) Bytes {
         if self.nbits > 0 {
-            self.out = bytes_push(self.out, (self.acc & 255) as UInt8)
+            self.out = bytes_push(self.out, (self.acc & 255).as(UInt8))
             self.acc = 0
             self.nbits = 0
         }
@@ -243,7 +243,7 @@ pub pure fn deflate_compress(data Bytes) Bytes {
             bw.write_bits(dextra_val, dextra_bits)
             pos += best_len
         } else {
-            encode_fixed_lit(bw, bytes_get(data, pos) as Int)
+            encode_fixed_lit(bw, bytes_get(data, pos).as(Int))
             pos += 1
         }
     }
@@ -284,7 +284,7 @@ impl BitReader {
             if bp < 0 || bp >= dlen {
                 return Err("unexpected EOF in deflate stream")
             }
-            let b = (bytes_get(self.data, bp) as Int) & 255
+            let b = (bytes_get(self.data, bp).as(Int)) & 255
             bp += 1
             acc = acc | (b << nb)
             nb += 8
@@ -443,7 +443,7 @@ pure fn decode_huff_block(
     while true {
         let sym = decode_huff(br, lit_tbl)?
         if sym < 256 {
-            out = bytes_push(out, sym as UInt8)
+            out = bytes_push(out, sym.as!(UInt8))
         } else if sym == 256 {
             return Ok(0)
         } else if sym <= 285 {
@@ -496,10 +496,10 @@ pub pure fn deflate_decompress_from(data Bytes, start_pos Int) Result[(Bytes, In
             if bp < 0 || bp > dlen || dlen - bp < 4 {
                 return Err("truncated stored deflate block")
             }
-            let lo0 = (bytes_get(data, bp) as Int) & 255
-            let hi0 = (bytes_get(data, bp + 1) as Int) & 255
-            let lo1 = (bytes_get(data, bp + 2) as Int) & 255
-            let hi1 = (bytes_get(data, bp + 3) as Int) & 255
+            let lo0 = (bytes_get(data, bp).as(Int)) & 255
+            let hi0 = (bytes_get(data, bp + 1).as(Int)) & 255
+            let lo1 = (bytes_get(data, bp + 2).as(Int)) & 255
+            let hi1 = (bytes_get(data, bp + 3).as(Int)) & 255
             let blen = lo0 | (hi0 << 8)
             let nlen = lo1 | (hi1 << 8)
             if ((blen ^ 65535) & 65535) != nlen {
@@ -609,26 +609,26 @@ pub pure fn gzip_decompress(data Bytes) Result[Bytes, Text] {
     if n < 18 {
         return Err("gzip stream too short")
     }
-    if (bytes_get(data, 0) as Int) != 31 || (bytes_get(data, 1) as Int) != 139 || (bytes_get(data, 2) as Int) != 8 {
+    if (bytes_get(data, 0).as(Int)) != 31 || (bytes_get(data, 1).as(Int)) != 139 || (bytes_get(data, 2).as(Int)) != 8 {
         return Err("invalid gzip header magic/method")
     }
-    let flg = bytes_get(data, 3) as Int
+    let flg = bytes_get(data, 3).as(Int)
     var pos = 10
     if (flg & 4) != 0 {
         if n - pos < 2 { return Err("truncated gzip FEXTRA") }
-        let xlen = (bytes_read_u16_le(data, pos) as Int) & 65535
+        let xlen = (bytes_read_u16_le(data, pos).as(Int)) & 65535
         if n - pos < 2 + xlen { return Err("truncated gzip FEXTRA") }
         pos += 2 + xlen
     }
     if (flg & 8) != 0 {
-        while pos >= 0 && pos < n && (bytes_get(data, pos) as Int) != 0 {
+        while pos >= 0 && pos < n && (bytes_get(data, pos).as(Int)) != 0 {
             pos += 1
         }
         if pos < 0 || pos >= n { return Err("truncated gzip FNAME") }
         pos += 1
     }
     if (flg & 16) != 0 {
-        while pos >= 0 && pos < n && (bytes_get(data, pos) as Int) != 0 {
+        while pos >= 0 && pos < n && (bytes_get(data, pos).as(Int)) != 0 {
             pos += 1
         }
         if pos < 0 || pos >= n { return Err("truncated gzip FCOMMENT") }
@@ -645,8 +645,8 @@ pub pure fn gzip_decompress(data Bytes) Result[Bytes, Text] {
     if end_pos < 0 || end_pos > n || n - end_pos < 8 {
         return Err("truncated gzip trailer")
     }
-    let exp_crc = bytes_read_u32_le(data, end_pos) as Int
-    let exp_size = bytes_read_u32_le(data, end_pos + 4) as Int
+    let exp_crc = bytes_read_u32_le(data, end_pos).as(Int)
+    let exp_size = bytes_read_u32_le(data, end_pos + 4).as(Int)
     if crc32(out) != exp_crc {
         return Err("gzip CRC32 mismatch")
     }
@@ -665,7 +665,7 @@ pub pure fn zlib_store(data Bytes) Bytes {
     var out = bytes_new(init_cap)
     out = bytes_push_u16_be(out, 0x7801)
     if n == 0 {
-        out = bytes_push(out, 1 as UInt8)
+        out = bytes_push(out, 1.as(UInt8))
         out = bytes_push_u16_le(out, 0)
         out = bytes_push_u16_le(out, 0xFFFF)
     } else {
@@ -676,7 +676,7 @@ pub pure fn zlib_store(data Bytes) Bytes {
             let rem = n - pos
             let blk = if rem > 65535 { 65535 } else { rem }
             let is_final = if pos + blk >= n { 1 } else { 0 }
-            out = bytes_push(out, is_final as UInt8)
+            out = bytes_push(out, is_final.as(UInt8))
             out = bytes_push_u16_le(out, blk)
             out = bytes_push_u16_le(out, blk ^ 0xFFFF)
             out = bytes_append_range(out, data, pos, blk)
@@ -704,8 +704,8 @@ pub pure fn zlib_compress(data Bytes) Bytes {
 pub pure fn zlib_decompress(data Bytes) Result[Bytes, Text] {
     let n = data.len()
     if n < 6 { return Err("zlib stream too short") }
-    let cmf = (bytes_get(data, 0) as Int) & 255
-    let flg = (bytes_get(data, 1) as Int) & 255
+    let cmf = (bytes_get(data, 0).as(Int)) & 255
+    let flg = (bytes_get(data, 1).as(Int)) & 255
     if (cmf & 15) != 8 || ((cmf * 256 + flg) % 31) != 0 {
         return Err("invalid zlib header")
     }
@@ -714,7 +714,7 @@ pub pure fn zlib_decompress(data Bytes) Result[Bytes, Text] {
     }
     let (out, end_pos) = deflate_decompress_from(data, 2)?
     if end_pos < 0 || end_pos > n || n - end_pos < 4 { return Err("truncated zlib trailer") }
-    let exp_adl = bytes_read_u32_be(data, end_pos) as Int
+    let exp_adl = bytes_read_u32_be(data, end_pos).as(Int)
     if adler32(out) != exp_adl {
         return Err("zlib Adler32 mismatch")
     }

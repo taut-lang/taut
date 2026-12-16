@@ -19,6 +19,9 @@ pub(super) struct TypeDefsState {
     pub(super) layout: Arc<LayoutEngine>,
     pub(super) interfaces: Arc<BTreeMap<String, InterfaceDecl>>,
     pub(super) inherent_methods: Arc<BTreeMap<(String, String), Vec<FnDecl>>>,
+    /// Full (unstripped, `Self`-substituted) inherent method bodies retained ONLY for
+    /// `(TargetType, method_name)` pairs aggregated by an empty/partial `impl Trait for Type {}` (`D-76`).
+    pub(super) aggregated_inherent_bodies: Arc<BTreeMap<(String, String), Vec<FnDecl>>>,
     pub(super) interface_impls: Arc<BTreeSet<(String, String)>>,
     /// `(TargetType, SourceType)` pairs with `impl From[SourceType] for TargetType`.
     pub(super) from_impls: Arc<BTreeSet<(String, String)>>,
@@ -98,6 +101,7 @@ impl TypeDefsState {
             layout: Arc::clone(&self.layout),
             interfaces: Arc::clone(&self.interfaces),
             inherent_methods: Arc::clone(&self.inherent_methods),
+            aggregated_inherent_bodies: Arc::clone(&self.aggregated_inherent_bodies),
             interface_impls: Arc::clone(&self.interface_impls),
             from_impls: Arc::clone(&self.from_impls),
             from_impl_decls: Arc::clone(&self.from_impl_decls),
@@ -152,6 +156,7 @@ impl TypeDefsState {
         self.layout = Arc::new(LayoutEngine::default());
         self.interfaces = Arc::new(BTreeMap::new());
         self.inherent_methods = Arc::new(BTreeMap::new());
+        self.aggregated_inherent_bodies = Arc::new(BTreeMap::new());
         self.interface_impls = Arc::new(BTreeSet::new());
         self.from_impls = Arc::new(BTreeSet::new());
         self.from_impl_decls = Arc::new(BTreeMap::new());

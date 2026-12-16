@@ -28,7 +28,7 @@ fn rt_err_strtab() Ptr[UInt8] {
     // 182[12] "[taut:cow] #"  194[5] " tag="  199[5] " len="  204[7] " bytes="
     // 211[14] "TAUT_TRACE_COW" (NUL-terminated by trailing literal byte)
     unsafe {
-        text_cstr_ptr("stack backtrace:\n   :  ()\n at <unknown>TAUT PANIC: TAUT ASSERTION FAILEDTAUT INTEGER OVERFLOW TRAP[taut:no_cow] Copy-on-Write clone inside @mem.no_cow function '' (tag=, len=, bytes=[taut:cow] # tag= len= bytes=TAUT_TRACE_COW") as Ptr[UInt8]
+        text_cstr_ptr("stack backtrace:\n   :  ()\n at <unknown>TAUT PANIC: TAUT ASSERTION FAILEDTAUT INTEGER OVERFLOW TRAP[taut:no_cow] Copy-on-Write clone inside @mem.no_cow function '' (tag=, len=, bytes=[taut:cow] # tag= len= bytes=TAUT_TRACE_COW").as(Ptr[UInt8])
     }
 }
 
@@ -40,7 +40,7 @@ fn rt_err_write_tab(off Int, n Int) {
 @mem.no_heap
 fn rt_err_write_cstr_or_unk(p Int) {
     if p != 0 {
-        rt_err_write_cstr(p as Ptr[UInt8])
+        rt_err_write_cstr(p.as(Ptr[UInt8]))
     } else {
         rt_err_write_tab(30, 9)
     }
@@ -95,8 +95,8 @@ fn rt_print_int_into(out MutPtr[UInt8], v Int) Int {
     let start = rt_fmt_int_back(out, v)
     unsafe {
         ptr_write(ptr_add(out, 24), 0u8)
-        discard puts(ptr_add(out as Ptr[UInt8], start))
-        discard fflush(0 as MutPtr[UInt8])
+        discard puts(ptr_add(out.as(Ptr[UInt8]), start))
+        discard fflush(0.as(MutPtr[UInt8]))
     }
     v
 }
@@ -104,7 +104,7 @@ fn rt_print_int_into(out MutPtr[UInt8], v Int) Int {
 @ffi.export("taut_rt_print_int")
 pub fn rt_print_int(v Int) Int {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_print_int_into(mut_ptr_of(scratch) as MutPtr[UInt8], v)
+    rt_print_int_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), v)
 }
 
 @mem.no_heap
@@ -114,8 +114,8 @@ fn rt_print_int_part_into(out MutPtr[UInt8], v Int) Int {
         ptr_write(ptr_add(out, 24), 32u8) // ' '
         var i = start
         while i <= 24 {
-            let ch = ptr_read(ptr_add(out as Ptr[UInt8], i))
-            discard putchar(ch as Int32)
+            let ch = ptr_read(ptr_add(out.as(Ptr[UInt8]), i))
+            discard putchar(ch.as(Int32))
             i += 1
         }
     }
@@ -125,7 +125,7 @@ fn rt_print_int_part_into(out MutPtr[UInt8], v Int) Int {
 @ffi.export("taut_rt_print_int_part")
 pub fn rt_print_int_part(v Int) Int {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_print_int_part_into(mut_ptr_of(scratch) as MutPtr[UInt8], v)
+    rt_print_int_part_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), v)
 }
 
 @mem.no_heap
@@ -138,13 +138,13 @@ fn rt_print_bool_into(out MutPtr[UInt8], v Int, newline Bool) Int {
             ptr_write(ptr_add(out, 3), 101u8) // 'e'
             if newline {
                 ptr_write(ptr_add(out, 4), 0u8)
-                discard puts(out as Ptr[UInt8])
-                discard fflush(0 as MutPtr[UInt8])
+                discard puts(out.as(Ptr[UInt8]))
+                discard fflush(0.as(MutPtr[UInt8]))
             } else {
                 ptr_write(ptr_add(out, 4), 32u8)
                 var i = 0
                 while i < 5 {
-                    discard putchar(ptr_read(ptr_add(out as Ptr[UInt8], i)) as Int32)
+                    discard putchar(ptr_read(ptr_add(out.as(Ptr[UInt8]), i)).as(Int32))
                     i += 1
                 }
             }
@@ -156,13 +156,13 @@ fn rt_print_bool_into(out MutPtr[UInt8], v Int, newline Bool) Int {
             ptr_write(ptr_add(out, 4), 101u8) // 'e'
             if newline {
                 ptr_write(ptr_add(out, 5), 0u8)
-                discard puts(out as Ptr[UInt8])
-                discard fflush(0 as MutPtr[UInt8])
+                discard puts(out.as(Ptr[UInt8]))
+                discard fflush(0.as(MutPtr[UInt8]))
             } else {
                 ptr_write(ptr_add(out, 5), 32u8)
                 var i = 0
                 while i < 6 {
-                    discard putchar(ptr_read(ptr_add(out as Ptr[UInt8], i)) as Int32)
+                    discard putchar(ptr_read(ptr_add(out.as(Ptr[UInt8]), i)).as(Int32))
                     i += 1
                 }
             }
@@ -174,13 +174,13 @@ fn rt_print_bool_into(out MutPtr[UInt8], v Int, newline Bool) Int {
 @ffi.export("taut_rt_print_bool")
 pub fn rt_print_bool(v Int) Int {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_print_bool_into(mut_ptr_of(scratch) as MutPtr[UInt8], v, true)
+    rt_print_bool_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), v, true)
 }
 
 @ffi.export("taut_rt_print_bool_part")
 pub fn rt_print_bool_part(v Int) Int {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_print_bool_into(mut_ptr_of(scratch) as MutPtr[UInt8], v, false)
+    rt_print_bool_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), v, false)
 }
 
 @mem.no_heap
@@ -189,13 +189,13 @@ fn rt_print_float_into(out MutPtr[UInt8], bits Int, newline Bool) Int {
     unsafe {
         if newline {
             ptr_write(ptr_add(out, n), 0u8)
-            discard puts(out as Ptr[UInt8])
-            discard fflush(0 as MutPtr[UInt8])
+            discard puts(out.as(Ptr[UInt8]))
+            discard fflush(0.as(MutPtr[UInt8]))
         } else {
             ptr_write(ptr_add(out, n), 32u8) // ' '
             var i = 0
             while i <= n {
-                discard putchar(ptr_read(ptr_add(out as Ptr[UInt8], i)) as Int32)
+                discard putchar(ptr_read(ptr_add(out.as(Ptr[UInt8]), i)).as(Int32))
                 i += 1
             }
         }
@@ -209,7 +209,7 @@ pub fn rt_print_float(bits Int) Int {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0,
         w6 = 0, w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0,
     }
-    rt_print_float_into(mut_ptr_of(scratch) as MutPtr[UInt8], bits, true)
+    rt_print_float_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), bits, true)
 }
 
 @ffi.export("taut_rt_print_float_part")
@@ -218,7 +218,7 @@ pub fn rt_print_float_part(bits Int) Int {
         w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0,
         w6 = 0, w7 = 0, w8 = 0, w9 = 0, w10 = 0, w11 = 0,
     }
-    rt_print_float_into(mut_ptr_of(scratch) as MutPtr[UInt8], bits, false)
+    rt_print_float_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), bits, false)
 }
 
 @mem.no_heap
@@ -228,22 +228,22 @@ pub fn rt_print_text(s Int) Int {
         if s != 0 {
             let n = rt_rd_i64(s + OFF_LEN)
             if n > 0 {
-                let p = (s + OFF_FIELDS) as Ptr[UInt8]
+                let p = (s + OFF_FIELDS).as(Ptr[UInt8])
                 // Fast path: guaranteed NUL-terminated Text with no embedded NUL uses single `puts`.
-                if (memchr(p, 0i32, n as USize) as Int) == 0 {
+                if (memchr(p, 0i32, n.as(USize)).as(Int)) == 0 {
                     discard puts(p)
-                    discard fflush(0 as MutPtr[UInt8])
+                    discard fflush(0.as(MutPtr[UInt8]))
                     return 0
                 }
                 var i = 0
                 while i < n {
-                    discard putchar(ptr_read(ptr_add(p, i)) as Int32)
+                    discard putchar(ptr_read(ptr_add(p, i)).as(Int32))
                     i += 1
                 }
             }
         }
         discard putchar(10i32)
-        discard fflush(0 as MutPtr[UInt8])
+        discard fflush(0.as(MutPtr[UInt8]))
     }
     0
 }
@@ -255,10 +255,10 @@ pub fn rt_print_text_part(s Int) Int {
         if s != 0 {
             let n = rt_rd_i64(s + OFF_LEN)
             if n > 0 {
-                let p = (s + OFF_FIELDS) as Ptr[UInt8]
+                let p = (s + OFF_FIELDS).as(Ptr[UInt8])
                 var i = 0
                 while i < n {
-                    discard putchar(ptr_read(ptr_add(p, i)) as Int32)
+                    discard putchar(ptr_read(ptr_add(p, i)).as(Int32))
                     i += 1
                 }
             }
@@ -274,7 +274,7 @@ pub fn rt_print_text_part(s Int) Int {
 
 @mem.no_heap
 fn rt_err_write_cstr(p Ptr[UInt8]) {
-    if (p as Int) == 0 { return }
+    if (p.as(Int)) == 0 { return }
     var n = 0
     unsafe {
         while ptr_read(ptr_add(p, n)) != 0u8 {
@@ -292,10 +292,10 @@ fn rt_err_write_line_finish(buf MutPtr[UInt8], line Int, exit_code Int) {
     unsafe {
         ptr_write(ptr_add(buf, start - 1), 58u8) // ':'
         ptr_write(ptr_add(buf, 24), 10u8)        // '\n'
-        taut_rt_stderr_abi(ptr_add(buf as Ptr[UInt8], start - 1), 26 - start, -1)
+        taut_rt_stderr_abi(ptr_add(buf.as(Ptr[UInt8]), start - 1), 26 - start, -1)
     }
     rt_err_dump_backtrace(buf)
-    unsafe { taut_rt_stderr_abi(0 as Ptr[UInt8], 0, exit_code) }
+    unsafe { taut_rt_stderr_abi(0.as(Ptr[UInt8]), 0, exit_code) }
 }
 
 @mem.no_heap
@@ -312,7 +312,7 @@ fn rt_panic_into(buf MutPtr[UInt8], msg_obj Int, file_ptr Int, line Int) Int {
         rt_err_write_tab(39, 12)
         let n = rt_rd_i64(msg_obj + OFF_LEN)
         if n > 0 {
-            unsafe { taut_rt_stderr_abi((msg_obj + OFF_FIELDS) as Ptr[UInt8], n, -1) }
+            unsafe { taut_rt_stderr_abi((msg_obj + OFF_FIELDS).as(Ptr[UInt8]), n, -1) }
         }
     } else {
         rt_err_write_tab(39, 10)
@@ -326,19 +326,19 @@ fn rt_panic_into(buf MutPtr[UInt8], msg_obj Int, file_ptr Int, line Int) Int {
 @ffi.export("__pure_taut_rt_panic")
 pub fn rt_pure_panic(msg_obj Int, file_ptr Int, line Int) Int {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_panic_into(mut_ptr_of(scratch) as MutPtr[UInt8], msg_obj, file_ptr, line)
+    rt_panic_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), msg_obj, file_ptr, line)
 }
 
 @ffi.export("__pure_taut_rt_assert_fail")
 pub fn rt_pure_assert_fail(line Int) {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_trap_prefix_line(mut_ptr_of(scratch) as MutPtr[UInt8], 51, 21, line)
+    rt_trap_prefix_line(mut_ptr_of(scratch).as(MutPtr[UInt8]), 51, 21, line)
 }
 
 @ffi.export("__pure_taut_rt_overflow_trap")
 pub fn rt_pure_overflow_trap(line Int) {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_trap_prefix_line(mut_ptr_of(scratch) as MutPtr[UInt8], 72, 26, line)
+    rt_trap_prefix_line(mut_ptr_of(scratch).as(MutPtr[UInt8]), 72, 26, line)
 }
 
 @mem.no_heap
@@ -348,25 +348,25 @@ fn rt_tg_host_unsupported_into(buf MutPtr[UInt8], op_name_obj Int) Int {
         //   0[40] "TAUT RUNTIME ERROR: GPU tensor primitive"
         //  40[2]  " `" (41[1] "`")
         //  42[106] " has no equivalent CPU host implementation (execute on GPU via shader export/dispatch, not host fallback)\n"
-        let g = text_cstr_ptr("TAUT RUNTIME ERROR: GPU tensor primitive ` has no equivalent CPU host implementation (execute on GPU via shader export/dispatch, not host fallback)\n") as Ptr[UInt8]
+        let g = text_cstr_ptr("TAUT RUNTIME ERROR: GPU tensor primitive ` has no equivalent CPU host implementation (execute on GPU via shader export/dispatch, not host fallback)\n").as(Ptr[UInt8])
         taut_rt_stderr_abi(g, 40, -1)
         if op_name_obj != 0 {
             let n = rt_rd_i64(op_name_obj + OFF_LEN)
             if n > 0 {
                 taut_rt_stderr_abi(ptr_add(g, 40), 2, -1)
-                taut_rt_stderr_abi((op_name_obj + OFF_FIELDS) as Ptr[UInt8], n, -1)
+                taut_rt_stderr_abi((op_name_obj + OFF_FIELDS).as(Ptr[UInt8]), n, -1)
                 taut_rt_stderr_abi(ptr_add(g, 41), 1, -1)
             }
         }
         taut_rt_stderr_abi(ptr_add(g, 42), 106, -1)
     }
     rt_err_dump_backtrace(buf)
-    unsafe { taut_rt_stderr_abi(0 as Ptr[UInt8], 0, 1) }
+    unsafe { taut_rt_stderr_abi(0.as(Ptr[UInt8]), 0, 1) }
     0
 }
 
 @ffi.export("taut_tg_host_unsupported")
 pub fn rt_tg_host_unsupported(op_name_obj Int) Int {
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_tg_host_unsupported_into(mut_ptr_of(scratch) as MutPtr[UInt8], op_name_obj)
+    rt_tg_host_unsupported_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), op_name_obj)
 }

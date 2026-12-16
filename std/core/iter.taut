@@ -111,7 +111,7 @@ impl Iterator for BytesIter {
         if self.idx >= self.data.len() {
             return None
         }
-        let b = bytes_get(self.data, self.idx) as Int
+        let b = bytes_get(self.data, self.idx).as(Int)
         let next_idx = clamp_non_neg(self.idx + 1)
         self.idx = next_idx
         Some(b)

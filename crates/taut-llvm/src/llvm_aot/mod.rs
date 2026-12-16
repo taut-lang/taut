@@ -357,7 +357,7 @@ pub fn prune_build_cache(dir: &Path, max_bytes: u64) -> Result<(usize, u64), Str
 }
 
 fn resolve_build_cache_dir(opts: &BuildOptions) -> Option<PathBuf> {
-    if taut_syntax::cache::disk_cache_disabled() {
+    if taut_syntax::cache::disk_cache_disabled() || ir_module::has_test_mir_mutator() {
         return None;
     }
     if let Some(d) = &opts.build_cache_dir {

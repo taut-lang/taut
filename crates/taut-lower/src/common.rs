@@ -330,6 +330,7 @@ fn expr_has_unsafe_or_control_exit(expr: &Expr) -> bool {
         | ExprKind::ArrayRepeat { value: e, .. }
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. }
         | ExprKind::Old(e) => expr_has_unsafe_or_control_exit(e),
         ExprKind::Call { callee, args } => {
             expr_has_unsafe_or_control_exit(callee)
@@ -458,6 +459,7 @@ fn expr_mentions_ident(expr: &Expr, var: &str) -> bool {
         | ExprKind::ArrayRepeat { value: e, .. }
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. }
         | ExprKind::Try(e)
         | ExprKind::Await(e)
         | ExprKind::Old(e) => expr_mentions_ident(e, var),
@@ -561,6 +563,7 @@ fn expr_is_pure_read_only(expr: &Expr) -> bool {
         | ExprKind::ArrayRepeat { value: e, .. }
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. }
         | ExprKind::Old(e) => expr_is_pure_read_only(e),
         ExprKind::RecordLit { fields, .. } => {
             fields.iter().all(|(_, e)| expr_is_pure_read_only(e))
@@ -1100,13 +1103,19 @@ pub fn rewrite_self_fields_to_idents(expr: &Expr, field_names: &BTreeSet<String>
             start: Box::new(rewrite_self_fields_to_idents(start, field_names)),
             end: Box::new(rewrite_self_fields_to_idents(end, field_names)),
         },
-        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
             expr: Box::new(rewrite_self_fields_to_idents(inner, field_names)),
             ty: ty.clone(),
+            mode: *mode,
         },
-        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
             expr: Box::new(rewrite_self_fields_to_idents(inner, field_names)),
             ty: ty.clone(),
+            returns_option: *returns_option,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+            scrutinee: Box::new(rewrite_self_fields_to_idents(scrutinee, field_names)),
+            patterns: patterns.clone(),
         },
         ExprKind::Tuple(es) => ExprKind::Tuple(
             es.iter()

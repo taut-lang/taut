@@ -1,0 +1,1597 @@
+// packages/taut-kernel/spec_mutate.taut
+// Pure-Taut S1 Anti-Vacuity Specification Mutation Engine (`taut check --spec-mutate`, `D-75`).
+// Deterministically mutates bodies of `ensures`-bearing functions across 5 canonical operators:
+//   1. BoundaryFlip  (`<` <-> `<=`, `>` <-> `>=`)
+//   2. ArithOpFlip   (`+` <-> `-`)
+//   3. ConstPerturb  (`0 -> (-1)`, `k -> k + 1`)
+//   4. CondNegate    (`if c {` -> `if !(c) {`)
+//   5. ReturnPerturb (`return e` / tail `e` -> `(e) + 1`, `(e) - 1`, or `!(e)` for Bool)
+// Never mutates `requires`/`ensures`/`invariant`/`decreases`/`assert`/`ghost`/`proof`/comments/strings.
+
+import std.encoding.json
+import std.ffi
+import std.text
+
+pub const SPEC_MUTATE_FORMAT Text = "taut-spec-mutate-v1"
+
+// =========================================================================
+// 1. Nominal Types (`D-54`) & Canonical Mutation Tag Enums (`D-60`)
+// =========================================================================
+
+/// Deterministic 1-based mutant identifier (`>= 1`).
+@derive(Eq, Ord, Hash, Display)
+pub type MutantId = Int where self >= 1
+
+/// 1-based source line number (`>= 1`).
+@derive(Eq, Ord, Hash, Display)
+pub type LineNo = Int where self >= 1
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum MutationOpKind {
+    BoundaryFlip  = 0
+    ArithOpFlip   = 1
+    ConstPerturb  = 2
+    CondNegate    = 3
+    ReturnPerturb = 4
+}
+
+impl MutationOpKind {
+    pub pure fn slug(self) Text {
+        match self {
+            BoundaryFlip => "boundary_flip"
+            ArithOpFlip => "arith_op_flip"
+            ConstPerturb => "const_perturb"
+            CondNegate => "cond_negate"
+            ReturnPerturb => "return_perturb"
+        }
+    }
+
+    pub pure fn parse(s Text) MutationOpKind {
+        if s == "boundary_flip" {
+            MutationOpKind.BoundaryFlip
+        } else if s == "arith_op_flip" {
+            MutationOpKind.ArithOpFlip
+        } else if s == "const_perturb" {
+            MutationOpKind.ConstPerturb
+        } else if s == "cond_negate" {
+            MutationOpKind.CondNegate
+        } else {
+            MutationOpKind.ReturnPerturb
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum MutantVerdict {
+    Killed          = 0
+    Survived        = 1
+    SkippedParseErr = 2
+}
+
+impl MutantVerdict {
+    pub pure fn slug(self) Text {
+        match self {
+            Killed => "killed"
+            Survived => "survived"
+            SkippedParseErr => "parse_error"
+        }
+    }
+
+    pub pure fn parse(s Text) MutantVerdict {
+        if s == "killed" {
+            MutantVerdict.Killed
+        } else if s == "survived" {
+            MutantVerdict.Survived
+        } else {
+            MutantVerdict.SkippedParseErr
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ContractStrength {
+    Strong   = 0
+    Partial  = 1
+    Weak     = 2
+    Untested = 3
+}
+
+impl ContractStrength {
+    pub pure fn label(self) Text {
+        match self {
+            Strong => "STRONG"
+            Partial => "PARTIAL"
+            Weak => "WEAK SPEC"
+            Untested => "UNTESTED"
+        }
+    }
+
+    pub pure fn slug(self) Text {
+        match self {
+            Strong => "strong"
+            Partial => "partial"
+            Weak => "weak"
+            Untested => "untested"
+        }
+    }
+}
+
+// =========================================================================
+// 2. Safe Byte/Slice Scanning Helpers (0 Bounds / 0 Overflow Traps)
+// =========================================================================
+
+pure fn next_pos_id(i Int) Int
+    ensures result >= 1
+{
+    if i < 1 { 1 } else if i < KERNEL_I64_MAX { i + 1 } else { i }
+}
+
+pure fn safe_slice(s Text, start Int, end Int) Text {
+    let n = s.len()
+    if start < 0 || end < start || end > n {
+        ""
+    } else {
+        s[start..end]
+    }
+}
+
+pure fn safe_byte(s Text, pos Int) Int {
+    let n = s.len()
+    if pos < 0 || pos >= n {
+        -1
+    } else {
+        s.byte_at(pos)
+    }
+}
+
+pure fn is_ident_start(b Int) Bool {
+    (b >= 65 && b <= 90) || (b >= 97 && b <= 122) || b == 95
+}
+
+pure fn is_digit(b Int) Bool {
+    b >= 48 && b <= 57
+}
+
+pure fn is_ident_char(b Int) Bool {
+    is_ident_start(b) || is_digit(b)
+}
+
+pure fn is_ws(b Int) Bool {
+    b == 32 || b == 9 || b == 10 || b == 13
+}
+
+pure fn is_int_type_word(w Text) Bool {
+    w == "Int" || w == "Int64" || w == "Int32" || w == "Int16" || w == "Int8"
+        || w == "ISize" || w == "UInt64" || w == "UInt32" || w == "UInt16"
+        || w == "UInt8" || w == "USize" || w == "Byte"
+}
+
+pure fn count_newlines_range(s Text, start Int, end Int) Int
+    ensures result >= 0
+{
+    let n = s.len()
+    let hi = if end > n { n } else { end }
+    var p = if start < 0 { 0 } else { start }
+    var count = 0
+    while p < hi
+        invariant count >= 0
+    {
+        if s.byte_at(p) == 10 {
+            count = step_inc(count)
+        }
+        p = step_inc(p)
+    }
+    count
+}
+
+/// Advances past `// ...`, `/* ... */`, `"..."`, or `'...'` starting at `pos`.
+/// Returns `(next_pos, newlines_crossed)`. If `pos` is not a comment/string, returns `(pos, 0)`.
+pure fn skip_comment_or_string(s Text, pos Int) (Int, Int) {
+    let n = s.len()
+    if pos < 0 || pos >= n {
+        return (pos, 0)
+    }
+    let b = s.byte_at(pos)
+    let b1 = safe_byte(s, step_inc(pos))
+    // Line comment `// ...`
+    if b == 47 && b1 == 47 {
+        var p = step_inc(step_inc(pos))
+        while p < n && s.byte_at(p) != 10 {
+            p = step_inc(p)
+        }
+        return (p, 0)
+    }
+    // Block comment `/* ... */`
+    if b == 47 && b1 == 42 {
+        var p = step_inc(step_inc(pos))
+        var nls = 0
+        while p < n {
+            if s.byte_at(p) == 10 {
+                nls = step_inc(nls)
+            }
+            if s.byte_at(p) == 42 && safe_byte(s, step_inc(p)) == 47 {
+                return (step_inc(step_inc(p)), nls)
+            }
+            p = step_inc(p)
+        }
+        return (n, nls)
+    }
+    // String or char literal `"..."` or `'...'`
+    if b == 34 || b == 39 {
+        let quote = b
+        var p = step_inc(pos)
+        var nls = 0
+        while p < n {
+            let c = s.byte_at(p)
+            if c == 10 {
+                nls = step_inc(nls)
+            }
+            if c == 92 {
+                let next_p = step_inc(p)
+                if next_p < n && s.byte_at(next_p) == 10 {
+                    nls = step_inc(nls)
+                }
+                p = step_inc(next_p)
+            } else if c == quote {
+                return (step_inc(p), nls)
+            } else {
+                p = step_inc(p)
+            }
+        }
+        return (n, nls)
+    }
+    (pos, 0)
+}
+
+/// Skips balanced delimiter pair (`(`..`)`, `[`..`]`, `{`..`}`) starting at `pos` (opening byte).
+/// Returns `(pos_after_close, newlines_crossed)`.
+pure fn skip_balanced(s Text, pos Int, open_b Int, close_b Int) (Int, Int) {
+    let n = s.len()
+    if pos < 0 || pos >= n || s.byte_at(pos) != open_b {
+        return (pos, 0)
+    }
+    var p = step_inc(pos)
+    var depth = 1
+    var nls = 0
+    while p < n && depth > 0 {
+        let (np, cnl) = skip_comment_or_string(s, p)
+        if np > p {
+            nls = sum2_capped(nls, cnl)
+            p = np
+            continue
+        }
+        let c = s.byte_at(p)
+        if c == 10 {
+            nls = step_inc(nls)
+        } else if c == open_b {
+            depth = step_inc(depth)
+        } else if c == close_b {
+            depth = step_dec(depth)
+        }
+        p = step_inc(p)
+    }
+    (p, nls)
+}
+
+pure fn read_word_end(s Text, pos Int) Int {
+    let n = s.len()
+    var p = pos
+    while p < n && is_ident_char(s.byte_at(p)) {
+        p = step_inc(p)
+    }
+    p
+}
+
+pure fn skip_ws_and_comments(s Text, pos Int) (Int, Int) {
+    let n = s.len()
+    var p = pos
+    var nls = 0
+    while p < n {
+        let (np, cnl) = skip_comment_or_string(s, p)
+        if np > p && (s.byte_at(p) == 47) {
+            nls = sum2_capped(nls, cnl)
+            p = np
+            continue
+        }
+        let c = s.byte_at(p)
+        if is_ws(c) {
+            if c == 10 {
+                nls = step_inc(nls)
+            }
+            p = step_inc(p)
+        } else {
+            break
+        }
+    }
+    (p, nls)
+}
+
+pure fn trim_ascii_slice(s Text, start Int, end Int) (Int, Int) {
+    let n = s.len()
+    let a0 = if start < 0 { 0 } else if start > n { n } else { start }
+    let b0 = if end < a0 { a0 } else if end > n { n } else { end }
+    var a = a0
+    var b = b0
+    while a < b && is_ws(s.byte_at(a))
+        invariant a >= 0
+    {
+        a = step_inc(a)
+    }
+    while b > a && is_ws(s.byte_at(step_dec(b)))
+        invariant a >= 0 && b <= n
+    {
+        b = step_dec(b)
+    }
+    (a, b)
+}
+
+pure fn splice_source(src Text, start Int, end Int, repl Text) Text {
+    let n = src.len()
+    var tb = text.TextBuilder.new()
+    tb.push(safe_slice(src, 0, start))
+    tb.push(repl)
+    tb.push(safe_slice(src, end, n))
+    tb.finish()
+}
+
+pure fn parse_small_uint(s Text) Option[Int] {
+    let n = s.len()
+    if n == 0 || n > 9 {
+        return None
+    }
+    var acc = 0
+    var i = 0
+    while i < n {
+        let b = s.byte_at(i)
+        if !is_digit(b) {
+            return None
+        }
+        let d = b - 48
+        if acc > 100000000 {
+            return None
+        }
+        acc = acc * 10 + d
+        i = step_inc(i)
+    }
+    Some(acc)
+}
+
+// =========================================================================
+// 3. `ensures`-Bearing Function Body Discovery
+// =========================================================================
+
+record FnBodySpan {
+    pub fn_name         Text
+    pub body_start      Int
+    pub body_end        Int
+    pub body_start_line Int
+    pub ret_is_int      Bool
+    pub ret_is_bool     Bool
+    where body_start >= 0 && body_end >= body_start && body_start_line >= 1
+}
+
+/// Returns `true` if the token immediately following a balanced `{ ... }` block inside a
+/// function header continues a contract clause (e.g., `else`, `requires`, `ensures`, infix op,
+/// or another `{` opening the actual function body).
+pure fn is_contract_brace_continuation(src Text, after_blk Int) Bool {
+    let n = src.len()
+    let (q, _) = skip_ws_and_comments(src, after_blk)
+    if q < 0 || q >= n {
+        return false
+    }
+    let b = src.byte_at(q)
+    // Next `{` (actual function body) or infix/postfix operator continuing a contract expr
+    if b == 123 || b == 38 || b == 124 || b == 61 || b == 33 || b == 60 || b == 62
+        || b == 43 || b == 45 || b == 42 || b == 47 || b == 37 || b == 46 || b == 41
+        || b == 93 || b == 44
+    {
+        return true
+    }
+    if is_ident_start(b) {
+        let we = read_word_end(src, q)
+        let w = safe_slice(src, q, we)
+        return w == "else" || w == "requires" || w == "ensures" || w == "decreases"
+            || w == "where" || w == "modifies" || w == "as" || w == "in"
+    }
+    false
+}
+
+pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
+    var out List[FnBodySpan] = []
+    let n = src.len()
+    var p = 0
+    var line = 1
+    var pending_test = false
+    var pending_skip_fn = false
+
+    while p < n {
+        let (np, cnl) = skip_comment_or_string(src, p)
+        if np > p {
+            line = sum2_capped(line, cnl)
+            p = np
+            continue
+        }
+        let b = src.byte_at(p)
+        if b == 10 {
+            line = step_inc(line)
+            p = step_inc(p)
+            continue
+        }
+        if b == 64 {
+            // '@' attribute — detect `@test` / `@verify.trusted` / `@verify.model_check`
+            let w_start = step_inc(p)
+            let w_end = read_word_end(src, w_start)
+            let attr_w = safe_slice(src, w_start, w_end)
+            if attr_w == "test" {
+                pending_test = true
+            }
+            p = w_end
+            continue
+        }
+        if is_ident_start(b) {
+            let w_end = read_word_end(src, p)
+            let word = safe_slice(src, p, w_end)
+            if word == "ghost" || word == "proof" || word == "extern" {
+                pending_skip_fn = true
+                p = w_end
+                continue
+            }
+            if word == "record" || word == "enum" || word == "interface" || word == "type" || word == "const" {
+                pending_test = false
+                pending_skip_fn = false
+                p = w_end
+                continue
+            }
+            if word == "fn" {
+                let is_test = pending_test
+                let is_skip = pending_skip_fn
+                pending_test = false
+                pending_skip_fn = false
+
+                let (p1, nl1) = skip_ws_and_comments(src, w_end)
+                var cur_line = sum2_capped(line, nl1)
+                if p1 >= n || !is_ident_start(src.byte_at(p1)) {
+                    line = cur_line
+                    p = p1
+                    continue
+                }
+                let name_end = read_word_end(src, p1)
+                let fn_name = safe_slice(src, p1, name_end)
+                var q = name_end
+                let (q1, nl2) = skip_ws_and_comments(src, q)
+                cur_line = sum2_capped(cur_line, nl2)
+                q = q1
+                // Optional generic type parameters `[...]`
+                if q < n && src.byte_at(q) == 91 {
+                    let (q2, gnl) = skip_balanced(src, q, 91, 93)
+                    cur_line = sum2_capped(cur_line, gnl)
+                    let (q3, nl3) = skip_ws_and_comments(src, q2)
+                    cur_line = sum2_capped(cur_line, nl3)
+                    q = q3
+                }
+                // Required parameter list `(...)`
+                if q >= n || src.byte_at(q) != 40 {
+                    line = cur_line
+                    p = q
+                    continue
+                }
+                let (after_params, pnl) = skip_balanced(src, q, 40, 41)
+                cur_line = sum2_capped(cur_line, pnl)
+
+                // Scan header between `)` and the top-level function body `{` for return type & `ensures`.
+                // Skips balanced `{ ... }` belonging to contract expressions (`if c { a } else { b }`,
+                // `match x { ... }`, `forall i Int { ... }`, `exists`, record literals).
+                var h = after_params
+                var has_ensures = false
+                var in_clause = false
+                var prev_hdr_word = ""
+                var ret_is_int = false
+                var ret_is_bool = false
+                var saw_ret_word = false
+                var found_brace = -1
+                while h < n {
+                    let (nh, hcnl) = skip_comment_or_string(src, h)
+                    if nh > h {
+                        cur_line = sum2_capped(cur_line, hcnl)
+                        h = nh
+                        continue
+                    }
+                    let hc = src.byte_at(h)
+                    if hc == 10 {
+                        cur_line = step_inc(cur_line)
+                        h = step_inc(h)
+                    } else if hc == 123 {
+                        let (after_blk, blk_nls) = skip_balanced(src, h, 123, 125)
+                        if in_clause
+                            && (is_contract_brace_continuation(src, after_blk)
+                            || prev_hdr_word == "else"
+                            || prev_hdr_word == "match")
+                        {
+                            cur_line = sum2_capped(cur_line, blk_nls)
+                            h = after_blk
+                            prev_hdr_word = ""
+                            continue
+                        }
+                        found_brace = h
+                        break
+                    } else if hc == 40 {
+                        let (nh2, bnl) = skip_balanced(src, h, 40, 41)
+                        cur_line = sum2_capped(cur_line, bnl)
+                        h = nh2
+                        prev_hdr_word = ""
+                    } else if hc == 91 {
+                        let (nh2, bnl) = skip_balanced(src, h, 91, 93)
+                        cur_line = sum2_capped(cur_line, bnl)
+                        h = nh2
+                        prev_hdr_word = ""
+                    } else if is_ident_start(hc) {
+                        let hw_end = read_word_end(src, h)
+                        let hw = safe_slice(src, h, hw_end)
+                        if hw == "ensures" {
+                            has_ensures = true
+                            in_clause = true
+                            saw_ret_word = true
+                        } else if hw == "requires" || hw == "decreases" || hw == "where" || hw == "modifies" {
+                            in_clause = true
+                            saw_ret_word = true
+                        } else if hw == "io" {
+                            saw_ret_word = true
+                        } else if hw == "fn" || hw == "pub" || hw == "record" || hw == "enum" || hw == "interface" {
+                            // Body-less signature (interface method) — abort header scan
+                            break
+                        } else if !saw_ret_word {
+                            saw_ret_word = true
+                            if is_int_type_word(hw) {
+                                ret_is_int = true
+                            } else if hw == "Bool" {
+                                ret_is_bool = true
+                            }
+                        }
+                        prev_hdr_word = hw
+                        h = hw_end
+                    } else {
+                        if !is_ws(hc) {
+                            prev_hdr_word = ""
+                        }
+                        h = step_inc(h)
+                    }
+                }
+                if found_brace >= 0 && found_brace < n {
+                    let (after_body, body_nls) = skip_balanced(src, found_brace, 123, 125)
+                    let body_end = if after_body > found_brace { step_dec(after_body) } else { found_brace }
+                    if has_ensures && !is_test && !is_skip && body_end > found_brace {
+                        let bstart_line = if cur_line >= 1 { cur_line } else { 1 }
+                        out.push(FnBodySpan {
+                                fn_name,
+                                body_start = found_brace,
+                                body_end,
+                                body_start_line = bstart_line,
+                                ret_is_int,
+                                ret_is_bool,
+                        })
+                    }
+                    line = sum2_capped(cur_line, body_nls)
+                    p = after_body
+                } else {
+                    line = cur_line
+                    p = h
+                }
+                continue
+            }
+            p = w_end
+            continue
+        }
+        p = step_inc(p)
+    }
+    out
+}
+
+// =========================================================================
+// 4. Deterministic Mutant Generator (`SpecMutator`)
+// =========================================================================
+
+pub record SpecMutant {
+    pub id             MutantId
+    pub file           Text
+    pub fn_name        Text
+    pub line           LineNo
+    pub op             MutationOpKind
+    pub original       Text
+    pub mutated        Text
+    pub mutated_source Text
+}
+
+impl SpecMutant {
+    pub pure fn to_json_value(self) json.JsonValue {
+        json.JsonValue.object()
+        .set("id", json.JInt(self.id.raw()))
+        .set("file", json.JStr(self.file))
+        .set("fn_name", json.JStr(self.fn_name))
+        .set("line", json.JInt(self.line.raw()))
+        .set("op", json.JStr(self.op.slug()))
+        .set("original", json.JStr(self.original))
+        .set("mutated", json.JStr(self.mutated))
+        .set("mutated_source", json.JStr(self.mutated_source))
+    }
+}
+
+pub record SpecMutator {
+    pub max_mutants_per_fn Int
+    where max_mutants_per_fn >= 1
+}
+
+pure fn expr_can_precede_binary_op(prev_sig Int, prev_word Text) Bool {
+    if prev_word == "return" || prev_word == "else" || prev_word == "if" || prev_word == "while" || prev_word == "in"
+        || prev_word == "match" {
+        return false
+    }
+    is_ident_char(prev_sig) || prev_sig == 41 || prev_sig == 93
+}
+
+pure fn find_line_end(s Text, pos Int, limit Int) Int {
+    let n = s.len()
+    let hi = if limit < n { limit } else { n }
+    var p = pos
+    while p < hi {
+        if s.byte_at(p) == 10 {
+            break
+        }
+        if s.byte_at(p) == 47 && safe_byte(s, step_inc(p)) == 47 {
+            break
+        }
+        p = step_inc(p)
+    }
+    p
+}
+
+pure fn text_contains_word(s Text, target Text) Bool {
+    let n = s.len()
+    var p = 0
+    while p < n {
+        let (np, _) = skip_comment_or_string(s, p)
+        if np > p {
+            p = np
+            continue
+        }
+        if is_ident_start(s.byte_at(p)) {
+            let e = read_word_end(s, p)
+            if safe_slice(s, p, e) == target {
+                return true
+            }
+            p = e
+        } else {
+            p = step_inc(p)
+        }
+    }
+    false
+}
+
+/// Finds the final tail expression span `(start, end, line)` inside a function body if the
+/// last non-empty, non-comment statement is a plain expression (not `let`/`var`/`if`/`while`/`for`/`match`/`return`/`assert`).
+pure fn find_tail_expr_span(src Text, span FnBodySpan) Option[(Int, Int, Int)] {
+    let body_lo = step_inc(span.body_start)
+    let body_hi = span.body_end
+    if body_lo >= body_hi {
+        return None
+    }
+    // Trim trailing whitespace & comments backwards line by line
+    var end = body_hi
+    while end > body_lo {
+        let prev = step_dec(end)
+        if is_ws(src.byte_at(prev)) {
+            end = prev
+        } else {
+            break
+        }
+    }
+    if end <= body_lo {
+        return None
+    }
+    // Find start of the last line inside the body
+    var line_start = end
+    while line_start > body_lo {
+        let prev = step_dec(line_start)
+        if src.byte_at(prev) == 10 {
+            break
+        }
+        line_start = prev
+    }
+    // Strip trailing inline `//` comment on the last line
+    let end_no_comment = find_line_end(src, line_start, end)
+    let (ts, te) = trim_ascii_slice(src, line_start, end_no_comment)
+    if ts >= te {
+        return None
+    }
+    let b0 = src.byte_at(ts)
+    // Skip comments, closing braces, or structured statements
+    if b0 == 47 || b0 == 125 || b0 == 123 {
+        return None
+    }
+    if is_ident_start(b0) {
+        let we = read_word_end(src, ts)
+        let first_w = safe_slice(src, ts, we)
+        if first_w == "let" || first_w == "var" || first_w == "if" || first_w == "while"
+            || first_w == "for" || first_w == "match" || first_w == "return" || first_w == "assert"
+            || first_w == "assume" || first_w == "break" || first_w == "continue" || first_w == "ghost"
+            || first_w == "proof"
+        {
+            return None
+        }
+    }
+    // Ensure balanced parens/brackets on the single-line tail expression and no trailing `=` assignment
+    var k = ts
+    var pdepth = 0
+    var bdepth = 0
+    while k < te {
+        let (nk, _) = skip_comment_or_string(src, k)
+        if nk > k {
+            k = nk
+            continue
+        }
+        let c = src.byte_at(k)
+        if c == 40 {
+            pdepth = step_inc(pdepth)
+        } else if c == 41 {
+            if pdepth <= 0 {
+                return None
+            }
+            pdepth = step_dec(pdepth)
+        } else if c == 91 {
+            bdepth = step_inc(bdepth)
+        } else if c == 93 {
+            if bdepth <= 0 {
+                return None
+            }
+            bdepth = step_dec(bdepth)
+        } else if c == 123 || c == 125 {
+            return None
+        } else if c == 61 && pdepth == 0 && bdepth == 0 {
+            // Reject `x = y` assignment (not `==`, `!=`, `<=`, `>=`)
+            let prev_c = safe_byte(src, if k > 0 { step_dec(k) } else { -1 })
+            let next_c = safe_byte(src, step_inc(k))
+            if next_c != 61 && prev_c != 61 && prev_c != 33 && prev_c != 60 && prev_c != 62 {
+                return None
+            }
+        }
+        k = step_inc(k)
+    }
+    if pdepth != 0 || bdepth != 0 {
+        return None
+    }
+    let tail_line = sum2_capped(span.body_start_line, count_newlines_range(src, span.body_start, ts))
+    let safe_line = if tail_line >= 1 { tail_line } else { 1 }
+    Some((ts, te, safe_line))
+}
+
+impl SpecMutator {
+    pub pure fn new() SpecMutator {
+        SpecMutator { max_mutants_per_fn = 16 }
+    }
+
+    pub pure fn with_cap(cap Int) SpecMutator
+        requires cap >= 1
+    {
+        SpecMutator { max_mutants_per_fn = cap }
+    }
+
+    pure fn mutate_body(
+        self,
+        file Text,
+        src Text,
+        span FnBodySpan,
+        start_id Int
+    ) List[SpecMutant]
+        requires start_id >= 1
+    {
+        var out List[SpecMutant] = []
+        var next_id = start_id
+        var emitted = 0
+        let cap = self.max_mutants_per_fn
+        let end = span.body_end
+        var p = step_inc(span.body_start)
+        var line = span.body_start_line
+        var prev_sig = 123
+        var prev_word = ""
+
+        while p < end && emitted < cap
+            invariant next_id >= 1 && emitted >= 0
+        {
+            let (np, cnl) = skip_comment_or_string(src, p)
+            if np > p {
+                line = sum2_capped(line, cnl)
+                prev_sig = 34
+                prev_word = ""
+                p = np
+                continue
+            }
+            let b = src.byte_at(p)
+            if b == 10 {
+                line = step_inc(line)
+                p = step_inc(p)
+                continue
+            }
+            if is_ws(b) {
+                p = step_inc(p)
+                continue
+            }
+
+            // Keywords & identifiers
+            if is_ident_start(b) {
+                let w_end = read_word_end(src, p)
+                let word = safe_slice(src, p, w_end)
+
+                // Skip spec / proof / ghost constructs inside function body
+                if word == "invariant" || word == "decreases" || word == "assume" || word == "reveal" {
+                    let le = find_line_end(src, w_end, end)
+                    p = le
+                    prev_sig = 10
+                    prev_word = ""
+                    continue
+                }
+                if word == "assert" || word == "ghost" || word == "proof" || word == "by" {
+                    let (q, qnl) = skip_ws_and_comments(src, w_end)
+                    if q < end && src.byte_at(q) == 123 {
+                        let (after_blk, bnl) = skip_balanced(src, q, 123, 125)
+                        line = sum2_capped(sum2_capped(line, qnl), bnl)
+                        p = after_blk
+                    } else {
+                        p = find_line_end(src, w_end, end)
+                    }
+                    prev_sig = 125
+                    prev_word = ""
+                    continue
+                }
+
+                // Operator 4: CondNegate (`if <cond> {` -> `if !(<cond>) {`)
+                if word == "if" && prev_sig != 46 && emitted < cap {
+                    let (c_start, cnl0) = skip_ws_and_comments(src, w_end)
+                    var c_pos = c_start
+                    var pdepth = 0
+                    var bdepth = 0
+                    var found_open = -1
+                    while c_pos < end {
+                        let (nc, _) = skip_comment_or_string(src, c_pos)
+                        if nc > c_pos {
+                            c_pos = nc
+                            continue
+                        }
+                        let cc = src.byte_at(c_pos)
+                        if cc == 40 {
+                            pdepth = step_inc(pdepth)
+                        } else if cc == 41 {
+                            if pdepth > 0 { pdepth = step_dec(pdepth) }
+                        } else if cc == 91 {
+                            bdepth = step_inc(bdepth)
+                        } else if cc == 93 {
+                            if bdepth > 0 { bdepth = step_dec(bdepth) }
+                        } else if cc == 123 && pdepth == 0 && bdepth == 0 {
+                            found_open = c_pos
+                            break
+                        }
+                        c_pos = step_inc(c_pos)
+                    }
+                    if found_open > c_start {
+                        let (cs, ce) = trim_ascii_slice(src, c_start, found_open)
+                        let cond_txt = safe_slice(src, cs, ce)
+                        if cond_txt.len() > 0 && !text_contains_word(cond_txt, "let") {
+                            let repl = "!(" ++ cond_txt ++ ")"
+                            let msrc = splice_source(src, cs, ce, repl)
+                            let safe_ln = if sum2_capped(line, cnl0) >= 1 { sum2_capped(line, cnl0) } else { 1 }
+                            out.push(SpecMutant {
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.CondNegate,
+                                    original = cond_txt,
+                                    mutated = repl,
+                                    mutated_source = msrc,
+                            })
+                            next_id = next_pos_id(next_id)
+                            emitted = step_inc(emitted)
+                        }
+                    }
+                }
+
+                // Operator 5 (explicit return): ReturnPerturb (`return e` -> `return (e) + 1`, `return (e) - 1`, `return !(e)`)
+                if word == "return" && prev_sig != 46 && (span.ret_is_int || span.ret_is_bool) && emitted < cap {
+                    let le = find_line_end(src, w_end, end)
+                    // Strip trailing `}` on single-line `if c { return e }`
+                    var raw_end = le
+                    let (a0, b0) = trim_ascii_slice(src, w_end, raw_end)
+                    if b0 > a0 && b0 > 0 && src.byte_at(step_dec(b0)) == 125 {
+                        raw_end = step_dec(b0)
+                    }
+                    let (es, ee) = trim_ascii_slice(src, w_end, raw_end)
+                    let ret_txt = safe_slice(src, es, ee)
+                    if ret_txt.len() > 0 {
+                        let safe_ln = if line >= 1 { line } else { 1 }
+                        if span.ret_is_bool {
+                            let repl = "!(" ++ ret_txt ++ ")"
+                            out.push(SpecMutant {
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.ReturnPerturb,
+                                    original = "return " ++ ret_txt,
+                                    mutated = "return " ++ repl,
+                                    mutated_source = splice_source(src, es, ee, repl),
+                            })
+                            next_id = next_pos_id(next_id)
+                            emitted = step_inc(emitted)
+                        } else {
+                            let repl_p = "(" ++ ret_txt ++ ") + 1"
+                            out.push(SpecMutant {
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.ReturnPerturb,
+                                    original = "return " ++ ret_txt,
+                                    mutated = "return " ++ repl_p,
+                                    mutated_source = splice_source(src, es, ee, repl_p),
+                            })
+                            next_id = next_pos_id(next_id)
+                            emitted = step_inc(emitted)
+                            if emitted < cap {
+                                let repl_m = "(" ++ ret_txt ++ ") - 1"
+                                out.push(SpecMutant {
+                                        id = MutantId.from(next_id),
+                                        file,
+                                        fn_name = span.fn_name,
+                                        line = LineNo.from(safe_ln),
+                                        op = MutationOpKind.ReturnPerturb,
+                                        original = "return " ++ ret_txt,
+                                        mutated = "return " ++ repl_m,
+                                        mutated_source = splice_source(src, es, ee, repl_m),
+                                })
+                                next_id = next_pos_id(next_id)
+                                emitted = step_inc(emitted)
+                            }
+                        }
+                    }
+                }
+
+                prev_sig = safe_byte(src, if w_end > 0 { step_dec(w_end) } else { -1 })
+                prev_word = word
+                p = w_end
+                continue
+            }
+
+            // Operator 3: ConstPerturb (standalone decimal integer literals)
+            if is_digit(b) && prev_sig != 46 {
+                var d_end = p
+                while d_end < end && is_digit(src.byte_at(d_end)) {
+                    d_end = step_inc(d_end)
+                }
+                let next_b = safe_byte(src, d_end)
+                // Skip float literals (`1.5`), hex/bin (`0x..`), or suffixed tokens
+                if next_b != 46 && !is_ident_char(next_b) && emitted < cap {
+                    let lit = safe_slice(src, p, d_end)
+                    match parse_small_uint(lit) {
+                        Some(v) => {
+                            let repl = if v == 0 {
+                                "(-1)"
+                            } else {
+                                text.from_int(step_inc(v))
+                            }
+                            let safe_ln = if line >= 1 { line } else { 1 }
+                            out.push(SpecMutant {
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.ConstPerturb,
+                                    original = lit,
+                                    mutated = repl,
+                                    mutated_source = splice_source(src, p, d_end, repl),
+                            })
+                            next_id = next_pos_id(next_id)
+                            emitted = step_inc(emitted)
+                        }
+                        None => {}
+                    }
+                }
+                prev_sig = 48
+                prev_word = ""
+                p = d_end
+                continue
+            }
+
+            let b1 = safe_byte(src, step_inc(p))
+            let safe_ln = if line >= 1 { line } else { 1 }
+
+            // Operator 1: BoundaryFlip (`<=` <-> `<`, `>=` <-> `>`)
+            if b == 60 {
+                // '<'
+                if b1 == 61 {
+                    // '<=' -> '<'
+                    out.push(SpecMutant {
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.BoundaryFlip,
+                            original = "<=",
+                            mutated = "<",
+                            mutated_source = splice_source(src, p, step_inc(step_inc(p)), "<"),
+                    })
+                    next_id = next_pos_id(next_id)
+                    emitted = step_inc(emitted)
+                    prev_sig = 61
+                    prev_word = ""
+                    p = step_inc(step_inc(p))
+                    continue
+                } else if b1 == 60 || b1 == 45 {
+                    // '<<' or '<-' — skip both bytes
+                    prev_sig = b1
+                    prev_word = ""
+                    p = step_inc(step_inc(p))
+                    continue
+                } else {
+                    // '<' -> '<='
+                    out.push(SpecMutant {
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.BoundaryFlip,
+                            original = "<",
+                            mutated = "<=",
+                            mutated_source = splice_source(src, p, step_inc(p), "<="),
+                    })
+                    next_id = next_pos_id(next_id)
+                    emitted = step_inc(emitted)
+                    prev_sig = 60
+                    prev_word = ""
+                    p = step_inc(p)
+                    continue
+                }
+            }
+            if b == 62 {
+                // '>'
+                if b1 == 61 {
+                    // '>=' -> '>'
+                    out.push(SpecMutant {
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.BoundaryFlip,
+                            original = ">=",
+                            mutated = ">",
+                            mutated_source = splice_source(src, p, step_inc(step_inc(p)), ">"),
+                    })
+                    next_id = next_pos_id(next_id)
+                    emitted = step_inc(emitted)
+                    prev_sig = 61
+                    prev_word = ""
+                    p = step_inc(step_inc(p))
+                    continue
+                } else if b1 == 62 {
+                    // '>>' — skip both bytes
+                    prev_sig = 62
+                    prev_word = ""
+                    p = step_inc(step_inc(p))
+                    continue
+                } else if prev_sig != 61 && prev_sig != 45 {
+                    // '>' (not '=>' or '->') -> '>='
+                    out.push(SpecMutant {
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.BoundaryFlip,
+                            original = ">",
+                            mutated = ">=",
+                            mutated_source = splice_source(src, p, step_inc(p), ">="),
+                    })
+                    next_id = next_pos_id(next_id)
+                    emitted = step_inc(emitted)
+                    prev_sig = 62
+                    prev_word = ""
+                    p = step_inc(p)
+                    continue
+                }
+            }
+
+            // Operator 2: ArithOpFlip (`+` <-> `-`)
+            if b == 43 {
+                // '+'
+                if b1 == 43 || b1 == 61 {
+                    // '++' or '+=' — skip both bytes
+                    prev_sig = b1
+                    prev_word = ""
+                    p = step_inc(step_inc(p))
+                    continue
+                }
+                if expr_can_precede_binary_op(prev_sig, prev_word) {
+                    out.push(SpecMutant {
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.ArithOpFlip,
+                            original = "+",
+                            mutated = "-",
+                            mutated_source = splice_source(src, p, step_inc(p), "-"),
+                    })
+                    next_id = next_pos_id(next_id)
+                    emitted = step_inc(emitted)
+                }
+                prev_sig = 43
+                prev_word = ""
+                p = step_inc(p)
+                continue
+            }
+            if b == 45 {
+                // '-'
+                if b1 == 62 || b1 == 61 {
+                    // '->' or '-=' — skip both bytes
+                    prev_sig = b1
+                    prev_word = ""
+                    p = step_inc(step_inc(p))
+                    continue
+                }
+                if expr_can_precede_binary_op(prev_sig, prev_word) {
+                    out.push(SpecMutant {
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.ArithOpFlip,
+                            original = "-",
+                            mutated = "+",
+                            mutated_source = splice_source(src, p, step_inc(p), "+"),
+                    })
+                    next_id = next_pos_id(next_id)
+                    emitted = step_inc(emitted)
+                }
+                prev_sig = 45
+                prev_word = ""
+                p = step_inc(p)
+                continue
+            }
+
+            // Skip `=>` cleanly so `>` isn't treated as comparison
+            if b == 61 && b1 == 62 {
+                prev_sig = 62
+                prev_word = ""
+                p = step_inc(step_inc(p))
+                continue
+            }
+
+            prev_sig = b
+            prev_word = ""
+            p = step_inc(p)
+        }
+
+        // Operator 5 (tail expression): ReturnPerturb on final tail expression of int/bool functions
+        if (span.ret_is_int || span.ret_is_bool) && emitted < cap {
+            match find_tail_expr_span(src, span) {
+                Some((ts, te, tail_ln)) => {
+                    let tail_txt = safe_slice(src, ts, te)
+                    if tail_txt.len() > 0 {
+                        let safe_ln = if tail_ln >= 1 { tail_ln } else { 1 }
+                        if span.ret_is_bool {
+                            let repl = "!(" ++ tail_txt ++ ")"
+                            out.push(SpecMutant {
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.ReturnPerturb,
+                                    original = tail_txt,
+                                    mutated = repl,
+                                    mutated_source = splice_source(src, ts, te, repl),
+                            })
+                        } else {
+                            let repl_p = "(" ++ tail_txt ++ ") + 1"
+                            out.push(SpecMutant {
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.ReturnPerturb,
+                                    original = tail_txt,
+                                    mutated = repl_p,
+                                    mutated_source = splice_source(src, ts, te, repl_p),
+                            })
+                            next_id = next_pos_id(next_id)
+                            emitted = step_inc(emitted)
+                            if emitted < cap {
+                                let repl_m = "(" ++ tail_txt ++ ") - 1"
+                                out.push(SpecMutant {
+                                        id = MutantId.from(next_id),
+                                        file,
+                                        fn_name = span.fn_name,
+                                        line = LineNo.from(safe_ln),
+                                        op = MutationOpKind.ReturnPerturb,
+                                        original = tail_txt,
+                                        mutated = repl_m,
+                                        mutated_source = splice_source(src, ts, te, repl_m),
+                                })
+                            }
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        out
+    }
+
+    /// Generates deterministic mutants across all `ensures`-bearing functions in `src`.
+    pub pure fn generate(self, file Text, src Text) List[SpecMutant] {
+        let spans = find_ensures_fn_bodies(src)
+        var all List[SpecMutant] = []
+        var next_id = 1
+        var i = 0
+        while i < spans.len()
+            invariant next_id >= 1 && i >= 0
+        {
+            let ms = self.mutate_body(file, src, spans[i], next_id)
+            var j = 0
+            while j < ms.len()
+                invariant next_id >= 1 && j >= 0
+            {
+                all.push(ms[j])
+                next_id = next_pos_id(next_id)
+                j = step_inc(j)
+            }
+            i = step_inc(i)
+        }
+        all
+    }
+
+    pub pure fn generate_json(self, file Text, src Text) Text {
+        let mutants = self.generate(file, src)
+        var items List[json.JsonValue] = []
+        var i = 0
+        while i < mutants.len() {
+            items.push(mutants[i].to_json_value())
+            i = step_inc(i)
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr("taut-spec-mutants-v1"))
+        .set("file", json.JStr(file))
+        .set("count", json.JInt(mutants.len()))
+        .set("mutants", json.JArr(items))
+        .stringify()
+    }
+}
+
+// =========================================================================
+// 5. Mutation Score Evaluator & Anti-Vacuity Report (`SpecMutateScorer`)
+// =========================================================================
+
+pub record MutantOutcome {
+    pub id       MutantId
+    pub file     Text
+    pub fn_name  Text
+    pub line     LineNo
+    pub op       MutationOpKind
+    pub original Text
+    pub mutated  Text
+    pub verdict  MutantVerdict
+    pub detail   Text
+}
+
+pub record FnMutateSummary {
+    pub fn_name   Text
+    pub killed    Int
+    pub survived  Int
+    pub skipped   Int
+    pub score_pct PctTenths
+    pub strength  ContractStrength
+    where killed >= 0 && survived >= 0 && skipped >= 0
+}
+
+pub record SpecMutateReport {
+    pub target         Text
+    pub total_mutants  Int
+    pub killed         Int
+    pub survived       Int
+    pub skipped        Int
+    pub score_pct      PctTenths
+    pub functions      List[FnMutateSummary]
+    pub outcomes       List[MutantOutcome]
+    where total_mutants >= 0 && killed >= 0 && survived >= 0 && skipped >= 0
+}
+
+pub record SpecMutateScorer {
+    pub schema_version Int
+    where schema_version >= 1
+}
+
+pure fn find_fn_idx(names List[Text], target Text) Int {
+    var i = 0
+    while i < names.len() {
+        if names[i] == target {
+            return i
+        }
+        i = step_inc(i)
+    }
+    -1
+}
+
+impl SpecMutateScorer {
+    pub pure fn new() SpecMutateScorer {
+        SpecMutateScorer { schema_version = 1 }
+    }
+
+    pub pure fn score(self, target Text, outcomes List[MutantOutcome]) SpecMutateReport {
+        var fn_names List[Text] = []
+        var fn_killed List[Int] = []
+        var fn_survived List[Int] = []
+        var fn_skipped List[Int] = []
+
+        var total_killed = 0
+        var total_survived = 0
+        var total_skipped = 0
+
+        var i = 0
+        while i < outcomes.len()
+            invariant i >= 0 && total_killed >= 0 && total_survived >= 0 && total_skipped >= 0
+        {
+            let o = outcomes[i]
+            var idx = find_fn_idx(fn_names, o.fn_name)
+            if idx < 0 {
+                idx = fn_names.len()
+                fn_names.push(o.fn_name)
+                fn_killed.push(0)
+                fn_survived.push(0)
+                fn_skipped.push(0)
+            }
+            match o.verdict {
+                Killed => {
+                    total_killed = step_inc(total_killed)
+                    if idx >= 0 && idx < fn_killed.len() {
+                        fn_killed[idx] = step_inc(fn_killed[idx])
+                    }
+                }
+                Survived => {
+                    total_survived = step_inc(total_survived)
+                    if idx >= 0 && idx < fn_survived.len() {
+                        fn_survived[idx] = step_inc(fn_survived[idx])
+                    }
+                }
+                SkippedParseErr => {
+                    total_skipped = step_inc(total_skipped)
+                    if idx >= 0 && idx < fn_skipped.len() {
+                        fn_skipped[idx] = step_inc(fn_skipped[idx])
+                    }
+                }
+            }
+            i = step_inc(i)
+        }
+
+        var fn_summaries List[FnMutateSummary] = []
+        var k = 0
+        while k < fn_names.len() && k < fn_killed.len() && k < fn_survived.len() && k < fn_skipped.len() {
+            let fk = clamp_nonneg(fn_killed[k])
+            let fs = clamp_nonneg(fn_survived[k])
+            let fsk = clamp_nonneg(fn_skipped[k])
+            let active = sum2_capped(fk, fs)
+            let spct = safe_pct_tenths(fk, active, 1000)
+            let strength = if active == 0 {
+                ContractStrength.Untested
+            } else if fs == 0 {
+                ContractStrength.Strong
+            } else if fk == 0 {
+                ContractStrength.Weak
+            } else {
+                ContractStrength.Partial
+            }
+            fn_summaries.push(FnMutateSummary {
+                    fn_name = fn_names[k],
+                    killed = fk,
+                    survived = fs,
+                    skipped = fsk,
+                    score_pct = spct,
+                    strength,
+            })
+            k = step_inc(k)
+        }
+
+        let active_total = sum2_capped(total_killed, total_survived)
+        let overall_pct = safe_pct_tenths(total_killed, active_total, 1000)
+        SpecMutateReport {
+            target,
+            total_mutants = outcomes.len(),
+            killed = total_killed,
+            survived = total_survived,
+            skipped = total_skipped,
+            score_pct = overall_pct,
+            functions = fn_summaries,
+            outcomes,
+        }
+    }
+
+    pub pure fn score_json(self, raw_json Text) Result[SpecMutateReport, KernelErr] {
+        let root = match json.JsonValue.parse(raw_json) {
+            Err(e) => {
+                return Err(KernelErr.new(InvalidFormat, "spec-mutate outcomes JSON parse error: " ++ e.message))
+            }
+            Ok(v) => v
+        }
+        let target = json_str_or(root, "target", "<input>")
+        let arr_val = match root.get("outcomes") {
+            Some(v) => v
+            None => {
+                return Err(KernelErr.new(InvalidFormat, "spec-mutate JSON missing `outcomes` array"))
+            }
+        }
+        let arr = match json_as_array(arr_val) {
+            Some(a) => a
+            None => {
+                return Err(KernelErr.new(InvalidFormat, "spec-mutate `outcomes` is not an array"))
+            }
+        }
+        var outcomes List[MutantOutcome] = []
+        var i = 0
+        while i < arr.len()
+            invariant i >= 0
+        {
+            let obj = arr[i]
+            let raw_id = json_nonneg_int(obj, "id")
+            let safe_id = if raw_id >= 1 { raw_id } else { next_pos_id(i) }
+            let raw_ln = json_nonneg_int(obj, "line")
+            let safe_ln = if raw_ln >= 1 { raw_ln } else { 1 }
+            outcomes.push(MutantOutcome {
+                    id = MutantId.from(safe_id),
+                    file = json_str_or(obj, "file", target),
+                    fn_name = json_str_or(obj, "fn_name", "<fn>"),
+                    line = LineNo.from(safe_ln),
+                    op = MutationOpKind.parse(json_str_or(obj, "op", "return_perturb")),
+                    original = json_str_or(obj, "original", ""),
+                    mutated = json_str_or(obj, "mutated", ""),
+                    verdict = MutantVerdict.parse(json_str_or(obj, "verdict", "parse_error")),
+                    detail = json_str_or(obj, "detail", ""),
+            })
+            i = step_inc(i)
+        }
+        Ok(self.score(target, outcomes))
+    }
+}
+
+impl SpecMutateReport {
+    pub pure fn has_weak_specs(self) Bool {
+        var i = 0
+        while i < self.functions.len() {
+            if self.functions[i].strength == ContractStrength.Weak {
+                return true
+            }
+            i = step_inc(i)
+        }
+        false
+    }
+
+    pub pure fn render_table(self) Text {
+        let active = sum2_capped(self.killed, self.survived)
+        var tb = text.TextBuilder.new()
+        tb.push("=== S1 Specification Mutation Report (`--spec-mutate`) — ")
+        tb.push(self.target)
+        tb.push(" ===\n")
+        tb.push("Score: ")
+        tb.push(text.from_int(self.killed))
+        tb.push("/")
+        tb.push(text.from_int(active))
+        tb.push(" mutants killed (")
+        tb.push(format_pct(self.score_pct))
+        tb.push(")")
+        if self.survived > 0 {
+            tb.push(" | ")
+            tb.push(text.from_int(self.survived))
+            tb.push(" SURVIVED")
+        }
+        if self.skipped > 0 {
+            tb.push(" | ")
+            tb.push(text.from_int(self.skipped))
+            tb.push(" skipped (parse)")
+        }
+        tb.push("\n")
+        if self.functions.len() == 0 {
+            tb.push("  (no `ensures`-bearing functions mutated)\n")
+            return tb.finish()
+        }
+        var i = 0
+        while i < self.functions.len() {
+            let f = self.functions[i]
+            let factive = sum2_capped(f.killed, f.survived)
+            tb.push("  [")
+            tb.push(f.strength.label())
+            tb.push("] ")
+            tb.push(f.fn_name)
+            tb.push(": ")
+            tb.push(text.from_int(f.killed))
+            tb.push("/")
+            tb.push(text.from_int(factive))
+            tb.push(" killed (")
+            tb.push(format_pct(f.score_pct))
+            tb.push(")")
+            if f.strength == ContractStrength.Weak {
+                tb.push(" — weak/under-specified `ensures` contract!")
+            }
+            tb.push("\n")
+            i = step_inc(i)
+        }
+        if self.survived > 0 {
+            tb.push("Survived Mutants (unconstrained by `ensures`):\n")
+            var j = 0
+            while j < self.outcomes.len() {
+                let o = self.outcomes[j]
+                if o.verdict == MutantVerdict.Survived {
+                    tb.push("  [SURVIVED] ")
+                    tb.push(o.fn_name)
+                    tb.push(":")
+                    tb.push(text.from_int(o.line.raw()))
+                    tb.push(" (")
+                    tb.push(o.op.slug())
+                    tb.push("): `")
+                    tb.push(o.original)
+                    tb.push("` -> `")
+                    tb.push(o.mutated)
+                    tb.push("`\n")
+                }
+                j = step_inc(j)
+            }
+        }
+        tb.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        var f_arr List[json.JsonValue] = []
+        var i = 0
+        while i < self.functions.len() {
+            let f = self.functions[i]
+            f_arr.push(
+                json.JsonValue.object()
+                .set("fn_name", json.JStr(f.fn_name))
+                .set("killed", json.JInt(f.killed))
+                .set("survived", json.JInt(f.survived))
+                .set("skipped", json.JInt(f.skipped))
+                .set("score_pct_tenths", json.JInt(f.score_pct.raw()))
+                .set("score_pct", json.JStr(format_pct(f.score_pct)))
+                .set("strength", json.JStr(f.strength.slug()))
+            )
+            i = step_inc(i)
+        }
+        var o_arr List[json.JsonValue] = []
+        var j = 0
+        while j < self.outcomes.len() {
+            let o = self.outcomes[j]
+            o_arr.push(
+                json.JsonValue.object()
+                .set("id", json.JInt(o.id.raw()))
+                .set("file", json.JStr(o.file))
+                .set("fn_name", json.JStr(o.fn_name))
+                .set("line", json.JInt(o.line.raw()))
+                .set("op", json.JStr(o.op.slug()))
+                .set("original", json.JStr(o.original))
+                .set("mutated", json.JStr(o.mutated))
+                .set("verdict", json.JStr(o.verdict.slug()))
+                .set("detail", json.JStr(o.detail))
+            )
+            j = step_inc(j)
+        }
+        json.JsonValue.object()
+        .set("format", json.JStr(SPEC_MUTATE_FORMAT))
+        .set("schema_version", json.JInt(1))
+        .set("target", json.JStr(self.target))
+        .set("total_mutants", json.JInt(self.total_mutants))
+        .set("killed", json.JInt(self.killed))
+        .set("survived", json.JInt(self.survived))
+        .set("skipped", json.JInt(self.skipped))
+        .set("score_pct_tenths", json.JInt(self.score_pct.raw()))
+        .set("score_pct", json.JStr(format_pct(self.score_pct)))
+        .set("has_weak_specs", json.JBool(self.has_weak_specs()))
+        .set("functions", json.JArr(f_arr))
+        .set("outcomes", json.JArr(o_arr))
+        .stringify()
+    }
+}

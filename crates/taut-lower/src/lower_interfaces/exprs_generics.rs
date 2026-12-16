@@ -654,9 +654,12 @@ impl LowerCtx {
                 let mut bv = var_types.clone();
                 self.rewrite_block_generic_records(b, &mut bv, expected_ty);
             }
-            ExprKind::Cast { expr, ty } | ExprKind::TryCast { expr, ty } => {
+            ExprKind::Cast { expr, ty, .. } | ExprKind::TryCast { expr, ty, .. } => {
                 self.rewrite_expr_generic_records(expr, var_types, None);
                 *ty = self.rewrite_generic_record_ty(ty);
+            }
+            ExprKind::MatchPred { scrutinee, .. } => {
+                self.rewrite_expr_generic_records(scrutinee, var_types, None);
             }
             ExprKind::ArrayRepeat { value, .. } => {
                 self.rewrite_expr_generic_records(value, var_types, None);
@@ -768,53 +771,11 @@ impl LowerCtx {
         lowered_val: Expr,
         src_ty: &TypeExpr,
         dst_ty: &TypeExpr,
+        returns_option: bool,
         var_types: &BTreeMap<String, TypeExpr>,
         ret_ty: Option<&TypeExpr>,
         sp: Span,
     ) -> Expr {
-        self.lower_fallible_refinement_check_mode(
-            lowered_val,
-            src_ty,
-            dst_ty,
-            var_types,
-            ret_ty,
-            sp,
-            false,
-        )
-    }
-
-    pub(super) fn lower_fallible_refinement_check_option(
-        &mut self,
-        lowered_val: Expr,
-        src_ty: &TypeExpr,
-        dst_ty: &TypeExpr,
-        var_types: &BTreeMap<String, TypeExpr>,
-        ret_ty: Option<&TypeExpr>,
-        sp: Span,
-    ) -> Expr {
-        self.lower_fallible_refinement_check_mode(
-            lowered_val,
-            src_ty,
-            dst_ty,
-            var_types,
-            ret_ty,
-            sp,
-            true,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn lower_fallible_refinement_check_mode(
-        &mut self,
-        lowered_val: Expr,
-        src_ty: &TypeExpr,
-        dst_ty: &TypeExpr,
-        var_types: &BTreeMap<String, TypeExpr>,
-        ret_ty: Option<&TypeExpr>,
-        sp: Span,
-        as_option: bool,
-    ) -> Expr {
-        let ok_ctor = if as_option { "Some" } else { "Ok" };
         let src_base = self.resolve_alias(src_ty);
         let dst_base = self.resolve_alias(dst_ty);
         let src_sk = match &src_base {
@@ -833,49 +794,157 @@ impl LowerCtx {
             }
             _ => false,
         };
+        let needs_float_to_int_check = match (src_sk, dst_sk) {
+            (Some(s), Some(d)) if s.is_float() && d.is_int() => true,
+            _ => false,
+        };
 
         let preds = self.collect_type_predicates(dst_ty);
+        let ok_ctor = if returns_option { "Some" } else { "Ok" };
+        let make_ok = |val: Expr| Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident(ok_ctor.into()),
+                    span: sp,
+                    id: Default::default(),
+                }),
+                args: vec![CallArg { name: None, value: val }],
+            },
+            span: sp,
+            id: Default::default(),
+        };
         let make_err = || {
-            let err_tail = if as_option {
+            if returns_option {
                 Expr {
-                    kind: ExprKind::Ident("None".into()),
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![],
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Ident("None".into()),
+                            span: sp,
+                            id: Default::default(),
+                        })),
+                        span: sp,
+                    }),
                     span: sp,
                     id: Default::default(),
                 }
             } else {
                 Expr {
-                    kind: ExprKind::Call {
-                        callee: Box::new(Expr {
-                            kind: ExprKind::Ident("Err".into()),
+                    kind: ExprKind::Block(Block {
+                        stmts: vec![],
+                        tail: Some(Box::new(Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Ident("Err".into()),
+                                    span: sp,
+                                    id: Default::default(),
+                                }),
+                                args: vec![CallArg {
+                                    name: None,
+                                    value: Expr {
+                                        kind: ExprKind::Str(format!(
+                                            "refinement check failed for `{}`",
+                                            dst_ty.display_name()
+                                        )),
+                                        span: sp,
+                                        id: Default::default(),
+                                    },
+                                }],
+                            },
                             span: sp,
                             id: Default::default(),
-                        }),
-                        args: vec![CallArg {
-                            name: None,
-                            value: Expr {
-                                kind: ExprKind::Str(format!(
-                                    "refinement check failed for `{}`",
-                                    dst_ty.display_name()
-                                )),
-                                span: sp,
-                                id: Default::default(),
-                            },
-                        }],
-                    },
+                        })),
+                        span: sp,
+                    }),
                     span: sp,
                     id: Default::default(),
                 }
-            };
-            Expr {
-                kind: ExprKind::Block(Block {
-                    stmts: vec![],
-                    tail: Some(Box::new(err_tail)),
-                    span: sp,
-                }),
-                span: sp,
-                id: Default::default(),
             }
         };
+
+        if needs_float_to_int_check {
+            let d = dst_sk.unwrap();
+            let (dlo, dhi) = (d.min_i128().unwrap(), d.max_i128().unwrap());
+            let src_tmp = format!("__rc_f_{}", self.fresh_id());
+            let mk_id = || Expr::new(ExprKind::Ident(src_tmp.clone()), sp);
+            let f_src = |v: f64| {
+                if src_sk == Some(ScalarKind::F32) {
+                    Expr::new(
+                        ExprKind::Cast {
+                            expr: Box::new(Expr::new(ExprKind::Float(v), sp)),
+                            ty: src_base.clone(),
+                            mode: taut_syntax::CastMode::Wrapping,
+                        },
+                        sp,
+                    )
+                } else {
+                    Expr::new(ExprKind::Float(v), sp)
+                }
+            };
+            // `v == v` rejects NaN; lower/upper bounds reject +/-Inf and out-of-range floats.
+            let not_nan = Expr::new(
+                ExprKind::Binary { op: BinOp::Eq, left: Box::new(mk_id()), right: Box::new(mk_id()) },
+                sp,
+            );
+            let ge_lo = Expr::new(
+                ExprKind::Binary { op: BinOp::Ge, left: Box::new(mk_id()), right: Box::new(f_src(dlo as f64)) },
+                sp,
+            );
+            let hi_cmp = match d {
+                ScalarKind::I64 => Expr::new(
+                    ExprKind::Binary { op: BinOp::Lt, left: Box::new(mk_id()), right: Box::new(f_src(9223372036854775808.0)) },
+                    sp,
+                ),
+                ScalarKind::U64 => Expr::new(
+                    ExprKind::Binary { op: BinOp::Lt, left: Box::new(mk_id()), right: Box::new(f_src(18446744073709551616.0)) },
+                    sp,
+                ),
+                _ => Expr::new(
+                    ExprKind::Binary { op: BinOp::Le, left: Box::new(mk_id()), right: Box::new(f_src(dhi as f64)) },
+                    sp,
+                ),
+            };
+            let range_cond = Expr::new(
+                ExprKind::Binary {
+                    op: BinOp::And,
+                    left: Box::new(Expr::new(
+                        ExprKind::Binary { op: BinOp::And, left: Box::new(not_nan), right: Box::new(ge_lo) },
+                        sp,
+                    )),
+                    right: Box::new(hi_cmp),
+                },
+                sp,
+            );
+            let cast_from_src = Expr::new(
+                ExprKind::Cast {
+                    expr: Box::new(mk_id()),
+                    ty: dst_base.clone(),
+                    mode: taut_syntax::CastMode::Wrapping,
+                },
+                sp,
+            );
+            return Expr::new(
+                ExprKind::Block(Block {
+                    stmts: vec![Stmt::Let {
+                        name: src_tmp,
+                        ty: Some(src_base),
+                        value: lowered_val,
+                        is_mut: false,
+                        span: sp,
+                    }],
+                    tail: Some(Box::new(Expr::new(
+                        ExprKind::If {
+                            cond: Box::new(range_cond),
+                            then_block: Block { stmts: vec![], tail: Some(Box::new(make_ok(cast_from_src))), span: sp },
+                            else_branch: Some(Box::new(make_err())),
+                        },
+                        sp,
+                    ))),
+                    span: sp,
+                }),
+                sp,
+            );
+        }
 
         if needs_int_narrow_check {
             let s = src_sk.unwrap();
@@ -897,6 +966,7 @@ impl LowerCtx {
                                         id: Default::default(),
                                     }),
                                     ty: src_base.clone(),
+                                    mode: taut_syntax::CastMode::Wrapping,
                                 },
                                 span: sp,
                                 id: Default::default(),
@@ -956,6 +1026,7 @@ impl LowerCtx {
                                 id: Default::default(),
                             }),
                             ty: dst_base.clone(),
+                            mode: taut_syntax::CastMode::Wrapping,
                         },
                         span: sp,
                         id: Default::default(),
@@ -968,21 +1039,7 @@ impl LowerCtx {
             let ok_branch = if preds.is_empty() {
                 Block {
                     stmts: vec![],
-                    tail: Some(Box::new(Expr {
-                        kind: ExprKind::Call {
-                            callee: Box::new(Expr {
-                                kind: ExprKind::Ident(ok_ctor.into()),
-                                span: sp,
-                                id: Default::default(),
-                            }),
-                            args: vec![CallArg {
-                                name: None,
-                                value: cast_from_src,
-                            }],
-                        },
-                        span: sp,
-                        id: Default::default(),
-                    })),
+                    tail: Some(Box::new(make_ok(cast_from_src))),
                     span: sp,
                 }
             } else {
@@ -1019,25 +1076,11 @@ impl LowerCtx {
                             cond: Box::new(lowered_cond),
                             then_block: Block {
                                 stmts: vec![],
-                                tail: Some(Box::new(Expr {
-                                    kind: ExprKind::Call {
-                                        callee: Box::new(Expr {
-                                            kind: ExprKind::Ident(ok_ctor.into()),
-                                            span: sp,
-                                            id: Default::default(),
-                                        }),
-                                        args: vec![CallArg {
-                                            name: None,
-                                            value: Expr {
-                                                kind: ExprKind::Ident(tmp_name),
-                                                span: sp,
-                                                id: Default::default(),
-                                            },
-                                        }],
-                                    },
+                                tail: Some(Box::new(make_ok(Expr {
+                                    kind: ExprKind::Ident(tmp_name),
                                     span: sp,
                                     id: Default::default(),
-                                })),
+                                }))),
                                 span: sp,
                             },
                             else_branch: Some(Box::new(make_err())),
@@ -1078,6 +1121,7 @@ impl LowerCtx {
                 kind: ExprKind::Cast {
                     expr: Box::new(lowered_val),
                     ty: dst_base.clone(),
+                    mode: taut_syntax::CastMode::Wrapping,
                 },
                 span: sp,
              id: Default::default() }
@@ -1085,19 +1129,7 @@ impl LowerCtx {
             lowered_val
         };
         if preds.is_empty() {
-            return Expr {
-                kind: ExprKind::Call {
-                    callee: Box::new(Expr {
-                        kind: ExprKind::Ident(ok_ctor.into()),
-                        span: sp,
-                     id: Default::default() }),
-                    args: vec![CallArg {
-                        name: None,
-                        value: cast_val,
-                    }],
-                },
-                span: sp,
-             id: Default::default() };
+            return make_ok(cast_val);
         }
         let tmp_name = format!("__rc_v_{}", self.fresh_id());
         let mut combined: Option<Expr> = None;
@@ -1132,22 +1164,11 @@ impl LowerCtx {
                         cond: Box::new(lowered_cond),
                         then_block: Block {
                             stmts: vec![],
-                            tail: Some(Box::new(Expr {
-                                kind: ExprKind::Call {
-                                    callee: Box::new(Expr {
-                                        kind: ExprKind::Ident(ok_ctor.into()),
-                                        span: sp,
-                                     id: Default::default() }),
-                                    args: vec![CallArg {
-                                        name: None,
-                                        value: Expr {
-                                            kind: ExprKind::Ident(tmp_name),
-                                            span: sp,
-                                         id: Default::default() },
-                                    }],
-                                },
+                            tail: Some(Box::new(make_ok(Expr {
+                                kind: ExprKind::Ident(tmp_name),
                                 span: sp,
-                             id: Default::default() })),
+                                id: Default::default(),
+                            }))),
                             span: sp,
                         },
                         else_branch: Some(Box::new(make_err())),

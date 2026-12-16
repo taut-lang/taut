@@ -349,211 +349,87 @@ impl CheckerCtx {
             }
         }
         let mut seen_interface_impls: BTreeMap<(String, String), Span> = BTreeMap::new();
+        // Pre-scan trait impls for methods not explicitly provided, so Pass 1 retains full inherent
+        // bodies ONLY for `(TargetType, method_name)` pairs aggregated by `impl Trait for Type {}`.
+        let mut needed_inherent_keys: BTreeSet<(String, String)> = BTreeSet::new();
         for item in &program.items {
-            if let Item::Impl(imp) = item {
+            if let Item::Impl(imp) = item
+                && let Some(iface_ty) = &imp.interface
+            {
+                let iname = type_head_name(iface_ty);
                 let tname = type_head_name(&imp.target_ty);
-                let mut eff_assoc: BTreeMap<String, TypeExpr> = BTreeMap::new();
-                for ((tn, an), (_, aty)) in &type_assoc_types {
-                    if tn == &tname {
-                        eff_assoc.insert(an.clone(), aty.clone());
+                if let Some(idecl) = interfaces.get(&iname) {
+                    let provided: BTreeSet<&str> =
+                        imp.methods.iter().map(|m| m.name.as_str()).collect();
+                    for im in &idecl.methods {
+                        if !provided.contains(im.name.as_str()) {
+                            needed_inherent_keys.insert((tname.clone(), im.name.clone()));
+                        }
                     }
                 }
-                for (aname, aty) in &imp.assoc_bindings {
-                    eff_assoc.insert(aname.clone(), aty.clone());
-                }
-                let eff_assoc_vec: Vec<(String, TypeExpr)> = eff_assoc.into_iter().collect();
-                if let Some(iface_ty) = &imp.interface {
-                    let iname = type_head_name(iface_ty);
-                    let dup_key = (iface_ty.display_name(), imp.target_ty.display_name());
-                    if seen_interface_impls.contains_key(&dup_key) {
-                        init_diagnostics.push(Diagnostic {
-                            code: "E0507".into(),
-                            message: format!(
-                                "duplicate implementation of trait `{}` for `{}`",
-                                dup_key.0, dup_key.1
-                            ),
-                            span: imp.span,
-                            notes: vec![
-                                "each `(Interface, Target)` pair may have at most one implementation in scope".into(),
-                            ],
-                            counterexample: BTreeMap::new(),
-                        });
-                    } else {
-                        seen_interface_impls.insert(dup_key, imp.span);
-                    }
-                    interface_impls.insert((iname.clone(), tname.clone()));
-                    let is_from_trait = iname == "From" || iname.ends_with(".From");
-                    let is_try_from_trait = iname == "TryFrom" || iname.ends_with(".TryFrom");
-                    if is_from_trait {
-                        if let TypeExpr::Named { args: iargs, .. } = iface_ty {
-                            if let Some(src_ty) = iargs.first() {
-                                from_impls.insert((imp.target_ty.display_name(), src_ty.display_name()));
-                                from_impls.insert((tname.clone(), type_head_name(src_ty)));
-                            }
+            }
+        }
+        let mut aggregated_inherent_bodies: BTreeMap<(String, String), Vec<FnDecl>> =
+            BTreeMap::new();
+
+        // Pass 1: Collect all inherent `impl Type` blocks (declaration-order independent).
+        for item in &program.items {
+            if let Item::Impl(imp) = item
+                && imp.interface.is_none()
+            {
+                let tname = type_head_name(&imp.target_ty);
+                for m in &imp.methods {
+                    if imp.type_params.is_empty()
+                        && m.is_pure
+                        && m.type_params.is_empty()
+                        && m.params.first().is_none_or(|p| p.name != "self")
+                    {
+                        let assoc_key = format!("{}::{}", tname, m.name);
+                        if !pure_fns.contains_key(&assoc_key) {
+                            let mut full_m = subst_fn_self(m, &imp.target_ty);
+                            full_m.name = assoc_key.clone();
+                            pure_fns.insert(assoc_key, full_m);
                         }
                     }
-                    if is_try_from_trait {
-                        if let TypeExpr::Named { args: iargs, .. } = iface_ty {
-                            if let Some(src_ty) = iargs.first() {
-                                try_from_impls.insert((imp.target_ty.display_name(), src_ty.display_name()));
-                                try_from_impls.insert((tname.clone(), type_head_name(src_ty)));
-                            }
+                    let mut combined_tps = Vec::new();
+                    for tp in &imp.type_params {
+                        if !combined_tps.contains(tp) {
+                            combined_tps.push(tp.clone());
                         }
                     }
-                    let mut provided = BTreeSet::new();
-                    for m in &imp.methods {
-                        provided.insert(m.name.clone());
-                        let m_sig = strip_fn_body(m);
-                        let mut sub = subst_fn_with_assoc(&m_sig, &imp.target_ty, &eff_assoc_vec);
-                        let mut combined_tps = Vec::new();
-                        for tp in &imp.type_params {
-                            if !combined_tps.contains(tp) {
-                                combined_tps.push(tp.clone());
-                            }
+                    for tp in &m.type_params {
+                        if !combined_tps.contains(tp) {
+                            combined_tps.push(tp.clone());
                         }
-                        for tp in &sub.type_params {
-                            if !combined_tps.contains(tp) {
-                                combined_tps.push(tp.clone());
-                            }
-                        }
-                        sub.type_params = combined_tps;
+                    }
+                    if needed_inherent_keys.contains(&(tname.clone(), m.name.clone())) {
+                        let mut full_sub = subst_fn_self(m, &imp.target_ty);
+                        full_sub.type_params = combined_tps.clone();
                         for (tp, bs) in &imp.type_param_bounds {
-                            sub.type_param_bounds
+                            full_sub
+                                .type_param_bounds
                                 .entry(tp.clone())
                                 .or_default()
                                 .extend(bs.iter().cloned());
                         }
-                        if !sub.attrs.iter().any(|a| a.name == "must_use") {
-                            if let Some(idecl) = interfaces.get(&iname) {
-                                if let Some(im) = idecl.methods.iter().find(|im| im.name == m.name) {
-                                    if let Some(mu_attr) = im.attrs.iter().find(|a| a.name == "must_use") {
-                                        sub.attrs.push(mu_attr.clone());
-                                    }
-                                }
-                            }
-                        }
-                        let sym = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
-                        if is_from_trait && m.name == "from" {
-                            if let TypeExpr::Named { args: iargs, .. } = iface_ty {
-                                if let Some(src_ty) = iargs.first() {
-                                    from_impl_decls.insert(
-                                        (imp.target_ty.display_name(), src_ty.display_name()),
-                                        (sub.clone(), sym.clone()),
-                                    );
-                                    from_impl_decls
-                                        .entry((tname.clone(), type_head_name(src_ty)))
-                                        .or_insert_with(|| (sub.clone(), sym.clone()));
-                                }
-                            }
-                        }
-                        if is_try_from_trait && m.name == "try_from" {
-                            if let TypeExpr::Named { args: iargs, .. } = iface_ty {
-                                if let Some(src_ty) = iargs.first() {
-                                    try_from_impl_decls.insert(
-                                        (imp.target_ty.display_name(), src_ty.display_name()),
-                                        (sub.clone(), sym.clone()),
-                                    );
-                                    try_from_impl_decls
-                                        .entry((tname.clone(), type_head_name(src_ty)))
-                                        .or_insert_with(|| (sub.clone(), sym.clone()));
-                                }
-                            }
-                        }
-                        method_lowered_syms
-                            .entry((
-                                tname.clone(),
-                                m.name.clone(),
-                                (m.span.file_id, m.span.start, m.span.end),
-                            ))
-                            .or_insert(sym);
-                        impl_methods
+                        aggregated_inherent_bodies
                             .entry((tname.clone(), m.name.clone()))
                             .or_default()
-                            .push((iname.clone(), sub));
+                            .push(full_sub);
                     }
-                    // Inherit any default methods from the interface not overridden by this impl
-                    if let Some(idecl) = interfaces.get(&iname) {
-                        for im in &idecl.methods {
-                            if !provided.contains(&im.name) && im.default_body.is_some() {
-                                let mut sub = strip_fn_body(&iface_method_to_fn_decl_with_assoc(
-                                    im,
-                                    &imp.target_ty,
-                                    &imp.assoc_bindings,
-                                ));
-                                let mut combined_tps = Vec::new();
-                                for tp in &imp.type_params {
-                                    if !combined_tps.contains(tp) {
-                                        combined_tps.push(tp.clone());
-                                    }
-                                }
-                                for tp in &sub.type_params {
-                                    if !combined_tps.contains(tp) {
-                                        combined_tps.push(tp.clone());
-                                    }
-                                }
-                                sub.type_params = combined_tps;
-                                for (tp, bs) in &imp.type_param_bounds {
-                                    sub.type_param_bounds
-                                        .entry(tp.clone())
-                                        .or_default()
-                                        .extend(bs.iter().cloned());
-                                }
-                                let sym =
-                                    taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &im.name);
-                                method_lowered_syms
-                                    .entry((
-                                        tname.clone(),
-                                        im.name.clone(),
-                                        (im.span.file_id, im.span.start, im.span.end),
-                                    ))
-                                    .or_insert(sym);
-                                impl_methods
-                                    .entry((tname.clone(), im.name.clone()))
-                                    .or_default()
-                                    .push((iname.clone(), sub));
-                            }
-                        }
-                    }
-                } else {
-                    for m in &imp.methods {
-                        if imp.type_params.is_empty()
-                            && m.is_pure
-                            && m.type_params.is_empty()
-                            && m.params.first().is_none_or(|p| p.name != "self")
-                        {
-                            let assoc_key = format!("{}::{}", tname, m.name);
-                            if !pure_fns.contains_key(&assoc_key) {
-                                let mut full_m = subst_fn_self(m, &imp.target_ty);
-                                full_m.name = assoc_key.clone();
-                                pure_fns.insert(assoc_key, full_m);
-                            }
-                        }
-                        let m_sig = strip_fn_body(m);
-                        let mut sub = subst_fn_self(&m_sig, &imp.target_ty);
-                        // Prepend impl-level type params (e.g. `T` on `impl[T] List[T]`) before method-level type params (e.g. `U` on `fn map[U]`)
-                        let mut combined_tps = Vec::new();
-                        for tp in &imp.type_params {
-                            if !combined_tps.contains(tp) {
-                                combined_tps.push(tp.clone());
-                            }
-                        }
-                        for tp in &sub.type_params {
-                            if !combined_tps.contains(tp) {
-                                combined_tps.push(tp.clone());
-                            }
-                        }
-                        sub.type_params = combined_tps;
-                        for (tp, bs) in &imp.type_param_bounds {
-                            sub.type_param_bounds
-                                .entry(tp.clone())
-                                .or_default()
-                                .extend(bs.iter().cloned());
-                        }
-                        inherent_methods
-                            .entry((tname.clone(), m.name.clone()))
+                    let m_sig = strip_fn_body(m);
+                    let mut sub = subst_fn_self(&m_sig, &imp.target_ty);
+                    sub.type_params = combined_tps;
+                    for (tp, bs) in &imp.type_param_bounds {
+                        sub.type_param_bounds
+                            .entry(tp.clone())
                             .or_default()
-                            .push(sub);
+                            .extend(bs.iter().cloned());
                     }
+                    inherent_methods
+                        .entry((tname.clone(), m.name.clone()))
+                        .or_default()
+                        .push(sub);
                 }
             }
         }
@@ -601,6 +477,296 @@ impl CheckerCtx {
                         });
                     } else {
                         seen.insert(sig, m.span);
+                    }
+                }
+            }
+        }
+
+        // Pass 2: Collect all `impl Trait for Type` blocks, aggregating same-package inherent methods
+        // for any required trait method omitted from `imp.methods` (`D-76`).
+        let pkg_of = |fid: u32| -> u32 {
+            program.file_packages.get(fid as usize).copied().unwrap_or(0)
+        };
+        let type_def_pkg = |tname: &str| -> Option<u32> {
+            records
+                .get(tname)
+                .map(|r| pkg_of(r.span.file_id))
+                .or_else(|| enums.get(tname).map(|e| pkg_of(e.span.file_id)))
+                .or_else(|| bitfields.get(tname).map(|b| pkg_of(b.span.file_id)))
+                .or_else(|| unions.get(tname).map(|u| pkg_of(u.span.file_id)))
+                .or_else(|| type_aliases.get(tname).map(|a| pkg_of(a.span.file_id)))
+        };
+        for item in &program.items {
+            if let Item::Impl(imp) = item
+                && let Some(iface_ty) = &imp.interface
+            {
+                let tname = type_head_name(&imp.target_ty);
+                let mut eff_assoc: BTreeMap<String, TypeExpr> = BTreeMap::new();
+                for ((tn, an), (_, aty)) in &type_assoc_types {
+                    if tn == &tname {
+                        eff_assoc.insert(an.clone(), aty.clone());
+                    }
+                }
+                for (aname, aty) in &imp.assoc_bindings {
+                    eff_assoc.insert(aname.clone(), aty.clone());
+                }
+                let eff_assoc_vec: Vec<(String, TypeExpr)> = eff_assoc.into_iter().collect();
+                let iname = type_head_name(iface_ty);
+                let dup_key = (iface_ty.display_name(), imp.target_ty.display_name());
+                if seen_interface_impls.contains_key(&dup_key) {
+                    init_diagnostics.push(Diagnostic {
+                        code: "E0507".into(),
+                        message: format!(
+                            "duplicate implementation of trait `{}` for `{}`",
+                            dup_key.0, dup_key.1
+                        ),
+                        span: imp.span,
+                        notes: vec![
+                            "each `(Interface, Target)` pair may have at most one implementation in scope".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                } else {
+                    seen_interface_impls.insert(dup_key, imp.span);
+                }
+                interface_impls.insert((iname.clone(), tname.clone()));
+                let is_from_trait = iname == "From" || iname.ends_with(".From");
+                let is_try_from_trait = iname == "TryFrom" || iname.ends_with(".TryFrom");
+                if is_from_trait {
+                    if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                        if let Some(src_ty) = iargs.first() {
+                            from_impls.insert((imp.target_ty.display_name(), src_ty.display_name()));
+                            from_impls.insert((tname.clone(), type_head_name(src_ty)));
+                        }
+                    }
+                }
+                if is_try_from_trait {
+                    if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                        if let Some(src_ty) = iargs.first() {
+                            try_from_impls.insert((imp.target_ty.display_name(), src_ty.display_name()));
+                            try_from_impls.insert((tname.clone(), type_head_name(src_ty)));
+                        }
+                    }
+                }
+                let mut provided = BTreeSet::new();
+                for m in &imp.methods {
+                    provided.insert(m.name.clone());
+                    let m_sig = strip_fn_body(m);
+                    let mut sub = subst_fn_with_assoc(&m_sig, &imp.target_ty, &eff_assoc_vec);
+                    let mut combined_tps = Vec::new();
+                    for tp in &imp.type_params {
+                        if !combined_tps.contains(tp) {
+                            combined_tps.push(tp.clone());
+                        }
+                    }
+                    for tp in &sub.type_params {
+                        if !combined_tps.contains(tp) {
+                            combined_tps.push(tp.clone());
+                        }
+                    }
+                    sub.type_params = combined_tps;
+                    for (tp, bs) in &imp.type_param_bounds {
+                        sub.type_param_bounds
+                            .entry(tp.clone())
+                            .or_default()
+                            .extend(bs.iter().cloned());
+                    }
+                    if !sub.attrs.iter().any(|a| a.name == "must_use") {
+                        if let Some(idecl) = interfaces.get(&iname) {
+                            if let Some(im) = idecl.methods.iter().find(|im| im.name == m.name) {
+                                if let Some(mu_attr) = im.attrs.iter().find(|a| a.name == "must_use") {
+                                    sub.attrs.push(mu_attr.clone());
+                                }
+                            }
+                        }
+                    }
+                    let sym = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
+                    if is_from_trait && m.name == "from" {
+                        if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                            if let Some(src_ty) = iargs.first() {
+                                from_impl_decls.insert(
+                                    (imp.target_ty.display_name(), src_ty.display_name()),
+                                    (sub.clone(), sym.clone()),
+                                );
+                                from_impl_decls
+                                    .entry((tname.clone(), type_head_name(src_ty)))
+                                    .or_insert_with(|| (sub.clone(), sym.clone()));
+                            }
+                        }
+                    }
+                    if is_try_from_trait && m.name == "try_from" {
+                        if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                            if let Some(src_ty) = iargs.first() {
+                                try_from_impl_decls.insert(
+                                    (imp.target_ty.display_name(), src_ty.display_name()),
+                                    (sub.clone(), sym.clone()),
+                                );
+                                try_from_impl_decls
+                                    .entry((tname.clone(), type_head_name(src_ty)))
+                                    .or_insert_with(|| (sub.clone(), sym.clone()));
+                            }
+                        }
+                    }
+                    method_lowered_syms
+                        .entry((
+                            tname.clone(),
+                            m.name.clone(),
+                            (m.span.file_id, m.span.start, m.span.end),
+                        ))
+                        .or_insert(sym);
+                    impl_methods
+                        .entry((tname.clone(), m.name.clone()))
+                        .or_default()
+                        .push((iname.clone(), sub));
+                }
+                // For omitted methods: aggregate same-package inherent `impl Type` method first,
+                // else fall back to trait default method (`D-76`).
+                if let Some(idecl) = interfaces.get(&iname) {
+                    let imp_pkg = pkg_of(imp.span.file_id);
+                    let same_defining_pkg = type_def_pkg(&tname).is_none_or(|dp| dp == imp_pkg);
+                    let mut iface_tp_subst: BTreeMap<String, TypeExpr> = BTreeMap::new();
+                    if let TypeExpr::Named { args: iface_args, .. } = iface_ty {
+                        for (tp, ta) in idecl.type_params.iter().zip(iface_args.iter()) {
+                            iface_tp_subst.insert(tp.clone(), ta.clone());
+                        }
+                    }
+                    for im in &idecl.methods {
+                        if provided.contains(&im.name) {
+                            continue;
+                        }
+                        let mut agg_cand: Option<FnDecl> = None;
+                        if same_defining_pkg
+                            && let Some(cands) = inherent_methods.get(&(tname.clone(), im.name.clone()))
+                        {
+                            let pkg_cands: Vec<&FnDecl> = cands
+                                .iter()
+                                .filter(|c| pkg_of(c.span.file_id) == imp_pkg)
+                                .collect();
+                            if !pkg_cands.is_empty() {
+                                let mut expected = iface_method_to_fn_decl_with_assoc(
+                                    im,
+                                    &imp.target_ty,
+                                    &eff_assoc_vec,
+                                );
+                                if !iface_tp_subst.is_empty() {
+                                    for p in &mut expected.params {
+                                        p.ty = subst_type_expr(&p.ty, &iface_tp_subst);
+                                    }
+                                    if let Some(rt) = &mut expected.ret_ty {
+                                        *rt = subst_type_expr(rt, &iface_tp_subst);
+                                    }
+                                }
+                                let exp_sig = overload_sig_key(
+                                    &expected.params,
+                                    &expected.type_params,
+                                    &type_aliases,
+                                );
+                                let picked = pkg_cands
+                                    .iter()
+                                    .copied()
+                                    .find(|c| {
+                                        overload_sig_key(&c.params, &c.type_params, &type_aliases)
+                                            == exp_sig
+                                    })
+                                    .or_else(|| {
+                                        pkg_cands
+                                            .iter()
+                                            .copied()
+                                            .find(|c| c.params.len() == expected.params.len())
+                                    })
+                                    .unwrap_or(pkg_cands[0]);
+                                let mut sub = picked.clone();
+                                if !sub.attrs.iter().any(|a| a.name == "must_use")
+                                    && let Some(mu_attr) =
+                                        im.attrs.iter().find(|a| a.name == "must_use")
+                                {
+                                    sub.attrs.push(mu_attr.clone());
+                                }
+                                agg_cand = Some(sub);
+                            }
+                        }
+                        if let Some(sub) = agg_cand {
+                            // NOTE: Do NOT overwrite `method_lowered_syms` — Pass 1 already mapped
+                            // `(tname, im.name, sub.span)` to its inherent symbol `__m__Type__m`!
+                            let agg_sym = method_lowered_syms
+                                .get(&(
+                                    tname.clone(),
+                                    im.name.clone(),
+                                    (sub.span.file_id, sub.span.start, sub.span.end),
+                                ))
+                                .cloned()
+                                .unwrap_or_else(|| format!("__m__{}__{}", tname, im.name));
+                            if is_from_trait && im.name == "from" {
+                                if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                                    if let Some(src_ty) = iargs.first() {
+                                        from_impl_decls.insert(
+                                            (imp.target_ty.display_name(), src_ty.display_name()),
+                                            (sub.clone(), agg_sym.clone()),
+                                        );
+                                        from_impl_decls
+                                            .entry((tname.clone(), type_head_name(src_ty)))
+                                            .or_insert_with(|| (sub.clone(), agg_sym.clone()));
+                                    }
+                                }
+                            }
+                            if is_try_from_trait && im.name == "try_from" {
+                                if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                                    if let Some(src_ty) = iargs.first() {
+                                        try_from_impl_decls.insert(
+                                            (imp.target_ty.display_name(), src_ty.display_name()),
+                                            (sub.clone(), agg_sym.clone()),
+                                        );
+                                        try_from_impl_decls
+                                            .entry((tname.clone(), type_head_name(src_ty)))
+                                            .or_insert_with(|| (sub.clone(), agg_sym.clone()));
+                                    }
+                                }
+                            }
+                            impl_methods
+                                .entry((tname.clone(), im.name.clone()))
+                                .or_default()
+                                .push((iname.clone(), sub));
+                        } else if im.default_body.is_some() {
+                            let mut sub = strip_fn_body(&iface_method_to_fn_decl_with_assoc(
+                                im,
+                                &imp.target_ty,
+                                &imp.assoc_bindings,
+                            ));
+                            let mut combined_tps = Vec::new();
+                            for tp in &imp.type_params {
+                                if !combined_tps.contains(tp) {
+                                    combined_tps.push(tp.clone());
+                                }
+                            }
+                            for tp in &sub.type_params {
+                                if !combined_tps.contains(tp) {
+                                    combined_tps.push(tp.clone());
+                                }
+                            }
+                            sub.type_params = combined_tps;
+                            for (tp, bs) in &imp.type_param_bounds {
+                                sub.type_param_bounds
+                                    .entry(tp.clone())
+                                    .or_default()
+                                    .extend(bs.iter().cloned());
+                            }
+                            let sym = taut_syntax::mangle_interface_method_sym(
+                                &tname,
+                                iface_ty,
+                                &im.name,
+                            );
+                            method_lowered_syms
+                                .entry((
+                                    tname.clone(),
+                                    im.name.clone(),
+                                    (im.span.file_id, im.span.start, im.span.end),
+                                ))
+                                .or_insert(sym);
+                            impl_methods
+                                .entry((tname.clone(), im.name.clone()))
+                                .or_default()
+                                .push((iname.clone(), sub));
+                        }
                     }
                 }
             }
@@ -1035,6 +1201,7 @@ impl CheckerCtx {
                 layout: Arc::new(layout),
                 interfaces: Arc::new(interfaces),
                 inherent_methods: Arc::new(inherent_methods),
+                aggregated_inherent_bodies: Arc::new(aggregated_inherent_bodies),
                 interface_impls: Arc::new(interface_impls),
                 from_impls: Arc::new(from_impls),
                 from_impl_decls: Arc::new(from_impl_decls),

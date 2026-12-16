@@ -7,7 +7,7 @@
 
 ## Executive Scorecard
 
-- **Exhaustive Enum Variants Audited**: `187` across 13 core compiler/SIMD/proof enums (`1683` layer cells)
+- **Exhaustive Enum Variants Audited**: `188` across 13 core compiler/SIMD/proof enums (`1692` layer cells)
 - **Combinatorial `ScalarKind × Op` Matrix**: `188` `(type, op)` combinations (8 integer widths × 18 ops + 4 float widths × 11 ops)
 - **Builtin Registry (`BUILTIN_DECLS`)**: `389` builtins (`10` Core, `48` GpuKernel, `331` StdIntrinsic; `389` JIT, `389` LLVM AOT, `229` Wasm32, `119` MIR Eval, `48` GPU; `0` zero-target anomalies)
 - **Domain Attributes & Diagnostic Negative Controls**: `11` attribute namespaces + `9` live `compile_fail` diagnostic families (`E01xx`–`E09xx`)
@@ -20,15 +20,15 @@
 
 | Layer | Full | Partial | Gap | N/A | Full / Applicable |
 | :--- | ---: | ---: | ---: | ---: | ---: |
-| AST Verify | 150 | 2 | 0 | 35 | 98.7% (150/152) |
-| MIR Lower | 149 | 8 | 0 | 30 | 94.9% (149/157) |
-| MIR M5 Verify | 137 | 10 | 0 | 40 | 93.2% (137/147) |
-| L0 Kernel Cert | 112 | 1 | 0 | 74 | 99.1% (112/113) |
-| LLVM AOT | 154 | 1 | 0 | 32 | 99.4% (154/155) |
-| Cranelift JIT | 154 | 1 | 0 | 32 | 99.4% (154/155) |
-| Wasm Direct | 142 | 7 | 0 | 38 | 95.3% (142/149) |
-| LLVM TV | 123 | 17 | 0 | 47 | 87.9% (123/140) |
-| Overflow Guard | 40 | 0 | 0 | 147 | 100.0% (40/40) |
+| AST Verify | 151 | 2 | 0 | 35 | 98.7% (151/153) |
+| MIR Lower | 150 | 8 | 0 | 30 | 94.9% (150/158) |
+| MIR M5 Verify | 138 | 10 | 0 | 40 | 93.2% (138/148) |
+| L0 Kernel Cert | 113 | 1 | 0 | 74 | 99.1% (113/114) |
+| LLVM AOT | 155 | 1 | 0 | 32 | 99.4% (155/156) |
+| Cranelift JIT | 155 | 1 | 0 | 32 | 99.4% (155/156) |
+| Wasm Direct | 143 | 7 | 0 | 38 | 95.3% (143/150) |
+| LLVM TV | 124 | 17 | 0 | 47 | 87.9% (124/141) |
+| Overflow Guard | 40 | 0 | 0 | 148 | 100.0% (40/40) |
 
 ### Coverage by Language / IR / SIMD / Proof Enum Family
 
@@ -36,7 +36,7 @@
 | :--- | ---: | ---: | ---: | ---: | ---: |
 | `AssignOp` | 86 | 0 | 0 | 4 | 100.0% (86/86) |
 | `BinOp` | 164 | 2 | 0 | 23 | 98.8% (164/166) |
-| `ExprKind` | 247 | 12 | 0 | 101 | 95.4% (247/259) |
+| `ExprKind` | 255 | 12 | 0 | 102 | 95.5% (255/267) |
 | `Item` | 73 | 5 | 0 | 57 | 93.6% (73/78) |
 | `KernelRule` | 28 | 0 | 0 | 98 | 100.0% (28/28) |
 | `MirInst` | 167 | 11 | 0 | 101 | 93.8% (167/178) |
@@ -217,6 +217,7 @@
 | `ExprKind` | `QuoteMatchArms` | FULL | N/A | N/A | N/A | N/A | N/A | N/A | N/A | N/A |
 | `ExprKind` | `If` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
 | `ExprKind` | `Match` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
+| `ExprKind` | `MatchPred` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
 | `ExprKind` | `Block` | FULL | FULL | FULL | FULL | FULL | FULL | FULL | FULL | N/A |
 | `ExprKind` | `Await` | FULL | PARTIAL | PARTIAL | N/A | FULL | FULL | N/A | N/A | N/A |
 | `ExprKind` | `Old` | FULL | N/A | FULL | FULL | N/A | N/A | N/A | N/A | N/A |

@@ -1293,6 +1293,7 @@ fn walk_sep_expr(
         | ExprKind::TupleIndex { target: inner, .. }
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::ArrayRepeat { value: inner, .. }
         | ExprKind::Try(inner)
         | ExprKind::Await(inner)

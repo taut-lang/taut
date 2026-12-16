@@ -68,12 +68,12 @@ pure fn wasm_ir_parse_hex(raw Text) Result[Bytes, Text] {
     let lim = n - 1
     var i = 0
     while i < lim {
-        let hi = wasm_ir_hex_nibble(b.get(i) as Int)
-        let lo = wasm_ir_hex_nibble(b.get(i + 1) as Int)
+        let hi = wasm_ir_hex_nibble(b.get(i).as(Int))
+        let lo = wasm_ir_hex_nibble(b.get(i + 1).as(Int))
         if hi < 0 || lo < 0 {
             return Err("invalid hex digit in data segment")
         }
-        out.push(((hi << 4) | lo) as UInt8)
+        out.push(((hi << 4) | lo).as!(UInt8))
         i += 2
     }
     Ok(out)
@@ -94,7 +94,7 @@ pure fn wasm_ir_get_num_float(obj json.JsonValue, key Text) Option[Float] {
     match obj.get_float(key) {
         Some(f) => Some(f)
         None => match obj.get_int(key) {
-            Some(n) => Some(n as Float)
+            Some(n) => Some(n.as(Float))
             None => None
         }
     }
@@ -562,7 +562,7 @@ pure fn wasm_ir_emit_ins_list(
                 } else {
                     b.push_op(OpMemoryGrow)
                 }
-                b.push_u8(0 as UInt8)
+                b.push_u8(0.as(UInt8))
             }
         }
         if count < 1073741824 {

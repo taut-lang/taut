@@ -122,13 +122,13 @@ fn test_compat_liskov_widening_and_breaking_negative_controls() {
     testing.assert_eq(rep_rem.new_symbols.len(), 1, "1 new symbol")
     testing.assert_eq(rep_rem.violations.len(), 2, "2 violations")
     testing.assert_eq(
-        rep_rem.violations[0].kind.tag() as Int,
-        ApiDiffKind.DkRemovedSymbol.tag() as Int,
+        rep_rem.violations[0].kind.tag().as(Int),
+        ApiDiffKind.DkRemovedSymbol.tag().as(Int),
         "removed-symbol"
     )
     testing.assert_eq(
-        rep_rem.violations[1].kind.tag() as Int,
-        ApiDiffKind.DkUnregisteredNewApi.tag() as Int,
+        rep_rem.violations[1].kind.tag().as(Int),
+        ApiDiffKind.DkUnregisteredNewApi.tag().as(Int),
         "unregistered-new-api"
     )
 
@@ -208,7 +208,7 @@ fn test_ast_extractor_on_taut_source_and_cli_parsing() {
     let cli = ApiCli.new()
     match cli.parse_config(["check", "--std", "std", "--api-dir", "api", "--require-next", "--json"]) {
         Ok(cfg) => {
-            testing.assert_eq(cfg.cmd.tag() as Int, ApiCliCmd.AcCheck.tag() as Int, "cmd check")
+            testing.assert_eq(cfg.cmd.tag().as(Int), ApiCliCmd.AcCheck.tag().as(Int), "cmd check")
             testing.assert_eq_text(cfg.std_dir, "std", "std_dir")
             testing.assert_eq_text(cfg.api_dir, "api", "api_dir")
             testing.assert_true(cfg.require_next, "require_next")
