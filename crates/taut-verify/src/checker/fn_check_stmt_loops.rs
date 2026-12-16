@@ -219,6 +219,9 @@ impl CheckerCtx {
                         self.check_unused_must_use_expr(&btail, &cur_fn.name, &body_types, btail.span);
                     }
                     self.fn_state.loop_stack.pop();
+                    // DEF-186: propagate any early `return` inside the `while` body to the enclosing
+                    // function so Phase-1 pure-summary inference never summarizes only the post-loop tail!
+                    *saw_return = *saw_return || body_saw_return;
 
                     // D-65: Speculatively seal records whose invariants were restored by the loop body.
                     if !block_always_diverges(body) {

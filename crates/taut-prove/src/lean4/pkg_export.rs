@@ -256,13 +256,17 @@ fn collect_pattern_type_refs(pat: &Pattern, out: &mut BTreeSet<String>) {
         Pattern::Variant { name, .. } => {
             if let Some((prefix, _)) = name.rsplit_once('.') {
                 let short = prefix.rsplit('.').next().unwrap_or(prefix);
-                out.insert(short.to_string());
+                if !short.is_empty() {
+                    out.insert(short.to_string());
+                }
             }
         }
         Pattern::VariantMulti { name, patterns, .. } => {
             if let Some((prefix, _)) = name.rsplit_once('.') {
                 let short = prefix.rsplit('.').next().unwrap_or(prefix);
-                out.insert(short.to_string());
+                if !short.is_empty() {
+                    out.insert(short.to_string());
+                }
             }
             for p in patterns {
                 collect_pattern_type_refs(p, out);
@@ -560,31 +564,34 @@ pub(super) fn collect_package_export_fns(
         }
     }
 
-    // 1b. Emit derived `@ffi.repr` unit-enum `.tag` helpers before user `impl` methods so
-    //     Lean 4 definitions always see `<Enum>_tag` before any user method delegating to `.tag()`.
-    let unit_enum_tag_names: BTreeSet<String> = program
-        .items
-        .iter()
-        .filter_map(|it| match it {
-            Item::Enum(en) if en.variants.iter().all(|v| v.fields.is_empty()) => {
-                let short = en.name.rsplit('.').next().unwrap_or(en.name.as_str());
-                Some(format!("{}_tag", sanitize_lean_ident_raw(short)))
-            }
-            _ => None,
-        })
-        .collect();
-    if !unit_enum_tag_names.is_empty() {
-        let mut tag_first = Vec::with_capacity(raw.len());
+    // 1b. Emit derived `@ffi.repr` unit-enum helpers (`<Enum>_tag`, `<Enum>_from_tag`,
+    //     `<Enum>_name`) before user `impl` methods/functions so Lean 4 definitions always see
+    //     them declared before any user function calling `.tag()`, `Enum.from_tag(...)`, or `.name()`
+    //     (`DEF-60`, `DEF-183`).
+    let mut unit_enum_synth_names: BTreeSet<String> = BTreeSet::new();
+    for it in &program.items {
+        if let Item::Enum(en) = it
+            && en.variants.iter().all(|v| v.fields.is_empty())
+        {
+            let short = en.name.rsplit('.').next().unwrap_or(en.name.as_str());
+            let stem = sanitize_lean_ident_raw(short);
+            unit_enum_synth_names.insert(format!("{}_tag", stem));
+            unit_enum_synth_names.insert(format!("{}_from_tag", stem));
+            unit_enum_synth_names.insert(format!("{}_name", stem));
+        }
+    }
+    if !unit_enum_synth_names.is_empty() {
+        let mut synth_first = Vec::with_capacity(raw.len());
         let mut others = Vec::with_capacity(raw.len());
         for f in raw {
-            if f.params.len() == 1 && unit_enum_tag_names.contains(&f.name) {
-                tag_first.push(f);
+            if f.params.len() == 1 && unit_enum_synth_names.contains(&f.name) {
+                synth_first.push(f);
             } else {
                 others.push(f);
             }
         }
-        tag_first.extend(others);
-        raw = tag_first;
+        synth_first.extend(others);
+        raw = synth_first;
     }
 
     // 2. Detect arity overloads AND same-(name, arity) cross-package collisions.
@@ -667,6 +674,36 @@ pub(super) fn build_repr_tag_fn_map(
         }
     }
     map
+}
+
+pub(super) fn build_repr_from_tag_fn_map(
+    program: &Program,
+    fn_keys: &[String],
+) -> BTreeMap<String, String> {
+    let key_set: BTreeSet<&str> = fn_keys.iter().map(String::as_str).collect();
+    let mut map = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Enum(en) = item
+            && en.variants.iter().all(|v| v.fields.is_empty())
+        {
+            let short = en.name.rsplit('.').next().unwrap_or(en.name.as_str());
+            let ft_key = format!("{}_from_tag", sanitize_lean_ident_raw(short));
+            if key_set.contains(ft_key.as_str()) {
+                map.insert(short.to_string(), ft_key.clone());
+                map.insert(en.name.clone(), ft_key);
+            }
+        }
+    }
+    map
+}
+
+pub(super) fn static_type_target_name(expr: &Expr) -> Option<&str> {
+    match &expr.kind {
+        ExprKind::Ident(s) => Some(s.as_str()),
+        ExprKind::Field { field, .. } => Some(field.as_str()),
+        ExprKind::GenericInst { expr: inner, .. } => static_type_target_name(inner),
+        _ => None,
+    }
 }
 
 pub(super) fn build_lifted_method_fn_map(
@@ -788,8 +825,7 @@ pub(super) fn is_supported_lean_builtin_method(
         "contains" | "count" | "union" => {
             argc == 1 && target_ty.is_none_or(|t| is_lean_set_like_type(t, layout))
         }
-        "empty"
-        | "wrapping_add"
+        "wrapping_add"
         | "wrapping_sub"
         | "wrapping_mul"
         | "read_u16_le"
@@ -798,11 +834,7 @@ pub(super) fn is_supported_lean_builtin_method(
         | "write_u16_le"
         | "write_u32_le"
         | "write_u64_le"
-        | "raw"
-        | "from_raw"
-        | "tag"
-        | "from_tag"
-        | "name" => true,
+        | "raw" => true,
         _ => false,
     }
 }
@@ -881,7 +913,25 @@ pub(super) fn render_lean_method_call(
             {
                 return format!("({} {})", sanitize_lean_ident(tag_fn), recv);
             }
+            if let Some(ty_name) = target_ty
+                && let Some(lifted) = ctx
+                    .lifted_method_fns
+                    .get(&(ty_name.to_string(), "tag".to_string()))
+            {
+                return format!("({} {})", sanitize_lean_ident(lifted), recv);
+            }
             format!("({}.tag)", recv)
+        }
+        "from_tag" if rargs.len() == 1 => {
+            let short_recv = recv.rsplit('.').next().unwrap_or(recv);
+            if let Some(ft_fn) = ctx
+                .repr_from_tag_fns
+                .get(recv)
+                .or_else(|| ctx.repr_from_tag_fns.get(short_recv))
+            {
+                return format!("({} {})", sanitize_lean_ident(ft_fn), rargs[0]);
+            }
+            format!("({}.from_tag {})", recv, rargs[0])
         }
         _ => {
             if let Some(ty_name) = target_ty
@@ -1402,6 +1452,7 @@ pub(super) fn resolve_match_scrutinee_enum(
             };
             if let Some(qn) = qname
                 && let Some((pfx, _)) = qn.rsplit_once('.')
+                && !pfx.is_empty()
             {
                 let short = pfx.rsplit('.').next().unwrap_or(pfx);
                 let sanitized = sanitize_lean_ident(short);
@@ -1447,30 +1498,46 @@ pub(super) fn resolve_match_scrutinee_enum(
     None
 }
 
-/// Qualifies an enum variant name to `EnumName.Variant` using `preferred_enum` first,
-/// falling back to a unique global owner in `enum_variant_sets`.
+/// Qualifies an enum variant name (including `D-76` target-typed `.Variant` shorthands)
+/// to `EnumName.Variant` using `preferred_enum` first, falling back to a unique global owner
+/// in `enum_variant_sets` (`DEF-141`, `DEF-183`).
 pub(super) fn qualify_lean_enum_variant(
     raw_name: &str,
     preferred_enum: Option<&str>,
     enum_variant_sets: &BTreeMap<String, BTreeSet<String>>,
 ) -> Option<String> {
-    if raw_name.contains('.') {
-        let parts: Vec<String> = raw_name.split('.').map(sanitize_lean_ident).collect();
+    let trimmed = raw_name.strip_prefix('.').unwrap_or(raw_name);
+    if let Some(mapped) = super::map_lean_ctor_name(trimmed) {
+        return Some(mapped.to_string());
+    }
+    if trimmed.contains('.') {
+        let segs: Vec<&str> = trimmed.split('.').filter(|s| !s.is_empty()).collect();
+        if segs.len() >= 2 {
+            let en_cand = sanitize_lean_ident(segs[segs.len() - 2]);
+            let v_cand = segs[segs.len() - 1];
+            if enum_variant_sets
+                .get(&en_cand)
+                .is_some_and(|vs| vs.contains(v_cand))
+            {
+                return Some(format!("{}.{}", en_cand, sanitize_lean_ident(v_cand)));
+            }
+        }
+        let parts: Vec<String> = segs.into_iter().map(sanitize_lean_ident).collect();
         return Some(parts.join("."));
     }
     if let Some(en) = preferred_enum
         && let Some(vs) = enum_variant_sets.get(en)
-        && vs.contains(raw_name)
+        && vs.contains(trimmed)
     {
-        return Some(format!("{}.{}", en, sanitize_lean_ident(raw_name)));
+        return Some(format!("{}.{}", en, sanitize_lean_ident(trimmed)));
     }
     let owners: Vec<&String> = enum_variant_sets
         .iter()
-        .filter(|(_, vs)| vs.contains(raw_name))
+        .filter(|(_, vs)| vs.contains(trimmed))
         .map(|(en, _)| en)
         .collect();
     if owners.len() == 1 {
-        return Some(format!("{}.{}", owners[0], sanitize_lean_ident(raw_name)));
+        return Some(format!("{}.{}", owners[0], sanitize_lean_ident(trimmed)));
     }
     None
 }

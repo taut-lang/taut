@@ -367,17 +367,23 @@ fn run_sliced_batch_group(
     let group_goal_strs: Vec<&str> = group_indices.iter().map(|&i| goals[i].as_str()).collect();
 
     // Union Cone-of-Influence slicing over this homogeneous group: strictly sound subset `Γ' ⊆ Γ`.
-    let mut sliced_premises = if base.premises.len() >= 2 {
-        slice::cone_of_influence_premises_for_goals(base, &group_goal_strs, uses_fp, fp_syms)
+    let coi = if base.premises.len() >= 2 {
+        slice::cone_of_influence_premises_for_goals_ex(base, &group_goal_strs, uses_fp, fp_syms)
     } else {
-        base.premises.clone()
+        slice::CoiSliceResult {
+            premises: base.premises.clone(),
+            weakened: false,
+            lossy_connected: false,
+        }
     };
+    let mut sliced_premises = coi.premises;
 
     // If all batched goals are quantifier-free, drop quantified premises from the fast batch
     // session (strictly sound by monotonicity); any goal needing quantifiers falls back cleanly.
     let all_qf = group_goal_strs
         .iter()
         .all(|g| !g.contains("(forall ") && !g.contains("(exists "));
+    let pre_qf_len = sliced_premises.len();
     if all_qf {
         sliced_premises.retain(|p| !p.contains("(forall ") && !p.contains("(exists "));
     }
@@ -388,7 +394,10 @@ fn run_sliced_batch_group(
         return;
     }
 
-    let dropped_any_premise = sliced_premises.len() < base.premises.len();
+    let dropped_quant = sliced_premises.len() < pre_qf_len;
+    let dropped_any_premise = coi.weakened
+        || dropped_quant
+        || sliced_premises.len() < base.premises.len();
     let mut sliced_base = base.clone();
     sliced_base.premises = sliced_premises;
     sliced_base.allow_concrete_probe = false;
@@ -417,10 +426,14 @@ fn run_sliced_batch_group(
 
     let mut hashes: Vec<String> = vec![String::new(); goals.len()];
     let mut todo: Vec<usize> = Vec::with_capacity(group_indices.len());
-    let accept_sat_directly =
-        !opts.fetch_model && !abstracted && (!dropped_any_premise || (base.speculative && !uses_fp));
-    let accept_unknown_directly =
-        base.speculative && !opts.fetch_model && !abstracted && !uses_fp;
+    let accept_sat_directly = !opts.fetch_model
+        && !abstracted
+        && (!dropped_any_premise || (base.speculative && !coi.lossy_connected && !dropped_quant));
+    let accept_unknown_directly = base.speculative
+        && !opts.fetch_model
+        && !abstracted
+        && !coi.lossy_connected
+        && !dropped_quant;
 
     // 1. Check VC cache for each goal before touching Z3.
     {

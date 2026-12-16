@@ -1028,12 +1028,16 @@ pub(in crate::smt) fn encode_pure_fn_with_aliases(
     let ret_sort = ret_sort_enum.as_str();
     let mut params_str = String::new();
     let mut float_vars = BTreeMap::new();
+    let mut param_bool_vars = BTreeSet::new();
     let mut fn_int_kinds = clone_active_int_var_kinds();
     let mut fn_elem_kinds = BTreeMap::new();
     for p in &f.params {
         let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
         if s_enum.is_float_like() || s_enum.is_ghost_view() {
             float_vars.insert(p.name.clone(), s_enum);
+        }
+        if s_enum == SmtSort::Bool {
+            param_bool_vars.insert(p.name.clone());
         }
         let p_smt = smt_ident(&p.name);
         fn_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, &p.name, &p_smt));
@@ -1057,17 +1061,19 @@ pub(in crate::smt) fn encode_pure_fn_with_aliases(
             .or(Some(SmtSort::Float64))
     };
     let subst = BTreeMap::new();
-    let body = with_active_int_var_kinds(&fn_int_kinds, || {
-        with_active_elem_int_kinds(&fn_elem_kinds, || {
-            encode_block_with_float_env_and_aliases(
-                &f.body,
-                &subst,
-                &float_vars,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-            )
+    let body = with_active_bool_vars(&param_bool_vars, || {
+        with_active_int_var_kinds(&fn_int_kinds, || {
+            with_active_elem_int_kinds(&fn_elem_kinds, || {
+                encode_block_with_float_env_and_aliases(
+                    &f.body,
+                    &subst,
+                    &float_vars,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                )
+            })
         })
     })?;
     Ok(format!(
@@ -1098,12 +1104,16 @@ pub(in crate::smt) fn encode_recursive_pure_fn_with_aliases(
     let mut param_decls = Vec::new();
     let mut param_names = Vec::new();
     let mut float_vars = BTreeMap::new();
+    let mut param_bool_vars = BTreeSet::new();
     let mut fn_int_kinds = clone_active_int_var_kinds();
     let mut fn_elem_kinds = BTreeMap::new();
     for p in &f.params {
         let s_enum = type_to_smt_sort_enum_with_aliases(&p.ty, type_aliases)?;
         if s_enum.is_float_like() || s_enum.is_ghost_view() {
             float_vars.insert(p.name.clone(), s_enum);
+        }
+        if s_enum == SmtSort::Bool {
+            param_bool_vars.insert(p.name.clone());
         }
         let p_smt = smt_ident(&p.name);
         fn_int_kinds.retain(|k, _| !smt_key_matches_var_or_ident(k, &p.name, &p_smt));
@@ -1139,17 +1149,19 @@ pub(in crate::smt) fn encode_recursive_pure_fn_with_aliases(
     for k in 1..=fuel {
         let mut subst = BTreeMap::new();
         subst.insert(format!("__fn__{}", f.name), format!("{}__{}", fname, k - 1));
-        let body = with_active_int_var_kinds(&fn_int_kinds, || {
-            with_active_elem_int_kinds(&fn_elem_kinds, || {
-                encode_block_with_float_env_and_aliases(
-                    &f.body,
-                    &subst,
-                    &float_vars,
-                    float_fns,
-                    fn_param_sorts,
-                    type_aliases,
-                    default_fp,
-                )
+        let body = with_active_bool_vars(&param_bool_vars, || {
+            with_active_int_var_kinds(&fn_int_kinds, || {
+                with_active_elem_int_kinds(&fn_elem_kinds, || {
+                    encode_block_with_float_env_and_aliases(
+                        &f.body,
+                        &subst,
+                        &float_vars,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                    )
+                })
             })
         })?;
         out.push_str(&format!(

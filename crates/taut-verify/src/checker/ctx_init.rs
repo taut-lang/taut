@@ -993,28 +993,17 @@ impl CheckerCtx {
                 if smt_pure_fns.contains_key(smt_key) {
                     continue;
                 }
-                let Some(resolved_ret) = f.ret_ty.as_ref().and_then(&resolve_scalar_smt_ty) else {
-                    continue;
-                };
-                let mut resolved_params = Vec::with_capacity(f.params.len());
-                let mut params_ok = true;
-                for p in &f.params {
-                    if let Some(pt) = resolve_scalar_smt_ty(&p.ty) {
-                        let mut p2 = p.clone();
-                        p2.ty = pt;
-                        resolved_params.push(p2);
-                    } else {
-                        params_ok = false;
-                        break;
-                    }
-                }
-                if !params_ok {
+                // Preserve original parameter/return types (including refined type aliases such as
+                // `Reg`, `Shift2`, `Positive`) so `auto_opaque::collect_param_domain_constraints`
+                // emits the complete refinement guard inside universally quantified contract axioms
+                // (`DEF-185`: erasing alias types to bare `Int` makes contract axioms vacuously UNSAT).
+                if f.ret_ty.as_ref().and_then(&resolve_scalar_smt_ty).is_none()
+                    || !f.params.iter().all(|p| resolve_scalar_smt_ty(&p.ty).is_some())
+                {
                     continue;
                 }
                 let mut f_inlined = (*f).clone();
                 f_inlined.name = smt_key.clone();
-                f_inlined.params = resolved_params;
-                f_inlined.ret_ty = Some(resolved_ret);
                 let param_bound: BTreeSet<String> =
                     f_inlined.params.iter().map(|p| p.name.clone()).collect();
                 inline_int_consts_in_block(&mut f_inlined.body, &consts, &param_bound);

@@ -699,3 +699,37 @@ pure fn id_int(x Int) Int { x }
         "R18 pure summary allocator MUST still prove valid `result == x` using fresh `__pure_summary_result_1`"
     );
 }
+
+#[test]
+fn def185_verify_candidate_ensures_rejects_vacuous_premises() {
+    let prog = taut_syntax::parse("pure fn inc(x Int) Int { x + 1 }\n").unwrap();
+    let Item::Fn(fdecl) = &prog.items[0] else { unreachable!() };
+    let tail_expr = fdecl.body.tail.as_deref().unwrap();
+    let ctx = CheckerCtx::new(&prog);
+    let env = crate::l0::L0Env::default();
+    let mut smt_vars = BTreeSet::new();
+    smt_vars.insert("x".into());
+
+    let p1 = taut_syntax::parse("fn p(x Int) Bool { x > 10 }").unwrap();
+    let p2 = taut_syntax::parse("fn p(x Int) Bool { x < 0 }").unwrap();
+    let Item::Fn(fp1) = &p1.items[0] else { unreachable!() };
+    let Item::Fn(fp2) = &p2.items[0] else { unreachable!() };
+    let smt_premises = vec![
+        (fp1.body.tail.as_deref().unwrap().clone(), BTreeMap::new()),
+        (fp2.body.tail.as_deref().unwrap().clone(), BTreeMap::new()),
+    ];
+
+    let bogus_cand = taut_syntax::parse("fn c(result Int, x Int) Bool { result < x }").unwrap();
+    let Item::Fn(bc) = &bogus_cand.items[0] else { unreachable!() };
+    assert!(
+        !ctx.verify_candidate_ensures_silent(
+            fdecl,
+            bc.body.tail.as_deref().unwrap(),
+            tail_expr,
+            &env,
+            &smt_vars,
+            &smt_premises,
+        ),
+        "DEF-185: vacuous contradictory premises must NEVER prove `result < x` in speculative summary inference"
+    );
+}

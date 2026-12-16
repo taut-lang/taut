@@ -232,6 +232,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     let empty_locals = BTreeMap::new();
     let fn_keys_preview: Vec<String> = fn_entries.iter().map(|e| e.key.clone()).collect();
     let repr_tag_fns = build_repr_tag_fn_map(program, &fn_keys_preview);
+    let repr_from_tag_fns = build_repr_from_tag_fn_map(program, &fn_keys_preview);
     let lifted_method_fns = build_lifted_method_fn_map(program, &fn_keys_preview);
     let record_field_types = build_record_field_type_map(program);
     let enum_variant_sets = build_enum_variant_sets(program);
@@ -242,6 +243,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         local_types: &empty_locals,
         record_field_types: &record_field_types,
         repr_tag_fns: &repr_tag_fns,
+        repr_from_tag_fns: &repr_from_tag_fns,
         lifted_method_fns: &lifted_method_fns,
         enum_variant_sets: &enum_variant_sets,
         ret_enum_hint: None,
@@ -304,6 +306,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 local_types: &ta_locals,
                 record_field_types: &record_field_types,
                 repr_tag_fns: &repr_tag_fns,
+                repr_from_tag_fns: &repr_from_tag_fns,
                 lifted_method_fns: &lifted_method_fns,
                 enum_variant_sets: &enum_variant_sets,
                 ret_enum_hint: None,
@@ -500,6 +503,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 local_types: &rec_locals,
                 record_field_types: &record_field_types,
                 repr_tag_fns: &repr_tag_fns,
+                repr_from_tag_fns: &repr_from_tag_fns,
                 lifted_method_fns: &lifted_method_fns,
                 enum_variant_sets: &enum_variant_sets,
                 ret_enum_hint: None,
@@ -585,6 +589,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             local_types: &fn_local_types,
             record_field_types: &record_field_types,
             repr_tag_fns: &repr_tag_fns,
+            repr_from_tag_fns: &repr_from_tag_fns,
             lifted_method_fns: &lifted_method_fns,
         };
         let mut deps = BTreeSet::new();
@@ -616,6 +621,24 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         }
     }
 
+    // Retain ONLY emitted defs in method/tag/from_tag dispatch tables so rendered defs & theorems
+    // can never emit a dangling reference to a skipped helper (`DEF-183`).
+    let emitted_repr_tag_fns: BTreeMap<String, String> = repr_tag_fns
+        .iter()
+        .filter(|(_, k)| fn_index.get(*k).is_some_and(|&di| can_emit_def[di]))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let emitted_repr_from_tag_fns: BTreeMap<String, String> = repr_from_tag_fns
+        .iter()
+        .filter(|(_, k)| fn_index.get(*k).is_some_and(|&di| can_emit_def[di]))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let emitted_lifted_method_fns: BTreeMap<(String, String), String> = lifted_method_fns
+        .iter()
+        .filter(|(_, k)| fn_index.get(*k).is_some_and(|&di| can_emit_def[di]))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
     let fn_edges: Vec<Vec<usize>> = (0..fn_list.len())
         .map(|i| {
             if !can_emit_def[i] {
@@ -635,7 +658,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         let f = fn_list[fidx];
         let fn_key = &fn_keys[fidx];
         let fname = sanitize_lean_ident(fn_key);
-        let fn_local_types = build_fn_local_types(f, &record_field_types, &repr_tag_fns);
+        let fn_local_types = build_fn_local_types(f, &record_field_types, &emitted_repr_tag_fns);
         let ret_enum_hint = extract_ret_enum_hint(f.ret_ty.as_ref(), &enum_variant_sets);
         let render_ctx = LeanRenderCtx {
             overloaded: &overloaded_names,
@@ -643,8 +666,9 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             layout: Some(&layout),
             local_types: &fn_local_types,
             record_field_types: &record_field_types,
-            repr_tag_fns: &repr_tag_fns,
-            lifted_method_fns: &lifted_method_fns,
+            repr_tag_fns: &emitted_repr_tag_fns,
+            repr_from_tag_fns: &emitted_repr_from_tag_fns,
+            lifted_method_fns: &emitted_lifted_method_fns,
             enum_variant_sets: &enum_variant_sets,
             ret_enum_hint: ret_enum_hint.as_deref(),
         };
@@ -743,16 +767,46 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             continue;
         }
 
-        let fn_post_local_types = build_fn_post_local_types(f, &record_field_types, &repr_tag_fns);
+        let fn_post_local_types =
+            build_fn_post_local_types(f, &record_field_types, &emitted_repr_tag_fns);
         let post_render_ctx = LeanRenderCtx {
             local_types: &fn_post_local_types,
             ..render_ctx
+        };
+        let mut spec_locals: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+        spec_locals.insert("result".to_string());
+        spec_locals.insert(fn_key.clone());
+        let spec_dctx = CallDepCtx {
+            known_globals: &known_globals,
+            overloaded: &overloaded_names,
+            layout: Some(&layout),
+            local_types: &fn_post_local_types,
+            record_field_types: &record_field_types,
+            repr_tag_fns: &repr_tag_fns,
+            repr_from_tag_fns: &repr_from_tag_fns,
+            lifted_method_fns: &lifted_method_fns,
         };
         let mut fn_verified_ensures: Vec<(String, &Expr)> = Vec::new();
         for (eidx, ens) in f.ensures.iter().enumerate() {
             if !emitted_def && expr_mentions_ident(ens, "result") && !is_lemma {
                 lean.push_str(&format!(
                     "-- Imperative/loop obligation `{}::ensures_{}` verified by Taut L0/L1 Hoare verifier (not exported as unconstrained result theorem)\n\n",
+                    f.name, eidx
+                ));
+                continue;
+            }
+            let mut spec_deps = BTreeSet::new();
+            let reqs_ok = f
+                .requires
+                .iter()
+                .all(|r| collect_expr_call_deps(r, &spec_dctx, &spec_locals, &mut spec_deps));
+            let ens_ok = collect_expr_call_deps(ens, &spec_dctx, &spec_locals, &mut spec_deps);
+            let callees_emitted = spec_deps
+                .iter()
+                .all(|dep| fn_index.get(dep).is_some_and(|&di| can_emit_def[di]));
+            if !reqs_ok || !ens_ok || !callees_emitted {
+                lean.push_str(&format!(
+                    "-- Obligation `{}::ensures_{}` references an unexported pure callee/method (skipped fail-closed; verified by Taut L0/L1)\n\n",
                     f.name, eidx
                 ));
                 continue;
@@ -1148,6 +1202,7 @@ pub(super) fn export_verify_lean_bridge_spec(
         .collect();
 
     let repr_tag_fns = build_repr_tag_fn_map(program, &fn_keys);
+    let repr_from_tag_fns = build_repr_from_tag_fn_map(program, &fn_keys);
     let lifted_method_fns = build_lifted_method_fn_map(program, &fn_keys);
     let record_field_types = build_record_field_type_map(program);
 
@@ -1183,6 +1238,7 @@ pub(super) fn export_verify_lean_bridge_spec(
             local_types: &fn_local_types,
             record_field_types: &record_field_types,
             repr_tag_fns: &repr_tag_fns,
+            repr_from_tag_fns: &repr_from_tag_fns,
             lifted_method_fns: &lifted_method_fns,
         };
         let mut deps = BTreeSet::new();
@@ -1327,6 +1383,7 @@ pub(super) fn export_verify_lean_bridge_spec(
         local_types: &empty_bridge_locals,
         record_field_types: &record_field_types,
         repr_tag_fns: &repr_tag_fns,
+        repr_from_tag_fns: &repr_from_tag_fns,
         lifted_method_fns: &lifted_method_fns,
         enum_variant_sets: &bridge_enum_variant_sets,
         ret_enum_hint: None,
@@ -1387,6 +1444,7 @@ pub(super) fn export_verify_lean_bridge_spec(
                 local_types: &ta_locals,
                 record_field_types: &record_field_types,
                 repr_tag_fns: &repr_tag_fns,
+                repr_from_tag_fns: &repr_from_tag_fns,
                 lifted_method_fns: &lifted_method_fns,
                 enum_variant_sets: &bridge_enum_variant_sets,
                 ret_enum_hint: None,
@@ -1581,6 +1639,34 @@ pub(super) fn export_verify_lean_bridge_spec(
         .collect();
     let fn_order = topo_sort_indices(fn_list.len(), &fn_edges);
 
+    let emitted_repr_tag_fns: BTreeMap<String, String> = repr_tag_fns
+        .iter()
+        .filter(|(_, k)| {
+            fn_index
+                .get(*k)
+                .is_some_and(|&di| cone_indices.contains(&di) && can_emit_def[di])
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let emitted_repr_from_tag_fns: BTreeMap<String, String> = repr_from_tag_fns
+        .iter()
+        .filter(|(_, k)| {
+            fn_index
+                .get(*k)
+                .is_some_and(|&di| cone_indices.contains(&di) && can_emit_def[di])
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    let emitted_lifted_method_fns: BTreeMap<(String, String), String> = lifted_method_fns
+        .iter()
+        .filter(|(_, k)| {
+            fn_index
+                .get(*k)
+                .is_some_and(|&di| cone_indices.contains(&di) && can_emit_def[di])
+        })
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+
     for &fidx in &fn_order {
         if !cone_indices.contains(&fidx) || !can_emit_def[fidx] {
             continue;
@@ -1605,7 +1691,7 @@ pub(super) fn export_verify_lean_bridge_spec(
                 render_lean_type_erased(&p.ty, &refined_aliases)
             )
         }));
-        let fn_local_types = build_fn_local_types(f, &record_field_types, &repr_tag_fns);
+        let fn_local_types = build_fn_local_types(f, &record_field_types, &emitted_repr_tag_fns);
         let ret_enum_hint = extract_ret_enum_hint(f.ret_ty.as_ref(), &bridge_enum_variant_sets);
         let bridge_render_ctx = LeanRenderCtx {
             overloaded: &overloaded_names,
@@ -1613,8 +1699,9 @@ pub(super) fn export_verify_lean_bridge_spec(
             layout: Some(&layout),
             local_types: &fn_local_types,
             record_field_types: &record_field_types,
-            repr_tag_fns: &repr_tag_fns,
-            lifted_method_fns: &lifted_method_fns,
+            repr_tag_fns: &emitted_repr_tag_fns,
+            repr_from_tag_fns: &emitted_repr_from_tag_fns,
+            lifted_method_fns: &emitted_lifted_method_fns,
             enum_variant_sets: &bridge_enum_variant_sets,
             ret_enum_hint: ret_enum_hint.as_deref(),
         };
@@ -1688,9 +1775,10 @@ pub(super) fn export_verify_lean_bridge_spec(
         let combined_prop_name = format!("{}_ensures", raw_stem);
 
         if emitted_def && !has_unsafe_or_extern_dep && !f.ensures.is_empty() {
-            let fn_local_types = build_fn_local_types(f, &record_field_types, &repr_tag_fns);
+            let fn_local_types =
+                build_fn_local_types(f, &record_field_types, &emitted_repr_tag_fns);
             let fn_post_local_types =
-                build_fn_post_local_types(f, &record_field_types, &repr_tag_fns);
+                build_fn_post_local_types(f, &record_field_types, &emitted_repr_tag_fns);
             let ret_enum_hint =
                 extract_ret_enum_hint(f.ret_ty.as_ref(), &bridge_enum_variant_sets);
             let bridge_render_ctx = LeanRenderCtx {
@@ -1699,8 +1787,9 @@ pub(super) fn export_verify_lean_bridge_spec(
                 layout: Some(&layout),
                 local_types: &fn_local_types,
                 record_field_types: &record_field_types,
-                repr_tag_fns: &repr_tag_fns,
-                lifted_method_fns: &lifted_method_fns,
+                repr_tag_fns: &emitted_repr_tag_fns,
+                repr_from_tag_fns: &emitted_repr_from_tag_fns,
+                lifted_method_fns: &emitted_lifted_method_fns,
                 enum_variant_sets: &bridge_enum_variant_sets,
                 ret_enum_hint: ret_enum_hint.as_deref(),
             };

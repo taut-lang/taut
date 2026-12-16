@@ -462,17 +462,211 @@ fn extract_non_recursive_def_lhs(
     Some(lhs.to_string())
 }
 
+/// Splits a single parenthesized SMT-LIB2 S-expression `(a b c ...)` into its top-level raw
+/// substring elements `[a, b, c, ...]`. Returns `None` if `expr` is not a balanced parenthesized
+/// S-expression.
+fn split_top_level_sexp(expr: &str) -> Option<Vec<&str>> {
+    let s = expr.trim();
+    let bytes = s.as_bytes();
+    if bytes.len() < 2 || bytes[0] != b'(' || *bytes.last()? != b')' {
+        return None;
+    }
+    let mut parts = Vec::new();
+    let mut i = 1usize;
+    let end = bytes.len() - 1;
+    while i < end {
+        while i < end && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r') {
+            i += 1;
+        }
+        if i >= end {
+            break;
+        }
+        let start = i;
+        if bytes[i] == b'(' {
+            let mut depth = 0usize;
+            while i < end {
+                match bytes[i] {
+                    b'"' => {
+                        i += 1;
+                        let mut closed = false;
+                        while i < end {
+                            if bytes[i] == b'"' {
+                                if i + 1 < end && bytes[i + 1] == b'"' {
+                                    i += 2;
+                                } else {
+                                    i += 1;
+                                    closed = true;
+                                    break;
+                                }
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        if !closed {
+                            return None;
+                        }
+                    }
+                    b'|' => {
+                        i += 1;
+                        let mut closed = false;
+                        while i < end {
+                            if bytes[i] == b'|' {
+                                i += 1;
+                                closed = true;
+                                break;
+                            }
+                            i += 1;
+                        }
+                        if !closed {
+                            return None;
+                        }
+                    }
+                    b'(' => {
+                        depth += 1;
+                        i += 1;
+                    }
+                    b')' => {
+                        depth = depth.saturating_sub(1);
+                        i += 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => i += 1,
+                }
+            }
+            if depth != 0 {
+                return None;
+            }
+        } else if bytes[i] == b'"' {
+            i += 1;
+            let mut closed = false;
+            while i < end {
+                if bytes[i] == b'"' {
+                    if i + 1 < end && bytes[i + 1] == b'"' {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return None;
+            }
+        } else if bytes[i] == b'|' {
+            i += 1;
+            let mut closed = false;
+            while i < end {
+                if bytes[i] == b'|' {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return None;
+            }
+        } else if bytes[i] == b')' {
+            return None;
+        } else {
+            while i < end
+                && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'(' | b')' | b'"' | b'|')
+            {
+                i += 1;
+            }
+        }
+        parts.push(&s[start..i]);
+    }
+    Some(parts)
+}
+
+fn collect_non_fp_ite_leaves<'a>(
+    expr: &'a str,
+    fp_syms: &BTreeSet<String>,
+    out: &mut Vec<&'a str>,
+    max_leaves: usize,
+) -> bool {
+    if !SmtQuery::smt_expr_uses_fp(expr, fp_syms) {
+        if !out.contains(&expr) {
+            if out.len() >= max_leaves {
+                return false;
+            }
+            out.push(expr);
+        }
+        return true;
+    }
+    let Some(parts) = split_top_level_sexp(expr) else {
+        return false;
+    };
+    if parts.len() == 4 && parts[0] == "ite" {
+        collect_non_fp_ite_leaves(parts[2], fp_syms, out, max_leaves)
+            && collect_non_fp_ite_leaves(parts[3], fp_syms, out, max_leaves)
+    } else {
+        false
+    }
+}
+
+/// Sound first-order over-approximation for non-FP variables assigned under an IEEE-754 FP guard:
+/// `(= x (ite fp_cond t e))` implies `(or (= x t) (= x e))` unconditionally for every `fp_cond`.
+/// Preserving this linear disjunction during `drop_fp` COI slicing lets pure-integer invariants
+/// (e.g. `piv_row` in `std.math.linalg::lu_solve`) discharge directly in `QF_LIA` instead of
+/// dragging IEEE-754 `to_fp`/`fp.gt` bit-blasting into Z3 (`DEF-184`).
+fn abstract_fp_guarded_non_fp_eq(expr: &str, fp_syms: &BTreeSet<String>) -> Option<String> {
+    let parts = split_top_level_sexp(expr)?;
+    if parts.len() != 3 || parts[0] != "=" {
+        return None;
+    }
+    let lhs = parts[1];
+    let rhs = parts[2];
+    if SmtQuery::smt_expr_uses_fp(lhs, fp_syms) {
+        return None;
+    }
+    let mut leaves = Vec::new();
+    if !collect_non_fp_ite_leaves(rhs, fp_syms, &mut leaves, 16) || leaves.is_empty() {
+        return None;
+    }
+    if leaves.len() == 1 {
+        Some(format!("(= {} {})", lhs, leaves[0]))
+    } else {
+        let disjs: Vec<String> = leaves
+            .into_iter()
+            .map(|l| format!("(= {} {})", lhs, l))
+            .collect();
+        Some(format!("(or {})", disjs.join(" ")))
+    }
+}
+
+/// Result of Cone-of-Influence (COI) premise slicing.
+pub(super) struct CoiSliceResult {
+    /// Soundly retained (or over-approximated) premises reachable from `goals`.
+    pub premises: Vec<String>,
+    /// `true` if any premise was dropped or over-approximated relative to `query.premises`.
+    pub weakened: bool,
+    /// `true` if any dropped or over-approximated premise (FP drop, FP-ITE abstraction, or
+    /// non-LIA dead `__len__` elimination) actually touches a symbol in the goal's COI closure
+    /// (or is a 0-symbol constant FP premise). When `false`, the retained `premises` form the
+    /// exact symbol-connected component of `goals` even when `drop_fp` was enabled!
+    pub lossy_connected: bool,
+}
+
 /// Computes the transitive Cone-of-Influence (COI) subset of `query.premises` reachable from
 /// `goals` via shared free non-builtin SMT symbols (plus transitive pure-fn callees).
 /// Always retains 0-symbol constant premises (e.g., `false`, `(= 1 2)`) so constant
-/// contradictions are never dropped, and eliminates dead pure definitions `(= dead_var rhs)`
-/// whose LHS appears nowhere in `goals` or any other premise.
-pub(super) fn cone_of_influence_premises_for_goals(
+/// contradictions are never dropped, eliminates dead pure definitions `(= dead_var rhs)`
+/// whose LHS appears nowhere in `goals` or any other premise, and soundly over-approximates
+/// FP-guarded `(= non_fp_var (ite fp_cond t e))` assignments to `(or (= non_fp_var t) (= non_fp_var e))`
+/// when `drop_fp` is true.
+pub(super) fn cone_of_influence_premises_for_goals_ex(
     query: &SmtQuery,
     goals: &[&str],
     drop_fp: bool,
     fp_syms: &BTreeSet<String>,
-) -> Vec<String> {
+) -> CoiSliceResult {
     let mut declared_user_syms: BTreeSet<String> = BTreeSet::new();
     for k in query.vars.keys() {
         declared_user_syms.insert(smt_ident(k));
@@ -492,26 +686,42 @@ pub(super) fn cone_of_influence_premises_for_goals(
     let mut expanded_fns = BTreeSet::new();
     expand_pure_fn_symbols(query, &mut relevant, &mut expanded_fns);
 
+    let mut eff_premises: Vec<Cow<'_, str>> = Vec::with_capacity(query.premises.len());
     let mut cand_toks: Vec<Option<Vec<String>>> = Vec::with_capacity(query.premises.len());
     let mut def_lhs: Vec<Option<String>> = Vec::with_capacity(query.premises.len());
     let mut included = vec![false; query.premises.len()];
     let mut dead_def = vec![false; query.premises.len()];
+    let mut fp_abstracted = vec![false; query.premises.len()];
+    let mut fp_dropped_indices: Vec<usize> = Vec::new();
+    let mut non_lia_len_dropped: Vec<usize> = Vec::new();
+    let mut abstracted_any = false;
     let mut sym_ref_count: BTreeMap<String, usize> = BTreeMap::new();
     for s in &goal_syms {
         *sym_ref_count.entry(s.clone()).or_insert(0) += 1;
     }
 
     for (i, p) in query.premises.iter().enumerate() {
-        if drop_fp && SmtQuery::smt_expr_uses_fp(p, fp_syms) {
-            cand_toks.push(None);
-            def_lhs.push(None);
-            continue;
-        }
+        let eff_p: Cow<'_, str> = if drop_fp && SmtQuery::smt_expr_uses_fp(p, fp_syms) {
+            if let Some(abs_p) = abstract_fp_guarded_non_fp_eq(p, fp_syms) {
+                abstracted_any = true;
+                fp_abstracted[i] = true;
+                Cow::Owned(abs_p)
+            } else {
+                fp_dropped_indices.push(i);
+                eff_premises.push(Cow::Borrowed(p.as_str()));
+                cand_toks.push(None);
+                def_lhs.push(None);
+                continue;
+            }
+        } else {
+            Cow::Borrowed(p.as_str())
+        };
         let mut syms = BTreeSet::new();
-        collect_free_coi_symbols(p, &declared_user_syms, &mut syms);
+        collect_free_coi_symbols(eff_p.as_ref(), &declared_user_syms, &mut syms);
         if syms.is_empty() {
             // Preserve 0-symbol constant premises (e.g. `false`, `(= 0 1)`).
             included[i] = true;
+            eff_premises.push(eff_p);
             cand_toks.push(None);
             def_lhs.push(None);
             continue;
@@ -519,13 +729,23 @@ pub(super) fn cone_of_influence_premises_for_goals(
         for s in &syms {
             *sym_ref_count.entry(s.clone()).or_insert(0) += 1;
         }
-        def_lhs.push(extract_non_recursive_def_lhs(p, &declared_user_syms));
+        def_lhs.push(extract_non_recursive_def_lhs(
+            eff_p.as_ref(),
+            &declared_user_syms,
+        ));
+        eff_premises.push(eff_p);
         cand_toks.push(Some(syms.into_iter().collect()));
     }
 
     // Iteratively eliminate dead pure definitions `(= lhs rhs)` where `lhs` is referenced ONLY
     // in that single defining equality (ref_count == 1) and nowhere in goals or other premises.
-    // Note: keep `__len__*` symbols as non-dead because `render_smtlib` adds implicit bounds on them.
+    // Note: keep linear `__len__*` definitions in exact mode because `render_smtlib` adds implicit
+    // `(>= __len__* 0)` bounds; however:
+    // - `(= __len__dst __len__src)` aliases add no new bound when `__len__dst` is dead (since
+    //   `__len__src` already carries `(>= __len__src 0)`), and
+    // - in `drop_fp` fast-path mode (which fails back to the full query on non-`unsat`), dead
+    //   nonlinear/non-LIA `__len__*` defs such as `(= __len__a (* n n))` are dropped so purely
+    //   linear goals stay in `QF_LIA` instead of escalating to `QF_NIA`.
     loop {
         let mut eliminated = false;
         for i in 0..query.premises.len() {
@@ -535,20 +755,36 @@ pub(super) fn cone_of_influence_premises_for_goals(
             let Some(ref lhs) = def_lhs[i] else {
                 continue;
             };
-            if lhs.starts_with("__len__") {
+            if sym_ref_count.get(lhs).copied().unwrap_or(0) != 1 {
                 continue;
             }
-            if sym_ref_count.get(lhs).copied().unwrap_or(0) == 1 {
-                dead_def[i] = true;
-                if let Some(ref syms) = cand_toks[i] {
-                    for s in syms {
-                        if let Some(c) = sym_ref_count.get_mut(s) {
-                            *c = c.saturating_sub(1);
-                        }
+            if lhs.starts_with("__len__") {
+                let is_len_alias = split_top_level_sexp(eff_premises[i].as_ref())
+                    .map(|parts| {
+                        parts.len() == 3
+                            && parts[0] == "="
+                            && parts[2].trim().starts_with("__len__")
+                    })
+                    .unwrap_or(false);
+                let drop_non_lia_len =
+                    drop_fp && classify_smt_logic(&[eff_premises[i].as_ref()]) != "QF_LIA";
+                if !is_len_alias && !drop_non_lia_len {
+                    continue;
+                }
+                if drop_non_lia_len {
+                    abstracted_any = true;
+                    non_lia_len_dropped.push(i);
+                }
+            }
+            dead_def[i] = true;
+            if let Some(ref syms) = cand_toks[i] {
+                for s in syms {
+                    if let Some(c) = sym_ref_count.get_mut(s) {
+                        *c = c.saturating_sub(1);
                     }
                 }
-                eliminated = true;
             }
+            eliminated = true;
         }
         if !eliminated {
             break;
@@ -578,12 +814,52 @@ pub(super) fn cone_of_influence_premises_for_goals(
         }
     }
 
-    query
-        .premises
+    let mut lossy_connected = fp_abstracted
         .iter()
         .enumerate()
-        .filter_map(|(i, p)| included[i].then(|| p.clone()))
-        .collect()
+        .any(|(i, &abs)| abs && included[i]);
+    if !lossy_connected && !fp_dropped_indices.is_empty() {
+        let mut syms = BTreeSet::new();
+        for i in fp_dropped_indices {
+            syms.clear();
+            collect_free_coi_symbols(&query.premises[i], &declared_user_syms, &mut syms);
+            if syms.is_empty() || syms.iter().any(|t| relevant.contains(t)) {
+                lossy_connected = true;
+                break;
+            }
+        }
+    }
+    if !lossy_connected && !non_lia_len_dropped.is_empty() {
+        for i in non_lia_len_dropped {
+            if let Some(ref syms) = cand_toks[i]
+                && syms.iter().any(|t| relevant.contains(t))
+            {
+                lossy_connected = true;
+                break;
+            }
+        }
+    }
+
+    let out: Vec<String> = eff_premises
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, p)| included[i].then(|| p.into_owned()))
+        .collect();
+    let weakened = abstracted_any || out.len() < query.premises.len();
+    CoiSliceResult {
+        premises: out,
+        weakened,
+        lossy_connected,
+    }
+}
+
+pub(super) fn cone_of_influence_premises_for_goals(
+    query: &SmtQuery,
+    goals: &[&str],
+    drop_fp: bool,
+    fp_syms: &BTreeSet<String>,
+) -> Vec<String> {
+    cone_of_influence_premises_for_goals_ex(query, goals, drop_fp, fp_syms).premises
 }
 
 #[derive(Default)]
@@ -970,6 +1246,93 @@ mod tests {
             !sliced.iter().any(|p| p.contains("half")),
             "dead definition `(= half (div count 2))` must be pruned even though `count` is live: {:?}",
             sliced
+        );
+    }
+
+    #[test]
+    fn coi_abstracts_fp_guarded_non_fp_ite_to_pure_qf_lia() {
+        // Regression for DEF-184 (`std.math.linalg::lu_solve` `piv_row` inductive step):
+        // FP-guarded `(= piv_row (ite (fp.gt v piv_abs_prev) r piv_row_prev))` must abstract to
+        // `(or (= piv_row r) (= piv_row piv_row_prev))` so COI drops IEEE-754 `to_fp`/`fp.gt`
+        // + nonlinear `(* n n)` and discharges in pure `QF_LIA`.
+        let mut q = SmtQuery::new(BTreeMap::new());
+        q.declare_int("col");
+        q.declare_int("n");
+        q.declare_int("r_prev");
+        q.declare_int("r");
+        q.declare_int("piv_row_prev");
+        q.declare_int("piv_row");
+        q.declare_int("__len__a");
+        q.declare_f64("v");
+        q.declare_f64("piv_abs_prev");
+        q.declare_f64("piv_abs");
+        q.premises.push("(= __len__a (* n n))".into());
+        q.premises.push("(>= col 0)".into());
+        q.premises.push("(< col n)".into());
+        q.premises.push("(and (>= r_prev (+ col 1)) (< r_prev n))".into());
+        q.premises.push("(and (>= piv_row_prev col) (< piv_row_prev n))".into());
+        q.premises
+            .push("(= v ((_ to_fp 11 53) RNE (to_real (* r_prev n))))".into());
+        q.premises
+            .push("(= piv_abs (ite (fp.gt v piv_abs_prev) v piv_abs_prev))".into());
+        q.premises
+            .push("(= piv_row (ite (fp.gt v piv_abs_prev) r_prev piv_row_prev))".into());
+        q.premises.push("(= r (+ r_prev 1))".into());
+        q.goal = "(and (>= r (+ col 1)) (<= r n) (>= piv_row col) (< piv_row n))".into();
+
+        let fp_syms = q.collect_fp_symbols();
+        let coi = cone_of_influence_premises_for_goals_ex(&q, &[&q.goal], true, &fp_syms);
+        assert!(coi.weakened);
+        assert!(coi.lossy_connected);
+        let sliced = coi.premises;
+        assert!(
+            sliced.iter().any(|p| p == "(or (= piv_row r_prev) (= piv_row piv_row_prev))"),
+            "expected abstracted disjunction for piv_row, got {:?}",
+            sliced
+        );
+        assert!(
+            !sliced.iter().any(|p| p.contains("fp.") || p.contains("to_fp") || p.contains("(* ")),
+            "expected zero FP/NIA premises after COI abstraction, got {:?}",
+            sliced
+        );
+        let mut fast = q.clone();
+        fast.premises = sliced;
+        let smt = fast.render_smtlib().expect("render abstracted QF_LIA script");
+        assert!(
+            smt.starts_with("(set-logic QF_LIA)\n"),
+            "expected pure QF_LIA logic for lu_solve piv_row step, got:\n{}",
+            smt
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        assert_eq!(q.solve(), SmtOutcome::Proved);
+
+        // A goal completely disconnected from FP premises (`ndig` vs `d * scale`) MUST report
+        // `lossy_connected == false` so speculative checks skip redundant full-FP Z3 fallback.
+        let mut disconn = SmtQuery::new(BTreeMap::new());
+        disconn.declare_f64("d");
+        disconn.declare_f64("scale");
+        disconn.declare_int("sig");
+        disconn.declare_int("prec");
+        disconn.declare_int("ndig");
+        disconn.premises.push(
+            "(= sig (bv2nat ((_ fp.to_ubv 64) RTZ (fp.mul RNE d scale))))".into(),
+        );
+        disconn.premises.push("(= ndig prec)".into());
+        disconn.goal = "(>= ndig 0)".into();
+        let disconn_fp = disconn.collect_fp_symbols();
+        let disconn_coi =
+            cone_of_influence_premises_for_goals_ex(&disconn, &[&disconn.goal], true, &disconn_fp);
+        assert!(disconn_coi.weakened);
+        assert!(!disconn_coi.lossy_connected);
+        assert_eq!(disconn_coi.premises, vec!["(= ndig prec)".to_string()]);
+
+        // Edge cases for `split_top_level_sexp`: unbalanced `)` must return `None` without hanging,
+        // and SMT-LIB2 `|...|` quoted symbols containing `)` or `"` must balance cleanly.
+        assert_eq!(split_top_level_sexp("(a ) b)"), None);
+        assert_eq!(split_top_level_sexp("(a |unclosed)"), None);
+        assert_eq!(
+            split_top_level_sexp("(= |a)b| (ite c |x\"y| z))"),
+            Some(vec!["=", "|a)b|", "(ite c |x\"y| z)"])
         );
     }
 }

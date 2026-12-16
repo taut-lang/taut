@@ -40,4 +40,38 @@ impl SmtQuery {
         }
         outcome == SmtOutcome::Proved
     }
+
+    /// Checks whether `self.premises` (either directly or together with Stage-1 auto-opaque
+    /// contract axioms, or under exact `QF_BV` when applicable) are vacuously unsatisfiable.
+    /// Used by speculative pure-summary inference (`DEF-185`) so a contradictory premise set can
+    /// NEVER vacuously prove false relational postconditions like `result < param`.
+    pub fn check_premises_unsat_any_stage(&self) -> bool {
+        if self.check_premises_unsat() {
+            return true;
+        }
+        let (summary_opaque, _) = self.collect_auto_opaque_candidates();
+        if !summary_opaque.is_empty() {
+            let mut q_ao = self.clone();
+            q_ao.auto_opaque_fns = summary_opaque;
+            if q_ao.check_premises_unsat() {
+                return true;
+            }
+        }
+        if self.premises.iter().any(|p| p.contains("int2bv")) || bv::query_prefers_qfbv(self) {
+            let mut q_bv = self.clone();
+            q_bv.goal = "false".to_string();
+            q_bv.raw_goal = Some((
+                Expr::new(ExprKind::Bool(false), Span::default()),
+                BTreeMap::new(),
+            ));
+            q_bv.need_model = false;
+            q_bv.allow_concrete_probe = false;
+            q_bv.speculative = true;
+            q_bv.rlimit = q_bv.rlimit.min(100_000);
+            if bv::try_solve_exact_qfbv(&q_bv) == Some(SmtOutcome::Proved) {
+                return true;
+            }
+        }
+        false
+    }
 }

@@ -63,15 +63,44 @@ fn assert_var_abs_le(var: &ShrinkVar, bound: i128) -> Option<String> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn is_pinned_const_in_script(script: &str, smt_sym: &str, is_bv64: bool) -> bool {
+    let prefix = format!("(assert (= {} ", smt_sym);
+    for line in script.lines() {
+        let Some(rest) = line.trim().strip_prefix(&prefix) else {
+            continue;
+        };
+        let Some(rhs) = rest.strip_suffix("))") else {
+            continue;
+        };
+        let rhs = rhs.trim();
+        if is_bv64 {
+            if rhs.starts_with("#x") || rhs.starts_with("#b") {
+                return true;
+            }
+        } else if rhs.bytes().all(|b| b.is_ascii_digit())
+            || rhs
+                .strip_prefix("(- ")
+                .and_then(|s| s.strip_suffix(')'))
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn collect_shrink_vars(
     script: &str,
     vars: &BTreeMap<String, SmtSort>,
     model: &BTreeMap<String, String>,
 ) -> Vec<ShrinkVar> {
+    let is_qfbv_large = vars.len() > 16 && script.contains("(set-logic QF_BV)");
+    let max_vars = if is_qfbv_large { 4 } else { MAX_SHRINK_VARS };
     let mut out = Vec::new();
     let mut seen_syms = BTreeSet::new();
     for (k, v_str) in model {
-        if out.len() >= MAX_SHRINK_VARS {
+        if out.len() >= max_vars {
             break;
         }
         if v_str.parse::<i128>().is_err() {
@@ -102,6 +131,9 @@ fn collect_shrink_vars(
         } else {
             continue;
         };
+        if is_pinned_const_in_script(script, &smt_sym, is_bv64) {
+            continue;
+        }
         out.push(ShrinkVar {
             model_key: k.clone(),
             smt_sym,
