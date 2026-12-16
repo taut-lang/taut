@@ -538,17 +538,14 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
 
     pub(super) fn emit_ensure_unique_cstruct_or_stack(&mut self, obj: Value) -> Value {
         let rc = self.builder.ins().load(types::I64, MemFlags::new(), obj, 0);
-        let one = self.builder.ins().iconst(types::I64, 1);
-        let is_shared = self
-            .builder
-            .ins()
-            .icmp(IntCC::SignedGreaterThan, rc, one);
+        let neg2 = self.builder.ins().iconst(types::I64, -2);
+        let is_heap = self.builder.ins().icmp(IntCC::NotEqual, rc, neg2);
         let cow_blk = self.builder.create_block();
         let done_blk = self.builder.create_block();
         self.builder.append_block_param(done_blk, types::I64);
         self.builder
             .ins()
-            .brif(is_shared, cow_blk, &[], done_blk, &[obj.into()]);
+            .brif(is_heap, cow_blk, &[], done_blk, &[obj.into()]);
         self.builder.switch_to_block(cow_blk);
         let uniq = self.call_1(self.env.rt.rc_ensure_unique, obj);
         self.builder.ins().jump(done_blk, &[uniq.into()]);

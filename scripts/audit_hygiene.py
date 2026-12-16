@@ -707,6 +707,127 @@ def check_waitfree_drop_hotpath(errors: list[str]) -> None:
         )
 
 
+def check_jit_mt_cache_hotpath(errors: list[str]) -> None:
+    """Enforce FPD-016 unified `TautMtCache` + Biased RC hot-path under `-DTAUT_JIT_RUNTIME` (`H20`).
+
+    Prevents regressing `TAUT_JIT_RUNTIME` (used by Cranelift JIT and statically linked `libkova.a`)
+    to uncached `malloc`/`free`, shared-cache-line `TAUT_ATOMIC_ADD64(&g_live`/`&g_allocs`/`&g_reuse`,
+    no-op `taut_rc_mark_shared`, or disabled biased `taut_tls_owner_tid`.
+    """
+    def _extract_brace_body(src: str, anchor_rx: str) -> str | None:
+        m = re.search(anchor_rx, src, re.M)
+        if not m:
+            return None
+        brace_idx = src.find("{", m.end() - 1)
+        if brace_idx < 0:
+            return None
+        depth = 0
+        for i in range(brace_idx, len(src)):
+            ch = src[i]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return src[brace_idx : i + 1]
+        return None
+
+    c_path = ROOT / "crates/taut-rt-src/c/taut_perceus_core.c"
+    c_src = re.sub(r"/\*.*?\*/", "", strip_line_comments(c_path.read_text(encoding="utf-8")), flags=re.S)
+
+    for fn_name, anchor in (
+        ("taut_rc_inc", r"\bint64_t\s+taut_rc_inc\s*\([^)]*\)\s*\{"),
+        ("taut_rc_dec", r"\bvoid\s+taut_rc_dec\s*\([^)]*\)\s*\{"),
+        ("taut_rc_dec_in_drain", r"\btaut_rc_dec_in_drain\s*\([^)]*\)\s*\{"),
+        ("taut_rc_inc_n_abi", r"\bvoid\s+taut_rc_inc_n_abi\s*\([^)]*\)\s*\{"),
+    ):
+        body = _extract_brace_body(c_src, anchor)
+        if body is None:
+            errors.append(f"[H20:jit-mt-cache-hotpath] missing `{fn_name}` in crates/taut-rt-src/c/taut_perceus_core.c")
+        else:
+            if "TAUT_JIT_RUNTIME" in body:
+                errors.append(
+                    f"[H20:jit-mt-cache-hotpath] `{fn_name}` must not bypass biased RC under `TAUT_JIT_RUNTIME`"
+                )
+            if "taut_tls_owner_tid" not in body:
+                errors.append(
+                    f"[H20:jit-mt-cache-hotpath] `{fn_name}` must check `taut_tls_owner_tid` biased fast path"
+                )
+
+    c_free = _extract_brace_body(c_src, r"\bstatic\s+void\s+taut_rc_free_slow\s*\([^)]*\)\s*\{")
+    if c_free and re.search(r"TAUT_ATOMIC_SUB64\s*\(\s*&g_live\b", c_free):
+        errors.append(
+            "[H20:jit-mt-cache-hotpath] `taut_rc_free_slow` must not execute shared `TAUT_ATOMIC_SUB64(&g_live, ...)`"
+        )
+
+    for m in re.finditer(r"\bstatic\s+inline\s+TautObj\*\s+taut_rc_alloc_raw\s*\([^)]*\)\s*\{", c_src, re.M):
+        body = _extract_brace_body(c_src[m.start():], r"^static\s+inline\s+TautObj\*\s+taut_rc_alloc_raw\s*\([^)]*\)\s*\{")
+        if body and re.search(r"TAUT_ATOMIC_ADD64\s*\(\s*&(?:g_live|g_allocs)\b", body):
+            errors.append(
+                "[H20:jit-mt-cache-hotpath] `taut_rc_alloc_raw` must not execute shared `TAUT_ATOMIC_ADD64(&g_live/&g_allocs, ...)`"
+            )
+
+    if sys.platform != "win32":
+        import shutil
+        import subprocess
+        clang_bin = shutil.which("clang")
+        if clang_bin:
+            pp_src = (
+                "#define TAUT_JIT_RUNTIME 1\n"
+                "#define TAUT_THREAD_SAFE 1\n"
+                f'#include "{c_path.resolve()}"\n'
+            )
+            pp = subprocess.run([clang_bin, "-E", "-x", "c", "-"], input=pp_src, text=True, capture_output=True)
+            if pp.returncode != 0:
+                errors.append(f"[H20:jit-mt-cache-hotpath] clang -E failed under TAUT_JIT_RUNTIME: {pp.stderr.strip()}")
+            else:
+                lines: list[str] = []
+                in_file = False
+                target_str = str(c_path.resolve())
+                for raw in pp.stdout.splitlines():
+                    if raw.startswith("# "):
+                        mm = re.match(r'# \d+ "([^"]+)"', raw)
+                        if mm:
+                            in_file = mm.group(1) == target_str
+                        continue
+                    if in_file:
+                        lines.append(raw)
+                jit_pp = "\n".join(lines)
+                alloc_body = _extract_brace_body(jit_pp, r"\bstatic\s+inline\s+TautObj\*\s+taut_rc_alloc_raw\s*\([^)]*\)\s*\{")
+                if not alloc_body:
+                    errors.append("[H20:jit-mt-cache-hotpath] missing preprocessed `taut_rc_alloc_raw` under TAUT_JIT_RUNTIME")
+                else:
+                    for req in ("taut_mt_get_cache", "freelist[", "taut_rt_core_biased_rc_init"):
+                        if req not in alloc_body:
+                            errors.append(
+                                f"[H20:jit-mt-cache-hotpath] JIT `taut_rc_alloc_raw` missing `{req}` (regressed off TautMtCache)"
+                            )
+                    if re.search(r"__atomic_add_fetch\s*\(\s*&(?:g_live|g_allocs)\b", alloc_body):
+                        errors.append(
+                            "[H20:jit-mt-cache-hotpath] JIT `taut_rc_alloc_raw` must not atomically increment global `g_live`/`g_allocs`"
+                        )
+                free_body = _extract_brace_body(jit_pp, r"\bstatic\s+void\s+taut_rc_free_slow\s*\([^)]*\)\s*\{")
+                if not free_body or "taut_mt_get_cache" not in free_body or "freelist[" not in free_body:
+                    errors.append(
+                        "[H20:jit-mt-cache-hotpath] JIT `taut_rc_free_slow` must recycle into `TautMtCache` freelist"
+                    )
+                elif re.search(r"__atomic_sub_fetch\s*\(\s*&g_live\b", free_body):
+                    errors.append(
+                        "[H20:jit-mt-cache-hotpath] JIT `taut_rc_free_slow` must not atomically decrement global `g_live`"
+                    )
+                mark_body = _extract_brace_body(jit_pp, r"\bvoid\s+taut_rc_mark_shared\s*\([^)]*\)\s*\{")
+                if not mark_body or "obj->rc" not in mark_body:
+                    errors.append(
+                        "[H20:jit-mt-cache-hotpath] JIT `taut_rc_mark_shared` must promote biased RC objects (must not be a no-op)"
+                    )
+                for stat_fn in ("taut_perceus_reset_stats", "taut_perceus_snapshot_stats"):
+                    stat_body = _extract_brace_body(jit_pp, rf"\bvoid\s+{stat_fn}\s*\([^)]*\)\s*\{{")
+                    if not stat_body or "g_mt_active_head" not in stat_body:
+                        errors.append(
+                            f"[H20:jit-mt-cache-hotpath] JIT `{stat_fn}` must aggregate/reset active `TautMtCache` entries"
+                        )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -728,6 +849,7 @@ def main() -> int:
     check_no_checked_in_generated_ll(errors)
     check_c11_rt_ceiling(errors)
     check_waitfree_drop_hotpath(errors)
+    check_jit_mt_cache_hotpath(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -742,7 +864,7 @@ def main() -> int:
         "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
         "H15 modularity & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
         "H17 0 checked-in generated .ll blobs, H18 0 std/*.c & C11 rt <= 7850 raw / <= 420 active LOC, "
-        "H19 wait-free Perceus drop lookup hot-path)"
+        "H19 wait-free Perceus drop lookup hot-path, H20 unified JIT TautMtCache + biased RC hot-path)"
     )
     return 0
 

@@ -408,6 +408,7 @@ impl JitProgram {
         jit_builder.symbol("taut_rc_is_immortal", perceus::taut_rc_is_immortal as *const u8);
         jit_builder.symbol("taut_rc_immortal_count", perceus::taut_rc_immortal_count as *const u8);
         jit_builder.symbol("taut_rc_take_slot", perceus::taut_rc_take_slot as *const u8);
+        jit_builder.symbol("taut_rc_is_unique_abi", perceus::taut_rc_is_unique_abi as *const u8);
         jit_builder.symbol("taut_cow_record_abi", perceus::taut_cow_record_abi as *const u8);
         jit_builder.symbol("taut_no_cow_enter", perceus::taut_no_cow_enter as *const u8);
         jit_builder.symbol("taut_no_cow_exit", perceus::taut_no_cow_exit as *const u8);
@@ -570,6 +571,7 @@ impl JitProgram {
                     "taut_rc_is_immortal" => Some(perceus::taut_rc_is_immortal as *const u8),
                     "taut_rc_immortal_count" => Some(perceus::taut_rc_immortal_count as *const u8),
                     "taut_rc_take_slot" => Some(perceus::taut_rc_take_slot as *const u8),
+                    "taut_rc_is_unique_abi" => Some(perceus::taut_rc_is_unique_abi as *const u8),
                     "taut_cow_record_abi" => Some(perceus::taut_cow_record_abi as *const u8),
                     "taut_no_cow_enter" => Some(perceus::taut_no_cow_enter as *const u8),
                     "taut_no_cow_exit" => Some(perceus::taut_no_cow_exit as *const u8),
@@ -1334,6 +1336,7 @@ pub(super) fn declare_runtime_funcs(module: &mut JITModule) -> Result<RtFuncs, S
         rc_inc: declare_sig(module, "taut_rc_inc", 1, true)?,
         rc_dec: declare_sig(module, "taut_rc_dec", 1, false)?,
         rc_ensure_unique: declare_sig(module, "taut_rc_ensure_unique", 1, true)?,
+        rc_is_unique_abi: declare_sig(module, "taut_rc_is_unique_abi", 1, true)?,
         rc_freeze_immortal: declare_sig(module, "taut_rc_freeze_immortal", 1, true)?,
         rc_is_immortal: declare_sig(module, "taut_rc_is_immortal", 1, true)?,
         rc_take_slot: declare_sig(module, "taut_rc_take_slot", 3, true)?,

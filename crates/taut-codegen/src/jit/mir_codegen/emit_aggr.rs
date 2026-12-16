@@ -12,12 +12,11 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
         if ancs.is_empty() {
             return Ok(self.builder.ins().iconst(types::I64, 1));
         }
-        let one = self.builder.ins().iconst(types::I64, 1);
         let mut acc: Option<Value> = None;
         for &a in ancs {
             let av = self.get_val(a)?;
-            let rc = self.builder.ins().load(types::I64, MemFlags::new(), av, 0);
-            let is_u = self.builder.ins().icmp(IntCC::Equal, rc, one);
+            let u64v = self.call_1(self.env.rt.rc_is_unique_abi, av);
+            let is_u = self.builder.ins().icmp_imm(IntCC::NotEqual, u64v, 0);
             acc = Some(match acc {
                 Some(prev) => self.builder.ins().band(prev, is_u),
                 None => is_u,
