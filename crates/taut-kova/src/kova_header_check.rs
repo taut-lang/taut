@@ -203,6 +203,11 @@ pub fn verify_kova_header_signatures(header_src: &str, require_abi710: bool) -> 
     } else if require_abi710 {
         return Err("kova.h is missing ABI 710 declaration `kova_compile_kbc_mem`".into());
     }
+    if let Some(d) = find("kova_compile_kbc_mem_reentrant") {
+        // (const uint8_t* kbc_ptr, int64_t kbc_len, const uint8_t* target_cstr, int64_t opt_level,
+        //  int64_t* out_ptr_slot, int64_t* out_len_slot, int64_t* out_err_ptr_slot, int64_t* out_err_len_slot) -> int64_t
+        check_decl_signature(d, &[true, false, true, false, true, true, true, true], true)?;
+    }
     Ok(())
 }
 
@@ -399,6 +404,38 @@ extern int64_t kova_compile_kbc_mem(const uint8_t* kbc_ptr, int64_t kbc_len, int
         assert!(
             err.contains("kova_compile_kbc_mem") && err.contains("parameter #2"),
             "err: {err}"
+        );
+    }
+
+    #[test]
+    fn accepts_reentrant_abi_header_and_rejects_malformed_reentrant_signature() {
+        let reentrant_hdr = format!(
+            "{}\nextern int64_t kova_compile_kbc_mem_reentrant(const uint8_t* kbc_ptr, int64_t kbc_len, const uint8_t* target_cstr, int64_t opt_level, int64_t* out_ptr_slot, int64_t* out_len_slot, int64_t* out_err_ptr_slot, int64_t* out_err_len_slot);\n",
+            ABI710_HEADER
+        );
+        verify_kova_header_signatures(&reentrant_hdr, true)
+            .expect("reentrant ABI 710 header must validate cleanly");
+
+        let bad_arity = r#"
+extern void kova_free_buf(const uint8_t* ptr, int64_t len);
+extern int64_t kova_compile_kbc_mem_reentrant(const uint8_t* kbc_ptr, int64_t kbc_len, const uint8_t* target_cstr, int64_t opt_level, int64_t* out_ptr_slot, int64_t* out_len_slot);
+"#;
+        let err = verify_kova_header_signatures(bad_arity, false)
+            .expect_err("6-arg kova_compile_kbc_mem_reentrant must be rejected");
+        assert!(
+            err.contains("kova_compile_kbc_mem_reentrant") && err.contains("8"),
+            "unexpected err: {err}"
+        );
+
+        let bad_err_slot = r#"
+extern void kova_free_buf(const uint8_t* ptr, int64_t len);
+extern int64_t kova_compile_kbc_mem_reentrant(const uint8_t* kbc_ptr, int64_t kbc_len, const uint8_t* target_cstr, int64_t opt_level, int64_t* out_ptr_slot, int64_t* out_len_slot, int64_t out_err_ptr_slot, int64_t* out_err_len_slot);
+"#;
+        let err2 = verify_kova_header_signatures(bad_err_slot, false)
+            .expect_err("scalar out_err_ptr_slot must be rejected");
+        assert!(
+            err2.contains("kova_compile_kbc_mem_reentrant") && err2.contains("parameter #6"),
+            "unexpected err2: {err2}"
         );
     }
 

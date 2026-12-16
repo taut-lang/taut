@@ -933,7 +933,12 @@ pub(crate) fn block_always_traps(bb: &BasicBlock) -> bool {
     false
 }
 
-/// Compute exact dominator sets `doms[b]` for all blocks in `reachable`.
+/// Compute exact dominator sets `doms[b]` for all blocks in `reachable` using the
+/// Cooper–Harvey–Kennedy (2001) fast iterative immediate-dominator algorithm in reverse
+/// postorder (`O(N)` average time and zero `BTreeSet` intersections per fixed-point iteration).
+///
+/// Exact semantic parity with iterative set-intersection dominators is preserved even when
+/// `reachable` contains arbitrary cycles, irreducible multi-entry loops, or disconnected blocks.
 pub(crate) fn compute_exact_dominators(
     f: &MirFunction,
     reachable: &BTreeSet<BlockId>,
@@ -942,61 +947,188 @@ pub(crate) fn compute_exact_dominators(
     let Some(entry_bb) = f.blocks.first().map(|b| b.id) else {
         return doms;
     };
-    let mut raw_preds: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+    if reachable.is_empty() {
+        return doms;
+    }
+
+    // Build compact dense indices `0..n_reach` for every block in `reachable`.
+    let reach_vec: Vec<BlockId> = reachable.iter().copied().collect();
+    let n_reach = reach_vec.len();
+    let mut id_to_dense: std::collections::HashMap<BlockId, usize> =
+        std::collections::HashMap::with_capacity(n_reach * 2);
+    for (i, &bid) in reach_vec.iter().enumerate() {
+        id_to_dense.insert(bid, i);
+    }
+
+    // Build successor & predecessor adjacency lists restricted to `reachable`.
+    let mut succs: Vec<[usize; 2]> = vec![[usize::MAX, usize::MAX]; n_reach];
+    let mut succ_lens: Vec<u8> = vec![0; n_reach];
+    let mut raw_preds: Vec<Vec<usize>> = vec![Vec::new(); n_reach];
     for bb in &f.blocks {
-        if !reachable.contains(&bb.id) {
+        let Some(&u) = id_to_dense.get(&bb.id) else {
             continue;
-        }
+        };
         match &bb.term {
             MirTerminator::Jump { target, .. } => {
-                raw_preds.entry(*target).or_default().push(bb.id);
+                if let Some(&v) = id_to_dense.get(target) {
+                    succs[u][0] = v;
+                    succ_lens[u] = 1;
+                    raw_preds[v].push(u);
+                }
             }
             MirTerminator::Branch {
                 then_bb, else_bb, ..
             } => {
-                raw_preds.entry(*then_bb).or_default().push(bb.id);
-                raw_preds.entry(*else_bb).or_default().push(bb.id);
+                let mut len = 0u8;
+                if let Some(&v) = id_to_dense.get(then_bb) {
+                    succs[u][len as usize] = v;
+                    len += 1;
+                    raw_preds[v].push(u);
+                }
+                if let Some(&v) = id_to_dense.get(else_bb) {
+                    succs[u][len as usize] = v;
+                    len += 1;
+                    raw_preds[v].push(u);
+                }
+                succ_lens[u] = len;
             }
             _ => {}
         }
     }
-    for &b in reachable {
-        if b == entry_bb {
-            let mut s = BTreeSet::new();
-            s.insert(entry_bb);
-            doms.insert(b, s);
-        } else {
-            doms.insert(b, reachable.clone());
-        }
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &b in reachable {
-            if b == entry_bb {
-                continue;
+
+    // Compute DFS reverse postorder (RPO) from `entry_bb` restricted to `reachable`.
+    let mut rpo: Vec<usize> = Vec::with_capacity(n_reach);
+    if let Some(&entry_dense) = id_to_dense.get(&entry_bb) {
+        let mut visited = vec![false; n_reach];
+        let mut stack: Vec<(usize, u8)> = Vec::with_capacity(n_reach.min(256));
+        visited[entry_dense] = true;
+        stack.push((entry_dense, 0));
+        while let Some((u, next_child)) = stack.pop() {
+            let slen = succ_lens[u];
+            if next_child < slen {
+                stack.push((u, next_child + 1));
+                let v = succs[u][next_child as usize];
+                if !visited[v] {
+                    visited[v] = true;
+                    stack.push((v, 0));
+                }
+            } else {
+                rpo.push(u);
             }
-            let Some(ps) = raw_preds.get(&b) else {
-                continue;
-            };
-            let mut new_dom: Option<BTreeSet<BlockId>> = None;
-            for p in ps {
-                if let Some(pd) = doms.get(p) {
-                    new_dom = Some(match new_dom {
-                        None => pd.clone(),
-                        Some(cur) => cur.intersection(pd).copied().collect(),
-                    });
+        }
+        rpo.reverse();
+    }
+
+    let n_rpo = rpo.len();
+    let mut dense_to_rpo: Vec<usize> = vec![usize::MAX; n_reach];
+    for (ri, &di) in rpo.iter().enumerate() {
+        dense_to_rpo[di] = ri;
+    }
+
+    // Cooper–Harvey–Kennedy iterative immediate dominator solver in RPO indices (`0` = entry).
+    if n_rpo > 0 {
+        let mut rpo_preds: Vec<Vec<usize>> = vec![Vec::new(); n_rpo];
+        for (ri, &di) in rpo.iter().enumerate() {
+            for &p_dense in &raw_preds[di] {
+                let pr = dense_to_rpo[p_dense];
+                if pr != usize::MAX {
+                    rpo_preds[ri].push(pr);
                 }
             }
-            if let Some(mut nd) = new_dom {
-                nd.insert(b);
-                if doms.get(&b) != Some(&nd) {
-                    doms.insert(b, nd);
+        }
+
+        let mut idom: Vec<usize> = vec![usize::MAX; n_rpo];
+        idom[0] = 0;
+
+        #[inline]
+        fn intersect(mut b1: usize, mut b2: usize, idom: &[usize]) -> usize {
+            while b1 != b2 {
+                while b1 > b2 {
+                    b1 = idom[b1];
+                }
+                while b2 > b1 {
+                    b2 = idom[b2];
+                }
+            }
+            b1
+        }
+
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for i in 1..n_rpo {
+                let mut new_idom = usize::MAX;
+                for &p in &rpo_preds[i] {
+                    if idom[p] != usize::MAX {
+                        new_idom = if new_idom == usize::MAX {
+                            p
+                        } else {
+                            intersect(p, new_idom, &idom)
+                        };
+                    }
+                }
+                if new_idom != usize::MAX && idom[i] != new_idom {
+                    idom[i] = new_idom;
                     changed = true;
                 }
             }
         }
+
+        // Materialize exact dominator set `doms[b] = {b, idom(b), ..., entry_bb}` in O(depth).
+        for i in 0..n_rpo {
+            let mut s = BTreeSet::new();
+            let mut cur = i;
+            loop {
+                s.insert(reach_vec[rpo[cur]]);
+                if cur == 0 || idom[cur] == cur || idom[cur] == usize::MAX {
+                    break;
+                }
+                cur = idom[cur];
+            }
+            doms.insert(reach_vec[rpo[i]], s);
+        }
     }
+
+    // Preserve exact original semantics for any blocks passed in `reachable` that are not
+    // reachable from `entry_bb` (unreachable cycles / disconnected nodes in synthetic tests).
+    if n_rpo < n_reach {
+        let mut disc: Vec<usize> = Vec::with_capacity(n_reach - n_rpo);
+        for di in 0..n_reach {
+            if dense_to_rpo[di] == usize::MAX {
+                disc.push(di);
+                doms.insert(reach_vec[di], reachable.clone());
+            }
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for &di in &disc {
+                let b = reach_vec[di];
+                let ps = &raw_preds[di];
+                if ps.is_empty() {
+                    continue;
+                }
+                let mut new_dom: Option<BTreeSet<BlockId>> = None;
+                for &p_dense in ps {
+                    let p_bid = reach_vec[p_dense];
+                    if let Some(pd) = doms.get(&p_bid) {
+                        new_dom = Some(match new_dom {
+                            None => pd.clone(),
+                            Some(cur) => cur.intersection(pd).copied().collect(),
+                        });
+                    }
+                }
+                if let Some(mut nd) = new_dom {
+                    nd.insert(b);
+                    if doms.get(&b) != Some(&nd) {
+                        doms.insert(b, nd);
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+
     doms
 }
 

@@ -25,12 +25,26 @@ pub fn supports_kbc_mem_api(abi_version: i64) -> bool {
     abi_version >= KOVA_ABI_MEM_API_VERSION
 }
 
+/// Maximum single in-memory `.kbc`/`.kir` buffer length accepted by `kova_compile_kbc_mem[_reentrant]`
+/// (matches `libkova.taut`'s 256 MiB input guard).
+pub(crate) const MAX_KOVA_KBC_MEM_INPUT_BYTES: usize = 268_435_456;
+
 type FnCompileKbcMem = unsafe extern "C" fn(
     *const u8,
     i64,
     *const u8,
     i64,
     *mut *mut u8,
+    *mut i64,
+) -> i64;
+type FnCompileKbcMemReentrant = unsafe extern "C" fn(
+    *const u8,
+    i64,
+    *const u8,
+    i64,
+    *mut i64,
+    *mut i64,
+    *mut i64,
     *mut i64,
 ) -> i64;
 type FnFreeBuf = unsafe extern "C" fn(*mut u8, i64);
@@ -48,7 +62,12 @@ fn invoke_kbc_mem_api(
 ) -> Option<Result<Vec<u8>, String>> {
     // ABI 710 `kova_compile_kbc_mem` does not take DWARF or KMIR cache parameters;
     // return `None` so callers transparently fall back to `kova_compile_file_ex`.
-    if kbc_bytes.is_empty() || target_name.is_empty() || debug || cache_dir.is_some() {
+    if kbc_bytes.is_empty()
+        || kbc_bytes.len() > MAX_KOVA_KBC_MEM_INPUT_BYTES
+        || target_name.is_empty()
+        || debug
+        || cache_dir.is_some()
+    {
         return None;
     }
     let c_target = std::ffi::CString::new(target_name).ok()?;
@@ -90,6 +109,85 @@ fn invoke_kbc_mem_api(
         Some(Err(format!(
             "in-process `libkova::kova_compile_kbc_mem` failed with code {}{}",
             rc, detail
+        )))
+    }
+}
+
+/// Lock-free reentrant in-memory `.kbc`/`.kir` -> object compilation (`kova#38` / `FPD-009`).
+///
+/// Passes 4 distinct non-aliased stack slots (`out_ptr`, `out_len`, `err_ptr`, `err_len`),
+/// touches ZERO module-level mutable globals, and unconditionally frees both output and error
+/// buffers via `kova_free_buf` on every success and error path.
+fn invoke_kbc_mem_reentrant_api(
+    compile_fn: FnCompileKbcMemReentrant,
+    free_fn: FnFreeBuf,
+    kbc_bytes: &[u8],
+    target_name: &str,
+    opt_level: i64,
+    debug: bool,
+    cache_dir: Option<&Path>,
+) -> Option<Result<Vec<u8>, String>> {
+    if kbc_bytes.is_empty()
+        || kbc_bytes.len() > MAX_KOVA_KBC_MEM_INPUT_BYTES
+        || target_name.is_empty()
+        || debug
+        || cache_dir.is_some()
+    {
+        return None;
+    }
+    let c_target = std::ffi::CString::new(target_name).ok()?;
+    let mut out_ptr_raw: i64 = 0;
+    let mut out_len: i64 = 0;
+    let mut err_ptr_raw: i64 = 0;
+    let mut err_len: i64 = 0;
+    let rc = unsafe {
+        compile_fn(
+            kbc_bytes.as_ptr(),
+            kbc_bytes.len() as i64,
+            c_target.as_ptr() as *const u8,
+            opt_level,
+            &mut out_ptr_raw,
+            &mut out_len,
+            &mut err_ptr_raw,
+            &mut err_len,
+        )
+    };
+    // Always extract and free any returned error buffer (even defensively on `rc == 0`) so no
+    // heap error buffer can ever leak across repeated/concurrent invocations.
+    let err_detail = if err_ptr_raw != 0 {
+        let ep = err_ptr_raw as usize as *mut u8;
+        let msg = if err_len > 0 {
+            let slice = unsafe { std::slice::from_raw_parts(ep, err_len as usize) };
+            String::from_utf8_lossy(slice).trim().to_string()
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(ep as *const std::ffi::c_char) }
+                .to_string_lossy()
+                .trim()
+                .to_string()
+        };
+        unsafe { free_fn(ep, err_len.max(0)) };
+        if msg.is_empty() {
+            String::new()
+        } else {
+            format!(": {msg}")
+        }
+    } else {
+        String::new()
+    };
+
+    if rc == 0 && out_ptr_raw != 0 && out_len > 0 {
+        let op = out_ptr_raw as usize as *mut u8;
+        let out_vec = unsafe { std::slice::from_raw_parts(op, out_len as usize).to_vec() };
+        unsafe { free_fn(op, out_len) };
+        Some(Ok(out_vec))
+    } else {
+        if out_ptr_raw != 0 {
+            let op = out_ptr_raw as usize as *mut u8;
+            unsafe { free_fn(op, out_len.max(0)) };
+        }
+        Some(Err(format!(
+            "in-process `libkova::kova_compile_kbc_mem_reentrant` failed with code {}{}",
+            rc, err_detail
         )))
     }
 }
@@ -180,21 +278,26 @@ pub(crate) fn resolve_kova_lib_override(raw: Option<&str>) -> Option<Result<Path
     }
 }
 
-/// Checks whether `KOVA_LIB` is explicitly set (non-empty).
+/// Checks whether `KOVA_LIB` (or fallback `TAUT_KOVA_LIB` when `KOVA_LIB` is unset) is explicitly set.
 ///
-/// - Returns `None` when `KOVA_LIB` is unset or empty/whitespace-only (default fast-path).
-/// - Returns `Some(Ok(path))` when `KOVA_LIB` points to an existing regular file.
-/// - Returns `Some(Err(msg))` when `KOVA_LIB` is set to a nonexistent/non-file path (fail-closed).
+/// - Returns `None` when unset or empty/whitespace-only (default fast-path).
+/// - Returns `Some(Ok(path))` when pointing to an existing regular file.
+/// - Returns `Some(Err(msg))` when set to a nonexistent/non-file path (fail-closed).
 pub fn explicit_kova_lib_override() -> Option<Result<PathBuf, String>> {
-    resolve_kova_lib_override(std::env::var("KOVA_LIB").ok().as_deref())
+    let raw = match std::env::var("KOVA_LIB") {
+        Ok(v) => Some(v),
+        Err(std::env::VarError::NotPresent) => std::env::var("TAUT_KOVA_LIB").ok(),
+        Err(_) => None,
+    };
+    resolve_kova_lib_override(raw.as_deref())
 }
 
 /// Returns `true` if Kova can compile in-process (explicit `KOVA_LIB`, statically linked with
-/// compatible ABI, or auto-discovered `dlopen`) or via an installed `kova` CLI binary.
+/// compatible ABI, or auto-discovered `dlopen`/`LoadLibraryA`) or via an installed `kova` CLI binary.
 pub fn is_kova_available() -> bool {
     if std::env::var("KOVA_NO_FFI").ok().as_deref() != Some("1") {
         if let Some(ov) = explicit_kova_lib_override() {
-            return cfg!(unix) && ov.is_ok();
+            return (cfg!(unix) || cfg!(windows)) && ov.is_ok();
         }
         if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
             return true;
@@ -231,7 +334,7 @@ pub fn kova_opt_level_to_id(opt_level: &str) -> i64 {
     }
 }
 
-/// Discover dynamic `libkova.{dylib,so}` (opt-out via `KOVA_NO_FFI=1`, explicit override via `KOVA_LIB`).
+/// Discover dynamic `libkova.{dylib,so,dll}` (opt-out via `KOVA_NO_FFI=1`, explicit override via `KOVA_LIB`).
 pub fn find_libkova_path(kova_bin: Option<&Path>) -> Option<PathBuf> {
     if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1") {
         return None;
@@ -239,38 +342,55 @@ pub fn find_libkova_path(kova_bin: Option<&Path>) -> Option<PathBuf> {
     if let Some(ov) = explicit_kova_lib_override() {
         return ov.ok();
     }
-    let lib_name = if cfg!(target_os = "macos") {
-        "libkova.dylib"
+    let lib_names: &[&str] = if cfg!(target_os = "macos") {
+        &["libkova.dylib"]
     } else if cfg!(unix) {
-        "libkova.so"
+        &["libkova.so"]
+    } else if cfg!(windows) {
+        &["libkova.dll", "kova.dll"]
     } else {
         return None;
     };
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            for cand in [dir.join("../lib").join(lib_name), dir.join(lib_name)] {
-                if cand.is_file() {
-                    return Some(cand);
+            for lib_name in lib_names {
+                for cand in [dir.join("../lib").join(lib_name), dir.join(lib_name)] {
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
                 }
             }
         }
     }
     if let Some(bin) = kova_bin {
         if let Some(bin_dir) = bin.parent() {
-            let sibling_lib = bin_dir.join("../lib").join(lib_name);
-            if sibling_lib.is_file() {
-                return Some(sibling_lib);
-            }
-            let same_dir = bin_dir.join(lib_name);
-            if same_dir.is_file() {
-                return Some(same_dir);
+            for lib_name in lib_names {
+                let sibling_lib = bin_dir.join("../lib").join(lib_name);
+                if sibling_lib.is_file() {
+                    return Some(sibling_lib);
+                }
+                let same_dir = bin_dir.join(lib_name);
+                if same_dir.is_file() {
+                    return Some(same_dir);
+                }
             }
         }
     }
     if let Ok(home) = std::env::var("HOME") {
-        let local_lib = PathBuf::from(home).join(".local/lib").join(lib_name);
-        if local_lib.is_file() {
-            return Some(local_lib);
+        for lib_name in lib_names {
+            let local_lib = PathBuf::from(&home).join(".local/lib").join(lib_name);
+            if local_lib.is_file() {
+                return Some(local_lib);
+            }
+        }
+    }
+    #[cfg(windows)]
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        for lib_name in lib_names {
+            let local_lib = PathBuf::from(&profile).join(".local").join("lib").join(lib_name);
+            if local_lib.is_file() {
+                return Some(local_lib);
+            }
         }
     }
     None
@@ -318,6 +438,25 @@ mod static_kova {
             out_ptr_slot: *mut *mut u8,
             out_len_slot: *mut i64,
         ) -> i64;
+        fn kova_free_buf(ptr: *mut u8, len: i64);
+    }
+
+    #[cfg(has_static_libkova_reentrant)]
+    unsafe extern "C" {
+        fn kova_compile_kbc_mem_reentrant(
+            kbc_ptr: *const u8,
+            kbc_len: i64,
+            target_cstr: *const u8,
+            opt_level: i64,
+            out_ptr_slot: *mut i64,
+            out_len_slot: *mut i64,
+            out_err_ptr_slot: *mut i64,
+            out_err_len_slot: *mut i64,
+        ) -> i64;
+    }
+
+    #[cfg(all(has_static_libkova_reentrant, not(has_static_libkova_abi710)))]
+    unsafe extern "C" {
         fn kova_free_buf(ptr: *mut u8, len: i64);
     }
 
@@ -430,6 +569,50 @@ mod static_kova {
         }
     }
 
+    pub fn supports_kbc_mem_reentrant() -> bool {
+        if !super::supports_kbc_mem_api(abi_version()) {
+            return false;
+        }
+        #[cfg(has_static_libkova_reentrant)]
+        {
+            true
+        }
+        #[cfg(not(has_static_libkova_reentrant))]
+        {
+            false
+        }
+    }
+
+    pub fn try_compile_kbc_mem_reentrant(
+        kbc_bytes: &[u8],
+        target_name: &str,
+        opt_level: i64,
+        debug: bool,
+        cache_dir: Option<&Path>,
+    ) -> Option<Result<Vec<u8>, String>> {
+        if debug || cache_dir.is_some() || !super::supports_kbc_mem_api(abi_version()) {
+            return None;
+        }
+        #[cfg(has_static_libkova_reentrant)]
+        {
+            keep_taut_rt_linked();
+            super::invoke_kbc_mem_reentrant_api(
+                kova_compile_kbc_mem_reentrant,
+                kova_free_buf,
+                kbc_bytes,
+                target_name,
+                opt_level,
+                debug,
+                cache_dir,
+            )
+        }
+        #[cfg(not(has_static_libkova_reentrant))]
+        {
+            let _ = (kbc_bytes, target_name, opt_level, debug, cache_dir);
+            None
+        }
+    }
+
     pub fn try_compile_kbc_mem(
         kbc_bytes: &[u8],
         target_name: &str,
@@ -439,6 +622,11 @@ mod static_kova {
     ) -> Option<Result<Vec<u8>, String>> {
         if debug || cache_dir.is_some() || !super::supports_kbc_mem_api(abi_version()) {
             return None;
+        }
+        if let Some(res) =
+            try_compile_kbc_mem_reentrant(kbc_bytes, target_name, opt_level, debug, cache_dir)
+        {
+            return Some(res);
         }
         #[cfg(has_static_libkova_abi710)]
         {
@@ -514,18 +702,46 @@ mod static_kova {
     }
 }
 
-#[cfg(unix)]
-mod unix_dl {
-    use std::ffi::{CStr, CString, c_char, c_int, c_void};
+#[cfg(any(unix, windows))]
+mod dyn_dl {
+    use std::ffi::{CStr, CString, c_char, c_void};
     use std::path::Path;
     use std::sync::OnceLock;
 
-    const RTLD_NOW: c_int = 2;
-    const RTLD_LOCAL: c_int = if cfg!(target_os = "macos") { 4 } else { 0 };
+    #[cfg(unix)]
+    unsafe fn open_library(cpath: &CStr) -> *mut c_void {
+        const RTLD_NOW: std::ffi::c_int = 2;
+        const RTLD_LOCAL: std::ffi::c_int = if cfg!(target_os = "macos") { 4 } else { 0 };
+        unsafe extern "C" {
+            fn dlopen(filename: *const c_char, flags: std::ffi::c_int) -> *mut c_void;
+        }
+        unsafe { dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_LOCAL) }
+    }
 
-    unsafe extern "C" {
-        fn dlopen(filename: *const c_char, flags: c_int) -> *mut c_void;
-        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    #[cfg(unix)]
+    unsafe fn lookup_symbol(handle: *mut c_void, sym: &CStr) -> *mut c_void {
+        unsafe extern "C" {
+            fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        }
+        unsafe { dlsym(handle, sym.as_ptr()) }
+    }
+
+    #[cfg(windows)]
+    unsafe fn open_library(cpath: &CStr) -> *mut c_void {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn LoadLibraryA(lp_lib_file_name: *const c_char) -> *mut c_void;
+        }
+        unsafe { LoadLibraryA(cpath.as_ptr()) }
+    }
+
+    #[cfg(windows)]
+    unsafe fn lookup_symbol(handle: *mut c_void, sym: &CStr) -> *mut c_void {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const c_char) -> *const c_void;
+        }
+        unsafe { GetProcAddress(handle, sym.as_ptr()) as *mut c_void }
     }
 
     type FnAbiVersion = unsafe extern "C" fn() -> i64;
@@ -545,6 +761,7 @@ mod unix_dl {
             super::FnFreeBuf,
             Option<super::FnLastError>,
         )>,
+        compile_kbc_mem_reentrant: Option<(super::FnCompileKbcMemReentrant, super::FnFreeBuf)>,
         build_exe_from_file: Option<FnBuildExeFromFile>,
         jit_eval_0: Option<FnJitEval0>,
     }
@@ -569,12 +786,12 @@ mod unix_dl {
         }
         let loaded: Option<&'static LoadedLibKova> = (|| {
                 let cpath = CString::new(lib_path.to_str()?).ok()?;
-                let handle = unsafe { dlopen(cpath.as_ptr(), RTLD_NOW | RTLD_LOCAL) };
+                let handle = unsafe { open_library(&cpath) };
                 if handle.is_null() {
                     return None;
                 }
                 let abi_sym = CStr::from_bytes_with_nul(b"kova_abi_version\0").ok()?;
-                let abi_ptr = unsafe { dlsym(handle, abi_sym.as_ptr()) };
+                let abi_ptr = unsafe { lookup_symbol(handle, abi_sym) };
                 if abi_ptr.is_null() {
                     return None;
                 }
@@ -585,14 +802,14 @@ mod unix_dl {
                     return None;
                 }
                 let comp_sym = CStr::from_bytes_with_nul(b"kova_compile_file\0").ok()?;
-                let comp_ptr = unsafe { dlsym(handle, comp_sym.as_ptr()) };
+                let comp_ptr = unsafe { lookup_symbol(handle, comp_sym) };
                 if comp_ptr.is_null() {
                     return None;
                 }
                 let compile_file: FnCompileFile = unsafe { std::mem::transmute(comp_ptr) };
 
                 let ex_sym = CStr::from_bytes_with_nul(b"kova_compile_file_ex\0").ok()?;
-                let ex_ptr = unsafe { dlsym(handle, ex_sym.as_ptr()) };
+                let ex_ptr = unsafe { lookup_symbol(handle, ex_sym) };
                 let compile_file_ex = if ex_ptr.is_null() {
                     None
                 } else {
@@ -600,7 +817,7 @@ mod unix_dl {
                 };
 
                 let exe_sym = CStr::from_bytes_with_nul(b"kova_build_exe_from_file\0").ok()?;
-                let exe_ptr = unsafe { dlsym(handle, exe_sym.as_ptr()) };
+                let exe_ptr = unsafe { lookup_symbol(handle, exe_sym) };
                 let build_exe_from_file = if exe_ptr.is_null() {
                     None
                 } else {
@@ -608,42 +825,62 @@ mod unix_dl {
                 };
 
                 let jit0_sym = CStr::from_bytes_with_nul(b"kova_jit_eval_0_i64\0").ok()?;
-                let jit0_ptr = unsafe { dlsym(handle, jit0_sym.as_ptr()) };
+                let jit0_ptr = unsafe { lookup_symbol(handle, jit0_sym) };
                 let jit_eval_0 = if jit0_ptr.is_null() {
                     None
                 } else {
                     Some(unsafe { std::mem::transmute::<*mut c_void, FnJitEval0>(jit0_ptr) })
                 };
 
-                let compile_kbc_mem = if super::supports_kbc_mem_api(got_abi) {
+                let (compile_kbc_mem, compile_kbc_mem_reentrant) = if super::supports_kbc_mem_api(got_abi) {
                     let mem_sym = CStr::from_bytes_with_nul(b"kova_compile_kbc_mem\0").ok()?;
+                    let re_sym = CStr::from_bytes_with_nul(b"kova_compile_kbc_mem_reentrant\0").ok()?;
                     let free_sym = CStr::from_bytes_with_nul(b"kova_free_buf\0").ok()?;
                     let err_sym = CStr::from_bytes_with_nul(b"kova_last_error\0").ok()?;
-                    let mem_ptr = unsafe { dlsym(handle, mem_sym.as_ptr()) };
-                    let free_ptr = unsafe { dlsym(handle, free_sym.as_ptr()) };
-                    let err_ptr = unsafe { dlsym(handle, err_sym.as_ptr()) };
-                    if mem_ptr.is_null() || free_ptr.is_null() {
+                    let mem_ptr = unsafe { lookup_symbol(handle, mem_sym) };
+                    let re_ptr = unsafe { lookup_symbol(handle, re_sym) };
+                    let free_ptr = unsafe { lookup_symbol(handle, free_sym) };
+                    let err_ptr = unsafe { lookup_symbol(handle, err_sym) };
+                    let free_fn = if free_ptr.is_null() {
                         None
                     } else {
-                        let err_fn = if err_ptr.is_null() {
-                            None
-                        } else {
-                            Some(unsafe {
-                                std::mem::transmute::<*mut c_void, super::FnLastError>(err_ptr)
-                            })
-                        };
-                        Some((
+                        Some(unsafe {
+                            std::mem::transmute::<*mut c_void, super::FnFreeBuf>(free_ptr)
+                        })
+                    };
+                    let legacy_mem = match (mem_ptr.is_null(), free_fn) {
+                        (false, Some(ff)) => {
+                            let err_fn = if err_ptr.is_null() {
+                                None
+                            } else {
+                                Some(unsafe {
+                                    std::mem::transmute::<*mut c_void, super::FnLastError>(err_ptr)
+                                })
+                            };
+                            Some((
+                                unsafe {
+                                    std::mem::transmute::<*mut c_void, super::FnCompileKbcMem>(mem_ptr)
+                                },
+                                ff,
+                                err_fn,
+                            ))
+                        }
+                        _ => None,
+                    };
+                    let reentrant_mem = match (re_ptr.is_null(), free_fn) {
+                        (false, Some(ff)) => Some((
                             unsafe {
-                                std::mem::transmute::<*mut c_void, super::FnCompileKbcMem>(mem_ptr)
+                                std::mem::transmute::<*mut c_void, super::FnCompileKbcMemReentrant>(
+                                    re_ptr,
+                                )
                             },
-                            unsafe {
-                                std::mem::transmute::<*mut c_void, super::FnFreeBuf>(free_ptr)
-                            },
-                            err_fn,
-                        ))
-                    }
+                            ff,
+                        )),
+                        _ => None,
+                    };
+                    (legacy_mem, reentrant_mem)
                 } else {
-                    None
+                    (None, None)
                 };
 
                 Some(Box::leak(Box::new(LoadedLibKova {
@@ -651,6 +888,7 @@ mod unix_dl {
                     compile_file,
                     compile_file_ex,
                     compile_kbc_mem,
+                    compile_kbc_mem_reentrant,
                     build_exe_from_file,
                     jit_eval_0,
                 })) as &'static LoadedLibKova)
@@ -750,6 +988,33 @@ mod unix_dl {
         }
     }
 
+    pub fn try_compile_kbc_mem_reentrant(
+        lib_path: &Path,
+        kbc_bytes: &[u8],
+        target_name: &str,
+        opt_level: i64,
+        debug: bool,
+        cache_dir: Option<&Path>,
+    ) -> Option<Result<Vec<u8>, String>> {
+        if debug || cache_dir.is_some() {
+            return None;
+        }
+        let lib = load_once(lib_path)?;
+        if !super::supports_kbc_mem_api(lib.abi_version) {
+            return None;
+        }
+        let (compile_fn, free_fn) = lib.compile_kbc_mem_reentrant?;
+        super::invoke_kbc_mem_reentrant_api(
+            compile_fn,
+            free_fn,
+            kbc_bytes,
+            target_name,
+            opt_level,
+            debug,
+            cache_dir,
+        )
+    }
+
     pub fn try_compile_kbc_mem(
         lib_path: &Path,
         kbc_bytes: &[u8],
@@ -764,6 +1029,17 @@ mod unix_dl {
         let lib = load_once(lib_path)?;
         if !super::supports_kbc_mem_api(lib.abi_version) {
             return None;
+        }
+        if let Some((re_fn, free_fn)) = lib.compile_kbc_mem_reentrant {
+            return super::invoke_kbc_mem_reentrant_api(
+                re_fn,
+                free_fn,
+                kbc_bytes,
+                target_name,
+                opt_level,
+                debug,
+                cache_dir,
+            );
         }
         let (compile_fn, free_fn, last_err_fn) = lib.compile_kbc_mem?;
         super::invoke_kbc_mem_api(
@@ -780,7 +1056,14 @@ mod unix_dl {
 
     pub fn supports_kbc_mem(lib_path: &Path) -> bool {
         load_once(lib_path).is_some_and(|lib| {
-            super::supports_kbc_mem_api(lib.abi_version) && lib.compile_kbc_mem.is_some()
+            super::supports_kbc_mem_api(lib.abi_version)
+                && (lib.compile_kbc_mem_reentrant.is_some() || lib.compile_kbc_mem.is_some())
+        })
+    }
+
+    pub fn supports_kbc_mem_reentrant(lib_path: &Path) -> bool {
+        load_once(lib_path).is_some_and(|lib| {
+            super::supports_kbc_mem_api(lib.abi_version) && lib.compile_kbc_mem_reentrant.is_some()
         })
     }
 
@@ -858,10 +1141,10 @@ fn try_compile_file_ex_with_override(
             Ok(p) => p,
             Err(e) => return Some(Err(e)),
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             return Some(
-                unix_dl::try_compile_file_ex(
+                dyn_dl::try_compile_file_ex(
                     &lib_path, in_path, tid, opt_id, debug, cache_dir, out_path,
                 )
                 .unwrap_or_else(|| {
@@ -872,10 +1155,10 @@ fn try_compile_file_ex_with_override(
                 }),
             );
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             return Some(Err(format!(
-                "explicit KOVA_LIB `{}` is unsupported on non-Unix targets",
+                "explicit KOVA_LIB `{}` is unsupported on this target",
                 lib_path.display()
             )));
         }
@@ -886,19 +1169,19 @@ fn try_compile_file_ex_with_override(
             return static_kova::compile_file_ex(in_path, tid, opt_id, debug, cache_dir, out_path);
         }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let lib_path = find_libkova_path(kova_bin)?;
-        unix_dl::try_compile_file_ex(&lib_path, in_path, tid, opt_id, debug, cache_dir, out_path)
+        dyn_dl::try_compile_file_ex(&lib_path, in_path, tid, opt_id, debug, cache_dir, out_path)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (kova_bin, in_path, tid, opt_id, debug, cache_dir, out_path);
         None
     }
 }
 
-/// Returns `true` when in-process `libkova` is available with ABI 710+ `kova_compile_kbc_mem`.
+/// Returns `true` when the active in-process `libkova` is available with ABI 710+ `kova_compile_kbc_mem`.
 pub fn can_use_kbc_mem_in_process(kova_bin: Option<&Path>) -> bool {
     if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1") {
         return false;
@@ -907,11 +1190,11 @@ pub fn can_use_kbc_mem_in_process(kova_bin: Option<&Path>) -> bool {
         let Ok(lib_path) = ov else {
             return false;
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
-            return unix_dl::supports_kbc_mem(&lib_path);
+            return dyn_dl::supports_kbc_mem(&lib_path);
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             let _ = lib_path;
             return false;
@@ -919,30 +1202,143 @@ pub fn can_use_kbc_mem_in_process(kova_bin: Option<&Path>) -> bool {
     }
     #[cfg(has_static_libkova)]
     {
-        if check_static_libkova_abi().is_some_and(|r| r.is_ok_and(supports_kbc_mem_api)) {
-            #[cfg(has_static_libkova_abi710)]
-            {
-                return true;
-            }
+        if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
+            return check_static_libkova_abi().is_some_and(|r| r.is_ok_and(supports_kbc_mem_api))
+                && cfg!(has_static_libkova_abi710);
         }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         if let Some(lib_path) = find_libkova_path(kova_bin) {
-            return unix_dl::supports_kbc_mem(&lib_path);
+            return dyn_dl::supports_kbc_mem(&lib_path);
         }
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = kova_bin;
     }
     false
 }
 
+/// Returns `true` ONLY when the active in-process `libkova` (explicit `KOVA_LIB`, static `libkova.a`,
+/// or auto-discovered `libkova.{dylib,so,dll}`) exports the lock-free zero-mutable-global
+/// `kova_compile_kbc_mem_reentrant` + `kova_free_buf` entry points (`kova#38` / `FPD-009`).
+///
+/// Fail-closed: returns `false` on older `libkova` binaries, missing symbols, `KOVA_NO_FFI=1`, or
+/// invalid `KOVA_LIB` overrides so callers MUST stay serialized (`jobs = 1`).
+pub fn can_use_kbc_mem_reentrant_in_process(kova_bin: Option<&Path>) -> bool {
+    if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1") {
+        return false;
+    }
+    if let Some(ov) = explicit_kova_lib_override() {
+        let Ok(lib_path) = ov else {
+            return false;
+        };
+        #[cfg(any(unix, windows))]
+        {
+            return dyn_dl::supports_kbc_mem_reentrant(&lib_path);
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = lib_path;
+            return false;
+        }
+    }
+    #[cfg(has_static_libkova)]
+    {
+        if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
+            return static_kova::supports_kbc_mem_reentrant();
+        }
+    }
+    #[cfg(any(unix, windows))]
+    {
+        if let Some(lib_path) = find_libkova_path(kova_bin) {
+            return dyn_dl::supports_kbc_mem_reentrant(&lib_path);
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = kova_bin;
+    }
+    false
+}
+
+/// Lock-free reentrant in-memory `.kbc`/`.kir` -> object compilation (`kova_compile_kbc_mem_reentrant`).
+///
+/// Safe to invoke concurrently from multiple OS threads without locking. Returns `None` cleanly
+/// if the active `libkova` does not export `kova_compile_kbc_mem_reentrant`, if `debug` or
+/// `cache_dir` is requested, or if `kbc_bytes` exceeds `MAX_KOVA_KBC_MEM_INPUT_BYTES`.
+pub fn try_compile_kbc_mem_reentrant_in_process(
+    kova_bin: Option<&Path>,
+    kbc_bytes: &[u8],
+    target_name: &str,
+    opt_level: &str,
+    debug: bool,
+    cache_dir: Option<&Path>,
+) -> Option<Result<Vec<u8>, String>> {
+    if std::env::var("KOVA_NO_FFI").ok().as_deref() == Some("1")
+        || debug
+        || cache_dir.is_some()
+        || target_name.is_empty()
+    {
+        return None;
+    }
+    let _ = kova_target_name_to_id(target_name)?;
+    let opt_id = kova_opt_level_to_id(opt_level);
+    if let Some(ov) = explicit_kova_lib_override() {
+        let lib_path = match ov {
+            Ok(p) => p,
+            Err(e) => return Some(Err(e)),
+        };
+        #[cfg(any(unix, windows))]
+        {
+            return dyn_dl::try_compile_kbc_mem_reentrant(
+                &lib_path, kbc_bytes, target_name, opt_id, debug, cache_dir,
+            );
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            return Some(Err(format!(
+                "explicit KOVA_LIB `{}` is unsupported on this target",
+                lib_path.display()
+            )));
+        }
+    }
+    #[cfg(has_static_libkova)]
+    {
+        if check_static_libkova_abi().is_some_and(|r| r.is_ok()) {
+            return static_kova::try_compile_kbc_mem_reentrant(
+                kbc_bytes,
+                target_name,
+                opt_id,
+                debug,
+                cache_dir,
+            );
+        }
+    }
+    #[cfg(any(unix, windows))]
+    {
+        let lib_path = find_libkova_path(kova_bin)?;
+        dyn_dl::try_compile_kbc_mem_reentrant(
+            &lib_path,
+            kbc_bytes,
+            target_name,
+            opt_id,
+            debug,
+            cache_dir,
+        )
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (kova_bin, kbc_bytes, target_name, opt_id, debug, cache_dir);
+        None
+    }
+}
+
 /// Forward-compatible ABI 710+ zero-temp-file in-memory `.kbc` -> object compilation hook.
-/// Calls `kova_compile_kbc_mem` + `kova_free_buf` ONLY when `kova_abi_version() >= 710` and
-/// `!debug && cache_dir.is_none()`; returns `None` cleanly otherwise so callers fall back
-/// transparently to `kova_compile_file[_ex]`.
+/// Prefers `kova_compile_kbc_mem_reentrant` when exported, falling back to `kova_compile_kbc_mem`
+/// + `kova_free_buf` ONLY when `kova_abi_version() >= 710` and `!debug && cache_dir.is_none()`;
+/// returns `None` cleanly otherwise so callers fall back transparently to `kova_compile_file[_ex]`.
 pub fn try_compile_kbc_mem_in_process(
     kova_bin: Option<&Path>,
     kbc_bytes: &[u8],
@@ -965,16 +1361,16 @@ pub fn try_compile_kbc_mem_in_process(
             Ok(p) => p,
             Err(e) => return Some(Err(e)),
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
-            return unix_dl::try_compile_kbc_mem(
+            return dyn_dl::try_compile_kbc_mem(
                 &lib_path, kbc_bytes, target_name, opt_id, debug, cache_dir,
             );
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             return Some(Err(format!(
-                "explicit KOVA_LIB `{}` is unsupported on non-Unix targets",
+                "explicit KOVA_LIB `{}` is unsupported on this target",
                 lib_path.display()
             )));
         }
@@ -991,12 +1387,12 @@ pub fn try_compile_kbc_mem_in_process(
             );
         }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let lib_path = find_libkova_path(kova_bin)?;
-        unix_dl::try_compile_kbc_mem(&lib_path, kbc_bytes, target_name, opt_id, debug, cache_dir)
+        dyn_dl::try_compile_kbc_mem(&lib_path, kbc_bytes, target_name, opt_id, debug, cache_dir)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (kova_bin, kbc_bytes, target_name, opt_id, debug, cache_dir);
         None
@@ -1026,10 +1422,10 @@ pub fn try_build_exe_from_file_in_process(
             Ok(p) => p,
             Err(e) => return Some(Err(e)),
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             return Some(
-                unix_dl::try_build_exe_from_file(
+                dyn_dl::try_build_exe_from_file(
                     &lib_path, in_path, tid, opt_id, entry_fn, print_ret, out_path,
                 )
                 .unwrap_or_else(|| {
@@ -1040,10 +1436,10 @@ pub fn try_build_exe_from_file_in_process(
                 }),
             );
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             return Some(Err(format!(
-                "explicit KOVA_LIB `{}` is unsupported on non-Unix targets",
+                "explicit KOVA_LIB `{}` is unsupported on this target",
                 lib_path.display()
             )));
         }
@@ -1056,14 +1452,14 @@ pub fn try_build_exe_from_file_in_process(
             );
         }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let lib_path = find_libkova_path(kova_bin)?;
-        unix_dl::try_build_exe_from_file(
+        dyn_dl::try_build_exe_from_file(
             &lib_path, in_path, tid, opt_id, entry_fn, print_ret, out_path,
         )
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (kova_bin, in_path, tid, opt_id, entry_fn, print_ret, out_path);
         None
@@ -1084,10 +1480,10 @@ pub fn try_jit_eval_0_in_process(
             Ok(p) => p,
             Err(e) => return Some(Err(e)),
         };
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             return Some(
-                unix_dl::try_jit_eval_0(&lib_path, in_path, fn_name).unwrap_or_else(|| {
+                dyn_dl::try_jit_eval_0(&lib_path, in_path, fn_name).unwrap_or_else(|| {
                     Err(format!(
                         "explicit KOVA_LIB `{}` failed to load or lacked `kova_jit_eval_0_i64`",
                         lib_path.display()
@@ -1095,10 +1491,10 @@ pub fn try_jit_eval_0_in_process(
                 }),
             );
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             return Some(Err(format!(
-                "explicit KOVA_LIB `{}` is unsupported on non-Unix targets",
+                "explicit KOVA_LIB `{}` is unsupported on this target",
                 lib_path.display()
             )));
         }
@@ -1109,12 +1505,12 @@ pub fn try_jit_eval_0_in_process(
             return static_kova::jit_eval_0(in_path, fn_name);
         }
     }
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     {
         let lib_path = find_libkova_path(kova_bin)?;
-        unix_dl::try_jit_eval_0(&lib_path, in_path, fn_name)
+        dyn_dl::try_jit_eval_0(&lib_path, in_path, fn_name)
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = (kova_bin, in_path, fn_name);
         None
@@ -1273,5 +1669,268 @@ mod tests {
             dl_err.contains("explicit KOVA_LIB"),
             "expected explicit KOVA_LIB dlopen error, got: {dl_err}"
         );
+    }
+
+    #[test]
+    fn reentrant_kbc_mem_api_frees_buffers_on_success_and_error_paths() {
+        use std::sync::atomic::{AtomicIsize, Ordering};
+
+        static LIVE_BUFS: AtomicIsize = AtomicIsize::new(0);
+
+        unsafe fn alloc_tracked(bytes: &[u8]) -> (*mut u8, i64) {
+            let mut v = Vec::with_capacity(bytes.len() + 1);
+            v.extend_from_slice(bytes);
+            v.push(0);
+            let boxed = v.into_boxed_slice();
+            let raw = Box::into_raw(boxed) as *mut u8;
+            LIVE_BUFS.fetch_add(1, Ordering::SeqCst);
+            (raw, bytes.len() as i64)
+        }
+
+        unsafe extern "C" fn mock_free_buf(ptr: *mut u8, len: i64) {
+            if ptr.is_null() {
+                return;
+            }
+            let slice_ptr =
+                std::ptr::slice_from_raw_parts_mut(ptr, (len.max(0) as usize) + 1);
+            unsafe {
+                drop(Box::from_raw(slice_ptr));
+            }
+            LIVE_BUFS.fetch_sub(1, Ordering::SeqCst);
+        }
+
+        unsafe extern "C" fn mock_compile_ok(
+            _kbc_ptr: *const u8,
+            _kbc_len: i64,
+            _target_cstr: *const u8,
+            opt_level: i64,
+            out_ptr_slot: *mut i64,
+            out_len_slot: *mut i64,
+            out_err_ptr_slot: *mut i64,
+            out_err_len_slot: *mut i64,
+        ) -> i64 {
+            let (p, n) = unsafe { alloc_tracked(&[0xCF, 0xFA, 0xED, 0xFE, opt_level as u8]) };
+            unsafe {
+                *out_ptr_slot = p as usize as i64;
+                *out_len_slot = n;
+                *out_err_ptr_slot = 0;
+                *out_err_len_slot = 0;
+            }
+            0
+        }
+
+        unsafe extern "C" fn mock_compile_err_with_both_slots(
+            _kbc_ptr: *const u8,
+            _kbc_len: i64,
+            _target_cstr: *const u8,
+            _opt_level: i64,
+            out_ptr_slot: *mut i64,
+            out_len_slot: *mut i64,
+            out_err_ptr_slot: *mut i64,
+            out_err_len_slot: *mut i64,
+        ) -> i64 {
+            // Defensively populate BOTH output and error buffers on failure to prove neither leaks.
+            let (op, on) = unsafe { alloc_tracked(b"stale_out") };
+            let (ep, en) = unsafe { alloc_tracked(b"synthetic reentrant verifier error") };
+            unsafe {
+                *out_ptr_slot = op as usize as i64;
+                *out_len_slot = on;
+                *out_err_ptr_slot = ep as usize as i64;
+                *out_err_len_slot = en;
+            }
+            -3
+        }
+
+        unsafe extern "C" fn mock_compile_ok_with_stray_err(
+            _kbc_ptr: *const u8,
+            _kbc_len: i64,
+            _target_cstr: *const u8,
+            _opt_level: i64,
+            out_ptr_slot: *mut i64,
+            out_len_slot: *mut i64,
+            out_err_ptr_slot: *mut i64,
+            out_err_len_slot: *mut i64,
+        ) -> i64 {
+            let (op, on) = unsafe { alloc_tracked(b"OBJ_BYTES") };
+            let (ep, en) = unsafe { alloc_tracked(b"warning_ignored") };
+            unsafe {
+                *out_ptr_slot = op as usize as i64;
+                *out_len_slot = on;
+                *out_err_ptr_slot = ep as usize as i64;
+                *out_err_len_slot = en;
+            }
+            0
+        }
+
+        LIVE_BUFS.store(0, Ordering::SeqCst);
+
+        // 1. Guards return `None` cleanly without calling FFI.
+        assert!(invoke_kbc_mem_reentrant_api(
+            mock_compile_ok,
+            mock_free_buf,
+            b"",
+            "aarch64",
+            4,
+            false,
+            None
+        )
+        .is_none());
+        assert!(invoke_kbc_mem_reentrant_api(
+            mock_compile_ok,
+            mock_free_buf,
+            b"KBC\0",
+            "aarch64",
+            4,
+            true,
+            None
+        )
+        .is_none());
+        assert!(invoke_kbc_mem_reentrant_api(
+            mock_compile_ok,
+            mock_free_buf,
+            b"KBC\0",
+            "aarch64",
+            4,
+            false,
+            Some(Path::new("/tmp"))
+        )
+        .is_none());
+        assert_eq!(LIVE_BUFS.load(Ordering::SeqCst), 0);
+
+        // 2. Success path copies output and frees buffer (`LIVE_BUFS == 0`).
+        let ok_bytes = invoke_kbc_mem_reentrant_api(
+            mock_compile_ok,
+            mock_free_buf,
+            b"KBC\0",
+            "aarch64",
+            4,
+            false,
+            None,
+        )
+        .expect("should return Some")
+        .expect("mock_compile_ok must succeed");
+        assert_eq!(ok_bytes, vec![0xCF, 0xFA, 0xED, 0xFE, 4]);
+        assert_eq!(LIVE_BUFS.load(Ordering::SeqCst), 0, "output buffer leaked on success");
+
+        // 3. Error path surfaces error detail AND frees both error and any stale output buffer.
+        let err_msg = invoke_kbc_mem_reentrant_api(
+            mock_compile_err_with_both_slots,
+            mock_free_buf,
+            b"KBC\0",
+            "aarch64",
+            4,
+            false,
+            None,
+        )
+        .expect("should return Some")
+        .expect_err("mock error must fail");
+        assert!(
+            err_msg.contains("kova_compile_kbc_mem_reentrant")
+                && err_msg.contains("-3")
+                && err_msg.contains("synthetic reentrant verifier error"),
+            "unexpected error detail: {err_msg}"
+        );
+        assert_eq!(LIVE_BUFS.load(Ordering::SeqCst), 0, "error/output buffer leaked on failure");
+
+        // 4. Defensive cleanup: even if a success call wrote an error buffer, it is freed too.
+        let ok2 = invoke_kbc_mem_reentrant_api(
+            mock_compile_ok_with_stray_err,
+            mock_free_buf,
+            b"KBC\0",
+            "aarch64",
+            2,
+            false,
+            None,
+        )
+        .expect("should return Some")
+        .expect("must succeed");
+        assert_eq!(ok2, b"OBJ_BYTES");
+        assert_eq!(LIVE_BUFS.load(Ordering::SeqCst), 0, "stray error buffer leaked on success");
+    }
+
+    #[test]
+    fn reentrant_kbc_mem_concurrent_8_threads_determinism_and_error_isolation() {
+        if !can_use_kbc_mem_reentrant_in_process(None) {
+            return;
+        }
+        let sample_kir = concat!(
+            "module \"reentrant_stress\"\n",
+            "fn @poly(i64, i64) -> (i64) cc(c) {\n",
+            "entry(i64 %a, i64 %b):\n",
+            "    %m = mul.nsw.i64 %a, %b\n",
+            "    %r = add.nsw.i64 %m, %a\n",
+            "    ret %r\n",
+            "}\n",
+        );
+        let kbc = crate::encode_kir_text_to_kbc(sample_kir).expect("encode valid sample KBC");
+        let host_target = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+            "aarch64"
+        } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+            "x86_64-linux"
+        } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+            "aarch64-linux"
+        } else {
+            "x86_64-windows"
+        };
+
+        let baseline = try_compile_kbc_mem_reentrant_in_process(
+            None,
+            &kbc,
+            host_target,
+            "O3",
+            false,
+            None,
+        )
+        .expect("reentrant hook active")
+        .expect("baseline compile must succeed");
+        assert!(baseline.len() >= 64);
+
+        // Concurrent mixed workload: 8 threads alternating valid KBC and invalid KBC/target.
+        let mut results: Vec<Result<Vec<u8>, String>> = Vec::new();
+        let results_mu = std::sync::Mutex::new(&mut results);
+        std::thread::scope(|s| {
+            let kbc_ref = &kbc;
+            let res_ref = &results_mu;
+            for tid in 0..8usize {
+                s.spawn(move || {
+                    for iter in 0..3usize {
+                        // Error path: invalid KBC payload must fail cleanly with non-empty detail.
+                        let bad = try_compile_kbc_mem_reentrant_in_process(
+                            None,
+                            b"KBC\0\xff\xff\xff\xff",
+                            host_target,
+                            "O2",
+                            false,
+                            None,
+                        )
+                        .expect("reentrant hook active")
+                        .expect_err("corrupt KBC must return Err");
+                        assert!(
+                            bad.contains("kova_compile_kbc_mem_reentrant"),
+                            "thread {tid} iter {iter} missing reentrant err prefix: {bad}"
+                        );
+                        // Valid path: must match baseline byte-for-byte.
+                        let ok = try_compile_kbc_mem_reentrant_in_process(
+                            None,
+                            kbc_ref,
+                            host_target,
+                            "O3",
+                            false,
+                            None,
+                        )
+                        .expect("reentrant hook active");
+                        res_ref.lock().unwrap().push(ok);
+                    }
+                });
+            }
+        });
+        assert_eq!(results.len(), 24);
+        for (i, r) in results.into_iter().enumerate() {
+            let obj = r.unwrap_or_else(|e| panic!("concurrent valid compile #{i} failed: {e}"));
+            assert_eq!(
+                obj, baseline,
+                "concurrent compile #{i} diverged from single-threaded baseline!"
+            );
+        }
     }
 }

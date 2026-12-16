@@ -39,9 +39,60 @@ fn is_std_source_file(path: &str) -> bool {
         || path.contains("\\std\\")
 }
 
-/// Extract per-function package IDs and canonical package bucket slugs from `prog`.
+const KOVA_SHARD_UID_FLAG: u32 = 0x8000_0000;
+const KOVA_SHARD_MIN_PROGRAM_PKGS: usize = 4;
+const KOVA_SHARD_MIN_PROGRAM_FNS: usize = 200;
+const KOVA_SHARD_PKG_FN_THRESHOLD: usize = 32;
+const KOVA_SHARD_MAX_FNS_PER_FILE: usize = 64;
+
+fn fnv1a64(s: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in s.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    h
+}
+
+fn encode_kova_cgu_uid(pkg_id: u32, shard_id: u32) -> u32 {
+    if shard_id == 0 || pkg_id >= 0xFFFF {
+        pkg_id
+    } else {
+        KOVA_SHARD_UID_FLAG | ((pkg_id & 0xFFFF) << 12) | (shard_id & 0xFFF)
+    }
+}
+
+fn stable_file_shard_key(path: &str) -> String {
+    let norm = path.replace('\\', "/");
+    let parts: Vec<&str> = norm.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.len() >= 2 {
+        format!("{}/{}", parts[parts.len() - 2], parts[parts.len() - 1])
+    } else {
+        norm
+    }
+}
+
+fn alloc_kova_shard_id(seed: u64, used: &mut BTreeSet<u32>) -> u32 {
+    let mut cand = ((seed % 4094) as u32) + 1;
+    for _ in 0..4094 {
+        if used.insert(cand) {
+            return cand;
+        }
+        cand = (cand % 4094) + 1;
+    }
+    1
+}
+
+/// Extract per-function compilation-unit IDs and canonical cache bucket slugs from `prog`.
+///
+/// For large multi-package programs (`>= 4` packages and `> 200` fns), oversized packages
+/// (`> 32` fns) are deterministically sharded by source file (and giant single files `> 64` fns
+/// sub-sharded deterministically by function name, mirroring `taut-llvm`'s CGU sharding) so
+/// parallel workers stay balanced without mega-package tail stragglers and untouched files
+/// retain 100% `.o` cache hit rates on Edit-1-Line.
 pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
     let mut type_packages: BTreeMap<String, u32> = BTreeMap::new();
+    let mut type_files: BTreeMap<String, u32> = BTreeMap::new();
     let mut type_is_std: BTreeSet<String> = BTreeSet::new();
     for item in &prog.items {
         let (tname, fid) = match item {
@@ -51,6 +102,7 @@ pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
         };
         let pid = prog.file_packages.get(fid as usize).copied().unwrap_or(0);
         type_packages.insert(tname.clone(), pid);
+        type_files.insert(tname.clone(), fid);
         if prog
             .source_files
             .get(fid as usize)
@@ -60,12 +112,14 @@ pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
         }
     }
 
-    let mut fn_packages: BTreeMap<String, u32> = BTreeMap::new();
-    let mut std_fns: BTreeSet<String> = BTreeSet::new();
+    // Pass 1: Resolve each function's owning `(pkg_id, file_id)` and count package/file sizes.
+    let mut fn_owners: Vec<(String, u32, u32, bool)> = Vec::new();
+    let mut pkg_fn_counts: BTreeMap<u32, usize> = BTreeMap::new();
+    let mut pkg_file_fn_counts: BTreeMap<u32, BTreeMap<u32, usize>> = BTreeMap::new();
     for item in &prog.items {
         if let Item::Fn(f) = item {
             // Route synthetic `file_id == 0` derived methods (`__m__<Type>__<method>` or
-            // `__i__<Type>__<Iface>__<method>`) to their defining type's package (`DEF-75`).
+            // `__i__<Type>__<Iface>__<method>`) to their defining type's package & file (`DEF-75`).
             let synthetic_owner_ty = if f.span.file_id == 0 {
                 f.name
                     .strip_prefix("__m__")
@@ -82,7 +136,9 @@ pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
                         .copied()
                         .unwrap_or(0)
                 });
-            fn_packages.insert(f.name.clone(), pkg_id);
+            let owner_fid = synthetic_owner_ty
+                .and_then(|ot| type_files.get(ot).copied())
+                .unwrap_or(f.span.file_id);
             let is_std = synthetic_owner_ty
                 .map(|ot| type_is_std.contains(ot))
                 .unwrap_or_else(|| {
@@ -90,21 +146,145 @@ pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
                         .get(f.span.file_id as usize)
                         .is_some_and(|sf| is_std_source_file(sf))
                 });
-            if is_std {
-                std_fns.insert(f.name.clone());
+            *pkg_fn_counts.entry(pkg_id).or_insert(0) += 1;
+            *pkg_file_fn_counts
+                .entry(pkg_id)
+                .or_default()
+                .entry(owner_fid)
+                .or_insert(0) += 1;
+            fn_owners.push((f.name.clone(), pkg_id, owner_fid, is_std));
+        }
+    }
+
+    // Pass 2: Deterministically plan file-level shards for oversized packages in large builds.
+    let mut file_shards: BTreeMap<(u32, u32), Vec<u32>> = BTreeMap::new();
+    let mut pkg_buckets: BTreeMap<u32, String> = BTreeMap::new();
+    let enable_sharding = pkg_fn_counts.len() >= KOVA_SHARD_MIN_PROGRAM_PKGS
+        && fn_owners.len() > KOVA_SHARD_MIN_PROGRAM_FNS;
+
+    if enable_sharding {
+        for (&pid, &total) in &pkg_fn_counts {
+            if total <= KOVA_SHARD_PKG_FN_THRESHOLD || pid >= 0xFFFF {
+                continue;
             }
-        } else if let Item::Const(c) = item
+            let Some(fmap) = pkg_file_fn_counts.get(&pid) else {
+                continue;
+            };
+            let mut files: Vec<(String, u32, usize)> = fmap
+                .iter()
+                .map(|(&fid, &cnt)| {
+                    let raw = prog
+                        .source_files
+                        .get(fid as usize)
+                        .map(|s| s.as_str())
+                        .unwrap_or("");
+                    (stable_file_shard_key(raw), fid, cnt)
+                })
+                .collect();
+            files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+            let mut used_shards: BTreeSet<u32> = BTreeSet::new();
+            if files.len() >= 2 {
+                for (fkey, fid, cnt) in files {
+                    let raw = prog
+                        .source_files
+                        .get(fid as usize)
+                        .map(|s| s.as_str())
+                        .unwrap_or("pkg");
+                    let stem = Path::new(raw)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("pkg");
+                    let seed = fnv1a64(&fkey);
+                    if cnt <= KOVA_SHARD_MAX_FNS_PER_FILE {
+                        let s = alloc_kova_shard_id(seed, &mut used_shards);
+                        let uid = encode_kova_cgu_uid(pid, s);
+                        pkg_buckets.insert(uid, taut_syntax::cache::bucket_slug(stem, &fkey));
+                        file_shards.insert((pid, fid), vec![s]);
+                    } else {
+                        let n_sub = ((cnt + 47) / 48).clamp(2, 16);
+                        let mut subs = Vec::with_capacity(n_sub);
+                        for k in 0..n_sub {
+                            let s = alloc_kova_shard_id(
+                                seed ^ (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                                &mut used_shards,
+                            );
+                            let uid = encode_kova_cgu_uid(pid, s);
+                            let sub_stem = format!("{}_s{:02}", stem, k);
+                            let sub_canon = format!("{}#s{}", fkey, k);
+                            pkg_buckets
+                                .insert(uid, taut_syntax::cache::bucket_slug(&sub_stem, &sub_canon));
+                            subs.push(s);
+                        }
+                        file_shards.insert((pid, fid), subs);
+                    }
+                }
+            } else if total > 48
+                && let Some((fkey, fid, _)) = files.first()
+            {
+                let raw = prog
+                    .source_files
+                    .get(*fid as usize)
+                    .map(|s| s.as_str())
+                    .unwrap_or("pkg");
+                let stem = Path::new(raw)
+                    .file_stem()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("pkg");
+                let seed = fnv1a64(fkey);
+                let n_sub = ((total + 47) / 48).clamp(2, 16);
+                let mut subs = Vec::with_capacity(n_sub);
+                for k in 0..n_sub {
+                    let s = alloc_kova_shard_id(
+                        seed ^ (k as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+                        &mut used_shards,
+                    );
+                    let uid = encode_kova_cgu_uid(pid, s);
+                    let sub_stem = format!("{}_s{:02}", stem, k);
+                    let sub_canon = format!("{}#s{}", fkey, k);
+                    pkg_buckets.insert(uid, taut_syntax::cache::bucket_slug(&sub_stem, &sub_canon));
+                    subs.push(s);
+                }
+                file_shards.insert((pid, *fid), subs);
+            }
+        }
+    }
+
+    let resolve_uid = |pid: u32, fid: u32, sym_name: &str| -> u32 {
+        if let Some(shards) = file_shards.get(&(pid, fid)) {
+            if shards.len() == 1 {
+                encode_kova_cgu_uid(pid, shards[0])
+            } else {
+                let idx = (fnv1a64(sym_name) as usize) % shards.len();
+                encode_kova_cgu_uid(pid, shards[idx])
+            }
+        } else {
+            pid
+        }
+    };
+
+    let mut fn_packages: BTreeMap<String, u32> = BTreeMap::new();
+    let mut std_fns: BTreeSet<String> = BTreeSet::new();
+    for (fname, pkg_id, owner_fid, is_std) in fn_owners {
+        let uid = resolve_uid(pkg_id, owner_fid, &fname);
+        if is_std {
+            std_fns.insert(fname.clone());
+        }
+        fn_packages.insert(fname, uid);
+    }
+    for item in &prog.items {
+        if let Item::Const(c) = item
             && c.is_mutable_static()
         {
             // Route `@static_global` / `@thread_local` address accessors to the static's defining
-            // package so each mutable static is emitted in exactly ONE split object unit (`DEF-81`).
+            // unit so each mutable static is emitted in exactly ONE split object unit (`DEF-81`).
             let (_, acc) = super::lower_ops::static_global_sym_and_accessor(&c.name);
             let pkg_id = prog
                 .file_packages
                 .get(c.span.file_id as usize)
                 .copied()
                 .unwrap_or(0);
-            fn_packages.insert(acc.clone(), pkg_id);
+            let uid = resolve_uid(pkg_id, c.span.file_id, &acc);
+            fn_packages.insert(acc.clone(), uid);
             if prog
                 .source_files
                 .get(c.span.file_id as usize)
@@ -121,7 +301,6 @@ pub fn extract_kova_pkg_map(prog: &Program) -> KovaPkgMap {
         pkg_files.entry(pkg_id).or_default().push(sf.clone());
     }
 
-    let mut pkg_buckets: BTreeMap<u32, String> = BTreeMap::new();
     for (pkg_id, mut files) in pkg_files {
         files.sort();
         let first = files.first().map(String::as_str).unwrap_or("pkg");
@@ -784,23 +963,63 @@ fn assemble_kir_unit<'a>(
     }
 }
 
-/// Stream monolithic KIR text into per-package `KirUnit`s ONE unit at a time (plus a shared
-/// `@__kova_drop_*` unit when drop helpers are present), never holding all split units in memory
-/// simultaneously.
+/// Planned metadata for one split KIR unit (borrows parsed monolithic KIR, zero KIR text allocated
+/// until `SplitKirPlan::assemble_unit` runs on a worker thread).
+pub(crate) struct PlannedSplitUnit<'a> {
+    pub(crate) bucket: String,
+    pub(crate) unit_tag: String,
+    pub(crate) primary_indices: Vec<usize>,
+    pub(crate) cloned_leaves: Vec<(&'a str, usize)>,
+    /// Approximate KIR body byte count for deterministic Longest-Processing-Time (LPT) scheduling.
+    pub(crate) est_kir_bytes: usize,
+}
+
+/// Immutable, `Sync` split plan over monolithic KIR text so worker threads can assemble, hash,
+/// encode `.kbc`, and compile independent package units concurrently without duplicating KIR.
+pub(crate) struct SplitKirPlan<'a> {
+    module_name: &'a str,
+    data_decls: HashMap<&'a str, &'a str>,
+    verbatim_globals: HashMap<&'a str, &'a str>,
+    extern_decls: HashMap<&'a str, &'a str>,
+    fns: Vec<ParsedKirFn<'a>>,
+    fn_by_name: HashMap<&'a str, usize>,
+    pub(crate) units: Vec<PlannedSplitUnit<'a>>,
+}
+
+impl<'a> SplitKirPlan<'a> {
+    pub(crate) fn unit_count(&self) -> usize {
+        self.units.len()
+    }
+
+    /// Assemble unit `idx` into a standalone `KirUnit` (pure read-only on `&self`, thread-safe).
+    pub(crate) fn assemble_unit(&self, idx: usize) -> KirUnit {
+        let u = &self.units[idx];
+        assemble_kir_unit(
+            self.module_name,
+            u.bucket.clone(),
+            u.unit_tag.clone(),
+            &u.primary_indices,
+            &u.cloned_leaves,
+            &self.fns,
+            &self.fn_by_name,
+            &self.data_decls,
+            &self.verbatim_globals,
+            &self.extern_decls,
+        )
+    }
+}
+
+/// Parse monolithic KIR text once and compute the deterministic per-package split plan
+/// (plus shared `@__kova_drop_*` helper unit when present), without allocating per-unit KIR text.
 ///
-/// Returns `Ok(None)` if fewer than 2 distinct user packages exist (caller stays on single-unit path),
-/// or `Ok(Some(total_units))` after invoking `on_unit(idx, total_units, unit)` for every unit.
-pub fn for_each_split_kir_unit<F>(
-    kir_text: &str,
-    module_name: &str,
+/// Returns `None` if fewer than 2 distinct user packages exist (caller stays on single-unit path).
+pub(crate) fn plan_split_kir_units<'a>(
+    kir_text: &'a str,
+    module_name: &'a str,
     kir_fn_to_pkg: &BTreeMap<String, u32>,
     pkg_buckets: &BTreeMap<u32, String>,
     inline_leaf_max_insts: usize,
-    mut on_unit: F,
-) -> Result<Option<usize>, String>
-where
-    F: FnMut(usize, usize, KirUnit) -> Result<(), String>,
-{
+) -> Option<SplitKirPlan<'a>> {
     let (data_decls, verbatim_globals, extern_decls, fns) = parse_monolithic_kir(kir_text);
     let mut fn_by_name: HashMap<&str, usize> = HashMap::with_capacity(fns.len());
     let mut drop_indices: Vec<usize> = Vec::new();
@@ -874,7 +1093,7 @@ where
     }
 
     if pkg_groups.len() < 2 {
-        return Ok(None);
+        return None;
     }
 
     // Sort function lists deterministically inside every package for 100% cache hash stability.
@@ -884,13 +1103,13 @@ where
     drop_indices.sort_by(|&a, &b| fns[a].name.cmp(fns[b].name));
 
     let total_units = pkg_groups.len() + usize::from(!drop_indices.is_empty());
+    let mut units: Vec<PlannedSplitUnit<'a>> = Vec::with_capacity(total_units);
     // Guard against two package IDs mapping to the same bucket string by disambiguating if needed.
     let mut used_tags: BTreeSet<String> = BTreeSet::new();
-    let mut unit_idx = 0usize;
 
-    for (pkg_id, primary_indices) in &pkg_groups {
+    for (pkg_id, primary_indices) in pkg_groups {
         let base_bucket = pkg_buckets
-            .get(pkg_id)
+            .get(&pkg_id)
             .cloned()
             .unwrap_or_else(|| format!("{}_p{}", module_name, pkg_id));
         let mut bucket = base_bucket.clone();
@@ -956,40 +1175,81 @@ where
             cloned_leaves = cloned_map.into_iter().collect();
         }
 
-        let unit = assemble_kir_unit(
-            module_name,
+        let est_kir_bytes: usize = primary_indices
+            .iter()
+            .map(|&i| fns[i].body_lines.len() + 96)
+            .sum::<usize>()
+            + cloned_leaves
+                .iter()
+                .map(|&(_, i)| fns[i].body_lines.len() + 96)
+                .sum::<usize>();
+        units.push(PlannedSplitUnit {
             bucket,
             unit_tag,
             primary_indices,
-            &cloned_leaves,
-            &fns,
-            &fn_by_name,
-            &data_decls,
-            &verbatim_globals,
-            &extern_decls,
-        );
-        on_unit(unit_idx, total_units, unit)?;
-        unit_idx += 1;
+            cloned_leaves,
+            est_kir_bytes,
+        });
     }
 
     if !drop_indices.is_empty() {
         let drop_bucket = format!("{}_drop_helpers", module_name);
         let drop_tag = short_unit_tag(&drop_bucket);
-        let unit = assemble_kir_unit(
-            module_name,
-            drop_bucket,
-            drop_tag,
-            &drop_indices,
-            &[],
-            &fns,
-            &fn_by_name,
-            &data_decls,
-            &verbatim_globals,
-            &extern_decls,
-        );
-        on_unit(unit_idx, total_units, unit)?;
+        let est_kir_bytes: usize = drop_indices
+            .iter()
+            .map(|&i| fns[i].body_lines.len() + 96)
+            .sum();
+        units.push(PlannedSplitUnit {
+            bucket: drop_bucket,
+            unit_tag: drop_tag,
+            primary_indices: drop_indices,
+            cloned_leaves: Vec::new(),
+            est_kir_bytes,
+        });
     }
 
+    Some(SplitKirPlan {
+        module_name,
+        data_decls,
+        verbatim_globals,
+        extern_decls,
+        fns,
+        fn_by_name,
+        units,
+    })
+}
+
+/// Stream monolithic KIR text into per-package `KirUnit`s ONE unit at a time (plus a shared
+/// `@__kova_drop_*` unit when drop helpers are present), never holding all split units in memory
+/// simultaneously.
+///
+/// Returns `Ok(None)` if fewer than 2 distinct user packages exist (caller stays on single-unit path),
+/// or `Ok(Some(total_units))` after invoking `on_unit(idx, total_units, unit)` for every unit.
+pub fn for_each_split_kir_unit<F>(
+    kir_text: &str,
+    module_name: &str,
+    kir_fn_to_pkg: &BTreeMap<String, u32>,
+    pkg_buckets: &BTreeMap<u32, String>,
+    inline_leaf_max_insts: usize,
+    mut on_unit: F,
+) -> Result<Option<usize>, String>
+where
+    F: FnMut(usize, usize, KirUnit) -> Result<(), String>,
+{
+    let Some(plan) = plan_split_kir_units(
+        kir_text,
+        module_name,
+        kir_fn_to_pkg,
+        pkg_buckets,
+        inline_leaf_max_insts,
+    ) else {
+        return Ok(None);
+    };
+    let total_units = plan.unit_count();
+    for idx in 0..total_units {
+        let unit = plan.assemble_unit(idx);
+        on_unit(idx, total_units, unit)?;
+    }
     Ok(Some(total_units))
 }
 
@@ -1681,5 +1941,80 @@ entry(ptr<as0> %p):
             crate::encode_kir_text_to_kbc(&u.kir_text)
                 .unwrap_or_else(|e| panic!("unit `{}` failed KBC encode: {}\n{}", u.bucket, e, u.kir_text));
         }
+    }
+
+    #[test]
+    fn extract_kova_pkg_map_shards_oversized_packages_deterministically() {
+        // 1. Small program (< 4 pkgs / <= 200 fns): MUST stay 1:1 unsharded.
+        let mut small_src = String::new();
+        for i in 0..40 {
+            small_src.push_str(&format!("fn f_{i}() Int {{ {i} }}\n"));
+        }
+        let mut small_prog = taut_syntax::parse(&small_src).expect("parse small");
+        small_prog.source_files = vec!["pkg0/a.taut".to_string(), "pkg0/b.taut".to_string()];
+        small_prog.file_packages = vec![0, 0];
+        for (idx, item) in small_prog.items.iter_mut().enumerate() {
+            if let Item::Fn(f) = item {
+                f.span.file_id = (idx % 2) as u32;
+            }
+        }
+        let small_map = extract_kova_pkg_map(&small_prog);
+        let small_uids: BTreeSet<u32> = small_map.fn_packages.values().copied().collect();
+        assert_eq!(small_uids, BTreeSet::from([0]), "small builds must stay unsharded");
+
+        // 2. Large multi-package program (>= 4 pkgs, > 200 fns):
+        //    - pkg 0 (2 files: 20 fns + 20 fns = 40 > 32) -> 2 file shards
+        //    - pkg 1 (1 giant file: 100 fns > 64) -> deterministic sub-shards
+        //    - pkg 2, 3, 4 (small packages: 30 fns each <= 32) -> unsharded 1:1
+        let mut big_src = String::new();
+        for i in 0..230 {
+            big_src.push_str(&format!("fn fn_{i}() Int {{ {i} }}\n"));
+        }
+        let mut big_prog = taut_syntax::parse(&big_src).expect("parse big");
+        big_prog.source_files = vec![
+            "wasi/http.taut".to_string(),   // fid 0 -> pkg 0
+            "wasi/fs.taut".to_string(),     // fid 1 -> pkg 0
+            "compiler/jit.taut".to_string(),// fid 2 -> pkg 1 (giant file)
+            "core/a.taut".to_string(),      // fid 3 -> pkg 2 (small)
+            "vm/b.taut".to_string(),        // fid 4 -> pkg 3 (small)
+            "cli/main.taut".to_string(),    // fid 5 -> pkg 4 (small)
+        ];
+        big_prog.file_packages = vec![0, 0, 1, 2, 3, 4];
+        for (idx, item) in big_prog.items.iter_mut().enumerate() {
+            if let Item::Fn(f) = item {
+                f.span.file_id = match idx {
+                    0..20 => 0,
+                    20..40 => 1,
+                    40..140 => 2,
+                    140..170 => 3,
+                    170..200 => 4,
+                    _ => 5,
+                };
+            }
+        }
+        let map_a = extract_kova_pkg_map(&big_prog);
+        let map_b = extract_kova_pkg_map(&big_prog);
+        assert_eq!(map_a.fn_packages, map_b.fn_packages, "sharding must be deterministic");
+        assert_eq!(map_a.pkg_buckets, map_b.pkg_buckets, "buckets must be deterministic");
+
+        // pkg 0 files must land in 2 distinct sharded UIDs with distinct buckets.
+        let uid_http = map_a.fn_packages["fn_0"];
+        let uid_fs = map_a.fn_packages["fn_20"];
+        assert_ne!(uid_http, uid_fs, "multi-file oversized pkg must shard by file");
+        assert!(uid_http >= KOVA_SHARD_UID_FLAG && uid_fs >= KOVA_SHARD_UID_FLAG);
+        assert!(map_a.pkg_buckets.contains_key(&uid_http));
+        assert!(map_a.pkg_buckets.contains_key(&uid_fs));
+        assert_ne!(map_a.pkg_buckets[&uid_http], map_a.pkg_buckets[&uid_fs]);
+
+        // pkg 1 giant single file (100 fns) must split across >= 2 sub-shards.
+        let jit_uids: BTreeSet<u32> = (40..140)
+            .map(|i| map_a.fn_packages[&format!("fn_{i}")])
+            .collect();
+        assert!(jit_uids.len() >= 2, "giant single file should sub-shard, got {:?}", jit_uids);
+
+        // Small packages (pkg 2, 3, 4) remain unsharded at their original pkg IDs.
+        assert_eq!(map_a.fn_packages["fn_140"], 2);
+        assert_eq!(map_a.fn_packages["fn_170"], 3);
+        assert_eq!(map_a.fn_packages["fn_200"], 4);
     }
 }
