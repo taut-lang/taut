@@ -75,6 +75,7 @@ impl CheckerCtx {
             params: ps,
             ret: Some(Box::new(r)),
             effects: Vec::new(),
+            contract: None,
             span: Span::default(),
         };
         match type_name {
@@ -500,6 +501,11 @@ impl CheckerCtx {
                         vec![mk_param("self", self_ty, false)],
                         Some(named_ty("Bool")),
                     )),
+                    "trunc_as_int" | "round_as_int" | "floor_as_int" | "ceil_as_int" => Some(mk_nh_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false)],
+                        Some(generic_ty("Option", vec![named_ty("Int")])),
+                    )),
                     "abs" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tanh" => Some(mk_nh_fn(
                         method_name,
                         vec![mk_param("self", self_ty.clone(), false)],
@@ -531,6 +537,11 @@ impl CheckerCtx {
                         method_name,
                         vec![mk_param("self", self_ty, false)],
                         Some(named_ty("Bool")),
+                    )),
+                    "trunc_as_int" | "round_as_int" | "floor_as_int" | "ceil_as_int" => Some(mk_nh_fn(
+                        method_name,
+                        vec![mk_param("self", self_ty, false)],
+                        Some(generic_ty("Option", vec![named_ty("Int")])),
                     )),
                     "abs" | "sqrt" | "rsqrt" | "exp" | "ln" | "sin" | "cos" | "tanh" => Some(mk_nh_fn(
                         method_name,

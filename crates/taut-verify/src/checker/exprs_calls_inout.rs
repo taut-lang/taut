@@ -26,21 +26,38 @@ impl CheckerCtx {
             outer_smt_premises,
             span,
         );
-        let (exp_params, exp_ret): (Vec<TypeExpr>, Option<TypeExpr>) =
+        let (exp_params, exp_ret, exp_contract): (Vec<TypeExpr>, Option<TypeExpr>, Option<Box<FnTypeContract>>) =
             match expected.map(|t| self.resolve_base_type(t)) {
-                Some(TypeExpr::Fn { params: ep, ret: er, .. }) => (ep, er.map(|r| *r)),
-                _ => (Vec::new(), None),
+                Some(TypeExpr::Fn { params: ep, ret: er, contract, .. }) => (ep, er.map(|r| *r), contract),
+                _ => (Vec::new(), None, None),
             };
         let mut lam_vars = outer_var_types.clone();
-        let mut lam_env = L0Env {
-            pure_fns: self.defs.pure_fns.clone(),
-            pure_fn_overloads: self.defs.pure_fn_overloads.clone(),
-            type_aliases: self.defs.type_aliases.clone(),
-            overridden_distinct_ctors: self.defs.overridden_distinct_ctors.clone(),
-            ..Default::default()
-        };
-        let mut lam_smt_vars = BTreeSet::new();
-        let mut lam_premises = Vec::new();
+        // Preserve verified facts for immutable captured outer bindings while dropping any
+        // shadowed lambda parameter or mutable outer variable (sound even if the closure escapes).
+        let mut lam_env = outer_env.clone();
+        let mut lam_smt_vars = outer_smt_int_vars.clone();
+        let mut lam_premises = outer_smt_premises.to_vec();
+        let mut drop_outer_facts: BTreeSet<String> = params
+            .iter()
+            .filter(|p| p.name != "_")
+            .map(|p| p.name.clone())
+            .collect();
+        for mv in &self.fn_state.cur_outer_mutable_vars {
+            drop_outer_facts.insert(mv.clone());
+        }
+        for dn in &drop_outer_facts {
+            lam_env.remove_var_and_fields(dn);
+        }
+        if !drop_outer_facts.is_empty() {
+            lam_premises.retain(|(p, sub)| {
+                let mut ids = BTreeSet::new();
+                collect_all_idents_expr(p, &mut ids);
+                for v in sub.values() {
+                    ids.insert(v.clone());
+                }
+                ids.is_disjoint(&drop_outer_facts)
+            });
+        }
         let prev_shadowed_consts = self.fn_state.cur_shadowed_consts.clone();
         let prev_used_idents = self.fn_state.cur_used_idents.clone();
         let prev_call_ret_syms = std::mem::take(&mut self.fn_state.cur_call_ret_syms);
@@ -77,6 +94,7 @@ impl CheckerCtx {
         }
         let mut lam_canon_map = BTreeMap::new();
         let mut lam_scope_vars = BTreeMap::new();
+        let mut lam_eff_param_names: Vec<String> = Vec::with_capacity(params.len());
         for (i, p) in params.iter().enumerate() {
             let pty = p
                 .ty
@@ -105,19 +123,39 @@ impl CheckerCtx {
                 self.fn_state.cur_used_idents.insert(eff_name.clone());
                 lam_vars.insert(eff_name.clone(), pty.clone());
                 self.assume_type_facts(&eff_name, &pty, &mut lam_env, &mut lam_smt_vars, &mut lam_premises);
+                lam_eff_param_names.push(eff_name);
+            } else {
+                lam_eff_param_names.push("_".into());
             }
         }
+        // Assume contract-bearing function type preconditions (`requires`) before checking lambda body!
+        let (renamed_lam_reqs, renamed_lam_enss) = if let Some(ref ec) = exp_contract {
+            let reqs = Self::alpha_rename_fn_type_clauses(&ec.requires, &ec.param_names, &lam_eff_param_names);
+            let enss = Self::alpha_rename_fn_type_clauses(&ec.ensures, &ec.param_names, &lam_eff_param_names);
+            for req in &reqs {
+                lam_env.assume_expr(req, None);
+                lam_env.assume_float_expr(req, None);
+                if self.expr_smt_encodable(req) {
+                    lam_premises.push((req.clone(), BTreeMap::new()));
+                }
+            }
+            (reqs, enss)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        let _ = &renamed_lam_reqs;
         self.push_semantic_scope(span, lam_scope_vars);
         let empty_old = BTreeMap::new();
         let alpha_lam_body =
             self.alpha_rename_expr_with_init(body, &lam_scope, &lam_canon_map, &empty_old);
         let body = &alpha_lam_body;
         let effective_ret = ret_ty.cloned().or(exp_ret);
+        let exp_is_pure = exp_contract.as_deref().is_some_and(|c| c.is_pure);
         let synth_fn = FnDecl {
             attrs: vec![],
             is_pub: false,
             is_pub_pkg: false,
-            is_pure: false,
+            is_pure: exp_is_pure,
             is_async: false,
             is_test: false,
             is_unsafe: false,
@@ -131,15 +169,114 @@ impl CheckerCtx {
             ret_ty: effective_ret.clone(),
             effects: vec![],
             requires: vec![],
-            ensures: vec![],
+            ensures: renamed_lam_enss.clone(),
             decreases: vec![],
             body: Block { stmts: vec![], tail: None, span },
             span,
         };
         let mut lam_mut = self.fn_state.cur_outer_mutable_vars.clone();
-        for p in params {
-            lam_mut.remove(&p.name);
+        for (i, p) in params.iter().enumerate() {
+            let is_io = p.is_inout
+                || exp_contract
+                    .as_deref()
+                    .and_then(|c| c.param_inout.get(i).copied())
+                    .unwrap_or(false);
+            if is_io {
+                if let Some(en) = lam_eff_param_names.get(i) {
+                    lam_mut.insert(en.clone());
+                    // Snapshot entry state `old__{en}` (and record fields) before body mutates `en`.
+                    if let Some(pty) = lam_vars.get(en).cloned() {
+                        let old_k = format!("old__{}", en);
+                        self.fn_state.cur_used_idents.insert(old_k.clone());
+                        if self.is_repr_int_ty(&pty) {
+                            let cur_abs = lam_env.get_int(en);
+                            lam_env.set_int(old_k.clone(), cur_abs);
+                            lam_env.diffs.insert((en.clone(), old_k.clone()), 0);
+                            lam_env.diffs.insert((old_k.clone(), en.clone()), 0);
+                            lam_env.add_linear_var_eq(&old_k, en);
+                            lam_smt_vars.insert(old_k.clone());
+                            lam_premises.push((
+                                Expr::new(
+                                    ExprKind::Binary {
+                                        op: BinOp::Eq,
+                                        left: Box::new(Expr::new(
+                                            ExprKind::Ident(old_k.clone()),
+                                            p.span,
+                                        )),
+                                        right: Box::new(Expr::new(
+                                            ExprKind::Ident(en.clone()),
+                                            p.span,
+                                        )),
+                                    },
+                                    p.span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                            self.propagate_int_var_kind(&old_k, en, Some(&pty));
+                        } else if let Some(fsort) = self.float_sort_of_ty(&pty) {
+                            if let Some((lo, hi)) = lam_env.floats.get(en).copied() {
+                                lam_env.set_float(old_k.clone(), lo, hi);
+                            }
+                            self.fn_state.cur_float_sorts.insert(old_k.clone(), fsort);
+                            lam_premises.push((
+                                Self::make_bind_eq(
+                                    old_k,
+                                    Expr::new(ExprKind::Ident(en.clone()), p.span),
+                                    p.span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                        } else if self.is_bool_ty(&pty) {
+                            self.fn_state.cur_bool_vars.insert(old_k.clone());
+                            lam_premises.push((
+                                Self::make_bind_eq(
+                                    old_k,
+                                    Expr::new(ExprKind::Ident(en.clone()), p.span),
+                                    p.span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                        } else if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(&pty)
+                            && let Some(rec) = self.defs.records.get(&rname).cloned()
+                        {
+                            for fld in &rec.fields {
+                                if self.is_int_type_name(&fld.ty.display_name()) {
+                                    let fk = format!("{}.{}", en, fld.name);
+                                    let ok = format!("old__{}__{}", en, fld.name);
+                                    self.fn_state.cur_used_idents.insert(ok.clone());
+                                    let cur_abs = lam_env.get_int(&fk);
+                                    lam_env.set_int(ok.clone(), cur_abs);
+                                    lam_env.diffs.insert((fk.clone(), ok.clone()), 0);
+                                    lam_env.diffs.insert((ok.clone(), fk.clone()), 0);
+                                    lam_env.add_linear_var_eq(&ok, &fk);
+                                    lam_smt_vars.insert(ok.clone());
+                                    lam_premises.push((
+                                        Expr::new(
+                                            ExprKind::Binary {
+                                                op: BinOp::Eq,
+                                                left: Box::new(Expr::new(
+                                                    ExprKind::Ident(ok),
+                                                    p.span,
+                                                )),
+                                                right: Box::new(Expr::new(
+                                                    ExprKind::Ident(fk),
+                                                    p.span,
+                                                )),
+                                            },
+                                            p.span,
+                                        ),
+                                        BTreeMap::new(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                lam_mut.remove(&p.name);
+            }
         }
+        let diag_before_lam = self.acc.diagnostics.len();
         let mut lam_saw_return = false;
         self.check_expr(
             body,
@@ -152,6 +289,78 @@ impl CheckerCtx {
             &None,
             &mut lam_saw_return,
         );
+        // If `pure fn(...)` was required and body triggered purity error (`E0601`/`E0610`), also report Liskov `E0504`.
+        if exp_is_pure
+            && self.acc.diagnostics[diag_before_lam..]
+                .iter()
+                .any(|d| d.code == "E0601" || d.code == "E0610")
+        {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0504".into(),
+                message: "Liskov purity violation: impure lambda passed where `pure fn` is required".into(),
+                span,
+                notes: vec!["remove impure calls/effects from the closure body".into()],
+                counterexample: BTreeMap::new(),
+            });
+        }
+        // Verify contract-bearing function type postconditions (`ensures`) on lambda fallthrough/tail (`E0504`).
+        let tail_res_expr = match &body.kind {
+            ExprKind::Block(blk) => blk.tail.as_deref(),
+            _ => Some(body),
+        };
+        let body_diverges = matches!(&body.kind, ExprKind::Block(blk) if block_always_diverges(blk));
+        if !renamed_lam_enss.is_empty()
+            && !body_diverges
+            && (!lam_saw_return || tail_res_expr.is_some())
+        {
+            let mut post_env = lam_env.clone();
+            let mut post_smt_vars = lam_smt_vars.clone();
+            let mut post_premises = lam_premises.clone();
+            if let Some(ref rt) = effective_ret {
+                self.assume_type_facts("result", rt, &mut post_env, &mut post_smt_vars, &mut post_premises);
+            }
+            if let Some(texpr) = tail_res_expr {
+                let resolved_body = self.replace_call_ret_syms(texpr);
+                let abs = post_env.eval_abs_int(&resolved_body, None);
+                if abs.interval != Interval::TOP {
+                    post_env.set_int("result", abs);
+                }
+                if let Some((flo, fhi)) = post_env.eval_abs_float(&resolved_body, None) {
+                    post_env.set_float("result", flo, fhi);
+                }
+                let eq_res = Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Ident("result".into()),
+                            span: texpr.span,
+                            id: Default::default(),
+                        }),
+                        right: Box::new(resolved_body),
+                    },
+                    span: texpr.span,
+                    id: Default::default(),
+                };
+                post_env.assume_expr(&eq_res, None);
+                post_env.assume_float_expr(&eq_res, None);
+                if self.expr_smt_encodable(&eq_res) {
+                    post_premises.push((eq_res, BTreeMap::new()));
+                }
+            }
+            for ens in &renamed_lam_enss {
+                self.check_predicate_obligation(
+                    ens,
+                    None,
+                    &mut post_env,
+                    &mut post_smt_vars,
+                    &mut post_premises,
+                    "Liskov postcondition `ensures` of closure",
+                    "E0504",
+                    "E0504",
+                    body.span,
+                );
+            }
+        }
         if let Some(rt) = ret_ty {
             let actual = self.infer_expr_type_expected(body, Some(rt), &lam_vars);
             if !self.types_compatible(rt, &actual) {

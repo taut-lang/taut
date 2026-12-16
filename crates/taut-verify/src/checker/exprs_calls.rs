@@ -441,6 +441,14 @@ impl CheckerCtx {
                     notes: vec![],
                     counterexample: BTreeMap::new(),
                 });
+            } else {
+                self.check_fn_arg_liskov_subsumption(
+                    &a.value,
+                    &eff_pty,
+                    var_types,
+                    &format!("argument `{}` of `{}`", p.name, label),
+                    a.value.span,
+                );
             }
             if p.is_inout {
                 self.validate_inout_arg_place(
@@ -868,6 +876,14 @@ impl CheckerCtx {
                     notes: vec![],
                     counterexample: BTreeMap::new(),
                 });
+            } else {
+                self.check_fn_arg_liskov_subsumption(
+                    &a.value,
+                    &expected_pty,
+                    var_types,
+                    &format!("argument `{}` of `{}`", p.name, fname),
+                    a.value.span,
+                );
             }
             if p.is_inout {
                 if let ExprKind::Ident(v) = &a.value.kind {

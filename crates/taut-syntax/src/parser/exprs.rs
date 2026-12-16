@@ -872,6 +872,7 @@ impl<'a> Parser<'a> {
                 self.bump();
                 break;
             }
+            let is_inout = self.eat(&TokenKind::Inout);
             let (pname, pspan) = self.expect_ident()?;
             let pty = if !matches!(self.peek().kind, TokenKind::Comma | TokenKind::Pipe) {
                 Some(self.parse_type_expr()?)
@@ -879,6 +880,7 @@ impl<'a> Parser<'a> {
                 None
             };
             params.push(LambdaParam {
+                is_inout,
                 name: pname,
                 ty: pty,
                 span: pspan,

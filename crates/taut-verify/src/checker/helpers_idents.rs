@@ -1979,6 +1979,7 @@ fn substitute_expr_idents_inner(expr: &Expr, env: &SubstEnv<'_>) -> Expr {
                 .iter()
                 .zip(new_names)
                 .map(|(p, nm)| LambdaParam {
+                    is_inout: p.is_inout,
                     name: nm,
                     ty: p.ty.clone(),
                     span: p.span,

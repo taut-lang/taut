@@ -466,6 +466,86 @@ impl CheckerCtx {
             || self.defs.from_impls.contains(&(type_head_name(&bd), type_head_name(&bs)))
     }
 
+    /// Strictly single-hop lookup of `impl From[src] for dst` returning `(FnDecl, resolved_sym)`.
+    pub(super) fn lookup_from_impl_decl(&self, dst: &TypeExpr, src: &TypeExpr) -> Option<(FnDecl, String)> {
+        let bd = self.resolve_base_type(dst);
+        let bs = self.resolve_base_type(src);
+        self.defs
+            .from_impl_decls
+            .get(&(dst.display_name(), src.display_name()))
+            .or_else(|| self.defs.from_impl_decls.get(&(bd.display_name(), bs.display_name())))
+            .or_else(|| self.defs.from_impl_decls.get(&(type_head_name(&bd), type_head_name(&bs))))
+            .cloned()
+    }
+
+    /// Strictly single-hop lookup of `impl TryFrom[src] for dst` returning `(FnDecl, resolved_sym)`.
+    pub(super) fn lookup_try_from_impl_decl(&self, dst: &TypeExpr, src: &TypeExpr) -> Option<(FnDecl, String)> {
+        let bd = self.resolve_base_type(dst);
+        let bs = self.resolve_base_type(src);
+        self.defs
+            .try_from_impl_decls
+            .get(&(dst.display_name(), src.display_name()))
+            .or_else(|| self.defs.try_from_impl_decls.get(&(bd.display_name(), bs.display_name())))
+            .or_else(|| self.defs.try_from_impl_decls.get(&(type_head_name(&bd), type_head_name(&bs))))
+            .cloned()
+    }
+
+    /// Detects whether a 2-hop transitive chain `src -> mid -> dst` exists in `from_impls`
+    /// solely to emit a clear diagnostic explaining why multi-hop promotion is rejected.
+    pub(super) fn find_two_hop_from_chain(&self, dst: &TypeExpr, src: &TypeExpr) -> Option<String> {
+        let bs = self.resolve_base_type(src);
+        let bd = self.resolve_base_type(dst);
+        let s_keys = [src.display_name(), bs.display_name(), type_head_name(&bs)];
+        let d_keys = [dst.display_name(), bd.display_name(), type_head_name(&bd)];
+        for (mid, s) in self.defs.from_impls.iter() {
+            if s_keys.iter().any(|k| k == s)
+                && d_keys.iter().any(|dk| self.defs.from_impls.contains(&(dk.clone(), mid.clone())))
+            {
+                return Some(mid.clone());
+            }
+        }
+        None
+    }
+
+    /// Detects whether a 2-hop transitive chain `src -> mid -> dst` exists in `try_from_impls`.
+    pub(super) fn find_two_hop_try_from_chain(&self, dst: &TypeExpr, src: &TypeExpr) -> Option<String> {
+        let bs = self.resolve_base_type(src);
+        let bd = self.resolve_base_type(dst);
+        let s_keys = [src.display_name(), bs.display_name(), type_head_name(&bs)];
+        let d_keys = [dst.display_name(), bd.display_name(), type_head_name(&bd)];
+        for (mid, s) in self.defs.try_from_impls.iter() {
+            if s_keys.iter().any(|k| k == s)
+                && d_keys.iter().any(|dk| self.defs.try_from_impls.contains(&(dk.clone(), mid.clone())))
+            {
+                return Some(mid.clone());
+            }
+        }
+        None
+    }
+
+    /// Returns `true` iff legacy infix `TryCast(raw_src, dst_ty)` (`returns_option == false`)
+    /// produces `Option[dst_ty]` (monomorphic nominal `type` with synthesized `T.try_from` or
+    /// user `TryFrom[S]`) rather than legacy scalar / transparent / generic refinement `Result[dst_ty, Text]`.
+    pub(super) fn is_option_try_cast(&self, raw_src: &TypeExpr, dst_ty: &TypeExpr) -> bool {
+        if self.lookup_try_from_impl_decl(dst_ty, raw_src).is_some() {
+            return true;
+        }
+        if let Some((ta, _)) = self.distinct_type_info(dst_ty) {
+            return ta.type_params.is_empty()
+                && matches!(dst_ty, TypeExpr::Named { args, .. } if args.is_empty());
+        }
+        let db = self.resolve_base_type(dst_ty);
+        let is_prim_or_ref = self.scalar_kind_of_ty(&db).is_some()
+            || matches!(
+                &db,
+                TypeExpr::Named { name, .. }
+                    if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any")
+                        || self.defs.bitfields.contains_key(name)
+            )
+            || self.fn_state.cur_type_params.contains(&type_head_name(&db));
+        !is_prim_or_ref
+    }
+
     pub(super) fn has_any_from_impl_for_src(&self, src: &TypeExpr) -> bool {
         let bs = self.resolve_base_type(src);
         let s1 = src.display_name();

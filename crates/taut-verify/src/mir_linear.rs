@@ -288,6 +288,7 @@ struct LinearCtx<'a> {
     e0821_exempt_params: &'a BTreeSet<String>,
     infer_ty_name: &'a dyn Fn(&Expr, &BTreeMap<String, String>) -> Option<String>,
     is_param_borrowing: &'a dyn Fn(&Expr, usize, &BTreeMap<String, String>) -> bool,
+    lookup_callback_slot: &'a dyn Fn(&Expr, usize) -> Option<(bool, Vec<TypeExpr>, Vec<bool>)>,
 }
 
 /// Linear / Must-Use Typestate Verification (`linear record`, transitive linear enums/tuples/Result/Option):
@@ -306,6 +307,7 @@ pub fn verify_linear_tokens(
     all_variants_linear_enums: &BTreeSet<String>,
     infer_ty_name: &dyn Fn(&Expr, &BTreeMap<String, String>) -> Option<String>,
     is_param_borrowing: &dyn Fn(&Expr, usize, &BTreeMap<String, String>) -> bool,
+    lookup_callback_slot: &dyn Fn(&Expr, usize) -> Option<(bool, Vec<TypeExpr>, Vec<bool>)>,
 ) -> Vec<Diagnostic> {
     if linear_records.is_empty() {
         return Vec::new();
@@ -357,6 +359,7 @@ pub fn verify_linear_tokens(
         e0821_exempt_params: &e0821_exempt_params,
         infer_ty_name,
         is_param_borrowing,
+        lookup_callback_slot,
     };
     let mut flow = LinearFlow::default();
     let mut returned = false;

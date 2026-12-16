@@ -74,8 +74,8 @@ pub pure fn wrap_u64_roundtrip() Int {
 
 pub pure fn try_port(x Int) Int {
     match x as? Port {
-        Ok(p) => p.raw()
-        Err(_) => 40
+        Some(p) => p.raw()
+        None => 40
     }
 }
 

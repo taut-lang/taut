@@ -224,6 +224,12 @@ pub struct MirProofHints {
     /// `@distinct` / `type ... where` invariants (`W0451`) for zero-cost dead-branch folding.
     #[serde(default)]
     pub const_if_conds: BTreeMap<NodeId, bool>,
+    /// Verified single-hop `From[E1]` for `E2` promotions on `ExprKind::Try` (`?`).
+    #[serde(default)]
+    pub try_error_conversions: BTreeMap<NodeId, taut_syntax::ResolvedConversion>,
+    /// Verified single-hop `From`/`TryFrom`/nominal `type` conversions on `Cast` / `TryCast`.
+    #[serde(default)]
+    pub cast_conversions: BTreeMap<NodeId, taut_syntax::ResolvedConversion>,
     /// `NodeId` -> compile-time evaluated `T.type.{size, align, name, offset_of(field)}` or
     /// `x.type.{...}` constant value (`D-76`, 0 runtime bytes, 0 RTTI).
     #[serde(default)]
@@ -842,6 +848,7 @@ pub fn check_mir_exec_eligibility_for_entries<S: AsRef<str>>(
                                     | "f32_to_f64"
                                     | "float_to_uint"
                                     | "parse_int"
+                                    | "is_finite"
                                     | "float_is_finite"
                                     | "display"
                                     | "hash"
@@ -1034,10 +1041,16 @@ fn lower_program_core(
                     && taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some()
         )
     });
+    let has_fn_params = taut_syntax::closure_mono::program_has_fn_params(program);
     let lowered_prog_owned;
-    let program = if has_repr_int_enum {
+    let program = if has_repr_int_enum || has_fn_params {
         let mut p = program.clone();
-        taut_syntax::layout::lower_repr_int_enum_items(&mut p.items);
+        if has_fn_params {
+            taut_syntax::closure_mono::monomorphize_non_escaping_closures(&mut p);
+        }
+        if has_repr_int_enum {
+            taut_syntax::layout::lower_repr_int_enum_items(&mut p.items);
+        }
         lowered_prog_owned = p;
         &lowered_prog_owned
     } else {
@@ -1045,6 +1058,7 @@ fn lower_program_core(
     };
     let mut aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut refined_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut distinct_aliases: BTreeSet<String> = BTreeSet::new();
     let mut bitfields: BTreeMap<String, taut_syntax::layout::BitfieldLayout> = BTreeMap::new();
     let has_bitfields = program.items.iter().any(|it| matches!(it, Item::Bitfield(_)));
     let bf_layout_eng = if has_bitfields {
@@ -1058,6 +1072,9 @@ fn lower_program_core(
                 aliases.insert(ta.name.clone(), ta.base.clone());
                 if ta.predicate.is_some() {
                     refined_aliases.insert(ta.name.clone());
+                }
+                if ta.is_distinct {
+                    distinct_aliases.insert(ta.name.clone());
                 }
             }
             Item::Enum(e) if e.type_params.is_empty() => {
@@ -1268,6 +1285,9 @@ fn lower_program_core(
                     const_exprs.insert(c.name.clone(), c.value.clone());
                 }
             }
+            Item::TypeAlias(ta) => {
+                known_type_names.insert(ta.name.clone());
+            }
             Item::Bitfield(bf) => {
                 known_type_names.insert(bf.name.clone());
             }
@@ -1334,6 +1354,7 @@ fn lower_program_core(
     let mut fn_ret_records: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_ret_ast: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut from_impls: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut try_from_impls: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut fn_overloads: BTreeMap<String, Vec<(String, Vec<MirType>, Option<MirType>)>> =
         BTreeMap::new();
     let mut fn_variadic: BTreeMap<String, (usize, MirType)> = BTreeMap::new();
@@ -1408,9 +1429,15 @@ fn lower_program_core(
                         base_qname
                     };
                     if let Some(TypeExpr::Named { name: iname, args: iargs, .. }) = &imp.interface {
-                        if iname == "From" && m.name == "from" {
+                        let is_from = iname == "From" || iname.ends_with(".From");
+                        let is_try_from = iname == "TryFrom" || iname.ends_with(".TryFrom");
+                        if is_from && m.name == "from" {
                             if let Some(src_ty) = iargs.first() {
                                 from_impls.insert((tname.clone(), src_ty.display_name()), qname.clone());
+                            }
+                        } else if is_try_from && m.name == "try_from" {
+                            if let Some(src_ty) = iargs.first() {
+                                try_from_impls.insert((tname.clone(), src_ty.display_name()), qname.clone());
                             }
                         }
                     }
@@ -1511,6 +1538,7 @@ fn lower_program_core(
             hints,
             &aliases,
             &refined_aliases,
+            &distinct_aliases,
             &bitfields,
             &known_records,
             &c_value_records,
@@ -1532,6 +1560,7 @@ fn lower_program_core(
             &inout_self_methods,
             &fn_inout_params,
             &from_impls,
+            &try_from_impls,
             &fn_ret_ast,
             &program.node_provenance,
             self_record_ty.clone(),

@@ -135,10 +135,11 @@ fn subst_type(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
             es.iter().map(|e| subst_type(e, subst)).collect(),
             *span,
         ),
-        TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
+        TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn {
             params: params.iter().map(|p| subst_type(p, subst)).collect(),
             ret: ret.as_ref().map(|r| Box::new(subst_type(r, subst))),
             effects: effects.clone(),
+            contract: contract.clone(),
             span: *span,
         },
         TypeExpr::Array { elem, len, span } => TypeExpr::Array {
@@ -315,6 +316,7 @@ fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
             params: params
                 .iter()
                 .map(|p| LambdaParam {
+                    is_inout: p.is_inout,
                     name: p.name.clone(),
                     ty: p.ty.as_ref().map(|t| subst_type(t, subst)),
                     span: p.span,
@@ -623,6 +625,8 @@ struct LowerCtx {
     impl_assoc_types: BTreeMap<(String, String), (Vec<String>, TypeExpr)>,
     /// `From[Src] for Dst` implementations: `(dst_ty_key, src_ty_key) -> mangled_from_fn_name`
     from_impl_fns: BTreeMap<(String, String), String>,
+    /// `TryFrom[Src] for Dst` implementations: `(dst_ty_key, src_ty_key) -> mangled_try_from_fn_name`
+    try_from_impl_fns: BTreeMap<(String, String), String>,
     /// Exact `(IfaceName, TypeName) -> vtable_sym_name`
     vtable_syms: BTreeMap<(String, String), String>,
     /// Top-level function overload groups: `orig_name -> Vec<lowered_name>` (unmangled if len == 1)
@@ -657,6 +661,7 @@ struct LowerCtx {
 
 mod ergonomics;
 mod exprs;
+mod exprs_try_cast;
 mod exprs_call;
 mod exprs_builtins;
 mod exprs_builtins_ops;
@@ -725,6 +730,7 @@ where
     }
     crate::linear_graph::lower(&mut expanded);
     pre_lower(&mut expanded)?;
+    taut_syntax::closure_mono::monomorphize_non_escaping_closures(&mut expanded);
     let has_ghost_fields = expanded.items.iter().any(|it| {
         matches!(
             it,
@@ -812,6 +818,7 @@ where
         impl_methods: BTreeMap::new(),
         impl_assoc_types: BTreeMap::new(),
         from_impl_fns: BTreeMap::new(),
+        try_from_impl_fns: BTreeMap::new(),
         vtable_syms: BTreeMap::new(),
         fn_overloads: BTreeMap::new(),
         generic_templates: BTreeMap::new(),
@@ -1108,13 +1115,15 @@ where
                     self_subst.insert(tp.clone(), ta.clone());
                 }
             }
+            let is_from_iface = iname == "From" || iname.ends_with(".From");
+            let is_try_from_iface = iname == "TryFrom" || iname.ends_with(".TryFrom");
             let mut method_fn_map: BTreeMap<String, String> = BTreeMap::new();
             for m in &imp.methods {
                 let mangled = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
                 let mut f = subst_fn_types(m, &self_subst);
                 f.name = mangled.clone();
                 let is_inout_self = f.params.first().is_some_and(|p| p.is_inout);
-                if iname == "From" && m.name == "from" {
+                if is_from_iface && m.name == "from" {
                     if let TypeExpr::Named { args: iargs, .. } = iface_ty {
                         if let Some(src_ty) = iargs.first() {
                             ctx.from_impl_fns.insert(
@@ -1122,6 +1131,18 @@ where
                                 mangled.clone(),
                             );
                             ctx.from_impl_fns
+                                .entry((tname.clone(), type_head_name(src_ty)))
+                                .or_insert_with(|| mangled.clone());
+                        }
+                    }
+                } else if is_try_from_iface && m.name == "try_from" {
+                    if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                        if let Some(src_ty) = iargs.first() {
+                            ctx.try_from_impl_fns.insert(
+                                (imp.target_ty.display_name(), src_ty.display_name()),
+                                mangled.clone(),
+                            );
+                            ctx.try_from_impl_fns
                                 .entry((tname.clone(), type_head_name(src_ty)))
                                 .or_insert_with(|| mangled.clone());
                         }
@@ -1185,7 +1206,7 @@ where
                                 .cloned()
                         });
                     if let Some(inh_sym) = aggregated_sym {
-                        if iname == "From" && im.name == "from" {
+                        if is_from_iface && im.name == "from" {
                             if let TypeExpr::Named { args: iargs, .. } = iface_ty {
                                 if let Some(src_ty) = iargs.first() {
                                     ctx.from_impl_fns.insert(
@@ -1193,6 +1214,18 @@ where
                                         inh_sym.clone(),
                                     );
                                     ctx.from_impl_fns
+                                        .entry((tname.clone(), type_head_name(src_ty)))
+                                        .or_insert_with(|| inh_sym.clone());
+                                }
+                            }
+                        } else if is_try_from_iface && im.name == "try_from" {
+                            if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                                if let Some(src_ty) = iargs.first() {
+                                    ctx.try_from_impl_fns.insert(
+                                        (imp.target_ty.display_name(), src_ty.display_name()),
+                                        inh_sym.clone(),
+                                    );
+                                    ctx.try_from_impl_fns
                                         .entry((tname.clone(), type_head_name(src_ty)))
                                         .or_insert_with(|| inh_sym.clone());
                                 }
@@ -1715,6 +1748,7 @@ fn erase_distinct_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeAliasDecl>, d
             params,
             ret,
             effects,
+            contract,
             span,
         } => TypeExpr::Fn {
             params: params
@@ -1725,6 +1759,7 @@ fn erase_distinct_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeAliasDecl>, d
                 .as_ref()
                 .map(|r| Box::new(erase_distinct_ty(r, aliases, depth + 1))),
             effects: effects.clone(),
+            contract: contract.clone(),
             span: *span,
         },
         TypeExpr::Dyn { .. } => ty.clone(),

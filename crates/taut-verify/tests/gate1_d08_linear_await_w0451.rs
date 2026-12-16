@@ -317,8 +317,8 @@ pub pure fn verify_refined_and_distinct_try_casts(a Int, b Int) Int {
         Err(_) => { score += 1 }
     }
     match b as? Port {
-        Ok(p) => { if p.raw() == 8080 { score += 1 } }
-        Err(_) => { score += 1 }
+        Some(p) => { if p.raw() == 8080 { score += 1 } }
+        None => { score += 1 }
     }
     score
 }

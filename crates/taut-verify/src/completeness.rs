@@ -619,15 +619,18 @@ pub fn classify_type_expr(ty: &TypeExpr) -> CapabilityRow {
         TypeExpr::Fn { .. } => CapabilityRow::new(
             "TypeExpr", "Fn",
             C::full(),
-            C::partial("first-class closures lower to MirInst::Unsupported (P2-7 expands M5)"),
-            C::partial("AST verifies higher-order effect/type rules; M5 closures planned in P2-7"),
+            C::full(),
+            C::full(),
             C::na("function pointer type"),
             C::full(),
             C::full(),
-            C::partial("indirect calls omitted in MVP WasmDirect (use LLVM wasm32 AOT)"),
-            C::partial("indirect function calls outside scalar TV"),
+            C::full(),
+            C::full(),
             C::na("function type"),
-            None,
+            Some((
+                "pub pure fn apply_pos(x Int, f pure fn(n Int) Int requires n >= 0 && n <= 100 ensures result >= 0) Int requires x >= 0 && x <= 100 ensures result >= 0 { f(x) }\npub pure fn t_fn_probe(x Int) Int requires x >= 0 && x <= 100 ensures result >= 0 { apply_pos(x, |n| n + 1) }\n",
+                "t_fn_probe",
+            )),
         ),
         TypeExpr::Array { .. } => CapabilityRow::new(
             "TypeExpr", "Array",
@@ -651,7 +654,7 @@ pub(crate) fn all_type_expr_samples() -> Vec<TypeExpr> {
         dummy_ty(),
         TypeExpr::Dyn { interface: "Eq".into(), args: vec![], span: sp },
         TypeExpr::Tuple(vec![dummy_ty()], sp),
-        TypeExpr::Fn { params: vec![], ret: None, effects: vec![], span: sp },
+        TypeExpr::Fn { params: vec![], ret: None, effects: vec![], contract: None, span: sp },
         TypeExpr::Array { elem: Box::new(dummy_ty()), len: 4, span: sp },
     ]
 }
@@ -1120,14 +1123,17 @@ pub fn classify_expr_kind(ek: &ExprKind) -> CapabilityRow {
         ExprKind::Lambda { .. } => CapabilityRow::new(
             "ExprKind", "Lambda",
             C::full(),
-            C::partial("pure local capture-by-value closures lower directly to SSA MIR; escaping higher-order closures fail-closed to Unsupported"),
-            C::partial("M5 verifies pure local capture-by-value closures; escaping higher-order closures checked by AST"),
+            C::full(),
+            C::full(),
             C::na("higher-order closure"),
             C::full(), C::full(),
-            C::partial("MVP WasmDirect omits closures (use LLVM wasm32 AOT)"),
-            C::partial("closures outside scalar TV"),
+            C::full(),
+            C::full(),
             C::na("closure creation"),
-            None,
+            Some((
+                "pub pure fn apply_bias(x Int, f pure fn(n Int) Int requires n >= 0 && n <= 50 ensures result >= 0) Int requires x >= 0 && x <= 50 ensures result >= 0 { f(x) }\npub pure fn e_lambda_probe(x Int) Int requires x >= 0 && x <= 50 ensures result >= 0 { let k = 3\n apply_bias(x, |n| n + k) }\n",
+                "e_lambda_probe",
+            )),
         ),
         ExprKind::RecordLit { .. } => CapabilityRow::new(
             "ExprKind", "RecordLit",

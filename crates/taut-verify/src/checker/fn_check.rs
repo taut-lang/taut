@@ -1551,6 +1551,34 @@ impl CheckerCtx {
                         }
                         fd.params.get(param_idx).is_some_and(|p| p.is_inout)
                     };
+                let lookup_callback_slot = |call_expr: &Expr, param_idx: usize| -> Option<(bool, Vec<TypeExpr>, Vec<bool>)> {
+                    let ExprKind::Call { callee, .. } = &call_expr.kind else {
+                        return None;
+                    };
+                    let ExprKind::Ident(fnm) = &callee.kind else {
+                        return None;
+                    };
+                    let fd = self.defs.all_fns.get(fnm)?;
+                    let p = fd.params.get(param_idx)?;
+                    let resolved_pty = self.resolve_base_type(&p.ty);
+                    let TypeExpr::Fn { params: fp, contract, .. } = resolved_pty else {
+                        return None;
+                    };
+                    let is_single_shot = self
+                        .defs
+                        .single_shot_hof_params
+                        .get(fnm)
+                        .is_some_and(|s| s.contains(&param_idx));
+                    let pinout = (0..fp.len())
+                        .map(|i| {
+                            contract
+                                .as_deref()
+                                .and_then(|c| c.param_inout.get(i).copied())
+                                .unwrap_or(false)
+                        })
+                        .collect();
+                    Some((is_single_shot, fp, pinout))
+                };
                 let lin_diags = verify_linear_tokens(
                     f,
                     &self.defs.linear_records,
@@ -1561,6 +1589,7 @@ impl CheckerCtx {
                     &self.defs.all_variants_linear_enums,
                     &infer_linear_ty,
                     &is_param_borrowing,
+                    &lookup_callback_slot,
                 );
                 self.acc.diagnostics.extend(lin_diags);
             }

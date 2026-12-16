@@ -350,7 +350,7 @@ pub(crate) fn try_eval_builtin_call(
             MirValue::Float(x) => Ok(Some(MirValue::Bool(x.is_nan()))),
             other => Err(format!("`float_is_nan` expects Float, got {:?}", other)),
         },
-        "float_is_finite" if args.len() == 1 => match &args[0] {
+        "is_finite" | "float_is_finite" if args.len() == 1 => match &args[0] {
             MirValue::Float(x) => Ok(Some(MirValue::Bool(x.is_finite()))),
             other => Err(format!("`float_is_finite` expects Float, got {:?}", other)),
         },
@@ -1612,6 +1612,38 @@ pub(crate) fn eval_method_call(
             "to_bits" if args.is_empty() => Ok((MirValue::Int(x.to_bits() as i64), None)),
             "is_nan" if args.is_empty() => Ok((MirValue::Bool(x.is_nan()), None)),
             "is_finite" if args.is_empty() => Ok((MirValue::Bool(x.is_finite()), None)),
+            "trunc_as_int" | "floor_as_int" | "ceil_as_int" | "round_as_int"
+                if args.is_empty() =>
+            {
+                let res = if !(-9223372036854775808.0..9223372036854775808.0).contains(&x) {
+                    MirValue::Enum {
+                        enum_name: "Option".into(),
+                        variant: "None".into(),
+                        fields: Vec::new(),
+                    }
+                } else {
+                    let v = match method {
+                        "trunc_as_int" => x.trunc(),
+                        "floor_as_int" => x.floor(),
+                        "ceil_as_int" => x.ceil(),
+                        _ => x.round(),
+                    };
+                    if !(-9223372036854775808.0..9223372036854775808.0).contains(&v) {
+                        MirValue::Enum {
+                            enum_name: "Option".into(),
+                            variant: "None".into(),
+                            fields: Vec::new(),
+                        }
+                    } else {
+                        MirValue::Enum {
+                            enum_name: "Option".into(),
+                            variant: "Some".into(),
+                            fields: vec![MirValue::Int(v as i64)],
+                        }
+                    }
+                };
+                Ok((res, None))
+            }
             "abs" if args.is_empty() => Ok((MirValue::Float(x.abs()), None)),
             "sqrt" if args.is_empty() => Ok((MirValue::Float(x.sqrt()), None)),
             "rsqrt" if args.is_empty() => Ok((MirValue::Float(1.0 / x.sqrt()), None)),

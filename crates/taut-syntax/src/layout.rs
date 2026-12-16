@@ -1408,11 +1408,13 @@ fn subst_layout_type(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeE
             params,
             ret,
             effects,
+            contract,
             span,
         } => TypeExpr::Fn {
             params: params.iter().map(|a| subst_layout_type(a, subst)).collect(),
             ret: ret.as_ref().map(|r| Box::new(subst_layout_type(r, subst))),
             effects: effects.clone(),
+            contract: contract.clone(),
             span: *span,
         },
         TypeExpr::Dyn { .. } => ty.clone(),

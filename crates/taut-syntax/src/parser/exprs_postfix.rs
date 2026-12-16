@@ -394,6 +394,25 @@ impl<'a> Parser<'a> {
                 ));
             }
         }
+        // Explicit Float-to-Int rounding/truncation methods:
+        // `x.trunc_as?(Int)`, `x.round_as?(Int)`, `x.floor_as?(Int)`, `x.ceil_as?(Int)`
+        if matches!(field.as_str(), "trunc_as" | "round_as" | "floor_as" | "ceil_as")
+            && self.peek().kind == TokenKind::Question
+            && self.peek_ahead_non_nl(1).kind == TokenKind::LParen
+        {
+            self.bump(); // `?`
+            self.bump(); // `(`
+            let saved_in_ret = self.in_fn_ret_ty;
+            self.in_fn_ret_ty = false;
+            let target_ty = self.parse_type_expr()?;
+            self.in_fn_ret_ty = saved_in_ret;
+            let end = self.expect(TokenKind::RParen)?.span;
+            let full_span = expr.span.merge(end);
+            return Ok((
+                self.desugar_float_round_as_opt(expr, &field, target_ty, full_span)?,
+                false,
+            ));
+        }
         Ok((
             Expr {
                 kind: ExprKind::Field {

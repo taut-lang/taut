@@ -598,6 +598,7 @@ impl<'a> Parser<'a> {
                     tokens: inner_toks,
                     pos: 0,
                     no_struct_lit: false,
+                    in_fn_ret_ty: false,
                     paren_depth: 0,
                     recursion_depth: self.recursion_depth + 1,
                     quote_items_depth: 0,

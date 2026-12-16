@@ -1238,37 +1238,48 @@ proved_nonzero_div: false,
                     }
                     _ => None,
                 });
-                let converted_err = match (src_err_name, dst_err_name) {
-                    (Some(se), Some(de)) if se != de => self
-                        .from_impls
-                        .get(&(de, se))
-                        .cloned()
-                        .map(|from_fn| {
-                            let raw_e = self.fresh_val(MirType::Any);
-                            self.emit(MirInst::EnumFieldLoad {
-                                dst: raw_e,
-                                target: v,
-                                index: 0,
-                                ty: MirType::Any,
-                            });
-                            let conv_e = self.fresh_val(MirType::Any);
-                            self.emit(MirInst::Call {
-                                dst: conv_e,
-                                callee: from_fn,
-                                args: vec![raw_e],
-                                ty: MirType::Any,
-                            });
-                            let wrapped = self.fresh_val(MirType::Any);
-                            self.emit(MirInst::AllocEnum {
-                                dst: wrapped,
-                                enum_name: "Result".into(),
-                                variant: "Err".into(),
-                                fields: vec![conv_e],
-                            });
-                            wrapped
-                        }),
-                    _ => None,
+                let resolved_from_fn = if expr.id.is_valid()
+                    && let Some(conv) = self.hints.try_error_conversions.get(&expr.id)
+                {
+                    if !conv.resolved_sym.is_empty()
+                        && self.fn_ret_types.contains_key(&conv.resolved_sym)
+                    {
+                        Some(conv.resolved_sym.clone())
+                    } else {
+                        self.from_impls
+                            .get(&(conv.dst_ty.display_name(), conv.src_ty.display_name()))
+                            .cloned()
+                    }
+                } else {
+                    match (src_err_name, dst_err_name) {
+                        (Some(se), Some(de)) if se != de => self.from_impls.get(&(de, se)).cloned(),
+                        _ => None,
+                    }
                 };
+                let converted_err = resolved_from_fn.map(|from_fn| {
+                    let raw_e = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::EnumFieldLoad {
+                        dst: raw_e,
+                        target: v,
+                        index: 0,
+                        ty: MirType::Any,
+                    });
+                    let conv_e = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::Call {
+                        dst: conv_e,
+                        callee: from_fn,
+                        args: vec![raw_e],
+                        ty: MirType::Any,
+                    });
+                    let wrapped = self.fresh_val(MirType::Any);
+                    self.emit(MirInst::AllocEnum {
+                        dst: wrapped,
+                        enum_name: "Result".into(),
+                        variant: "Err".into(),
+                        fields: vec![conv_e],
+                    });
+                    wrapped
+                });
                 let ret_err_val = converted_err.unwrap_or(v);
                 let defers = self.collect_defers_from_depth(0);
                 self.run_defer_blocks(defers);
@@ -1326,177 +1337,15 @@ proved_nonzero_div: false,
                 if *mode == CastMode::Wrapping {
                     let prev = self.in_wrapping;
                     self.in_wrapping = true;
-                    let res = self.lower_cast_expr(expr.id, inner, ty);
+                    let res = self.lower_cast_expr(expr.id, inner, ty, *mode);
                     self.in_wrapping = prev;
                     res
                 } else {
-                    self.lower_cast_expr(expr.id, inner, ty)
+                    self.lower_cast_expr(expr.id, inner, ty, *mode)
                 }
             }
             ExprKind::TryCast { expr: inner, ty, returns_option } => {
-                // Lower `x.as?(T)` -> `Option[T]` (0 heap alloc) or legacy `x as? T` -> `Result[T, Text]`.
-                let (enum_nm, ok_var, err_var, result_ast_ty) = if *returns_option {
-                    (
-                        "Option",
-                        "Some",
-                        "None",
-                        TypeExpr::Named {
-                            name: "Option".into(),
-                            version: None,
-                            args: vec![ty.clone()],
-                            span: expr.span,
-                        },
-                    )
-                } else {
-                    (
-                        "Result",
-                        "Ok",
-                        "Err",
-                        TypeExpr::Named {
-                            name: "Result".into(),
-                            version: None,
-                            args: vec![
-                                ty.clone(),
-                                TypeExpr::Named {
-                                    name: "Text".into(),
-                                    version: None,
-                                    args: Vec::new(),
-                                    span: expr.span,
-                                },
-                            ],
-                            span: expr.span,
-                        },
-                    )
-                };
-                let raw = self.lower_expr(inner, None)?;
-                let orig_src_ty = self.val_ty(raw);
-                if let Some((bits, signed)) =
-                    resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
-                    && (orig_src_ty.is_int_like() || orig_src_ty == MirType::Any)
-                {
-                    let (check_val, src_ty) = if orig_src_ty.is_int_like() {
-                        (raw, orig_src_ty)
-                    } else {
-                        let ast_int_ty_opt = self
-                            .val_ast_types
-                            .get(&raw)
-                            .cloned()
-                            .or_else(|| self.peek_expr_ast_type(inner))
-                            .map(|at| resolve_mir_type(&at, self.aliases))
-                            .filter(|mt| mt.is_int_like());
-                        let Some(ast_int_ty) = ast_int_ty_opt else {
-                            let d = self.fresh_val(MirType::Any);
-                            self.emit(MirInst::Unsupported {
-                                dst: d,
-                                reason: "ambiguous `Any` source type for integer `as?` cast".into(),
-                            });
-                            return Some(d);
-                        };
-                        let tmp = self.fresh_val(ast_int_ty);
-                        self.emit(MirInst::Call {
-                            dst: tmp,
-                            callee: "__mir_to_int".into(),
-                            args: vec![raw],
-                            ty: ast_int_ty,
-                        });
-                        (tmp, ast_int_ty)
-                    };
-                    let (src_bits, src_signed) = src_ty.int_spec().unwrap_or((64, true));
-                    let (slo, shi) = super::exprs_calls::int_spec_bounds(src_bits, src_signed);
-                    let (dlo, dhi) = super::exprs_calls::int_spec_bounds(bits, signed);
-                    if slo < dlo || shi > dhi {
-                        let in_range =
-                            self.emit_int_range_check_cond(check_val, src_ty, slo, shi, dlo, dhi);
-                        let ok_bb = self.new_block("trycast_ok");
-                        let err_bb = self.new_block("trycast_err");
-                        let join_bb = self.new_block("trycast_join");
-                        let join_param = self.fresh_val(MirType::Any);
-                        self.val_ast_types.insert(join_param, result_ast_ty.clone());
-                        self.blocks[join_bb.0 as usize].params.push(crate::BlockParam {
-                            val: join_param,
-                            ty: MirType::Any,
-                        });
-                        self.set_term(MirTerminator::Branch {
-                            cond: in_range,
-                            then_bb: ok_bb,
-                            then_args: Vec::new(),
-                            else_bb: err_bb,
-                            else_args: Vec::new(),
-                        });
-                        self.switch_to(ok_bb);
-                        let casted = self.fresh_val(MirType::from_int_spec(bits, signed));
-                        self.val_ast_types.insert(casted, ty.clone());
-                        self.emit(MirInst::CastInt {
-                            dst: casted,
-                            operand: check_val,
-                            bits,
-                            signed,
-                        });
-                        let ok_val = self.fresh_val(MirType::Any);
-                        self.val_ast_types.insert(ok_val, result_ast_ty.clone());
-                        self.emit(MirInst::AllocEnum {
-                            dst: ok_val,
-                            enum_name: enum_nm.into(),
-                            variant: ok_var.into(),
-                            fields: vec![casted],
-                        });
-                        self.set_term(MirTerminator::Jump {
-                            target: join_bb,
-                            args: vec![ok_val],
-                        });
-                        self.switch_to(err_bb);
-                        let err_fields = if *returns_option {
-                            Vec::new()
-                        } else {
-                            let err_msg = self.fresh_val(MirType::Any);
-                            self.emit(MirInst::ConstText {
-                                dst: err_msg,
-                                val: format!("try-cast out of range for {}", ty.display_name()),
-                            });
-                            vec![err_msg]
-                        };
-                        let err_val = self.fresh_val(MirType::Any);
-                        self.val_ast_types.insert(err_val, result_ast_ty);
-                        self.emit(MirInst::AllocEnum {
-                            dst: err_val,
-                            enum_name: enum_nm.into(),
-                            variant: err_var.into(),
-                            fields: err_fields,
-                        });
-                        self.set_term(MirTerminator::Jump {
-                            target: join_bb,
-                            args: vec![err_val],
-                        });
-                        self.switch_to(join_bb);
-                        return Some(join_param);
-                    }
-                    let casted = self.fresh_val(MirType::from_int_spec(bits, signed));
-                    self.val_ast_types.insert(casted, ty.clone());
-                    self.emit(MirInst::CastInt {
-                        dst: casted,
-                        operand: check_val,
-                        bits,
-                        signed,
-                    });
-                    let ok_val = self.fresh_val(MirType::Any);
-                    self.val_ast_types.insert(ok_val, result_ast_ty);
-                    self.emit(MirInst::AllocEnum {
-                        dst: ok_val,
-                        enum_name: enum_nm.into(),
-                        variant: ok_var.into(),
-                        fields: vec![casted],
-                    });
-                    return Some(ok_val);
-                }
-                let ok_val = self.fresh_val(MirType::Any);
-                self.val_ast_types.insert(ok_val, result_ast_ty);
-                self.emit(MirInst::AllocEnum {
-                    dst: ok_val,
-                    enum_name: enum_nm.into(),
-                    variant: ok_var.into(),
-                    fields: vec![raw],
-                });
-                Some(ok_val)
+                self.lower_try_cast_expr(expr, inner, ty, returns_option)
             }
             ExprKind::GenericInst { expr: inner, .. } => self.lower_expr(inner, bind_name),
             ExprKind::Await(inner) => {

@@ -37,6 +37,15 @@ pub(super) use verify_fn::verify_single_fn_m5;
 
 /// Runs Milestone 4–5 MIR verification across every top-level function in `program`.
 pub fn verify_program_via_mir_m5(program: &Program) -> MirVerifyReport {
+    let mono_owned;
+    let program = if taut_syntax::closure_mono::program_has_fn_params(program) {
+        let mut p = program.clone();
+        taut_syntax::closure_mono::monomorphize_non_escaping_closures(&mut p);
+        mono_owned = p;
+        &mono_owned
+    } else {
+        program
+    };
     let mir_prog: MirProgram = lower_program_to_mir(program);
     let mut decl_map = BTreeMap::new();
     let mut type_aliases = BTreeMap::new();
