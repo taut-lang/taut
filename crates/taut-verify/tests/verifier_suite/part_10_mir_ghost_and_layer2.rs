@@ -1300,3 +1300,308 @@ pub pure fn shr0_u64_to_i64(u UInt64) Int64 {
             bad_rep.diagnostics
         );
     }
+
+    #[test]
+    fn def191_inherent_pure_methods_in_smt_positive_and_fault_injection() {
+        // Positive: inherent pure methods (`self.is_cxx()`, `LangStd.is_cxx(self)`, chained pure
+        // method calls inside pure bodies, unfolded ADT match equivalence, and refined nominal
+        // `type` preserving `DEF-185` parameter aliases) verify cleanly with zero V1005 errors.
+        let ok_src = r#"
+pub enum LangStd {
+    C89,
+    C99,
+    C11,
+    Cxx11,
+    Cxx17,
+}
+
+pub record LangOptions {
+    pub is_cxx Bool,
+    pub is_modern Bool,
+}
+
+impl LangStd {
+    pub pure fn is_cxx(self) Bool {
+        match self {
+            LangStd.Cxx11 | LangStd.Cxx17 => true
+            _ => false
+        }
+    }
+
+    pub pure fn is_modern_cxx(self) Bool {
+        self.is_cxx() && self == LangStd.Cxx17
+    }
+
+    pub fn to_options(self) LangOptions
+        ensures result.is_cxx == self.is_cxx()
+        ensures result.is_modern == self.is_modern_cxx()
+    {
+        LangOptions {
+            is_cxx = self.is_cxx(),
+            is_modern = self.is_modern_cxx(),
+        }
+    }
+
+    pub fn to_options_ufcs(self) LangOptions
+        ensures result.is_cxx == LangStd.is_cxx(self)
+    {
+        LangOptions {
+            is_cxx = LangStd.is_cxx(self),
+            is_modern = false,
+        }
+    }
+}
+
+pub fn check_unfolded_method_body(s LangStd) LangOptions
+    ensures result.is_cxx == s.is_cxx()
+{
+    if s == LangStd.Cxx11 || s == LangStd.Cxx17 {
+        LangOptions { is_cxx = true, is_modern = false }
+    } else {
+        LangOptions { is_cxx = false, is_modern = false }
+    }
+}
+
+pub type Port = Int where self >= 0 && self <= 65535
+
+impl Port {
+    pub pure fn is_priv(self) Bool {
+        self.raw() < 1024
+    }
+}
+
+pub fn check_nominal_method(p Port) Bool
+    requires p.raw() < 100
+    ensures result == p.is_priv()
+    ensures result == true
+{
+    p.is_priv()
+}
+"#;
+        let ok_rep = check_program(&parse(ok_src).expect("parse DEF-191 positive"));
+        assert!(
+            ok_rep.ok,
+            "DEF-191 positive inherent pure methods must verify cleanly, got: {:?}",
+            ok_rep.diagnostics
+        );
+
+        // Fault-injection negative: wrong implementation violating `result.is_cxx == s.is_cxx()`
+        // and `result.is_cxx == LangStd.is_cxx(s)` MUST fail with V1004 (never V1005 or vacuous PASS).
+        let bad_src = r#"
+pub enum LangStd {
+    C89,
+    C11,
+    Cxx17,
+}
+
+pub record LangOptions {
+    pub is_cxx Bool,
+}
+
+impl LangStd {
+    pub pure fn is_cxx(self) Bool {
+        match self {
+            LangStd.Cxx17 => true
+            _ => false
+        }
+    }
+}
+
+pub fn bad_options_method(s LangStd) LangOptions
+    ensures result.is_cxx == s.is_cxx()
+{
+    LangOptions { is_cxx = false }
+}
+
+pub fn bad_options_ufcs(s LangStd) LangOptions
+    ensures result.is_cxx == LangStd.is_cxx(s)
+{
+    LangOptions { is_cxx = !s.is_cxx() }
+}
+"#;
+        let bad_rep = check_program(&parse(bad_src).expect("parse DEF-191 negative"));
+        assert!(
+            !bad_rep.ok,
+            "DEF-191 fault-injected ensures MUST fail verification"
+        );
+        let v1004_count = bad_rep.diagnostics.iter().filter(|d| d.code == "V1004").count();
+        let has_v1005 = bad_rep.diagnostics.iter().any(|d| d.code == "V1005");
+        assert!(
+            v1004_count == 2 && !has_v1005,
+            "DEF-191 expected exactly 2 V1004 counterexamples and 0 V1005 indirect-call errors, got: {:?}",
+            bad_rep.diagnostics
+        );
+    }
+
+    #[test]
+    fn def193_inline_chained_cast_on_call_inherits_callee_ensures_positive_and_negative() {
+        // Positive: inline `read_u8(dp, i).as(UInt64)` and `.as(UInt8)` discharge in `L0Fast`
+        // (verified via `@verify.checkfree`), chained `.as(UInt64).as(UInt8)` preserves bounds,
+        // and relational callee `ensures` discharge in L1 SMT.
+        let ok_src = r#"
+import std.verify
+
+pub fn read_u8(addr Int, off Int) Int
+    ensures 0 <= result && result <= 255
+{
+    (addr.wrapping_add(off)) & 255
+}
+
+pub fn read_bounded(addr Int, lim Int) Int
+    requires lim >= 0 && lim <= 255
+    ensures 0 <= result && result <= lim
+{
+    0
+}
+
+@verify.checkfree
+pub fn inline_call_cast_u64_and_u8(dp Int, i Int) UInt64
+    ensures result <= 255u64
+{
+    let u = read_u8(dp, i).as(UInt64)
+    let b = read_u8(dp, i).as(UInt8)
+    let c = read_u8(dp, i).as(UInt64).as(UInt8)
+    discard b.as(UInt64) + c.as(UInt64)
+    u
+}
+
+pub fn inline_call_cast_relational_smt(dp Int, lim Int) UInt8
+    requires lim >= 0 && lim <= 255
+{
+    read_bounded(dp, lim).as(UInt8)
+}
+"#;
+        let ok_rep = check_program(&parse(ok_src).expect("parse DEF-193 positive"));
+        assert!(
+            ok_rep.ok,
+            "DEF-193 positive inline call `.as(T)` casts must verify cleanly, got: {:?}",
+            ok_rep.diagnostics
+        );
+
+        // Negative: unbounded `read_i64` and possibly-negative `read_maybe_neg` MUST fail closed with E0413!
+        let bad_src = r#"
+pub fn read_i64(addr Int, off Int) Int {
+    addr.wrapping_add(off)
+}
+
+pub fn read_maybe_neg(addr Int) Int
+    ensures result >= -1 && result <= 255
+{
+    0
+}
+
+pub fn bad_cast_unbounded(dp Int, i Int) UInt64 {
+    read_i64(dp, i).as(UInt64)
+}
+
+pub fn bad_cast_maybe_neg(dp Int) UInt64 {
+    read_maybe_neg(dp).as(UInt64)
+}
+"#;
+        let bad_rep = check_program(&parse(bad_src).expect("parse DEF-193 negative"));
+        assert!(
+            !bad_rep.ok,
+            "DEF-193 unbounded/negative call `.as(UInt64)` MUST fail verification"
+        );
+        let e0413_count = bad_rep.diagnostics.iter().filter(|d| d.code == "E0413").count();
+        assert!(
+            e0413_count == 2,
+            "DEF-193 expected exactly 2 E0413 diagnostics, got: {:?}",
+            bad_rep.diagnostics
+        );
+    }
+
+    #[test]
+    fn r1_p1_def191_shadowed_nominal_param_and_enum_variant_receiver_soundness() {
+        // 1. Caller variable `x: TypeA` MUST NOT hijack callee `callee_b(x: TypeB)` contract `x.val()`.
+        let ok_and_bad = r#"
+import std.verify
+
+pub type TypeA = Int
+pub type TypeB = Int
+
+impl TypeA {
+    pub pure fn val(self) Int { 1 }
+}
+
+impl TypeB {
+    pub pure fn val(self) Int { 2 }
+}
+
+@verify.opaque
+pub pure fn callee_b(x TypeB) Int
+    ensures result == x.val()
+{
+    2
+}
+
+pub pure fn ok_caller(x TypeA, y TypeB) Int
+    ensures result == 2
+{
+    callee_b(y)
+}
+
+pub pure fn bad_caller(x TypeA, y TypeB) Int
+    ensures result == 1
+{
+    callee_b(y)
+}
+"#;
+        let rep = check_program(&parse(ok_and_bad).expect("parse shadowed nominal param"));
+        assert!(!rep.ok, "R1 P1: `bad_caller` (`ensures result == 1`) MUST fail closed");
+        assert!(
+            rep.diagnostics
+                .iter()
+                .all(|d| d.message.contains("bad_caller") || d.span.line >= 28),
+            "R1 P1: only `bad_caller` should fail, got: {:?}",
+            rep.diagnostics
+        );
+
+        // 2. Qualified enum value `State.Ready.code()` MUST dispatch to `State.code(State.Ready)`
+        //    (== 10), NEVER stripping `State.` to an unrelated static `Ready.code()` (== 99).
+        let enum_src = r#"
+pub enum State {
+    Ready,
+    Busy,
+}
+
+pub type Ready = Int
+
+impl Ready {
+    pub pure fn code() Int { 99 }
+}
+
+impl State {
+    pub pure fn code(self) Int {
+        match self {
+            State.Ready => 10
+            State.Busy => 20
+        }
+    }
+}
+
+pub pure fn ok_enum_method() Int
+    ensures result == 10
+{
+    State.Ready.code()
+}
+
+pub pure fn bad_enum_method() Int
+    ensures result == 99
+{
+    State.Ready.code()
+}
+"#;
+        let erep = check_program(&parse(enum_src).expect("parse State.Ready.code()"));
+        assert!(
+            !erep.ok,
+            "R1 P1: `bad_enum_method` (`State.Ready.code() == 99`) MUST fail closed"
+        );
+        assert!(
+            erep.diagnostics
+                .iter()
+                .all(|d| d.message.contains("bad_enum_method") || d.span.line >= 28),
+            "R1 P1: only `bad_enum_method` should fail, got: {:?}",
+            erep.diagnostics
+        );
+    }

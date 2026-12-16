@@ -110,9 +110,15 @@ impl CheckerCtx {
                 }
             }
         }
+        if let Some(cur_span) = self.fn_state.cur_fn_span
+            && let Some(smt_key) = self.smt.smt_pure_span_to_key.get(&cur_span)
+        {
+            no_auto.insert(smt_key.clone());
+        }
         SmtQuery::new(Arc::clone(&self.smt.smt_pure_fns))
             .with_type_aliases(Arc::clone(&self.defs.type_aliases))
             .with_pure_fn_overloads(Arc::clone(&self.smt.smt_pure_overloads))
+            .with_pure_methods(Arc::clone(&self.smt.smt_pure_methods))
             .with_precomputed_sorts(
                 Arc::clone(&self.smt.smt_float_fns),
                 Arc::clone(&self.smt.smt_fn_param_sorts),
@@ -357,6 +363,7 @@ impl CheckerCtx {
                 .any(|d| d.code == "E0305" || d.code == "E0306");
             if has_branching_body && !has_exhaust_err {
                 let prev_adt = self.fn_state.cur_adt_vars.clone();
+                let prev_vtn = self.fn_state.cur_var_type_names.clone();
                 let prev_sub = self.fn_state.cur_adt_subterms.clone();
                 self.fn_state.cur_adt_vars = pre_body_adt_vars.clone();
                 self.fn_state.cur_adt_subterms.clear();
@@ -372,6 +379,7 @@ impl CheckerCtx {
                     pre_body_mut_vars,
                 );
                 self.fn_state.cur_adt_vars = prev_adt;
+                self.fn_state.cur_var_type_names = prev_vtn;
                 self.fn_state.cur_adt_subterms = prev_sub;
                 if ok_branch {
                     self.acc.diagnostics.truncate(diag_before);
@@ -663,6 +671,7 @@ impl CheckerCtx {
                         collect_pattern_bindings(p, &mut bound_names);
                     }
                     let prev_adt = self.fn_state.cur_adt_vars.clone();
+                    let prev_vtn = self.fn_state.cur_var_type_names.clone();
                     let prev_sub = self.fn_state.cur_adt_subterms.clone();
                     for bname in &bound_names {
                         if let Some(bty) = arm_vars.get(bname).cloned() {
@@ -693,6 +702,7 @@ impl CheckerCtx {
                         base_mut_vars,
                     );
                     self.fn_state.cur_adt_vars = prev_adt;
+                    self.fn_state.cur_var_type_names = prev_vtn;
                     self.fn_state.cur_adt_subterms = prev_sub;
                     if !ok_arm {
                         return false;
@@ -830,6 +840,9 @@ impl CheckerCtx {
             };
             if let Some(ref field_en) = vi.field_enum_refs[idx] {
                 self.fn_state.cur_adt_vars.insert(sym.clone(), field_en.clone());
+                self.fn_state
+                    .cur_var_type_names
+                    .insert(sym.clone(), field_en.clone());
                 if field_en == &ename {
                     if let Some(ref parent_var) = sc_ident {
                         self.fn_state.cur_adt_subterms.insert(sym.clone(), parent_var.clone());
@@ -1163,6 +1176,9 @@ impl CheckerCtx {
             if name == "Bool" && args.is_empty() {
                 if var_name != "_" {
                     self.fn_state.cur_bool_vars.insert(var_name.to_string());
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
                     // When cast to Int (`flag as Int`), a Bool is strictly in `{0, 1}` (bitmask `(0, 1)`).
                     env.set_bit_mask(var_name.to_string(), 0, 1);
                 }
@@ -1171,6 +1187,9 @@ impl CheckerCtx {
             if args.is_empty() && self.smt.adt_registry.enums.contains_key(name) {
                 if var_name != "_" {
                     self.fn_state.cur_adt_vars.insert(var_name.to_string(), name.clone());
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
                     // For unit enums with non-negative discriminants (e.g. `@ffi.repr(UInt8)` opcodes),
                     // seed exact discriminant known-bits `(must_ones, possible_ones)` so `pack_bits`
                     // & `(op as Int)` discharge in 100% L0Fast (`KernelRule::BvBoundsUnsat`).
@@ -1254,6 +1273,11 @@ impl CheckerCtx {
                 return;
             }
             if let Some(sk) = ScalarKind::from_name(name) {
+                if var_name != "_" && args.is_empty() {
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
+                }
                 if sk.is_int() {
                     if var_name != "_" {
                         smt_int_vars.insert(var_name.to_string());
@@ -1352,6 +1376,11 @@ impl CheckerCtx {
                 };
                 let inst_base = instantiate_alias_base(&alias, ty_args);
                 self.assume_type_facts(var_name, &inst_base, env, smt_int_vars, smt_premises);
+                if var_name != "_" && args.is_empty() {
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
+                }
                 if let Some(pred) = instantiate_alias_predicate(&alias, ty_args) {
                     env.assume_expr(&pred, Some(var_name));
                     if self.is_float_ty(&inst_base) {
@@ -1398,6 +1427,11 @@ impl CheckerCtx {
             } else if let Some(bf) = self.defs.bitfields.get(name).cloned() {
                 // Expose the packed bitfield value to L1 SMT (`QF_BV`) so `pte.raw()` and
                 // `let pte = Bitfield { ... }` pack cleanly via shift/mask/OR (`DEF-66`).
+                if var_name != "_" && args.is_empty() {
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
+                }
                 smt_int_vars.insert(var_name.to_string());
                 if let Some(sk) = self.scalar_kind_of_ty(&bf.backing_ty).filter(|sk| sk.is_int()) {
                     if var_name != "_" {

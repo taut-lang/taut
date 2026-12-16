@@ -565,13 +565,15 @@ pub(crate) fn cmd_run(args: &[String]) -> ExitCode {
         taut_rt::perceus::reset_stats();
         let checked_overflow = !unchecked_overflow
             && std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1");
-        let jit = match JitProgram::compile_with_proofs(
+        let main_root = [String::from("main")];
+        let jit = match JitProgram::compile_with_proofs_and_roots(
             &jit_prog,
             Some(&report.mir.infallible_casts),
             report.verified_hir(),
             Some(&report.mir.proved_no_overflow),
             Some(&report.mir.proved_nonzero_divs),
             checked_overflow,
+            Some(&main_root),
         ) {
             Ok(j) => j,
             Err(e) => {
@@ -1172,13 +1174,14 @@ fn execute_package_tests_with_opt(
             *total_failed += selected.len();
             return None;
         }
-        let jit = match JitProgram::compile_with_proofs(
+        let jit = match JitProgram::compile_with_proofs_and_roots(
             &jit_prog,
             Some(&report.mir.infallible_casts),
             report.verified_hir(),
             Some(&report.mir.proved_no_overflow),
             Some(&report.mir.proved_nonzero_divs),
             checked_overflow,
+            Some(selected),
         ) {
             Ok(j) => j,
             Err(e) => {

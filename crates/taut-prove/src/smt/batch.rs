@@ -179,6 +179,7 @@ struct ConjCtx<'a> {
     hashes: &'a [String],
     vars: &'a BTreeMap<String, SmtSort>,
     accept_sat_directly: bool,
+    accept_unknown_directly: bool,
     results: &'a mut [Option<SmtOutcome>],
     needs_fallback: &'a mut Vec<usize>,
 }
@@ -204,6 +205,10 @@ fn solve_conj_slice(
                 let ce = SmtOutcome::Counterexample(BTreeMap::new());
                 ctx.results[g_idx] = Some(ce.clone());
                 insert_vc_cache(format!("nm:{}", ctx.hashes[g_idx]), ce);
+                return true;
+            }
+            Ok(SmtOutcome::Unknown(msg)) if ctx.accept_unknown_directly => {
+                ctx.results[g_idx] = Some(SmtOutcome::Unknown(msg));
                 return true;
             }
             Ok(_) => {
@@ -404,8 +409,11 @@ fn run_sliced_batch_group(
     sliced_base.need_model = false;
     sliced_base.raw_goal = None;
 
-    // Apply Stage-1 Auto-Opaque summary abstraction across the union of batched goals when available.
-    if sliced_base.auto_opaque_fns.is_empty() {
+    // Apply Stage-1 Auto-Opaque summary abstraction across the union of batched goals when
+    // available. DEF-196: for speculative Houdini batches that already contain `int2bv`, skip
+    // auto-opaque summary synthesis so we never mix `int2bv` + `(forall ...)` inside
+    // `(set-logic ALL)` (which explodes on Z3 4.8.12 and disables direct acceptance).
+    if sliced_base.auto_opaque_fns.is_empty() && !(base.speculative && sliced_has_int2bv) {
         let mut union_goal = String::new();
         for g in &group_goal_strs {
             union_goal.push_str(g);
@@ -429,9 +437,10 @@ fn run_sliced_batch_group(
     let accept_sat_directly = !opts.fetch_model
         && !abstracted
         && (!dropped_any_premise || (base.speculative && !coi.lossy_connected && !dropped_quant));
+    // DEF-196: If a speculative query already returned `Unknown` (even under auto-opaque
+    // summary abstraction), unfolding more bodies in `needs_fallback` can only slow Z3 down.
     let accept_unknown_directly = base.speculative
         && !opts.fetch_model
-        && !abstracted
         && !coi.lossy_connected
         && !dropped_quant;
 
@@ -473,6 +482,7 @@ fn run_sliced_batch_group(
                         hashes: &hashes,
                         vars: &sliced_base.vars,
                         accept_sat_directly,
+                        accept_unknown_directly,
                         results,
                         needs_fallback: &mut needs_fallback,
                     };
@@ -656,5 +666,116 @@ mod tests {
         );
         assert_eq!(outcomes[0], SmtOutcome::Proved);
         assert_eq!(outcomes[1], SmtOutcome::Proved);
+    }
+
+    #[test]
+    fn def196_speculative_timeout_int2bv_no_auto_opaque_and_unknown_skips_stage2() {
+        use taut_syntax::parse;
+
+        // 1. Rendered SMT-LIB2 preamble emits conservative `:timeout` circuit breaker
+        //    (1500ms speculative, 15000ms non-speculative).
+        let mut q_non_spec = SmtQuery::new(BTreeMap::new());
+        q_non_spec.declare_int("x_def196");
+        q_non_spec.goal = "(>= x_def196 0)".into();
+        let non_spec_smt = q_non_spec.render_smtlib().expect("render non-speculative");
+        assert!(
+            non_spec_smt.contains("(set-option :timeout 15000)"),
+            "expected 15000ms non-speculative timeout, got:\n{}",
+            non_spec_smt
+        );
+
+        let mut q_spec = q_non_spec.clone();
+        q_spec.speculative = true;
+        let spec_smt = q_spec.render_smtlib().expect("render speculative");
+        assert!(
+            spec_smt.contains("(set-option :timeout 1500)"),
+            "expected 1500ms speculative timeout, got:\n{}",
+            spec_smt
+        );
+
+        // 2. Build a pure helper eligible for auto-opaque abstraction (`clamp_nonneg_len`).
+        let prog = parse(
+            r#"
+pure fn clamp_nonneg_len(n Int) Int
+    ensures result >= 0
+{
+    if n < 0 { 0 } else { n }
+}
+"#,
+        )
+        .expect("parse helper");
+        let helper = prog
+            .items
+            .into_iter()
+            .find_map(|it| match it {
+                taut_syntax::Item::Fn(f) if f.name == "clamp_nonneg_len" => Some(f),
+                _ => None,
+            })
+            .expect("helper fn");
+        let mut pure_fns = BTreeMap::new();
+        pure_fns.insert("clamp_nonneg_len".to_string(), helper);
+
+        // 2a. Speculative `int2bv` batch stays quantifier-free (no auto-opaque `(forall ...)`).
+        let mut bv_batch = SmtQuery::new(pure_fns.clone());
+        bv_batch.speculative = true;
+        bv_batch.rlimit = 60_000;
+        bv_batch.declare_int("n_bv196");
+        bv_batch.declare_int("k_bv196");
+        bv_batch
+            .premises
+            .push("(= k_bv196 (bv2int (bvand ((_ int2bv 64) n_bv196) #x00000000000000ff)))".into());
+        bv_batch
+            .premises
+            .push("(>= (clamp_nonneg_len n_bv196) 0)".into());
+        let bv_goals = vec![
+            "(>= k_bv196 0)".to_string(),
+            "(= k_bv196 42)".to_string(),
+        ];
+        let (r0, _) = z3_driver::thread_z3_query_stats();
+        let bv_outcomes = bv_batch.solve_goals_batch(
+            &bv_goals,
+            BatchSolveOpts {
+                conjunctive: false,
+                fetch_model: false,
+            },
+        );
+        let (r1, _) = z3_driver::thread_z3_query_stats();
+        assert_eq!(bv_outcomes.len(), 2);
+        assert_eq!(bv_outcomes[0], SmtOutcome::Proved);
+        assert!(
+            !matches!(bv_outcomes[1], SmtOutcome::Proved),
+            "false speculative goal must not prove: {:?}",
+            bv_outcomes[1]
+        );
+        assert!(
+            r1 - r0 <= 1,
+            "DEF-196: speculative int2bv batch must not trigger auto-opaque per-goal fallback resets (resets={})",
+            r1 - r0
+        );
+
+        // 2b. Speculative `Unknown` in Stage 1 skips Stage-2 body unfolding (`<= 1` check-sat).
+        // Use linear terms (no `(* `) so `simplified_z3_check` does not add an extra retry.
+        let mut unk_q = SmtQuery::new(pure_fns);
+        unk_q.speculative = true;
+        unk_q.rlimit = 1; // deterministic immediate Unknown in Stage 1
+        unk_q.declare_int("a_u196");
+        unk_q.declare_int("b_u196");
+        unk_q
+            .premises
+            .push("(= b_u196 (+ (clamp_nonneg_len a_u196) 17))".into());
+        unk_q.goal = "(= (clamp_nonneg_len a_u196) (+ a_u196 b_u196))".into();
+        let (_, c0) = z3_driver::thread_z3_query_stats();
+        let res = unk_q.solve_with_auto_opaque();
+        let (_, c1) = z3_driver::thread_z3_query_stats();
+        assert!(
+            matches!(res, SmtOutcome::Unknown(_)),
+            "expected Unknown at rlimit=1, got {:?}",
+            res
+        );
+        assert!(
+            c1 - c0 <= 1,
+            "DEF-196: speculative Stage-1 Unknown must skip Stage-2 unfolding (check_sats={})",
+            c1 - c0
+        );
     }
 }

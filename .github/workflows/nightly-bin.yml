@@ -10,6 +10,13 @@ on:
       - 'std/**'
       - 'api/**'
       - 'packages/taut-rt/**'
+      - 'packages/taut-kernel/**'
+      - 'packages/taut-pkg/**'
+      - 'packages/taut-polyglot/**'
+      - 'packages/taut-evolve/**'
+      - 'packages/taut-wasm/**'
+      - 'packages/taut-gpu/**'
+      - 'packages/taut-compiler/syntax/**'
       - '.github/workflows/nightly-bin.yml'
   workflow_dispatch:
 
@@ -87,10 +94,26 @@ jobs:
           set -euo pipefail
           TARGET="${{ matrix.target }}"
           PKG_DIR="taut-nightly-${TARGET}"
-          mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/taut"
+          mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages"
           cp target/release/taut "${PKG_DIR}/bin/taut"
           chmod +x "${PKG_DIR}/bin/taut"
           cp -R std "${PKG_DIR}/share/taut/std"
+          if [ -d api ]; then
+            cp -R api "${PKG_DIR}/share/taut/api"
+          fi
+          for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu; do
+            if [ -d "packages/${tool_pkg}" ]; then
+              cp -R "packages/${tool_pkg}" "${PKG_DIR}/share/taut/packages/${tool_pkg}"
+            fi
+          done
+          if [ -d packages/taut-compiler/syntax ]; then
+            mkdir -p "${PKG_DIR}/share/taut/packages/taut-compiler"
+            cp -R packages/taut-compiler/syntax "${PKG_DIR}/share/taut/packages/taut-compiler/syntax"
+            if [ -f packages/taut-compiler/taut.toml ]; then
+              cp packages/taut-compiler/taut.toml "${PKG_DIR}/share/taut/packages/taut-compiler/taut.toml"
+            fi
+          fi
+          test -f "${PKG_DIR}/share/taut/packages/taut-kernel/main.taut"
           printf '%s\n' "${GITHUB_SHA}" > "${PKG_DIR}/COMMIT_SHA"
 
           if command -v z3 >/dev/null 2>&1; then
@@ -99,6 +122,25 @@ jobs:
 
           TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
           TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
+          if command -v clang >/dev/null 2>&1 || command -v cc >/dev/null 2>&1; then
+            SMOKE_DIR="$(mktemp -d)"
+            cp -R "${PKG_DIR}" "${SMOKE_DIR}/prefix"
+            mkdir -p "${SMOKE_DIR}/proj"
+            cat > "${SMOKE_DIR}/proj/smoke.taut" <<'EOF'
+          pub pure fn inc(x Int) Int
+              requires x >= 0 && x < 100
+              ensures result == x + 1
+          {
+              x + 1
+          }
+          EOF
+            (
+              cd "${SMOKE_DIR}/proj"
+              env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${SMOKE_DIR}/prefix/share/taut/std" \
+                "${SMOKE_DIR}/prefix/bin/taut" check --trust-report smoke.taut
+            )
+            rm -rf "${SMOKE_DIR}"
+          fi
 
           tar -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
           ls -lh "dist/${PKG_DIR}.tar.gz"
@@ -110,9 +152,27 @@ jobs:
           $ErrorActionPreference = "Stop"
           $Target = "${{ matrix.target }}"
           $PkgDir = "taut-nightly-$Target"
-          New-Item -ItemType Directory -Force -Path "dist", "$PkgDir\bin", "$PkgDir\share\taut" | Out-Null
+          New-Item -ItemType Directory -Force -Path "dist", "$PkgDir\bin", "$PkgDir\share\taut\packages" | Out-Null
           Copy-Item "target\release\taut.exe" "$PkgDir\bin\taut.exe"
           Copy-Item -Recurse "std" "$PkgDir\share\taut\std"
+          if (Test-Path "api") {
+            Copy-Item -Recurse "api" "$PkgDir\share\taut\api"
+          }
+          foreach ($toolPkg in @("taut-kernel", "taut-pkg", "taut-polyglot", "taut-evolve", "taut-wasm", "taut-gpu")) {
+            if (Test-Path "packages\$toolPkg") {
+              Copy-Item -Recurse "packages\$toolPkg" "$PkgDir\share\taut\packages\$toolPkg"
+            }
+          }
+          if (Test-Path "packages\taut-compiler\syntax") {
+            New-Item -ItemType Directory -Force -Path "$PkgDir\share\taut\packages\taut-compiler" | Out-Null
+            Copy-Item -Recurse "packages\taut-compiler\syntax" "$PkgDir\share\taut\packages\taut-compiler\syntax"
+            if (Test-Path "packages\taut-compiler\taut.toml") {
+              Copy-Item "packages\taut-compiler\taut.toml" "$PkgDir\share\taut\packages\taut-compiler\taut.toml"
+            }
+          }
+          if (-not (Test-Path "$PkgDir\share\taut\packages\taut-kernel\main.taut")) {
+            throw "missing bundled share/taut/packages/taut-kernel/main.taut"
+          }
           Set-Content -Path "$PkgDir\COMMIT_SHA" -Value $env:GITHUB_SHA -NoNewline
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")

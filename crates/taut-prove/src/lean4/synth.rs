@@ -142,12 +142,22 @@ pub(super) fn expr_is_pure_decidable_arith(expr: &Expr, allow_nonconst_mul: bool
             expr_is_pure_decidable_arith(inner, allow_nonconst_mul)
         }
         ExprKind::Field { target, field }
-            if field == "len" && matches!(target.kind, ExprKind::ByteStr(_)) =>
+            if (field == "len" && matches!(target.kind, ExprKind::ByteStr(_)))
+                || (matches!(
+                    field.as_str(),
+                    "size" | "size_bytes" | "align" | "align_bytes"
+                ) && matches!(&target.kind, ExprKind::Field { field: tf, .. } if tf == "type")) =>
         {
             true
         }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
+                if field == "offset_of"
+                    && args.len() == 1
+                    && matches!(&target.kind, ExprKind::Field { field: tf, .. } if tf == "type")
+                {
+                    return true;
+                }
                 if field == "raw" && args.is_empty() {
                     return expr_is_pure_decidable_arith(target, allow_nonconst_mul);
                 }

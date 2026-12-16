@@ -45,6 +45,7 @@ impl CheckerCtx {
         let prev_fn_name = self.fn_state.cur_fn_name.replace(f.name.clone());
         let prev_fn_span = self.fn_state.cur_fn_span.replace(f.span);
         let prev_adt_vars = std::mem::take(&mut self.fn_state.cur_adt_vars);
+        let prev_var_type_names = std::mem::take(&mut self.fn_state.cur_var_type_names);
         let prev_adt_subterms = std::mem::take(&mut self.fn_state.cur_adt_subterms);
         let prev_fn_decreases = std::mem::take(&mut self.fn_state.cur_fn_decreases);
         let prev_expr_abs_ints = std::mem::take(&mut self.fn_state.expr_abs_ints);
@@ -578,6 +579,9 @@ impl CheckerCtx {
             if p.is_inout {
                 let old_k = format!("old__{}", p.name);
                 self.fn_state.cur_used_idents.insert(old_k.clone());
+                if let Some(tn) = self.fn_state.cur_var_type_names.get(&p.name).cloned() {
+                    self.fn_state.cur_var_type_names.insert(old_k.clone(), tn);
+                }
                 if let Some(esk) = self.container_elem_scalar_kind(&p.ty) {
                     self.fn_state.cur_elem_int_kinds.insert(old_k.clone(), esk);
                 }
@@ -1662,6 +1666,7 @@ impl CheckerCtx {
         self.fn_state.cur_fn_name = prev_fn_name;
         self.fn_state.cur_fn_span = prev_fn_span;
         self.fn_state.cur_adt_vars = prev_adt_vars;
+        self.fn_state.cur_var_type_names = prev_var_type_names;
         self.fn_state.cur_adt_subterms = prev_adt_subterms;
         self.fn_state.cur_fn_decreases = prev_fn_decreases;
         self.fn_state.expr_abs_ints = prev_expr_abs_ints;

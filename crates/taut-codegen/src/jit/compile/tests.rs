@@ -697,4 +697,188 @@ pub fn main() Int {
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn def194_jit_dead_fn_pruning_preserves_closures_drop_dyn_and_c_callbacks() {
+        let _guard = crate::jit::tests::PERCEUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let src = r#"
+import std.core as ops
+
+@static_global
+var DROP_TALLY Int = 0
+
+pub record Guard {
+    pub weight Int,
+}
+
+impl ops.Drop for Guard {
+    pub fn drop(inout self) {
+        unsafe {
+            DROP_TALLY = DROP_TALLY + self.weight
+        }
+    }
+}
+
+pub trait Scorer {
+    fn score(self, x Int) Int
+}
+
+pub record Adder {
+    pub bias Int,
+}
+
+impl Scorer for Adder {
+    fn score(self, x Int) Int {
+        x + self.bias
+    }
+}
+
+pub record UnusedScorer {
+    pub k Int,
+}
+
+impl Scorer for UnusedScorer {
+    fn score(self, x Int) Int {
+        dead_helper_chain(x + self.k)
+    }
+}
+
+pub fn dead_helper_chain(n Int) Int {
+    dead_giant_fn(n + 1)
+}
+
+pub fn dead_giant_fn(n Int) Int {
+    let f = |v Int| v * 3 + n
+    let _p = c_fn_ptr(dead_cb)
+    f(n)
+}
+
+pub fn dead_cb(a Int) Int {
+    a + 999
+}
+
+pub fn live_cb(a Int) Int {
+    a * 2 + 1
+}
+
+fn apply_closure(f fn(Int) Int, x Int) Int {
+    f(x)
+}
+
+fn eval_dyn(s dyn Scorer, x Int) Int {
+    s.score(x)
+}
+
+pub fn main() Int {
+    unsafe {
+        DROP_TALLY = 0
+    }
+    {
+        let _g = Guard { weight = 7 }
+        discard _g.weight
+    }
+    let scale = 3
+    let cl_val = apply_closure(|v Int| v * scale + 2, 4)
+    let dyn_val = eval_dyn(Adder { bias = 5 }.as(dyn Scorer), 10)
+    let cb_ptr = c_fn_ptr(live_cb)
+    let cb_ok = if !cb_ptr.is_null() { 100 } else { 0 }
+    // DROP_TALLY (7) + cl_val (14) + dyn_val (15) + cb_ok (100) == 136
+    let tally = unsafe { DROP_TALLY }
+    tally + cl_val + dyn_val + cb_ok
+}
+"#;
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "taut_def194_jit_prune_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir tmp");
+        let entry = tmp_dir.join("main.taut");
+        std::fs::write(&entry, src).expect("write def194 test");
+        let prog = taut_pkg::load_program_with_imports(&entry).expect("load def194 test");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "DEF-194 verify failed: {:?}", rep.diagnostics);
+
+        taut_rt::perceus::reset_stats();
+        let jit = crate::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("DEF-194 JIT compile");
+
+        assert!(
+            !jit.compiled_fns.iter().any(|n| n == "dead_giant_fn"),
+            "DEF-194: unreachable `dead_giant_fn` must be pruned from JIT, compiled={:?}",
+            jit.compiled_fns
+        );
+        assert!(
+            !jit.compiled_fns.iter().any(|n| n == "dead_helper_chain"),
+            "DEF-194: unreachable `dead_helper_chain` must be pruned from JIT"
+        );
+        assert!(
+            !jit.compiled_fns.iter().any(|n| n == "dead_cb"),
+            "DEF-194: unreachable `dead_cb` must be pruned from JIT"
+        );
+        assert!(
+            jit.compiled_fns.iter().any(|n| n == "live_cb"),
+            "DEF-194: reachable `c_fn_ptr` target `live_cb` must remain compiled"
+        );
+
+        let res = jit.call_0("main").expect("DEF-194 JIT exec");
+        assert_eq!(res, 136, "DEF-194 JIT result mismatch");
+        let st = taut_rt::perceus::snapshot_stats();
+        assert_eq!(st.live_objects, 0, "DEF-194 JIT leaked objects: {:?}", st);
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn r1_p1_jit_shared_epilogue_drops_addr_taken_rc_local_zero_leaks() {
+        let _guard = crate::jit::tests::PERCEUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let src = r#"
+pub record Boxed {
+    pub tag Int,
+    pub msg Text,
+}
+
+fn exercise(early Bool) Int {
+    var b = Boxed { tag = 10, msg = "first" ++ "_heap" }
+    let p = unsafe { Ptr.of(b) }
+    let p_ok = if !p.is_null() { 1 } else { 0 }
+    b = Boxed { tag = 20, msg = "second" ++ "_heap" }
+    if early {
+        return b.tag + p_ok
+    }
+    b = Boxed { tag = 30, msg = "third" ++ "_heap" }
+    b.tag + p_ok
+}
+
+pub fn main() Int {
+    exercise(true) + exercise(false)
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse addr-taken RC test");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "R1 P1 addr-taken RC verify failed: {:?}", rep.diagnostics);
+
+        taut_rt::perceus::reset_stats();
+        let jit = crate::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("R1 P1 addr-taken RC JIT compile");
+        let res = jit.call_0("main").expect("R1 P1 addr-taken RC JIT exec");
+        assert_eq!(res, 21 + 31, "addr-taken RC result mismatch");
+        let st = taut_rt::perceus::snapshot_stats();
+        assert_eq!(
+            st.live_objects, 0,
+            "R1 P1 addr-taken RC local leaked or double-freed in shared epilogue: {:?}",
+            st
+        );
+    }
 }

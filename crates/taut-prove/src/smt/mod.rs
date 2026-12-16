@@ -650,6 +650,8 @@ pub fn solve_batch_parallel(queries: &[SmtQuery]) -> Vec<SmtOutcome> {
 pub struct SmtQuery {
     pub pure_fns: Arc<BTreeMap<String, FnDecl>>,
     pub pure_fn_overloads: Arc<BTreeMap<String, Vec<String>>>,
+    /// Inherent pure methods `(TypeName, method_name) -> [mangled_smt_key, ...]` (`DEF-191`).
+    pub pure_methods: Arc<BTreeMap<(String, String), Vec<String>>>,
     pub type_aliases: Arc<BTreeMap<String, TypeAliasDecl>>,
     pub precomputed_float_fns: Option<Arc<BTreeMap<String, SmtSort>>>,
     pub precomputed_fn_param_sorts: Option<Arc<BTreeMap<String, Vec<SmtSort>>>>,
@@ -670,6 +672,8 @@ pub struct SmtQuery {
     pub adt_registry: Arc<SmtAdtRegistry>,
     /// Variables with user-defined ADT sorts (`var_name -> enum_name`).
     pub adt_vars: BTreeMap<String, String>,
+    /// Outermost Taut type head name per variable/dotted-field (`var -> TypeName`, e.g. `Port`, `LangStd`).
+    pub var_type_names: BTreeMap<String, String>,
     pub vars: BTreeMap<String, SmtSort>,
     /// Variables with unsigned 64-bit (`UInt64`/`USize`) semantics for exact `QF_BV` encoding.
     pub uint64_vars: BTreeSet<String>,
@@ -794,6 +798,7 @@ impl SmtQuery {
         Self {
             pure_fns: pure_fns.into(),
             pure_fn_overloads: Arc::new(BTreeMap::new()),
+            pure_methods: Arc::new(BTreeMap::new()),
             type_aliases: Arc::new(BTreeMap::new()),
             precomputed_float_fns: None,
             precomputed_fn_param_sorts: None,
@@ -803,6 +808,7 @@ impl SmtQuery {
             uninterpreted_rec_fns: BTreeSet::new(),
             adt_registry: Arc::new(SmtAdtRegistry::default()),
             adt_vars: BTreeMap::new(),
+            var_type_names: BTreeMap::new(),
             vars: BTreeMap::new(),
             uint64_vars: BTreeSet::new(),
             int_var_kinds: BTreeMap::new(),
@@ -842,6 +848,14 @@ impl SmtQuery {
         pure_fn_overloads: impl Into<Arc<BTreeMap<String, Vec<String>>>>,
     ) -> Self {
         self.pure_fn_overloads = pure_fn_overloads.into();
+        self
+    }
+
+    pub fn with_pure_methods(
+        mut self,
+        pure_methods: impl Into<Arc<BTreeMap<(String, String), Vec<String>>>>,
+    ) -> Self {
+        self.pure_methods = pure_methods.into();
         self
     }
 
@@ -906,7 +920,14 @@ impl SmtQuery {
     }
 
     pub fn declare_adt(&mut self, name: impl Into<String>, enum_name: impl Into<String>) {
-        self.adt_vars.insert(name.into(), enum_name.into());
+        let n = name.into();
+        let e = enum_name.into();
+        self.var_type_names.insert(n.clone(), e.clone());
+        self.adt_vars.insert(n, e);
+    }
+
+    pub fn declare_var_type_name(&mut self, name: impl Into<String>, type_name: impl Into<String>) {
+        self.var_type_names.insert(name.into(), type_name.into());
     }
 
     pub fn clear_raw_goal(&mut self) {
@@ -916,26 +937,13 @@ impl SmtQuery {
     pub fn set_elem_int_kind(&mut self, name: impl Into<String>, kind: taut_syntax::ScalarKind) {
         self.elem_int_kinds.insert(name.into(), kind);
     }
-
-    pub(super) fn effective_int_kinds(
-        &self,
-    ) -> std::borrow::Cow<'_, BTreeMap<String, taut_syntax::ScalarKind>> {
-        if self.const_int_kinds.is_empty() {
-            std::borrow::Cow::Borrowed(&self.int_var_kinds)
-        } else {
-            let mut merged = (*self.const_int_kinds).clone();
-            for (k, &v) in &self.int_var_kinds {
-                merged.insert(k.clone(), v);
-            }
-            std::borrow::Cow::Owned(merged)
-        }
-    }
 }
 
 mod adt;
 mod auto_opaque;
 mod batch;
 mod bv;
+mod call_canon;
 mod encode;
 mod probe;
 mod query;

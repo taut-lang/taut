@@ -51,6 +51,8 @@ class Taut < Formula
   def install
     bin.install "bin/taut"
     (share/"taut").install "share/taut/std"
+    (share/"taut").install "share/taut/api" if File.directory?("share/taut/api")
+    (share/"taut").install "share/taut/packages" if File.directory?("share/taut/packages")
   end
 
   def caveats

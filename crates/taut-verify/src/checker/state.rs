@@ -193,6 +193,9 @@ impl TypeDefsState {
 pub(super) struct SmtConfigState {
     pub(super) smt_pure_fns: Arc<BTreeMap<String, FnDecl>>,
     pub(super) smt_pure_overloads: Arc<BTreeMap<String, Vec<String>>>,
+    pub(super) smt_pure_methods: Arc<BTreeMap<(String, String), Vec<String>>>,
+    pub(super) smt_pure_method_names: Arc<BTreeSet<String>>,
+    pub(super) smt_pure_span_to_key: Arc<HashMap<Span, String>>,
     pub(super) smt_float_fns: Arc<BTreeMap<String, crate::smt::SmtSort>>,
     pub(super) smt_fn_param_sorts: Arc<BTreeMap<String, Vec<crate::smt::SmtSort>>>,
     pub(super) smt_const_ints: Arc<BTreeMap<String, i64>>,
@@ -211,6 +214,9 @@ impl SmtConfigState {
         Self {
             smt_pure_fns: Arc::clone(&self.smt_pure_fns),
             smt_pure_overloads: Arc::clone(&self.smt_pure_overloads),
+            smt_pure_methods: Arc::clone(&self.smt_pure_methods),
+            smt_pure_method_names: Arc::clone(&self.smt_pure_method_names),
+            smt_pure_span_to_key: Arc::clone(&self.smt_pure_span_to_key),
             smt_float_fns: Arc::clone(&self.smt_float_fns),
             smt_fn_param_sorts: Arc::clone(&self.smt_fn_param_sorts),
             smt_const_ints: Arc::clone(&self.smt_const_ints),
@@ -228,6 +234,9 @@ impl SmtConfigState {
     pub(super) fn release_readonly_tables(&mut self) {
         self.smt_pure_fns = Arc::new(BTreeMap::new());
         self.smt_pure_overloads = Arc::new(BTreeMap::new());
+        self.smt_pure_methods = Arc::new(BTreeMap::new());
+        self.smt_pure_method_names = Arc::new(BTreeSet::new());
+        self.smt_pure_span_to_key = Arc::new(HashMap::new());
         self.smt_float_fns = Arc::new(BTreeMap::new());
         self.smt_fn_param_sorts = Arc::new(BTreeMap::new());
         self.smt_const_ints = Arc::new(BTreeMap::new());
@@ -257,6 +266,8 @@ pub(super) struct FnCheckState {
     /// Active function's explicit `decreases` clauses: `(original_measure_expr, entry_snapshot_var)`.
     pub(super) cur_fn_decreases: Vec<(Expr, String)>,
     pub(super) cur_adt_vars: BTreeMap<String, String>,
+    /// Outermost Taut type head name per variable/dotted-field (`var -> TypeName`) for SMT pure method dispatch (`DEF-191`).
+    pub(super) cur_var_type_names: BTreeMap<String, String>,
     /// Strict structural ADT subterm relation within active `match` arms: `subterm_var -> parent_var`.
     pub(super) cur_adt_subterms: BTreeMap<String, String>,
     /// Local variables declared inside the current ghost / scoped `assert { ... }` block.
@@ -332,6 +343,7 @@ impl FnCheckState {
         self.cur_fn_span = None;
         self.cur_fn_decreases = Vec::new();
         self.cur_adt_vars = BTreeMap::new();
+        self.cur_var_type_names = BTreeMap::new();
         self.cur_adt_subterms = BTreeMap::new();
         self.cur_ghost_local_vars = BTreeSet::new();
         self.cur_unsealed_records.clear();

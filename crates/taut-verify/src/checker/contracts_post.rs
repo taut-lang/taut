@@ -476,6 +476,18 @@ impl CheckerCtx {
                     .filter(|sf| sf.span == fdecl.span && sf.params.len() == fdecl.params.len())
                     .map(|_| label.to_string())
                     .or_else(|| {
+                        self.smt
+                            .smt_pure_span_to_key
+                            .get(&fdecl.span)
+                            .filter(|k| {
+                                self.smt
+                                    .smt_pure_fns
+                                    .get(*k)
+                                    .is_some_and(|sf| sf.params.len() == fdecl.params.len())
+                            })
+                            .cloned()
+                    })
+                    .or_else(|| {
                         self.smt.smt_pure_overloads.get(label).and_then(|cands| {
                             cands
                                 .iter()

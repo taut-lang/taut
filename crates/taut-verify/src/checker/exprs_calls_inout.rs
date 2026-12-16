@@ -64,6 +64,7 @@ impl CheckerCtx {
         let prev_bool_vars = self.fn_state.cur_bool_vars.clone();
         let prev_float_sorts = self.fn_state.cur_float_sorts.clone();
         let prev_adt_vars = self.fn_state.cur_adt_vars.clone();
+        let prev_var_type_names = self.fn_state.cur_var_type_names.clone();
         let prev_uint64_vars = self.fn_state.cur_uint64_vars.clone();
         let prev_int_var_kinds = self.fn_state.cur_int_var_kinds.clone();
         let prev_elem_int_kinds = self.fn_state.cur_elem_int_kinds.clone();
@@ -407,6 +408,7 @@ impl CheckerCtx {
         self.fn_state.cur_bool_vars = prev_bool_vars;
         self.fn_state.cur_float_sorts = prev_float_sorts;
         self.fn_state.cur_adt_vars = prev_adt_vars;
+        self.fn_state.cur_var_type_names = prev_var_type_names;
         self.fn_state.cur_uint64_vars = prev_uint64_vars;
         self.fn_state.cur_int_var_kinds = prev_int_var_kinds;
         self.fn_state.cur_elem_int_kinds = prev_elem_int_kinds;

@@ -310,6 +310,11 @@ impl CheckerCtx {
             }
             q.declare_adt(av.clone(), ename.clone());
         }
+        for (vn, tn) in &self.fn_state.cur_var_type_names {
+            if vn != "_" {
+                q.declare_var_type_name(vn.clone(), tn.clone());
+            }
+        }
         for v in smt_int_vars {
             if v == "_"
                 || self.fn_state.cur_adt_vars.contains_key(v)
@@ -645,6 +650,28 @@ impl CheckerCtx {
                     }
                 }
                 if let ExprKind::Field { target, field } = &callee.kind {
+                    if let Some(tpath) = expr_simple_path(target) {
+                        let short_ok = tpath.rsplit_once('.').is_some_and(|(prefix, short)| {
+                            !self.smt.adt_registry.enums.contains_key(prefix)
+                                && self.smt.adt_registry.lookup_qualified(prefix, short).is_none()
+                                && !prefix
+                                    .split('.')
+                                    .any(|seg| seg.starts_with(|c: char| c.is_ascii_uppercase()))
+                                && self.smt.smt_pure_methods.contains_key(&(short.to_string(), field.clone()))
+                        });
+                        if (self.smt.smt_pure_methods.contains_key(&(tpath.clone(), field.clone()))
+                            || short_ok)
+                            && args.iter().all(|a| self.expr_smt_encodable(&a.value))
+                        {
+                            return true;
+                        }
+                    }
+                    if self.smt.smt_pure_method_names.contains(field)
+                        && self.expr_smt_encodable(target)
+                        && args.iter().all(|a| self.expr_smt_encodable(&a.value))
+                    {
+                        return true;
+                    }
                     if let ExprKind::Ident(ename) = &target.kind {
                         if self.smt.adt_registry.lookup_qualified(ename, field).is_some()
                             && args.iter().all(|a| self.expr_smt_encodable(&a.value))

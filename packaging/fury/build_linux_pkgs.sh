@@ -26,10 +26,25 @@ fi
 DEB_STAGE="$(mktemp -d)"
 trap 'rm -rf "${DEB_STAGE}"' EXIT
 
-mkdir -p "${DEB_STAGE}/DEBIAN" "${DEB_STAGE}/usr/bin" "${DEB_STAGE}/usr/share/taut" "${DEB_STAGE}/usr/share/doc/taut"
+mkdir -p "${DEB_STAGE}/DEBIAN" "${DEB_STAGE}/usr/bin" "${DEB_STAGE}/usr/share/taut/packages" "${DEB_STAGE}/usr/share/doc/taut"
 cp "${BIN_DIR}/taut" "${DEB_STAGE}/usr/bin/"
 chmod 0755 "${DEB_STAGE}/usr/bin/taut"
 cp -R "${ROOT_DIR}/std" "${DEB_STAGE}/usr/share/taut/std"
+if [ -d "${ROOT_DIR}/api" ]; then
+  cp -R "${ROOT_DIR}/api" "${DEB_STAGE}/usr/share/taut/api"
+fi
+for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu; do
+  if [ -d "${ROOT_DIR}/packages/${tool_pkg}" ]; then
+    cp -R "${ROOT_DIR}/packages/${tool_pkg}" "${DEB_STAGE}/usr/share/taut/packages/${tool_pkg}"
+  fi
+done
+if [ -d "${ROOT_DIR}/packages/taut-compiler/syntax" ]; then
+  mkdir -p "${DEB_STAGE}/usr/share/taut/packages/taut-compiler"
+  cp -R "${ROOT_DIR}/packages/taut-compiler/syntax" "${DEB_STAGE}/usr/share/taut/packages/taut-compiler/syntax"
+  if [ -f "${ROOT_DIR}/packages/taut-compiler/taut.toml" ]; then
+    cp "${ROOT_DIR}/packages/taut-compiler/taut.toml" "${DEB_STAGE}/usr/share/taut/packages/taut-compiler/taut.toml"
+  fi
+fi
 cp "${ROOT_DIR}/LICENSE" "${DEB_STAGE}/usr/share/doc/taut/copyright"
 
 cat > "${DEB_STAGE}/DEBIAN/control" <<EOF
@@ -71,14 +86,31 @@ Zero-GC systems language featuring refinement types, executable StateMachine
 model checking, erased ghost fields, Perceus RC, and single-source GPU kernels.
 
 %install
-mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/taut %{buildroot}/usr/share/doc/taut
+mkdir -p %{buildroot}/usr/bin %{buildroot}/usr/share/taut/packages %{buildroot}/usr/share/doc/taut
 install -m 0755 "${ROOT_DIR}/${BIN_DIR}/taut" %{buildroot}/usr/bin/taut
 cp -R "${ROOT_DIR}/std" %{buildroot}/usr/share/taut/std
+if [ -d "${ROOT_DIR}/api" ]; then
+  cp -R "${ROOT_DIR}/api" %{buildroot}/usr/share/taut/api
+fi
+for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu; do
+  if [ -d "${ROOT_DIR}/packages/\${tool_pkg}" ]; then
+    cp -R "${ROOT_DIR}/packages/\${tool_pkg}" %{buildroot}/usr/share/taut/packages/\${tool_pkg}
+  fi
+done
+if [ -d "${ROOT_DIR}/packages/taut-compiler/syntax" ]; then
+  mkdir -p %{buildroot}/usr/share/taut/packages/taut-compiler
+  cp -R "${ROOT_DIR}/packages/taut-compiler/syntax" %{buildroot}/usr/share/taut/packages/taut-compiler/syntax
+  if [ -f "${ROOT_DIR}/packages/taut-compiler/taut.toml" ]; then
+    cp "${ROOT_DIR}/packages/taut-compiler/taut.toml" %{buildroot}/usr/share/taut/packages/taut-compiler/taut.toml
+  fi
+fi
 install -m 0644 "${ROOT_DIR}/LICENSE" %{buildroot}/usr/share/doc/taut/LICENSE
 
 %files
 /usr/bin/taut
 /usr/share/taut/std
+/usr/share/taut/api
+/usr/share/taut/packages
 /usr/share/doc/taut/LICENSE
 EOF
 

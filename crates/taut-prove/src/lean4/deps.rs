@@ -34,6 +34,9 @@ pub(super) fn collect_expr_call_deps(
     locals: &BTreeSet<String>,
     deps: &mut BTreeSet<String>,
 ) -> bool {
+    if super::eval_layout_expr(expr, dctx.layout).is_some() {
+        return true;
+    }
     let known_globals = dctx.known_globals;
     let overloaded = dctx.overloaded;
     match &expr.kind {

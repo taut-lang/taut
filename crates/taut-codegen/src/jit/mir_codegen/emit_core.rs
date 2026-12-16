@@ -151,6 +151,10 @@ pub(super) fn compile_fn_impl(
         clif_blocks,
         local_vars: BTreeMap::new(),
         addr_slots: BTreeMap::new(),
+        exit_slot_frame: None,
+        exit_slot_offsets: BTreeMap::new(),
+        shared_epilogue_blk: None,
+        shared_abort_blk: None,
         stack_array_slots: BTreeMap::new(),
         spilled_vars: BTreeMap::new(),
         val_map: BTreeMap::new(),
@@ -267,6 +271,7 @@ pub(super) fn compile_fn_impl(
         emitter.emit_terminator(bid, &bb.term, &id_to_bb)?;
     }
 
+    emitter.emit_shared_epilogues();
     emitter.builder.seal_all_blocks();
     emitter.builder.finalize();
     Ok(())
@@ -285,6 +290,51 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             .iter()
             .map(|(k, &v)| (k.clone(), v))
             .collect();
+
+        // Allocate a single contiguous stack frame for all `exit_drop_slots` (excluding stack
+        // arrays, inout params, and narrow addr-taken slots) so shared return/abort epilogues
+        // release them via a compact loop without SSA phi blowup.
+        let mut frame_slots: Vec<String> = Vec::new();
+        for sname in &self.rc.exit_drop_slots {
+            let own = self
+                .rc
+                .slot_ownership
+                .get(sname)
+                .copied()
+                .unwrap_or(SlotOwnership::OwnedRc { init_from_param: false });
+            if matches!(own, SlotOwnership::StackArray | SlotOwnership::InoutParam { .. }) {
+                continue;
+            }
+            let is_buf_or_cstruct = matches!(
+                self.types.slot_kinds.get(sname),
+                Some(
+                    MirValKind::Record {
+                        is_c_struct: true,
+                        ..
+                    } | MirValKind::Bytes
+                        | MirValKind::Text
+                        | MirValKind::FixedArray(_)
+                )
+            );
+            let is_addr_taken_scalar =
+                self.types.addr_taken_locals.contains_key(sname) && !is_buf_or_cstruct;
+            if !is_addr_taken_scalar {
+                frame_slots.push(sname.clone());
+            }
+        }
+        if !frame_slots.is_empty() {
+            let byte_size = (frame_slots.len() * 8) as u32;
+            let ss = self.builder.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                byte_size,
+                3,
+            ));
+            for (idx, sname) in frame_slots.iter().enumerate() {
+                let off = (idx * 8) as i32;
+                self.exit_slot_offsets.insert(sname.clone(), off);
+            }
+            self.exit_slot_frame = Some((ss, frame_slots.len()));
+        }
 
         for (sname, own) in slot_entries {
             if own == SlotOwnership::StackArray
@@ -346,6 +396,13 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                     .insert(sname.clone(), (ss, width_bytes, signed, is_float));
             }
 
+            if let Some((ss, _)) = self.exit_slot_frame
+                && let Some(&off) = self.exit_slot_offsets.get(&sname)
+            {
+                self.builder.ins().stack_store(init_v, ss, off);
+                continue;
+            }
+
             let var = self.builder.declare_var(types::I64);
             self.builder.def_var(var, init_v);
             self.local_vars.insert(sname, var);
@@ -353,6 +410,12 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
 
         let sp_names: Vec<String> = self.rc.spilled_owned_slots.values().cloned().collect();
         for sp_name in sp_names {
+            if let Some((ss, _)) = self.exit_slot_frame
+                && let Some(&off) = self.exit_slot_offsets.get(&sp_name)
+            {
+                self.builder.ins().stack_store(zero, ss, off);
+                continue;
+            }
             if !self.spilled_vars.contains_key(&sp_name) {
                 let var = self.builder.declare_var(types::I64);
                 self.builder.def_var(var, zero);
@@ -548,6 +611,11 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             let ptr = self.builder.use_var(var);
             return Ok(self.builder.ins().load(types::I64, MemFlags::new(), ptr, 0));
         }
+        if let Some((ss, _)) = self.exit_slot_frame
+            && let Some(&off) = self.exit_slot_offsets.get(sname)
+        {
+            return Ok(self.builder.ins().stack_load(types::I64, ss, off));
+        }
         if let Some(&var) = self
             .local_vars
             .get(sname)
@@ -575,6 +643,12 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                 let ptr = self.builder.use_var(var);
                 self.builder.ins().store(MemFlags::new(), val, ptr, 0);
             }
+            return;
+        }
+        if let Some((ss, _)) = self.exit_slot_frame
+            && let Some(&off) = self.exit_slot_offsets.get(sname)
+        {
+            self.builder.ins().stack_store(val, ss, off);
             return;
         }
         if let Some(&var) = self
@@ -886,15 +960,9 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                     .ins()
                     .iconst(types::I64, self.f.span.line.max(1) as i64);
                 let _ = self.call_3(self.env.rt.rt_panic, mv, fv, lv);
-                self.emit_cleanup_abort_slots();
-                if self.no_cow_active {
-                    self.call_0_void(self.env.rt.no_cow_exit);
-                }
-                if self.trace_active {
-                    self.call_0_void(self.env.rt.trace_pop);
-                }
-                let z = self.builder.ins().iconst(types::I64, 0);
-                self.builder.ins().return_(&[z]);
+                self.emit_drop_live_unspilled_temps();
+                let ab = self.ensure_shared_abort_blk();
+                self.builder.ins().jump(ab, &[]);
                 return Ok(true);
             }
             MirInst::Unsupported { reason, .. } => {
@@ -1027,14 +1095,8 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                 } else {
                     self.builder.ins().iconst(types::I64, 0)
                 };
-                self.emit_cleanup_exit_slots();
-                if self.no_cow_active {
-                    self.call_0_void(self.env.rt.no_cow_exit);
-                }
-                if self.trace_active {
-                    self.call_0_void(self.env.rt.trace_pop);
-                }
-                self.builder.ins().return_(&[rv]);
+                let ep = self.ensure_shared_epilogue_blk();
+                self.builder.ins().jump(ep, &[BlockArg::Value(rv)]);
             }
             MirTerminator::Unreachable => {
                 self.builder.ins().trap(TrapCode::unwrap_user(1));

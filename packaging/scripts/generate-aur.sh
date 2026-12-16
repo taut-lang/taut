@@ -50,6 +50,12 @@ package() {
   install -Dm755 bin/taut "\${pkgdir}/usr/bin/taut"
   install -dm755 "\${pkgdir}/usr/share/taut"
   cp -a share/taut/std "\${pkgdir}/usr/share/taut/std"
+  if [ -d share/taut/api ]; then
+    cp -a share/taut/api "\${pkgdir}/usr/share/taut/api"
+  fi
+  if [ -d share/taut/packages ]; then
+    cp -a share/taut/packages "\${pkgdir}/usr/share/taut/packages"
+  fi
   install -Dm644 LICENSE "\${pkgdir}/usr/share/licenses/\${pkgname}/LICENSE"
 }
 EOF

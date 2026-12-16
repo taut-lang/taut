@@ -48,6 +48,26 @@ impl JitProgram {
         proved_nonzero_divs: Option<&ProofSet>,
         checked_overflow: bool,
     ) -> Result<Self, String> {
+        Self::compile_with_proofs_and_roots(
+            program,
+            infallible_casts,
+            hir,
+            proved_no_overflow,
+            proved_nonzero_divs,
+            checked_overflow,
+            None,
+        )
+    }
+
+    pub fn compile_with_proofs_and_roots(
+        program: &Program,
+        infallible_casts: Option<&ProofSet>,
+        hir: Option<&VerifiedHir>,
+        proved_no_overflow: Option<&ProofSet>,
+        proved_nonzero_divs: Option<&ProofSet>,
+        checked_overflow: bool,
+        entry_roots: Option<&[String]>,
+    ) -> Result<Self, String> {
         let mut prepared =
             prepare_program_for_codegen_with_hir(program, infallible_casts, hir, |_| Ok(()))?;
         let layouts = LayoutTable::compute(&prepared);
@@ -599,7 +619,7 @@ impl JitProgram {
 
         // After `preprocess_program_for_mir_llvm`, every sync fn, async `(ctor, poll)`, and
         // derived `<Record>__parse` is a plain synchronous `Item::Fn` with `type_params.is_empty()`.
-        let fns: Vec<&FnDecl> = program
+        let mut fns: Vec<&FnDecl> = program
             .items
             .iter()
             .filter_map(|i| match i {
@@ -607,6 +627,82 @@ impl JitProgram {
                 _ => None,
             })
             .collect();
+
+        // Lower single-source SSA MIR before declaring Cranelift functions, vtables, and C
+        // callback trampolines so dead-function pruning (`DEF-194`) skips unreachable imported
+        // functions (preventing ARM64 oversized-function failures and slashing JIT compile time).
+        let text_cmp_nodes = hir.map(|h| &h.text_cmp_nodes);
+        let wrapping_arith_nodes = hir.map(|h| &h.wrapping_arith_nodes);
+        let const_if_conds = hir.map(|h| &h.const_if_conds);
+        let comptime_type_props = hir.map(|h| &h.comptime_type_props);
+        let prepared_ssa_mir = {
+            let hints = taut_mir::MirProofHints {
+                proved_no_overflow: proved_no_overflow.cloned().unwrap_or_default(),
+                proved_nonzero_divs: proved_nonzero_divs.cloned().unwrap_or_default(),
+                infallible_casts: infallible_casts.cloned().unwrap_or_default(),
+                wrapping_arith_nodes: wrapping_arith_nodes.cloned().unwrap_or_default(),
+                const_if_conds: const_if_conds.cloned().unwrap_or_default(),
+                try_error_conversions: hir.map(|h| h.try_error_conversions.clone()).unwrap_or_default(),
+                cast_conversions: hir.map(|h| h.cast_conversions.clone()).unwrap_or_default(),
+                comptime_type_props: comptime_type_props.cloned().unwrap_or_default(),
+                unchecked_overflow: !checked_overflow,
+                text_cmp_nodes: text_cmp_nodes.cloned().unwrap_or_default(),
+                ..Default::default()
+            };
+            taut_mir::lower_program_to_ssa_mir(program, &hints)
+        };
+
+        let has_entry_root = entry_roots.is_some()
+            || fns.iter().any(|f| f.name == "main" || f.is_test);
+        let jit_reach = if has_entry_root {
+            let mut roots: BTreeSet<String> = BTreeSet::new();
+            if let Some(er) = entry_roots {
+                for r in er {
+                    roots.insert(r.clone());
+                }
+            } else {
+                for f in &fns {
+                    if f.name == "main" || f.is_test {
+                        roots.insert(f.name.clone());
+                    }
+                }
+            }
+            for f in &fns {
+                let is_root_pkg = program
+                    .file_packages
+                    .get(f.span.file_id as usize)
+                    .copied()
+                    .unwrap_or(1)
+                    <= 1;
+                let keep_export = entry_roots.is_none()
+                    && is_root_pkg
+                    && taut_syntax::layout::extract_export_name(&f.attrs, &f.name).is_some();
+                if keep_export || taut_syntax::has_codegen_used_attr(&f.attrs) {
+                    roots.insert(f.name.clone());
+                }
+            }
+            for ds in &prepared.drop_impls {
+                roots.insert(ds.fn_name.clone());
+            }
+            let vtable_by_sym: BTreeMap<&str, &[String]> = prepared
+                .vtables
+                .iter()
+                .map(|vt| (vt.sym_name.as_str(), vt.fn_names.as_slice()))
+                .collect();
+            let dyn_interface_names: BTreeSet<String> =
+                prepared.dyn_interfaces.keys().cloned().collect();
+            let reach = prune::compute_reachable_jit_fns(
+                &prepared_ssa_mir,
+                &vtable_by_sym,
+                &dyn_interface_names,
+                &prepared.c_callbacks,
+                roots,
+            );
+            fns.retain(|f| reach.reachable_fns.contains(&f.name));
+            Some(reach)
+        } else {
+            None
+        };
 
         let mut func_ids = BTreeMap::new();
         let mut fn_metas: BTreeMap<String, FnMeta> = BTreeMap::new();
@@ -744,9 +840,14 @@ impl JitProgram {
             }
         }
 
-        // Build static read-only Cranelift data objects for every `dyn` vtable!
+        // Build static read-only Cranelift data objects for every reachable `dyn` vtable!
         let mut vtable_data_ids: BTreeMap<String, DataId> = BTreeMap::new();
         for vt in &prepared.vtables {
+            if let Some(ref reach) = jit_reach
+                && !reach.used_vtables.contains(&vt.sym_name)
+            {
+                continue;
+            }
             let did = module
                 .declare_data(&vt.sym_name, Linkage::Local, false, false)
                 .map_err(|e| e.to_string())?;
@@ -810,9 +911,14 @@ impl JitProgram {
         let mut fb_ctx = FunctionBuilderContext::new();
         let mut compiled_fns = Vec::new();
 
-        // Synthesize C-ABI callback trampolines (`__taut_ccb_<fn>`) for every `c_fn_ptr(fn)` target!
+        // Synthesize C-ABI callback trampolines (`__taut_ccb_<fn>`) for every reachable `c_fn_ptr(fn)` target!
         let mut c_callback_ids: BTreeMap<String, FuncId> = BTreeMap::new();
         for cb_name in &prepared.c_callbacks {
+            if let Some(ref reach) = jit_reach
+                && !reach.used_c_callbacks.contains(cb_name)
+            {
+                continue;
+            }
             let Some(fdecl) = fns.iter().find(|f| &f.name == cb_name) else {
                 continue;
             };
@@ -984,26 +1090,6 @@ impl JitProgram {
                 }
             }
         }
-        let text_cmp_nodes = hir.map(|h| &h.text_cmp_nodes);
-        let wrapping_arith_nodes = hir.map(|h| &h.wrapping_arith_nodes);
-        let const_if_conds = hir.map(|h| &h.const_if_conds);
-        let comptime_type_props = hir.map(|h| &h.comptime_type_props);
-        let prepared_ssa_mir = {
-            let hints = taut_mir::MirProofHints {
-                proved_no_overflow: proved_no_overflow.cloned().unwrap_or_default(),
-                proved_nonzero_divs: proved_nonzero_divs.cloned().unwrap_or_default(),
-                infallible_casts: infallible_casts.cloned().unwrap_or_default(),
-                wrapping_arith_nodes: wrapping_arith_nodes.cloned().unwrap_or_default(),
-                const_if_conds: const_if_conds.cloned().unwrap_or_default(),
-                try_error_conversions: hir.map(|h| h.try_error_conversions.clone()).unwrap_or_default(),
-                cast_conversions: hir.map(|h| h.cast_conversions.clone()).unwrap_or_default(),
-                comptime_type_props: comptime_type_props.cloned().unwrap_or_default(),
-                unchecked_overflow: !checked_overflow,
-                text_cmp_nodes: text_cmp_nodes.cloned().unwrap_or_default(),
-                ..Default::default()
-            };
-            taut_mir::lower_program_to_ssa_mir(program, &hints)
-        };
         let mir_fn_map: BTreeMap<&str, &taut_mir::MirFunction> = prepared_ssa_mir
             .functions
             .iter()

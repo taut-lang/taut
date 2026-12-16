@@ -490,6 +490,17 @@ impl CheckerCtx {
                                     abs = Self::normalize_u64_cast_abs_int(abs, src_sk);
                                     if abs.interval.min >= lo && abs.interval.max <= hi {
                                         self.record_infallible_cast(expr.id, ty_dep);
+                                        self.record_expr_abs_int(expr.id, Some(abs));
+                                        if let Some(crs) = self
+                                            .fn_state
+                                            .cur_call_ret_syms
+                                            .get(&(inner.span.start, inner.span.end))
+                                            .cloned()
+                                        {
+                                            self.fn_state
+                                                .cur_call_ret_syms
+                                                .insert((expr.span.start, expr.span.end), crs);
+                                        }
                                         if let (Ok(alo), Ok(ahi), Ok(rlo), Ok(rhi)) = (
                                             i64::try_from(abs.interval.min),
                                             i64::try_from(abs.interval.max),
@@ -527,6 +538,20 @@ impl CheckerCtx {
                                             );
                                         if proved_smt {
                                             self.record_infallible_cast(expr.id, ty_dep);
+                                            self.record_expr_abs_int(
+                                                expr.id,
+                                                Some(abs.refine_interval(Interval { min: lo, max: hi })),
+                                            );
+                                            if let Some(crs) = self
+                                                .fn_state
+                                                .cur_call_ret_syms
+                                                .get(&(inner.span.start, inner.span.end))
+                                                .cloned()
+                                            {
+                                                self.fn_state
+                                                    .cur_call_ret_syms
+                                                    .insert((expr.span.start, expr.span.end), crs);
+                                            }
                                             self.acc.proofs.push(ProofRecord {
                                                 obligation: format!(
                                                     "infallible narrowing cast to `{}`",
