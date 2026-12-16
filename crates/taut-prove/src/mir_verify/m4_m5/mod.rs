@@ -526,11 +526,43 @@ fn encode_m5_mir_binop(
                     }
                     if m > 0 && m <= (1i64 << 60) && (m & (m + 1)) == 0 {
                         let term = b.bind_fresh("band", "Int", format!("(mod {} {})", l, m + 1));
+                        let out_mask = b
+                            .bit_mask_of(&l)
+                            .map(|ml| ml & (m as u64))
+                            .unwrap_or(m as u64);
+                        b.nonneg_bit_masks.insert(term.clone(), out_mask);
                         return Ok(M5Sym::Int {
                             term,
                             bits: 64,
                             signed: !is_u64,
                         });
+                    }
+                    // Pure-LIA contiguous bitfield clear on a provably non-negative term:
+                    // `l & !(((1 << w) - 1) << off) == l - (((l / 2^off) mod 2^w) * 2^off)`.
+                    if m < 0
+                        && let Some(ml) = b.bit_mask_of(&l)
+                    {
+                        let inv = !(m as u64);
+                        if inv > 0 {
+                            let off = inv.trailing_zeros();
+                            let wmask = inv >> off;
+                            if off <= 62 && wmask <= (1u64 << 60) && (wmask & (wmask + 1)) == 0 {
+                                let wmod = (wmask as u128) + 1;
+                                let clear_expr = if off == 0 {
+                                    format!("(- {} (mod {} {}))", l, l, wmod)
+                                } else {
+                                    let mult = 1u128 << off;
+                                    format!("(- {} (* (mod (div {} {}) {}) {}))", l, l, mult, wmod, mult)
+                                };
+                                let term = b.bind_fresh("bclr", "Int", clear_expr);
+                                b.nonneg_bit_masks.insert(term.clone(), ml & (m as u64));
+                                return Ok(M5Sym::Int {
+                                    term,
+                                    bits: 64,
+                                    signed: !is_u64,
+                                });
+                            }
+                        }
                     }
                 }
                 if let Some(m) = parse_smt_int_literal(&l) {
@@ -543,6 +575,11 @@ fn encode_m5_mir_binop(
                     }
                     if m > 0 && m <= (1i64 << 60) && (m & (m + 1)) == 0 {
                         let term = b.bind_fresh("band", "Int", format!("(mod {} {})", r, m + 1));
+                        let out_mask = b
+                            .bit_mask_of(&r)
+                            .map(|mr| mr & (m as u64))
+                            .unwrap_or(m as u64);
+                        b.nonneg_bit_masks.insert(term.clone(), out_mask);
                         return Ok(M5Sym::Int {
                             term,
                             bits: 64,
@@ -569,6 +606,21 @@ fn encode_m5_mir_binop(
                 if parse_smt_int_literal(&l) == Some(0) {
                     return Ok(M5Sym::Int {
                         term: r,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
+                // Sound pure-LIA disjoint bit-range OR:
+                // if `0 <= l <= ml`, `0 <= r <= mr`, `(ml & mr) == 0`, and `(ml | mr) < 2^63`,
+                // then binary addition has zero carry at every bit so `l | r == l + r` exactly!
+                if let (Some(ml), Some(mr)) = (b.bit_mask_of(&l), b.bit_mask_of(&r))
+                    && (ml & mr) == 0
+                    && (ml | mr) < (1u64 << 63)
+                {
+                    let term = b.bind_fresh("bor", "Int", format!("(+ {} {})", l, r));
+                    b.nonneg_bit_masks.insert(term.clone(), ml | mr);
+                    return Ok(M5Sym::Int {
+                        term,
                         bits: 64,
                         signed: !is_u64,
                     });
@@ -634,6 +686,20 @@ fn encode_m5_mir_binop(
                     }
                     let mult = 1u128 << (k as u32);
                     if matches!(op, "Shl" | "<<") {
+                        // When `l` has a known non-negative bitmask whose shifted value stays `< 2^63`,
+                        // `l << k == l * 2^k` with zero wrapping or sign-bit fold.
+                        if let Some(ml) = b.bit_mask_of(&l)
+                            && (k as u32) < 63
+                            && ((ml as u128) << (k as u32)) < (1u128 << 63)
+                        {
+                            let term = b.bind_fresh("shl", "Int", format!("(* {} {})", l, mult));
+                            b.nonneg_bit_masks.insert(term.clone(), ml << (k as u32));
+                            return Ok(M5Sym::Int {
+                                term,
+                                bits: 64,
+                                signed: !is_unsigned_shift,
+                            });
+                        }
                         let raw = format!("(mod (* {} {}) 18446744073709551616)", l, mult);
                         let expr = if is_unsigned_shift {
                             raw

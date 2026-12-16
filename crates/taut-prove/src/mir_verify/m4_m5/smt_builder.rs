@@ -180,6 +180,11 @@ pub(super) struct M5SmtBuilder {
     /// Maps an `Int` SSA term produced by a BV64 op back to its underlying `(_ BitVec 64)` symbol
     /// so chained bitwise ops stay in pure BV64 without redundant `int2bv(bv2nat(...))` round-trips.
     pub(super) bv_terms: BTreeMap<String, String>,
+    /// Sound over-approximation bitmask (`< 2^63`) for provably non-negative `Int` SSA terms:
+    /// whenever `nonneg_bit_masks[t] == m`, `0 <= t <= m < 2^63` and `(t & !m) == 0`.
+    /// Lets disjoint bitfield packs/updates stay in pure LIA (`+`/`*`/`mod`/`div`) instead of
+    /// mixed `int2bv`/`bvor`/`bv2nat` queries that blow up Z3 4.8.12 rlimit on `bf_all_sym_ok`.
+    pub(super) nonneg_bit_masks: BTreeMap<String, u64>,
 }
 
 impl M5SmtBuilder {
@@ -195,7 +200,20 @@ impl M5SmtBuilder {
             uses_str: false,
             uses_quantifiers: false,
             bv_terms: BTreeMap::new(),
+            nonneg_bit_masks: BTreeMap::new(),
         }
+    }
+
+    pub(super) fn bit_mask_of(&self, int_term: &str) -> Option<u64> {
+        if let Some(&m) = self.nonneg_bit_masks.get(int_term) {
+            return Some(m);
+        }
+        if let Some(k) = parse_smt_int_literal(int_term)
+            && k >= 0
+        {
+            return Some(k as u64);
+        }
+        None
     }
 
     pub(super) fn bv64_of(&self, int_term: &str) -> String {
@@ -408,6 +426,9 @@ impl M5SmtBuilder {
                     });
                 }
                 let term = self.bind_fresh("phi", "Int", format!("(ite {} {} {})", cond, lt, rt));
+                if let (Some(ml), Some(mr)) = (self.bit_mask_of(lt), self.bit_mask_of(rt)) {
+                    self.nonneg_bit_masks.insert(term.clone(), ml | mr);
+                }
                 Ok(M5Sym::Int {
                     term,
                     bits: *bits,
