@@ -252,7 +252,17 @@ impl CheckerCtx {
                 }
             }
             Pattern::Record { fields, .. } => {
-                for (_, p) in fields {
+                for (fname, p) in fields {
+                    if let Pattern::Ident(b, sp) = p
+                        && b == fname
+                        && b != "_"
+                    {
+                        // Shorthand `{ id }` on records or named-field enum variants ALWAYS
+                        // introduces a fresh local binding (even if a lowercase `const` shares
+                        // the field name), so unconditionally reject with `E0306`.
+                        emit_e0306(&mut self.acc.diagnostics, b, *sp);
+                        continue;
+                    }
                     self.check_match_pred_pat_no_bindings(p, None);
                 }
             }

@@ -1379,10 +1379,16 @@ comptime fn _json_validate_enum_wire_names(info TypeInfo, rename_all Text) {
 comptime fn _json_validate_enum_tag_key(info TypeInfo, tag_key Text) {
     for vi in 0..len(info.variant_infos) {
         let v = info.variant_infos[vi]
-        if v.payload_count == 1 && tag_key == "value" {
+        if v.has_named_fields {
+            for pi in 0..v.payload_count {
+                let fnm = v.field_names[pi]
+                if fnm == tag_key {
+                    compile_error("`@serde.tag(\"" ++ tag_key ++ "\")` on enum `" ++ info.name ++ "` collides with named field `" ++ fnm ++ "` of variant `" ++ v.name ++ "`")
+                }
+            }
+        } else if v.payload_count == 1 && tag_key == "value" {
             compile_error("`@serde.tag(\"value\")` on enum `" ++ info.name ++ "` collides with single-payload key `\"value\"` of variant `" ++ v.name ++ "`")
-        }
-        if v.payload_count > 1 && tag_key == "values" {
+        } else if v.payload_count > 1 && tag_key == "values" {
             compile_error("`@serde.tag(\"values\")` on enum `" ++ info.name ++ "` collides with multi-payload key `\"values\"` of variant `" ++ v.name ++ "`")
         }
     }
@@ -1893,6 +1899,23 @@ pub comptime fn derive_to_json_impl(info TypeInfo) Text {
             let qv = _json_quote_str(vwire)
             if v.payload_count == 0 {
                 discard buf_push_str(h, f"            {info.name}.{v.name} => {{\n                var __o = JsonValue.object()\n                __o = __o.set({qtag}, JStr({qv}))\n                __o\n            }}\n")
+            } else if v.has_named_fields {
+                let bp = buf_new()
+                for pi in 0..v.payload_count {
+                    if pi > 0 { discard buf_push_str(bp, ", ") }
+                    let fnm = v.field_names[pi]
+                    discard buf_push_str(bp, f"{fnm} = __p_{vi}_{pi}")
+                }
+                let binds = buf_finish(bp)
+                discard buf_push_str(h, f"            {info.name}.{v.name} {{ {binds} }} => {{\n                var __o = JsonValue.object()\n                __o = __o.set({qtag}, JStr({qv}))\n")
+                for pi in 0..v.payload_count {
+                    let fnm = v.field_names[pi]
+                    let qfn = _json_quote_str(fnm)
+                    let bind = f"__p_{vi}_{pi}"
+                    let enc = _json_encode_expr(bind, v.payload_types[pi], (vi + 1) * 100 + pi * 10 + 1)
+                    discard buf_push_str(h, f"                __o = __o.set({qfn}, {enc})\n")
+                }
+                discard buf_push_str(h, "                __o\n            }\n")
             } else if v.payload_count == 1 {
                 let bind = f"__p_{vi}"
                 let enc = _json_encode_expr(bind, v.payload_types[0], (vi + 1) * 100 + 1)
@@ -2047,6 +2070,48 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
                 let chk_val = if tag_key != "value" { "v.get(\"value\").is_some()" } else { "false" }
                 let chk_vals = if tag_key != "values" { "v.get(\"values\").is_some()" } else { "false" }
                 discard buf_push_str(h, f"        if __tag == {qv} {{\n            if {chk_val} || {chk_vals} {{\n                return {uperr}\n            }}\n            return Ok({info.name}.{v.name})\n        }}\n")
+            } else if v.has_named_fields {
+                discard buf_push_str(h, f"        if __tag == {qv} {{\n")
+                var v_froms List[Text] = []
+                var v_tos List[Text] = []
+                let lit_buf = buf_new()
+                for pi in 0..v.payload_count {
+                    let fnm = v.field_names[pi]
+                    let qfn = _json_quote_str(fnm)
+                    let pv = f"__pv_{vi}_{pi}"
+                    let jv = f"__jf_{vi}_{pi}"
+                    let pty = v.payload_types[pi]
+                    let plabel = f"{info.name}.{v.name}.{fnm}"
+                    let pal = type_alias_info(pty)
+                    let pbase = if pal.exists { pal.base_ty } else { pty }
+                    let pparts = type_generic_parts(pbase)
+                    let lookup = f"v.get({qfn})"
+                    if pparts.head == "Option" && len(pparts.args) == 1 {
+                        let inner_ty = pparts.args[0]
+                        let inner_dec = _json_decode_expr(jv, inner_ty, plabel, (vi + 1) * 100 + pi * 10 + 1, true)
+                        discard buf_push_str(h, f"            let {pv} = match {lookup} {{\n                None => None\n                Some({jv}) => match {jv} {{\n                    JNull => None\n                    _ => Some({inner_dec})\n                }}\n            }}\n")
+                    } else {
+                        let dec = _json_decode_expr(jv, pty, plabel, (vi + 1) * 100 + pi * 10 + 1, false)
+                        let mfe = _json_err_expr(f"missing required field `{fnm}` for variant `{info.name}.{v.name}`")
+                        discard buf_push_str(h, f"            let {pv} = match {lookup} {{\n                Some({jv}) => {dec}\n                None => {{ return {mfe} }}\n            }}\n")
+                    }
+                    if pal.exists && len(pal.refinement) > 0 {
+                        let pred = subst_ident_src(pal.refinement, "self", pv)
+                        let re = _json_err_expr(f"field `{plabel}` violates refinement `{pty}`")
+                        discard buf_push_str(h, f"            if !({pred}) {{\n                return {re}\n            }}\n")
+                    }
+                    v_froms = push(v_froms, fnm)
+                    v_tos = push(v_tos, pv)
+                    if pi > 0 { discard buf_push_str(lit_buf, ", ") }
+                    discard buf_push_str(lit_buf, f"{fnm} = {pv}")
+                }
+                if len(v.predicate) > 0 {
+                    let wpred = subst_ident_map_src(v.predicate, v_froms, v_tos)
+                    let we = _json_err_expr(f"variant invariant violated for `{info.name}.{v.name}`")
+                    discard buf_push_str(h, f"            if !({wpred}) {{\n                return {we}\n            }}\n")
+                }
+                let lit_src = buf_finish(lit_buf)
+                discard buf_push_str(h, f"            return Ok({info.name}.{v.name} {{ {lit_src} }})\n        }}\n")
             } else if v.payload_count == 1 {
                 let jv = f"__ev_{vi}"
                 let pv = f"__pv_{vi}"
@@ -2061,6 +2126,11 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
                     let re = _json_err_expr(f"payload `{plabel}` violates refinement `{pty}`")
                     discard buf_push_str(h, f"            if !({pred}) {{\n                return {re}\n            }}\n")
                 }
+                if len(v.predicate) > 0 && len(v.field_names) == 1 {
+                    let wpred = subst_ident_src(v.predicate, v.field_names[0], pv)
+                    let we = _json_err_expr(f"variant invariant violated for `{info.name}.{v.name}`")
+                    discard buf_push_str(h, f"            if !({wpred}) {{\n                return {we}\n            }}\n")
+                }
                 discard buf_push_str(h, f"            return Ok({info.name}.{v.name}({pv}))\n        }}\n")
             } else {
                 let jv = f"__ev_{vi}"
@@ -2069,6 +2139,8 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
                 let nae = _json_err_expr(f"expected array `values` for variant `{info.name}.{v.name}`")
                 let wle = _json_err_expr(f"expected {v.payload_count} elements in `values` for variant `{info.name}.{v.name}`")
                 discard buf_push_str(h, f"        if __tag == {qv} {{\n            let {arr_v} = match v.get(\"values\") {{\n                Some({jv}) => match {jv} {{\n                    JArr(__a_{vi}) => __a_{vi}\n                    _ => {{ return {nae} }}\n                }}\n                None => {{ return {mve} }}\n            }}\n            if len({arr_v}) != {v.payload_count} {{\n                return {wle}\n            }}\n")
+                var v_froms List[Text] = []
+                var v_tos List[Text] = []
                 let args_buf = buf_new()
                 for pi in 0..v.payload_count {
                     let pv = f"__pv_{vi}_{pi}"
@@ -2082,8 +2154,17 @@ pub comptime fn derive_from_json_impl(info TypeInfo) Text {
                         let re = _json_err_expr(f"payload `{plabel}` violates refinement `{pty}`")
                         discard buf_push_str(h, f"            if !({pred}) {{\n                return {re}\n            }}\n")
                     }
+                    if pi < len(v.field_names) {
+                        v_froms = push(v_froms, v.field_names[pi])
+                        v_tos = push(v_tos, pv)
+                    }
                     if pi > 0 { discard buf_push_str(args_buf, ", ") }
                     discard buf_push_str(args_buf, pv)
+                }
+                if len(v.predicate) > 0 && len(v_froms) > 0 {
+                    let wpred = subst_ident_map_src(v.predicate, v_froms, v_tos)
+                    let we = _json_err_expr(f"variant invariant violated for `{info.name}.{v.name}`")
+                    discard buf_push_str(h, f"            if !({wpred}) {{\n                return {we}\n            }}\n")
                 }
                 let args_src = buf_finish(args_buf)
                 discard buf_push_str(h, f"            return Ok({info.name}.{v.name}({args_src}))\n        }}\n")
@@ -2165,7 +2246,23 @@ pub comptime fn derive_json_schema_impl(info TypeInfo) Text {
             let vwire = _json_apply_rename_all(v.name, rename_all)
             let qv = _json_quote_str(vwire)
             discard buf_push_str(h, f"        {{\n            var __tprop = JsonValue.object()\n            __tprop = __tprop.set(\"const\", JStr({qv}))\n            var __vprops = JsonValue.object()\n            __vprops = __vprops.set({qtag}, __tprop)\n            var __vreq = JsonValue.array()\n            __vreq = __vreq.push(JStr({qtag}))\n")
-            if v.payload_count == 1 {
+            if v.has_named_fields && v.payload_count > 0 {
+                for pi in 0..v.payload_count {
+                    let fnm = v.field_names[pi]
+                    let pty = v.payload_types[pi]
+                    if _json_schema_reaches_owner(pty, info.name, [], 0) {
+                        compile_error("cannot derive `JsonSchema` for recursive enum `" ++ info.name ++ "` (variant `" ++ v.name ++ "` field `" ++ fnm ++ "` references `" ++ info.name ++ "` via `" ++ pty ++ "`); implement `JsonSchema` manually using `$defs`/`$ref`")
+                    }
+                    let qfn = _json_quote_str(fnm)
+                    let ps = _json_schema_expr(pty, "", "", (vi + 1) * 100 + pi * 10 + 1)
+                    discard buf_push_str(h, f"            __vprops = __vprops.set({qfn}, {ps})\n")
+                    let pparts = type_generic_parts(_json_resolve_base(pty))
+                    let is_opt = pparts.head == "Option" && len(pparts.args) == 1
+                    if !is_opt {
+                        discard buf_push_str(h, f"            __vreq = __vreq.push(JStr({qfn}))\n")
+                    }
+                }
+            } else if v.payload_count == 1 {
                 let pty = v.payload_types[0]
                 if _json_schema_reaches_owner(pty, info.name, [], 0) {
                     compile_error("cannot derive `JsonSchema` for recursive enum `" ++ info.name ++ "` (variant `" ++ v.name ++ "` references `" ++ info.name ++ "` via `" ++ pty ++ "`); implement `JsonSchema` manually using `$defs`/`$ref`")

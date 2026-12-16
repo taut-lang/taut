@@ -124,8 +124,18 @@ impl CheckerCtx {
                                                 counterexample: BTreeMap::new(),
                                             });
                                         } else {
+                                            self.apply_expected_type_to_dot_variants(
+                                                value,
+                                                Some(&eff_fty),
+                                                env,
+                                                smt_int_vars,
+                                                smt_premises,
+                                                var_types,
+                                            );
                                             let rhs_ty = self.infer_expr_type_expected(value, Some(&eff_fty), var_types);
-                                            if !self.types_compatible(&eff_fty, &rhs_ty) {
+                                            if !self.is_reported_dot_variant_expr(value)
+                                                && !self.types_compatible(&eff_fty, &rhs_ty)
+                                            {
                                                 self.acc.diagnostics.push(Diagnostic {
                                                     code: "E0205".into(),
                                                     message: format!(
@@ -617,8 +627,18 @@ impl CheckerCtx {
                                                 fty = subst_type_expr(&fty, &fsubst);
                                             }
                                         }
+                                        self.apply_expected_type_to_dot_variants(
+                                            value,
+                                            Some(&fty),
+                                            env,
+                                            smt_int_vars,
+                                            smt_premises,
+                                            var_types,
+                                        );
                                         let rhs_ty = self.infer_expr_type_expected(value, Some(&fty), var_types);
-                                        let nested_type_ok = if !self.types_compatible(&fty, &rhs_ty) {
+                                        let nested_type_ok = if !self.is_reported_dot_variant_expr(value)
+                                            && !self.types_compatible(&fty, &rhs_ty)
+                                        {
                                             self.acc.diagnostics.push(Diagnostic {
                                                 code: "E0205".into(),
                                                 message: format!(

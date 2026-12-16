@@ -125,8 +125,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
       - name: Run sharded Cargo workspace tests (parallel nextest, shard ${{ matrix.shard }}/3)
         run: |
-          # Exclude the 9 Python formal-eval suite wrappers from test nextest — `gpu-and-targets-linux`
-          # runs all 10 scripts with larger budgets using `./target/release/taut` (keeps `smt_seed` test here).
+          # Exclude the 9 Python formal-eval suite wrappers from test nextest — `formal-eval-fuzz-linux`
+          # & `formal-eval-audits-linux` run all 10 scripts with larger budgets using `./target/release/taut` (keeps `smt_seed` test here).
           cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow \
             --partition "hash:${{ matrix.shard }}/3" \
             -E 'not (binary(formal_eval_suite_e2e) & not test(smt_seed_env_controls_emitted_smt2_header))'
@@ -136,10 +136,28 @@ jobs:
           TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1 cargo nextest run --no-fail-fast --status-level fail \
             -p taut-verify --lib --test verifier_suite
           cargo test --doc -p taut-rt
+
+  guard-mutation-linux:
+    name: Guard-Mutation & TCB Hygiene Audit (ubuntu-latest)
+    needs: [changes]
+    if: needs.changes.outputs.compiler == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: guard-mutation-ubuntu-latest-opt0
+      - name: Install Z3 & LLVM/Clang (Linux)
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
       - name: Run Guard-Mutation & TCB Hygiene Audit (D-24 / H16)
-        if: matrix.shard == 3
-        env:
-          CARGO_PROFILE_TEST_OPT_LEVEL: "0"
         run: |
           python3 scripts/audit_hygiene.py
           python3 scripts/audit_guard_mutation.py
@@ -221,18 +239,6 @@ jobs:
           ./target/release/taut check --emit-proofs "$proofs" tests/gpu/bounded_copy.taut
           ./target/release/taut verify-proofs "$proofs" --solver z3
           ./target/release/taut verify-proofs "$proofs" --solver cvc5
-      - name: Run Industry Formal Evaluation Suite (SV-COMP 92, 5-Way Fuzzers, Mariposa, Corpus cvc5 Alethe, C11 Sanitizers, RT-Core Bootstrap & Live Lean 4 D-33)
-        run: |
-          python3 scripts/eval_formal_benchmarks.py --check
-          python3 scripts/fuzz_verify_soundness.py --seed 2026 --cases 60 --check-aot
-          python3 scripts/fuzz_deep_compiler_5way.py --seed 202604 --cases 32
-          python3 scripts/fuzz_random_ast_5way.py --seed 202631 --cases 24
-          python3 scripts/audit_mariposa_stability.py --seeds 42,101,2026,7919,99991
-          python3 scripts/audit_alethe_coverage.py
-          python3 scripts/audit_rt_sanitizers.py
-          python3 scripts/audit_rt_core_bootstrap.py
-          python3 scripts/audit_rt_pal.py
-          python3 scripts/audit_lean4_soundness.py
       - name: Execute generated shader cases against independent scalar results
         shell: bash
         run: |
@@ -290,6 +296,62 @@ jobs:
           clang -O2 -Wall -Wextra -Werror tests/gpu/rocm_self_test.c -ldl -lm -o /tmp/rocm-self-test
           /tmp/rocm-self-test
           rm -f /tmp/vulkan_shim.o /tmp/webview_linux.o /tmp/webview_windows.o /tmp/nccl_shim.o /tmp/rocm-self-test
+
+  formal-eval-fuzz-linux:
+    name: "Formal Eval: 5-Way Fuzzers & Mariposa (ubuntu-latest)"
+    needs: [changes, build-release-linux]
+    if: needs.changes.outputs.compiler == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: taut-release-ubuntu-latest
+          path: target/release
+      - name: Mark binary executable
+        run: chmod +x target/release/taut
+      - name: Install Z3 & LLVM/Clang (Linux)
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
+      - name: Run 5-Way Deep & Random-AST Differential Fuzzers and Mariposa Stability Audit
+        run: |
+          python3 scripts/fuzz_deep_compiler_5way.py --seed 202604 --cases 32 --jobs 4
+          python3 scripts/fuzz_random_ast_5way.py --seed 202631 --cases 24 --jobs 4
+          python3 scripts/audit_mariposa_stability.py --seeds 42,101,2026,7919,99991 --jobs 4
+
+  formal-eval-audits-linux:
+    name: "Formal Eval: SV-COMP, Alethe, Sanitizers, RT-PAL & Lean 4 (ubuntu-latest)"
+    needs: [changes, build-release-linux]
+    if: needs.changes.outputs.compiler == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download release binaries
+        uses: actions/download-artifact@v4
+        with:
+          name: taut-release-ubuntu-latest
+          path: target/release
+      - name: Mark binary executable
+        run: chmod +x target/release/taut
+      - name: Install Z3, cvc5 & LLVM/Clang (Linux)
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
+      - name: Run SV-COMP, Soundness Fuzzer, Alethe, Sanitizers, RT-Core/PAL & Lean 4 Audits
+        run: |
+          python3 scripts/eval_formal_benchmarks.py --check
+          python3 scripts/fuzz_verify_soundness.py --seed 2026 --cases 60 --check-aot
+          python3 scripts/audit_alethe_coverage.py
+          python3 scripts/audit_rt_sanitizers.py
+          python3 scripts/audit_rt_core_bootstrap.py
+          python3 scripts/audit_rt_pal.py
+          python3 scripts/audit_lean4_soundness.py
 
   stdlib-and-bootstrap-linux:
     name: Stdlib, Benchmarks & Stage-3 Bootstrap (ubuntu-latest)

@@ -143,6 +143,11 @@ impl<'a> FnLowerer<'a> {
                 if let Some(cexpr) = self.const_exprs.get(name).cloned() {
                     return self.lower_expr(&cexpr, bind_name);
                 }
+                if name.starts_with('.') {
+                    if let Some(v) = self.lower_dot_variant_ident_mir(name) {
+                        return Some(v);
+                    }
+                }
                 // 3. Unit enum variant (`None`, `TermNone`, `Expire`, ...)
                 if let Some((enum_name, arity)) = self.enum_variants.get(name) {
                     if *arity == 0 {
@@ -571,6 +576,9 @@ impl<'a> FnLowerer<'a> {
                 };
                 if let Some(bfl) = self.bitfields.get(&eff_name).cloned() {
                     return self.lower_bitfield_lit(&eff_name, &bfl, fields, expr.span);
+                }
+                if let Some(ev) = self.try_lower_enum_variant_record_lit_mir(&eff_name, fields, expr.span) {
+                    return ev;
                 }
                 let mut fvs = Vec::with_capacity(fields.len());
                 let mut provided_names: BTreeSet<&str> = BTreeSet::new();

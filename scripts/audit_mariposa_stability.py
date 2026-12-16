@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import re
@@ -145,11 +146,38 @@ def perturb_alpha_rename_first_fn_params(src: str) -> str:
     return src[:fn_start] + "".join(parts) + src[fn_end:]
 
 
-def run_check(taut_bin: Path, fpath: Path, seed: int) -> tuple[bool, float, str]:
+def resolve_jobs(explicit: int | None, default_cap: int = 8) -> int:
+    if explicit is not None:
+        return max(1, explicit)
+    env_jobs = os.environ.get("TAUT_AUDIT_JOBS")
+    if env_jobs:
+        try:
+            parsed = int(env_jobs.strip())
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return max(1, min(os.cpu_count() or 1, default_cap))
+
+
+def run_check(
+    taut_bin: Path,
+    fpath: Path,
+    seed: int,
+    tmp_dir: Path | None = None,
+    cache_dir: Path | None = None,
+) -> tuple[bool, float, str]:
     env = os.environ.copy()
     env["TAUT_NO_CACHE"] = "1"
     env["TAUT_NO_DISK_CACHE"] = "1"
     env["TAUT_SMT_SEED"] = str(seed)
+    if cache_dir is not None:
+        env["TAUT_CACHE_DIR"] = str(cache_dir)
+    if tmp_dir is not None:
+        env["TMPDIR"] = str(tmp_dir)
+        if os.name == "nt":
+            env["TEMP"] = str(tmp_dir)
+            env["TMP"] = str(tmp_dir)
     t0 = time.perf_counter()
     p = subprocess.run(
         [str(taut_bin), "check", str(fpath)],
@@ -163,14 +191,77 @@ def run_check(taut_bin: Path, fpath: Path, seed: int) -> tuple[bool, float, str]
     return (p.returncode == 0), ms, (p.stdout + p.stderr).strip()
 
 
+def _audit_task(
+    idx: int,
+    task: dict[str, Any],
+    taut_bin: Path,
+    seeds: list[int],
+) -> tuple[int, dict[str, Any], str, list[str], dict[str, Any]]:
+    fpath = CORPUS_DIR / task["path"]
+    orig_src = fpath.read_text(encoding="utf-8")
+
+    variants: list[tuple[str, str, int]] = [
+        ("baseline", orig_src, seeds[0]),
+        (f"seed_{seeds[1]}", orig_src, seeds[1]),
+        (f"seed_{seeds[2]}", orig_src, seeds[2]),
+        ("reorder_clauses", perturb_reorder_ensures(perturb_reorder_requires(orig_src)), seeds[-1]),
+        ("alpha_rename", perturb_alpha_rename_first_fn_params(orig_src), seeds[min(3, len(seeds) - 1)]),
+    ]
+
+    outcomes: list[bool] = []
+    times: list[float] = []
+    fail_notes: list[str] = []
+    with tempfile.TemporaryDirectory(prefix=f"taut_mariposa_{idx}_") as td:
+        tmp = Path(td)
+        work_tmp = tmp / "tmp"
+        cache_dir = tmp / "cache"
+        work_tmp.mkdir(parents=True, exist_ok=True)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        for label, vsrc, seed in variants:
+            vpath = tmp / f"{task['id']}_{label}.taut"
+            vpath.write_text(vsrc, encoding="utf-8")
+            ok, ms, out = run_check(taut_bin, vpath, seed, tmp_dir=work_tmp, cache_dir=cache_dir)
+            outcomes.append(ok)
+            times.append(ms)
+            if not ok:
+                fail_notes.append(f"{label}(seed={seed}): {out[-220:]}")
+
+    if all(outcomes):
+        cls = "STABLE_PASS"
+    elif not any(outcomes):
+        cls = "STABLE_FAIL"
+    else:
+        cls = "UNSTABLE"
+
+    spread = round(max(times) / max(min(times), 0.1), 2)
+    row = {
+        "id": task["id"],
+        "track": task["track"],
+        "classification": cls,
+        "passed": sum(1 for o in outcomes if o),
+        "total_perturbations": len(outcomes),
+        "min_ms": round(min(times), 1),
+        "max_ms": round(max(times), 1),
+        "spread_ratio": spread,
+    }
+    return idx, row, cls, fail_notes, task
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Mariposa-style verification stability auditor.")
     ap.add_argument("--taut-bin", default=None, help="Path to taut binary")
     ap.add_argument("--seeds", default="42,101,2026,7919,99991", help="Comma-separated Z3 seeds")
     ap.add_argument("--json-out", default=None, help="Optional JSON report path")
+    ap.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Parallel worker count (default: TAUT_AUDIT_JOBS or min(cpu_count, 8))",
+    )
     args = ap.parse_args()
 
     taut_bin = find_taut_bin(args.taut_bin)
+    jobs = resolve_jobs(args.jobs, default_cap=8)
     seeds = [int(s.strip()) for s in args.seeds.split(",") if s.strip()]
     if len(seeds) < 3:
         print("ERROR: provide at least 3 seeds for Mariposa stability auditing", file=sys.stderr)
@@ -179,64 +270,33 @@ def main() -> int:
     manifest = json.loads(MANIFEST_PATH.read_text(encoding="utf-8"))
     tasks = [t for t in manifest["tasks"] if t.get("mariposa") and t["expected"] == "SAFE"]
 
+    if jobs == 1 or len(tasks) <= 1:
+        results = [_audit_task(idx, task, taut_bin, seeds) for idx, task in enumerate(tasks)]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            futs = [pool.submit(_audit_task, idx, task, taut_bin, seeds) for idx, task in enumerate(tasks)]
+            results = [f.result() for f in futs]
+        results.sort(key=lambda item: item[0])
+
     stable_pass = 0
     stable_fail = 0
     unstable = 0
     report_rows: list[dict[str, Any]] = []
 
-    with tempfile.TemporaryDirectory(prefix="taut_mariposa_") as td:
-        tmp = Path(td)
-        for task in tasks:
-            fpath = CORPUS_DIR / task["path"]
-            orig_src = fpath.read_text(encoding="utf-8")
-
-            variants: list[tuple[str, str, int]] = [
-                ("baseline", orig_src, seeds[0]),
-                (f"seed_{seeds[1]}", orig_src, seeds[1]),
-                (f"seed_{seeds[2]}", orig_src, seeds[2]),
-                ("reorder_clauses", perturb_reorder_ensures(perturb_reorder_requires(orig_src)), seeds[-1]),
-                ("alpha_rename", perturb_alpha_rename_first_fn_params(orig_src), seeds[min(3, len(seeds) - 1)]),
-            ]
-
-            outcomes: list[bool] = []
-            times: list[float] = []
-            fail_notes: list[str] = []
-            for label, vsrc, seed in variants:
-                vpath = tmp / f"{task['id']}_{label}.taut"
-                vpath.write_text(vsrc, encoding="utf-8")
-                ok, ms, out = run_check(taut_bin, vpath, seed)
-                outcomes.append(ok)
-                times.append(ms)
-                if not ok:
-                    fail_notes.append(f"{label}(seed={seed}): {out[-220:]}")
-
-            if all(outcomes):
-                cls = "STABLE_PASS"
-                stable_pass += 1
-            elif not any(outcomes):
-                cls = "STABLE_FAIL"
-                stable_fail += 1
-            else:
-                cls = "UNSTABLE"
-                unstable += 1
-
-            spread = round(max(times) / max(min(times), 0.1), 2)
-            report_rows.append({
-                "id": task["id"],
-                "track": task["track"],
-                "classification": cls,
-                "passed": sum(1 for o in outcomes if o),
-                "total_perturbations": len(outcomes),
-                "min_ms": round(min(times), 1),
-                "max_ms": round(max(times), 1),
-                "spread_ratio": spread,
-            })
-            if cls != "STABLE_PASS":
-                print(
-                    f"  [{cls}] {task['id']} ({task['path']}): {sum(outcomes)}/{len(outcomes)} passed\n"
-                    + "\n".join(f"    - {n}" for n in fail_notes),
-                    file=sys.stderr,
-                )
+    for _idx, row, cls, fail_notes, task in results:
+        if cls == "STABLE_PASS":
+            stable_pass += 1
+        elif cls == "STABLE_FAIL":
+            stable_fail += 1
+        else:
+            unstable += 1
+        report_rows.append(row)
+        if cls != "STABLE_PASS":
+            print(
+                f"  [{cls}] {task['id']} ({task['path']}): {row['passed']}/{row['total_perturbations']} passed\n"
+                + "\n".join(f"    - {n}" for n in fail_notes),
+                file=sys.stderr,
+            )
 
     total = len(tasks)
     stability_pct = (100.0 * stable_pass / total) if total else 100.0

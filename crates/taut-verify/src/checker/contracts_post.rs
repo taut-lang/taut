@@ -709,6 +709,54 @@ impl CheckerCtx {
                 id: expr.id,
             };
         }
+        if expr.id.is_valid()
+            && let Some(dv) = self.acc.hir.dot_variants.get(&expr.id)
+        {
+            let mk_ctor = || {
+                if matches!(dv.enum_name.as_str(), "Option" | "Result") {
+                    Expr {
+                        kind: ExprKind::Ident(dv.variant_name.clone()),
+                        span: expr.span,
+                        id: expr.id,
+                    }
+                } else {
+                    Expr {
+                        kind: ExprKind::Field {
+                            target: Box::new(Expr {
+                                kind: ExprKind::Ident(dv.enum_name.clone()),
+                                span: expr.span,
+                                id: Default::default(),
+                            }),
+                            field: dv.variant_name.clone(),
+                        },
+                        span: expr.span,
+                        id: expr.id,
+                    }
+                }
+            };
+            match &expr.kind {
+                ExprKind::Ident(s) if s.starts_with('.') => return mk_ctor(),
+                ExprKind::Call { callee, args }
+                    if matches!(&callee.kind, ExprKind::Ident(s) if s.starts_with('.')) =>
+                {
+                    return Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(mk_ctor()),
+                            args: args
+                                .iter()
+                                .map(|a| CallArg {
+                                    name: a.name.clone(),
+                                    value: self.replace_call_ret_syms(&a.value),
+                                })
+                                .collect(),
+                        },
+                        span: expr.span,
+                        id: expr.id,
+                    };
+                }
+                _ => {}
+            }
+        }
         let mut out = expr.clone();
         match &mut out.kind {
             ExprKind::If {

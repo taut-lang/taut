@@ -174,6 +174,14 @@ impl CheckerCtx {
                             .cloned()
                     };
                     self.check_unqualified_variant_ambiguity(value, ty.as_ref(), var_types);
+                    self.apply_expected_type_to_dot_variants(
+                        value,
+                        ty.as_ref(),
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                    );
                     // Track immutable `let r = p.raw()` bindings from refined `@distinct` types for `W0451`.
                     if !*is_mut {
                         if let ExprKind::Call { callee, args } = &value.kind
@@ -238,7 +246,9 @@ impl CheckerCtx {
                                     counterexample: BTreeMap::new(),
                                 });
                             }
-                        } else if !self.types_compatible(t, &inferred) {
+                        } else if !self.is_reported_dot_variant_expr(value)
+                            && !self.types_compatible(t, &inferred)
+                        {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),
                                 message: format!(
@@ -1141,8 +1151,18 @@ impl CheckerCtx {
                         }
                         if let Some(ret_ty) = &cur_fn.ret_ty {
                             self.check_unqualified_variant_ambiguity(e, Some(ret_ty), var_types);
+                            self.apply_expected_type_to_dot_variants(
+                                e,
+                                Some(ret_ty),
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                var_types,
+                            );
                             let actual_ty = self.infer_expr_type_expected(e, Some(ret_ty), var_types);
-                            if !self.types_compatible(ret_ty, &actual_ty) {
+                            if !self.is_reported_dot_variant_expr(e)
+                                && !self.types_compatible(ret_ty, &actual_ty)
+                            {
                                 self.acc.diagnostics.push(Diagnostic {
                                     code: "E0205".into(),
                                     message: format!(

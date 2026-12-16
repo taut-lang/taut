@@ -222,6 +222,17 @@ impl SmtConfigState {
 
 /// Active per-function checking, linear/effect, scope, and SSA scratch state.
 /// Reset cleanly after verifying each function/method so capacities never accumulate.
+/// Branch-local verification context snapshotted at a `.Variant` leaf during `check_expr`,
+/// so deferred expected-type resolution validates payload refinements and variant `where`
+/// predicates against exact flow-sensitive branch facts (e.g. `if n > 0 { .Positive { n } }`).
+#[derive(Clone)]
+pub(super) struct DotVariantSiteEnv {
+    pub(super) env: L0Env,
+    pub(super) smt_int_vars: BTreeSet<String>,
+    pub(super) smt_premises: Vec<(Expr, BTreeMap<String, String>)>,
+    pub(super) var_types: BTreeMap<String, TypeExpr>,
+}
+
 #[derive(Default)]
 pub(super) struct FnCheckState {
     pub(super) cur_fn_name: Option<String>,
@@ -281,6 +292,14 @@ pub(super) struct FnCheckState {
     /// Deferred per-function L1 safety obligations (bounds-check elision & `@verify.checkfree`
     /// overflow/shift/div checks) discharged conjunctively before Step 6.
     pub(super) pending_l1_safety: Vec<super::smt_batch::PendingL1SafetyObligation>,
+    /// Target-typed `.Variant` expressions visited during the current function check;
+    /// any entry still unresolved at end-of-function fails closed (`E0205`).
+    pub(super) cur_pending_dot_variants: Vec<(NodeId, Span, String)>,
+    /// `.Variant` `NodeId`s for which a type-resolution diagnostic was already emitted
+    /// (prevents duplicate diagnostics from outer checks or end-of-fn sweep).
+    pub(super) cur_reported_dot_variants: BTreeSet<NodeId>,
+    /// Branch-local L0/SMT/type snapshots captured when `check_expr` visits each `.Variant` leaf.
+    pub(super) cur_dot_variant_envs: BTreeMap<NodeId, DotVariantSiteEnv>,
 }
 
 impl FnCheckState {
@@ -316,6 +335,9 @@ impl FnCheckState {
         self.cur_inferred_ensures = Vec::new();
         self.expr_abs_ints.clear();
         self.cur_distinct_raw_origins.clear();
+        self.cur_pending_dot_variants.clear();
+        self.cur_reported_dot_variants.clear();
+        self.cur_dot_variant_envs.clear();
         self.cur_unproved_narrow_casts.clear();
         self.cur_let_record_rhs_tys.clear();
         self.pending_l1_safety.clear();

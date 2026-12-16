@@ -557,6 +557,28 @@ impl LowerCtx {
             ExprKind::CStr(_) => generic_ty("Ptr", vec![named_ty("UInt8")]),
             ExprKind::ByteStr(_) => generic_ty("Span", vec![named_ty("UInt8")]),
             ExprKind::Ident(s) => {
+                if s.starts_with('.') {
+                    if let Some((en, _)) = self.resolve_dot_variant(expr.id, s, expected) {
+                        if let Some(exp) = expected {
+                            if let TypeExpr::Named { name: exp_n, .. } = self.resolve_alias(exp)
+                                && exp_n == en
+                            {
+                                return exp.clone();
+                            }
+                        }
+                        if en == "Option" {
+                            return generic_ty("Option", vec![named_ty("Any")]);
+                        }
+                        if en == "Result" {
+                            return generic_ty("Result", vec![named_ty("Any"), named_ty("Any")]);
+                        }
+                        if let Some(ge) = self.generic_enums.get(&en) {
+                            return generic_ty(&en, vec![named_ty("Any"); ge.type_params.len()]);
+                        }
+                        return named_ty(&en);
+                    }
+                    return named_ty("Any");
+                }
                 if s == "None" {
                     return generic_ty("Option", vec![named_ty("Any")]);
                 }
@@ -578,6 +600,32 @@ impl LowerCtx {
                 named_ty("Any")
             }
             ExprKind::RecordLit { name, fields, .. } => {
+                if let Some((ed, vd)) = self.resolve_enum_variant_lit_decl(expr.id, name, expected) {
+                    if !ed.type_params.is_empty() {
+                        let mut subst = BTreeMap::new();
+                        if let Some(exp) = expected
+                            && let TypeExpr::Named { name: en, args: ea, .. } = self.resolve_alias(exp)
+                            && en == ed.name
+                        {
+                            for (tp, ta) in ed.type_params.iter().zip(ea.iter()) {
+                                subst.insert(tp.clone(), ta.clone());
+                            }
+                        }
+                        for (fname, fval) in fields {
+                            if let Some(fd) = vd.fields.iter().find(|f| f.name == *fname) {
+                                let aty = self.infer_expr_ty(fval, var_types);
+                                self.unify_type_params(&fd.ty, &aty, &ed.type_params, &mut subst);
+                            }
+                        }
+                        let targs: Vec<TypeExpr> = ed
+                            .type_params
+                            .iter()
+                            .map(|tp| subst.get(tp).cloned().unwrap_or_else(|| named_ty("Any")))
+                            .collect();
+                        return generic_ty(&ed.name, targs);
+                    }
+                    return named_ty(&ed.name);
+                }
                 if let Some(rec) = self.generic_records.get(name) {
                     let mut subst = BTreeMap::new();
                     for (fname, fval) in fields {
@@ -1089,6 +1137,29 @@ impl LowerCtx {
                     TypeExpr::Named { name: sn, args, .. } => (sn.as_str(), args.as_slice()),
                     _ => (name.as_str(), &[][..]),
                 };
+                if let Some(ed) = self
+                    .enums
+                    .get(rname)
+                    .or_else(|| self.generic_enums.get(rname))
+                {
+                    let short = name.rsplit('.').next().unwrap_or(name);
+                    if let Some(vd) = ed.variants.iter().find(|v| v.name == short) {
+                        let mut tsubst = BTreeMap::new();
+                        for (tp, ta) in ed.type_params.iter().zip(rargs.iter()) {
+                            tsubst.insert(tp.clone(), ta.clone());
+                        }
+                        for (fname, fpat) in fields {
+                            let fty = vd
+                                .fields
+                                .iter()
+                                .find(|f| &f.name == fname)
+                                .map(|fd| subst_type(&fd.ty, &tsubst))
+                                .unwrap_or_else(|| named_ty("Any"));
+                            self.bind_pattern_vars(&fty, fpat, vars);
+                        }
+                        return;
+                    }
+                }
                 let rec = self
                     .records
                     .get(rname)
@@ -1157,6 +1228,45 @@ impl LowerCtx {
         }
         match &callee.kind {
                 ExprKind::Ident(fname) => {
+                    if fname == "__opt_chain_wrap" && args.len() == 1 {
+                        let ity = self.infer_expr_ty(&args[0].value, var_types);
+                        let should_wrap = if expr.id.is_valid()
+                            && let Some(&flag) = self.hir.opt_chain_wraps.get(&expr.id)
+                        {
+                            flag
+                        } else {
+                            !matches!(self.resolve_alias(&ity), TypeExpr::Named { ref name, .. } if name == "Option")
+                        };
+                        return if should_wrap {
+                            generic_ty("Option", vec![ity])
+                        } else {
+                            ity
+                        };
+                    }
+                    if fname.starts_with('.') {
+                        if let Some((en, vn)) = self.resolve_dot_variant(expr.id, fname, expected) {
+                            if en == "Option" && vn == "Some" && args.len() == 1 {
+                                return generic_ty("Option", vec![self.infer_expr_ty(&args[0].value, var_types)]);
+                            }
+                            if en == "Result" && vn == "Ok" && args.len() == 1 {
+                                return generic_ty(
+                                    "Result",
+                                    vec![self.infer_expr_ty(&args[0].value, var_types), named_ty("Any")],
+                                );
+                            }
+                            if en == "Result" && vn == "Err" && args.len() == 1 {
+                                return generic_ty(
+                                    "Result",
+                                    vec![named_ty("Any"), self.infer_expr_ty(&args[0].value, var_types)],
+                                );
+                            }
+                            if let Some((_, ptys)) = self.enum_variants.get(&format!("{}.{}", en, vn)) {
+                                return self.infer_enum_ctor_ty(&en, ptys, args, var_types);
+                            }
+                            return named_ty(&en);
+                        }
+                        return named_ty("Any");
+                    }
                     if fname == "__cell_get" && args.len() == 1 {
                         if let TypeExpr::Named { name, args: ca, .. } =
                             self.resolve_alias(&self.infer_expr_ty(&args[0].value, var_types))

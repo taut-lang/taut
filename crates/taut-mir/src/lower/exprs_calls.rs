@@ -78,6 +78,14 @@ impl<'a> FnLowerer<'a> {
                 });
                 return Some(d);
             }
+            if s == "__opt_chain_wrap" {
+                return self.lower_opt_chain_wrap_mir(args, expr.span);
+            }
+            if s.starts_with('.') {
+                if let Some(v) = self.lower_dot_variant_call_mir(s, args, expr.span) {
+                    return Some(v);
+                }
+            }
             if s == "static_addr"
                 && args.len() == 1
                 && let ExprKind::Ident(gname) = &args[0].value.kind

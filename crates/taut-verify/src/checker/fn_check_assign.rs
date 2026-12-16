@@ -54,12 +54,22 @@ impl CheckerCtx {
                                     self.check_symbol_visible(vname, def_fid, target.span);
                                     if cdecl.is_mutable_static() {
                                         self.check_mutable_static_access(vname, &cdecl, cur_fn, true, *span);
+                                        self.apply_expected_type_to_dot_variants(
+                                            value,
+                                            Some(&cdecl.ty),
+                                            env,
+                                            smt_int_vars,
+                                            smt_premises,
+                                            var_types,
+                                        );
                                         let rhs_ty = self.infer_expr_type_expected(
                                             value,
                                             Some(&cdecl.ty),
                                             var_types,
                                         );
-                                        if !self.types_compatible(&cdecl.ty, &rhs_ty) {
+                                        if !self.is_reported_dot_variant_expr(value)
+                                            && !self.types_compatible(&cdecl.ty, &rhs_ty)
+                                        {
                                             self.acc.diagnostics.push(Diagnostic {
                                                 code: "E0205".into(),
                                                 message: format!(
@@ -115,12 +125,22 @@ impl CheckerCtx {
                                 });
                             }
                             if let Some(expected_ty) = var_types.get(vname).cloned() {
+                                self.apply_expected_type_to_dot_variants(
+                                    value,
+                                    Some(&expected_ty),
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    var_types,
+                                );
                                 let rhs_ty = self.infer_expr_type_expected(
                                     value,
                                     Some(&expected_ty),
                                     var_types,
                                 );
-                                if !self.types_compatible(&expected_ty, &rhs_ty) {
+                                if !self.is_reported_dot_variant_expr(value)
+                                    && !self.types_compatible(&expected_ty, &rhs_ty)
+                                {
                                     self.acc.diagnostics.push(Diagnostic {
                                         code: "E0205".into(),
                                         message: format!(
@@ -1042,6 +1062,14 @@ impl CheckerCtx {
                             if let TypeExpr::Named { name: ln, args: la, .. } = &list_ty {
                                 let ln = ln.as_str();
                                 if ln == "List" && la.len() == 1 {
+                                    self.apply_expected_type_to_dot_variants(
+                                        value,
+                                        Some(&la[0]),
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        var_types,
+                                    );
                                     let rhs_ty = self.infer_expr_type_expected(value, Some(&la[0]), var_types);
                                     if let TypeExpr::Dyn { interface, .. } = &la[0] {
                                         if !self.type_implements(&rhs_ty, interface) {
@@ -1092,6 +1120,14 @@ impl CheckerCtx {
                                                     counterexample: BTreeMap::new(),
                                                 });
                                             }
+                                            self.apply_expected_type_to_dot_variants(
+                                                value,
+                                                Some(val_ty),
+                                                env,
+                                                smt_int_vars,
+                                                smt_premises,
+                                                var_types,
+                                            );
                                             let actual_val = self.infer_expr_type_expected(value, Some(val_ty), var_types);
                                             if !self.types_compatible(val_ty, &actual_val) {
                                                 self.acc.diagnostics.push(Diagnostic {
