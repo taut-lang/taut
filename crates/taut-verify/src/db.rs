@@ -430,24 +430,26 @@ pub(crate) fn hash_verify_lean_inputs_for_fn(f: &FnDecl, prog: &Program, w: &mut
                             w.0.update(&rbytes);
                             w.0.update(b"\n");
                             if let Ok(rec) = serde_json::from_slice::<taut_prove::lean4::Lean4Receipt>(&rbytes)
-                                && !rec.spec_defs_path.is_empty()
                                 && let Some(root) = taut_prove::lean4::resolve_project_root_for_file(prog, f.span.file_id)
                             {
-                                let defs_p = {
-                                    let p = std::path::Path::new(&rec.spec_defs_path);
-                                    if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
-                                };
-                                match std::fs::read(&defs_p) {
-                                    Ok(dbytes) => {
-                                        w.0.update(b"lean4_spec_defs_bytes:");
-                                        w.0.update(&dbytes);
-                                        w.0.update(b"\n");
-                                    }
-                                    Err(_) => {
-                                        let _ = writeln!(w, "lean4_spec_defs_missing");
+                                if !rec.spec_defs_path.is_empty() {
+                                    let defs_p = {
+                                        let p = std::path::Path::new(&rec.spec_defs_path);
+                                        if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
+                                    };
+                                    match std::fs::read(&defs_p) {
+                                        Ok(dbytes) => {
+                                            w.0.update(b"lean4_spec_defs_bytes:");
+                                            w.0.update(&dbytes);
+                                            w.0.update(b"\n");
+                                        }
+                                        Err(_) => {
+                                            let _ = writeln!(w, "lean4_spec_defs_missing");
+                                        }
                                     }
                                 }
-                                // Hash any local transitive imported `.lean` helpers referenced by receipt entries.
+                                // Always hash local transitive imported `.lean` helpers referenced
+                                // by receipt entries, even when `spec_defs_path` is empty!
                                 for entry in &rec.entries {
                                     for (imp_rel, _) in &entry.imported_lean_files {
                                         let imp_p = {

@@ -335,6 +335,15 @@ pub(super) struct FnCheckState {
     pub(super) spacer_loop_invs: BTreeMap<(usize, usize), Vec<Expr>>,
     /// Pre-loop snapshots of pure-scalar `while` loops visited in the current function.
     pub(super) spacer_loop_snapshots: Vec<super::helpers_loops_spacer::SpacerLoopSnapshot>,
+    /// True when the active function's `ensures` are already handled (discharged or failed closed)
+    /// by the Lean 4 bridge (`@verify.lean` or receipt-verified `@verify.pin`), so early `return`s
+    /// skip redundant L0/L1 `check_ensures`.
+    pub(super) cur_fn_handled_by_lean: bool,
+    /// True when the active function is in `LeanVerifyAction::FallbackAfterL0L1` mode so early
+    /// `return` `ensures` failures are captured for `finalize_lean4_fallback_failure`.
+    pub(super) cur_fn_lean_fallback_active: bool,
+    /// Captured early-`return` `ensures` diagnostics collected during `FallbackAfterL0L1`.
+    pub(super) cur_fn_early_return_ensures_diags: Vec<Diagnostic>,
 }
 
 impl FnCheckState {
@@ -380,6 +389,9 @@ impl FnCheckState {
         self.in_spacer_retry = false;
         self.spacer_loop_invs.clear();
         self.spacer_loop_snapshots.clear();
+        self.cur_fn_handled_by_lean = false;
+        self.cur_fn_lean_fallback_active = false;
+        self.cur_fn_early_return_ensures_diags.clear();
     }
 }
 

@@ -802,26 +802,77 @@ pub fn scaffold_external_proof_file_with_import(
 }
 
 /// Splits user `.lean` proof source into `(hoisted_non_tautspec_imports, body_without_imports)`.
+/// Supports multi-module lines (`import TautSpecDefs HelperA`), Lean 4.22+/4.36 module-system
+/// prefixes (`public`/`private`/`meta`/`import all`), and header block comments (`/- ... -/`).
 fn split_user_lean_imports(user_src: &str) -> (Vec<String>, String) {
     let mut hoisted = Vec::new();
     let mut body_lines = Vec::new();
     let mut in_header = true;
+    let mut block_comment_depth = 0usize;
     for line in user_src.lines() {
         let trimmed = line.trim();
-        if in_header && trimmed.starts_with("import ") {
-            let target = trimmed.trim_start_matches("import ").trim();
-            if target == "TautSpec"
-                || target.ends_with(".TautSpec")
-                || target == "TautSpecDefs"
-                || target.ends_with(".TautSpecDefs")
-            {
+        if in_header && block_comment_depth == 0 {
+            let code_part = trimmed.split("--").next().unwrap_or("").trim();
+            let mut toks = code_part.split_whitespace().peekable();
+            let mut prefixes: Vec<&str> = Vec::new();
+            while let Some(&tok) = toks.peek() {
+                if matches!(tok, "public" | "private" | "meta") {
+                    prefixes.push(tok);
+                    toks.next();
+                } else {
+                    break;
+                }
+            }
+            if toks.next() == Some("import") {
+                if toks.peek() == Some(&"all") {
+                    prefixes.push("import");
+                    prefixes.push("all");
+                    toks.next();
+                } else {
+                    prefixes.push("import");
+                }
+                let kept: Vec<&str> = toks
+                    .filter(|t| {
+                        let m = t.trim_end_matches(';');
+                        !(m == "TautSpec"
+                            || m.ends_with(".TautSpec")
+                            || m == "TautSpecDefs"
+                            || m.ends_with(".TautSpecDefs"))
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    hoisted.push(format!("{} {}", prefixes.join(" "), kept.join(" ")));
+                }
                 continue;
             }
-            hoisted.push(line.to_string());
-            continue;
         }
-        if !trimmed.is_empty() && !trimmed.starts_with("--") {
-            in_header = false;
+        // Track nested `/- ... -/` header comments so imports after a doc header are still hoisted.
+        if in_header {
+            let bytes = trimmed.as_bytes();
+            let mut i = 0;
+            let mut saw_code = false;
+            while i < bytes.len() {
+                if block_comment_depth == 0 && i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+                    break;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+                    block_comment_depth += 1;
+                    i += 2;
+                    continue;
+                }
+                if block_comment_depth > 0 && i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'/' {
+                    block_comment_depth -= 1;
+                    i += 2;
+                    continue;
+                }
+                if block_comment_depth == 0 && !bytes[i].is_ascii_whitespace() {
+                    saw_code = true;
+                }
+                i += 1;
+            }
+            if saw_code {
+                in_header = false;
+            }
         }
         body_lines.push(line);
     }

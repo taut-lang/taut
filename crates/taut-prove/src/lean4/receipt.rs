@@ -193,9 +193,47 @@ pub fn seal_lean4_receipt_entry(e: &mut Lean4ReceiptEntry) {
     e.entry_sha256 = compute_lean4_receipt_entry_sha256(e);
 }
 
-/// Collects transitive local `.lean` files imported by `root_lean` inside `lean_dir` (excluding
-/// `TautSpecDefs.lean`, which is already hashed in `Lean4Receipt::spec_defs_sha256`), returning
-/// deterministic `(rel_path_from_project_root, sha256)` pairs for zero-TOCTOU receipt sealing.
+/// Extracts every module name imported in a Lean 4 source file, stripping line (`-- ...`) and
+/// nested block (`/- ... -/`) comments and handling multi-module lines (`import A B`) as well as
+/// Lean 4.22+/4.36 module-system prefixes (`public import`, `private import`, `meta import`,
+/// `public meta import`, `import all`).
+pub(super) fn extract_lean4_import_modules(src: &str) -> Vec<String> {
+    let cleaned = super::audit::strip_lean_comments_ex(src, false);
+    let mut mods = Vec::new();
+    for line in cleaned.lines() {
+        let mut iter = line.split_whitespace().peekable();
+        // Consume optional module-system import modifiers (`public`, `private`, `meta`).
+        while let Some(&tok) = iter.peek() {
+            if matches!(tok, "public" | "private" | "meta") {
+                iter.next();
+            } else {
+                break;
+            }
+        }
+        if iter.next() != Some("import") {
+            continue;
+        }
+        // Optional `import all <Mod...>` modifier.
+        if iter.peek() == Some(&"all") {
+            iter.next();
+        }
+        for tok in iter {
+            let trimmed = tok.trim_end_matches(';');
+            if !trimmed.is_empty()
+                && trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == '\'')
+            {
+                mods.push(trimmed.to_string());
+            }
+        }
+    }
+    mods
+}
+
+/// Collects transitive local `.lean` files imported by `root_lean` inside the enclosing Lake
+/// project root (falling back to `lean_dir`), excluding `TautSpecDefs`/`TautSpec` (already
+/// hashed in `Lean4Receipt::spec_defs_sha256`), returning deterministic `(rel_path, sha256)` pairs.
 pub fn collect_local_imported_lean_digests(
     project_root: &Path,
     lean_dir: &Path,
@@ -207,6 +245,15 @@ pub fn collect_local_imported_lean_digests(
     visited.insert(canon_root_lean.clone());
     queue.push_back(canon_root_lean);
 
+    let mut search_roots: Vec<PathBuf> = Vec::new();
+    if let Some(lroot) = find_lake_project_root(root_lean) {
+        search_roots.push(fs::canonicalize(&lroot).unwrap_or(lroot));
+    }
+    let canon_lean_dir = fs::canonicalize(lean_dir).unwrap_or_else(|_| lean_dir.to_path_buf());
+    if !search_roots.contains(&canon_lean_dir) {
+        search_roots.push(canon_lean_dir);
+    }
+
     let canon_proj = fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
     let mut out: Vec<(String, String)> = Vec::new();
 
@@ -214,14 +261,8 @@ pub fn collect_local_imported_lean_digests(
         let Ok(src) = fs::read_to_string(&cur) else {
             continue;
         };
-        for line in src.lines() {
-            let trimmed = line.trim();
-            let Some(rest) = trimmed.strip_prefix("import ") else {
-                continue;
-            };
-            let mod_name = rest.split_whitespace().next().unwrap_or("").trim();
-            if mod_name.is_empty()
-                || mod_name == "TautSpecDefs"
+        for mod_name in extract_lean4_import_modules(&src) {
+            if mod_name == "TautSpecDefs"
                 || mod_name == "TautSpec"
                 || mod_name.ends_with(".TautSpecDefs")
                 || mod_name.ends_with(".TautSpec")
@@ -229,8 +270,11 @@ pub fn collect_local_imported_lean_digests(
                 continue;
             }
             let rel_mod_path = format!("{}.lean", mod_name.replace('.', "/"));
-            let cand = lean_dir.join(&rel_mod_path);
-            if cand.is_file() {
+            let cand_opt = search_roots
+                .iter()
+                .map(|base| base.join(&rel_mod_path))
+                .find(|p| p.is_file());
+            if let Some(cand) = cand_opt {
                 let canon = fs::canonicalize(&cand).unwrap_or(cand);
                 if visited.insert(canon.clone()) {
                     let dep_src = fs::read_to_string(&canon).map_err(|e| {
@@ -428,27 +472,27 @@ pub fn verify_fn_against_lean4_receipt(
     let resolved_lean = resolve_lean_proof_path(program, f.span.file_id, proof_path);
     let expected_thm = theorem.map(|t| t.trim()).filter(|t| !t.is_empty());
 
-    // Match entry by exact or short function name (disambiguating by theorem/path when overloaded).
+    // Match entry in strict priority order so two packages sharing a short function name can never
+    // steal each other's receipt entries:
+    //  1. Exact `e.fn_name == f.name` + matching theorem & proof file path
+    //  2. Exact `e.fn_name == f.name` (so theorem/path drift on the same fn reports `Drifted`)
+    //  3. Matching stripped short name + matching theorem & proof file path
+    let thm_matches = |e: &Lean4ReceiptEntry| -> bool {
+        expected_thm.is_none_or(|et| e.theorem == et)
+    };
+    let path_matches = |e: &Lean4ReceiptEntry| -> bool {
+        let entry_lean_abs = resolve_receipt_rel_path(&ws_root, &e.lean_file);
+        paths_refer_to_same_file(&resolved_lean, &entry_lean_abs)
+    };
     let entry = receipt
         .entries
         .iter()
-        .find(|e| {
-            let name_match = e.fn_name == f.name || strip_pkg_mangle_name(&e.fn_name) == short_name;
-            if !name_match {
-                return false;
-            }
-            if let Some(et) = expected_thm
-                && e.theorem != et
-            {
-                return false;
-            }
-            true
-        })
+        .find(|e| e.fn_name == f.name && thm_matches(e) && path_matches(e))
+        .or_else(|| receipt.entries.iter().find(|e| e.fn_name == f.name))
         .or_else(|| {
-            receipt
-                .entries
-                .iter()
-                .find(|e| e.fn_name == f.name || strip_pkg_mangle_name(&e.fn_name) == short_name)
+            receipt.entries.iter().find(|e| {
+                strip_pkg_mangle_name(&e.fn_name) == short_name && thm_matches(e) && path_matches(e)
+            })
         });
 
     let Some(entry) = entry.cloned() else {
@@ -762,6 +806,54 @@ pub fn ensure_lean4_project_files(
     Ok(notes)
 }
 
+/// Returns `true` iff `lakefile_toml` declares both `TautSpecDefs` and `user_mod` and defines NO
+/// `srcDir` redirection (outside TOML `#` comments), guaranteeing `lake build TautSpecDefs <mod>`
+/// compiles the exact `<lean_dir>/TautSpecDefs.lean` and `<lean_dir>/<mod>.lean` files we hashed.
+pub fn lakefile_allows_direct_root_build(lakefile_toml: &str, user_mod: &str) -> bool {
+    let mut uncommented = String::with_capacity(lakefile_toml.len());
+    for raw_line in lakefile_toml.lines() {
+        let mut in_dq = false;
+        let mut in_sq = false;
+        let mut esc = false;
+        let mut cut = raw_line.len();
+        for (idx, ch) in raw_line.char_indices() {
+            if in_dq {
+                if esc {
+                    esc = false;
+                } else if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_dq = false;
+                }
+            } else if in_sq {
+                if ch == '\'' {
+                    in_sq = false;
+                }
+            } else if ch == '"' {
+                in_dq = true;
+            } else if ch == '\'' {
+                in_sq = true;
+            } else if ch == '#' {
+                cut = idx;
+                break;
+            }
+        }
+        let code = &raw_line[..cut];
+        // Fail closed on any `srcDir` key (package, `[[lean_lib]]`, or inline table `{ srcDir = ... }`)
+        // so custom source directories cleanly use the single-source inline `assemble_audit_lean_file` path!
+        if code
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .any(|tok| tok == "srcDir")
+        {
+            return false;
+        }
+        uncommented.push_str(code);
+        uncommented.push('\n');
+    }
+    uncommented.contains("name = \"TautSpecDefs\"")
+        && uncommented.contains(&format!("name = \"{}\"", user_mod))
+}
+
 /// Runs the real Lean 4 kernel (`lake build` + `lake env lean` or `lean`) on an external proof
 /// theorem and proves exact kernel type equality against `_root_.TautObligation.<fn>_ensures`
 /// PLUS clean `#print axioms` (`{propext, Classical.choice, Quot.sound}`).
@@ -811,8 +903,10 @@ pub fn verify_external_theorem_with_kernel(
             return Err("empty Lean 4 theorem name".into());
         }
 
-        // Check whether `proof_path` is a direct module in `lean_dir` importing `TautSpecDefs`
-        // AND declared in `lakefile.toml` so we can verify cleanly via `lake build` + `lake env lean`.
+        // Check whether `proof_path` is a direct root module in `lean_dir` importing `TautSpecDefs`
+        // AND declared in `lakefile.toml` with NO custom `srcDir` redirection (preventing custom
+        // `srcDir` from building a different `TautSpecDefs.lean` or `<user_mod>.lean` than the
+        // files written and hashed into `.taut/lean4_receipt.json`!).
         let canon_lean_dir = fs::canonicalize(lean_dir).unwrap_or_else(|_| lean_dir.to_path_buf());
         let canon_proof = fs::canonicalize(proof_path).unwrap_or_else(|_| proof_path.to_path_buf());
         let proof_mod_in_lake: Option<String> = canon_proof
@@ -825,19 +919,16 @@ pub fn verify_external_theorem_with_kernel(
             })
             .filter(|stem| {
                 let lake_toml = canon_lean_dir.join("lakefile.toml");
-                fs::read_to_string(&lake_toml)
-                    .ok()
-                    .is_some_and(|t| {
-                        t.contains("name = \"TautSpecDefs\"")
-                            && t.contains(&format!("name = \"{}\"", stem))
-                    })
+                !canon_lean_dir.join("lakefile.lean").exists()
+                    && fs::read_to_string(&lake_toml)
+                        .ok()
+                        .is_some_and(|t| lakefile_allows_direct_root_build(&t, stem))
             })
             .map(ToString::to_string);
 
-        let imports_taut_spec_defs = user_src.lines().any(|l| {
-            let t = l.trim();
-            t == "import TautSpecDefs" || t.ends_with(".TautSpecDefs")
-        });
+        let imports_taut_spec_defs = extract_lean4_import_modules(&user_src)
+            .iter()
+            .any(|m| m == "TautSpecDefs" || m.ends_with(".TautSpecDefs"));
 
         let tmp_dir = std::env::temp_dir().join(format!(
             "taut_lean4_sync_{}_{}",
@@ -931,5 +1022,249 @@ pub fn verify_external_theorem_with_kernel(
                 e
             )
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn p1_1_lakefile_src_dir_rejection_and_comment_handling() {
+        let std_lake = r#"
+# Auto-generated; srcDir = "ignored_in_comment"
+name = "taut_proofs"
+version = "0.1.0"
+
+[[lean_lib]]
+name = "TautSpecDefs"
+
+[[lean_lib]]
+name = "MyProofs"
+"#;
+        assert!(lakefile_allows_direct_root_build(std_lake, "MyProofs"));
+        assert!(!lakefile_allows_direct_root_build(std_lake, "OtherMod"));
+
+        let pkg_srcdir = r#"
+name = "taut_proofs"
+srcDir = "alt"
+[[lean_lib]]
+name = "TautSpecDefs"
+[[lean_lib]]
+name = "MyProofs"
+"#;
+        assert!(!lakefile_allows_direct_root_build(pkg_srcdir, "MyProofs"));
+
+        let lib_srcdir = r#"
+name = "taut_proofs"
+[[lean_lib]]
+name = "TautSpecDefs"
+[[lean_lib]]
+name = "MyProofs"
+srcDir = "src"
+"#;
+        assert!(!lakefile_allows_direct_root_build(lib_srcdir, "MyProofs"));
+
+        let inline_srcdir = r#"
+name = "taut_proofs"
+lean_lib = { name = "TautSpecDefs" }
+other = { name = "MyProofs", srcDir = "sub" }
+"#;
+        assert!(!lakefile_allows_direct_root_build(inline_srcdir, "MyProofs"));
+    }
+
+    #[test]
+    fn p1_3_extract_multi_module_and_module_system_imports() {
+        let src = r#"
+-- import CommentedOut
+/- block comment
+   import InsideBlock
+   /- nested import InsideNested -/
+   still comment
+-/
+import TautSpecDefs HelperA HelperB
+public import HelperC HelperD
+private import HelperE
+meta import HelperF
+public meta import all Sub.HelperG HelperH -- trailing import Ignored
+theorem t : True := trivial
+"#;
+        let mods = extract_lean4_import_modules(src);
+        assert_eq!(
+            mods,
+            vec![
+                "TautSpecDefs",
+                "HelperA",
+                "HelperB",
+                "HelperC",
+                "HelperD",
+                "HelperE",
+                "HelperF",
+                "Sub.HelperG",
+                "HelperH",
+            ]
+        );
+
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_p1_3_imports_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let lean_dir = tmp.join("proofs").join("lean4");
+        fs::create_dir_all(&lean_dir).unwrap();
+        fs::write(lean_dir.join("lakefile.toml"), "name = \"t\"\n").unwrap();
+        fs::write(lean_dir.join("HelperA.lean"), "theorem ha : True := trivial\n").unwrap();
+        fs::write(
+            lean_dir.join("HelperB.lean"),
+            "public import HelperC\ntheorem hb : True := trivial\n",
+        )
+        .unwrap();
+        fs::write(lean_dir.join("HelperC.lean"), "theorem hc : True := trivial\n").unwrap();
+        let root_lean = lean_dir.join("Root.lean");
+        fs::write(
+            &root_lean,
+            "import TautSpecDefs HelperA HelperB\ntheorem r : True := trivial\n",
+        )
+        .unwrap();
+
+        let digests = collect_local_imported_lean_digests(&tmp, &lean_dir, &root_lean)
+            .expect("collect transitive multi-module imports");
+        let paths: Vec<&str> = digests.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "proofs/lean4/HelperA.lean",
+                "proofs/lean4/HelperB.lean",
+                "proofs/lean4/HelperC.lean",
+            ]
+        );
+
+        // Negative: `sorry` in transitive multi-module helper MUST fail closed!
+        fs::write(lean_dir.join("HelperC.lean"), "theorem hc : True := by sorry\n").unwrap();
+        let err = collect_local_imported_lean_digests(&tmp, &lean_dir, &root_lean)
+            .expect_err("sorry in transitive helper must fail closed");
+        assert!(err.contains("sorry"), "unexpected error: {}", err);
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn p1_4_overloaded_short_fn_name_priority_prevents_cross_pkg_steal() {
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_p1_4_overload_{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&tmp);
+        let lean_dir = tmp.join("proofs").join("lean4");
+        fs::create_dir_all(&lean_dir).unwrap();
+        fs::write(tmp.join("taut.toml"), "[package]\nname = \"ws\"\nversion = \"0.1.0\"\n").unwrap();
+        let pkg_a_lean = "theorem thm_a : True := trivial\n";
+        let pkg_b_lean = "theorem thm_b : True := trivial\n";
+        let pkg_c_lean = "theorem thm_c : True := trivial\n";
+        fs::write(lean_dir.join("PkgA.lean"), pkg_a_lean).unwrap();
+        fs::write(lean_dir.join("PkgB.lean"), pkg_b_lean).unwrap();
+        fs::write(lean_dir.join("PkgC.lean"), pkg_c_lean).unwrap();
+
+        let src = r#"pure fn calc(x Int) Int
+    ensures result == x + 1
+{
+    x + 1
+}
+"#;
+        let src_path = tmp.join("main.taut");
+        fs::write(&src_path, src).unwrap();
+        let mut prog = taut_syntax::parser::parse_with_file_id(src, 0).expect("parse");
+        prog.source_files = vec![src_path.to_string_lossy().to_string()];
+
+        // Clone `calc` into three package-mangled functions sharing short name `calc`.
+        let base_fn = match &prog.items[0] {
+            taut_syntax::Item::Fn(f) => f.clone(),
+            _ => unreachable!(),
+        };
+        let mut fn_a = base_fn.clone();
+        fn_a.name = "__p1__calc".into();
+        let mut fn_b = base_fn.clone();
+        fn_b.name = "__p2__calc".into();
+        let mut fn_c = base_fn;
+        fn_c.name = "__p3__calc".into();
+        prog.items = vec![
+            taut_syntax::Item::Fn(fn_a.clone()),
+            taut_syntax::Item::Fn(fn_b.clone()),
+            taut_syntax::Item::Fn(fn_c.clone()),
+        ];
+
+        let make_entry = |f: &FnDecl, lean_rel: &str, lean_src: &str, thm: &str| {
+            let mod_name = module_ident_for_program_file(&prog, f.span.file_id);
+            let mut set = BTreeSet::new();
+            set.insert(f.name.clone());
+            let spec_out = export::export_verify_lean_bridge_spec(&prog, &mod_name, Some(&set));
+            let info = spec_out.fn_obligations.get(&f.name).unwrap();
+            Lean4ReceiptEntry {
+                fn_name: f.name.clone(),
+                source_file: "main.taut".into(),
+                taut_fn_sha256: compute_canonical_fn_contract_sha256(f),
+                obligation_prop: format!("TautObligation.{}", info.combined_prop_name),
+                obligation_spec_sha256: sha256_hex(&spec_out.spec_lean),
+                lean_file: lean_rel.into(),
+                lean_file_sha256: sha256_hex(lean_src),
+                imported_lean_files: vec![],
+                theorem: thm.into(),
+                axioms_used: vec![],
+                axioms_clean: true,
+                kernel_type_checked: true,
+                entry_sha256: String::new(),
+            }
+        };
+
+        let mut receipt = Lean4Receipt {
+            format: LEAN4_RECEIPT_FORMAT.into(),
+            lean_version: "test".into(),
+            spec_defs_path: String::new(),
+            spec_defs_sha256: String::new(),
+            entries: vec![
+                make_entry(&fn_a, "proofs/lean4/PkgA.lean", pkg_a_lean, "thm_a"),
+                make_entry(&fn_b, "proofs/lean4/PkgB.lean", pkg_b_lean, "thm_b"),
+            ],
+            receipt_sha256: String::new(),
+        };
+        seal_lean4_receipt(&mut receipt);
+        write_lean4_receipt_atomic(&tmp.join(".taut").join("lean4_receipt.json"), &receipt)
+            .unwrap();
+
+        // 1. Exact package-mangled match picks `__p2__calc` (PkgB#thm_b), NOT `__p1__calc`!
+        match verify_fn_against_lean4_receipt(&prog, &fn_b, "proofs/lean4/PkgB.lean", Some("thm_b"))
+        {
+            Lean4ReceiptVerdict::Verified { entry, .. } => {
+                assert_eq!(entry.fn_name, "__p2__calc");
+                assert_eq!(entry.theorem, "thm_b");
+            }
+            other => panic!("expected Verified for __p2__calc, got {:?}", other),
+        }
+
+        // 2. Wrong theorem on `__p2__calc` matches exact `__p2__calc` and fails closed with `Drifted`!
+        match verify_fn_against_lean4_receipt(
+            &prog,
+            &fn_b,
+            "proofs/lean4/PkgB.lean",
+            Some("wrong_thm"),
+        ) {
+            Lean4ReceiptVerdict::Drifted { reason, .. } => {
+                assert!(
+                    reason.contains("theorem mismatch"),
+                    "expected theorem mismatch, got: {}",
+                    reason
+                );
+            }
+            other => panic!("expected Drifted for wrong theorem on __p2__calc, got {:?}", other),
+        }
+
+        // 3. Uncovered `__p3__calc` pointing to `PkgC.lean#thm_c` MUST NOT steal `__p1__calc`/`__p2__calc`!
+        match verify_fn_against_lean4_receipt(&prog, &fn_c, "proofs/lean4/PkgC.lean", Some("thm_c"))
+        {
+            Lean4ReceiptVerdict::UncoveredFn { .. } => {}
+            other => panic!("expected UncoveredFn for __p3__calc, got {:?}", other),
+        }
+
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

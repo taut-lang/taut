@@ -346,36 +346,51 @@ impl CheckerCtx {
         LeanVerifyAction::Handled
     }
 
-    /// Invoked after L0/L1 `ensures` checking when a Lean-annotated function fell back to L0/L1
-    /// and L0/L1 failed to discharge `ensures` -> replaces/augments failure with fail-closed `E0766`.
+    /// Invoked after L0/L1 `ensures` checking (covering BOTH early `return`s and tail expressions)
+    /// when a Lean-annotated function fell back to L0/L1 and L0/L1 failed to discharge `ensures` ->
+    /// replaces/augments failure with fail-closed `E0766`.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn finalize_lean4_fallback_failure(
         &mut self,
         f: &FnDecl,
-        diag_before: usize,
+        early_return_diags: Vec<Diagnostic>,
+        diag_before_tail: usize,
         attr_span: Span,
         proof_path: &str,
         theorem: Option<&str>,
         is_pin: bool,
         receipt_reason: &str,
     ) {
-        if self.acc.diagnostics.len() <= diag_before {
+        let has_tail_diags = self.acc.diagnostics.len() > diag_before_tail;
+        if early_return_diags.is_empty() && !has_tail_diags {
             return;
         }
-        let prev_diags: Vec<Diagnostic> = self.acc.diagnostics[diag_before..].to_vec();
-        let has_concrete_ce = prev_diags.iter().any(|d| !d.counterexample.is_empty());
+        let mut all_diags = early_return_diags.clone();
+        if has_tail_diags {
+            all_diags.extend(self.acc.diagnostics[diag_before_tail..].iter().cloned());
+        }
+        let has_concrete_ce = all_diags.iter().any(|d| !d.counterexample.is_empty());
         // Preserve concrete refutations on `@verify.pin` (backwards-compatible when Z3 actually disproves a bug),
         // while ALWAYS emitting fail-closed `E0766` for `@verify.lean("...")` and for any `Unknown` / drifted pin.
-        if is_pin && has_concrete_ce && !receipt_reason.contains("drifted") && !receipt_reason.contains("modified") {
+        if is_pin
+            && has_concrete_ce
+            && !receipt_reason.contains("drifted")
+            && !receipt_reason.contains("modified")
+        {
+            // Restore drained early-return refutations alongside any tail diagnostics.
+            if !early_return_diags.is_empty() {
+                self.acc.diagnostics.extend(early_return_diags);
+            }
             return;
         }
-        let l0_summary = prev_diags
+        let l0_summary = all_diags
             .first()
             .map(|d| format!("L0/L1 solver could not discharge ensures ([{}] {})", d.code, d.message));
-        let ce = prev_diags
+        let ce = all_diags
             .into_iter()
             .find_map(|d| (!d.counterexample.is_empty()).then_some(d.counterexample))
             .unwrap_or_default();
-        self.acc.diagnostics.truncate(diag_before);
+        self.acc.diagnostics.truncate(diag_before_tail);
         self.emit_e0766_receipt_failure(
             &f.name,
             attr_span,

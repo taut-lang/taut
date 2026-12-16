@@ -671,3 +671,466 @@ theorem sq_cube_thm : TautObligation.sq_cube_ensures := by
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn r1_p1_soundness_regressions_e2e() {
+    if !has_live_lean4() {
+        eprintln!("SKIP: `lean` / `lake` not found on PATH");
+        return;
+    }
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_r1_p1_regs_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let cache_dir = tmp.join("cache");
+
+    // -------------------------------------------------------------------------
+    // P1-1: Custom `lakefile.toml` with `srcDir = "alt"` MUST fall back to
+    // single-source inline audit of the exact hashed files (never compiling a
+    // decoy `alt/MyProofs.lean` instead of `proofs/lean4/MyProofs.lean`!).
+    // -------------------------------------------------------------------------
+    {
+        let pkg = tmp.join("p1_1_srcdir");
+        let lean_dir = pkg.join("proofs").join("lean4");
+        let alt_dir = lean_dir.join("alt");
+        fs::create_dir_all(&alt_dir).unwrap();
+        fs::write(
+            pkg.join("taut.toml"),
+            "[package]\nname = \"p1_1_srcdir\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            pkg.join("main.taut"),
+            r#"import std.verify
+
+@verify.lean("proofs/lean4/MyProofs.lean#cube_div6_thm")
+pub pure fn cube_div6(n Int) Int
+    requires n >= 0
+    ensures result % 6 == 0
+{
+    n * (n + 1) * (n + 2)
+}
+
+pub fn main() Int { cube_div6(3) }
+"#,
+        )
+        .unwrap();
+        fs::write(lean_dir.join("lean-toolchain"), "leanprover/lean4:v4.36.0\n").unwrap();
+        fs::write(
+            lean_dir.join("lakefile.toml"),
+            "name = \"custom_proofs\"\nversion = \"0.1.0\"\nsrcDir = \"alt\"\n\n[[lean_lib]]\nname = \"TautSpecDefs\"\n\n[[lean_lib]]\nname = \"MyProofs\"\n",
+        )
+        .unwrap();
+        // Decoy valid proof placed ONLY under `alt/` while the real hashed file `proofs/lean4/MyProofs.lean`
+        // has a wrong proof (`True := trivial`). If Lake built `alt/` it would falsely succeed!
+        let valid_proof = r#"import TautSpecDefs
+open TautSpec_main
+
+theorem cube_div6_thm : TautObligation.cube_div6_ensures := by
+  unfold TautObligation.cube_div6_ensures TautObligation.cube_div6_ensures_0 cube_div6
+  intro n _
+  have h : n = 6 * (n / 6) + n % 6 := by omega
+  have hr : n % 6 = 0 ∨ n % 6 = 1 ∨ n % 6 = 2 ∨ n % 6 = 3 ∨ n % 6 = 4 ∨ n % 6 = 5 := by omega
+  generalize n / 6 = q at h
+  generalize n % 6 = r at h hr
+  rcases hr with rfl | rfl | rfl | rfl | rfl | rfl <;> subst h <;> grind
+"#;
+        fs::write(alt_dir.join("MyProofs.lean"), valid_proof).unwrap();
+        fs::write(
+            alt_dir.join("TautSpecDefs.lean"),
+            "namespace TautSpec_main\ndef cube_div6 (n : Int) : Int := n * (n + 1) * (n + 2)\nend TautSpec_main\nnamespace TautObligation\ndef cube_div6_ensures_0 : Prop := ∀ n : Int, n ≥ 0 → TautSpec_main.cube_div6 n % 6 = 0\ndef cube_div6_ensures : Prop := cube_div6_ensures_0\nend TautObligation\n",
+        )
+        .unwrap();
+        fs::write(
+            lean_dir.join("MyProofs.lean"),
+            "import TautSpecDefs\ntheorem cube_div6_thm : True := trivial\n",
+        )
+        .unwrap();
+
+        let bad_sync = run_taut_in(&pkg, &cache_dir, &["lean", "sync"]);
+        assert!(
+            !bad_sync.status.success(),
+            "P1-1: custom `srcDir` MUST NOT let decoy `alt/MyProofs.lean` pass when hashed `proofs/lean4/MyProofs.lean` is wrong:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&bad_sync.stdout),
+            String::from_utf8_lossy(&bad_sync.stderr)
+        );
+
+        // Now write the REAL proof to `proofs/lean4/MyProofs.lean` -> inline fallback MUST succeed!
+        fs::write(lean_dir.join("MyProofs.lean"), valid_proof).unwrap();
+        let ok_sync = run_taut_in(&pkg, &cache_dir, &["lean", "sync"]);
+        assert!(
+            ok_sync.status.success(),
+            "P1-1: custom `srcDir` inline fallback MUST succeed on real proof:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&ok_sync.stdout),
+            String::from_utf8_lossy(&ok_sync.stderr)
+        );
+        let ok_chk = run_taut_in(&pkg, &cache_dir, &["check"]);
+        assert!(
+            ok_chk.status.success()
+                && String::from_utf8_lossy(&ok_chk.stdout).contains("[OK:Lean4]"),
+            "P1-1: `taut check` must pass with [OK:Lean4]:\n{}",
+            String::from_utf8_lossy(&ok_chk.stdout)
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // P1-2: `--fn` filter preserves untouched receipt entries, AND multi-target
+    // sync across two separate targets sharing one `.taut/lean4_receipt.json`
+    // accumulates all entries without clobbering.
+    // -------------------------------------------------------------------------
+    {
+        let ws = tmp.join("p1_2_merge");
+        let lean_dir = ws.join("proofs").join("lean4");
+        fs::create_dir_all(&lean_dir).unwrap();
+        // Standalone `.taut` files (no `taut.toml`) so `a.taut` and `b.taut` load as two
+        // distinct `Program`s that share `<ws>/.taut/lean4_receipt.json` and `<ws>/proofs/lean4/`.
+        fs::write(
+            ws.join("a.taut"),
+            r#"import std.verify
+
+@verify.lean("proofs/lean4/ProofA.lean#cube_div6_thm")
+pub pure fn cube_div6(n Int) Int
+    requires n >= 0
+    ensures result % 6 == 0
+{
+    n * (n + 1) * (n + 2)
+}
+
+@verify.lean("proofs/lean4/ProofA.lean#fermat5_thm")
+pub pure fn fermat5(n Int) Int
+    requires n >= 0
+    ensures result % 5 == 0
+{
+    n * n * n * n * n - n
+}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            ws.join("b.taut"),
+            r#"import std.verify
+
+@verify.lean("proofs/lean4/ProofB.lean#pair_div2_thm")
+pub pure fn pair_div2(n Int) Int
+    requires n >= 0
+    ensures result % 2 == 0
+{
+    n * (n + 1)
+}
+"#,
+        )
+        .unwrap();
+        fs::write(
+            lean_dir.join("ProofA.lean"),
+            r#"import TautSpecDefs
+open TautSpec_a
+
+theorem cube_div6_thm : TautObligation.cube_div6_ensures := by
+  unfold TautObligation.cube_div6_ensures TautObligation.cube_div6_ensures_0 cube_div6
+  intro n _
+  have h : n = 6 * (n / 6) + n % 6 := by omega
+  have hr : n % 6 = 0 ∨ n % 6 = 1 ∨ n % 6 = 2 ∨ n % 6 = 3 ∨ n % 6 = 4 ∨ n % 6 = 5 := by omega
+  generalize n / 6 = q at h
+  generalize n % 6 = r at h hr
+  rcases hr with rfl | rfl | rfl | rfl | rfl | rfl <;> subst h <;> grind
+
+theorem fermat5_thm : TautObligation.fermat5_ensures := by
+  unfold TautObligation.fermat5_ensures TautObligation.fermat5_ensures_0 fermat5
+  intro n _
+  have h : n = 5 * (n / 5) + n % 5 := by omega
+  have hr : n % 5 = 0 ∨ n % 5 = 1 ∨ n % 5 = 2 ∨ n % 5 = 3 ∨ n % 5 = 4 := by omega
+  generalize n / 5 = q at h
+  generalize n % 5 = r at h hr
+  rcases hr with rfl | rfl | rfl | rfl | rfl <;> subst h <;> grind
+"#,
+        )
+        .unwrap();
+        fs::write(
+            lean_dir.join("ProofB.lean"),
+            r#"import TautSpecDefs
+open TautSpec_b
+
+theorem pair_div2_thm : TautObligation.pair_div2_ensures := by
+  unfold TautObligation.pair_div2_ensures TautObligation.pair_div2_ensures_0 pair_div2
+  intro n _
+  have h : n = 2 * (n / 2) + n % 2 := by omega
+  have hr : n % 2 = 0 ∨ n % 2 = 1 := by omega
+  generalize n / 2 = q at h
+  generalize n % 2 = r at h hr
+  rcases hr with rfl | rfl <;> subst h <;> grind
+"#,
+        )
+        .unwrap();
+
+        // Multi-target sync across `a.taut` + `b.taut` sharing one `.taut/lean4_receipt.json`
+        let sync_both = run_taut_in(&ws, &cache_dir, &["lean", "sync", "a.taut", "b.taut"]);
+        assert!(
+            sync_both.status.success(),
+            "P1-2: multi-target sync failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&sync_both.stdout),
+            String::from_utf8_lossy(&sync_both.stderr)
+        );
+        let receipt_path = ws.join(".taut").join("lean4_receipt.json");
+        let rec = taut_verify::load_and_validate_lean4_receipt(&receipt_path).unwrap();
+        let names: Vec<&str> = rec.entries.iter().map(|e| e.fn_name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["cube_div6", "fermat5", "pair_div2"],
+            "P1-2: multi-target sync must accumulate ALL 3 functions without clobbering"
+        );
+        assert!(
+            run_taut_in(&ws, &cache_dir, &["lean", "sync", "a.taut", "b.taut", "--check"])
+                .status
+                .success(),
+            "P1-2: multi-target `--check` must pass"
+        );
+
+        // Filtered `--fn cube_div6` sync MUST preserve `fermat5` AND `pair_div2` in receipt!
+        let sync_one = run_taut_in(&ws, &cache_dir, &["lean", "sync", "a.taut", "--fn", "cube_div6"]);
+        assert!(
+            sync_one.status.success(),
+            "P1-2: `--fn cube_div6` sync failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&sync_one.stdout),
+            String::from_utf8_lossy(&sync_one.stderr)
+        );
+        let rec_after = taut_verify::load_and_validate_lean4_receipt(&receipt_path).unwrap();
+        let names_after: Vec<&str> = rec_after.entries.iter().map(|e| e.fn_name.as_str()).collect();
+        assert_eq!(
+            names_after,
+            vec!["cube_div6", "fermat5", "pair_div2"],
+            "P1-2: `--fn` sync MUST preserve untouched entries in `.taut/lean4_receipt.json`"
+        );
+        assert!(
+            run_taut_in(&ws, &cache_dir, &["lean", "sync", "a.taut", "--fn", "cube_div6", "--check"])
+                .status
+                .success(),
+            "P1-2: `--fn cube_div6 --check` must pass"
+        );
+        assert!(run_taut_in(&ws, &cache_dir, &["check", "a.taut"]).status.success());
+        assert!(run_taut_in(&ws, &cache_dir, &["check", "b.taut"]).status.success());
+    }
+
+    // -------------------------------------------------------------------------
+    // P1-3: Multi-module `import TautSpecDefs HelperA HelperB` + warm cache invalidation
+    // EVEN when `receipt.spec_defs_path` is empty!
+    // -------------------------------------------------------------------------
+    {
+        let pkg = tmp.join("p1_3_multi_import");
+        let lean_dir = pkg.join("proofs").join("lean4");
+        fs::create_dir_all(&lean_dir).unwrap();
+        fs::write(
+            pkg.join("taut.toml"),
+            "[package]\nname = \"p1_3_multi_import\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            pkg.join("main.taut"),
+            r#"import std.verify
+
+@verify.lean("proofs/lean4/MultiImp.lean#cube_div6_thm")
+pub pure fn cube_div6(n Int) Int
+    requires n >= 0
+    ensures result % 6 == 0
+{
+    n * (n + 1) * (n + 2)
+}
+
+pub fn main() Int { cube_div6(5) }
+"#,
+        )
+        .unwrap();
+        fs::write(lean_dir.join("HelperA.lean"), "theorem helper_a : (0 : Int) = 0 := rfl\n")
+            .unwrap();
+        let helper_c_path = lean_dir.join("HelperC.lean");
+        let helper_c_src = r#"theorem helper_c_div6 (n : Int) : n * (n + 1) * (n + 2) % 6 = 0 := by
+  have h : n = 6 * (n / 6) + n % 6 := by omega
+  have hr : n % 6 = 0 ∨ n % 6 = 1 ∨ n % 6 = 2 ∨ n % 6 = 3 ∨ n % 6 = 4 ∨ n % 6 = 5 := by omega
+  generalize n / 6 = q at h
+  generalize n % 6 = r at h hr
+  rcases hr with rfl | rfl | rfl | rfl | rfl | rfl <;> subst h <;> grind
+"#;
+        fs::write(&helper_c_path, helper_c_src).unwrap();
+        fs::write(
+            lean_dir.join("HelperB.lean"),
+            "import HelperC\ntheorem helper_b_div6 (n : Int) : n * (n + 1) * (n + 2) % 6 = 0 := helper_c_div6 n\n",
+        )
+        .unwrap();
+        fs::write(
+            lean_dir.join("MultiImp.lean"),
+            "import TautSpecDefs\nimport HelperA\nimport HelperB\nopen TautSpec_main\n\ntheorem cube_div6_thm : TautObligation.cube_div6_ensures := by\n  unfold TautObligation.cube_div6_ensures TautObligation.cube_div6_ensures_0 cube_div6\n  intro n _\n  exact helper_b_div6 n\n",
+        )
+        .unwrap();
+
+        let sync_res = run_taut_in(&pkg, &cache_dir, &["lean", "sync"]);
+        assert!(
+            sync_res.status.success(),
+            "P1-3: transitive helper import sync failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&sync_res.stdout),
+            String::from_utf8_lossy(&sync_res.stderr)
+        );
+        let receipt_path = pkg.join(".taut").join("lean4_receipt.json");
+        let mut rec = taut_verify::load_and_validate_lean4_receipt(&receipt_path).unwrap();
+        let imp_paths: Vec<&str> = rec.entries[0]
+            .imported_lean_files
+            .iter()
+            .map(|(p, _)| p.as_str())
+            .collect();
+        assert_eq!(
+            imp_paths,
+            vec![
+                "proofs/lean4/HelperA.lean",
+                "proofs/lean4/HelperB.lean",
+                "proofs/lean4/HelperC.lean",
+            ],
+            "P1-3: all direct & transitive helper modules must be hashed in receipt"
+        );
+
+        // Reseal receipt with empty `spec_defs_path` to test `db.rs` hashing of `imported_lean_files`
+        // outside `if !rec.spec_defs_path.is_empty()`!
+        rec.spec_defs_path.clear();
+        rec.spec_defs_sha256.clear();
+        taut_verify::seal_lean4_receipt(&mut rec);
+        taut_verify::write_lean4_receipt_atomic(&receipt_path, &rec).unwrap();
+
+        let warm1 = run_taut_in(&pkg, &cache_dir, &["check"]);
+        assert!(warm1.status.success());
+        let warm2 = run_taut_in(&pkg, &cache_dir, &["check"]);
+        assert!(
+            warm2.status.success() && String::from_utf8_lossy(&warm2.stdout).contains("cache=HIT"),
+            "expected warm cache hit before helper tamper:\n{}",
+            String::from_utf8_lossy(&warm2.stdout)
+        );
+
+        // Edit transitive `HelperC.lean` -> MUST invalidate warm cache even with empty `spec_defs_path` & fail E0766!
+        fs::write(&helper_c_path, format!("{}\n-- modified helper\n", helper_c_src)).unwrap();
+        let after_tamper = run_taut_in(&pkg, &cache_dir, &["check"]);
+        let tamper_msg = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&after_tamper.stdout),
+            String::from_utf8_lossy(&after_tamper.stderr)
+        );
+        assert!(
+            !after_tamper.status.success() && tamper_msg.contains("E0766"),
+            "P1-3: editing transitive HelperC.lean MUST invalidate warm cache (even with empty spec_defs_path) and fail closed with E0766:\n{}",
+            tamper_msg
+        );
+    }
+
+    // -------------------------------------------------------------------------
+    // P1-5: Early `return` consistency:
+    //  (a) `@verify.pin("...lean#...")` with early `return` + valid receipt PASSES `[OK:Lean4]`.
+    //  (b) `@verify.lean("...lean#...")` with NO receipt & violating early `return` FAILS CLOSED `E0766`
+    //      (never silently skipping early-return `ensures`!).
+    // -------------------------------------------------------------------------
+    {
+        let pkg = tmp.join("p1_5_early_ret");
+        let lean_dir = pkg.join("proofs").join("lean4");
+        fs::create_dir_all(&lean_dir).unwrap();
+        fs::write(
+            pkg.join("taut.toml"),
+            "[package]\nname = \"p1_5_early_ret\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            pkg.join("main.taut"),
+            r#"import std.verify
+
+@verify.pin("proofs/lean4/EarlyRet.lean#pin_early_thm")
+pub pure fn pin_early(n Int) Int
+    requires n >= 0
+    ensures result % 6 == 0
+{
+    return n * (n + 1) * (n + 2)
+}
+
+pub fn main() Int { pin_early(4) }
+"#,
+        )
+        .unwrap();
+        fs::write(
+            lean_dir.join("EarlyRet.lean"),
+            r#"import TautSpecDefs
+open TautSpec_main
+
+theorem pin_early_thm : TautObligation.pin_early_ensures := by
+  unfold TautObligation.pin_early_ensures TautObligation.pin_early_ensures_0 pin_early
+  intro n _
+  have h : n = 6 * (n / 6) + n % 6 := by omega
+  have hr : n % 6 = 0 ∨ n % 6 = 1 ∨ n % 6 = 2 ∨ n % 6 = 3 ∨ n % 6 = 4 ∨ n % 6 = 5 := by omega
+  generalize n / 6 = q at h
+  generalize n % 6 = r at h hr
+  rcases hr with rfl | rfl | rfl | rfl | rfl | rfl <;> subst h <;> grind
+"#,
+        )
+        .unwrap();
+
+        let sync_res = run_taut_in(&pkg, &cache_dir, &["lean", "sync"]);
+        assert!(
+            sync_res.status.success(),
+            "P1-5a: early-return @verify.pin sync failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&sync_res.stdout),
+            String::from_utf8_lossy(&sync_res.stderr)
+        );
+        let chk_pin = run_taut_in(&pkg, &cache_dir, &["check"]);
+        let chk_pin_out = String::from_utf8_lossy(&chk_pin.stdout);
+        assert!(
+            chk_pin.status.success() && chk_pin_out.contains("[OK:Lean4]"),
+            "P1-5a: early-return @verify.pin with valid receipt MUST pass with [OK:Lean4]:\nstdout:\n{}\nstderr:\n{}",
+            chk_pin_out,
+            String::from_utf8_lossy(&chk_pin.stderr)
+        );
+
+        // P1-5b: `@verify.lean("...")` with NO receipt and violating early `return` + valid tail
+        // MUST FAIL CLOSED with `E0766` (must NOT skip early-return `ensures`!).
+        let bad_pkg = tmp.join("p1_5_bad_early");
+        fs::create_dir_all(&bad_pkg).unwrap();
+        fs::write(
+            bad_pkg.join("taut.toml"),
+            "[package]\nname = \"p1_5_bad_early\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(
+            bad_pkg.join("main.taut"),
+            r#"import std.verify
+
+@verify.lean("proofs/lean4/Missing.lean#missing_thm")
+pub pure fn bad_early_with_tail(n Int) Int
+    requires n >= 0
+    ensures result % 6 == 0
+{
+    if n == 0 {
+        return 1
+    }
+    0
+}
+
+@verify.lean("proofs/lean4/Missing.lean#missing_thm2")
+pub pure fn bad_early_only(n Int) Int
+    requires n >= 0
+    ensures result % 6 == 0
+{
+    return n * (n + 1) * (n + 2)
+}
+
+pub fn main() Int { bad_early_with_tail(1) + bad_early_only(1) }
+"#,
+        )
+        .unwrap();
+        let chk_bad = run_taut_in(&bad_pkg, &cache_dir, &["check"]);
+        let chk_bad_msg = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&chk_bad.stdout),
+            String::from_utf8_lossy(&chk_bad.stderr)
+        );
+        let e0766_count = chk_bad_msg.matches("E0766").count();
+        assert!(
+            !chk_bad.status.success() && e0766_count >= 2,
+            "P1-5b: `@verify.lean` without receipt MUST check early `return` ensures and emit E0766 for BOTH functions (got count={}):\n{}",
+            e0766_count,
+            chk_bad_msg
+        );
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}

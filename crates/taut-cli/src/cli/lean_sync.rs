@@ -13,7 +13,7 @@
 
 use super::common::load_and_parse;
 use super::prove_lean::discover_default_targets;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -168,6 +168,61 @@ pub(crate) fn cmd_lean_sync(args: &[String]) -> ExitCode {
     )
 }
 
+fn canon_path_key(path: &Path) -> PathBuf {
+    if let Ok(c) = fs::canonicalize(path) {
+        return c;
+    }
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut cur = path;
+    while let Some(parent) = cur.parent() {
+        if let Some(name) = cur.file_name() {
+            missing.push(name.to_os_string());
+        }
+        if !parent.as_os_str().is_empty()
+            && let Ok(mut c) = fs::canonicalize(parent)
+        {
+            for part in missing.into_iter().rev() {
+                c.push(part);
+            }
+            return c;
+        }
+        cur = parent;
+    }
+    path.to_path_buf()
+}
+
+struct LoadedSyncTarget {
+    target_str: String,
+    prog: taut_syntax::Program,
+    target_is_std: bool,
+    project_root: PathBuf,
+    lean_dir_key: PathBuf,
+    receipt_key: PathBuf,
+    mod_name: String,
+    owned_fn_keys: BTreeSet<(String, PathBuf)>,
+}
+
+struct LeanDirGroup {
+    lean_dir: PathBuf,
+    lib_modules: BTreeSet<String>,
+    spec_chunks: Vec<String>,
+    used_mod_names: BTreeSet<String>,
+    seen_fn_keys: BTreeSet<(String, PathBuf)>,
+    spec_defs_path: PathBuf,
+    spec_defs_sha256: String,
+    ready: bool,
+}
+
+struct PendingReceiptBatch {
+    receipt_path: PathBuf,
+    spec_defs_path_rel: String,
+    spec_defs_sha256: String,
+    entries: Vec<Lean4ReceiptEntry>,
+    synced_fn_keys: BTreeSet<(String, String)>,
+    full_source_files: BTreeSet<String>,
+    any_failed: bool,
+}
+
 pub(crate) fn run_lean_sync_targets(
     resolved_targets: &[PathBuf],
     lean_dir_override: Option<&Path>,
@@ -179,6 +234,14 @@ pub(crate) fn run_lean_sync_targets(
     let mut failed_total = 0usize;
     let mut total_fns = 0usize;
 
+    let empty_filters = BTreeSet::new();
+    let mut loaded_targets: Vec<LoadedSyncTarget> = Vec::new();
+    let mut lean_dir_groups: BTreeMap<PathBuf, LeanDirGroup> = BTreeMap::new();
+    let mut receipt_batches: BTreeMap<PathBuf, PendingReceiptBatch> = BTreeMap::new();
+
+    // Phase 1: Load targets, collect ALL Lean-annotated functions per target for `TautSpecDefs.lean`
+    // and `lakefile.toml` (so `--fn` never strips untouched functions from `TautSpecDefs.lean`),
+    // and group by canonical `lean_dir` and `receipt_path`.
     for target_path in resolved_targets {
         let target_str = target_path.to_string_lossy().to_string();
         let prog = match load_and_parse(&target_str) {
@@ -194,14 +257,17 @@ pub(crate) fn run_lean_sync_targets(
             || target_str == "std"
             || target_str.ends_with("/std")
             || target_str.ends_with("\\std");
-        let lean_fns = collect_lean_target_fns(&prog, target_is_std, fn_filters);
-        if lean_fns.is_empty() {
-            println!("  [SKIP]       {} (no `@verify.lean` or Lean `@verify.pin` obligations found)", target_str);
+        let all_lean_fns = collect_lean_target_fns(&prog, target_is_std, &empty_filters);
+        let selected_lean_fns = collect_lean_target_fns(&prog, target_is_std, fn_filters);
+        if all_lean_fns.is_empty() || selected_lean_fns.is_empty() {
+            println!(
+                "  [SKIP]       {} (no `@verify.lean` or Lean `@verify.pin` obligations found)",
+                target_str
+            );
             continue;
         }
-        total_fns += lean_fns.len();
 
-        let primary_fid = lean_fns[0].span.file_id;
+        let primary_fid = all_lean_fns[0].span.file_id;
         let project_root = resolve_project_root_for_file(&prog, primary_fid)
             .or_else(|| std::env::current_dir().ok())
             .unwrap_or_else(|| PathBuf::from("."));
@@ -210,43 +276,141 @@ pub(crate) fn run_lean_sync_targets(
             Some(d) => project_root.join(d),
             None => project_root.join("proofs").join("lean4"),
         };
+        let lean_dir_key = canon_path_key(&lean_dir);
+        let receipt_path = default_lean4_receipt_path(&prog, primary_fid)
+            .unwrap_or_else(|| project_root.join(".taut").join("lean4_receipt.json"));
+        let receipt_key = canon_path_key(&receipt_path);
 
-        // Parse specs up front so we know every referenced `.lean` module inside `lean_dir`.
-        let mut parsed_fns: Vec<(&FnDecl, VerifyLeanSpec)> = Vec::new();
-        let mut target_fn_names: BTreeSet<String> = BTreeSet::new();
-        let mut lib_modules: Vec<String> = Vec::new();
-        let mut target_failed = 0usize;
-        let mut target_scaffolded = 0usize;
+        let fn_identity = |f: &FnDecl| -> (String, PathBuf) {
+            let src_path = prog
+                .source_files
+                .get(f.span.file_id as usize)
+                .map(|s| canon_path_key(Path::new(s)))
+                .unwrap_or_else(|| PathBuf::from(&target_str));
+            (f.name.clone(), src_path)
+        };
 
-        for f in &lean_fns {
-            match parse_fn_lean_or_pin_spec(f) {
-                Ok(Some(spec)) => {
-                    target_fn_names.insert(f.name.clone());
-                    if let VerifyLeanSpec::External { ref proof_path, .. } = spec {
-                        let abs_proof = resolve_lean_proof_path(&prog, f.span.file_id, proof_path);
-                        let parent_matches = abs_proof.parent().is_some_and(|p| {
-                            let cp = fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-                            let cl = fs::canonicalize(&lean_dir).unwrap_or_else(|_| lean_dir.clone());
-                            cp == cl || p == lean_dir.as_path()
-                        });
-                        if parent_matches
-                            && let Some(stem) = abs_proof.file_stem().and_then(|s| s.to_str())
+        let group = lean_dir_groups
+            .entry(lean_dir_key.clone())
+            .or_insert_with(|| LeanDirGroup {
+                spec_defs_path: lean_dir.join("TautSpecDefs.lean"),
+                lean_dir: lean_dir.clone(),
+                lib_modules: BTreeSet::new(),
+                spec_chunks: Vec::new(),
+                used_mod_names: BTreeSet::new(),
+                seen_fn_keys: BTreeSet::new(),
+                spec_defs_sha256: String::new(),
+                ready: false,
+            });
+
+        // Deduplicate obligations across targets that resolve to the same package (e.g. passing
+        // two `.taut` files from one `taut.toml` package where `load_and_parse` loads the whole pkg).
+        let mut owned_fn_keys: BTreeSet<(String, PathBuf)> = BTreeSet::new();
+        let mut new_all_fns: Vec<&FnDecl> = Vec::new();
+        for f in &all_lean_fns {
+            let key = fn_identity(f);
+            if group.seen_fn_keys.insert(key.clone()) {
+                owned_fn_keys.insert(key);
+                new_all_fns.push(*f);
+            }
+        }
+        if new_all_fns.is_empty() {
+            continue;
+        }
+        let has_new_selected = selected_lean_fns
+            .iter()
+            .any(|f| owned_fn_keys.contains(&fn_identity(f)));
+        if !has_new_selected {
+            continue;
+        }
+
+        let mut all_target_fn_names: BTreeSet<String> = BTreeSet::new();
+        let mut target_lib_modules: Vec<String> = Vec::new();
+        for f in &new_all_fns {
+            if let Ok(Some(spec)) = parse_fn_lean_or_pin_spec(f) {
+                all_target_fn_names.insert(f.name.clone());
+                if let VerifyLeanSpec::External { ref proof_path, .. } = spec {
+                    let abs_proof = resolve_lean_proof_path(&prog, f.span.file_id, proof_path);
+                    let parent_matches = abs_proof.parent().is_some_and(|p| {
+                        canon_path_key(p) == lean_dir_key || p == lean_dir.as_path()
+                    });
+                    if parent_matches
+                        && let Some(stem) = abs_proof.file_stem().and_then(|s| s.to_str())
+                    {
+                        target_lib_modules.push(stem.to_string());
+                        if abs_proof.is_file()
+                            && let Ok(local_deps) = collect_local_imported_lean_digests(
+                                &project_root,
+                                &lean_dir,
+                                &abs_proof,
+                            )
                         {
-                            lib_modules.push(stem.to_string());
+                            for (dep_rel, _) in local_deps {
+                                let dep_abs = project_root.join(&dep_rel);
+                                if dep_abs
+                                    .parent()
+                                    .is_some_and(|p| canon_path_key(p) == lean_dir_key)
+                                    && let Some(dstem) =
+                                        dep_abs.file_stem().and_then(|s| s.to_str())
+                                {
+                                    target_lib_modules.push(dstem.to_string());
+                                }
+                            }
                         }
                     }
-                    parsed_fns.push((*f, spec));
-                }
-                Ok(None) => {}
-                Err(e) => {
-                    eprintln!("  [FAILED]     `{}`: {}", f.name, e);
-                    target_failed += 1;
                 }
             }
         }
 
-        // 1. Ensure `lean-toolchain` + `lakefile.toml` cleanly (never clobbering custom user `lakefile.toml`).
-        match ensure_lean4_project_files(&lean_dir, &lib_modules, check_only) {
+        for m in target_lib_modules {
+            group.lib_modules.insert(m);
+        }
+        let base_mod = module_ident_for_program_file(&prog, primary_fid);
+        let mod_name = if group.used_mod_names.insert(base_mod.clone()) {
+            base_mod
+        } else {
+            let mut idx = 2usize;
+            loop {
+                let cand = format!("{}_{}", base_mod, idx);
+                if group.used_mod_names.insert(cand.clone()) {
+                    break cand;
+                }
+                idx += 1;
+            }
+        };
+        let full_spec_out =
+            export_verify_lean_bridge_spec(&prog, &mod_name, Some(&all_target_fn_names));
+        group.spec_chunks.push(full_spec_out.spec_lean);
+
+        receipt_batches
+            .entry(receipt_key.clone())
+            .or_insert_with(|| PendingReceiptBatch {
+                receipt_path: receipt_path.clone(),
+                spec_defs_path_rel: rel_slash(&project_root, &group.spec_defs_path),
+                spec_defs_sha256: String::new(),
+                entries: Vec::new(),
+                synced_fn_keys: BTreeSet::new(),
+                full_source_files: BTreeSet::new(),
+                any_failed: false,
+            });
+
+        loaded_targets.push(LoadedSyncTarget {
+            target_str,
+            prog,
+            target_is_std,
+            project_root,
+            lean_dir_key,
+            receipt_key,
+            mod_name,
+            owned_fn_keys,
+        });
+    }
+
+    // Phase 2: Ensure `lean-toolchain` / `lakefile.toml` and write/check `TautSpecDefs.lean`
+    // once per canonical `lean_dir`.
+    for group in lean_dir_groups.values_mut() {
+        let lib_modules: Vec<String> = group.lib_modules.iter().cloned().collect();
+        match ensure_lean4_project_files(&group.lean_dir, &lib_modules, check_only) {
             Ok(notes) => {
                 for n in notes {
                     println!("  [LAKE]       {}", n);
@@ -259,60 +423,132 @@ pub(crate) fn run_lean_sync_targets(
             }
         }
 
-        // 2. Export fresh `<lean_dir>/TautSpecDefs.lean` covering all Lean-annotated targets.
-        let mod_name = module_ident_for_program_file(&prog, primary_fid);
-        let full_spec_out =
-            export_verify_lean_bridge_spec(&prog, &mod_name, Some(&target_fn_names));
-        let spec_defs_path = lean_dir.join("TautSpecDefs.lean");
-        let full_defs_content = format!(
-            "-- AUTO-GENERATED BY taut lean sync; DO NOT EDIT\n{}",
-            full_spec_out.spec_lean
-        );
-        let spec_defs_sha256 = sha256_hex(&full_defs_content);
+        let full_defs_content = if group.spec_chunks.len() == 1 {
+            format!(
+                "-- AUTO-GENERATED BY taut lean sync; DO NOT EDIT\n{}",
+                group.spec_chunks[0]
+            )
+        } else {
+            // Isolate each target's `open TautSpec_<mod>` inside a Lean 4 `section ... end`
+            // so shared prelude identifiers (`tautGet`, `TautResult`) never become ambiguous across
+            // targets sharing one `TautSpecDefs.lean`!
+            let mut joined = String::from("-- AUTO-GENERATED BY taut lean sync; DO NOT EDIT\n");
+            for chunk in &group.spec_chunks {
+                joined.push_str("section\n");
+                joined.push_str(chunk);
+                if !chunk.ends_with('\n') {
+                    joined.push('\n');
+                }
+                joined.push_str("end\n\n");
+            }
+            joined
+        };
+        group.spec_defs_sha256 = sha256_hex(&full_defs_content);
 
         if check_only {
-            match fs::read_to_string(&spec_defs_path) {
+            match fs::read_to_string(&group.spec_defs_path) {
                 Ok(existing) if existing == full_defs_content => {
-                    println!("  [SPEC]       {} (up-to-date)", spec_defs_path.display());
+                    println!("  [SPEC]       {} (up-to-date)", group.spec_defs_path.display());
+                    group.ready = true;
                 }
                 Ok(_) => {
                     eprintln!(
                         "  [FAILED]     `{}` is out of sync with Taut sources (run `taut lean sync`)",
-                        spec_defs_path.display()
+                        group.spec_defs_path.display()
                     );
                     failed_total += 1;
-                    continue;
                 }
                 Err(_) => {
                     eprintln!(
                         "  [FAILED]     missing `{}` (run `taut lean sync`)",
-                        spec_defs_path.display()
+                        group.spec_defs_path.display()
                     );
                     failed_total += 1;
-                    continue;
                 }
             }
         } else {
-            match write_file_if_changed(&spec_defs_path, &full_defs_content) {
+            match write_file_if_changed(&group.spec_defs_path, &full_defs_content) {
                 Ok(changed) => {
                     println!(
                         "  [SPEC]       {} ({})",
-                        spec_defs_path.display(),
+                        group.spec_defs_path.display(),
                         if changed { "updated" } else { "unchanged" }
                     );
+                    group.ready = true;
                 }
                 Err(e) => {
-                    eprintln!("  [FAILED]     spec write `{}`: {}", spec_defs_path.display(), e);
+                    eprintln!(
+                        "  [FAILED]     spec write `{}`: {}",
+                        group.spec_defs_path.display(),
+                        e
+                    );
                     failed_total += 1;
-                    continue;
                 }
             }
         }
+    }
 
-        // 3 & 4. Scaffold missing external theorems (unless `--check`) & verify via real Lean 4 kernel!
-        let mut receipt_entries: Vec<Lean4ReceiptEntry> = Vec::new();
+    // Phase 3: Scaffold missing external theorems (unless `--check`) & verify via real Lean 4 kernel,
+    // accumulating verified entries per canonical `receipt_path`.
+    for loaded in &loaded_targets {
+        let Some(group) = lean_dir_groups.get(&loaded.lean_dir_key) else {
+            continue;
+        };
+        let Some(batch) = receipt_batches.get_mut(&loaded.receipt_key) else {
+            continue;
+        };
+        if !group.ready {
+            batch.any_failed = true;
+            continue;
+        }
+        batch.spec_defs_path_rel = rel_slash(&loaded.project_root, &group.spec_defs_path);
+        batch.spec_defs_sha256 = group.spec_defs_sha256.clone();
 
-        for (f, spec) in parsed_fns {
+        let is_owned = |f: &FnDecl| -> bool {
+            let src_path = loaded
+                .prog
+                .source_files
+                .get(f.span.file_id as usize)
+                .map(|s| canon_path_key(Path::new(s)))
+                .unwrap_or_else(|| PathBuf::from(&loaded.target_str));
+            loaded.owned_fn_keys.contains(&(f.name.clone(), src_path))
+        };
+
+        if fn_filters.is_empty() {
+            for f in collect_lean_target_fns(&loaded.prog, loaded.target_is_std, &empty_filters)
+                .into_iter()
+                .filter(|f| is_owned(f))
+            {
+                let src_rel = loaded
+                    .prog
+                    .source_files
+                    .get(f.span.file_id as usize)
+                    .map(|s| rel_slash(&loaded.project_root, Path::new(s)))
+                    .unwrap_or_else(|| loaded.target_str.clone());
+                batch.full_source_files.insert(src_rel);
+            }
+        }
+
+        let lean_fns: Vec<&FnDecl> =
+            collect_lean_target_fns(&loaded.prog, loaded.target_is_std, fn_filters)
+                .into_iter()
+                .filter(|f| is_owned(f))
+                .collect();
+        total_fns += lean_fns.len();
+
+        let mut target_failed = 0usize;
+        let mut target_scaffolded = 0usize;
+
+        for f in lean_fns {
+            let spec = match parse_fn_lean_or_pin_spec(f) {
+                Ok(Some(s)) => s,
+                Ok(None) => continue,
+                Err(e) => {
+                    eprintln!("  [FAILED]     `{}`: {}", f.name, e);
+                    target_failed += 1;
+                    continue;
+                }
+            };
             if f.is_unsafe {
                 eprintln!(
                     "  [FAILED]     `{}`: cannot certify `unsafe fn` via Lean 4 (fail-closed)",
@@ -338,10 +574,11 @@ pub(crate) fn run_lean_sync_targets(
                 continue;
             }
 
-            let fn_mod = module_ident_for_program_file(&prog, f.span.file_id);
+            let fn_mod = module_ident_for_program_file(&loaded.prog, f.span.file_id);
             let mut single_fn = BTreeSet::new();
             single_fn.insert(f.name.clone());
-            let fn_spec_out = export_verify_lean_bridge_spec(&prog, &fn_mod, Some(&single_fn));
+            let fn_spec_out =
+                export_verify_lean_bridge_spec(&loaded.prog, &fn_mod, Some(&single_fn));
             let Some(info) = fn_spec_out.fn_obligations.get(&f.name) else {
                 eprintln!(
                     "  [FAILED]     `{}`: failed to export Lean 4 obligation (fail-closed)",
@@ -372,7 +609,7 @@ pub(crate) fn run_lean_sync_targets(
 
             match spec {
                 VerifyLeanSpec::Inline { .. } => {
-                    match verify_fn_with_lean4_bridge(&prog, f, &spec) {
+                    match verify_fn_with_lean4_bridge(&loaded.prog, f, &spec) {
                         Ok(outcome) => {
                             verified_total += 1;
                             println!(
@@ -391,7 +628,8 @@ pub(crate) fn run_lean_sync_targets(
                     ref theorem,
                     ..
                 } => {
-                    let resolved_proof = resolve_lean_proof_path(&prog, f.span.file_id, proof_path);
+                    let resolved_proof =
+                        resolve_lean_proof_path(&loaded.prog, f.span.file_id, proof_path);
                     let thm_name = theorem
                         .as_deref()
                         .unwrap_or(&info.combined_prop_name);
@@ -400,7 +638,7 @@ pub(crate) fn run_lean_sync_targets(
                         match scaffold_external_proof_file_with_import(
                             &resolved_proof,
                             "TautSpecDefs",
-                            &full_spec_out.module_name,
+                            &loaded.mod_name,
                             thm_name,
                             &info.combined_prop_name,
                         ) {
@@ -432,8 +670,8 @@ pub(crate) fn run_lean_sync_targets(
                     }
 
                     match verify_external_theorem_with_kernel(
-                        &lean_dir,
-                        &spec_defs_path,
+                        &group.lean_dir,
+                        &group.spec_defs_path,
                         &resolved_proof,
                         &fn_spec_out,
                         info,
@@ -453,15 +691,16 @@ pub(crate) fn run_lean_sync_targets(
                                     continue;
                                 }
                             };
-                            let src_rel = prog
+                            let src_rel = loaded
+                                .prog
                                 .source_files
                                 .get(f.span.file_id as usize)
-                                .map(|s| rel_slash(&project_root, Path::new(s)))
-                                .unwrap_or_else(|| target_str.clone());
-                            let lean_rel = rel_slash(&project_root, &resolved_proof);
+                                .map(|s| rel_slash(&loaded.project_root, Path::new(s)))
+                                .unwrap_or_else(|| loaded.target_str.clone());
+                            let lean_rel = rel_slash(&loaded.project_root, &resolved_proof);
                             let imported_lean_files = match collect_local_imported_lean_digests(
-                                &project_root,
-                                &lean_dir,
+                                &loaded.project_root,
+                                &group.lean_dir,
                                 &resolved_proof,
                             ) {
                                 Ok(deps) => deps,
@@ -473,7 +712,7 @@ pub(crate) fn run_lean_sync_targets(
                             };
                             let entry = Lean4ReceiptEntry {
                                 fn_name: f.name.clone(),
-                                source_file: src_rel,
+                                source_file: src_rel.clone(),
                                 taut_fn_sha256: compute_canonical_fn_contract_sha256(f),
                                 obligation_prop: format!(
                                     "TautObligation.{}",
@@ -489,7 +728,8 @@ pub(crate) fn run_lean_sync_targets(
                                 kernel_type_checked: true,
                                 entry_sha256: String::new(),
                             };
-                            receipt_entries.push(entry);
+                            batch.synced_fn_keys.insert((f.name.clone(), src_rel));
+                            batch.entries.push(entry);
                             verified_total += 1;
                             println!(
                                 "  [VERIFIED]   {} -> {}#{} (axioms={:?}, 0 sorry, kernel type-checked)",
@@ -507,61 +747,80 @@ pub(crate) fn run_lean_sync_targets(
 
         scaffolded_total += target_scaffolded;
         failed_total += target_failed;
+        if target_failed > 0 {
+            batch.any_failed = true;
+        }
+    }
 
-        // 5. Write or verify `.taut/lean4_receipt.json` atomically!
-        let receipt_path = default_lean4_receipt_path(&prog, primary_fid)
-            .unwrap_or_else(|| project_root.join(".taut").join("lean4_receipt.json"));
-
-        if !receipt_entries.is_empty() && target_failed == 0 {
-            let mut receipt = Lean4Receipt {
-                format: LEAN4_RECEIPT_FORMAT.to_string(),
-                lean_version: lean_version_tag(),
-                spec_defs_path: rel_slash(&project_root, &spec_defs_path),
-                spec_defs_sha256: spec_defs_sha256.clone(),
-                entries: receipt_entries,
-                receipt_sha256: String::new(),
-            };
-            seal_lean4_receipt(&mut receipt);
-
-            if check_only {
-                match load_and_validate_lean4_receipt(&receipt_path) {
-                    Ok(existing) if existing == receipt => {
-                        println!(
-                            "  [RECEIPT]    {} (up-to-date, {} obligation(s) sealed)",
-                            receipt_path.display(),
-                            receipt.entries.len()
-                        );
-                    }
-                    Ok(_) => {
-                        eprintln!(
-                            "  [FAILED]     `{}` is stale vs live Lean 4 kernel audit (run `taut lean sync`)",
-                            receipt_path.display()
-                        );
-                        failed_total += 1;
-                    }
-                    Err(e) => {
-                        eprintln!(
-                            "  [FAILED]     receipt check `{}` failed: {} (run `taut lean sync`)",
-                            receipt_path.display(),
-                            e
-                        );
-                        failed_total += 1;
-                    }
+    // Phase 4: Merge, seal, and write/verify `.taut/lean4_receipt.json` once per canonical
+    // `receipt_path` (preserving valid untouched entries on `--fn` or partial-target syncs, and
+    // never clobbering earlier targets in multi-target `--workspace` runs!).
+    for batch in receipt_batches.values() {
+        if batch.entries.is_empty() || batch.any_failed {
+            continue;
+        }
+        let mut merged_entries = batch.entries.clone();
+        if let Ok(existing) = load_and_validate_lean4_receipt(&batch.receipt_path) {
+            for old in existing.entries {
+                let replaced_fn = batch
+                    .synced_fn_keys
+                    .contains(&(old.fn_name.clone(), old.source_file.clone()));
+                let replaced_file =
+                    fn_filters.is_empty() && batch.full_source_files.contains(&old.source_file);
+                if !replaced_fn && !replaced_file {
+                    merged_entries.push(old);
                 }
-            } else {
-                match write_lean4_receipt_atomic(&receipt_path, &receipt) {
-                    Ok(()) => {
-                        println!(
-                            "  [RECEIPT]    {} ({} obligation(s) sealed, format={})",
-                            receipt_path.display(),
-                            receipt.entries.len(),
-                            LEAN4_RECEIPT_FORMAT
-                        );
-                    }
-                    Err(e) => {
-                        eprintln!("  [FAILED]     failed to write receipt: {}", e);
-                        failed_total += 1;
-                    }
+            }
+        }
+
+        let mut receipt = Lean4Receipt {
+            format: LEAN4_RECEIPT_FORMAT.to_string(),
+            lean_version: lean_version_tag(),
+            spec_defs_path: batch.spec_defs_path_rel.clone(),
+            spec_defs_sha256: batch.spec_defs_sha256.clone(),
+            entries: merged_entries,
+            receipt_sha256: String::new(),
+        };
+        seal_lean4_receipt(&mut receipt);
+
+        if check_only {
+            match load_and_validate_lean4_receipt(&batch.receipt_path) {
+                Ok(existing) if existing == receipt => {
+                    println!(
+                        "  [RECEIPT]    {} (up-to-date, {} obligation(s) sealed)",
+                        batch.receipt_path.display(),
+                        receipt.entries.len()
+                    );
+                }
+                Ok(_) => {
+                    eprintln!(
+                        "  [FAILED]     `{}` is stale vs live Lean 4 kernel audit (run `taut lean sync`)",
+                        batch.receipt_path.display()
+                    );
+                    failed_total += 1;
+                }
+                Err(e) => {
+                    eprintln!(
+                        "  [FAILED]     receipt check `{}` failed: {} (run `taut lean sync`)",
+                        batch.receipt_path.display(),
+                        e
+                    );
+                    failed_total += 1;
+                }
+            }
+        } else {
+            match write_lean4_receipt_atomic(&batch.receipt_path, &receipt) {
+                Ok(()) => {
+                    println!(
+                        "  [RECEIPT]    {} ({} obligation(s) sealed, format={})",
+                        batch.receipt_path.display(),
+                        receipt.entries.len(),
+                        LEAN4_RECEIPT_FORMAT
+                    );
+                }
+                Err(e) => {
+                    eprintln!("  [FAILED]     failed to write receipt: {}", e);
+                    failed_total += 1;
                 }
             }
         }
