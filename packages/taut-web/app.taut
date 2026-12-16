@@ -5,6 +5,7 @@
 // and the multi-worker `kqueue`/`epoll` Keep-Alive HTTP/1.1 engine.
 
 import std.net.http
+import std.os.net as os_net
 
 // First-class typed HTTP/WebSocket/SSE route attributes (`import taut_web as web` -> `@web.get(...)`).
 pub attr get(path Text)
@@ -153,6 +154,39 @@ impl WebApp {
     pub fn serve(self, addr Text, workers Int, port_out AtomicInt, stop AtomicInt) Int {
         let h = self.into_handler()
         http.http_serve_reactor(addr, workers, port_out, stop, h)
+    }
+
+    /// Serves this `WebApp` with cross-platform `SIGINT`/`SIGTERM` graceful shutdown,
+    /// `SIGPIPE` suppression, and bounded in-flight request drain.
+    pub fn serve_graceful(
+        self,
+        addr Text,
+        workers Int,
+        port_out AtomicInt,
+        stop AtomicInt,
+        cfg http.GracefulShutdownConfig
+    ) http.GracefulServeStats {
+        let h = self.into_handler()
+        http.http_serve_graceful(addr, workers, port_out, stop, cfg, h)
+    }
+
+    /// Opens a compile-time must-consume `@linear http.SseStreamWriter` on a validated `SocketFd`.
+    pub fn open_sse(fd os_net.SocketFd) Result[http.SseStreamWriter, Text] {
+        http.SseStreamWriter.open(fd)
+    }
+
+    /// Opens a compile-time must-consume `@linear http.SseStreamWriter` with custom headers.
+    pub fn open_sse_with_headers(
+        fd os_net.SocketFd,
+        extra_headers List[http.HttpHeader]
+    ) Result[http.SseStreamWriter, Text] {
+        http.SseStreamWriter.open_with_headers(fd, extra_headers)
+    }
+
+    /// Accepts an HTTP/1.1 SSE connection on `fd`, parsing the request strictly and
+    /// returning `(HttpRequest, @linear SseStreamWriter)` that owns & closes `fd`.
+    pub fn accept_sse(fd os_net.SocketFd) Result[(http.HttpRequest, http.SseStreamWriter), Text] {
+        http.SseStreamWriter.accept_conn(fd)
     }
 }
 

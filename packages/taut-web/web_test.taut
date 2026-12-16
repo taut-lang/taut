@@ -6,9 +6,12 @@ import std.encoding.json
 import taut_db.pool as dbpool
 import taut_db.postgres
 import taut_db.sqlite
+import std.net.http
 import std.net.http2
 import std.net.tls
 import std.net.ws
+import std.os.net as os_net
+import std.sync
 import std.core as types
 
 fn borrow_and_auto_return(pool dbpool.ConnPool[Int]) Int {
@@ -296,4 +299,57 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
         s_idx += 1
     }
     assert srv.last_stream_id == 63 && http2.h2_count_active_streams(srv.streams) == 0
+}
+
+@test
+fn test_web_binary_bytes_and_graceful_serve() {
+    var raw = Bytes.new(6)
+    raw.push(0x01u8)
+    raw.push(0x00u8)
+    raw.push(0xABu8)
+    raw.push(0x00u8)
+    raw.push(0xFEu8)
+    raw.push(0x42u8)
+
+    let app = WebApp.new()
+    .post("/bin-echo", |ctx| ctx.octet_stream(200, ctx.body_bytes()))
+    .get("/health", |ctx| ctx.ok("alive"))
+
+    let port_box = AtomicInt.new(0)
+    let stop_flag = AtomicInt.new(0)
+    let cfg = http.GracefulShutdownConfig.with_drain_timeout(http.DrainTimeoutMs.from(2000), false)
+
+    let srv = sync.thread_start(|| {
+            let stats = app.serve_graceful("127.0.0.1:0", 2, port_box, stop_flag, cfg)
+            if !stats.bind_failed && !stats.stopped_by_signal { stats.served } else { -1 }
+    })
+
+    var port = 0
+    while port == 0 {
+        port = port_box.load(sync.ORDER_SEQ_CST)
+        if port == 0 {
+            sync.sleep_ms(2)
+        }
+    }
+    assert port > 0
+    let host = f"127.0.0.1:{port}"
+
+    match http.http_post_bytes(host, "/bin-echo", "application/octet-stream", raw) {
+        Ok(res) => {
+            assert res.status == 200
+            let got = res.body_as_bytes()
+            assert got.len() == 6
+            assert got[0] == 0x01u8 && got[1] == 0x00u8 && got[2] == 0xABu8
+            assert got[3] == 0x00u8 && got[4] == 0xFEu8 && got[5] == 0x42u8
+        }
+        Err(_) => { assert false }
+    }
+    match http.http_get(host, "/health") {
+        Ok(res) => { assert res.status == 200 && res.body == "alive" }
+        Err(_) => { assert false }
+    }
+
+    stop_flag.store(1, sync.ORDER_SEQ_CST)
+    let served = srv.join()
+    assert served == 2
 }

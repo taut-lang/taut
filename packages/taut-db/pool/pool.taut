@@ -3,6 +3,7 @@
 
 import std.core as ops
 import std.sync
+import std.time
 
 pub record ConnPool[T] {
     idle     Channel[T]
@@ -115,5 +116,387 @@ impl[T] ConnPool[T] {
 
     pub fn close(self) {
         self.idle.close()
+    }
+}
+
+// =========================================================================
+// Production Thread-Safe Bounded `DbPool[T]` + `@linear PoolLease[T]` (`E0821`)
+// =========================================================================
+
+/// Bounded connection pool capacity (`1..=4096`), nominally distinct from bare `Int`.
+@derive(Eq, Ord, Hash, Display)
+pub type PoolCapacity = Int where self >= 1 && self <= 4096
+
+/// Bounded acquire deadline timeout in milliseconds (`0..=600000`).
+@derive(Eq, Ord, Hash, Display)
+pub type AcquireTimeoutMs = Int where self >= 0 && self <= 600000
+
+/// Configuration for `DbPool[T]`.
+pub record PoolConfig {
+    pub max_size           PoolCapacity
+    pub acquire_timeout_ms AcquireTimeoutMs
+}
+
+impl PoolConfig {
+    pub pure fn new(max_size PoolCapacity, acquire_timeout_ms AcquireTimeoutMs) PoolConfig {
+        PoolConfig { max_size, acquire_timeout_ms }
+    }
+}
+
+/// Structured failure mode for `DbPool[T].acquire`.
+pub enum PoolError {
+    TimedOut
+    Closed
+    CreateFailed(Text)
+    Unhealthy
+}
+
+/// Point-in-time observability snapshot for `DbPool[T]`.
+pub record PoolStats {
+    pub max_size      Int
+    pub active        Int
+    pub idle          Int
+    pub total_open    Int
+    pub total_created Int
+    pub total_evicted Int
+    pub closed        Bool
+}
+
+/// Thread-safe bounded database connection pool with `Mutex` + FIFO `Channel` + `Condvar`
+/// coordination, bounded acquire deadlines, health-check eviction on borrow & return
+/// (e.g., evicting closed or non-`'I'` PostgreSQL connections), and `@linear PoolLease[T]`.
+pub record DbPool[T] {
+    max_size           Int
+    acquire_timeout_ms AcquireTimeoutMs
+    lock               Mutex[Int]
+    idle               Channel[T]
+    idle_cnt           AtomicInt
+    avail_cv           sync.Condvar
+    active             AtomicInt
+    total_open         AtomicInt
+    total_created      AtomicInt
+    total_evicted      AtomicInt
+    closed             AtomicInt
+    create_conn        fn() Result[T, Text]
+    is_healthy         fn(T) Bool
+    on_close           fn(T) Int
+}
+
+/// Compile-time must-consume (`@linear`, `E0821`) pool lease.
+/// Every borrowed `PoolLease[T]` MUST be returned via `.release()` or evicted via `.discard()`,
+/// statically preventing connection leaks across early returns and `?` error paths.
+/// `pool` is package-private (`D-63`) so leases can never be forged outside `DbPool[T]`.
+@linear
+pub record PoolLease[T] {
+    pub conn T
+    pool     DbPool[T]
+}
+
+impl[T] PoolLease[T] {
+    /// Returns the connection to `DbPool[T]` after health-checking it (`is_healthy`).
+    /// Unhealthy or dirty connections (e.g., PostgreSQL `'T'`/`'E'` or closed sockets) are evicted automatically.
+    /// Consumes `self` (`@linear` E0821).
+    pub fn release(self) {
+        self.pool.return_lease(self.conn, true)
+    }
+
+    /// Unconditionally evicts and closes the leased connection, freeing its pool slot for waiting borrowers.
+    /// Consumes `self` (`@linear` E0821).
+    pub fn discard(self) {
+        self.pool.return_lease(self.conn, false)
+    }
+}
+
+enum BorrowStep[T] {
+    CheckIdle(T)
+    NeedCreate
+    WaitMore
+    PoolClosed
+}
+
+impl[T] DbPool[T] {
+    /// Creates a bounded lazy `DbPool[T]` with explicit connection factory, health predicate, and close hook.
+    pub fn new(
+        cfg PoolConfig,
+        create_conn fn() Result[T, Text],
+        is_healthy fn(T) Bool,
+        on_close fn(T) Int
+    ) DbPool[T] {
+        let cap = cfg.max_size.raw()
+        let ch Channel[T] = chan_bounded(cap)
+        DbPool {
+            max_size = cap,
+            acquire_timeout_ms = cfg.acquire_timeout_ms,
+            lock = mutex_new(0),
+            idle = ch,
+            idle_cnt = atomic_new(0),
+            avail_cv = sync.Condvar.new(),
+            active = atomic_new(0),
+            total_open = atomic_new(0),
+            total_created = atomic_new(0),
+            total_evicted = atomic_new(0),
+            closed = atomic_new(0),
+            create_conn,
+            is_healthy,
+            on_close,
+        }
+    }
+
+    /// Borrows a healthy connection wrapped in a `@linear PoolLease[T]`, waiting up to `acquire_timeout_ms`.
+    pub fn acquire(self) Result[PoolLease[T], PoolError] {
+        self.acquire_with_timeout(self.acquire_timeout_ms)
+    }
+
+    /// Borrows a healthy connection wrapped in a `@linear PoolLease[T]`, bounded by explicit `timeout_ms`.
+    /// Never invokes `is_healthy`, `create_conn`, or `on_close` while holding `self.lock`, and enforces
+    /// `timeout_ms` across both waiting and factory creation.
+    pub fn acquire_with_timeout(self, timeout_ms AcquireTimeoutMs) Result[PoolLease[T], PoolError] {
+        let tms = timeout_ms.raw()
+        let dl = time.monotonic_ms() + tms
+        while true {
+            self.lock.lock()
+            var step BorrowStep[T] = BorrowStep.WaitMore
+            if self.closed.load(sync.ORDER_ACQUIRE) != 0 {
+                step = BorrowStep.PoolClosed
+            } else {
+                // 1. Pop at most one FIFO idle candidate under lock; health-check OUTSIDE lock!
+                match self.idle.try_recv() {
+                    Some(cand) => {
+                        if self.idle_cnt.load(sync.ORDER_ACQUIRE) > 0 {
+                            discard self.idle_cnt.fetch_sub(1, sync.ORDER_SEQ_CST)
+                        }
+                        discard self.active.fetch_add(1, sync.ORDER_SEQ_CST)
+                        step = BorrowStep.CheckIdle(cand)
+                    }
+                    None => {
+                        // 2. No idle connection: reserve capacity to create a fresh connection outside lock.
+                        if self.total_open.load(sync.ORDER_ACQUIRE) < self.max_size {
+                            discard self.total_open.fetch_add(1, sync.ORDER_SEQ_CST)
+                            discard self.active.fetch_add(1, sync.ORDER_SEQ_CST)
+                            step = BorrowStep.NeedCreate
+                        } else {
+                            step = BorrowStep.WaitMore
+                        }
+                    }
+                }
+            }
+
+            // Wait on condvar while holding mutex if saturated and time remains.
+            let should_wait = match step {
+                BorrowStep.WaitMore => true
+                _ => false
+            }
+            if should_wait {
+                let rem_ms = dl - time.monotonic_ms()
+                if rem_ms <= 0 {
+                    self.lock.unlock()
+                    return Err(PoolError.TimedOut)
+                }
+                let wait_ns = rem_ms * 1000000
+                discard self.avail_cv.wait_timeout_ns(self.lock, wait_ns)
+                self.lock.unlock()
+                continue
+            }
+
+            self.lock.unlock()
+
+            match step {
+                BorrowStep.CheckIdle(cand) => {
+                    let check_fn = self.is_healthy
+                    if check_fn(cand) {
+                        if time.monotonic_ms() > dl {
+                            // Health check outran deadline: return candidate cleanly to pool and report timeout.
+                            self.return_lease(cand, true)
+                            return Err(PoolError.TimedOut)
+                        }
+                        return Ok(PoolLease { conn = cand, pool = self })
+                    } else {
+                        let closer = self.on_close
+                        discard closer(cand)
+                        self.lock.lock()
+                        if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+                            discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+                        }
+                        if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                            discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+                        }
+                        discard self.total_evicted.fetch_add(1, sync.ORDER_SEQ_CST)
+                        self.lock.unlock()
+                        self.avail_cv.notify_one()
+                        if tms > 0 && time.monotonic_ms() > dl {
+                            return Err(PoolError.TimedOut)
+                        }
+                        continue
+                    }
+                }
+                BorrowStep.PoolClosed => {
+                    return Err(PoolError.Closed)
+                }
+                BorrowStep.NeedCreate => {
+                    let factory = self.create_conn
+                    match factory() {
+                        Ok(conn) => {
+                            if time.monotonic_ms() > dl {
+                                let closer = self.on_close
+                                discard closer(conn)
+                                self.lock.lock()
+                                if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+                                    discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                }
+                                if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                                    discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                }
+                                discard self.total_evicted.fetch_add(1, sync.ORDER_SEQ_CST)
+                                self.lock.unlock()
+                                self.avail_cv.notify_one()
+                                return Err(PoolError.TimedOut)
+                            }
+                            if self.closed.load(sync.ORDER_ACQUIRE) != 0 {
+                                let closer = self.on_close
+                                discard closer(conn)
+                                self.lock.lock()
+                                if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+                                    discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                }
+                                if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                                    discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                }
+                                self.lock.unlock()
+                                self.avail_cv.notify_all()
+                                return Err(PoolError.Closed)
+                            }
+                            let check_fn = self.is_healthy
+                            if check_fn(conn) {
+                                if time.monotonic_ms() > dl {
+                                    let closer = self.on_close
+                                    discard closer(conn)
+                                    self.lock.lock()
+                                    if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+                                        discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                    }
+                                    if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                                        discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                    }
+                                    discard self.total_evicted.fetch_add(1, sync.ORDER_SEQ_CST)
+                                    self.lock.unlock()
+                                    self.avail_cv.notify_one()
+                                    return Err(PoolError.TimedOut)
+                                }
+                                discard self.total_created.fetch_add(1, sync.ORDER_SEQ_CST)
+                                return Ok(PoolLease { conn, pool = self })
+                            } else {
+                                let closer = self.on_close
+                                discard closer(conn)
+                                self.lock.lock()
+                                if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+                                    discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                }
+                                if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                                    discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                }
+                                discard self.total_evicted.fetch_add(1, sync.ORDER_SEQ_CST)
+                                self.lock.unlock()
+                                self.avail_cv.notify_one()
+                                return Err(PoolError.Unhealthy)
+                            }
+                        }
+                        Err(err) => {
+                            self.lock.lock()
+                            if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+                                discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+                            }
+                            if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                                discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+                            }
+                            self.lock.unlock()
+                            self.avail_cv.notify_one()
+                            return Err(PoolError.CreateFailed(err))
+                        }
+                    }
+                }
+                BorrowStep.WaitMore => {}
+            }
+        }
+        Err(PoolError.TimedOut)
+    }
+
+    fn return_lease(self, conn T, allow_reuse Bool) {
+        var keep = false
+        if allow_reuse {
+            let check_fn = self.is_healthy
+            keep = check_fn(conn)
+        }
+        var should_close = !keep
+        self.lock.lock()
+        if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+            discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+        }
+        if keep && self.closed.load(sync.ORDER_ACQUIRE) == 0 && self.idle.try_send(conn) {
+            discard self.idle_cnt.fetch_add(1, sync.ORDER_SEQ_CST)
+            should_close = false
+        } else {
+            if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+            }
+            discard self.total_evicted.fetch_add(1, sync.ORDER_SEQ_CST)
+            should_close = true
+        }
+        self.lock.unlock()
+        if should_close {
+            let closer = self.on_close
+            discard closer(conn)
+        }
+        self.avail_cv.notify_one()
+    }
+
+    /// Returns a synchronized point-in-time snapshot of pool metrics.
+    pub fn stats(self) PoolStats {
+        self.lock.lock()
+        let snap = PoolStats {
+            max_size = self.max_size,
+            active = self.active.load(sync.ORDER_ACQUIRE),
+            idle = self.idle_cnt.load(sync.ORDER_ACQUIRE),
+            total_open = self.total_open.load(sync.ORDER_ACQUIRE),
+            total_created = self.total_created.load(sync.ORDER_ACQUIRE),
+            total_evicted = self.total_evicted.load(sync.ORDER_ACQUIRE),
+            closed = self.closed.load(sync.ORDER_ACQUIRE) != 0,
+        }
+        self.lock.unlock()
+        snap
+    }
+
+    /// Closes the pool, immediately evicting and closing all idle connections and waking blocked borrowers.
+    pub fn close(self) {
+        self.lock.lock()
+        self.closed.store(1, sync.ORDER_RELEASE)
+        var to_close List[T] = []
+        var draining = true
+        while draining {
+            match self.idle.try_recv() {
+                Some(c) => {
+                    to_close = push(to_close, c)
+                }
+                None => {
+                    draining = false
+                }
+            }
+        }
+        let closed_n = len(to_close)
+        let cur_open = self.total_open.load(sync.ORDER_ACQUIRE)
+        if cur_open >= closed_n {
+            discard self.total_open.fetch_sub(closed_n, sync.ORDER_SEQ_CST)
+        } else {
+            self.total_open.store(0, sync.ORDER_RELEASE)
+        }
+        self.idle_cnt.store(0, sync.ORDER_RELEASE)
+        self.idle.close()
+        self.lock.unlock()
+        self.avail_cv.notify_all()
+        let closer = self.on_close
+        var i = 0
+        while i < len(to_close) {
+            discard closer(to_close[i])
+            i += 1
+        }
     }
 }

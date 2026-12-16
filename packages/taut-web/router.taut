@@ -298,6 +298,11 @@ impl Context {
         self.req.body
     }
 
+    /// Returns the binary-safe request body `Bytes` (preserves NUL and arbitrary binary bytes).
+    pub pure fn body_bytes(self) Bytes {
+        self.req.body_as_bytes()
+    }
+
     pub pure fn json_body[T serde.Deserialize](self) Result[T, serde.SerdeError] {
         json.from_json_string[T](self.req.body)
     }
@@ -308,6 +313,16 @@ impl Context {
 
     pub pure fn text(self, status Int, body Text) http.HttpResponse {
         http.http_text(status, body)
+    }
+
+    /// Builds a binary-safe HTTP response with arbitrary `Bytes` payload.
+    pub pure fn bytes(self, status Int, content_type Text, data Bytes) http.HttpResponse {
+        http.HttpResponse.bytes(status, content_type, data)
+    }
+
+    /// Builds a binary `application/octet-stream` response.
+    pub pure fn octet_stream(self, status Int, data Bytes) http.HttpResponse {
+        http.HttpResponse.bytes(status, "application/octet-stream", data)
     }
 
     pub pure fn json_raw(self, status Int, raw Text) http.HttpResponse {

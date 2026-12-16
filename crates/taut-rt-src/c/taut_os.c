@@ -861,3 +861,33 @@ int64_t taut_sys_random_bytes(int64_t n) {
     return (int64_t)(uintptr_t)obj;
 }
 #endif /* !TAUT_OS_INCLUDED && !TAUT_RT_PURE_TAUT_PAL */
+
+#ifndef TAUT_SHUTDOWN_SIGNALS_INCLUDED
+#define TAUT_SHUTDOWN_SIGNALS_INCLUDED 1
+#include <signal.h>
+#if defined(_WIN32)
+#  ifndef WIN32_LEAN_AND_MEAN
+#    define WIN32_LEAN_AND_MEAN
+#  endif
+#  include <windows.h>
+static volatile sig_atomic_t g_taut_shutdown_flag = 0;
+static BOOL WINAPI taut_win_ctrl_handler(DWORD ctrl_type) {
+    if (ctrl_type == CTRL_C_EVENT || ctrl_type == CTRL_BREAK_EVENT || ctrl_type == CTRL_CLOSE_EVENT || ctrl_type == CTRL_SHUTDOWN_EVENT) { g_taut_shutdown_flag = 1; return TRUE; }
+    return FALSE;
+}
+int64_t taut_sys_install_shutdown_signals(void) { return SetConsoleCtrlHandler(taut_win_ctrl_handler, TRUE) ? 1 : 0; }
+#else
+static volatile sig_atomic_t g_taut_shutdown_flag = 0;
+static void taut_posix_shutdown_handler(int signo) { (void)signo; g_taut_shutdown_flag = 1; }
+int64_t taut_sys_install_shutdown_signals(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = taut_posix_shutdown_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    return (sigaction(SIGINT, &sa, NULL) == 0 && sigaction(SIGTERM, &sa, NULL) == 0) ? 1 : 0;
+}
+#endif
+int64_t taut_sys_shutdown_requested(void) { return g_taut_shutdown_flag != 0 ? 1 : 0; }
+int64_t taut_sys_reset_shutdown_flag(void) { g_taut_shutdown_flag = 0; return 0; }
+#endif /* TAUT_SHUTDOWN_SIGNALS_INCLUDED */

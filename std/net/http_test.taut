@@ -2,6 +2,8 @@
 
 import std.net.http.*
 import std.net.reactor.*
+import std.os.net as os_net
+import std.os.process as process
 import std.text
 import std.sync
 
@@ -322,4 +324,389 @@ fn http_strict_rfc9112_smuggling_rejection_and_400_loopback() {
     stop_flag.store(1, sync.ORDER_SEQ_CST)
     let served = srv.join()
     assert served == 0
+}
+
+@test
+fn http_binary_bytes_lossless_with_nul_and_non_utf8_loopback() {
+    // Construct a binary payload containing embedded NUL (0x00), high bytes (0x80..0xFF),
+    // and CR/LF sequences that must round-trip bit-for-bit over both Content-Length and Chunked.
+    var payload = Bytes.new(12)
+    payload.push(0x89u8)
+    payload.push(0x50u8)
+    payload.push(0x4Eu8)
+    payload.push(0x47u8)
+    payload.push(0x00u8)
+    payload.push(0x0Du8)
+    payload.push(0x0Au8)
+    payload.push(0x00u8)
+    payload.push(0xFFu8)
+    payload.push(0xFEu8)
+    payload.push(0x7Fu8)
+    payload.push(0x00u8)
+    assert payload.len() == 12
+
+    // 1. Pure binary-safe chunked request parser round-trip with NUL bytes
+    var chunked_wire = Bytes.from_text("POST /bin HTTP/1.1\r\nHost: local\r\nTransfer-Encoding: chunked\r\n\r\n")
+    chunked_wire.append(format_http_chunk(payload))
+    chunked_wire.append(Bytes.from_text("0\r\n\r\n"))
+    match parse_http_request_bytes_strict(chunked_wire) {
+        Complete(req, consumed) => {
+            assert consumed == chunked_wire.len()
+            let got = req.body_as_bytes()
+            assert got.len() == 12
+            assert got[0] == 0x89u8 && got[4] == 0x00u8 && got[7] == 0x00u8 && got[8] == 0xFFu8 && got[11] == 0x00u8
+        }
+        _ => { assert false }
+    }
+
+    // 2. Live TCP loopback echo of binary payload with NUL bytes via http_serve_reactor + http_post_bytes
+    let port_box = atomic_new(0)
+    let stop_flag = atomic_new(0)
+    let srv = sync.thread_start(|| {
+            http_serve_reactor("127.0.0.1:0", 1, port_box, stop_flag, |req| {
+                    let b = req.body_as_bytes()
+                    HttpResponse.bytes(200, "application/octet-stream", b)
+            })
+    })
+    var port = 0
+    while port == 0 {
+        port = port_box.load(sync.ORDER_SEQ_CST)
+        if port == 0 {
+            thread_sleep_ms(2)
+        }
+    }
+    let host = f"127.0.0.1:{text.from_int(port)}"
+    match http_post_bytes(host, "/echo-bin", "application/octet-stream", payload) {
+        Ok(res) => {
+            assert res.status == 200
+            let echoed = res.body_as_bytes()
+            assert echoed.len() == 12
+            var i = 0
+            while i < 12 {
+                assert echoed[i] == payload[i]
+                i += 1
+            }
+        }
+        Err(_) => { assert false }
+    }
+    stop_flag.store(1, sync.ORDER_SEQ_CST)
+    let served = srv.join()
+    assert served == 1
+}
+
+@test
+fn http_linear_sse_stream_writer_buffered_and_live_tcp() {
+    // 1. Buffered @linear SseStreamWriter: retry, comment, multi-line event, finish() -> 0\r\n\r\n
+    var sw = SseStreamWriter.buffered()
+    let retry_ms = match SseRetryMs.try_from(2500) {
+        Some(v) => v
+        None => {
+            assert false
+            SseRetryMs.from(1000)
+        }
+    }
+    assert match sw.send_retry(retry_ms) { Ok(n) => n > 0 Err(_) => false }
+    assert match sw.send_comment("keepalive") { Ok(n) => n > 0 Err(_) => false }
+    assert match sw.send_event("tick", "line1\nline2", "42") { Ok(n) => n > 0 Err(_) => false }
+    assert sw.events_sent() == 1
+    let sum = match sw.finish() {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            SseStreamSummary { events_sent = 0, bytes_sent = 0, wire = Bytes.new(0), aborted = true }
+        }
+    }
+    assert !sum.aborted && sum.events_sent == 1
+    let wire_txt = sum.wire.to_text()
+    assert wire_txt.contains("Content-Type: text/event-stream; charset=utf-8\r\n")
+    assert wire_txt.contains("Transfer-Encoding: chunked\r\n")
+    assert wire_txt.contains("retry: 2500\n\n")
+    assert wire_txt.contains(": keepalive\n\n")
+    assert wire_txt.contains("id: 42\nevent: tick\ndata: line1\ndata: line2\n\n")
+    assert wire_txt.ends_with("0\r\n\r\n")
+
+    // 2. Abort path consumes @linear writer cleanly without terminal 0\r\n\r\n chunk
+    var sw2 = SseStreamWriter.buffered()
+    assert match sw2.send_event("alert", "partial", "1") { Ok(_) => true Err(_) => false }
+    let ab = sw2.abort()
+    assert ab.aborted && ab.events_sent == 1
+    assert !ab.wire.to_text().ends_with("0\r\n\r\n")
+
+    // 3. Live TCP SSE loopback via SseStreamWriter.accept_conn
+    let lfd = net_tcp_listen("127.0.0.1:0")
+    assert lfd >= 0
+    let port = net_tcp_local_port(lfd)
+    let srv = sync.thread_start(|| {
+            let cfd = net_tcp_accept(lfd)
+            let sfd = match os_net.SocketFd.try_from(cfd) {
+                Some(v) => v
+                None => { return -1 }
+            }
+            match SseStreamWriter.accept_conn(sfd) {
+                Ok((req, w_in)) => {
+                    var w = w_in
+                    match w.send_comment("connected:" ++ req.path) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            discard w.abort()
+                            return -1
+                        }
+                    }
+                    match w.send_event("msg", "hello\nworld", "1") {
+                        Ok(_) => {}
+                        Err(_) => {
+                            discard w.abort()
+                            return -1
+                        }
+                    }
+                    match w.send_event("done", "ok", "2") {
+                        Ok(_) => {}
+                        Err(_) => {
+                            discard w.abort()
+                            return -1
+                        }
+                    }
+                    match w.finish() {
+                        Ok(s) => s.events_sent
+                        Err(_) => -1
+                    }
+                }
+                Err(_) => -1
+            }
+    })
+    let host = f"127.0.0.1:{text.from_int(port)}"
+    let cfd = net_tcp_connect(host)
+    assert cfd >= 0
+    discard net_write_text(cfd, "GET /events HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    var rx = Bytes.new(512)
+    while true {
+        let chunk = net_read(cfd, 4096)
+        if chunk.len() == 0 {
+            break
+        }
+        rx.append(chunk)
+    }
+    net_close(cfd)
+    let events_sent = srv.join()
+    net_close(lfd)
+    assert events_sent == 2
+    match parse_http_response_bytes(rx) {
+        Some((res, _)) => {
+            assert res.status == 200
+            assert match res.header("content-type") { Some(v) => v.contains("text/event-stream") None => false }
+            let body_txt = res.body_as_bytes().to_text()
+            assert body_txt.contains(": connected:/events\n\n")
+            assert body_txt.contains("id: 1\nevent: msg\ndata: hello\ndata: world\n\n")
+            assert body_txt.contains("id: 2\nevent: done\ndata: ok\n\n")
+        }
+        None => { assert false }
+    }
+}
+
+@test
+fn http_graceful_shutdown_sigterm_drains_inflight_request() {
+    process.ShutdownSignals.clear()
+    let port_box = atomic_new(0)
+    let stop_flag = atomic_new(0)
+    let in_handler = atomic_new(0)
+    let cfg = GracefulShutdownConfig.with_drain_timeout(DrainTimeoutMs.from(3000), true)
+
+    let srv = sync.thread_start(|| {
+            let stats = http_serve_graceful("127.0.0.1:0", 2, port_box, stop_flag, cfg, |req| {
+                    in_handler.store(1, sync.ORDER_SEQ_CST)
+                    thread_sleep_ms(60)
+                    http_ok("drained:" ++ req.path)
+            })
+            if stats.stopped_by_signal && !stats.bind_failed { stats.served } else { -1 }
+    })
+
+    var port = 0
+    while port == 0 {
+        port = port_box.load(sync.ORDER_SEQ_CST)
+        if port == 0 {
+            thread_sleep_ms(2)
+        }
+    }
+    assert port > 0
+    let host = f"127.0.0.1:{text.from_int(port)}"
+
+    // Start an in-flight HTTP request in a client thread
+    let cli_ok = atomic_new(0)
+    let cli = sync.thread_start(|| {
+            match http_get(host, "/slow-work") {
+                Ok(res) => {
+                    if res.status == 200 && res.body == "drained:/slow-work" {
+                        cli_ok.store(1, sync.ORDER_SEQ_CST)
+                        1
+                    } else {
+                        0
+                    }
+                }
+                Err(_) => 0
+            }
+    })
+
+    // Wait until handler is actively executing the in-flight request, then deliver real OS SIGTERM!
+    var spins = 0
+    while in_handler.load(sync.ORDER_SEQ_CST) == 0 && spins < 500 {
+        thread_sleep_ms(2)
+        spins += 1
+    }
+    assert in_handler.load(sync.ORDER_SEQ_CST) == 1
+    let sig_out = process.Process.spawn_capture("sh", ["-c", "kill -TERM $PPID"])
+    assert sig_out.is_ok()
+
+    // In-flight request MUST complete cleanly and server MUST exit via signal!
+    assert cli.join() == 1
+    assert cli_ok.load(sync.ORDER_SEQ_CST) == 1
+    assert process.ShutdownSignals.requested()
+    let served = srv.join()
+    process.ShutdownSignals.clear()
+    assert !process.ShutdownSignals.requested()
+    assert served == 1
+}
+
+@test
+fn http_r1_p1_regressions_sse_cr_close_delimited_pipelined_and_drain_timeout() {
+    // 1. SSE-1: standalone `\r`, `\r\n`, and `\n` in SSE `data:` & comments MUST split lines cleanly
+    var sw = SseStreamWriter.buffered()
+    assert match sw.send_comment("c1\rc2\r\nc3") { Ok(n) => n > 0 Err(_) => false }
+    assert match sw.send_event("ev\r\nignored", "first\rsecond\r\nthird\nfourth", "9\rbad") { Ok(n) => n > 0 Err(_) => false }
+    let sum = match sw.finish() {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            SseStreamSummary { events_sent = 0, bytes_sent = 0, wire = Bytes.new(0), aborted = true }
+        }
+    }
+    let sse_wire = sum.wire.to_text()
+    assert sse_wire.contains(": c1\n: c2\n: c3\n\n")
+    assert sse_wire.contains("id: 9bad\nevent: evignored\ndata: first\ndata: second\ndata: third\ndata: fourth\n\n")
+    assert !sse_wire.contains("data: first\rsecond")
+
+    // 2. HTTP-3: Close-delimited HTTP/1.x response (no Content-Length, no Transfer-Encoding: chunked)
+    //    MUST read multi-packet body until peer EOF instead of truncating after packet 1!
+    let lfd_cd = net_tcp_listen("127.0.0.1:0")
+    assert lfd_cd >= 0
+    let port_cd = net_tcp_local_port(lfd_cd)
+    let srv_cd = sync.thread_start(|| {
+            let cfd = net_tcp_accept(lfd_cd)
+            if cfd < 0 { return -1 }
+            discard net_read(cfd, 1024)
+            discard net_write_text(cfd, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npart1-")
+            thread_sleep_ms(15)
+            discard net_write_text(cfd, "part2-eof")
+            net_close(cfd)
+            1
+    })
+    let host_cd = f"127.0.0.1:{text.from_int(port_cd)}"
+    match http_get(host_cd, "/close-delim") {
+        Ok(res) => {
+            assert res.status == 200
+            assert !res.keep_alive
+            assert res.body == "part1-part2-eof"
+            assert res.body_as_bytes().to_text() == "part1-part2-eof"
+        }
+        Err(_) => { assert false }
+    }
+    assert srv_cd.join() == 1
+    net_close(lfd_cd)
+
+    // 3. HTTP-4: Single canonical client receive buffer — coalesced/pipelined responses
+    //    arriving in ONE TCP read MUST NOT be duplicated on the next exchange!
+    let lfd_pl = net_tcp_listen("127.0.0.1:0")
+    assert lfd_pl >= 0
+    let port_pl = net_tcp_local_port(lfd_pl)
+    let srv_pl = sync.thread_start(|| {
+            let cfd = net_tcp_accept(lfd_pl)
+            if cfd < 0 { return -1 }
+            discard net_read(cfd, 1024)
+            // Deliberately coalesce two full responses in a single TCP segment so response #2 sits in tail buffer!
+            discard net_write_text(
+                cfd,
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp1"
+                ++ "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp2"
+            )
+            discard net_read(cfd, 1024)
+            net_close(cfd)
+            1
+    })
+    let host_pl = f"127.0.0.1:{text.from_int(port_pl)}"
+    var pconn = match http_connect(host_pl) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            HttpConn { fd = -1, host = "", buf = "" }
+        }
+    }
+    match pconn.get("/one") {
+        Ok(r1) => { assert r1.status == 200 && r1.body == "resp1" }
+        Err(_) => { assert false }
+    }
+    match pconn.get("/two") {
+        Ok(r2) => { assert r2.status == 200 && r2.body == "resp2" }
+        Err(_) => { assert false }
+    }
+    pconn.close()
+    assert srv_pl.join() == 1
+    net_close(lfd_pl)
+
+    // 4. HTTP-2: Graceful shutdown MUST enforce DrainTimeoutMs even on a stalled incomplete request!
+    let port_gd = atomic_new(0)
+    let stop_gd = atomic_new(0)
+    let cfg_gd = GracefulShutdownConfig.with_drain_timeout(DrainTimeoutMs.from(60), false)
+    let srv_gd = sync.thread_start(|| {
+            let st = http_serve_graceful("127.0.0.1:0", 1, port_gd, stop_gd, cfg_gd, |req| http_ok(req.path))
+            if st.bind_failed { -1 } else { st.served }
+    })
+    var p_gd = 0
+    while p_gd == 0 {
+        p_gd = port_gd.load(sync.ORDER_SEQ_CST)
+        if p_gd == 0 { thread_sleep_ms(2) }
+    }
+    let stalled_fd = net_tcp_connect(f"127.0.0.1:{text.from_int(p_gd)}")
+    assert stalled_fd >= 0
+    // Send half of an HTTP request line and stall forever without sending `\r\n\r\n`!
+    discard net_write_text(stalled_fd, "GET /stalled-partial ")
+    thread_sleep_ms(15)
+    let t0 = time_now_ms()
+    stop_gd.store(1, sync.ORDER_SEQ_CST)
+    let served_gd = srv_gd.join()
+    let elapsed_gd = time_now_ms() - t0
+    net_close(stalled_fd)
+    assert served_gd == 0
+    assert elapsed_gd < 1000
+
+    // 5. HTTP-1: Reactor bounded write MUST evict a backpressured client without starving healthy clients!
+    let port_bw = atomic_new(0)
+    let stop_bw = atomic_new(0)
+    let big_body = Bytes.filled(4194304, b'X')
+    let srv_bw = sync.thread_start(|| {
+            http_serve_multiplexed("127.0.0.1:0", port_bw, stop_bw, |req| {
+                    if req.path == "/big" {
+                        HttpResponse.bytes(200, "application/octet-stream", big_body)
+                    } else {
+                        http_ok("healthy")
+                    }
+            })
+    })
+    var p_bw = 0
+    while p_bw == 0 {
+        p_bw = port_bw.load(sync.ORDER_SEQ_CST)
+        if p_bw == 0 { thread_sleep_ms(2) }
+    }
+    let host_bw = f"127.0.0.1:{text.from_int(p_bw)}"
+    // Stalled peer requests 4 MiB and NEVER reads!
+    let slow_fd = net_tcp_connect(host_bw)
+    assert slow_fd >= 0
+    discard net_write_text(slow_fd, "GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    // Healthy client arrives shortly after and MUST still be served promptly once bounded write expires!
+    thread_sleep_ms(20)
+    match http_get(host_bw, "/ok") {
+        Ok(res) => { assert res.status == 200 && res.body == "healthy" }
+        Err(_) => { assert false }
+    }
+    net_close(slow_fd)
+    stop_bw.store(1, sync.ORDER_SEQ_CST)
+    assert srv_bw.join() >= 1
 }

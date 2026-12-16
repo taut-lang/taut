@@ -68,3 +68,211 @@ pub async fn spawn_blocking(f fn() Int) Int {
     }
     blocking_take(req)
 }
+
+/// Bounded worker count (`1..=64`) for an explicit `AsyncBlockingPool`.
+@derive(Eq, Ord, Hash, Display)
+pub type BlockingPoolWorkers = Int where self >= 1 && self <= 64
+
+/// Bounded FIFO job queue capacity (`1..=4096`) for an explicit `AsyncBlockingPool`.
+@derive(Eq, Ord, Hash, Display)
+pub type BlockingQueueCap = Int where self >= 1 && self <= 4096
+
+/// Bounded graceful-drain timeout in milliseconds (`0..=600000`).
+@derive(Eq, Ord, Hash, Display)
+pub type BlockingDrainTimeoutMs = Int where self >= 0 && self <= 600000
+
+/// Failure reason when submitting work to a bounded `AsyncBlockingPool`.
+pub enum BlockingSubmitError {
+    QueueFull
+    ShuttingDown
+}
+
+/// Runtime observability snapshot of an `AsyncBlockingPool`.
+pub record BlockingPoolStats {
+    pub max_workers   Int
+    pub max_queue     Int
+    pub queued        Int
+    pub in_flight     Int
+    pub completed     Int
+    pub rejected      Int
+    pub shutting_down Bool
+}
+
+record BlockingJob {
+    work     fn() Int
+    reply_ch Channel[Int]
+}
+
+/// Handle to a submitted job on `AsyncBlockingPool` supporting blocking wait or non-blocking poll.
+pub record BlockingHandle {
+    reply_ch Channel[Int]
+}
+
+impl BlockingHandle {
+    /// Blocks until the submitted job finishes and returns its result.
+    pub fn wait(self) Option[Int] {
+        self.reply_ch.recv()
+    }
+
+    /// Non-blocking poll for completion.
+    pub fn try_take(self) Option[Int] {
+        self.reply_ch.try_recv()
+    }
+}
+
+/// Explicit bounded FIFO blocking-I/O thread pool with backpressure (`QueueFull`),
+/// zero unbounded queue growth, and deterministic graceful `shutdown_and_drain(timeout_ms)`.
+pub record AsyncBlockingPool {
+    max_workers   Int
+    max_queue     Int
+    jobs          Channel[BlockingJob]
+    threads       List[Thread]
+    queued_cnt    AtomicInt
+    in_flight_cnt AtomicInt
+    completed_cnt AtomicInt
+    rejected_cnt  AtomicInt
+    shutting_down AtomicInt
+    joined        AtomicInt
+}
+
+impl AsyncBlockingPool {
+    /// Spawns a bounded FIFO blocking pool with `max_workers` OS threads and `max_queue` capacity.
+    pub fn new(max_workers BlockingPoolWorkers, max_queue BlockingQueueCap) AsyncBlockingPool {
+        let jobs Channel[BlockingJob] = chan_bounded(max_queue.raw())
+        let queued_cnt = atomic_new(0)
+        let in_flight_cnt = atomic_new(0)
+        let completed_cnt = atomic_new(0)
+        let rejected_cnt = atomic_new(0)
+        let shutting_down = atomic_new(0)
+        let joined = atomic_new(0)
+        var threads List[Thread] = []
+        var wi = 0
+        while wi < max_workers.raw() {
+            let th = thread_start(|| {
+                    var done = 0
+                    var running = true
+                    while running {
+                        match jobs.recv() {
+                            Some(job) => {
+                                discard queued_cnt.fetch_sub(1, ORDER_SEQ_CST)
+                                discard in_flight_cnt.fetch_add(1, ORDER_SEQ_CST)
+                                let f = job.work
+                                let rv = f()
+                                discard job.reply_ch.send(rv)
+                                job.reply_ch.close()
+                                discard in_flight_cnt.fetch_sub(1, ORDER_SEQ_CST)
+                                discard completed_cnt.fetch_add(1, ORDER_SEQ_CST)
+                                done = wrapping_add(done, 1)
+                            }
+                            None => {
+                                running = false
+                            }
+                        }
+                    }
+                    done
+            })
+            threads = push(threads, th)
+            wi += 1
+        }
+        AsyncBlockingPool {
+            max_workers = max_workers.raw(),
+            max_queue = max_queue.raw(),
+            jobs,
+            threads,
+            queued_cnt,
+            in_flight_cnt,
+            completed_cnt,
+            rejected_cnt,
+            shutting_down,
+            joined,
+        }
+    }
+
+    /// Non-blocking bounded submission: fails immediately with `QueueFull` if the bounded
+    /// FIFO queue is saturated, or `ShuttingDown` once shutdown has been requested.
+    pub fn try_submit(self, work fn() Int) Result[BlockingHandle, BlockingSubmitError] {
+        if self.shutting_down.load(ORDER_ACQUIRE) != 0 {
+            discard self.rejected_cnt.fetch_add(1, ORDER_SEQ_CST)
+            return Err(BlockingSubmitError.ShuttingDown)
+        }
+        let reply_ch Channel[Int] = chan_bounded(1)
+        let job = BlockingJob { work, reply_ch }
+        discard self.queued_cnt.fetch_add(1, ORDER_SEQ_CST)
+        if self.jobs.try_send(job) {
+            Ok(BlockingHandle { reply_ch })
+        } else {
+            discard self.queued_cnt.fetch_sub(1, ORDER_SEQ_CST)
+            reply_ch.close()
+            discard self.rejected_cnt.fetch_add(1, ORDER_SEQ_CST)
+            if self.shutting_down.load(ORDER_ACQUIRE) != 0 {
+                Err(BlockingSubmitError.ShuttingDown)
+            } else {
+                Err(BlockingSubmitError.QueueFull)
+            }
+        }
+    }
+
+    /// Blocking bounded submission with backpressure: waits for queue space unless shutting down.
+    pub fn submit(self, work fn() Int) Result[BlockingHandle, BlockingSubmitError] {
+        if self.shutting_down.load(ORDER_ACQUIRE) != 0 {
+            discard self.rejected_cnt.fetch_add(1, ORDER_SEQ_CST)
+            return Err(BlockingSubmitError.ShuttingDown)
+        }
+        let reply_ch Channel[Int] = chan_bounded(1)
+        let job = BlockingJob { work, reply_ch }
+        discard self.queued_cnt.fetch_add(1, ORDER_SEQ_CST)
+        if self.jobs.send(job) {
+            Ok(BlockingHandle { reply_ch })
+        } else {
+            discard self.queued_cnt.fetch_sub(1, ORDER_SEQ_CST)
+            reply_ch.close()
+            discard self.rejected_cnt.fetch_add(1, ORDER_SEQ_CST)
+            Err(BlockingSubmitError.ShuttingDown)
+        }
+    }
+
+    /// Returns a live snapshot of queue depth, in-flight tasks, completed tasks, and shutdown state.
+    pub fn stats(self) BlockingPoolStats {
+        let q = self.queued_cnt.load(ORDER_SEQ_CST)
+        let infl = self.in_flight_cnt.load(ORDER_SEQ_CST)
+        BlockingPoolStats {
+            max_workers = self.max_workers,
+            max_queue = self.max_queue,
+            queued = if q < 0 { 0 } else { q },
+            in_flight = if infl < 0 { 0 } else { infl },
+            completed = self.completed_cnt.load(ORDER_SEQ_CST),
+            rejected = self.rejected_cnt.load(ORDER_SEQ_CST),
+            shutting_down = self.shutting_down.load(ORDER_ACQUIRE) != 0,
+        }
+    }
+
+    /// Stops accepting new submissions and waits up to `timeout_ms` for already-queued and
+    /// in-flight tasks to finish. Joins worker threads cleanly when drain completes (`returns true`);
+    /// if a stuck user closure exceeds `timeout_ms`, returns `false` promptly without hanging
+    /// indefinitely on `join()` (a later call joins once in-flight work reaches zero).
+    pub fn shutdown_and_drain(self, timeout_ms BlockingDrainTimeoutMs) Bool {
+        self.shutting_down.store(1, ORDER_SEQ_CST)
+        self.jobs.close()
+        let dl = time_now_ms() + timeout_ms.raw()
+        var drained_in_time = true
+        while self.queued_cnt.load(ORDER_SEQ_CST) > 0 || self.in_flight_cnt.load(ORDER_SEQ_CST) > 0 {
+            if time_now_ms() >= dl {
+                drained_in_time = false
+                break
+            }
+            thread_sleep_ms(1)
+        }
+        let clean = drained_in_time && self.queued_cnt.load(ORDER_SEQ_CST) <= 0
+            && self.in_flight_cnt.load(ORDER_SEQ_CST) <= 0
+        if clean {
+            if self.joined.swap(1, ORDER_SEQ_CST) == 0 {
+                var i = 0
+                while i < len(self.threads) {
+                    discard self.threads[i].join()
+                    i += 1
+                }
+            }
+        }
+        clean
+    }
+}

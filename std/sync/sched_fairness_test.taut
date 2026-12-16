@@ -1,0 +1,469 @@
+// std/sync/sched_fairness_test.taut — Formal `@verify.model_check` + Runtime Stress Tests
+// for Fair M:N / `AsyncExecutor` Scheduling & Bounded `AsyncBlockingPool` Graceful Drain.
+
+import std.core as ops
+import std.verify
+import std.net.async_net as async_net
+
+// =========================================================================
+// 1. Formal Model Check: Alternating Shard & `ext_q` Fair Poll Prevents
+//    Both Local LIFO Starvation AND Continuous-Shard `ext_q` Starvation
+// =========================================================================
+
+pub enum FairSchedEvent {
+    LocalPopYield
+    FairPollShard
+    FairPollExt
+}
+
+pub enum FairSchedReject {
+    Disabled
+}
+
+pub record FairSchedState {
+    // Mode: 0 = alternating fair poll (safe), 1 = pure LIFO (buggy), 2 = shard-always-first (buggy)
+    mode             Int
+    // Bounded dispatch phase `0..=3`: 1 = shard-first slot (`tick&31==15`), 3 = ext-first slot (`tick&31==31`)
+    dispatch_phase   Int
+    shard_continuous Bool
+    shard_served     Bool
+    ext_pending      Bool
+    ext_served       Bool
+}
+
+pub pure fn init_fair_sched_safe() FairSchedState {
+    FairSchedState {
+        mode = 0,
+        dispatch_phase = 0,
+        shard_continuous = true,
+        shard_served = false,
+        ext_pending = true,
+        ext_served = false,
+    }
+}
+
+pub pure fn init_fair_sched_lifo_starve() FairSchedState {
+    FairSchedState {
+        mode = 1,
+        dispatch_phase = 0,
+        shard_continuous = true,
+        shard_served = false,
+        ext_pending = true,
+        ext_served = false,
+    }
+}
+
+pub pure fn init_fair_sched_ext_starve() FairSchedState {
+    FairSchedState {
+        mode = 2,
+        dispatch_phase = 0,
+        shard_continuous = true,
+        shard_served = false,
+        ext_pending = true,
+        ext_served = false,
+    }
+}
+
+pub pure fn fair_sched_events(s FairSchedState) List[FairSchedEvent] {
+    [LocalPopYield, FairPollShard, FairPollExt]
+}
+
+pub pure fn sched_tick_bounded(s FairSchedState) Bool {
+    s.dispatch_phase >= 0 && s.dispatch_phase <= 3
+}
+
+pub pure fn sched_shard_pending(s FairSchedState) Bool {
+    s.shard_continuous && !s.shard_served
+}
+
+pub pure fn sched_shard_served(s FairSchedState) Bool {
+    s.shard_served
+}
+
+pub pure fn sched_ext_pending(s FairSchedState) Bool {
+    s.ext_pending && !s.ext_served
+}
+
+pub pure fn sched_ext_served(s FairSchedState) Bool {
+    s.ext_served
+}
+
+@verify.model_check(
+    name = "mn_alternating_fair_poll_no_lifo_or_ext_starvation",
+    init = init_fair_sched_safe,
+    events = fair_sched_events,
+    invariants = [sched_tick_bounded],
+    leads_to = [(sched_shard_pending, sched_shard_served), (sched_ext_pending, sched_ext_served)],
+    weak_fair = [LocalPopYield, FairPollShard, FairPollExt],
+    max_states = 256
+)
+@verify.model_check(
+    name = "mn_pure_lifo_starvation_negative_control",
+    init = init_fair_sched_lifo_starve,
+    events = fair_sched_events,
+    invariants = [sched_tick_bounded],
+    leads_to = [(sched_shard_pending, sched_shard_served)],
+    weak_fair = [LocalPopYield, FairPollShard, FairPollExt],
+    expect_violation = "leads_to::sched_shard_pending~>sched_shard_served",
+    max_states = 256
+)
+@verify.model_check(
+    name = "mn_shard_always_first_ext_q_starvation_negative_control",
+    init = init_fair_sched_ext_starve,
+    events = fair_sched_events,
+    invariants = [sched_tick_bounded],
+    leads_to = [(sched_ext_pending, sched_ext_served)],
+    weak_fair = [LocalPopYield, FairPollShard, FairPollExt],
+    expect_violation = "leads_to::sched_ext_pending~>sched_ext_served",
+    max_states = 256
+)
+impl ops.StateMachine for FairSchedState {
+    type Event = FairSchedEvent
+    type Rejection = FairSchedReject
+
+    pub pure fn step(self, ev FairSchedEvent) Result[FairSchedState, FairSchedReject] {
+        let next_phase = (self.dispatch_phase + 1) & 3
+        let is_fair_slot = self.dispatch_phase == 1 || self.dispatch_phase == 3
+        match ev {
+            LocalPopYield => {
+                // Local LIFO runs on non-fairness slots, or always when mode == 1 (pure LIFO bug).
+                if self.mode == 1 || !is_fair_slot {
+                    Ok(FairSchedState { ..self, dispatch_phase = next_phase })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            FairPollShard => {
+                // Under mode == 0 (safe alternating), shard has priority on phase == 1.
+                // Under mode == 2 (shard-always-first bug), continuous shards hijack BOTH fair slots (1 and 3)!
+                let shard_wins = (self.mode == 0 && self.dispatch_phase == 1)
+                    || (self.mode == 2 && is_fair_slot)
+                if shard_wins && self.shard_continuous {
+                    Ok(FairSchedState { ..self, shard_served = true, dispatch_phase = next_phase })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            FairPollExt => {
+                // Under mode == 0 (safe alternating), `ext_q` has priority on phase == 3 even when shards are non-empty!
+                // Under mode == 2 (shard-always-first bug), `ext_q` can only run if shards are empty (never under continuous load).
+                let ext_wins = (self.mode == 0 && self.dispatch_phase == 3)
+                    || (self.mode == 2 && is_fair_slot && !self.shard_continuous)
+                if ext_wins && self.ext_pending {
+                    Ok(FairSchedState { ..self, ext_served = true, dispatch_phase = next_phase })
+                } else {
+                    Err(Disabled)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 2. Formal Model Check: Bounded `AsyncBlockingPool` Capacity & Graceful Drain
+// =========================================================================
+
+pub enum BlkPoolEvent {
+    SubmitJob
+    WorkerStartJob
+    WorkerFinishJob
+    BeginShutdown
+    BuggyAcceptAfterShutdown
+}
+
+pub enum BlkPoolReject {
+    Disabled
+}
+
+pub record BlkPoolState {
+    max_queue     Int
+    max_workers   Int
+    queued        Int
+    in_flight     Int
+    shutting_down Bool
+    allow_bug     Bool
+}
+
+pub pure fn init_blk_pool_safe() BlkPoolState {
+    BlkPoolState {
+        max_queue = 2,
+        max_workers = 2,
+        queued = 0,
+        in_flight = 0,
+        shutting_down = false,
+        allow_bug = false,
+    }
+}
+
+pub pure fn init_blk_pool_buggy() BlkPoolState {
+    BlkPoolState {
+        max_queue = 2,
+        max_workers = 2,
+        queued = 0,
+        in_flight = 0,
+        shutting_down = false,
+        allow_bug = true,
+    }
+}
+
+pub pure fn blk_pool_events(s BlkPoolState) List[BlkPoolEvent] {
+    [SubmitJob, WorkerStartJob, WorkerFinishJob, BeginShutdown, BuggyAcceptAfterShutdown]
+}
+
+pub pure fn blk_pool_bounds_safe(s BlkPoolState) Bool {
+    s.queued >= 0 && s.queued <= s.max_queue && s.in_flight >= 0 && s.in_flight <= s.max_workers
+}
+
+pub pure fn blk_pool_shutting_down(s BlkPoolState) Bool {
+    s.shutting_down
+}
+
+pub pure fn blk_pool_fully_drained(s BlkPoolState) Bool {
+    s.shutting_down && s.queued == 0 && s.in_flight == 0
+}
+
+@verify.model_check(
+    name = "blocking_pool_bounded_and_graceful_drain",
+    init = init_blk_pool_safe,
+    events = blk_pool_events,
+    invariants = [blk_pool_bounds_safe],
+    leads_to = [(blk_pool_shutting_down, blk_pool_fully_drained)],
+    weak_fair = [WorkerStartJob, WorkerFinishJob],
+    max_states = 256
+)
+@verify.model_check(
+    name = "blocking_pool_shutdown_accept_bug_caught",
+    init = init_blk_pool_buggy,
+    events = blk_pool_events,
+    invariants = [blk_pool_bounds_safe],
+    leads_to = [(blk_pool_shutting_down, blk_pool_fully_drained)],
+    weak_fair = [WorkerStartJob, WorkerFinishJob],
+    expect_violation = "leads_to::blk_pool_shutting_down~>blk_pool_fully_drained",
+    max_states = 256
+)
+impl ops.StateMachine for BlkPoolState {
+    type Event = BlkPoolEvent
+    type Rejection = BlkPoolReject
+
+    pub pure fn step(self, ev BlkPoolEvent) Result[BlkPoolState, BlkPoolReject] {
+        match ev {
+            SubmitJob => {
+                if !self.shutting_down && self.queued < self.max_queue {
+                    Ok(BlkPoolState { ..self, queued = self.queued + 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            WorkerStartJob => {
+                if self.queued > 0 && self.in_flight < self.max_workers {
+                    Ok(BlkPoolState { ..self, queued = self.queued - 1, in_flight = self.in_flight + 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            WorkerFinishJob => {
+                if self.in_flight > 0 {
+                    Ok(BlkPoolState { ..self, in_flight = self.in_flight - 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            BeginShutdown => {
+                if !self.shutting_down {
+                    Ok(BlkPoolState { ..self, shutting_down = true })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            BuggyAcceptAfterShutdown => {
+                if self.allow_bug && self.shutting_down && self.queued < self.max_queue {
+                    Ok(BlkPoolState { ..self, queued = self.queued + 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 3. Runtime Stress Tests: `AsyncBlockingPool` & `AsyncExecutor` Fairness
+// =========================================================================
+
+@test
+fn test_async_blocking_pool_bounded_backpressure_and_graceful_drain() {
+    let w = match BlockingPoolWorkers.try_from(2) {
+        Some(v) => v
+        None => {
+            assert false
+            BlockingPoolWorkers.from(1)
+        }
+    }
+    let q = match BlockingQueueCap.try_from(4) {
+        Some(v) => v
+        None => {
+            assert false
+            BlockingQueueCap.from(1)
+        }
+    }
+    let pool = AsyncBlockingPool.new(w, q)
+
+    // 1. Submit 24 concurrent jobs across 2 workers (FIFO, zero lost wakeups)
+    var handles List[BlockingHandle] = []
+    var i = 0
+    while i < 24 {
+        let idx = i
+        match pool.submit(|| { idx * 3 + 1 }) {
+            Ok(h) => { handles = push(handles, h) }
+            Err(_) => { assert false }
+        }
+        i += 1
+    }
+    var sum = 0
+    var j = 0
+    while j < len(handles) {
+        match handles[j].wait() {
+            Some(v) => { sum += v }
+            None => { assert false }
+        }
+        j += 1
+    }
+    // sum_{i=0}^{23} (3*i + 1) = 3 * 276 + 24 = 852
+    assert sum == 852
+
+    // 2. Bounded backpressure test: saturate 2 workers + 4 queue slots, verify QueueFull!
+    let gate = atomic_new(0)
+    var sat_handles List[BlockingHandle] = []
+    var k = 0
+    var saw_full = false
+    while k < 12 {
+        match pool.try_submit(|| {
+                while gate.load(ORDER_ACQUIRE) == 0 {
+                    sleep_ms(1)
+                }
+                7
+        }) {
+            Ok(h) => { sat_handles = push(sat_handles, h) }
+            Err(BlockingSubmitError.QueueFull) => { saw_full = true }
+            Err(BlockingSubmitError.ShuttingDown) => { assert false }
+        }
+        k += 1
+    }
+    assert saw_full
+    gate.store(1, ORDER_RELEASE)
+    var sh_i = 0
+    while sh_i < len(sat_handles) {
+        match sat_handles[sh_i].wait() {
+            Some(v) => { assert v == 7 }
+            None => { assert false }
+        }
+        sh_i += 1
+    }
+
+    // 3. Submit an in-flight slow job, then call shutdown_and_drain: must drain cleanly and reject new work!
+    let late_done = atomic_new(0)
+    let slow_h = match pool.submit(|| {
+            sleep_ms(30)
+            late_done.store(1, ORDER_SEQ_CST)
+            99
+    }) {
+        Ok(h) => h
+        Err(_) => {
+            assert false
+            BlockingHandle { reply_ch = chan_bounded(1) }
+        }
+    }
+    let drained = pool.shutdown_and_drain(BlockingDrainTimeoutMs.from(3000))
+    assert drained
+    assert late_done.load(ORDER_SEQ_CST) == 1
+    assert match slow_h.wait() { Some(v) => v == 99 None => false }
+    let st = pool.stats()
+    assert st.shutting_down && st.queued == 0 && st.in_flight == 0 && st.completed >= 25
+    match pool.try_submit(|| 1) {
+        Err(BlockingSubmitError.ShuttingDown) => {}
+        _ => { assert false }
+    }
+}
+
+async fn yield_loop_task(id Int, turns Int, counter AtomicInt) Int {
+    var k = 0
+    while k < turns {
+        discard counter.fetch_add(1, ORDER_SEQ_CST)
+        yield_val(0).await
+        k += 1
+    }
+    id * 100 + turns
+}
+
+async fn blocking_echo_task(v Int) Int {
+    spawn_blocking(|| {
+            sleep_ms(5)
+            v * 2
+    }).await
+}
+
+@test
+fn test_async_executor_rotating_fairness_and_blocking_wait_zero_lost_wakeups() {
+    let exec = match async_net.AsyncExecutor.new() {
+        Ok(e) => e
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    let counter = atomic_new(0)
+    // Mix yielding tasks AND `spawn_blocking` (`WAIT_KIND_BLOCKING`) tasks on ONE AsyncExecutor!
+    var tasks List[Future[Int]] = []
+    tasks = push(tasks, async_task(yield_loop_task(1, 8, counter)))
+    tasks = push(tasks, async_task(yield_loop_task(2, 8, counter)))
+    tasks = push(tasks, async_task(blocking_echo_task(21)))
+    tasks = push(tasks, async_task(blocking_echo_task(33)))
+    tasks = push(tasks, async_task(yield_loop_task(3, 8, counter)))
+    let res = exec.run_all(tasks)
+    assert len(res) == 5
+    assert res[0] == 108 && res[1] == 208 && res[2] == 42 && res[3] == 66 && res[4] == 308
+    assert counter.load(ORDER_SEQ_CST) == 24
+    exec.close()
+}
+
+@test
+fn test_async_blocking_pool_shutdown_timeout_returns_promptly_without_hanging() {
+    // SCHED-2: When a user closure exceeds `BlockingDrainTimeoutMs`, `shutdown_and_drain`
+    // MUST return `false` promptly after the deadline instead of hanging on `join()`!
+    let pool = AsyncBlockingPool.new(BlockingPoolWorkers.from(1), BlockingQueueCap.from(2))
+    let release = atomic_new(0)
+    let started = atomic_new(0)
+    let h = match pool.submit(|| {
+            started.store(1, ORDER_RELEASE)
+            while release.load(ORDER_ACQUIRE) == 0 {
+                sleep_ms(2)
+            }
+            123
+    }) {
+        Ok(hd) => hd
+        Err(_) => {
+            assert false
+            BlockingHandle { reply_ch = chan_bounded(1) }
+        }
+    }
+    var spins = 0
+    while started.load(ORDER_ACQUIRE) == 0 && spins < 500 {
+        sleep_ms(1)
+        spins += 1
+    }
+    assert started.load(ORDER_ACQUIRE) == 1
+
+    let t0 = time_now_ms()
+    let drained_fast = pool.shutdown_and_drain(BlockingDrainTimeoutMs.from(25))
+    let elapsed = time_now_ms() - t0
+    assert !drained_fast
+    assert elapsed < 300
+
+    // Now unblock the stuck task and call `shutdown_and_drain` again to cleanly join worker threads (live=0)!
+    release.store(1, ORDER_RELEASE)
+    assert match h.wait() { Some(v) => v == 123 None => false }
+    let drained_clean = pool.shutdown_and_drain(BlockingDrainTimeoutMs.from(2000))
+    assert drained_clean
+    let st = pool.stats()
+    assert st.shutting_down && st.queued == 0 && st.in_flight == 0
+}

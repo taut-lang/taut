@@ -1416,6 +1416,7 @@ static void* tn_m_worker_loop(void* arg) {
 #else
     const uint64_t idle_park_ticks = 1000000ULL;
 #endif
+    uint64_t dispatch_tick = 0;
     for (;;) {
         while (!m->p) {
             TautP* claimed = tn_try_claim_idle_p();
@@ -1429,13 +1430,16 @@ static void* tn_m_worker_loop(void* arg) {
             pthread_mutex_unlock(&m->wake_mu);
         }
         TautP* p = m->p; TautTask* t = NULL;
-        if (TAUT_UNLIKELY(((p->local_completed) & 15) == 15)) {
-            t = tn_deque_steal_batch(&g_workers[g_num_workers + (p->id & TN_INJ_MASK)], p);
-            if (!t) t = tn_deque_steal_batch(&g_workers[g_num_workers + TN_INJ_SHARDS], p);
+        if (TAUT_UNLIKELY((dispatch_tick & 15u) == 15u)) {
+            TautP* sq = &g_workers[g_num_workers + ((p->id + (int)(dispatch_tick >> 4)) & TN_INJ_MASK)];
+            TautP* eq = &g_workers[g_num_workers + TN_INJ_SHARDS];
+            t = tn_deque_steal_batch((dispatch_tick & 31u) == 31u ? eq : sq, p);
+            if (!t) t = tn_deque_steal_batch((dispatch_tick & 31u) == 31u ? sq : eq, p);
         }
         if (!t) t = tn_deque_pop_owner(p);
         if (!t) t = tn_sched_find_work(p);
         if (t) {
+            dispatch_tick++;
             if (TAUT_UNLIKELY(tn_atom_load_i64(&g_sched_spinning, TN_ATOM_RELAXED) == 0 &&
                               tn_atom_load_i64(&g_sched_sleeping, TN_ATOM_RELAXED) > 0) &&
                 (p->priv_count > 0 || tn_sched_any_work())) tn_wake_one_sleeper();

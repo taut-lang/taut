@@ -1,0 +1,37 @@
+// std/os/process/process_test.taut — Unit & OS Signal Delivery Tests for `ShutdownSignals`
+
+@test
+fn test_shutdown_signals_install_sigterm_sigint_and_reset() {
+    ShutdownSignals.clear()
+    assert !ShutdownSignals.requested()
+
+    let sig = match ShutdownSignals.install() {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+    assert sig.is_installed()
+    assert !sig.is_requested()
+
+    // Deliver real POSIX SIGTERM to self via child shell (`$PPID`)
+    let r1 = Process.spawn_capture("sh", ["-c", "kill -TERM $PPID"])
+    assert r1.is_ok()
+    assert sig.is_requested()
+    assert ShutdownSignals.requested()
+
+    // Reset clears the flag cleanly without uninstalling handlers
+    sig.reset()
+    assert !sig.is_requested()
+    assert !ShutdownSignals.requested()
+
+    // Deliver real POSIX SIGINT to self via child shell (`$PPID`)
+    let r2 = Process.spawn_capture("sh", ["-c", "kill -INT $PPID"])
+    assert r2.is_ok()
+    assert sig.is_requested()
+
+    // Clean teardown for subsequent tests
+    ShutdownSignals.clear()
+    assert !ShutdownSignals.requested()
+}
