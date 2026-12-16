@@ -265,6 +265,31 @@ pub fn prove_binop_no_overflow(
         }
     }
 
+    // 3. S3 `grind` Farkas multi-variable linear overflow proof (e.g. `steps + rem <= n` => `steps + 1 <= ty_max`).
+    if matches!(op, BinOp::Add | BinOp::Sub)
+        && !env.linear_ineqs.is_empty()
+        && ty_min >= i64::MIN as i128
+        && ty_max <= i64::MAX as i128
+    {
+        let safe_lo = ty_min.max((i64::MIN as i128) / 2) as i64;
+        let safe_hi = ty_max.min((i64::MAX as i128) / 2) as i64;
+        let comb = Expr::new(
+            ExprKind::Binary {
+                op,
+                left: Box::new(left.clone()),
+                right: Box::new(right.clone()),
+            },
+            left.span,
+        );
+        let lo_e = Expr::new(ExprKind::Int(safe_lo), left.span);
+        let hi_e = Expr::new(ExprKind::Int(safe_hi), left.span);
+        if env.grind_prove_cmp_farkas(BinOp::Ge, &comb, &lo_e, None).is_some()
+            && env.grind_prove_cmp_farkas(BinOp::Le, &comb, &hi_e, None).is_some()
+        {
+            return true;
+        }
+    }
+
     false
 }
 

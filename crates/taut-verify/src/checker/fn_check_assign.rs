@@ -373,17 +373,86 @@ impl CheckerCtx {
                                     }
                                 });
 
-                            // Snapshot shifted difference bounds for overflow-free `v += c` / `v -= c` BEFORE wiping `vname`!
-                            let shifted_diffs: Vec<((String, String), i128)> = {
-                                let delta_opt = match op {
-                                    AssignOp::AddSet => env.eval_const_int(value, None),
-                                    AssignOp::SubSet => env.eval_const_int(value, None).and_then(|c| c.checked_neg()),
+                            // Snapshot shifted difference bounds & linear inequalities for overflow-free
+                            // `v += c` / `v -= c` / `v = v + c` / `v = v - c` and `v = v / d` BEFORE wiping `vname`!
+                            let (shifted_diffs, shifted_lin_ineqs, div_self_ineqs): (
+                                Vec<((String, String), i128)>,
+                                Vec<BTreeMap<String, i128>>,
+                                Vec<BTreeMap<String, i128>>,
+                            ) = {
+                                let (delta_opt, no_ov) = match op {
+                                    AssignOp::AddSet => (
+                                        env.eval_const_int(value, None),
+                                        self.acc
+                                            .proved_no_overflow
+                                            .contains_for(*stmt_id, self.fn_state.cur_proof_inst.as_deref()),
+                                    ),
+                                    AssignOp::SubSet => (
+                                        env.eval_const_int(value, None).and_then(|c| c.checked_neg()),
+                                        self.acc
+                                            .proved_no_overflow
+                                            .contains_for(*stmt_id, self.fn_state.cur_proof_inst.as_deref()),
+                                    ),
+                                    AssignOp::Set => match &value.kind {
+                                        ExprKind::Binary {
+                                            op: BinOp::Add,
+                                            left,
+                                            right,
+                                        } => {
+                                            let d = if matches!(&left.kind, ExprKind::Ident(s) if s == vname) {
+                                                env.eval_const_int(right, None)
+                                            } else if matches!(&right.kind, ExprKind::Ident(s) if s == vname) {
+                                                env.eval_const_int(left, None)
+                                            } else {
+                                                None
+                                            };
+                                            (
+                                                d,
+                                                self.acc.proved_no_overflow.contains_for(
+                                                    value.id,
+                                                    self.fn_state.cur_proof_inst.as_deref(),
+                                                ),
+                                            )
+                                        }
+                                        ExprKind::Binary {
+                                            op: BinOp::Sub,
+                                            left,
+                                            right,
+                                        } if matches!(&left.kind, ExprKind::Ident(s) if s == vname) => (
+                                            env.eval_const_int(right, None).and_then(|c| c.checked_neg()),
+                                            self.acc.proved_no_overflow.contains_for(
+                                                value.id,
+                                                self.fn_state.cur_proof_inst.as_deref(),
+                                            ),
+                                        ),
+                                        _ => (None, false),
+                                    },
+                                    _ => (None, false),
+                                };
+                                let div_d_opt = match op {
+                                    AssignOp::DivSet => env.eval_const_int(value, None),
+                                    AssignOp::Set => match &value.kind {
+                                        ExprKind::Binary {
+                                            op: BinOp::Div,
+                                            left,
+                                            right,
+                                        } if matches!(&left.kind, ExprKind::Ident(s) if s == vname) => {
+                                            env.eval_const_int(right, None)
+                                        }
+                                        ExprKind::Binary {
+                                            op: BinOp::Shr,
+                                            left,
+                                            right,
+                                        } if matches!(&left.kind, ExprKind::Ident(s) if s == vname) => {
+                                            env.eval_const_int(right, None)
+                                                .filter(|&k| (1..=20).contains(&k))
+                                                .map(|k| 1i128 << (k as u32))
+                                        }
+                                        _ => None,
+                                    },
                                     _ => None,
                                 };
-                                let no_ov = self
-                                    .acc.proved_no_overflow
-                                    .contains_for(*stmt_id, self.fn_state.cur_proof_inst.as_deref());
-                                if let (Some(delta), true) = (delta_opt, no_ov) {
+                                let (diffs_out, ineqs_out) = if let (Some(delta), true) = (delta_opt, no_ov) {
                                     let mut out = Vec::new();
                                     for ((a, b), &d) in &env.diffs {
                                         if a == vname && b != vname {
@@ -396,10 +465,15 @@ impl CheckerCtx {
                                             }
                                         }
                                     }
-                                    out
+                                    (out, env.shift_linear_ineqs_for_var(vname, delta))
                                 } else {
-                                    Vec::new()
-                                }
+                                    (Vec::new(), Vec::new())
+                                };
+                                let div_out = div_d_opt
+                                    .filter(|&d| (2..=1_000_000).contains(&d))
+                                    .map(|d| env.compute_div_self_linear_ineqs(vname, d))
+                                    .unwrap_or_default();
+                                (diffs_out, ineqs_out, div_out)
                             };
 
                             // Preserve exact affine linear equalities across `vname = new_expr` before wiping stale L0 facts.
@@ -451,6 +525,12 @@ impl CheckerCtx {
                             }
                             for (k, d) in shifted_diffs {
                                 env.diffs.insert(k, d);
+                            }
+                            for r in shifted_lin_ineqs {
+                                env.record_linear_ineq(r);
+                            }
+                            for r in div_self_ineqs {
+                                env.record_linear_ineq(r);
                             }
                             if new_is_finite {
                                 env.finite_floats.insert(vname.clone());
@@ -938,6 +1018,7 @@ impl CheckerCtx {
                                     // (`xs[i] = v`, `xs[i] += v`, `p.xs[i] = v`, or non-SMT values) so
                                     // stale pre-write constant arrays can NEVER survive!
                                     let lpath_flat = lpath.replace('.', "__");
+                                    env.invalidate_euf_array_selects(&lpath);
                                     let ak = format!("__arr__{}", lpath_flat);
                                     let lk = format!("__len__{}", lpath_flat);
                                     let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", lpath_flat));

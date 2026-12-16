@@ -114,7 +114,8 @@ impl CheckerCtx {
             }
             found
         } else {
-            false
+            let zero_expr = Expr::new(ExprKind::Int(0), index.span);
+            env.grind_prove_cmp_farkas(BinOp::Ge, index, &zero_expr, None).is_some()
         };
         if !lower_ok {
             return None;
@@ -198,6 +199,10 @@ impl CheckerCtx {
             if verify_kernel_rule(&rule, None).is_ok() {
                 return Some(rule);
             }
+        }
+        let len_ident = Expr::new(ExprKind::Ident(len_key), index.span);
+        if let Some(rule) = env.grind_prove_cmp_farkas(BinOp::Lt, index, &len_ident, None) {
+            return Some(rule);
         }
         None
     }
@@ -324,6 +329,26 @@ impl CheckerCtx {
                         if let Some(r) = check_rel(right, c, ri.min) {
                             return Some(r);
                         }
+                    }
+                }
+                // 3. S3 `grind` Farkas multi-variable linear overflow witness
+                if !env.linear_ineqs.is_empty() {
+                    let safe_lo = ty_min.max((i64::MIN as i128) / 2) as i64;
+                    let safe_hi = ty_max.min((i64::MAX as i128) / 2) as i64;
+                    let comb = Expr::new(
+                        ExprKind::Binary {
+                            op: BinOp::Add,
+                            left: Box::new(left.clone()),
+                            right: Box::new(right.clone()),
+                        },
+                        left.span,
+                    );
+                    let lo_e = Expr::new(ExprKind::Int(safe_lo), left.span);
+                    let hi_e = Expr::new(ExprKind::Int(safe_hi), left.span);
+                    if env.grind_prove_cmp_farkas(BinOp::Ge, &comb, &lo_e, None).is_some()
+                        && let Some(rule) = env.grind_prove_cmp_farkas(BinOp::Le, &comb, &hi_e, None)
+                    {
+                        return Some(rule);
                     }
                 }
                 None
@@ -551,6 +576,47 @@ impl CheckerCtx {
             Some(rule)
         } else {
             None
+        }
+    }
+
+    /// Records ALL genuine kernel witnesses for an L0-discharged predicate (including BOTH
+    /// `[<=]` and `[>=]` `FarkasUnsat` certificates for linear equalities `a == b`, which
+    /// `export_kernel_proof_bundle` merges into a single 2-step `KernelProofCert`).
+    pub(super) fn audit_l0_predicate_kernel(
+        &mut self,
+        pred: &Expr,
+        self_var: Option<&str>,
+        env: &L0Env,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        context: &str,
+    ) {
+        if let Some((label, rule)) =
+            self.try_audit_l0_predicate_kernel(pred, self_var, env, smt_premises, context)
+        {
+            self.record_farkas_audit(label, rule);
+            return;
+        }
+        // Bidirectional Farkas witness for linear equalities `lhs == rhs` (emits BOTH `lhs <= rhs`
+        // and `rhs <= lhs` so offline replay proves the full equality!).
+        if let ExprKind::Binary {
+            op: BinOp::Eq,
+            left,
+            right,
+        } = &pred.kind
+            && let Some(mut rules) = env.grind_prove_cmp_farkas_all(BinOp::Eq, left, right, self_var)
+            && rules.len() == 2
+        {
+            let r2 = rules.pop().unwrap();
+            let r1 = rules.pop().unwrap();
+            self.acc.farkas_kernel_audited += 1;
+            if self.smt.record_kernel_witnesses {
+                self.acc
+                    .kernel_witnesses
+                    .push((format!("{} [<=]", context), r1));
+                self.acc
+                    .kernel_witnesses
+                    .push((format!("{} [>=]", context), r2));
+            }
         }
     }
 
@@ -1128,6 +1194,18 @@ impl CheckerCtx {
                 }
             }
         }
+        // 7. S3 In-process `bv_decide`, `grind` EUF, and `grind` rational Farkas witnesses!
+        if let Some((L0Result::Proved, Some(rule))) = env.bv_decide_cmp(op, left, right, self_var) {
+            return Some(rule);
+        }
+        if op == BinOp::Eq
+            && let Some(rule) = env.grind_prove_euf_eq(left, right, self_var)
+        {
+            return Some(rule);
+        }
+        if let Some(rule) = env.grind_prove_cmp_farkas(op, left, right, self_var) {
+            return Some(rule);
+        }
         None
     }
 
@@ -1224,6 +1302,17 @@ impl CheckerCtx {
                 left,
                 right,
             } => self.try_extract_l0_cmp_witness(*op, left, right, self_var, env),
+            ExprKind::Quantifier {
+                is_forall: true,
+                var_ty: None,
+                lo,
+                hi,
+                ..
+            } => self.try_extract_l0_cmp_witness(BinOp::Ge, lo, hi, self_var, env),
+            ExprKind::Block(b) if b.stmts.is_empty() => b
+                .tail
+                .as_deref()
+                .and_then(|t| self.try_extract_l0_arith_witness(t, self_var, env, depth + 1)),
             _ => None,
         }
     }
@@ -1467,7 +1556,7 @@ impl CheckerCtx {
                     n.checked_neg().map(|v| v.to_string())
                 } else {
                     let arg = Self::expr_to_euf_term(inner, self_var, depth + 1)?;
-                    Some(format!("neg({})", arg))
+                    Some(format!("op.neg({})", arg))
                 }
             }
             ExprKind::Field { target, field } => {
@@ -1479,7 +1568,7 @@ impl CheckerCtx {
                 {
                     Some(format!("{}.{}", base, field))
                 } else {
-                    Some(format!("field_{}({})", field, base))
+                    Some(format!("fld.{}({})", field, base))
                 }
             }
             ExprKind::Call { callee, args } => {
@@ -1505,18 +1594,18 @@ impl CheckerCtx {
                     fargs.push(Self::expr_to_euf_term(&a.value, self_var, depth + 1)?);
                 }
                 if fargs.is_empty() {
-                    Some(format!("{}()", fname))
+                    Some(format!("fn.{}()", fname))
                 } else {
-                    Some(format!("{}({})", fname, fargs.join(",")))
+                    Some(format!("fn.{}({})", fname, fargs.join(",")))
                 }
             }
             ExprKind::Binary { op, left, right } => {
                 let sym = match op {
-                    BinOp::Add => "add",
-                    BinOp::Sub => "sub",
-                    BinOp::Mul => "mul",
-                    BinOp::Div => "div",
-                    BinOp::Mod => "mod",
+                    BinOp::Add => "op.add",
+                    BinOp::Sub => "op.sub",
+                    BinOp::Mul => "op.mul",
+                    BinOp::Div => "op.div",
+                    BinOp::Mod => "op.mod",
                     _ => return None,
                 };
                 let l = Self::expr_to_euf_term(left, self_var, depth + 1)?;
@@ -1526,7 +1615,7 @@ impl CheckerCtx {
             ExprKind::Index { target, index } => {
                 let t = Self::expr_to_euf_term(target, self_var, depth + 1)?;
                 let i = Self::expr_to_euf_term(index, self_var, depth + 1)?;
-                Some(format!("idx({},{})", t, i))
+                Some(format!("op.idx({},{})", t, i))
             }
             _ => None,
         }

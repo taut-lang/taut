@@ -371,15 +371,13 @@ impl CheckerCtx {
         };
         match check_env.check_predicate(&ens_for_l0_eval, ens_self_var) {
             L0Result::Proved => {
-                if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                self.audit_l0_predicate_kernel(
                     &ens_for_l0,
                     ens_self_var,
                     &check_env,
                     smt_premises,
                     &format!("ensures on `{}`", f.name),
-                ) {
-                    self.record_farkas_audit(label, rule);
-                }
+                );
                 self.acc.proofs.push(ProofRecord {
                     obligation: format!("ensures on `{}`", f.name),
                     tier: ProofTier::L0Fast,

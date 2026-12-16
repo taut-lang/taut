@@ -197,7 +197,7 @@ impl DepIndVerifier {
             return Err(KernelErr.new(TypeMismatch, "inductive `" ++ decl.name ++ "` must end in a Sort"))
         }
         let sort_level = kernel.levels.normalize(fnd.level, 0)
-        let is_prop = kernel.levels.node(sort_level).tag == Zero
+        let is_prop = !kernel.levels.is_definitely_nonzero(sort_level, 0)
         let num_indices = index_fvs.len()
 
         // Temporarily register inductive head so constructors can reference `decl.name`.
@@ -399,7 +399,10 @@ impl DepIndVerifier {
             }
             let ret_indices = slice_term_ids(rargs, decl.num_params, rargs.len())
 
-            // 4. Subsingleton elimination check for `Prop` with 1 constructor!
+            // 4. Subsingleton elimination check for `Prop` (and any universe-polymorphic inductive
+            // whose sort could specialize to `Prop`, i.e. `!is_definitely_nonzero`):
+            // Every non-Prop constructor field MUST be uniquely recoverable from a WHNF-normalized
+            // return index via direct variable equality or nested injective data-universe ctors (DEF-160).
             if is_prop && clen == 1 {
                 let flen = fields.len()
                 var fi = 0
@@ -417,16 +420,29 @@ impl DepIndVerifier {
                         Ok(l) => kernel.levels.normalize(l, 0)
                     }
                     if kernel.levels.node(fsort).tag != Zero {
-                        var in_indices = false
+                        var recoverable = false
                         var ri = 0
                         while ri < ret_indices.len() {
-                            if kernel.terms.contains_fvar(ret_indices[ri], f.fv, 0) {
-                                in_indices = true
+                            let rec_ok = match DepIndVerifier.is_fvar_recoverable_from_index(
+                                kernel,
+                                cctx,
+                                ret_indices[ri],
+                                f.fv,
+                                0
+                            ) {
+                                Err(e) => {
+                                    kernel.remove_entry(decl.name)
+                                    return Err(e)
+                                }
+                                Ok(v) => v
+                            }
+                            if rec_ok {
+                                recoverable = true
                                 break
                             }
                             ri = step_inc(ri)
                         }
-                        if !in_indices {
+                        if !recoverable {
                             non_prop_unindexed_fields = step_inc(non_prop_unindexed_fields)
                         }
                     }
@@ -516,6 +532,95 @@ impl DepIndVerifier {
         )
         kernel.entries.push(rec_entry)
         Ok(true)
+    }
+
+    /// Sound subsingleton index-recovery check for `Prop` large elimination (DEF-160):
+    /// Returns `Ok(true)` ONLY if `target_fv` is directly exposed by WHNF-normalizing `index`
+    /// as `FVar(target_fv)` or nested inside non-Prop field arguments of a data-universe
+    /// (`is_definitely_nonzero`) inductive constructor application.
+    pure fn is_fvar_recoverable_from_index(
+        inout kernel DepKernel,
+        ctx LocalCtx,
+        index TermId,
+        target_fv FVarId,
+        depth Int
+    ) Result[Bool, KernelErr] {
+        if depth > 16 {
+            return Ok(false)
+        }
+        let fuel = if kernel.max_fuel > 0 { kernel.max_fuel } else { DEP_DEFAULT_FUEL }
+        let w = match kernel.whnf(ctx, index, fuel) {
+            Err(e) => { return Err(e) }
+            Ok(t) => t
+        }
+        let wnd = kernel.terms.node(w)
+        if wnd.tag == FVar {
+            return Ok(wnd.idx == target_fv.raw())
+        }
+        if wnd.tag == App {
+            let (head, args) = kernel.terms.split_app(w)
+            match kernel.terms.as_named_ref(head) {
+                Some((cname, clevels)) => {
+                    let ctor_entry = match kernel.find_entry(cname) {
+                        Some(e) => e
+                        None => { return Ok(false) }
+                    }
+                    if ctor_entry.kind != DeclCtor {
+                        return Ok(false)
+                    }
+                    let ind_entry = match kernel.find_entry(ctor_entry.ind_name) {
+                        Some(e) => e
+                        None => { return Ok(false) }
+                    }
+                    if ind_entry.kind != DeclInd {
+                        return Ok(false)
+                    }
+                    let inst_sort = kernel.levels.subst_params(
+                        ind_entry.sort_level,
+                        ind_entry.level_params,
+                        clevels,
+                        0
+                    )
+                    if !kernel.levels.is_definitely_nonzero(inst_sort, 0) {
+                        return Ok(false)
+                    }
+                    if args.len() <= ctor_entry.num_params {
+                        return Ok(false)
+                    }
+                    var ai = ctor_entry.num_params
+                    while ai < args.len() {
+                        let arg = args[ai]
+                        let arg_ty = match kernel.infer_type(ctx, arg, fuel) {
+                            Err(e) => { return Err(e) }
+                            Ok(t) => t
+                        }
+                        let arg_sort = match kernel.infer_sort(ctx, arg_ty, fuel) {
+                            Err(e) => { return Err(e) }
+                            Ok(l) => l
+                        }
+                        if kernel.levels.is_definitely_nonzero(arg_sort, 0) {
+                            let sub = match DepIndVerifier.is_fvar_recoverable_from_index(
+                                kernel,
+                                ctx,
+                                arg,
+                                target_fv,
+                                step_inc(depth)
+                            ) {
+                                Err(e) => { return Err(e) }
+                                Ok(v) => v
+                            }
+                            if sub {
+                                return Ok(true)
+                            }
+                        }
+                        ai = step_inc(ai)
+                    }
+                    return Ok(false)
+                }
+                None => { return Ok(false) }
+            }
+        }
+        Ok(false)
     }
 
     pure fn build_recursor(

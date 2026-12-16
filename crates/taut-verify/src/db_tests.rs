@@ -262,7 +262,7 @@ pub pure fn beta(n Int where self >= 1 && self <= 32) Int {
     var i = 0
     while i < n
         invariant 0 <= i && i <= n
-        invariant s >= 0
+        invariant 2 * s == i * (i - 1)
         decreases n - i
     {
         if i > 0 { s = s + i }

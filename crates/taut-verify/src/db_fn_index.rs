@@ -56,20 +56,43 @@ pub(crate) struct FnEnvIndex {
 
 /// Computes a sound, span-agnostic environment index for fine-grained `fn_v14` transitive
 /// dependency-graph caching (including cross-program `std/` memoization).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn compute_fn_env_index(
     prog: &Program,
     all_fns: &BTreeMap<String, FnDecl>,
 ) -> FnEnvIndex {
+    compute_fn_env_index_with_opts(prog, all_fns, &BTreeMap::new(), true)
+}
+
+/// Fast-path environment index computation that skips redundant formatting/hashing for:
+/// - `base_env_hash` when multi-package `file_visibility` scoping is active (never read);
+/// - `std_*` cross-project maps when zero `std/` items need verification (`!need_std_keys`);
+/// - real `std/` packages already verified & skipped via `.tautmeta`/`std_meta.bin`
+///   (`skipped_std_pub_digests`), pinning downstream dependents directly to each skipped
+///   `std/` package's cryptographically verified `public_interface_digest`.
+pub(crate) fn compute_fn_env_index_with_opts(
+    prog: &Program,
+    all_fns: &BTreeMap<String, FnDecl>,
+    skipped_std_pub_digests: &BTreeMap<u32, String>,
+    need_std_keys: bool,
+) -> FnEnvIndex {
+    let distinct_pkgs: BTreeSet<u32> = prog.file_packages.iter().copied().collect();
+    let skip_base_env =
+        prog.file_visibility.len() >= prog.source_files.len() && distinct_pkgs.len() >= 2;
+    let can_skip_std_items = skip_base_env && !need_std_keys && !skipped_std_pub_digests.is_empty();
+
     let mut w = Sha256FmtWriter::new();
-    let _ = writeln!(w, "fn_env:{}", FN_VERIFY_CACHE_VERSION);
-    let _ = writeln!(w, "file_pkgs:{:?}", prog.file_packages);
-    let _ = writeln!(w, "test_files:{:?}", prog.test_file_ids);
-    write_span_agnostic_debug(&mut w, &format!("comptime_art:{:?}\n", prog.comptime_artifacts));
-    for (fid, rel_path, sha) in &prog.embedded_assets {
-        let _ = writeln!(w, "embed:{}:{}:{}", fid, rel_path, sha);
-    }
-    for (cname, meta) in &prog.embedded_dir_consts {
-        let _ = writeln!(w, "embed_dir:{}:{}:{}", cname, meta.dir_id, meta.entry_count);
+    if !skip_base_env {
+        let _ = writeln!(w, "fn_env:{}", FN_VERIFY_CACHE_VERSION);
+        let _ = writeln!(w, "file_pkgs:{:?}", prog.file_packages);
+        let _ = writeln!(w, "test_files:{:?}", prog.test_file_ids);
+        write_span_agnostic_debug(&mut w, &format!("comptime_art:{:?}\n", prog.comptime_artifacts));
+        for (fid, rel_path, sha) in &prog.embedded_assets {
+            let _ = writeln!(w, "embed:{}:{}:{}", fid, rel_path, sha);
+        }
+        for (cname, meta) in &prog.embedded_dir_consts {
+            let _ = writeln!(w, "embed_dir:{}:{}:{}", cname, meta.dir_id, meta.entry_count);
+        }
     }
 
     let fid_std_rel: Vec<Option<String>> = prog
@@ -161,6 +184,9 @@ pub(crate) fn compute_fn_env_index(
     let mut user_pkg_sig_acc = crate::pkg_digest::PkgSigAcc::default();
     let mut pub_iface_acc = crate::pkg_digest::PkgPubInterfaceAcc::default();
     for &pid in &prog.file_packages {
+        if can_skip_std_items && skipped_std_pub_digests.contains_key(&pid) {
+            continue;
+        }
         user_pkg_sig_acc.ensure_pkg(pid);
         pub_iface_acc.ensure_pkg(pid);
     }
@@ -203,6 +229,9 @@ pub(crate) fn compute_fn_env_index(
     for (_item_idx, item) in prog.items.iter().enumerate() {
         let item_fid = item_file_id(item) as usize;
         let item_pkg_id = prog.file_packages.get(item_fid).copied().unwrap_or(0);
+        if can_skip_std_items && skipped_std_pub_digests.contains_key(&item_pkg_id) {
+            continue;
+        }
         let item_file_key = fid_canon
             .get(item_fid)
             .map(|s| s.as_str())
@@ -211,7 +240,11 @@ pub(crate) fn compute_fn_env_index(
             .get(&item_pkg_id)
             .map(|s| s.as_str())
             .unwrap_or("<unknown>");
-        let item_std_rel = fid_std_rel.get(item_fid).and_then(|o| o.clone());
+        let item_std_rel = if need_std_keys {
+            fid_std_rel.get(item_fid).and_then(|o| o.clone())
+        } else {
+            None
+        };
         let item_std_pkg = item_std_rel.as_ref().map(|rel| {
             prog.file_packages
                 .get(item_fid)
@@ -244,7 +277,9 @@ pub(crate) fn compute_fn_env_index(
                     f.attrs,
                     fn_modifies.get(&f.name)
                 );
-                write_span_agnostic_debug(&mut w, &sig);
+                if !skip_base_env {
+                    write_span_agnostic_debug(&mut w, &sig);
+                }
                 user_pkg_sig_acc.push_entry(
                     item_pkg_id,
                     format!("{}:fn:{}", item_file_key, f.name),
@@ -269,7 +304,9 @@ pub(crate) fn compute_fn_env_index(
                         }
                         if !effective_pure {
                             let inf_ens = format!("fn_inferred_ens:{}:{:?}\n", f.name, af.ensures);
-                            write_span_agnostic_debug(&mut w, &inf_ens);
+                            if !skip_base_env {
+                                write_span_agnostic_debug(&mut w, &inf_ens);
+                            }
                             user_pkg_sig_acc.push_entry(
                                 item_pkg_id,
                                 format!("{}:fn_ens:{}", item_file_key, f.name),
@@ -375,7 +412,9 @@ pub(crate) fn compute_fn_env_index(
                     imp.attrs,
                     item_file_key
                 );
-                write_span_agnostic_debug(&mut w, &hdr);
+                if !skip_base_env {
+                    write_span_agnostic_debug(&mut w, &hdr);
+                }
                 let impl_head = match &imp.target_ty {
                     TypeExpr::Named { name, .. } => name.as_str(),
                     _ => "",
@@ -425,7 +464,9 @@ pub(crate) fn compute_fn_env_index(
                         m.attrs,
                         fn_modifies.get(&mod_key)
                     );
-                    write_span_agnostic_debug(&mut w, &msig);
+                    if !skip_base_env {
+                        write_span_agnostic_debug(&mut w, &msig);
+                    }
                     user_pkg_sig_acc.push_entry(
                         item_pkg_id,
                         format!(
@@ -538,9 +579,13 @@ pub(crate) fn compute_fn_env_index(
             other => {
                 let mut irefs = BTreeSet::new();
                 collect_refs_item(other, &mut irefs);
-                global_pure_roots.extend(irefs.iter().cloned());
+                if !skip_base_env {
+                    global_pure_roots.extend(irefs.iter().cloned());
+                }
                 let decl_str = format!("decl:{:?}\n", other);
-                write_span_agnostic_debug(&mut w, &decl_str);
+                if !skip_base_env {
+                    write_span_agnostic_debug(&mut w, &decl_str);
+                }
                 let is_pub_vis = crate::pkg_digest::item_is_pub_visible(other);
                 let d_idx = per_rel_decl_idx.entry(item_file_key.to_string()).or_insert(0);
                 let cur_d = *d_idx;
@@ -580,14 +625,16 @@ pub(crate) fn compute_fn_env_index(
 
     // Any `pure fn` transitively referenced from a TypeAlias/Record/Const/Interface/Enum decl
     // can influence type checking globally, so fold its transitive closure into `base_env_hash`.
-    let global_deps = crate::pkg_digest::collect_transitive_pure_hashes_scoped(
-        &global_pure_roots,
-        &pure_by_sym,
-        &fn_sig_refs,
-        None,
-    );
-    for (cid, bh) in global_deps {
-        let _ = writeln!(w, "global_pure:{}:{}", cid, bh);
+    if !skip_base_env {
+        let global_deps = crate::pkg_digest::collect_transitive_pure_hashes_scoped(
+            &global_pure_roots,
+            &pure_by_sym,
+            &fn_sig_refs,
+            None,
+        );
+        for (cid, bh) in global_deps {
+            let _ = writeln!(w, "global_pure:{}:{}", cid, bh);
+        }
     }
 
     let mut std_pkg_sig_hashes: BTreeMap<String, String> = BTreeMap::new();
@@ -601,21 +648,27 @@ pub(crate) fn compute_fn_env_index(
         }
         std_pkg_sig_hashes.insert(pdir, sw.finish_hex());
     }
-    let user_pkg_sig_hashes = user_pkg_sig_acc.finish(
+    let mut user_pkg_sig_hashes = user_pkg_sig_acc.finish(
         &pkg_id_to_canon,
         &user_pkg_deps,
         &pure_by_sym,
         &fn_sig_refs,
     );
-    let user_pkg_pub_interface_hashes = pub_iface_acc.finish(
+    let mut user_pkg_pub_interface_hashes = pub_iface_acc.finish(
         &pkg_id_to_canon,
         &user_pkg_deps,
         &pure_by_sym,
         &fn_sig_refs,
     );
+    if can_skip_std_items {
+        for (&pid, pub_d) in skipped_std_pub_digests {
+            user_pkg_sig_hashes.insert(pid, format!("std_meta_skip:{}", pub_d));
+            user_pkg_pub_interface_hashes.insert(pid, format!("std_meta_pub:{}", pub_d));
+        }
+    }
 
     FnEnvIndex {
-        base_env_hash: w.finish_hex(),
+        base_env_hash: if skip_base_env { String::new() } else { w.finish_hex() },
         pure_by_sym,
         fn_sig_refs,
         std_pkg_sig_hashes,

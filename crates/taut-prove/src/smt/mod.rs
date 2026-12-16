@@ -942,6 +942,7 @@ mod query;
 mod real_abs;
 mod shrink;
 mod slice;
+pub mod spacer_chc;
 mod vacuity;
 mod z3_driver;
 

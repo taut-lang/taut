@@ -1141,6 +1141,11 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program) -> PkgMetaPlan {
     } else {
         None
     };
+    let bundled_std_bundle: Option<
+        Result<Option<std::sync::Arc<crate::std_meta_bundle::StdMetaBundle>>, String>,
+    > = bundled_std_meta
+        .as_deref()
+        .map(|d| crate::std_meta_bundle::load_std_meta_bundle_cached(d, &target_fp));
 
     // Parallel Step A: compute each package's `source_digest` (raw file bytes) and load + SHA-256
     // verify its `.tautmeta` file in parallel. Does NOT run `compute_program_fn_modifies` or
@@ -1175,9 +1180,14 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program) -> PkgMetaPlan {
             let is_real_std =
                 pkg_is_std.get(&pid).copied().unwrap_or(false) && !synthetic_pids.contains(&pid);
             match load_pkg_meta_by_key(&cache_dir, pkey) {
-                Ok(None) if is_real_std => match bundled_std_meta.as_deref() {
-                    Some(std_dir) => crate::pkg_meta::load_pkg_meta_by_key_readonly(std_dir, pkey),
-                    None => Ok(None),
+                Ok(None) if is_real_std => match (&bundled_std_bundle, bundled_std_meta.as_deref())
+                {
+                    (Some(Ok(Some(bundle))), _) => bundle.get_pkg_meta(pkey),
+                    (Some(Err(err)), _) => Err(err.clone()),
+                    (_, Some(std_dir)) => {
+                        crate::pkg_meta::load_pkg_meta_by_key_readonly(std_dir, pkey)
+                    }
+                    _ => Ok(None),
                 },
                 other => other,
             }

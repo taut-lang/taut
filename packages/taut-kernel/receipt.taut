@@ -610,6 +610,8 @@ impl ReceiptAuditor {
                 if rule == "smt_cert_integrity" { return self.audit_rule_smt_integrity(step) }
                 if rule == "interval_contains" { return self.audit_rule_interval_contains(step) }
                 if rule == "interval_add" { return self.audit_rule_interval_add(step) }
+                if rule == "congruence_add" { return self.audit_rule_congruence_add(step) }
+                if rule == "linear_combination" { return self.audit_rule_linear_combination(step) }
                 if rule == "bounds_index_safe" { return self.audit_rule_bounds_index_safe(step) }
                 if rule == "octagon_triangle" { return self.audit_rule_octagon_triangle(step) }
                 if rule == "induction_termination" { return self.audit_rule_induction_term(step) }
@@ -626,6 +628,8 @@ impl ReceiptAuditor {
         match step.get("SmtCertIntegrity") { Some(body) => { return self.audit_rule_smt_integrity(body) } None => {} }
         match step.get("IntervalContains") { Some(body) => { return self.audit_rule_interval_contains(body) } None => {} }
         match step.get("IntervalAdd") { Some(body) => { return self.audit_rule_interval_add(body) } None => {} }
+        match step.get("CongruenceAdd") { Some(body) => { return self.audit_rule_congruence_add(body) } None => {} }
+        match step.get("LinearCombination") { Some(body) => { return self.audit_rule_linear_combination(body) } None => {} }
         match step.get("BoundsIndexSafe") { Some(body) => { return self.audit_rule_bounds_index_safe(body) } None => {} }
         match step.get("OctagonTriangle") { Some(body) => { return self.audit_rule_octagon_triangle(body) } None => {} }
         match step.get("InductionTermination") { Some(body) => { return self.audit_rule_induction_term(body) } None => {} }
@@ -661,6 +665,123 @@ impl ReceiptAuditor {
         let ok_hi = match I64Math.checked_add(a_hi, b_hi) { Some(v) => v == s_hi None => false }
         if !ok_lo || !ok_hi {
             return CheckResult.rejected(ArithmeticOverflow, "IntervalAdd sum mismatch or overflow")
+        }
+        CheckResult.verified(1)
+    }
+
+    pure fn bi_rem_euclid(a bi.BigInt, m bi.BigInt) bi.BigInt {
+        match a.div_rem(m) {
+            Ok((_, r)) => {
+                if r.cmp(bi.BigInt.zero()) < 0 { r.add(m) } else { r }
+            }
+            Err(_) => bi.BigInt.zero()
+        }
+    }
+
+    pure fn audit_rule_congruence_add(self, body json.JsonValue) CheckResult {
+        let m = match get_req_bigint(body, "modulus") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let r1 = match get_req_bigint(body, "r1") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let r2 = match get_req_bigint(body, "r2") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let r_out = match get_req_bigint(body, "r_out") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let div_lo = match get_opt_bigint(body, "dividend_lo") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let div_hi = match get_opt_bigint(body, "dividend_hi") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+
+        let zero = bi.BigInt.zero()
+        let one = bi.BigInt.one()
+        if m.cmp(zero) <= 0 {
+            return CheckResult.rejected(InvalidFormat, "CongruenceAdd non-positive modulus")
+        }
+        if r_out.cmp(m.neg()) <= 0 || r_out.cmp(m) >= 0 {
+            return CheckResult.rejected(BitvectorWrap, "CongruenceAdd remainder out of range")
+        }
+        match (div_lo, div_hi) {
+            (Some(lo), Some(hi)) => {
+                if lo.cmp(hi) > 0 {
+                    return CheckResult.rejected(BitvectorWrap, "CongruenceAdd inverted dividend bounds")
+                }
+            }
+            _ => {}
+        }
+        if r_out.cmp(zero) > 0 {
+            match div_lo {
+                Some(lo) => {
+                    if lo.cmp(zero) < 0 {
+                        return CheckResult.rejected(BitvectorWrap, "CongruenceAdd positive remainder requires dividend_lo >= 0")
+                    }
+                }
+                None => {
+                    return CheckResult.rejected(BitvectorWrap, "CongruenceAdd positive remainder requires dividend_lo >= 0")
+                }
+            }
+        }
+        if r_out.cmp(zero) < 0 {
+            match div_hi {
+                Some(hi) => {
+                    if hi.cmp(zero) > 0 {
+                        return CheckResult.rejected(BitvectorWrap, "CongruenceAdd negative remainder requires dividend_hi <= 0")
+                    }
+                }
+                None => {
+                    return CheckResult.rejected(BitvectorWrap, "CongruenceAdd negative remainder requires dividend_hi <= 0")
+                }
+            }
+        }
+        let sum_rem = ReceiptAuditor.bi_rem_euclid(r1.add(r2), m)
+        let out_rem = ReceiptAuditor.bi_rem_euclid(r_out, m)
+        match (div_lo, div_hi) {
+            (Some(lo), Some(hi)) => {
+                if lo.cmp(hi) == 0 {
+                    let exact_rem = match lo.div_rem(m) {
+                        Ok((_, rem)) => rem
+                        Err(_) => { return CheckResult.rejected(ArithmeticOverflow, "CongruenceAdd div_rem failed") }
+                    }
+                    if exact_rem.cmp(r_out) != 0 || sum_rem.cmp(out_rem) != 0 {
+                        return CheckResult.rejected(DiseqNotContradicted, "CongruenceAdd exact dividend mismatch")
+                    }
+                    return CheckResult.verified(1)
+                }
+            }
+            _ => {}
+        }
+        if m.cmp(one) == 0 && r_out.cmp(zero) == 0 {
+            return CheckResult.verified(1)
+        }
+        if ReceiptAuditor.bi_rem_euclid(r1, m).is_zero() || ReceiptAuditor.bi_rem_euclid(r2, m).is_zero() {
+            return CheckResult.rejected(DiseqNotContradicted, "CongruenceAdd circular placeholder rejected")
+        }
+        if sum_rem.cmp(out_rem) != 0 {
+            return CheckResult.rejected(DiseqNotContradicted, "CongruenceAdd modular sum mismatch")
+        }
+        CheckResult.verified(1)
+    }
+
+    pure fn audit_rule_linear_combination(self, body json.JsonValue) CheckResult {
+        let cs_val = match body.get("coeffs") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "LinearCombination missing coeffs") } }
+        let vs_val = match body.get("lhs_vals") { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "LinearCombination missing lhs_vals") } }
+        let rhs = match get_req_bigint(body, "rhs_bound") { Ok(v) => v Err(e) => { return CheckResult.rejected(e.code, e.detail) } }
+        let cmp = match body.get_str("cmp") { Some(s) => s None => { return CheckResult.rejected(InvalidFormat, "LinearCombination missing cmp") } }
+        let cs = match json_as_array(cs_val) { Some(a) => a None => { return CheckResult.rejected(InvalidFormat, "LinearCombination coeffs not array") } }
+        let vs = match json_as_array(vs_val) { Some(a) => a None => { return CheckResult.rejected(InvalidFormat, "LinearCombination lhs_vals not array") } }
+        if cs.len() == 0 || cs.len() != vs.len() {
+            return CheckResult.rejected(InvalidFormat, "LinearCombination empty or mismatched arrays")
+        }
+        var acc = bi.BigInt.zero()
+        var i = 0
+        while i < cs.len() {
+            let c = match parse_json_bigint(cs[i]) { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "LinearCombination non-int coeff") } }
+            let v = match parse_json_bigint(vs[i]) { Some(v) => v None => { return CheckResult.rejected(InvalidFormat, "LinearCombination non-int val") } }
+            acc = acc.add(c.mul(v))
+            i = step_inc(i)
+        }
+        let c = acc.cmp(rhs)
+        let ok = if cmp == "le" { c <= 0 }
+        else if cmp == "lt" { c < 0 }
+        else if cmp == "eq" { c == 0 }
+        else if cmp == "ge" { c >= 0 }
+        else if cmp == "gt" { c > 0 }
+        else { false }
+        if !ok {
+            return CheckResult.rejected(RhsNonNegative, "LinearCombination failed comparison")
         }
         CheckResult.verified(1)
     }

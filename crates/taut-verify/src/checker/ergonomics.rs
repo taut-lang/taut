@@ -1660,15 +1660,13 @@ impl CheckerCtx {
         for (ob_label, goal_expr, ob_span) in obligations {
             match local_env.check_predicate(&goal_expr, None) {
                 L0Result::Proved => {
-                    if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                    self.audit_l0_predicate_kernel(
                         &goal_expr,
                         None,
                         &local_env,
                         &local_premises,
                         &ob_label,
-                    ) {
-                        self.record_farkas_audit(label, rule);
-                    }
+                    );
                     self.acc.proofs.push(ProofRecord {
                         obligation: ob_label,
                         tier: ProofTier::L0Fast,

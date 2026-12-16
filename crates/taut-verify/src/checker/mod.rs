@@ -37,6 +37,7 @@ mod helpers_idents;
 mod helpers_loops;
 mod helpers_loops_analysis;
 mod helpers_loops_houdini;
+mod helpers_loops_spacer;
 mod layer3;
 mod lean_bridge;
 mod modifies;
@@ -522,6 +523,26 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
             let mut hit_pub_ens: BTreeMap<(u32, String), Vec<Expr>> = BTreeMap::new();
             for &pid in &plan.topo_order {
                 if let Some((meta, reanchored, reanchored_warnings)) = plan.cached_hits.remove(&pid) {
+                    let mut saw_file = false;
+                    let mut all_std_files = true;
+                    for (fid, &fpid) in program.file_packages.iter().enumerate() {
+                        if fpid == pid {
+                            saw_file = true;
+                            if program
+                                .source_files
+                                .get(fid)
+                                .is_none_or(|p| crate::db::canonical_std_rel_path(p).is_none())
+                            {
+                                all_std_files = false;
+                                break;
+                            }
+                        }
+                    }
+                    if saw_file && all_std_files && !meta.public_interface_digest.is_empty() {
+                        ctx.acc
+                            .skipped_std_pub_digests
+                            .insert(pid, meta.public_interface_digest.clone());
+                    }
                     ctx.acc.proofs.extend(reanchored);
                     ctx.acc.warnings.extend(reanchored_warnings);
                     ctx.acc.meta_replayed_bounds_elided += meta.proof_summary.bounds_checks_elided;

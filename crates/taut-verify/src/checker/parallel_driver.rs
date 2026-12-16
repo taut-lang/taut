@@ -750,7 +750,23 @@ impl CheckerCtx {
         let use_fn_cache =
             has_work && !recording && !bypass_fn_cache && !crate::db::fn_mem_cache_disabled();
         let env_index = if use_fn_cache {
-            Some(crate::db::compute_fn_env_index(program, &self.defs.all_fns))
+            let need_std_keys = phase1_items
+                .iter()
+                .copied()
+                .chain(phase2_by_pkg.values().flat_map(|v| v.iter().copied()))
+                .any(|it| {
+                    let fid = crate::db::item_file_id(it) as usize;
+                    program
+                        .source_files
+                        .get(fid)
+                        .is_some_and(|p| crate::db::canonical_std_rel_path(p).is_some())
+                });
+            Some(crate::db::compute_fn_env_index_with_opts(
+                program,
+                &self.defs.all_fns,
+                &self.acc.skipped_std_pub_digests,
+                need_std_keys,
+            ))
         } else {
             None
         };

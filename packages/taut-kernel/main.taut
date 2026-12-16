@@ -119,6 +119,40 @@ impl KernelCli {
             Ok(_) => { return Err(KernelErr.new(PropLargeElim, "self-test forged Or.rec large elim accepted")) }
             Err(_) => {}
         }
+        // DEF-160: Reject large elimination from a 1-ctor `Prop` inductive whose non-Prop field
+        // only appears under a non-injective function `f x` in the return index!
+        let nat_t = dk.terms.mk_ind("Nat", [])
+        let f_ty = dk.terms.mk_pi("x", nat_t, nat_t)
+        match dk.add_axiom("def160_f", [], f_ty) {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        let prop_t = dk.terms.mk_sort(LevelId.from(0))
+        let bad_ind_ty = dk.terms.mk_pi("n", nat_t, prop_t)
+        let f_c = dk.terms.mk_c("def160_f")
+        let bv0 = dk.terms.mk_bvar(0)
+        let f_x = dk.terms.mk_app(f_c, bv0)
+        let bad_head = dk.terms.mk_ind("Def160Bad", [])
+        let bad_ret = dk.terms.mk_app(bad_head, f_x)
+        let bad_ctor_ty = dk.terms.mk_pi("x", nat_t, bad_ret)
+        match DepIndVerifier.add_inductive(
+            dk,
+            DepIndInput {
+                name = "Def160Bad",
+                level_params = [],
+                num_params = 0,
+                ty = bad_ind_ty,
+                ctors = [DepCtorInput { name = "Def160Bad.mk", ty = bad_ctor_ty }],
+            }
+        ) {
+            Err(e) => { return Err(e) }
+            Ok(_) => {}
+        }
+        let bad_rec = dk.terms.mk_rec("Def160Bad.rec", [one_lv])
+        match dk.infer_type(LocalCtx.new(), bad_rec, fuel) {
+            Ok(_) => { return Err(KernelErr.new(PropLargeElim, "self-test DEF-160 non-injective Prop large elim accepted")) }
+            Err(_) => {}
+        }
         passed = step_inc(passed)
 
         // 5. Canonical signed receipt audit + tamper rejection

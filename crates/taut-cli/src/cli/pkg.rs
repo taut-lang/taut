@@ -259,11 +259,9 @@ fn count_std_fn_cache_files(verify_dir: &Path) -> usize {
         {
             if let Ok(sub) = fs::read_dir(&p) {
                 for fent in sub.flatten() {
-                    if fent
-                        .file_name()
-                        .to_str()
-                        .is_some_and(|n| n.starts_with("std_") && n.ends_with(".json"))
-                    {
+                    if fent.file_name().to_str().is_some_and(|n| {
+                        n.starts_with("std_") && (n.ends_with(".bin") || n.ends_with(".json"))
+                    }) {
                         count += 1;
                     }
                 }

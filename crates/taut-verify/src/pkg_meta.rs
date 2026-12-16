@@ -25,8 +25,8 @@ use taut_syntax::layout::{
     has_codegen_used_attr, has_packed_attr, has_thread_local_type_attr, is_c_layout_attrs,
 };
 
-pub const PKG_META_FORMAT_VERSION: u32 = 3;
-pub const PKG_META_MAGIC: &[u8; 10] = b"TAUTMETA\x00\x03";
+pub const PKG_META_FORMAT_VERSION: u32 = 4;
+pub const PKG_META_MAGIC: &[u8; 10] = b"TAUTMETA\x00\x04";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportedFieldMeta {
@@ -803,13 +803,13 @@ pub(crate) fn build_pkg_meta_for_scope(
 }
 
 /// Encodes a `PackageMetaSummary` into the compact SHA-256-sealed binary `.tautmeta` envelope:
-///   `[0..10]`  : magic `b"TAUTMETA\x00\x01"`
+///   `[0..10]`  : magic `b"TAUTMETA\x00\x04"`
 ///   `[10..42]` : 32-byte raw SHA-256 digest of payload bytes
 ///   `[42..46]` : little-endian u32 payload byte length
-///   `[46..]`   : compact UTF-8 JSON payload
+///   `[46..]`   : compact deterministic binary payload (`bin_codec`)
 pub fn encode_pkg_meta(meta: &PackageMetaSummary) -> Result<Vec<u8>, String> {
-    let payload =
-        serde_json::to_vec(meta).map_err(|e| format!("failed to serialize `.tautmeta`: {}", e))?;
+    let payload = crate::bin_codec::to_vec(meta)
+        .map_err(|e| format!("failed to serialize `.tautmeta`: {}", e))?;
     let payload_len = u32::try_from(payload.len())
         .map_err(|_| "`.tautmeta` payload exceeds 4 GiB limit".to_string())?;
     let digest = Sha256::digest(&payload);
@@ -855,8 +855,8 @@ pub fn decode_pkg_meta_verified(bytes: &[u8]) -> Result<PackageMetaSummary, Stri
             sha256_hex(payload)
         ));
     }
-    let meta: PackageMetaSummary = serde_json::from_slice(payload)
-        .map_err(|e| format!("invalid `.tautmeta` payload JSON: {}", e))?;
+    let meta: PackageMetaSummary = crate::bin_codec::from_slice(payload)
+        .map_err(|e| format!("invalid `.tautmeta` binary payload: {}", e))?;
     if meta.format_version != PKG_META_FORMAT_VERSION {
         return Err(format!(
             "unsupported `.tautmeta` format version {} (expected {})",
