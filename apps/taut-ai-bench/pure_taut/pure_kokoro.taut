@@ -1048,11 +1048,14 @@ fn kokoro_run_duration(
 ) (tensor_nn.GpuTensor, tensor_nn.GpuTensor) {
     let t_txt = d_en.d0
     let d0 = kokoro_concat_s(ctx, d_en, s_style)
-    let a0 = pred.dur_aln0.forward_style(ctx, pred.dur_lstm0.forward(ctx, d0), s_style)
+    let h0 = pred.dur_lstm0.forward(ctx, d0)
+    let a0 = pred.dur_aln0.forward_style(ctx, h0, s_style)
     let d1 = kokoro_concat_s(ctx, a0, s_style)
-    let a1 = pred.dur_aln1.forward_style(ctx, pred.dur_lstm1.forward(ctx, d1), s_style)
+    let h1 = pred.dur_lstm1.forward(ctx, d1)
+    let a1 = pred.dur_aln1.forward_style(ctx, h1, s_style)
     let d2 = kokoro_concat_s(ctx, a1, s_style)
-    let a2 = pred.dur_aln2.forward_style(ctx, pred.dur_lstm2.forward(ctx, d2), s_style)
+    let h2 = pred.dur_lstm2.forward(ctx, d2)
+    let a2 = pred.dur_aln2.forward_style(ctx, h2, s_style)
     let d_out = kokoro_concat_s(ctx, a2, s_style)
     let x_dur = pred.pred_lstm.forward(ctx, d_out)
     let dur_logits = pred.dur_proj.forward(ctx, x_dur)
@@ -1083,8 +1086,14 @@ fn kokoro_run_f0n(
     s_style tensor_nn.GpuTensor,
 ) (tensor_nn.GpuTensor, tensor_nn.GpuTensor) {
     let sx = pred.pred_shared.forward(ctx, en)
-    let f0 = pred.f0_proj.forward(ctx, pred.f0_blk2.forward_style(ctx, pred.f0_blk1.forward_style(ctx, pred.f0_blk0.forward_style(ctx, sx, s_style), s_style), s_style))
-    let np = pred.n_proj.forward(ctx, pred.n_blk2.forward_style(ctx, pred.n_blk1.forward_style(ctx, pred.n_blk0.forward_style(ctx, sx, s_style), s_style), s_style))
+    let f0_0 = pred.f0_blk0.forward_style(ctx, sx, s_style)
+    let f0_1 = pred.f0_blk1.forward_style(ctx, f0_0, s_style)
+    let f0_2 = pred.f0_blk2.forward_style(ctx, f0_1, s_style)
+    let f0 = pred.f0_proj.forward(ctx, f0_2)
+    let np_0 = pred.n_blk0.forward_style(ctx, sx, s_style)
+    let np_1 = pred.n_blk1.forward_style(ctx, np_0, s_style)
+    let np_2 = pred.n_blk2.forward_style(ctx, np_1, s_style)
+    let np = pred.n_proj.forward(ctx, np_2)
     (f0, np)
 }
 
@@ -1153,7 +1162,8 @@ fn kokoro_run_gen_stage0(
         gx=ceil_div(dec_out.numel(), 256), tx=256,
     )
     let x_up0 = gen.ups0.forward_up(ctx, dec_out)
-    let ns0 = gen.noise_res0.forward_style(ctx, gen.noise_conv0.forward(ctx, har), s_dec, force_fp32_conv)
+    let nc0 = gen.noise_conv0.forward(ctx, har)
+    let ns0 = gen.noise_res0.forward_style(ctx, nc0, s_dec, force_fp32_conv)
     gpu_dispatch(ctx.pipes.add_vec,
         b0=x_up0.buf, o0=x_up0.off, b1=ns0.buf, o1=ns0.off, b2=x_up0.buf, o2=x_up0.off,
         p0=t_s0 * 256,
@@ -1198,7 +1208,8 @@ fn kokoro_run_gen_stage1(
     )
     ctx.arena.rewind(m_up1)
     let m_ns = ctx.arena.mark()
-    let ns1 = gen.noise_res1.forward_style(ctx, gen.noise_conv1.forward(ctx, har), s_dec, force_fp32_conv)
+    let nc1 = gen.noise_conv1.forward(ctx, har)
+    let ns1 = gen.noise_res1.forward_style(ctx, nc1, s_dec, force_fp32_conv)
     gpu_dispatch(ctx.pipes.add_vec,
         b0=x_up1.buf, o0=x_up1.off, b1=ns1.buf, o1=ns1.off, b2=x_up1.buf, o2=x_up1.off,
         p0=t_stft * 128,

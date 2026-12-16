@@ -550,6 +550,7 @@ impl CheckerCtx {
                 }
             }
         }
+        self.check_nested_inout_exclusivity(label, recv, args);
         let req_arg_map: BTreeMap<String, Expr> = param_arg_map
             .iter()
             .map(|(k, v)| (k.clone(), self.replace_call_ret_syms(v)))
@@ -1012,6 +1013,7 @@ impl CheckerCtx {
                 }
             }
         }
+        self.check_nested_inout_exclusivity(fname, None, args);
         let req_arg_map: BTreeMap<String, Expr> = param_arg_map
             .iter()
             .map(|(k, v)| (k.clone(), self.replace_call_ret_syms(v)))
@@ -1115,6 +1117,7 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         span: Span,
     ) {
+        self.check_nested_inout_exclusivity(label, None, args);
         if args.len() != expected_params.len() {
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0202".into(),

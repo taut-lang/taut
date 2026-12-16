@@ -1777,6 +1777,29 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
+                if let Some(tp) = extract_access_path(target) {
+                    let mut nested_muts = Vec::new();
+                    let empty_shadowed = BTreeSet::new();
+                    self.collect_nested_inout_mutations_expr(index, &empty_shadowed, &mut nested_muts);
+                    for (mp, mspan, mdesc) in nested_muts {
+                        if access_paths_overlap(&tp, &mp) {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0820".into(),
+                                message: format!(
+                                    "Law of Exclusivity violation in index expression: index mutates `{}` via {} while `{}` is borrowed",
+                                    mp.join("."),
+                                    mdesc,
+                                    tp.join(".")
+                                ),
+                                span: mspan,
+                                notes: vec![
+                                    "evaluate the mutating index expression into a separate `let` binding before indexing".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                    }
+                }
                 let raw_tty = self.infer_expr_type(target, var_types);
                 self.record_semantic_expr_end_type(target.span, &raw_tty);
                 let tty = self.resolve_base_type(&raw_tty);
