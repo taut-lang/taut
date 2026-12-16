@@ -279,12 +279,13 @@ pub fn extract_trust_cone_raw(
         if !is_in_scope(prog, p.span.file_id, opts) {
             continue;
         }
-        if p.obligation.starts_with("Lean4 certified") {
+        if p.tier == ProofTier::Lean4Verified || p.obligation.starts_with("Lean4 certified") {
             lean4_certified += 1;
         } else {
             match p.tier {
                 ProofTier::L0Fast => l0_fast_count += 1,
                 ProofTier::L1Smt => l1_smt_count += 1,
+                ProofTier::Lean4Verified => lean4_certified += 1,
             }
         }
     }

@@ -123,6 +123,16 @@ impl LspServer {
                             && p.tier == ProofTier::L1Smt
                     })
                     .count();
+                let fn_lean4 = rep
+                    .proofs
+                    .iter()
+                    .filter(|p| {
+                        span_in_active_file(p.span.file_id)
+                            && p.span.start >= fn_start
+                            && p.span.start <= fn_end
+                            && p.tier == ProofTier::Lean4Verified
+                    })
+                    .count();
                 let fn_bounds = rep.mir.proved_safe_indices.count_in_span_range(
                     &rep.mir.node_spans,
                     analyzed.active_file_id,
@@ -138,10 +148,13 @@ impl LspServer {
                 let is_fip = rep.mir.fip_verified_fns.contains(fn_key);
                 let has_farkas =
                     (fn_bounds > 0 || fn_no_ov > 0) && rep.summary.farkas_kernel_audited > 0;
-                if fn_l0 + fn_l1 + fn_bounds + fn_no_ov > 0 || is_fip {
+                if fn_l0 + fn_l1 + fn_lean4 + fn_bounds + fn_no_ov > 0 || is_fip {
                     let mut parts = Vec::new();
                     if fn_l0 + fn_l1 > 0 {
                         parts.push(format!("✓ {} L0 / {} Z3", fn_l0, fn_l1));
+                    }
+                    if fn_lean4 > 0 {
+                        parts.push(format!("✓ {} Lean4", fn_lean4));
                     }
                     if fn_bounds > 0 {
                         parts.push(format!("⚡ {} bounds", fn_bounds));
@@ -301,6 +314,7 @@ impl LspServer {
                 }
                 let mut l0_count = 0usize;
                 let mut l1_count = 0usize;
+                let mut lean4_count = 0usize;
                 for p in &rep.proofs {
                     if p.span.file_id == active_fid
                         && p.span.start >= fn_start
@@ -309,10 +323,11 @@ impl LspServer {
                         match p.tier {
                             ProofTier::L0Fast => l0_count += 1,
                             ProofTier::L1Smt => l1_count += 1,
+                            ProofTier::Lean4Verified => lean4_count += 1,
                         }
                     }
                 }
-                let proof_count = l0_count + l1_count;
+                let proof_count = l0_count + l1_count + lean4_count;
                 let bounds_elided = rep.mir.proved_safe_indices.count_in_span_range(
                     &rep.mir.node_spans,
                     active_fid,
@@ -327,12 +342,18 @@ impl LspServer {
                 );
                 let mut badges = Vec::new();
                 if proof_count > 0 {
+                    let lean_part = if lean4_count > 0 {
+                        format!(", Lean4:{}", lean4_count)
+                    } else {
+                        String::new()
+                    };
                     badges.push(format!(
-                        "✓ {} proof{} (L0:{}, L1:{})",
+                        "✓ {} proof{} (L0:{}, L1:{}{})",
                         proof_count,
                         if proof_count == 1 { "" } else { "s" },
                         l0_count,
-                        l1_count
+                        l1_count,
+                        lean_part
                     ));
                 }
                 if bounds_elided > 0 {

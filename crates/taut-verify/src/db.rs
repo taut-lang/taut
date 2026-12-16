@@ -375,33 +375,42 @@ pub fn program_fn_body_hashes(prog: &Program) -> BTreeMap<String, String> {
     out
 }
 
-/// Computes a full structural hash of a parsed `Program` (exhaustive AST + metadata)
-/// in a single zero-allocation streaming pass directly into SHA-256.
+/// Hashes external `@verify.lean(...)` and `.lean`-targeting `@verify.pin(...)` inputs
+/// (resolved `.lean` proof bytes, `.taut/lean4_receipt.json` bytes, and referenced `TautSpecDefs.lean`
+/// bytes) into all verification caches (`verify_v*`, `fn_v*`, `.tautmeta`) so editing any Lean 4
+/// file or receipt IMMEDIATELY invalidates warm caches!
 pub(crate) fn hash_verify_lean_inputs_for_fn(f: &FnDecl, prog: &Program, w: &mut Sha256FmtWriter) {
-    if !taut_prove::lean4::has_verify_lean_attr(f) {
+    let spec_opt = if taut_prove::lean4::has_verify_lean_attr(f) {
+        taut_prove::lean4::parse_verify_lean_attr(f).ok().flatten()
+    } else {
+        taut_prove::lean4::parse_verify_pin_lean_spec(f)
+    };
+    let Some(spec) = spec_opt else {
         return;
-    }
+    };
     let _ = writeln!(w, "lean_ver:{}", taut_prove::lean4::lean_version_tag());
-    if let Ok(Some(spec)) = taut_prove::lean4::parse_verify_lean_attr(f) {
-        match spec {
-            taut_prove::lean4::VerifyLeanSpec::Inline { tactic, .. } => {
-                let _ = writeln!(w, "lean_inline:{}:{}", f.name, tactic);
-            }
-            taut_prove::lean4::VerifyLeanSpec::External {
-                proof_path,
+    match spec {
+        taut_prove::lean4::VerifyLeanSpec::Inline { tactic, .. } => {
+            let _ = writeln!(w, "lean_inline:{}:{}", f.name, tactic);
+        }
+        taut_prove::lean4::VerifyLeanSpec::External {
+            proof_path,
+            theorem,
+            positional,
+            ..
+        } => {
+            let resolved =
+                taut_prove::lean4::resolve_lean_proof_path(prog, f.span.file_id, &proof_path);
+            let _ = writeln!(
+                w,
+                "lean_ext:{}:{}:{:?}:pos={}",
+                f.name,
+                resolved.display(),
                 theorem,
-                ..
-            } => {
-                let resolved =
-                    taut_prove::lean4::resolve_lean_proof_path(prog, f.span.file_id, &proof_path);
-                let _ = writeln!(
-                    w,
-                    "lean_ext:{}:{}:{:?}",
-                    f.name,
-                    resolved.display(),
-                    theorem
-                );
-                #[cfg(not(target_arch = "wasm32"))]
+                positional
+            );
+            #[cfg(not(target_arch = "wasm32"))]
+            {
                 match std::fs::read(&resolved) {
                     Ok(bytes) => {
                         w.0.update(b"lean_bytes:");
@@ -410,6 +419,60 @@ pub(crate) fn hash_verify_lean_inputs_for_fn(f: &FnDecl, prog: &Program, w: &mut
                     }
                     Err(_) => {
                         let _ = writeln!(w, "lean_missing");
+                    }
+                }
+                if let Some(receipt_path) =
+                    taut_prove::lean4::default_lean4_receipt_path(prog, f.span.file_id)
+                {
+                    match std::fs::read(&receipt_path) {
+                        Ok(rbytes) => {
+                            w.0.update(b"lean4_receipt_bytes:");
+                            w.0.update(&rbytes);
+                            w.0.update(b"\n");
+                            if let Ok(rec) = serde_json::from_slice::<taut_prove::lean4::Lean4Receipt>(&rbytes)
+                                && !rec.spec_defs_path.is_empty()
+                                && let Some(root) = taut_prove::lean4::resolve_project_root_for_file(prog, f.span.file_id)
+                            {
+                                let defs_p = {
+                                    let p = std::path::Path::new(&rec.spec_defs_path);
+                                    if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
+                                };
+                                match std::fs::read(&defs_p) {
+                                    Ok(dbytes) => {
+                                        w.0.update(b"lean4_spec_defs_bytes:");
+                                        w.0.update(&dbytes);
+                                        w.0.update(b"\n");
+                                    }
+                                    Err(_) => {
+                                        let _ = writeln!(w, "lean4_spec_defs_missing");
+                                    }
+                                }
+                                // Hash any local transitive imported `.lean` helpers referenced by receipt entries.
+                                for entry in &rec.entries {
+                                    for (imp_rel, _) in &entry.imported_lean_files {
+                                        let imp_p = {
+                                            let p = std::path::Path::new(imp_rel);
+                                            if p.is_absolute() { p.to_path_buf() } else { root.join(p) }
+                                        };
+                                        match std::fs::read(&imp_p) {
+                                            Ok(ibytes) => {
+                                                w.0.update(b"lean4_imp_bytes:");
+                                                w.0.update(imp_rel.as_bytes());
+                                                w.0.update(b":");
+                                                w.0.update(&ibytes);
+                                                w.0.update(b"\n");
+                                            }
+                                            Err(_) => {
+                                                let _ = writeln!(w, "lean4_imp_missing:{}", imp_rel);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => {
+                            let _ = writeln!(w, "lean4_receipt_missing");
+                        }
                     }
                 }
             }
@@ -567,13 +630,13 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v75";
+pub const VERIFY_CACHE_VERSION: &str = "v76";
 /// Cache format/semantics version for compact CLI summary sidecar `.taut-cache/verify_cli_summary_<ver>/<hash>.json`.
 pub const CLI_SUMMARY_CACHE_VERSION: &str = "v2";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v2";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v65";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v66";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;

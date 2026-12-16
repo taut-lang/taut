@@ -336,8 +336,8 @@ pub(super) fn attribute_hover(name: &str) -> Option<String> {
         "gpu.graph" => "```taut\n@gpu.graph\n```\n\nFused GPU kernel pipeline graph.",
         "verify.model_check" => "```taut\n@verify.model_check(name = \"...\", init = ..., events = ..., invariants = [...])\n```\n\nExhaustive Shared-MIR state-machine model check (also exportable to TLA+).",
         "verify.lemma" => "```taut\n@verify.lemma\n```\n\nZero-overhead proof lemma whose `ensures` facts are injected into callers.",
-        "verify.lean" => "```taut\n@verify.lean(proof = \"proofs/lemmas.lean\", theorem = \"fn_proved\")\n```\n\nDischarges function `ensures` contracts via the Lean 4 kernel with content-addressed incremental certification (`lean_certs`) and zero-cost reverse feedback into L0/L1-Z3.",
-        "verify.pin" => "```taut\n@verify.pin(\"proofs/lean4/Model.lean#theorem_name\")\n```\n\nPins the canonical lexer-token SHA-256 of this function to an external proof artifact audited by `taut verify-proofs --pins` (comment/whitespace invariant, fail-closed on 1-token semantic drift).",
+        "verify.lean" => "```taut\n@verify.lean(\"proofs/lean4/Model.lean#theorem_name\")\n@verify.lean(proof = \"proofs/lemmas.lean\", theorem = \"fn_proved\")\n```\n\nDischarges function `ensures` contracts via the Lean 4 kernel (`ProofTier::Lean4Verified` / `[OK:Lean4]`) with fail-closed `.taut/lean4_receipt.json` (`taut lean sync`) and zero-cost reverse feedback into L0/L1-Z3 callers.",
+        "verify.pin" => "```taut\n@verify.pin(\"proofs/lean4/Model.lean#theorem_name\")\n```\n\nPins the canonical lexer-token SHA-256 of this function to an external proof artifact audited by `taut verify-proofs --pins` and seamlessly feeds Lean 4 kernel receipts (`taut lean sync`) back into Taut's verifier (`ProofTier::Lean4Verified`).",
         "verify.gate" => "```taut\n@verify.gate\n@verify.gate(ok = VariantName | IntLit)\n@verify.gate(ok_eq = N | ok_ne = N | ok_ge = N | ok_gt = N)\n```\n\nMarks an authoritative security or capability gate authorized to mint `@linear` capability tokens (`E0823`) and satisfy `@verify.requires_gate(...)` CFG dominance checks (`E0763`, `D-72`). Returns `Bool`, `Result`, `Option`, a `@linear` capability record, or an integer/enum with an explicit positive-outcome polarity (`ok`, `ok_eq`, `ok_ne`, `ok_ge`, `ok_gt`).",
         "verify.requires_gate" => "```taut\n@verify.requires_gate(gate_fn)\n```\n\nStatically proves that every non-test production path reaching a call to this function is dominated by a verified call to `@verify.gate` function `gate_fn` (`E0763`, `D-72`).",
         "verify.checkfree" => "```taut\n@verify.checkfree\n```\n\nRequires all array/slice bounds checks to be proved away statically (`E0704`).",
@@ -635,6 +635,16 @@ pub(super) fn format_fn_hover(
                     && p.tier == ProofTier::L1Smt
             })
             .count();
+        let fn_lean4 = rep
+            .proofs
+            .iter()
+            .filter(|p| {
+                p.span.file_id == f.span.file_id
+                    && p.span.start >= fn_start
+                    && p.span.start <= fn_end
+                    && p.tier == ProofTier::Lean4Verified
+            })
+            .count();
         let fn_bounds = rep.mir.proved_safe_indices.count_in_span_range(
             &rep.mir.node_spans,
             f.span.file_id,
@@ -658,19 +668,31 @@ pub(super) fn format_fn_hover(
             "PASS (other errors in file)"
         };
 
-        if fn_l0 + fn_l1 > 0 {
+        if fn_l0 + fn_l1 + fn_lean4 > 0 {
+            let lean_part = if fn_lean4 > 0 {
+                format!(" + {} Lean4", fn_lean4)
+            } else {
+                String::new()
+            };
             out.push_str(&format!(
-                "\n\n*Verification*: {} L0-fast + {} L1-Z3 proofs checked ({})",
-                fn_l0, fn_l1, status
+                "\n\n*Verification*: {} L0-fast + {} L1-Z3{} proofs checked ({})",
+                fn_l0, fn_l1, lean_part, status
             ));
         } else {
             let mod_l0 = rep.summary.l0_fast_proofs;
             let mod_l1 = rep.summary.l1_smt_proofs;
-            if mod_l0 + mod_l1 > 0 {
+            let mod_lean = rep.summary.lean4_verified_proofs;
+            if mod_l0 + mod_l1 + mod_lean > 0 {
+                let lean_part = if mod_lean > 0 {
+                    format!(" + {} Lean4", mod_lean)
+                } else {
+                    String::new()
+                };
                 out.push_str(&format!(
-                    "\n\n*Verification*: {} L0-fast + {} L1-Z3 module proofs checked ({})",
+                    "\n\n*Verification*: {} L0-fast + {} L1-Z3{} module proofs checked ({})",
                     mod_l0,
                     mod_l1,
+                    lean_part,
                     if rep.ok { "PASS" } else { "FAIL" }
                 ));
             }

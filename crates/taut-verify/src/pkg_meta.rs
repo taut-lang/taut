@@ -236,6 +236,7 @@ impl PkgProofSummary {
         for p in proofs {
             match p.tier {
                 ProofTier::L0Fast => l0_count += 1,
+                ProofTier::Lean4Verified => lean4_count += 1,
                 ProofTier::L1Smt => {
                     if p.obligation.starts_with("Lean4 certified") {
                         lean4_count += 1;

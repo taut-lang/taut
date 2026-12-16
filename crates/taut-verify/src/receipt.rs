@@ -958,7 +958,7 @@ pub fn build_verification_receipt(
     let lean4_certified = report
         .proofs
         .iter()
-        .filter(|p| p.obligation.starts_with("Lean4 certified"))
+        .filter(|p| p.tier == ProofTier::Lean4Verified || p.obligation.starts_with("Lean4 certified"))
         .count();
     let l1_smt = report
         .proofs
@@ -1066,7 +1066,7 @@ pub fn build_verification_receipt(
                     && p.span.start >= f.span.start
                     && p.span.end <= f.span.end
                 {
-                    if p.obligation.starts_with("Lean4 certified") {
+                    if p.tier == ProofTier::Lean4Verified || p.obligation.starts_with("Lean4 certified") {
                         fn_proved_lean4 += 1;
                     } else {
                         fn_proved_z3_l0 += 1;

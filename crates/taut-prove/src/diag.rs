@@ -6,6 +6,7 @@ use taut_syntax::Span;
 pub enum ProofTier {
     L0Fast,
     L1Smt,
+    Lean4Verified,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

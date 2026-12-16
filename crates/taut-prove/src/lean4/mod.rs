@@ -21,6 +21,7 @@ mod export;
 mod loops;
 mod pkg_export;
 mod prelude;
+pub mod receipt;
 mod synth;
 mod synth_transitive;
 
@@ -1975,11 +1976,22 @@ pub use bridge::{
     LEAN4_BRIDGE_CERT_FORMAT, Lean4BridgeCert, Lean4BridgeOutcome, Lean4BridgeSpecOutput,
     Lean4FnObligationInfo, VerifyLeanSpec, compute_lean_vc_key, contains_unsound_bridge_token,
     default_taut_lean_spec_path, export_verify_lean_bridge_spec, find_workspace_root_for_file,
-    has_verify_lean_attr, is_verify_lean_attr_name, lean_version_tag,
-    module_ident_for_program_file, parse_and_validate_print_axioms, parse_verify_lean_attr,
-    program_has_verify_lean, resolve_lean_proof_path, scaffold_external_proof_file,
+    has_lean_verify_pin_attr, has_verify_lean_attr, is_verify_lean_attr_name,
+    is_verify_pin_attr_name, lean_version_tag, module_ident_for_program_file,
+    parse_and_validate_print_axioms, parse_verify_lean_attr, parse_verify_pin_lean_spec,
+    program_has_verify_lean, program_has_verify_lean_or_pin, resolve_lean_proof_path,
+    scaffold_external_proof_file, scaffold_external_proof_file_with_import,
     strip_lean_comments_and_strings, sync_workspace_taut_spec_lean, verify_fn_with_lean4_bridge,
     write_file_if_changed,
+};
+pub use receipt::{
+    LEAN4_DEFAULT_TOOLCHAIN, LEAN4_GENERATED_LAKEFILE_MARKER, LEAN4_RECEIPT_FORMAT, Lean4Receipt,
+    Lean4ReceiptEntry, Lean4ReceiptVerdict, collect_local_imported_lean_digests,
+    compute_canonical_fn_contract_sha256, compute_lean4_receipt_entry_sha256,
+    compute_lean4_receipt_sha256, default_lean4_receipt_path, ensure_lean4_project_files,
+    load_and_validate_lean4_receipt, resolve_project_root_for_file, seal_lean4_receipt,
+    seal_lean4_receipt_entry, verify_external_theorem_with_kernel,
+    verify_fn_against_lean4_receipt, write_lean4_receipt_atomic,
 };
 /// Renders a Taut `Program` into a standalone Lean 4 specification & theorem file (`TautSpec.lean`)
 /// together with a deterministic SHA-256 obligation manifest.

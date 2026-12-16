@@ -1113,7 +1113,8 @@ impl CheckerCtx {
             }
         }
 
-        let handled_by_lean = self.try_verify_fn_via_lean4(f);
+        let lean_action = self.try_verify_fn_via_lean4(f);
+        let handled_by_lean = matches!(lean_action, lean_bridge::LeanVerifyAction::Handled);
         // 5. Verify return type & refinement on final tail expression (early `Stmt::Return` paths were already checked!)
         if let Some(ret_expr) = &tail_expr {
             let is_unit_fn = match &f_canon.ret_ty {
@@ -1170,6 +1171,7 @@ impl CheckerCtx {
                 n == "verify.induct" || n == "induct" || n.ends_with(".induct")
             });
             if !handled_by_lean && !vacuous_preconditions {
+                let diag_before_ensures = self.acc.diagnostics.len();
                 for ens in &f_canon.ensures {
                     self.check_ensures_with_auto_induction(
                         &f_canon,
@@ -1189,12 +1191,31 @@ impl CheckerCtx {
                         &pre_body_adt_vars,
                     );
                 }
+                if let lean_bridge::LeanVerifyAction::FallbackAfterL0L1 {
+                    attr_span,
+                    ref proof_path,
+                    ref theorem,
+                    is_pin,
+                    ref receipt_reason,
+                } = lean_action
+                {
+                    self.finalize_lean4_fallback_failure(
+                        f,
+                        diag_before_ensures,
+                        attr_span,
+                        proof_path,
+                        theorem.as_deref(),
+                        is_pin,
+                        receipt_reason,
+                    );
+                }
             }
         } else if !saw_return && !handled_by_lean && !vacuous_preconditions {
             let has_induct_attr = f.attrs.iter().any(|a| {
                 let n = a.name.as_str();
                 n == "verify.induct" || n == "induct" || n.ends_with(".induct")
             });
+            let diag_before_ensures = self.acc.diagnostics.len();
             for ens in &f_canon.ensures {
                 self.check_ensures_with_auto_induction(
                     &f_canon,
@@ -1212,6 +1233,24 @@ impl CheckerCtx {
                     &pre_body_var_types,
                     &pre_body_mut_vars,
                     &pre_body_adt_vars,
+                );
+            }
+            if let lean_bridge::LeanVerifyAction::FallbackAfterL0L1 {
+                attr_span,
+                ref proof_path,
+                ref theorem,
+                is_pin,
+                ref receipt_reason,
+            } = lean_action
+            {
+                self.finalize_lean4_fallback_failure(
+                    f,
+                    diag_before_ensures,
+                    attr_span,
+                    proof_path,
+                    theorem.as_deref(),
+                    is_pin,
+                    receipt_reason,
                 );
             }
         }
