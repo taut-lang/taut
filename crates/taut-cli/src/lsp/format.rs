@@ -863,15 +863,27 @@ fn format_enum_hover(e: &EnumDecl) -> String {
     }
     out.push_str(&format!("enum {} {{\n", e.name));
     for v in &e.variants {
+        let w = v
+            .predicate
+            .as_ref()
+            .map(|p| format!(" where {}", expr_brief(p)))
+            .unwrap_or_default();
         if v.fields.is_empty() {
-            out.push_str(&format!("    {}\n", v.name));
+            out.push_str(&format!("    {}{}\n", v.name, w));
         } else {
             let ps: Vec<String> = v
                 .fields
                 .iter()
-                .map(|f| format!("{} {}", f.name, f.ty.display_name()))
+                .map(|f| {
+                    let vis = if f.is_pub { "pub " } else { "" };
+                    format!("{}{} {}", vis, f.name, f.ty.display_name())
+                })
                 .collect();
-            out.push_str(&format!("    {}({})\n", v.name, ps.join(", ")));
+            if v.is_named_fields() {
+                out.push_str(&format!("    {} {{ {} }}{}\n", v.name, ps.join(", "), w));
+            } else {
+                out.push_str(&format!("    {}({}){}\n", v.name, ps.join(", "), w));
+            }
         }
     }
     out.push_str("}\n```");

@@ -461,6 +461,16 @@ pub fn expr_references_ghost_field(
     }
 }
 
+/// Authoritative HIR record for a target-typed enum variant shorthand (`.Variant`,
+/// `.Variant(args)`, or `.Variant { ... }`) resolved by `taut-verify` from expected type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedDotVariant {
+    pub node_id: NodeId,
+    pub span: Span,
+    pub enum_name: String,
+    pub variant_name: String,
+}
+
 /// Typed HIR resolution side-table populated by `taut-verify` and consumed identically by
 /// `taut-lower`, `taut-mir`, `taut-llvm`, Cranelift JIT, and LSP.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -505,6 +515,14 @@ pub struct VerifiedHir {
     /// or nominal `type` conversion.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub cast_conversions: BTreeMap<NodeId, ResolvedConversion>,
+    /// Target-typed enum variant shorthands (`.Variant`, `.Variant(args)`, `.Variant { ... }`)
+    /// resolved from expected type to `(enum_name, variant_name)`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dot_variants: BTreeMap<NodeId, ResolvedDotVariant>,
+    /// Optional-chaining `__opt_chain_wrap(inner)` `Call` `NodeId` -> `true` if `inner` must be
+    /// wrapped in `Some(inner)`, `false` if `inner` is already `Option[U]` (auto-flattened).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub opt_chain_wraps: BTreeMap<NodeId, bool>,
     /// Resolved trait-impl method targets `(target_head, iface_display, method_name) -> target`
     /// for cross-file `impl XTrait for Type {}` inherent method aggregation (`D-76`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -531,6 +549,8 @@ impl VerifiedHir {
             && self.distinct_raw_nodes.is_empty()
             && self.try_error_conversions.is_empty()
             && self.cast_conversions.is_empty()
+            && self.dot_variants.is_empty()
+            && self.opt_chain_wraps.is_empty()
             && self.trait_impl_method_targets.is_empty()
             && self.comptime_type_props.is_empty()
             && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
@@ -548,6 +568,8 @@ impl VerifiedHir {
         self.distinct_raw_nodes.extend(other.distinct_raw_nodes);
         self.try_error_conversions.extend(other.try_error_conversions);
         self.cast_conversions.extend(other.cast_conversions);
+        self.dot_variants.extend(other.dot_variants);
+        self.opt_chain_wraps.extend(other.opt_chain_wraps);
         self.trait_impl_method_targets.extend(other.trait_impl_method_targets);
         self.comptime_type_props.extend(other.comptime_type_props);
         if other.ghost_plan.is_some() {
@@ -653,6 +675,22 @@ impl VerifiedHir {
                 }
             }
         }
+        for (k, v) in &self.dot_variants {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    let mut nv = v.clone();
+                    nv.node_id = nk;
+                    out.dot_variants.insert(nk, nv);
+                }
+            }
+        }
+        for (k, &v) in &self.opt_chain_wraps {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    out.opt_chain_wraps.insert(nk, v);
+                }
+            }
+        }
         for (k, v) in &self.comptime_type_props {
             if let Some(&nk) = map.get(k) {
                 if nk.is_valid() {
@@ -710,6 +748,9 @@ impl VerifiedHir {
                 out.insert(ds.file_id);
             }
         }
+        for dv in self.dot_variants.values() {
+            out.insert(dv.span.file_id);
+        }
     }
 
     /// Remaps every span and cross-file definition span's `file_id` through `map`, failing closed
@@ -756,6 +797,9 @@ impl VerifiedHir {
             if let Some(ref mut ds) = cc.method_def_span {
                 ds.file_id = map(ds.file_id)?;
             }
+        }
+        for dv in self.dot_variants.values_mut() {
+            dv.span.file_id = map(dv.span.file_id)?;
         }
         for tm in self.trait_impl_method_targets.values_mut() {
             tm.def_span.file_id = map(tm.def_span.file_id)?;
@@ -883,6 +927,24 @@ impl VerifiedHir {
             nv.node_id = nk;
             out.cast_conversions.insert(nk, nv);
         }
+        for (k, v) in &self.dot_variants {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.node_id = nk;
+            out.dot_variants.insert(nk, nv);
+        }
+        for (k, &v) in &self.opt_chain_wraps {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            out.opt_chain_wraps.insert(nk, v);
+        }
         for (k, v) in &self.comptime_type_props {
             let idx = k.0.checked_sub(1)? as usize;
             let nk = *live_ids.get(idx)?;
@@ -952,6 +1014,22 @@ impl VerifiedHir {
                     && byte_offset <= gc.span.end
             })
             .min_by_key(|gc| gc.span.end.saturating_sub(gc.span.start))
+    }
+
+    /// Look up the tightest `ResolvedDotVariant` covering `(file_id, byte_offset)` (for LSP).
+    pub fn lookup_dot_variant_at(
+        &self,
+        file_id: u32,
+        byte_offset: usize,
+    ) -> Option<&ResolvedDotVariant> {
+        self.dot_variants
+            .values()
+            .filter(|dv| {
+                dv.span.file_id == file_id
+                    && dv.span.start <= byte_offset
+                    && byte_offset <= dv.span.end
+            })
+            .min_by_key(|dv| dv.span.end.saturating_sub(dv.span.start))
     }
 }
 

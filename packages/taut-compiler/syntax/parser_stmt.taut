@@ -317,8 +317,9 @@ impl Parser {
             return Err(SyntaxError.new("E0018", "retired wildcard binding; use `discard expr` instead", kw.span))
         }
 
-        // Lookahead for `let pat = expr else { ... }`, tuple `(a, b)`, or record destructure `Rec { a, b }`
+        // Lookahead for `let pat = expr else { ... }`, tuple `(a, b)`, `.Variant`, or record destructure `Rec { a, b }`
         let is_complex_pat = nxt.is_kind(TokKind.LParen)
+            || nxt.is_kind(TokKind.Dot)
             || (nxt.is_kind(TokKind.Ident) && (self.peek_offset(1).is_kind(TokKind.LBrace) || self.peek_offset(1).is_kind(TokKind.LParen) || self.peek_offset(1).is_kind(TokKind.Dot)))
         if is_complex_pat {
             let pat = match self.parse_pattern() {

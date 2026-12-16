@@ -44,6 +44,8 @@ impl CheckerCtx {
         let prev_adt_subterms = std::mem::take(&mut self.fn_state.cur_adt_subterms);
         let prev_fn_decreases = std::mem::take(&mut self.fn_state.cur_fn_decreases);
         let prev_expr_abs_ints = std::mem::take(&mut self.fn_state.expr_abs_ints);
+        let prev_pending_dots = std::mem::take(&mut self.fn_state.cur_pending_dot_variants);
+        let prev_reported_dots = std::mem::take(&mut self.fn_state.cur_reported_dot_variants);
         self.fn_state.ssa_counter = 0;
         self.fn_state.in_unsafe = f.is_unsafe;
         self.fn_state.in_ghost = f.is_ghost;
@@ -484,8 +486,18 @@ impl CheckerCtx {
                         &None,
                         &mut def_ret,
                     );
+                    self.apply_expected_type_to_dot_variants(
+                        def,
+                        Some(&p.ty),
+                        &def_env,
+                        &def_smt_vars,
+                        &def_smt_premises,
+                        &def_var_types,
+                    );
                     let def_ty = self.infer_expr_type_expected(def, Some(&p.ty), &def_var_types);
-                    if !self.types_compatible(&p.ty, &def_ty) {
+                    if !self.is_reported_dot_variant_expr(def)
+                        && !self.types_compatible(&p.ty, &def_ty)
+                    {
                         self.acc.diagnostics.push(Diagnostic {
                             code: "E0205".into(),
                             message: format!(
@@ -1108,8 +1120,18 @@ impl CheckerCtx {
                 self.check_unused_must_use_expr(ret_expr, &f_canon.name, &var_types, ret_expr.span);
             } else if let Some(ret_ty) = &f_canon.ret_ty {
                 self.check_unqualified_variant_ambiguity(ret_expr, Some(ret_ty), &var_types);
+                self.apply_expected_type_to_dot_variants(
+                    ret_expr,
+                    Some(ret_ty),
+                    &env,
+                    &smt_int_vars,
+                    &smt_premises,
+                    &var_types,
+                );
                 let actual_ty = self.infer_expr_type_expected(ret_expr, Some(ret_ty), &var_types);
-                if !self.types_compatible(ret_ty, &actual_ty) {
+                if !self.is_reported_dot_variant_expr(ret_expr)
+                    && !self.types_compatible(ret_ty, &actual_ty)
+                {
                     self.acc.diagnostics.push(Diagnostic {
                         code: "E0205".into(),
                         message: format!(
@@ -1605,6 +1627,7 @@ impl CheckerCtx {
                 self.acc.gpu_graphs.push(plan);
             }
         }
+        self.flush_unresolved_dot_variants();
         self.fn_state.cur_type_params = prev_tp;
         self.fn_state.cur_type_param_bounds = prev_bounds;
         self.fn_state.in_unsafe = prev_unsafe;
@@ -1631,6 +1654,8 @@ impl CheckerCtx {
         self.fn_state.cur_adt_subterms = prev_adt_subterms;
         self.fn_state.cur_fn_decreases = prev_fn_decreases;
         self.fn_state.expr_abs_ints = prev_expr_abs_ints;
+        self.fn_state.cur_pending_dot_variants = prev_pending_dots;
+        self.fn_state.cur_reported_dot_variants = prev_reported_dots;
     }
 
 }

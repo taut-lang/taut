@@ -61,6 +61,7 @@ pub record Meters { v Int where self >= 0 && self <= 1000000 }
 pub record Centimeters { v Int where self >= 0 }
 pub record PosCode { v Int where self > 0 }
 pub record Tx { val Int }
+pub record OptCfg { raw_port Int, ratio Float }
 
 @linear pub record Token { id Int }
 
@@ -182,8 +183,13 @@ pub fn main() Int {
     let xs = [1, 2, 3, 4, 5]
     let fl = xs.filter(|v| v > 3).len()
 
-    // 43 + 107 + 443 + 8080 + 1 + 9000 + 1200 + 5 + 2 + 7 + 11 + 42 + 45 + 100 + 10 + 16 + 2 = 19114
-    let total = t_ok + t_err + back + p_ok + p_bad + p_bang + cm.v + c_ok + c_bad + c_bang + fc + h1 + h2 + h3 + om + rm + fl
+    let cfg Option[OptCfg] = Some(OptCfg { raw_port = 443, ratio = 9.8 })
+    let oc_port Option[Port] = cfg??.raw_port.as?(Port)
+    let oc_trunc Option[Int] = cfg??.ratio.trunc_as?(Int)
+    let oc_sum = (oc_port ?? 80.as(Port)).as(Int) + (oc_trunc ?? 0)
+
+    // 19114 + (443 + 9) = 19566
+    let total = t_ok + t_err + back + p_ok + p_bad + p_bang + cm.v + c_ok + c_bad + c_bang + fc + h1 + h2 + h3 + om + rm + fl + oc_sum
     print(total)
     0
 }
@@ -206,7 +212,7 @@ pub fn main() Int {
         );
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
         assert!(
-            stdout.lines().any(|l| l.trim() == "19114"),
+            stdout.lines().any(|l| l.trim() == "19566"),
             "backend `{}` produced wrong total: stdout={:?} stderr={}",
             backend,
             stdout,
@@ -262,7 +268,7 @@ pub fn main() Int {
             kova_run.stdout
         );
         assert!(
-            kova_run.stdout.lines().any(|l| l.trim() == "19114"),
+            kova_run.stdout.lines().any(|l| l.trim() == "19566"),
             "Kova parity mismatch: stdout={:?}",
             kova_run.stdout
         );

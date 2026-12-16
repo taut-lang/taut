@@ -142,6 +142,69 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
+            TokenKind::Dot => {
+                let dot_span = self.bump().span;
+                let (vname, vspan) = self.expect_ident()?;
+                if !vname.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                    return Err(ParseError {
+                        message: format!(
+                            "target-typed enum shorthand pattern `.{}` must start with an uppercase variant name",
+                            vname
+                        ),
+                        span: dot_span.merge(vspan),
+                    });
+                }
+                let full_name = format!(".{}", vname);
+                let mut end = vspan;
+                if self.peek().kind == TokenKind::LParen {
+                    self.bump();
+                    let mut subpats = Vec::new();
+                    loop {
+                        self.skip_newlines();
+                        if self.peek().kind == TokenKind::RParen {
+                            end = self.bump().span;
+                            break;
+                        }
+                        subpats.push(self.parse_pattern()?);
+                        if !self.eat(&TokenKind::Comma) {
+                            end = self.expect(TokenKind::RParen)?.span;
+                            break;
+                        }
+                    }
+                    if subpats.len() == 1 {
+                        match &subpats[0] {
+                            Pattern::Ident(bind, _) => {
+                                return Ok(Pattern::Variant {
+                                    name: full_name,
+                                    binding: Some(bind.clone()),
+                                    span: dot_span.merge(end),
+                                });
+                            }
+                            Pattern::Wildcard(_) => {
+                                return Ok(Pattern::Variant {
+                                    name: full_name,
+                                    binding: Some("_".into()),
+                                    span: dot_span.merge(end),
+                                });
+                            }
+                            _ => {}
+                        }
+                    }
+                    Ok(Pattern::VariantMulti {
+                        name: full_name,
+                        patterns: subpats,
+                        span: dot_span.merge(end),
+                    })
+                } else if self.peek().kind == TokenKind::LBrace {
+                    self.parse_record_pattern(full_name, dot_span)
+                } else {
+                    Ok(Pattern::Variant {
+                        name: full_name,
+                        binding: None,
+                        span: dot_span.merge(end),
+                    })
+                }
+            }
             TokenKind::Ident(s) => {
                 if let Some(up) = self.try_parse_unquote_pattern()? {
                     return Ok(up);

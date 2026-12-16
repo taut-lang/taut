@@ -11,6 +11,7 @@ mod ctx_init;
 mod decls;
 mod diag_polish;
 mod distinct;
+mod ergonomics;
 mod exprs;
 mod exprs_casts;
 mod exprs_overflow_hir;

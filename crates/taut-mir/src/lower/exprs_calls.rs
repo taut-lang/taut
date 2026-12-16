@@ -78,6 +78,14 @@ impl<'a> FnLowerer<'a> {
                 });
                 return Some(d);
             }
+            if s == "__opt_chain_wrap" {
+                return self.lower_opt_chain_wrap_mir(args, expr.span);
+            }
+            if s.starts_with('.') {
+                if let Some(v) = self.lower_dot_variant_call_mir(s, args, expr.span) {
+                    return Some(v);
+                }
+            }
             if s == "static_addr"
                 && args.len() == 1
                 && let ExprKind::Ident(gname) = &args[0].value.kind
@@ -761,36 +769,41 @@ impl<'a> FnLowerer<'a> {
                     }
                 });
             let d = self.fresh_val(ret_ty);
+            let mut recorded_ast = false;
             if let Some(q) = &qualified {
                 if let Some(rn) = self.fn_ret_records.get(q).cloned() {
                     self.val_records.insert(d, rn);
                 }
                 if let Some(at) = self.fn_ret_ast.get(q).cloned() {
                     self.record_val_ast_type(d, at);
+                    recorded_ast = true;
                 }
-            } else if is_poly_int_method {
-                if let Some(at) = self.val_ast_types.get(&recv).cloned() {
-                    self.val_ast_types.insert(d, at);
-                }
-            } else if matches!(
-                field.as_str(),
-                "trunc_as_int" | "floor_as_int" | "ceil_as_int" | "round_as_int"
-            ) && args.is_empty()
-            {
-                self.val_ast_types.insert(
-                    d,
-                    TypeExpr::Named {
-                        name: "Option".into(),
-                        version: None,
-                        args: vec![TypeExpr::Named {
-                            name: "Int".into(),
+            }
+            if !recorded_ast {
+                if is_poly_int_method {
+                    if let Some(at) = self.val_ast_types.get(&recv).cloned() {
+                        self.val_ast_types.insert(d, at);
+                    }
+                } else if matches!(
+                    field.as_str(),
+                    "trunc_as_int" | "floor_as_int" | "ceil_as_int" | "round_as_int"
+                ) && args.is_empty()
+                {
+                    self.val_ast_types.insert(
+                        d,
+                        TypeExpr::Named {
+                            name: "Option".into(),
                             version: None,
-                            args: Vec::new(),
+                            args: vec![TypeExpr::Named {
+                                name: "Int".into(),
+                                version: None,
+                                args: Vec::new(),
+                                span: expr.span,
+                            }],
                             span: expr.span,
-                        }],
-                        span: expr.span,
-                    },
-                );
+                        },
+                    );
+                }
             }
             let final_ty = self.val_ty(d);
             if !extra_inout_idxs.is_empty() {

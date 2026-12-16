@@ -22,6 +22,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import os
 import random
 import re
@@ -29,7 +30,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -254,106 +255,192 @@ def run_cmd(cmd: list[str], env: dict[str, str], timeout: int = 90) -> tuple[int
     return p.returncode, p.stdout, p.stderr
 
 
+@dataclass
+class RandAstOutcome:
+    case_id: int
+    sound_total: int = 0
+    sound_pass: int = 0
+    fault_total: int = 0
+    fault_killed: int = 0
+    wrong_true: int = 0
+    ast_mir_div: int = 0
+    backend_mismatch: int = 0
+    rc_leaks: int = 0
+    aot_checked: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def resolve_jobs(explicit: int | None, default_cap: int = 4) -> int:
+    if explicit is not None:
+        return max(1, explicit)
+    env_jobs = os.environ.get("TAUT_AUDIT_JOBS")
+    if env_jobs:
+        try:
+            parsed = int(env_jobs.strip())
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return max(1, min(os.cpu_count() or 1, default_cap))
+
+
+def _run_rand_ast_case(
+    i: int,
+    is_fault: bool,
+    src: str,
+    taut_bin: Path,
+    base_env: dict[str, str],
+    skip_aot: bool,
+) -> RandAstOutcome:
+    out = RandAstOutcome(case_id=i)
+    with tempfile.TemporaryDirectory(prefix=f"taut_rand_ast_{i}_") as td_s:
+        td = Path(td_s)
+        work_tmp = td / "tmp"
+        cache_dir = td / "cache"
+        work_tmp.mkdir(parents=True, exist_ok=True)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+        env = dict(base_env)
+        env["TAUT_CACHE_DIR"] = str(cache_dir)
+        env["TMPDIR"] = str(work_tmp)
+        if os.name == "nt":
+            env["TEMP"] = str(work_tmp)
+            env["TMP"] = str(work_tmp)
+
+        fpath = td / f"rand_ast_{i}.taut"
+        fpath.write_text(src, encoding="utf-8")
+
+        rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", str(fpath)], env)
+        if is_fault:
+            out.fault_total = 1
+            if rc_ast != 0:
+                out.fault_killed = 1
+            else:
+                out.wrong_true = 1
+                out.errors.append(f"[WRONG-TRUE] random AST fault #{i} accepted!\n{src}")
+            return out
+
+        out.sound_total = 1
+        if rc_ast != 0:
+            out.errors.append(
+                f"[FALSE REJECT] random AST #{i}:\n{(out_ast + err_ast).strip()}\n--- SRC ---\n{src}"
+            )
+            return out
+
+        # Oracle 2: --mir-verify
+        rc_mv, out_mv, err_mv = run_cmd(
+            [str(taut_bin), "check", "--mir-verify", str(fpath)], env
+        )
+        if rc_mv != 0:
+            out.ast_mir_div = 1
+            out.errors.append(f"[AST-MIR DIV] random AST #{i}:\n{(out_mv + err_mv).strip()}")
+            return out
+
+        # Oracle 3: MIR Eval
+        rc_mir, out_mir, err_mir = run_cmd([str(taut_bin), "run", "--backend", "mir", str(fpath)], env)
+        m_mir = CHECKSUM_RE.search(out_mir)
+        if rc_mir != 0 or not m_mir:
+            out.backend_mismatch = 1
+            out.errors.append(f"[MIR EVAL FAIL] #{i}: {(out_mir + err_mir).strip()}")
+            return out
+        mir_val = m_mir.group(1)
+
+        # Oracle 4: Cranelift JIT + live_objects=0
+        rc_jit, out_jit, err_jit = run_cmd([str(taut_bin), "run", "--backend", "jit", str(fpath)], env)
+        m_jit = CHECKSUM_RE.search(out_jit)
+        if rc_jit != 0 or not m_jit or m_jit.group(1) != mir_val:
+            out.backend_mismatch = 1
+            out.errors.append(
+                f"[JIT MISMATCH] #{i}: mir={mir_val} jit={m_jit.group(1) if m_jit else None}\n{(out_jit + err_jit).strip()}"
+            )
+            return out
+        m_live = LIVE_OBJ_RE.search(out_jit + "\n" + err_jit)
+        if m_live and int(m_live.group(1)) != 0:
+            out.rc_leaks = 1
+            out.errors.append(f"[JIT LEAK] #{i}: live_objects={m_live.group(1)}")
+            return out
+
+        # Oracle 5: LLVM AOT -O2 + Perceus leak test
+        if not skip_aot:
+            exe = td / f"rand_ast_{i}_o2"
+            if os.name == "nt":
+                exe = exe.with_suffix(".exe")
+            rc_b, out_b, err_b = run_cmd([str(taut_bin), "build", "--opt", "O2", "-o", str(exe), str(fpath)], env)
+            if rc_b != 0:
+                out.backend_mismatch = 1
+                out.errors.append(f"[AOT BUILD FAIL] #{i}: {(out_b + err_b).strip()}")
+                return out
+            rc_e, out_e, err_e = run_cmd([str(exe)], env)
+            m_aot = CHECKSUM_RE.search(out_e)
+            if rc_e != 0 or not m_aot or m_aot.group(1) != mir_val:
+                out.backend_mismatch = 1
+                out.errors.append(f"[AOT MISMATCH] #{i}: mir={mir_val} aot={m_aot.group(1) if m_aot else None}")
+                return out
+            rc_t, out_t, err_t = run_cmd([str(taut_bin), "test", "--backend", "aot", str(fpath)], env)
+            if rc_t != 0:
+                out.rc_leaks = 1
+                out.errors.append(f"[AOT LEAK FAIL] #{i}: {(out_t + err_t).strip()}")
+                return out
+            out.aot_checked = 1
+
+        out.sound_pass = 1
+        return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="Recursive Random-AST 5-Way Differential Fuzzer (D-31).")
     ap.add_argument("--taut-bin", default=None, help="Path to taut binary")
     ap.add_argument("--seed", type=int, default=202631, help="PRNG seed")
     ap.add_argument("--cases", type=int, default=32, help="Number of random AST programs")
     ap.add_argument("--skip-aot", action="store_true", help="Skip LLVM AOT -O2 and leak check")
+    ap.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Parallel worker count (default: TAUT_AUDIT_JOBS or min(cpu_count, 4))",
+    )
     args = ap.parse_args()
 
     taut_bin = find_taut_bin(args.taut_bin)
+    jobs = resolve_jobs(args.jobs, default_cap=4)
     rng = random.Random(args.seed)
     env = {**os.environ, "TAUT_NO_CACHE": "1", "TAUT_NO_DISK_CACHE": "1"}
 
     t0 = time.perf_counter()
+
+    # Generate all random AST cases serially upfront so RNG draws are 100% identical regardless of `--jobs`.
+    cases: list[tuple[int, bool, str]] = []
+    for i in range(args.cases):
+        is_fault = (i % 4 == 3)
+        src = generate_random_ast_program(rng, i, is_fault)
+        cases.append((i, is_fault, src))
+
+    if jobs == 1 or len(cases) <= 1:
+        outcomes = [_run_rand_ast_case(i, is_fault, src, taut_bin, env, args.skip_aot) for i, is_fault, src in cases]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            futs = [
+                pool.submit(_run_rand_ast_case, i, is_fault, src, taut_bin, env, args.skip_aot)
+                for i, is_fault, src in cases
+            ]
+            outcomes = [f.result() for f in futs]
+        outcomes.sort(key=lambda o: o.case_id)
+
     sound_total = sound_pass = fault_total = fault_killed = 0
     wrong_true = ast_mir_div = backend_mismatch = rc_leaks = aot_checked = 0
 
-    with tempfile.TemporaryDirectory(prefix="taut_rand_ast_") as td_s:
-        td = Path(td_s)
-        for i in range(args.cases):
-            is_fault = (i % 4 == 3)
-            src = generate_random_ast_program(rng, i, is_fault)
-            fpath = td / f"rand_ast_{i}.taut"
-            fpath.write_text(src, encoding="utf-8")
-
-            rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", str(fpath)], env)
-            if is_fault:
-                fault_total += 1
-                if rc_ast != 0:
-                    fault_killed += 1
-                else:
-                    wrong_true += 1
-                    print(f"[WRONG-TRUE] random AST fault #{i} accepted!\n{src}", file=sys.stderr)
-                continue
-
-            sound_total += 1
-            if rc_ast != 0:
-                print(
-                    f"[FALSE REJECT] random AST #{i}:\n{(out_ast + err_ast).strip()}\n--- SRC ---\n{src}",
-                    file=sys.stderr,
-                )
-                continue
-
-            # Oracle 2: --mir-verify
-            rc_mv, out_mv, err_mv = run_cmd(
-                [str(taut_bin), "check", "--mir-verify", str(fpath)], env
-            )
-            if rc_mv != 0:
-                ast_mir_div += 1
-                print(f"[AST-MIR DIV] random AST #{i}:\n{(out_mv + err_mv).strip()}", file=sys.stderr)
-                continue
-
-            # Oracle 3: MIR Eval
-            rc_mir, out_mir, err_mir = run_cmd([str(taut_bin), "run", "--backend", "mir", str(fpath)], env)
-            m_mir = CHECKSUM_RE.search(out_mir)
-            if rc_mir != 0 or not m_mir:
-                backend_mismatch += 1
-                print(f"[MIR EVAL FAIL] #{i}: {(out_mir + err_mir).strip()}", file=sys.stderr)
-                continue
-            mir_val = m_mir.group(1)
-
-            # Oracle 4: Cranelift JIT + live_objects=0
-            rc_jit, out_jit, err_jit = run_cmd([str(taut_bin), "run", "--backend", "jit", str(fpath)], env)
-            m_jit = CHECKSUM_RE.search(out_jit)
-            if rc_jit != 0 or not m_jit or m_jit.group(1) != mir_val:
-                backend_mismatch += 1
-                print(
-                    f"[JIT MISMATCH] #{i}: mir={mir_val} jit={m_jit.group(1) if m_jit else None}\n{(out_jit + err_jit).strip()}",
-                    file=sys.stderr,
-                )
-                continue
-            m_live = LIVE_OBJ_RE.search(out_jit + "\n" + err_jit)
-            if m_live and int(m_live.group(1)) != 0:
-                rc_leaks += 1
-                print(f"[JIT LEAK] #{i}: live_objects={m_live.group(1)}", file=sys.stderr)
-                continue
-
-            # Oracle 5: LLVM AOT -O2 + Perceus leak test
-            if not args.skip_aot:
-                exe = td / f"rand_ast_{i}_o2"
-                if os.name == "nt":
-                    exe = exe.with_suffix(".exe")
-                rc_b, out_b, err_b = run_cmd([str(taut_bin), "build", "--opt", "O2", "-o", str(exe), str(fpath)], env)
-                if rc_b != 0:
-                    backend_mismatch += 1
-                    print(f"[AOT BUILD FAIL] #{i}: {(out_b + err_b).strip()}", file=sys.stderr)
-                    continue
-                rc_e, out_e, err_e = run_cmd([str(exe)], env)
-                m_aot = CHECKSUM_RE.search(out_e)
-                if rc_e != 0 or not m_aot or m_aot.group(1) != mir_val:
-                    backend_mismatch += 1
-                    print(f"[AOT MISMATCH] #{i}: mir={mir_val} aot={m_aot.group(1) if m_aot else None}", file=sys.stderr)
-                    continue
-                rc_t, out_t, err_t = run_cmd([str(taut_bin), "test", "--backend", "aot", str(fpath)], env)
-                if rc_t != 0:
-                    rc_leaks += 1
-                    print(f"[AOT LEAK FAIL] #{i}: {(out_t + err_t).strip()}", file=sys.stderr)
-                    continue
-                aot_checked += 1
-
-            sound_pass += 1
+    for o in outcomes:
+        for err_msg in o.errors:
+            print(err_msg, file=sys.stderr)
+        sound_total += o.sound_total
+        sound_pass += o.sound_pass
+        fault_total += o.fault_total
+        fault_killed += o.fault_killed
+        wrong_true += o.wrong_true
+        ast_mir_div += o.ast_mir_div
+        backend_mismatch += o.backend_mismatch
+        rc_leaks += o.rc_leaks
+        aot_checked += o.aot_checked
 
     elapsed_s = time.perf_counter() - t0
     print(

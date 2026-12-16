@@ -555,22 +555,32 @@ pub(super) fn format_enum_variant_hover(
             .fields
             .iter()
             .map(|f| {
+                let vis = if f.is_pub { "pub " } else { "" };
                 if f.name.is_empty() {
-                    f.ty.display_name()
+                    format!("{}{}", vis, f.ty.display_name())
                 } else {
-                    format!("{} {}", f.name, f.ty.display_name())
+                    format!("{}{} {}", vis, f.name, f.ty.display_name())
                 }
             })
             .collect();
-        format!("({})", ps.join(", "))
+        if v.is_named_fields() {
+            format!(" {{ {} }}", ps.join(", "))
+        } else {
+            format!("({})", ps.join(", "))
+        }
     } else if let Some(disc) = v.discriminant {
         format!(" = {}", disc)
     } else {
         String::new()
     };
+    let where_part = if v.predicate.is_some() {
+        " where ..."
+    } else {
+        ""
+    };
     format!(
-        "```taut\n{}.{}{}\n```\n\nVariant of enum `{}`.",
-        ename, v.name, payload, ename
+        "```taut\n{}.{}{}{}\n```\n\nVariant of enum `{}`.",
+        ename, v.name, payload, where_part, ename
     )
 }
 

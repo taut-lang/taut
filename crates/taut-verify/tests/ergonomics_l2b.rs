@@ -1079,5 +1079,66 @@ pub fn test_repeat() Int {
         rep.diagnostics
     );
     assert_no_unsupported(&mir, "test_repeat");
-    assert_eq!(eval_mir_fn(&mir, "test_repeat", &[]).unwrap(), MirValue::Int(16));
+    assert_eq!(
+        eval_mir_fn(&mir, "test_repeat", &[]).unwrap(),
+        MirValue::Int(16)
+    );
+}
+
+#[test]
+fn l2a_l2b_synergy_opt_chain_auto_flattens_try_from_nominal_and_float_trunc() {
+    let src = r#"
+pub trait TryFrom[T] {
+    pure fn try_from(val T) Option[Self]
+}
+pub type Port = Int where self >= 0 && self <= 65535
+pub record PosCode { v Int where self > 0 }
+impl TryFrom[Int] for PosCode {
+    pure fn try_from(n Int) Option[PosCode] {
+        if n > 0 { Some(PosCode { v = n }) } else { None }
+    }
+}
+pub record Cfg {
+    raw_port Int
+    raw_code Int
+    ratio Float
+}
+
+pub pure fn eval_cfg(cfg Option[Cfg]) Int {
+    let p Option[Port] = cfg??.raw_port.as?(Port)
+    let c Option[PosCode] = cfg??.raw_code.as?(PosCode)
+    let r Option[Int] = cfg??.ratio.trunc_as?(Int)
+    let pv = (p ?? 80.as(Port)).as(Int)
+    let cv = match c { Some(x) => x.v, None => 0 }
+    let rv = r ?? 0
+    pv + cv + rv
+}
+
+pub pure fn run_synergy() Int {
+    let good = Some(Cfg { raw_port = 8080, raw_code = 15, ratio = 4.9 })
+    let bad_vals = Some(Cfg { raw_port = 70000, raw_code = -2, ratio = 0.0 / 0.0 })
+    let none_cfg Option[Cfg] = None
+    // (8080 + 15 + 4) + (80 + 0 + 0) + (80 + 0 + 0) = 8099 + 80 + 80 = 8259
+    eval_cfg(good) + eval_cfg(bad_vals) + eval_cfg(none_cfg)
+}
+"#;
+    let (rep, mir) = verify_and_lower_mir(src);
+    assert!(
+        rep.ok,
+        "L-2a + L-2b `??.` + `.as?(Port)` / `.as?(PosCode)` / `.trunc_as?(Int)` must verify cleanly: {:?}",
+        rep.diagnostics
+    );
+    assert!(
+        !rep.diagnostics
+            .iter()
+            .any(|d| d.code == "W0453" || d.code == "W0454"),
+        "synergy test must emit 0 legacy warnings, got: {:?}",
+        rep.diagnostics
+    );
+    assert_no_unsupported(&mir, "eval_cfg");
+    assert_no_unsupported(&mir, "run_synergy");
+    assert_eq!(
+        eval_mir_fn(&mir, "run_synergy", &[]).unwrap(),
+        MirValue::Int(8259)
+    );
 }

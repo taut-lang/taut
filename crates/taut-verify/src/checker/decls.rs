@@ -795,8 +795,11 @@ impl CheckerCtx {
         // `const` RHS so callers inlining the constant preserve wrapping cast/arithmetic proofs.
         Self::collect_wrapping_nodes_in_expr(&c.value, false, &mut self.acc.hir.wrapping_arith_nodes);
         let vt = BTreeMap::new();
+        let empty_env = L0Env::default();
+        let empty_vars = BTreeSet::new();
+        self.apply_expected_type_to_dot_variants(&c.value, Some(&c.ty), &empty_env, &empty_vars, &[], &vt);
         let actual = self.infer_expr_type_expected(&c.value, Some(&c.ty), &vt);
-        if !self.types_compatible(&c.ty, &actual) {
+        if !self.is_reported_dot_variant_expr(&c.value) && !self.types_compatible(&c.ty, &actual) {
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0205".into(),
                 message: format!(
@@ -810,6 +813,7 @@ impl CheckerCtx {
                 counterexample: BTreeMap::new(),
             });
         }
+        self.flush_unresolved_dot_variants();
         self.fn_state.cur_file_id = prev_fid;
     }
 
