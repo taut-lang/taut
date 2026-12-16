@@ -318,7 +318,7 @@ pub async fn async_stream_collect[T](inout stream ChannelStream[T], limit Int) L
     var out List[T] = []
     var i = 0
     while i < limit {
-        match await stream.next_async() {
+        match stream.next_async().await {
             Some(v) => {
                 out = push(out, v)
                 i += 1

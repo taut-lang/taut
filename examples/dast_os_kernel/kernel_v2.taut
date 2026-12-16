@@ -356,8 +356,8 @@ pub record OutboundChannelSink {
 
 // --- 8. Executable Stackless Async Kernel Pipeline (Cranelift JIT + LLVM AOT) ---
 pub async fn run_fenced_turn(worker_epoch Epoch, auth_epoch Epoch, tokens Int) Int {
-    let admitted = await yield_val(fenced_dispatch_score(worker_epoch, auth_epoch, tokens))
-    let settled = await yield_val(admitted * 2)
+    let admitted = yield_val(fenced_dispatch_score(worker_epoch, auth_epoch, tokens)).await
+    let settled = yield_val(admitted * 2).await
     settled
 }
 

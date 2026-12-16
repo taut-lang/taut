@@ -99,7 +99,7 @@ pub pure fn tls_encode_alpn_wire(protos List[Text]) Result[Bytes, Text] {
         if plen <= 0 || plen > 255 {
             return Err("tls: ALPN protocol name length must be in 1..=255")
         }
-        out.push(plen as UInt8)
+        out.push(plen.as(UInt8))
         out.push_text(p)
         i += 1
     }
@@ -108,7 +108,7 @@ pub pure fn tls_encode_alpn_wire(protos List[Text]) Result[Bytes, Text] {
 
 pub fn tls_openssl_version() Int {
     unsafe {
-        OpenSSL_version_num() as Int
+        OpenSSL_version_num().as!(Int)
     }
 }
 
@@ -143,8 +143,8 @@ impl TlsContext {
             if rc != 1 {
                 return Err("SSL_CTX_set_default_verify_paths failed")
             }
-            let null_cb Ptr[CVoid] = 0 as Ptr[CVoid]
-            SSL_CTX_set_verify(self.raw, SSL_VERIFY_PEER as CInt, null_cb)
+            let null_cb Ptr[CVoid] = 0.as(Ptr[CVoid])
+            SSL_CTX_set_verify(self.raw, SSL_VERIFY_PEER.as(CInt), null_cb)
             Ok(true)
         }
     }
@@ -156,7 +156,7 @@ impl TlsContext {
                 return Err("SSL_CTX_use_certificate_chain_file failed for " ++ cert_path)
             }
             let kp = text_cstr_ptr(key_path)
-            if SSL_CTX_use_PrivateKey_file(self.raw, kp, SSL_FILETYPE_PEM as CInt) != 1 {
+            if SSL_CTX_use_PrivateKey_file(self.raw, kp, SSL_FILETYPE_PEM.as(CInt)) != 1 {
                 return Err("SSL_CTX_use_PrivateKey_file failed for " ++ key_path)
             }
             Ok(true)
@@ -183,7 +183,7 @@ impl TlsContext {
                         ptr_write(p, bytes_get(wire, i))
                         i += 1
                     }
-                    let rc = SSL_CTX_set_alpn_protos(self.raw, buf as Ptr[UInt8], wlen as CUInt)
+                    let rc = SSL_CTX_set_alpn_protos(self.raw, buf.as(Ptr[UInt8]), wlen.as!(CUInt))
                     raw_free(buf, wlen)
                     if rc != 0 {
                         Err("SSL_CTX_set_alpn_protos failed")
@@ -201,10 +201,10 @@ impl TlsContext {
             if ptr_is_null(ssl) {
                 return Err("SSL_new failed")
             }
-            SSL_set_fd(ssl, sock_fd as CInt)
+            SSL_set_fd(ssl, sock_fd.as!(CInt))
             if len(sni_host) > 0 {
                 let hp = text_cstr_ptr(sni_host)
-                SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME as CInt, 0, hp as Ptr[CVoid])
+                SSL_ctrl(ssl, SSL_CTRL_SET_TLSEXT_HOSTNAME.as(CInt), 0, hp.as(Ptr[CVoid]))
             }
             let rc = SSL_connect(ssl)
             if rc != 1 {
@@ -225,7 +225,7 @@ impl TlsContext {
             if ptr_is_null(ssl) {
                 return Err("SSL_new failed")
             }
-            SSL_set_fd(ssl, sock_fd as CInt)
+            SSL_set_fd(ssl, sock_fd.as!(CInt))
             let rc = SSL_accept(ssl)
             if rc != 1 {
                 SSL_free(ssl)
@@ -266,20 +266,20 @@ impl TlsStream {
     /// Returns the negotiated ALPN protocol string (e.g. `"h2"` or `"http/1.1"`), or `""` if none.
     pub fn selected_alpn(self) Text {
         unsafe {
-            let data_slot MutPtr[Ptr[UInt8]] = raw_alloc(8) as MutPtr[Ptr[UInt8]]
-            let len_slot MutPtr[CUInt] = raw_alloc(4) as MutPtr[CUInt]
+            let data_slot MutPtr[Ptr[UInt8]] = raw_alloc(8).as(MutPtr[Ptr[UInt8]])
+            let len_slot MutPtr[CUInt] = raw_alloc(4).as(MutPtr[CUInt])
             if ptr_is_null(data_slot) || ptr_is_null(len_slot) {
-                if !ptr_is_null(data_slot) { raw_free(data_slot as MutPtr[UInt8], 8) }
-                if !ptr_is_null(len_slot) { raw_free(len_slot as MutPtr[UInt8], 4) }
+                if !ptr_is_null(data_slot) { raw_free(data_slot.as(MutPtr[UInt8]), 8) }
+                if !ptr_is_null(len_slot) { raw_free(len_slot.as(MutPtr[UInt8]), 4) }
                 return ""
             }
-            ptr_write(data_slot, 0 as Ptr[UInt8])
-            ptr_write(len_slot, 0 as CUInt)
-            SSL_get0_alpn_selected(self.raw as Ptr[CVoid], data_slot, len_slot)
+            ptr_write(data_slot, 0.as(Ptr[UInt8]))
+            ptr_write(len_slot, 0.as(CUInt))
+            SSL_get0_alpn_selected(self.raw.as(Ptr[CVoid]), data_slot, len_slot)
             let p = ptr_read(data_slot)
-            let n = ptr_read(len_slot) as Int
-            raw_free(data_slot as MutPtr[UInt8], 8)
-            raw_free(len_slot as MutPtr[UInt8], 4)
+            let n = ptr_read(len_slot).as(Int)
+            raw_free(data_slot.as(MutPtr[UInt8]), 8)
+            raw_free(len_slot.as(MutPtr[UInt8]), 4)
             if ptr_is_null(p) || n <= 0 || n > 65535 {
                 return ""
             }
@@ -290,13 +290,13 @@ impl TlsStream {
             }
             var i = 0
             while i < n {
-                let src = ptr_add(p as MutPtr[UInt8], i)
+                let src = ptr_add(p.as(MutPtr[UInt8]), i)
                 let dst = ptr_add(tmp, i)
                 ptr_write(dst, ptr_read(src))
                 i += 1
             }
-            ptr_write(ptr_add(tmp, n), 0 as UInt8)
-            let out = cstr_to_text(tmp as Ptr[UInt8])
+            ptr_write(ptr_add(tmp, n), 0.as(UInt8))
+            let out = cstr_to_text(tmp.as(Ptr[UInt8]))
             raw_free(tmp, alloc_len)
             out
         }
@@ -306,7 +306,7 @@ impl TlsStream {
         unsafe {
             let ptr = text_cstr_ptr(data)
             let n = len(data)
-            SSL_write(self.raw, ptr, n as CInt) as Int
+            SSL_write(self.raw, ptr, n.as!(CInt)).as(Int)
         }
     }
 
@@ -339,14 +339,14 @@ impl TlsStream {
             if ptr_is_null(buf) {
                 return ""
             }
-            let n = SSL_read(self.raw, buf, cap as CInt) as Int
+            let n = SSL_read(self.raw, buf, cap.as(CInt)).as(Int)
             if n <= 0 || n > cap {
                 raw_free(buf, buf_len)
                 return ""
             }
             let end_p = ptr_add(buf, n)
-            ptr_write(end_p, 0 as UInt8)
-            let s = cstr_to_text(buf as Ptr[UInt8])
+            ptr_write(end_p, 0.as(UInt8))
+            let s = cstr_to_text(buf.as(Ptr[UInt8]))
             raw_free(buf, buf_len)
             s
         }
@@ -363,16 +363,16 @@ impl TlsStream {
             }
             var tries = 0
             while tries < 32 {
-                let rc = SSL_read(self.raw, buf, cap as CInt)
-                let n = rc as Int
+                let rc = SSL_read(self.raw, buf, cap.as(CInt))
+                let n = rc.as(Int)
                 if n > 0 && n <= cap {
                     let end_p = ptr_add(buf, n)
-                    ptr_write(end_p, 0 as UInt8)
-                    let s = cstr_to_text(buf as Ptr[UInt8])
+                    ptr_write(end_p, 0.as(UInt8))
+                    let s = cstr_to_text(buf.as(Ptr[UInt8]))
                     raw_free(buf, buf_len)
                     return Ok(s)
                 }
-                let err = SSL_get_error(self.raw, rc) as Int
+                let err = SSL_get_error(self.raw, rc).as(Int)
                 if err == SSL_ERROR_WANT_READ {
                     reactor_add(rfd, self.fd, reactor.EVENT_READ, 1)
                     reactor_wait(rfd, timeout_ms, 8)

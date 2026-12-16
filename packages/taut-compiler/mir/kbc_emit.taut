@@ -19,16 +19,16 @@ impl KbcEmitter {
         if n < 20 {
             return Err("truncated .kbc buffer (< 20 bytes)")
         }
-        let magic = (buf[0] as Int) | ((buf[1] as Int) << 8) | ((buf[2] as Int) << 16) | ((buf[3] as Int) << 24)
+        let magic = (buf[0].as(Int)) | ((buf[1].as(Int)) << 8) | ((buf[2].as(Int)) << 16) | ((buf[3].as(Int)) << 24)
         if magic != KBC_MAGIC_VAL {
             return Err("invalid .kbc magic (expected KBC\\0)")
         }
-        let ver = (buf[4] as Int) | ((buf[5] as Int) << 8) | ((buf[6] as Int) << 16) | ((buf[7] as Int) << 24)
+        let ver = (buf[4].as(Int)) | ((buf[5].as(Int)) << 8) | ((buf[6].as(Int)) << 16) | ((buf[7].as(Int)) << 24)
         if ver != KBC_VERSION_VAL {
             return Err("unsupported .kbc version")
         }
-        let flags = (buf[8] as Int) | ((buf[9] as Int) << 8) | ((buf[10] as Int) << 16) | ((buf[11] as Int) << 24)
-        let fn_count = (buf[12] as Int) | ((buf[13] as Int) << 8) | ((buf[14] as Int) << 16) | ((buf[15] as Int) << 24)
+        let flags = (buf[8].as(Int)) | ((buf[9].as(Int)) << 8) | ((buf[10].as(Int)) << 16) | ((buf[11].as(Int)) << 24)
+        let fn_count = (buf[12].as(Int)) | ((buf[13].as(Int)) << 8) | ((buf[14].as(Int)) << 16) | ((buf[15].as(Int)) << 24)
         if fn_count < 0 || fn_count > 1048576 || n < kbc_header_min_bytes(fn_count) {
             return Err("invalid .kbc function count for module byte size")
         }

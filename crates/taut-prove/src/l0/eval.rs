@@ -241,7 +241,7 @@ impl L0Env {
             ExprKind::UnitValue { value, unit } => {
                 AbsInt::exact(taut_syntax::unit_value_scaled(*value, unit) as i128)
             }
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, ty, .. } => {
                 let a = self.eval_abs_int(inner, self_var);
                 if let TypeExpr::Named { name, .. } = ty {
                     if let Some(sk) = taut_syntax::ScalarKind::from_name(name) {
@@ -1055,9 +1055,14 @@ impl L0Env {
                 left: Box::new(Self::subst_pure_pred_expr(left, subst, depth + 1)),
                 right: Box::new(Self::subst_pure_pred_expr(right, subst, depth + 1)),
             },
-            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+            ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
                 expr: Box::new(Self::subst_pure_pred_expr(inner, subst, depth + 1)),
                 ty: ty.clone(),
+                mode: *mode,
+            },
+            ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+                scrutinee: Box::new(Self::subst_pure_pred_expr(scrutinee, subst, depth + 1)),
+                patterns: patterns.clone(),
             },
             ExprKind::Field { target, field } => ExprKind::Field {
                 target: Box::new(Self::subst_pure_pred_expr(target, subst, depth + 1)),
@@ -1200,6 +1205,40 @@ impl L0Env {
                     Some(false) => L0Result::Disproved(format!("`{}` is known false", key)),
                     None => L0Result::Unknown,
                 }
+            }
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                if patterns.iter().any(|p| matches!(p, Pattern::Wildcard(_))) {
+                    return L0Result::Proved;
+                }
+                let a = self.eval_abs_int(scrutinee, self_var);
+                if a.interval.min > i128::MIN / 4 && a.interval.max < i128::MAX / 4 {
+                    let mut all_int_pats = !patterns.is_empty();
+                    let mut ranges: Vec<(i128, i128)> = Vec::new();
+                    for p in patterns {
+                        match p {
+                            Pattern::Int(v, _) => ranges.push((*v as i128, *v as i128)),
+                            Pattern::Range { start, end, inclusive, .. } => {
+                                let hi = if *inclusive { *end as i128 } else { (*end as i128) - 1 };
+                                if (*start as i128) <= hi {
+                                    ranges.push((*start as i128, hi));
+                                }
+                            }
+                            _ => {
+                                all_int_pats = false;
+                                break;
+                            }
+                        }
+                    }
+                    if all_int_pats {
+                        if ranges.iter().any(|&(lo, hi)| a.interval.min >= lo && a.interval.max <= hi) {
+                            return L0Result::Proved;
+                        }
+                        if ranges.iter().all(|&(lo, hi)| a.interval.max < lo || a.interval.min > hi) {
+                            return L0Result::Disproved("scrutinee interval disjoint from `.match(...)` patterns".into());
+                        }
+                    }
+                }
+                L0Result::Unknown
             }
             ExprKind::Unary {
                 op: UnOp::Not,

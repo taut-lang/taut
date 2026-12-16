@@ -127,7 +127,7 @@ pure fn sat_rem(dl Int, now Int) Int {
 pub async fn async_sleep_ms(ms Int) Int {
     let deadline = sat_deadline(time_now_ms(), ms)
     while time_now_ms() < deadline {
-        await yield_val(wait_timer(deadline))
+        yield_val(wait_timer(deadline)).await
     }
     ms
 }
@@ -143,7 +143,7 @@ pub async fn async_sleep_cancellable(ms Int, tok CancelToken) Bool {
         let now = time_now_ms()
         let rem = sat_rem(deadline, now)
         let step = if rem > 20 { 20 } else { rem }
-        await yield_val(wait_timer(sat_deadline(now, step)))
+        yield_val(wait_timer(sat_deadline(now, step))).await
     }
     !tok.is_cancelled()
 }
@@ -154,7 +154,7 @@ pub async fn async_accept_nb(listen_fd Int, timeout_ms Int) Int {
     let deadline = sat_deadline(time_now_ms(), timeout_ms)
     var client_fd = net_tcp_accept(listen_fd)
     while client_fd < 0 && time_now_ms() < deadline {
-        await yield_val(wait_read(listen_fd))
+        yield_val(wait_read(listen_fd)).await
         client_fd = net_tcp_accept(listen_fd)
     }
     if client_fd >= 0 {
@@ -170,7 +170,7 @@ pub async fn async_tcp_read(fd Int, max_bytes Int, timeout_ms Int) Bytes {
     let deadline = sat_deadline(time_now_ms(), timeout_ms)
     var buf = net_read(fd, max_bytes)
     while buf.len() == 0 && time_now_ms() < deadline {
-        await yield_val(wait_read(fd))
+        yield_val(wait_read(fd)).await
         buf = net_read(fd, max_bytes)
     }
     buf
@@ -182,7 +182,7 @@ pub async fn async_tcp_write(fd Int, data Bytes, timeout_ms Int) Int {
     let deadline = sat_deadline(time_now_ms(), timeout_ms)
     var n = net_write(fd, data)
     while n < 0 && time_now_ms() < deadline {
-        await yield_val(wait_write(fd))
+        yield_val(wait_write(fd)).await
         n = net_write(fd, data)
     }
     n
@@ -193,7 +193,7 @@ pub async fn async_tcp_write(fd Int, data Bytes, timeout_ms Int) Int {
 pub async fn async_dns_lookup(host Text) List[Text] {
     let req = net_dns_async_start(host)
     while !blocking_is_done(req) {
-        await yield_val(wait_blocking(req))
+        yield_val(wait_blocking(req)).await
     }
     net_dns_async_take(req)
 }
@@ -201,7 +201,7 @@ pub async fn async_dns_lookup(host Text) List[Text] {
 /// Non-blocking TCP connect: resolves `host` via `async_dns_lookup` and tries each resolved IP
 /// (IPv4/IPv6 fallback) with a non-blocking socket suspended on `wait_write(fd)` via the shared Netpoller.
 pub async fn async_tcp_connect(host Text, port Int, timeout_ms Int) Int {
-    let ips = await async_dns_lookup(host)
+    let ips = async_dns_lookup(host).await
     let n = len(ips)
     if n == 0 {
         return -1
@@ -214,7 +214,7 @@ pub async fn async_tcp_connect(host Text, port Int, timeout_ms Int) Int {
             if !net_last_would_block() {
                 return fd
             }
-            await yield_val(wait_write(fd))
+            yield_val(wait_write(fd)).await
             if time_now_ms() < deadline && net_socket_error(fd) == 0 {
                 return fd
             }
@@ -231,7 +231,7 @@ pub async fn async_accept(rfd Int, listen_fd Int, timeout_ms Int) Int {
     let deadline = sat_deadline(time_now_ms(), timeout_ms)
     var client_fd = net_tcp_accept(listen_fd)
     while client_fd < 0 && time_now_ms() < deadline {
-        await yield_val(wait_read(listen_fd))
+        yield_val(wait_read(listen_fd)).await
         poll_fd_ready(rfd, listen_fd, rct.EVENT_READ, 20)
         client_fd = net_tcp_accept(listen_fd)
     }
@@ -243,13 +243,13 @@ pub async fn async_accept(rfd Int, listen_fd Int, timeout_ms Int) Int {
 }
 
 pub async fn async_wait_readable(rfd Int, fd Int, timeout_ms Int) Int {
-    let y = await yield_val(wait_read(fd))
+    let y = yield_val(wait_read(fd)).await
     y
     poll_fd_ready(rfd, fd, rct.EVENT_READ, timeout_ms)
 }
 
 pub async fn async_wait_writable(rfd Int, fd Int, timeout_ms Int) Int {
-    let y = await yield_val(wait_write(fd))
+    let y = yield_val(wait_write(fd)).await
     y
     poll_fd_ready(rfd, fd, rct.EVENT_WRITE, timeout_ms)
 }
@@ -257,7 +257,7 @@ pub async fn async_wait_writable(rfd Int, fd Int, timeout_ms Int) Int {
 /// Multiplexes readiness across two descriptors in a single OS `kqueue`/`epoll`/`WSAPoll` wait.
 /// Returns the ready `fd`, or `-1` on timeout.
 pub async fn async_select_readable2(rfd Int, fd1 Int, fd2 Int, timeout_ms Int) Int {
-    let y = await yield_val(wait_read(fd1))
+    let y = yield_val(wait_read(fd1)).await
     y
     reactor_add(rfd, fd1, rct.EVENT_READ, fd1)
     reactor_add(rfd, fd2, rct.EVENT_READ, fd2)
@@ -712,11 +712,11 @@ async fn _mn_scoped_run(f fn() Future[Int], tok CancelToken) Int {
             let dl = wait_hint_payload(h)
             let cap_dl = sat_deadline(time_now_ms(), 15)
             let step_dl = if dl > cap_dl { cap_dl } else { dl }
-            await yield_val(wait_timer(step_dl))
+            yield_val(wait_timer(step_dl)).await
         } else if h != 0 {
-            await yield_val(h)
+            yield_val(h).await
         } else {
-            await yield_val(0)
+            yield_val(0).await
         }
     }
     -1

@@ -117,8 +117,8 @@ pub pure fn pg_scram_client_final(password Text, client_first_bare Text, server_
     var proof = bytes_new(32)
     var k = 0
     while k < 32 {
-        let a = bytes_get(client_key, k) as Int
-        let b = bytes_get(client_sig, k) as Int
+        let a = bytes_get(client_key, k).as(Int)
+        let b = bytes_get(client_sig, k).as(Int)
         proof = bytes_push(proof, a ^ b)
         k += 1
     }
@@ -199,7 +199,7 @@ pub pure fn pg_decode_row_desc(payload Bytes) List[Text] {
     if plen < 2 {
         return []
     }
-    let ncols = ((bytes_get(payload, 0) as Int) << 8) | (bytes_get(payload, 1) as Int)
+    let ncols = ((bytes_get(payload, 0).as(Int)) << 8) | (bytes_get(payload, 1).as(Int))
     var cols List[Text] = []
     var pos = 2
     var c = 0
@@ -359,8 +359,8 @@ pub pure fn pg_decode_frame(buf Bytes, start Int) Result[PgFrame, Text] {
     if blen - start < 5 {
         return Err("incomplete postgres frame header")
     }
-    let tag = bytes_get(buf, start) as Int
-    let msg_len = bytes_read_u32_be(buf, start + 1) as Int
+    let tag = bytes_get(buf, start).as(Int)
+    let msg_len = bytes_read_u32_be(buf, start + 1).as(Int)
     if msg_len < 4 || blen - start < 1 + msg_len {
         return Err("incomplete postgres frame body")
     }
@@ -380,12 +380,12 @@ pub pure fn pg_decode_data_row(payload Bytes) List[Option[Text]] {
     if plen < 2 {
         return []
     }
-    let ncols = ((bytes_get(payload, 0) as Int) << 8) | (bytes_get(payload, 1) as Int)
+    let ncols = ((bytes_get(payload, 0).as(Int)) << 8) | (bytes_get(payload, 1).as(Int))
     var out List[Option[Text]] = []
     var pos = 2
     var c = 0
     while c < ncols && pos + 4 <= plen {
-        let clen_u = bytes_read_u32_be(payload, pos) as Int
+        let clen_u = bytes_read_u32_be(payload, pos).as(Int)
         pos += 4
         if clen_u == 4294967295 || clen_u < 0 {
             out.push(None)
@@ -462,7 +462,7 @@ pub fn pg_connect(host_port Text, user Text, password Text, database Text) Resul
         }
         if frame.tag == 82 { // 'R' Authentication
             let auth_code = if frame.payload.len() >= 4 {
-                bytes_read_u32_be(frame.payload, 0) as Int
+                bytes_read_u32_be(frame.payload, 0).as(Int)
             } else { -1 }
             if auth_code == 0 {
                 // AuthenticationOk
@@ -604,7 +604,7 @@ pub fn pg_negotiate_ssl(fd Int) Result[Bool, Text] {
     if resp.len() < 1 {
         return Err("postgres SSLRequest EOF")
     }
-    let tag = bytes_get(resp, 0) as Int
+    let tag = bytes_get(resp, 0).as(Int)
     if tag == 83 { // 'S'
         Ok(true)
     } else if tag == 78 { // 'N'

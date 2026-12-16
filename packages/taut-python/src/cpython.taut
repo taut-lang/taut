@@ -171,7 +171,7 @@ pub fn py_copy_utf8_to_text(ptr Ptr[UInt8], nbytes Int) Text
     while i < nbytes
         invariant 0 <= i && i <= nbytes
     {
-        let byte_val = unsafe { ptr.add(i).read() } as Int
+        let byte_val = unsafe { ptr.add(i).read() }.as(Int)
         b.push_byte(byte_val)
         i += 1
     }

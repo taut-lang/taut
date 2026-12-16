@@ -160,7 +160,7 @@ pub fn copy_with_buf[R Reader, W Writer](inout r R, inout w W, inout buf MutSpan
 /// Copies all bytes from `r` into `w` using a 4096-byte scratch buffer, returning total bytes copied.
 pub fn copy_all[R Reader, W Writer](inout r R, inout w W) Result[Int, IoError] {
     let raw = unsafe { raw_alloc(4096) }
-    if (raw as Int) == 0 {
+    if (raw.as(Int)) == 0 {
         return Err(IoError.Other("failed to allocate 4096-byte copy scratch buffer"))
     }
     var msp = unsafe { MutSpan[UInt8].from_raw(raw, 4096) }
@@ -176,7 +176,7 @@ pub fn read_to_bytes_bounded[R Reader](inout r R, max_bytes Int) Result[Bytes, I
         return Err(IoError.InvalidInput("max_bytes must be non-negative"))
     }
     let raw = unsafe { raw_alloc(1024) }
-    if (raw as Int) == 0 {
+    if (raw.as(Int)) == 0 {
         return Err(IoError.Other("failed to allocate 1024-byte read scratch buffer"))
     }
     let msp = unsafe { MutSpan[UInt8].from_raw(raw, 1024) }

@@ -103,7 +103,7 @@ impl TopoSorter {
             cycle_out = TopoSorter.extract_cycle(stack, keys[idx])
             return false
         }
-        colors[idx] = col.advance().tag() as Int
+        colors[idx] = col.advance().tag().as(Int)
         stack.push(keys[idx])
 
         let neighbors = adj[idx]
@@ -128,7 +128,7 @@ impl TopoSorter {
 
         stack = TopoSorter.pop_stack(stack)
         let cur_gray = VisitColor.from_raw(colors[idx])
-        colors[idx] = cur_gray.advance().tag() as Int
+        colors[idx] = cur_gray.advance().tag().as(Int)
         order.push(keys[idx])
         true
     }
@@ -172,7 +172,7 @@ impl TopoSorter {
                 si = sat_inc(si)
             }
             adj.push(dep_idxs)
-            colors.push(VisitColor.White.tag() as Int)
+            colors.push(VisitColor.White.tag().as(Int))
             ki = sat_inc(ki)
         }
 

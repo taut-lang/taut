@@ -156,7 +156,7 @@ impl<'a> KernelCheckState<'a> {
                 let rs = self.eval_sym_readonly(right);
                 simplify_sym_binop(*op, ls, rs)
             }
-            ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
                 let sym = self.eval_sym_readonly(inner);
                 if ty.display_name() == "Int" && !sym_contains_opaque_or_var(&sym) {
                     sym
@@ -917,7 +917,7 @@ impl<'a> KernelCheckState<'a> {
                     )
                 }
             }
-            ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
                 let (varies, sym) = self.check_expr(inner, in_divergent);
                 // Constants and arithmetic made solely from integer coordinates are
                 // already integers. Preserve their offsets for cross-site write checks.

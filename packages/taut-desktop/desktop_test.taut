@@ -8,8 +8,8 @@ import taut_ui.font_raster
 
 @test
 fn test_webview_ipc_and_state_machine_zero_leaks() {
-    let rect = NativeWindowRect { x = 0 as Int32, y = 0 as Int32, width = 1280 as Int32, height = 720 as Int32 }
-    assert (rect.width as Int) == 1280 && (rect.height as Int) == 720
+    let rect = NativeWindowRect { x = 0.as(Int32), y = 0.as(Int32), width = 1280.as(Int32), height = 720.as(Int32) }
+    assert (rect.width.as(Int)) == 1280 && (rect.height.as(Int)) == 720
 
     let cfg = WebViewConfig {
         title = "Taut Studio",
@@ -103,7 +103,7 @@ fn test_webview_ipc_and_state_machine_zero_leaks() {
         radius = 0.0f32, border_w = 0.0f32, br = 0.0f32, bg = 0.0f32,
     }
     let clipped = scene.scene_clip_quads(scene.SceneGraph { width = 200, height = 200, quads = [q0] }, scene.ClipRect { x = 50.0, y = 50.0, w = 100.0, h = 100.0 })
-    assert len(clipped.quads) == 1 && (clipped.quads[0].w as Float) == 50.0
+    assert len(clipped.quads) == 1 && (clipped.quads[0].w.as(Float)) == 50.0
 
     // 6. Verified Glyph Bitmap Rasterizer & Pixel Atlas Blitting (`std/ui/font_raster.taut`)
     let atlas0 = font_raster.glyph_atlas_buffer_new(64, 64)

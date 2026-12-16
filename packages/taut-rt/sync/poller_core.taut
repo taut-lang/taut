@@ -98,7 +98,7 @@ fn poller_loop(arg Int) Int {
         w48 = 0, w49 = 0, w50 = 0, w51 = 0, w52 = 0, w53 = 0, w54 = 0, w55 = 0,
         w56 = 0, w57 = 0, w58 = 0, w59 = 0, w60 = 0, w61 = 0, w62 = 0, w63 = 0,
     }
-    let out_p = mut_ptr_of(out_buf) as Int
+    let out_p = mut_ptr_of(out_buf).as(Int)
     let mu = unsafe { g_poller_mu }
     let cv = unsafe { g_poller_cv }
     while true {
@@ -131,7 +131,7 @@ fn poller_loop(arg Int) Int {
             let dl = s_rd(f_cur + TASK_OFF_WAIT_DL)
             if dl <= now {
                 if f_prev == 0 { unsafe { g_poller_fd_head = nxt } } else { s_wr(f_prev + TASK_OFF_NEXT_WAIT, nxt) }
-                let fd = unsafe { ptr_read((f_cur + TASK_OFF_WAIT_FD) as Ptr[Int32]) as Int }
+                let fd = unsafe { ptr_read((f_cur + TASK_OFF_WAIT_FD).as(Ptr[Int32])).as(Int) }
                 if rfd >= 0 && fd >= 0 { unsafe { discard taut_reactor_del(rfd, fd) } }
                 s_wr(f_cur + TASK_OFF_NEXT_WAIT, ready_list)
                 ready_list = f_cur
@@ -174,7 +174,7 @@ fn poller_loop(arg Int) Int {
                 while i < n {
                     let t_tok = s_rd(out_p + i * 8)
                     if t_tok != 0 && poller_unlink_fd_locked(t_tok) {
-                        let fd = unsafe { ptr_read((t_tok + TASK_OFF_WAIT_FD) as Ptr[Int32]) as Int }
+                        let fd = unsafe { ptr_read((t_tok + TASK_OFF_WAIT_FD).as(Ptr[Int32])).as(Int) }
                         if fd >= 0 { unsafe { discard taut_reactor_del(rfd, fd) } }
                         s_wr(t_tok + TASK_OFF_NEXT_WAIT, fd_ready)
                         fd_ready = t_tok
@@ -194,7 +194,7 @@ fn poller_ensure_started_locked() {
     if unsafe { g_poller_started } != 0 { return }
     let rfd = unsafe { taut_reactor_new() }
     unsafe { g_poller_rfd = rfd }
-    let entry = unsafe { c_fn_ptr(poller_loop) as Int }
+    let entry = unsafe { c_fn_ptr(poller_loop).as(Int) }
     unsafe {
         discard taut_os_spawn_detached_abi(entry, 0)
         g_poller_started = 1
@@ -228,8 +228,8 @@ pub fn rt_poller_park_fd(t Int, fd Int, is_write Int) {
     poller_ensure_started_locked()
     let rfd = unsafe { g_poller_rfd }
     unsafe {
-        ptr_write((t + TASK_OFF_WAIT_FD) as MutPtr[Int32], fd as Int32)
-        ptr_write((t + TASK_OFF_WAIT_IS_WRITE) as MutPtr[Int32], is_write as Int32)
+        ptr_write((t + TASK_OFF_WAIT_FD).as(MutPtr[Int32]), fd.as!(Int32))
+        ptr_write((t + TASK_OFF_WAIT_IS_WRITE).as(MutPtr[Int32]), is_write.as!(Int32))
     }
     s_wr(t + TASK_OFF_WAIT_DL, poller_mono_ms() + 50)
     s_wr(t + TASK_OFF_NEXT_WAIT, unsafe { g_poller_fd_head })

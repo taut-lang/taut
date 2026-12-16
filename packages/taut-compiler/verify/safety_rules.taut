@@ -227,7 +227,7 @@ impl SafetyEnv {
     pub pure fn has_any_positive_gate(self) Bool {
         var i = 0
         while i < len(self.gates) {
-            if gate_allows_sink(self.gates[i].pol.tag() as Int) {
+            if gate_allows_sink(self.gates[i].pol.tag().as(Int)) {
                 return true
             }
             i = v_inc(i)
@@ -578,7 +578,7 @@ impl SafetyChecker {
                 self.gates.push(GateDeclMeta {
                         id = gid
                         name = d.name
-                        ok_kind = rty.kind.tag() as Int
+                        ok_kind = rty.kind.tag().as(Int)
                         ok_bool = ok_b
                         ok_tag = ok_tag
                         ok_int = ok_int

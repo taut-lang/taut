@@ -173,7 +173,7 @@ impl WireDeserializer {
         if self.pos < 0 || self.pos >= rlen {
             return Err(serde.serde_err(self.pos, "unexpected end of wire input"))
         }
-        let b = bytes_get(self.raw, self.pos) as Int
+        let b = bytes_get(self.raw, self.pos).as(Int)
         self.pos += 1
         Ok(b)
     }
@@ -183,7 +183,7 @@ impl WireDeserializer {
         if self.pos < 0 || self.pos > rlen || rlen - self.pos < 4 {
             return Err(serde.serde_err(self.pos, "unexpected end of wire u32"))
         }
-        let v = bytes_read_u32_le(self.raw, self.pos) as Int
+        let v = bytes_read_u32_le(self.raw, self.pos).as(Int)
         self.pos += 4
         Ok(v)
     }
@@ -193,7 +193,7 @@ impl WireDeserializer {
         if self.pos < 0 || self.pos > rlen || rlen - self.pos < 8 {
             return Err(serde.serde_err(self.pos, "unexpected end of wire i64"))
         }
-        let v = bytes_read_u64_le(self.raw, self.pos) as Int
+        let v = bytes_read_u64_le(self.raw, self.pos).as(Int)
         self.pos += 8
         Ok(v)
     }
@@ -272,7 +272,7 @@ impl serde.Deserializer for WireDeserializer {
         if self.is_values_blocked() {
             return false
         }
-        if self.pos < self.raw.len() && (bytes_get(self.raw, self.pos) as Int) == WIRE_TAG_NULL {
+        if self.pos < self.raw.len() && (bytes_get(self.raw, self.pos).as(Int)) == WIRE_TAG_NULL {
             self.pos += 1
             return true
         }
@@ -313,7 +313,7 @@ impl serde.Deserializer for WireDeserializer {
         }
         if tag == WIRE_TAG_INT {
             let iv = self.read_i64()?
-            return Ok(iv as Float)
+            return Ok(iv.as(Float))
         }
         Err(serde.serde_err(self.pos, "expected wire float"))
     }
@@ -524,7 +524,7 @@ impl serde.Deserializer for WireDeserializer {
                     }
                     if fk == "values" {
                         let rlen = bytes_len(self.raw)
-                        if self.pos < 0 || self.pos >= rlen || (bytes_get(self.raw, self.pos) as Int) != WIRE_TAG_SEQ {
+                        if self.pos < 0 || self.pos >= rlen || (bytes_get(self.raw, self.pos).as(Int)) != WIRE_TAG_SEQ {
                             return Err(serde.serde_err(self.pos, "expected wire seq for `values` enum payload"))
                         }
                         is_values = true

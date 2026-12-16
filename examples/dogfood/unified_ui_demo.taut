@@ -18,7 +18,7 @@ import taut_ui.scene as scn
 import taut_gpu.metal as gpu
 
 pure fn px_ch(rgba Bytes, width Int, x Int, y Int, ch Int) Int {
-    rgba[(y * width + x) * 4 + ch] as Int
+    rgba[(y * width + x) * 4 + ch].as(Int)
 }
 
 fn render_scene_on_metal_gpu(scene scn.SceneGraph) Bytes {

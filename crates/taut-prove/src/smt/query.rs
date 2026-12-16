@@ -440,6 +440,7 @@ impl SmtQuery {
                 .or_else(|| self.find_undefined_callee(right)),
             ExprKind::Unary { expr: inner, .. }
             | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::MatchPred { scrutinee: inner, .. }
             | ExprKind::Old(inner) => self.find_undefined_callee(inner),
             ExprKind::Field { target, .. } => self.find_undefined_callee(target),
             ExprKind::Index { target, index } => self
@@ -737,9 +738,14 @@ impl SmtQuery {
                 op: *op,
                 expr: Box::new(self.canonicalize_expr_calls_inner(inner, subst, local_sorts)),
             },
-            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+            ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
                 expr: Box::new(self.canonicalize_expr_calls_inner(inner, subst, local_sorts)),
                 ty: ty.clone(),
+                mode: *mode,
+            },
+            ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+                scrutinee: Box::new(self.canonicalize_expr_calls_inner(scrutinee, subst, local_sorts)),
+                patterns: patterns.clone(),
             },
             ExprKind::Old(inner) => {
                 ExprKind::Old(Box::new(self.canonicalize_expr_calls_inner(inner, subst, local_sorts)))
@@ -1557,6 +1563,7 @@ impl SmtQuery {
                     && self.block_vars_declared(then_block, subst, bound)
                     && else_branch.as_deref().is_none_or(|e| self.expr_vars_declared(e, subst, bound))
             }
+            ExprKind::MatchPred { scrutinee, .. } => self.expr_vars_declared(scrutinee, subst, bound),
             ExprKind::Match { scrutinee, arms } => {
                 if !self.expr_vars_declared(scrutinee, subst, bound) {
                     return false;

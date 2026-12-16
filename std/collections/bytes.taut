@@ -95,7 +95,7 @@ impl Bytes {
         while i < n
             invariant 0 <= i && i <= n
         {
-            let v = bytes_get(self, i) as Int
+            let v = bytes_get(self, i).as(Int)
             let hi = (v >> 4) & 15
             let lo = v & 15
             buf_push_byte(b, if hi < 10 { 48 + hi } else { 87 + hi })
@@ -120,7 +120,7 @@ impl Bytes {
             if hi < 0 || lo < 0 {
                 return Err("invalid hex digit")
             }
-            out = bytes_push(out, ((hi << 4) | lo) as UInt8)
+            out = bytes_push(out, ((hi << 4) | lo).as(UInt8))
             i += 2
         }
         Ok(out)

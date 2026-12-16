@@ -28,7 +28,7 @@ pub record BpeTokenizer {
 pub pure fn fnv1a_bytes(buf Bytes, off Int, n Int) Int {
     var h = 2166136261
     for i in 0..n {
-        h = ((h ^ (bytes_get(buf, off + i) as Int)) * 16777619) & 2147483647
+        h = ((h ^ (bytes_get(buf, off + i).as(Int))) * 16777619) & 2147483647
     }
     h
 }
@@ -36,10 +36,10 @@ pub pure fn fnv1a_bytes(buf Bytes, off Int, n Int) Int {
 pure fn fnv1a_bytes_concat(buf Bytes, a_off Int, a_len Int, b_off Int, b_len Int) Int {
     var h = 2166136261
     for i in 0..a_len {
-        h = ((h ^ (bytes_get(buf, a_off + i) as Int)) * 16777619) & 2147483647
+        h = ((h ^ (bytes_get(buf, a_off + i).as(Int))) * 16777619) & 2147483647
     }
     for j in 0..b_len {
-        h = ((h ^ (bytes_get(buf, b_off + j) as Int)) * 16777619) & 2147483647
+        h = ((h ^ (bytes_get(buf, b_off + j).as(Int))) * 16777619) & 2147483647
     }
     h
 }
@@ -66,10 +66,10 @@ pure fn tok_lookup_bytes(
     if mask <= 0 { return -1 }
     var slot = fnv1a_bytes(src, s_off, s_len) & mask
     for _ in 0..64 {
-        let entry = buckets[slot] as Int
+        let entry = buckets[slot].as(Int)
         if entry == 0 { return -1 }
         let tid = entry - 1
-        if (lens[tid] as Int) == s_len && bytes_eq_range(pool, offs[tid] as Int, src, s_off, s_len) {
+        if (lens[tid].as(Int)) == s_len && bytes_eq_range(pool, offs[tid].as(Int), src, s_off, s_len) {
             return tid
         }
         slot = (slot + 1) & mask
@@ -93,11 +93,11 @@ pure fn tok_lookup_concat_bytes(
     let total = a_len + b_len
     var slot = fnv1a_bytes_concat(src, a_off, a_len, b_off, b_len) & mask
     for _ in 0..64 {
-        let entry = buckets[slot] as Int
+        let entry = buckets[slot].as(Int)
         if entry == 0 { return -1 }
         let tid = entry - 1
-        if (lens[tid] as Int) == total {
-            let voff = offs[tid] as Int
+        if (lens[tid].as(Int)) == total {
+            let voff = offs[tid].as(Int)
             if bytes_eq_range(pool, voff, src, a_off, a_len) && bytes_eq_range(pool, voff + a_len, src, b_off, b_len) {
                 return tid
             }
@@ -119,10 +119,10 @@ pure fn tok_lookup_text(
     let klen = len(key)
     var slot = fnv1a_text(key) & mask
     for _ in 0..64 {
-        let entry = buckets[slot] as Int
+        let entry = buckets[slot].as(Int)
         if entry == 0 { return -1 }
         let tid = entry - 1
-        if (lens[tid] as Int) == klen && bytes_eq_text_range(pool, offs[tid] as Int, klen, key) {
+        if (lens[tid].as(Int)) == klen && bytes_eq_text_range(pool, offs[tid].as(Int), klen, key) {
             return tid
         }
         slot = (slot + 1) & mask
@@ -150,7 +150,7 @@ pure fn merge_lookup(
     for _ in 0..64 {
         let k = keys[slot]
         if k == 0 { return (-1, -1) }
-        if k == target { return (ranks[slot] as Int, outs[slot] as Int) }
+        if k == target { return (ranks[slot].as(Int), outs[slot].as(Int)) }
         slot = (slot + 1) & mask
     }
     (-1, -1)
@@ -253,7 +253,7 @@ pub pure fn gpt2_byte_to_text_table() List[Text] {
 pub pure fn json_bytes_skip_ws(buf Bytes, n Int, p Int) Int {
     var i = p
     while i < n {
-        let b = bytes_get(buf, i) as Int
+        let b = bytes_get(buf, i).as(Int)
         if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
             i += 1
         } else {
@@ -275,23 +275,23 @@ pure fn json_hex_val(c Int) Int {
 /// Parses a JSON string literal (including `\uXXXX` UTF-8 & standard escapes) directly from `Bytes`.
 pub pure fn json_bytes_parse_str(buf Bytes, n Int, p Int) (Text, Int) {
     var i = json_bytes_skip_ws(buf, n, p)
-    if i >= n || (bytes_get(buf, i) as Int) != b'"' {
+    if i >= n || (bytes_get(buf, i).as(Int)) != b'"' {
         return ("", i)
     }
     i += 1
     let h = buf_new()
     while i < n {
-        let b = bytes_get(buf, i) as Int
+        let b = bytes_get(buf, i).as(Int)
         if b == b'"' {
             return (buf_finish(h), i + 1)
         }
         if b == b'\\' && i + 1 < n {
-            let nb = bytes_get(buf, i + 1) as Int
+            let nb = bytes_get(buf, i + 1).as(Int)
             if nb == b'u' && i + 5 < n {
-                let code = json_hex_val(bytes_get(buf, i + 2) as Int) * 4096 +
-                json_hex_val(bytes_get(buf, i + 3) as Int) * 256 +
-                json_hex_val(bytes_get(buf, i + 4) as Int) * 16 +
-                json_hex_val(bytes_get(buf, i + 5) as Int)
+                let code = json_hex_val(bytes_get(buf, i + 2).as(Int)) * 4096 +
+                json_hex_val(bytes_get(buf, i + 3).as(Int)) * 256 +
+                json_hex_val(bytes_get(buf, i + 4).as(Int)) * 16 +
+                json_hex_val(bytes_get(buf, i + 5).as(Int))
                 if code < 128 {
                     discard buf_push_byte(h, code)
                 } else if code < 2048 {
@@ -334,13 +334,13 @@ pub pure fn json_bytes_parse_str(buf Bytes, n Int, p Int) (Text, Int) {
 pub pure fn json_bytes_parse_int(buf Bytes, n Int, p Int) (Int, Int) {
     var i = json_bytes_skip_ws(buf, n, p)
     var neg = false
-    if i < n && (bytes_get(buf, i) as Int) == b'-' {
+    if i < n && (bytes_get(buf, i).as(Int)) == b'-' {
         neg = true
         i += 1
     }
     var v = 0
     while i < n {
-        let b = bytes_get(buf, i) as Int
+        let b = bytes_get(buf, i).as(Int)
         if b >= b'0' && b <= b'9' {
             v = v * 10 + (b - 48)
             i += 1
@@ -377,7 +377,7 @@ impl BpeTokenizer {
         let n = len(ids)
         var out List[Int32] = list_filled(n, 0i32)
         for i in 0..n {
-            out[i] = ids[i] as Int32
+            out[i] = ids[i].as!(Int32)
         }
         out
     }
@@ -407,7 +407,7 @@ impl BpeTokenizer {
 /// Loads a zero-copy flat-pool GPT-2 byte-level BPE tokenizer directly from a GGUF header buffer.
 pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer {
     let blen = hdr.len()
-    let n_kv = if blen >= 24 { bytes_read_u64_le(hdr, 16) as Int } else { 0 }
+    let n_kv = if blen >= 24 { bytes_read_u64_le(hdr, 16).as(Int) } else { 0 }
 
     var tokens_off = -1
     var tokens_cnt = 0
@@ -420,16 +420,16 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer {
         let (ks, kl, o1) = gguf.gguf_read_str_range(hdr, off)
         off = o1
         if off + 4 > blen { break }
-        let vt = bytes_read_u32_le(hdr, off) as Int
+        let vt = bytes_read_u32_le(hdr, off).as(Int)
         off += 4
 
         if bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.tokens") && vt == gguf.GGUF_TYPE_ARRAY && off + 12 <= blen {
-            tokens_cnt = bytes_read_u64_le(hdr, off + 4) as Int
+            tokens_cnt = bytes_read_u64_le(hdr, off + 4).as(Int)
             tokens_off = off + 12
             off = gguf.gguf_skip_val(hdr, off, vt)
         } else if bytes_eq_text_range(hdr, ks, kl, "tokenizer.ggml.merges") && vt == gguf.GGUF_TYPE_ARRAY
             && off + 12 <= blen {
-            merges_cnt = bytes_read_u64_le(hdr, off + 4) as Int
+            merges_cnt = bytes_read_u64_le(hdr, off + 4).as(Int)
             merges_off = off + 12
             off = gguf.gguf_skip_val(hdr, off, vt)
         } else {
@@ -465,16 +465,16 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer {
         for vi in 0..vlen {
             let (ss, sl, o2) = gguf.gguf_read_str_range(hdr, toff)
             toff = o2
-            vocab_offs[vi] = pool_cursor as Int32
-            vocab_lens[vi] = sl as Int32
+            vocab_offs[vi] = pool_cursor.as!(Int32)
+            vocab_lens[vi] = sl.as!(Int32)
             if sl > 0 {
                 vocab_pool = bytes_copy_range(vocab_pool, pool_cursor, hdr, ss, sl)
             }
             var slot = fnv1a_bytes(vocab_pool, pool_cursor, sl) & tok_mask
-            while (tok_buckets[slot] as Int) != 0 {
+            while (tok_buckets[slot].as(Int)) != 0 {
                 slot = (slot + 1) & tok_mask
             }
-            tok_buckets[slot] = (vi + 1) as Int32
+            tok_buckets[slot] = (vi + 1).as!(Int32)
             pool_cursor += sl
         }
     }
@@ -493,7 +493,7 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer {
             moff = o2
             var sp = -1
             for j in 0..mlen {
-                if (bytes_get(hdr, ms + j) as Int) == 32 {
+                if (bytes_get(hdr, ms + j).as(Int)) == 32 {
                     sp = j
                     break
                 }
@@ -527,8 +527,8 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer {
                         }
                         if merge_keys[slot] == 0 {
                             merge_keys[slot] = key
-                            merge_ranks[slot] = rank as Int32
-                            merge_outs[slot] = oid as Int32
+                            merge_ranks[slot] = rank.as!(Int32)
+                            merge_outs[slot] = oid.as!(Int32)
                         }
                     }
                 }
@@ -541,10 +541,10 @@ pure fn load_bpe_from_gguf(hdr Bytes) BpeTokenizer {
     var cp_to_byte = list_filled(324, -1i32)
     for b in 0..256 {
         let cp = gpt2_byte_to_cp(b)
-        if cp < 324 { cp_to_byte[cp] = b as Int32 }
+        if cp < 324 { cp_to_byte[cp] = b.as(Int32) }
         let s = cp_to_utf8_text(cp)
         let tid = tok_lookup_text(vocab_pool, vocab_offs, vocab_lens, tok_buckets, tok_mask, s)
-        byte_to_tok[b] = (if tid >= 0 { tid } else { 0 }) as Int32
+        byte_to_tok[b] = (if tid >= 0 { tid } else { 0 }).as!(Int32)
     }
 
     let im_start_id = tok_lookup_text(vocab_pool, vocab_offs, vocab_lens, tok_buckets, tok_mask, "<|im_start|>")
@@ -574,7 +574,7 @@ pure fn bpe_encode_chunk_ids(tok BpeTokenizer, s Text, start Int, end Int, inout
     var syms List[Int] = []
     for i in start..end {
         let b = byte_at(s, i) & 255
-        syms = push(syms, tok.byte_to_tok[b] as Int)
+        syms = push(syms, tok.byte_to_tok[b].as(Int))
     }
     var slen = len(syms)
     var changed = true
@@ -696,21 +696,21 @@ pure fn decode_token_bytes(tok BpeTokenizer, tok_id Int) Bytes {
     if tok_id == tok.im_start_id || tok_id == tok.im_end_id || tok_id == tok.eot_id {
         return bytes_new(0)
     }
-    let voff = tok.vocab_offs[tok_id] as Int
-    let n = tok.vocab_lens[tok_id] as Int
+    let voff = tok.vocab_offs[tok_id].as(Int)
+    let n = tok.vocab_lens[tok_id].as(Int)
     var out = bytes_new(n)
     var i = 0
     while i < n {
-        let b0 = bytes_get(tok.vocab_pool, voff + i) as Int
+        let b0 = bytes_get(tok.vocab_pool, voff + i).as(Int)
         if b0 < 128 {
-            let mapped = tok.cp_to_byte[b0] as Int
+            let mapped = tok.cp_to_byte[b0].as(Int)
             out = bytes_push(out, if mapped >= 0 { mapped } else { b0 })
             i += 1
         } else if (b0 & 224) == 192 && i + 1 < n {
-            let b1 = bytes_get(tok.vocab_pool, voff + i + 1) as Int
+            let b1 = bytes_get(tok.vocab_pool, voff + i + 1).as(Int)
             let cp = ((b0 & 31) << 6) | (b1 & 63)
-            if cp < 324 && (tok.cp_to_byte[cp] as Int) >= 0 {
-                out = bytes_push(out, tok.cp_to_byte[cp] as Int)
+            if cp < 324 && (tok.cp_to_byte[cp].as(Int)) >= 0 {
+                out = bytes_push(out, tok.cp_to_byte[cp].as(Int))
             } else {
                 out = bytes_push(out, b0)
                 out = bytes_push(out, b1)

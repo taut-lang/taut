@@ -124,22 +124,22 @@ pub fn main() Int {
     let i8_a Int8 = -100
     let i8_b Int8 = -50
     assert i8_a.saturating_add(i8_b) == -128
-    assert (~(0 as UInt8)) == 255
+    assert (~(0.as(UInt8))) == 255
     assert FLAG_BITS == 165
     assert OCTAL_PERM == 493
     assert MAGIC_HEADER == 3735928559
     assert fast_mix(10, 20) == (30 ^ 0x5A5A5A5A)
 
     let big_u64 UInt64 = 0xFFFF_FFFF_FFFF_FFFE
-    assert big_u64 > (10 as UInt64)
-    assert big_u64 / (2 as UInt64) == 0x7FFF_FFFF_FFFF_FFFF
+    assert big_u64 > (10.as(UInt64))
+    assert big_u64 / (2.as(UInt64)) == 0x7FFF_FFFF_FFFF_FFFF
 
     // Bit intrinsics
     assert (1).clz() == 63
     assert (8).ctz() == 3
     assert (0xFF).popcnt() == 8
-    assert (0x1234 as UInt16).bswap() == 0x3412
-    assert (0x12345678 as UInt32).bswap() == 0x78563412
+    assert (0x1234.as(UInt16)).bswap() == 0x3412
+    assert (0x12345678.as(UInt32)).bswap() == 0x78563412
     assert (1).rotl(4) == 16
     assert (16).rotr(4) == 1
 
@@ -148,8 +148,8 @@ pub fn main() Int {
     let f2 Float32 = 2.25
     let f3 Float32 = f1 + f2
     assert f3 == 3.75
-    assert (f3 as Int32) == 3
-    assert ((f3 as Float64) > 3.7 && (f3 as Float64) < 3.8)
+    assert (f3.as!(Int32)) == 3
+    assert ((f3.as(Float64)) > 3.7 && (f3.as(Float64)) < 3.8)
     let f32_str = Text.from_f32(f3)
     assert f32_str == "3.75"
     assert Float32.parse_lossy("1.25") == 1.25
@@ -276,7 +276,7 @@ pub fn main() Int {
         var vbuf [Int32; 2] = [11; 2]
         let vp = MutPtr.of(vbuf)
         let vp1 = vp.add(1)
-        vp1.write_volatile(77 as Int32)
+        vp1.write_volatile(77.as(Int32))
         let read_back = vp1.read_volatile()
         assert read_back == 77
 
@@ -287,7 +287,7 @@ pub fn main() Int {
         assert s0 == 0.0
 
         std_mem.free(mem, 16)
-        (slen as Int) + (read_back as Int)
+        (slen.as(Int)) + (read_back.as(Int))
     }
     assert c_res == 88
 

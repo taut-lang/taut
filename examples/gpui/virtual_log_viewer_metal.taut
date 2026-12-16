@@ -106,7 +106,7 @@ fn render_frame(
 
     let doc = oui.openui_parse_stream(src, true)
     let vdom = oui.openui_to_vdom(doc, vd.ui_store_new())
-    let boxes = layout.layout_vdom(vdom, win_w as Float, 240.0)
+    let boxes = layout.layout_vdom(vdom, win_w.as(Float), 240.0)
     let scene = scn.layout_to_scene(boxes, win_w, 240)
     let targets = gpui_app.gpui_extract_targets(boxes)
 
@@ -118,11 +118,11 @@ fn render_frame(
     }
     // Log pane background panel
     let log_y Float32 = 252.0
-    let log_h = ((win_h - 268) as Float32)
+    let log_h = ((win_h - 268).as(Float32))
     let pane_q = SceneQuad {
         x = 16.0,
         y = log_y,
-        w = ((win_w - 32) as Float32),
+        w = ((win_w - 32).as(Float32)),
         h = log_h,
         r = 0.06,
         g = 0.09,

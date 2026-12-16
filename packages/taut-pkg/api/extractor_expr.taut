@@ -665,10 +665,15 @@ pub pure fn ext_format_expr(
                 ++ "; " ++ ext_format_expr(arena, tokens, node.rhs, aliases, 0) ++ "]"
         }
         ExCast => {
-            let op_s = if node.text == "as?" { " as? " } else { " as " }
-            let body = ext_format_expr(arena, tokens, node.lhs, aliases, 11)
-                ++ op_s ++ ext_format_type(arena, tokens, node.ty, aliases)
-            if 11 < parent_prec && op_s == " as " { "(" ++ body ++ ")" } else { body }
+            if node.text == ".as" || node.text == ".as?" || node.text == ".as!" || node.text == ".wrapping_as" {
+                ext_format_expr(arena, tokens, node.lhs, aliases, 13)
+                    ++ node.text ++ "(" ++ ext_format_type(arena, tokens, node.ty, aliases) ++ ")"
+            } else {
+                let op_s = if node.text == "as?" { " as? " } else { " as " }
+                let body = ext_format_expr(arena, tokens, node.lhs, aliases, 11)
+                    ++ op_s ++ ext_format_type(arena, tokens, node.ty, aliases)
+                if 11 < parent_prec && op_s == " as " { "(" ++ body ++ ")" } else { body }
+            }
         }
         ExForall => ext_format_quantifier(arena, tokens, node, true, aliases)
         ExExists => ext_format_quantifier(arena, tokens, node, false, aliases)

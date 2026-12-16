@@ -1267,6 +1267,33 @@ impl CheckerCtx {
             }
 
             // 1. Verify all required interface methods are implemented & conform to signature, effects, and Liskov contracts!
+            let imp_pkg = self.defs.file_packages.get(imp.span.file_id as usize).copied().unwrap_or(0);
+            let type_def_pkg = self
+                .defs
+                .records
+                .get(&tname)
+                .map(|r| self.defs.file_packages.get(r.span.file_id as usize).copied().unwrap_or(0))
+                .or_else(|| {
+                    self.defs.enums.get(&tname).map(|e| {
+                        self.defs.file_packages.get(e.span.file_id as usize).copied().unwrap_or(0)
+                    })
+                })
+                .or_else(|| {
+                    self.defs.bitfields.get(&tname).map(|b| {
+                        self.defs.file_packages.get(b.span.file_id as usize).copied().unwrap_or(0)
+                    })
+                })
+                .or_else(|| {
+                    self.defs.unions.get(&tname).map(|u| {
+                        self.defs.file_packages.get(u.span.file_id as usize).copied().unwrap_or(0)
+                    })
+                })
+                .or_else(|| {
+                    self.defs.type_aliases.get(&tname).map(|a| {
+                        self.defs.file_packages.get(a.span.file_id as usize).copied().unwrap_or(0)
+                    })
+                });
+            let same_defining_pkg = type_def_pkg.is_none_or(|dp| dp == imp_pkg);
             for im in &idecl.methods {
                 let mut expected =
                     iface_method_to_fn_decl_with_assoc(im, &imp.target_ty, &eff_assoc_bindings);
@@ -1278,21 +1305,81 @@ impl CheckerCtx {
                         *rt = subst_type_expr(rt, &iface_tp_subst);
                     }
                 }
-                let Some(impl_m) = provided_map.get(&im.name) else {
-                    if im.default_body.is_none() {
-                        self.acc.diagnostics.push(Diagnostic {
-                            code: "E0501".into(),
-                            message: format!(
-                                "missing method `{}` in `impl {} for {}`",
-                                im.name, iname, tname
-                            ),
-                            span: imp.span,
-                            notes: vec![format!("trait `{}` requires method `{}`", iname, im.name)],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
-                    continue;
-                };
+                let (impl_m_owned, is_aggregated): (FnDecl, bool) =
+                    if let Some(explicit_m) = provided_map.get(&im.name) {
+                        (explicit_m.clone(), false)
+                    } else if same_defining_pkg
+                        && let Some(cands) = self
+                            .defs
+                            .aggregated_inherent_bodies
+                            .get(&(tname.clone(), im.name.clone()))
+                    {
+                        let pkg_cands: Vec<&FnDecl> = cands
+                            .iter()
+                            .filter(|c| {
+                                self.defs
+                                    .file_packages
+                                    .get(c.span.file_id as usize)
+                                    .copied()
+                                    .unwrap_or(0)
+                                    == imp_pkg
+                            })
+                            .collect();
+                        if !pkg_cands.is_empty() {
+                            let exp_sig = overload_sig_key(
+                                &expected.params,
+                                &expected.type_params,
+                                &self.defs.type_aliases,
+                            );
+                            let picked = pkg_cands
+                                .iter()
+                                .copied()
+                                .find(|c| {
+                                    overload_sig_key(
+                                        &c.params,
+                                        &c.type_params,
+                                        &self.defs.type_aliases,
+                                    ) == exp_sig
+                                })
+                                .or_else(|| {
+                                    pkg_cands
+                                        .iter()
+                                        .copied()
+                                        .find(|c| c.params.len() == expected.params.len())
+                                })
+                                .unwrap_or(pkg_cands[0]);
+                            (picked.clone(), true)
+                        } else {
+                            if im.default_body.is_none() {
+                                self.acc.diagnostics.push(Diagnostic {
+                                    code: "E0501".into(),
+                                    message: format!(
+                                        "missing method `{}` in `impl {} for {}`",
+                                        im.name, iname, tname
+                                    ),
+                                    span: imp.span,
+                                    notes: vec![format!("trait `{}` requires method `{}`", iname, im.name)],
+                                    counterexample: BTreeMap::new(),
+                                });
+                            }
+                            continue;
+                        }
+                    } else {
+                        if im.default_body.is_none() {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0501".into(),
+                                message: format!(
+                                    "missing method `{}` in `impl {} for {}`",
+                                    im.name, iname, tname
+                                ),
+                                span: imp.span,
+                                notes: vec![format!("trait `{}` requires method `{}`", iname, im.name)],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                        continue;
+                    };
+                let impl_m = &impl_m_owned;
                 let mut concrete_m =
                     subst_fn_with_assoc(impl_m, &imp.target_ty, &eff_assoc_bindings);
 
@@ -1436,7 +1523,47 @@ impl CheckerCtx {
                 );
                 concrete_m.name = format!("{}::{}::{}", tname, iname, im.name);
                 let diag_before = self.acc.diagnostics.len();
-                self.check_fn(&concrete_m);
+                if is_aggregated {
+                    let span_key = (impl_m.span.file_id, impl_m.span.start, impl_m.span.end);
+                    let lowered_sym = self
+                        .defs
+                        .method_lowered_syms
+                        .get(&(tname.clone(), im.name.clone(), span_key))
+                        .cloned()
+                        .unwrap_or_else(|| {
+                            taut_syntax::mangle_inherent_method_sym(
+                                &tname,
+                                &im.name,
+                                false,
+                                &concrete_m.params,
+                                &concrete_m.type_params,
+                                &self.defs.type_aliases,
+                            )
+                        });
+                    self.acc.hir.trait_impl_method_targets.insert(
+                        (tname.clone(), iface_ty.display_name(), im.name.clone()),
+                        taut_syntax::ResolvedTraitImplMethod {
+                            lowered_sym,
+                            def_span: impl_m.span,
+                            is_inherent: true,
+                        },
+                    );
+                    let trait_adds_post = !expected.ensures.is_empty()
+                        || expected
+                            .ret_ty
+                            .as_ref()
+                            .is_some_and(|rt| self.resolve_alias_predicate(rt).is_some());
+                    if trait_adds_post {
+                        let saved_fid = self.fn_state.cur_file_id;
+                        let warn_before = self.acc.warnings.len();
+                        self.fn_state.cur_file_id = impl_m.span.file_id;
+                        self.check_fn(&concrete_m);
+                        self.acc.warnings.truncate(warn_before);
+                        self.fn_state.cur_file_id = saved_fid;
+                    }
+                } else {
+                    self.check_fn(&concrete_m);
+                }
                 if self.acc.diagnostics.len() == diag_before {
                     let ob = format!(
                         "impl `{}` for `{}` satisfies `{}` contract (Liskov)",

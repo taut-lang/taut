@@ -30,7 +30,7 @@ impl[T] Span[T] {
     pub pure fn empty() Span[T]
         ensures result.len == 0
     {
-        Span { ptr = 0 as Ptr[T], len = 0 }
+        Span { ptr = 0.as(Ptr[T]), len = 0 }
     }
 
     /// Constructs a borrowed `Span[T]` from a raw pointer and non-negative element count.
@@ -86,7 +86,7 @@ impl[T] Span[T] {
     @no_heap
     @no_cow
     pub pure fn addr(self) Int {
-        self.ptr as Int
+        self.ptr.as(Int)
     }
 
     /// Returns a contiguous sub-view `[start, start + count)` with static bounds proof.
@@ -108,7 +108,7 @@ impl[T] Span[T] {
     pub fn get_byte(self, i Int) UInt8
         requires 0 <= i && i < self.len
     {
-        unsafe { ptr_read(ptr_add(self.ptr as Ptr[UInt8], i)) }
+        unsafe { ptr_read(ptr_add(self.ptr.as(Ptr[UInt8]), i)) }
     }
 
     /// Bounds-verified typed element read at element index `i` (scaled by `sizeof(T)`).
@@ -130,7 +130,7 @@ impl[T] MutSpan[T] {
     pub pure fn empty() MutSpan[T]
         ensures result.len == 0
     {
-        MutSpan { ptr = 0 as MutPtr[T], len = 0 }
+        MutSpan { ptr = 0.as(MutPtr[T]), len = 0 }
     }
 
     /// Constructs a borrowed `MutSpan[T]` from a raw mutable pointer and non-negative count.
@@ -166,7 +166,7 @@ impl[T] MutSpan[T] {
     @no_heap
     @no_cow
     pub pure fn as_ptr(self) Ptr[T] {
-        self.ptr as Ptr[T]
+        self.ptr.as(Ptr[T])
     }
 
     @inline
@@ -180,7 +180,7 @@ impl[T] MutSpan[T] {
     @no_heap
     @no_cow
     pub pure fn addr(self) Int {
-        self.ptr as Int
+        self.ptr.as(Int)
     }
 
     /// Downgrades this mutable span to an immutable `Span[T]` of identical bounds.
@@ -189,7 +189,7 @@ impl[T] MutSpan[T] {
     pub pure fn as_span(self) Span[T]
         ensures result.len == self.len
     {
-        Span { ptr = self.ptr as Ptr[T], len = self.len }
+        Span { ptr = self.ptr.as(Ptr[T]), len = self.len }
     }
 
     /// Returns a mutable contiguous sub-view `[start, start + count)` with static bounds proof.
@@ -211,7 +211,7 @@ impl[T] MutSpan[T] {
     pub fn get_byte(self, i Int) UInt8
         requires 0 <= i && i < self.len
     {
-        unsafe { ptr_read(ptr_add(self.ptr as Ptr[UInt8], i)) }
+        unsafe { ptr_read(ptr_add(self.ptr.as(Ptr[UInt8]), i)) }
     }
 
     /// Bounds-verified in-place byte write at byte offset `i` (`@verify.checkfree`, zero CoW).
@@ -223,7 +223,7 @@ impl[T] MutSpan[T] {
         requires 0 <= i && i < self.len
         ensures self.len == old(self.len)
     {
-        unsafe { ptr_write(ptr_add(self.ptr as MutPtr[UInt8], i), v) }
+        unsafe { ptr_write(ptr_add(self.ptr.as(MutPtr[UInt8]), i), v) }
     }
 
     /// Bounds-verified typed element read at element index `i` (scaled by `sizeof(T)`).

@@ -533,7 +533,8 @@ impl NodeIdAssigner {
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::TryCast { expr: inner, .. }
             | ExprKind::Await(inner)
-            | ExprKind::Old(inner) => self.visit_expr(inner),
+            | ExprKind::Old(inner)
+            | ExprKind::MatchPred { scrutinee: inner, .. } => self.visit_expr(inner),
             ExprKind::Call { callee, args } => {
                 self.visit_expr(callee);
                 for a in args {
@@ -991,7 +992,8 @@ impl NodeIdCollector {
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::TryCast { expr: inner, .. }
             | ExprKind::Await(inner)
-            | ExprKind::Old(inner) => self.visit_expr(inner),
+            | ExprKind::Old(inner)
+            | ExprKind::MatchPred { scrutinee: inner, .. } => self.visit_expr(inner),
             ExprKind::Call { callee, args } => {
                 self.visit_expr(callee);
                 for a in args {

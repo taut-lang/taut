@@ -10,17 +10,17 @@ import taut_nn.gpu
 @gpu.kernel(workgroup_size = (256, 1, 1))
 pub fn k_embed_q8_0(w List[UInt8], inout out List[Float32], p GpuParams) {
     let i = gpu_global_id_x()
-    let d_model = p.p1 as Int
+    let d_model = p.p1.as(Int)
     if i < d_model {
-        let tok_id = p.p0 as Int
+        let tok_id = p.p0.as(Int)
         let n_blks = d_model / 32
         let blk = i / 32
         let lane = i & 31
         let base = (tok_id * n_blks + blk) * 34
-        let lo = w[base] as Int
-        let hi = w[base + 1] as Int
+        let lo = w[base].as(Int)
+        let hi = w[base + 1].as(Int)
         let scale = gpu_u16_bits_to_f32(lo | (hi << 8))
-        let qv = gpu_u8_to_i8_f32(w[base + 2 + lane] as Int)
+        let qv = gpu_u8_to_i8_f32(w[base + 2 + lane].as(Int))
         out[i] = qv * scale
     }
 }
@@ -34,20 +34,20 @@ pub fn k_embed_q8_0_batch(
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let seq_len = p.p0 as Int
-    let d_model = p.p1 as Int
+    let seq_len = p.p0.as(Int)
+    let d_model = p.p1.as(Int)
     if d_model > 0 && idx < seq_len * d_model {
         let pos = idx / d_model
         let d = idx - pos * d_model
-        let tok_id = tok_ids[pos] as Int
+        let tok_id = tok_ids[pos].as(Int)
         let n_blks = d_model / 32
         let blk = d / 32
         let lane = d & 31
         let base = (tok_id * n_blks + blk) * 34
-        let lo = w[base] as Int
-        let hi = w[base + 1] as Int
+        let lo = w[base].as(Int)
+        let hi = w[base + 1].as(Int)
         let scale = gpu_u16_bits_to_f32(lo | (hi << 8))
-        let qv = gpu_u8_to_i8_f32(w[base + 2 + lane] as Int)
+        let qv = gpu_u8_to_i8_f32(w[base + 2 + lane].as(Int))
         out[idx] = qv * scale
     }
 }
@@ -62,19 +62,19 @@ pub fn k_embed_q8_0_batch(
 @gpu.kernel(workgroup_size = (256, 1, 1))
 pub fn k_embed_q4_0(w List[UInt16], inout out List[Float32], p GpuParams) {
     let i = gpu_global_id_x()
-    let d_model = p.p1 as Int
+    let d_model = p.p1.as(Int)
     if i < d_model {
-        let tok_id = p.p0 as Int
+        let tok_id = p.p0.as(Int)
         let n_blks = d_model >> 5
         let blk = i >> 5
         let lane = i & 31
         let base = (tok_id * n_blks + blk) * 9
-        let scale = gpu_u16_bits_to_f32(w[base] as Int)
+        let scale = gpu_u16_bits_to_f32(w[base].as(Int))
         let bpos = lane & 15
-        let word = w[base + 1 + (bpos >> 1)] as Int
+        let word = w[base + 1 + (bpos >> 1)].as(Int)
         let bv = if (bpos & 1) == 0 { word & 255 } else { (word >> 8) & 255 }
         let q = if lane < 16 { (bv & 15) - 8 } else { ((bv >> 4) & 15) - 8 }
-        out[i] = (q as Float32) * scale
+        out[i] = (q.as(Float32)) * scale
     }
 }
 
@@ -83,40 +83,40 @@ pub fn k_embed_q4_0(w List[UInt16], inout out List[Float32], p GpuParams) {
 @gpu.kernel(workgroup_size = (256, 1, 1))
 pub fn k_embed_q6_k(w List[UInt8], inout out List[Float32], p GpuParams) {
     let i = gpu_global_id_x()
-    let d_model = p.p1 as Int
+    let d_model = p.p1.as(Int)
     if i < d_model {
-        let tok_id = p.p0 as Int
+        let tok_id = p.p0.as(Int)
         let n_blks = d_model >> 8
         let blk = i >> 8
         let off = i & 255
         let base = (tok_id * n_blks + blk) * 210
-        let d = gpu_u16_bits_to_f32((w[base + 208] as Int) | ((w[base + 209] as Int) << 8))
+        let d = gpu_u16_bits_to_f32((w[base + 208].as(Int)) | ((w[base + 209].as(Int)) << 8))
         let half_blk = off >> 7
         let rem = off & 127
         let q_grp = rem >> 5
         let l = rem & 31
         let is_idx = (l >> 4) + q_grp * 2 + half_blk * 8
-        let sc = gpu_u8_to_i8_f32(w[base + 192 + is_idx] as Int)
+        let sc = gpu_u8_to_i8_f32(w[base + 192 + is_idx].as(Int))
         let ql_base = base + half_blk * 64
         let qh_base = base + 128 + half_blk * 32
-        let qh_b = w[qh_base + l] as Int
+        let qh_b = w[qh_base + l].as(Int)
         var lo4 = 0
         var hi2 = 0
         if q_grp == 0 {
-            lo4 = (w[ql_base + l] as Int) & 15
+            lo4 = (w[ql_base + l].as(Int)) & 15
             hi2 = qh_b & 3
         } else if q_grp == 1 {
-            lo4 = (w[ql_base + 32 + l] as Int) & 15
+            lo4 = (w[ql_base + 32 + l].as(Int)) & 15
             hi2 = (qh_b >> 2) & 3
         } else if q_grp == 2 {
-            lo4 = ((w[ql_base + l] as Int) >> 4) & 15
+            lo4 = ((w[ql_base + l].as(Int)) >> 4) & 15
             hi2 = (qh_b >> 4) & 3
         } else {
-            lo4 = ((w[ql_base + 32 + l] as Int) >> 4) & 15
+            lo4 = ((w[ql_base + 32 + l].as(Int)) >> 4) & 15
             hi2 = (qh_b >> 6) & 3
         }
         let q6 = (lo4 | (hi2 << 4)) - 32
-        out[i] = d * sc * (q6 as Float32)
+        out[i] = d * sc * (q6.as(Float32))
     }
 }
 
@@ -129,22 +129,22 @@ pub fn k_embed_q4_0_batch(
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let seq_len = p.p0 as Int
-    let d_model = p.p1 as Int
+    let seq_len = p.p0.as(Int)
+    let d_model = p.p1.as(Int)
     if d_model > 0 && idx < seq_len * d_model {
         let pos = idx / d_model
         let d = idx - pos * d_model
-        let tok_id = tok_ids[pos] as Int
+        let tok_id = tok_ids[pos].as(Int)
         let n_blks = d_model >> 5
         let blk = d >> 5
         let lane = d & 31
         let base = (tok_id * n_blks + blk) * 9
-        let scale = gpu_u16_bits_to_f32(w[base] as Int)
+        let scale = gpu_u16_bits_to_f32(w[base].as(Int))
         let bpos = lane & 15
-        let word = w[base + 1 + (bpos >> 1)] as Int
+        let word = w[base + 1 + (bpos >> 1)].as(Int)
         let bv = if (bpos & 1) == 0 { word & 255 } else { (word >> 8) & 255 }
         let q = if lane < 16 { (bv & 15) - 8 } else { ((bv >> 4) & 15) - 8 }
-        out[idx] = (q as Float32) * scale
+        out[idx] = (q.as(Float32)) * scale
     }
 }
 
@@ -156,42 +156,42 @@ pub fn k_embed_q6_k_batch(
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let seq_len = p.p0 as Int
-    let d_model = p.p1 as Int
+    let seq_len = p.p0.as(Int)
+    let d_model = p.p1.as(Int)
     if d_model > 0 && idx < seq_len * d_model {
         let pos = idx / d_model
         let i = idx - pos * d_model
-        let tok_id = tok_ids[pos] as Int
+        let tok_id = tok_ids[pos].as(Int)
         let n_blks = d_model >> 8
         let blk = i >> 8
         let off = i & 255
         let base = (tok_id * n_blks + blk) * 210
-        let d = gpu_u16_bits_to_f32((w[base + 208] as Int) | ((w[base + 209] as Int) << 8))
+        let d = gpu_u16_bits_to_f32((w[base + 208].as(Int)) | ((w[base + 209].as(Int)) << 8))
         let half_blk = off >> 7
         let rem = off & 127
         let q_grp = rem >> 5
         let l = rem & 31
         let is_idx = (l >> 4) + q_grp * 2 + half_blk * 8
-        let sc = gpu_u8_to_i8_f32(w[base + 192 + is_idx] as Int)
+        let sc = gpu_u8_to_i8_f32(w[base + 192 + is_idx].as(Int))
         let ql_base = base + half_blk * 64
         let qh_base = base + 128 + half_blk * 32
-        let qh_b = w[qh_base + l] as Int
+        let qh_b = w[qh_base + l].as(Int)
         var lo4 = 0
         var hi2 = 0
         if q_grp == 0 {
-            lo4 = (w[ql_base + l] as Int) & 15
+            lo4 = (w[ql_base + l].as(Int)) & 15
             hi2 = qh_b & 3
         } else if q_grp == 1 {
-            lo4 = (w[ql_base + 32 + l] as Int) & 15
+            lo4 = (w[ql_base + 32 + l].as(Int)) & 15
             hi2 = (qh_b >> 2) & 3
         } else if q_grp == 2 {
-            lo4 = ((w[ql_base + l] as Int) >> 4) & 15
+            lo4 = ((w[ql_base + l].as(Int)) >> 4) & 15
             hi2 = (qh_b >> 4) & 3
         } else {
-            lo4 = ((w[ql_base + 32 + l] as Int) >> 4) & 15
+            lo4 = ((w[ql_base + 32 + l].as(Int)) >> 4) & 15
             hi2 = (qh_b >> 6) & 3
         }
         let q6 = (lo4 | (hi2 << 4)) - 32
-        out[idx] = d * sc * (q6 as Float32)
+        out[idx] = d * sc * (q6.as(Float32))
     }
 }

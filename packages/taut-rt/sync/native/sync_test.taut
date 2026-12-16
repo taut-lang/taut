@@ -88,82 +88,82 @@ extern "C" fn write(fd Int32, buf Ptr[UInt8], count USize) ISize
 @target(os = "macos")
 fn test_posix_pipe_reactor(rx RtReactor) {
     var fds = OsTimespec { sec = 0, nsec = 0 }
-    let fp = mut_ptr_of(fds) as MutPtr[Int32]
-    let rc = unsafe { pipe(fp) as Int }
+    let fp = mut_ptr_of(fds).as(MutPtr[Int32])
+    let rc = unsafe { pipe(fp).as(Int) }
     testing.assert_eq_int(rc, 0, "pipe created")
-    let rfd = ReactorFd.from(sync_rd32(fp as Int))
-    let wfd = sync_rd32(sync_ptr_add(fp as Int, 4))
+    let rfd = ReactorFd.from(sync_rd32(fp.as(Int)))
+    let wfd = sync_rd32(sync_ptr_add(fp.as(Int), 4))
 
     testing.assert_true(rx.register(rfd, ReactorInterest.Read, 4242), "reactor register rfd")
-    testing.assert_eq_int(rx.fd_state(rfd).tag() as Int, ReactorFdState.Registered.tag() as Int, "fd registered")
+    testing.assert_eq_int(rx.fd_state(rfd).tag().as(Int), ReactorFdState.Registered.tag().as(Int), "fd registered")
 
     var toks = OsTimespec { sec = 0, nsec = 0 }
-    let tp = mut_ptr_of(toks) as MutPtr[Int]
+    let tp = mut_ptr_of(toks).as(MutPtr[Int])
     let n0 = rx.poll(tp, 2, 0)
     testing.assert_eq_int(n0, 0, "empty pipe not ready")
 
     var payload Int = 0x6968
-    let wn = unsafe { write(wfd as Int32, mut_ptr_of(payload) as Ptr[UInt8], 2 as USize) as Int }
+    let wn = unsafe { write(wfd.as!(Int32), mut_ptr_of(payload).as(Ptr[UInt8]), 2.as(USize)).as(Int) }
     testing.assert_eq_int(wn, 2, "pipe write 2 bytes")
 
     let n1 = rx.poll(tp, 2, 500)
     testing.assert_eq_int(n1, 1, "reactor woke on pipe read")
-    testing.assert_eq_int(sync_rd64(tp as Int), 4242, "reactor token matched")
+    testing.assert_eq_int(sync_rd64(tp.as(Int)), 4242, "reactor token matched")
 
     // Verify Deferred-Close UAF guard (`ReactorState`)
     testing.assert_true(rx.begin_dispatch(rfd), "begin_dispatch")
-    testing.assert_eq_int(rx.fd_state(rfd).tag() as Int, ReactorFdState.Dispatching.tag() as Int, "fd dispatching")
+    testing.assert_eq_int(rx.fd_state(rfd).tag().as(Int), ReactorFdState.Dispatching.tag().as(Int), "fd dispatching")
     let st_during = rx.unregister_close(rfd)
     testing.assert_eq_int(
-        st_during.tag() as Int,
-        ReactorFdState.ClosingDeferred.tag() as Int,
+        st_during.tag().as(Int),
+        ReactorFdState.ClosingDeferred.tag().as(Int),
         "close deferred while dispatching"
     )
     let finalized = rx.end_dispatch(rfd)
     testing.assert_true(finalized, "end_dispatch finalized deferred close")
-    testing.assert_eq_int(rx.fd_state(rfd).tag() as Int, ReactorFdState.Closed.tag() as Int, "fd closed after drain")
+    testing.assert_eq_int(rx.fd_state(rfd).tag().as(Int), ReactorFdState.Closed.tag().as(Int), "fd closed after drain")
 
     unsafe {
-        discard close(rfd.raw() as Int32)
-        discard close(wfd as Int32)
+        discard close(rfd.raw().as!(Int32))
+        discard close(wfd.as!(Int32))
     }
 }
 
 @target(os = "linux")
 fn test_posix_pipe_reactor(rx RtReactor) {
     var fds = OsTimespec { sec = 0, nsec = 0 }
-    let fp = mut_ptr_of(fds) as MutPtr[Int32]
-    let rc = unsafe { pipe(fp) as Int }
+    let fp = mut_ptr_of(fds).as(MutPtr[Int32])
+    let rc = unsafe { pipe(fp).as(Int) }
     testing.assert_eq_int(rc, 0, "pipe created")
-    let rfd = ReactorFd.from(sync_rd32(fp as Int))
-    let wfd = sync_rd32(sync_ptr_add(fp as Int, 4))
+    let rfd = ReactorFd.from(sync_rd32(fp.as(Int)))
+    let wfd = sync_rd32(sync_ptr_add(fp.as(Int), 4))
 
     testing.assert_true(rx.register(rfd, ReactorInterest.Read, 4242), "reactor register rfd")
     var toks = OsTimespec { sec = 0, nsec = 0 }
-    let tp = mut_ptr_of(toks) as MutPtr[Int]
+    let tp = mut_ptr_of(toks).as(MutPtr[Int])
     testing.assert_eq_int(rx.poll(tp, 2, 0), 0, "empty pipe not ready")
 
     var payload Int = 0x6968
     testing.assert_eq_int(
-        unsafe { write(wfd as Int32, mut_ptr_of(payload) as Ptr[UInt8], 2 as USize) as Int },
+        unsafe { write(wfd.as!(Int32), mut_ptr_of(payload).as(Ptr[UInt8]), 2.as(USize)).as(Int) },
         2,
         "pipe write"
     )
     testing.assert_eq_int(rx.poll(tp, 2, 500), 1, "epoll woke on pipe read")
-    testing.assert_eq_int(sync_rd64(tp as Int), 4242, "epoll token matched")
+    testing.assert_eq_int(sync_rd64(tp.as(Int)), 4242, "epoll token matched")
 
     testing.assert_true(rx.begin_dispatch(rfd), "begin_dispatch")
     testing.assert_eq_int(
-        rx.unregister_close(rfd).tag() as Int,
-        ReactorFdState.ClosingDeferred.tag() as Int,
+        rx.unregister_close(rfd).tag().as(Int),
+        ReactorFdState.ClosingDeferred.tag().as(Int),
         "close deferred"
     )
     testing.assert_true(rx.end_dispatch(rfd), "end_dispatch finalized")
-    testing.assert_eq_int(rx.fd_state(rfd).tag() as Int, ReactorFdState.Closed.tag() as Int, "fd closed")
+    testing.assert_eq_int(rx.fd_state(rfd).tag().as(Int), ReactorFdState.Closed.tag().as(Int), "fd closed")
 
     unsafe {
-        discard close(rfd.raw() as Int32)
-        discard close(wfd as Int32)
+        discard close(rfd.raw().as!(Int32))
+        discard close(wfd.as!(Int32))
     }
 }
 
@@ -173,12 +173,12 @@ fn test_posix_pipe_reactor(rx RtReactor) {
     testing.assert_true(rx.register(rfd, ReactorInterest.Read, 4242), "win register")
     testing.assert_true(rx.begin_dispatch(rfd), "win begin_dispatch")
     testing.assert_eq_int(
-        rx.unregister_close(rfd).tag() as Int,
-        ReactorFdState.ClosingDeferred.tag() as Int,
+        rx.unregister_close(rfd).tag().as(Int),
+        ReactorFdState.ClosingDeferred.tag().as(Int),
         "win deferred close"
     )
     testing.assert_true(rx.end_dispatch(rfd), "win end_dispatch finalized")
-    testing.assert_eq_int(rx.fd_state(rfd).tag() as Int, ReactorFdState.Closed.tag() as Int, "win fd closed")
+    testing.assert_eq_int(rx.fd_state(rfd).tag().as(Int), ReactorFdState.Closed.tag().as(Int), "win fd closed")
 }
 
 // =========================================================================
@@ -193,14 +193,14 @@ fn test_mutex_contention_and_timeout() {
     testing.assert_false(mu.try_lock(), "try_lock while locked")
     testing.assert_false(mu.lock_timeout_ms(10), "lock_timeout_ms expires while locked")
     mu.unlock()
-    testing.assert_eq_int(mu.state().tag() as Int, MutexState.Unlocked.tag() as Int, "mutex unlocked")
+    testing.assert_eq_int(mu.state().tag().as(Int), MutexState.Unlocked.tag().as(Int), "mutex unlocked")
 
     let counter_p = os_alloc_zero(8)
     let arg_p = os_alloc_zero(16)
     sync_wr64(arg_p, mu.id.raw())
     sync_wr64(sync_ptr_add(arg_p, 8), counter_p)
 
-    let entry = unsafe { c_fn_ptr(mutex_hammer_worker) as Int }
+    let entry = unsafe { c_fn_ptr(mutex_hammer_worker).as(Int) }
     let t0 = os_thread_spawn(entry, arg_p)
     let t1 = os_thread_spawn(entry, arg_p)
     let t2 = os_thread_spawn(entry, arg_p)
@@ -224,7 +224,7 @@ fn test_chan_fifo_select_and_close_wake() {
     let parg = os_alloc_zero(16)
     sync_wr64(parg, ch.id.raw())
     sync_wr64(sync_ptr_add(parg, 8), 200)
-    let prod = os_thread_spawn(unsafe { c_fn_ptr(chan_fifo_producer) as Int }, parg)
+    let prod = os_thread_spawn(unsafe { c_fn_ptr(chan_fifo_producer).as(Int) }, parg)
 
     var expected = 1
     var sum = 0
@@ -256,9 +256,9 @@ fn test_chan_fifo_select_and_close_wake() {
     let sarg = os_alloc_zero(16)
     sync_wr64(sarg, c1.id.raw())
     sync_wr64(sync_ptr_add(sarg, 8), 777)
-    let st = os_thread_spawn(unsafe { c_fn_ptr(chan_delayed_sender) as Int }, sarg)
+    let st = os_thread_spawn(unsafe { c_fn_ptr(chan_delayed_sender).as(Int) }, sarg)
     var sel_val Int = 0
-    let idx = rt_chan_select_n(arr as Ptr[Int], 2, 0, 2000, mut_ptr_of(sel_val))
+    let idx = rt_chan_select_n(arr.as(Ptr[Int]), 2, 0, 2000, mut_ptr_of(sel_val))
     os_thread_join(st)
     testing.assert_eq_int(idx, 1, "select_n woke on channel 1")
     testing.assert_eq_int(sel_val, 777, "select_n received 777")
@@ -268,8 +268,8 @@ fn test_chan_fifo_select_and_close_wake() {
     let carg = os_alloc_zero(16)
     sync_wr64(carg, c0.id.raw())
     sync_wr64(sync_ptr_add(carg, 8), c1.id.raw())
-    let ct = os_thread_spawn(unsafe { c_fn_ptr(chan_delayed_closer) as Int }, carg)
-    let idx_closed = rt_chan_select_n(arr as Ptr[Int], 2, 0, 2000, mut_ptr_of(sel_val))
+    let ct = os_thread_spawn(unsafe { c_fn_ptr(chan_delayed_closer).as(Int) }, carg)
+    let idx_closed = rt_chan_select_n(arr.as(Ptr[Int]), 2, 0, 2000, mut_ptr_of(sel_val))
     os_thread_join(ct)
     testing.assert_eq_int(idx_closed, -1, "select_n woke on all-closed")
     os_free(carg)
@@ -305,7 +305,7 @@ fn test_chase_lev_deque_and_mn_worker_pool() {
     // 2. Real 4-worker OS M:N TaskScheduler executing 64 tasks + join verification
     let sched = TaskScheduler.new(4)
     testing.assert_true(sched.is_valid(), "scheduler valid")
-    let task_fn = unsafe { c_fn_ptr(task_square_plus_one) as Int }
+    let task_fn = unsafe { c_fn_ptr(task_square_plus_one).as(Int) }
     let tids = os_alloc_zero(64 * 8)
 
     var i = 0

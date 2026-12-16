@@ -853,6 +853,7 @@ fn collect_tactic_blocks_in_expr<'a>(
         | ExprKind::ArrayRepeat { value: inner, .. }
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::Await(inner)
         | ExprKind::Old(inner) => {
             collect_tactic_blocks_in_expr(inner, out);

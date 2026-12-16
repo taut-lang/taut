@@ -687,7 +687,11 @@ impl<'a> BvEncoder<'a> {
                     Ok((format!("(bvneg {})", s), sort))
                 }
             },
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                let desugared = taut_syntax::desugar_match_pred(scrutinee, patterns, expr.span, expr.id);
+                self.encode_expr(&desugared, subst, locals)
+            }
+            ExprKind::Cast { expr: inner, ty, .. } => {
                 let Some(tname) = self.resolve_scalar_name(ty) else {
                     return Err("non-scalar cast in QF_BV".into());
                 };
@@ -1053,8 +1057,12 @@ fn expr_contains_bitwise_op_rec(
             matches!(op, UnOp::BitNot)
                 || expr_contains_bitwise_op_rec(inner, pure_fns, bitfields, visited)
         }
-        ExprKind::Cast { expr: inner, .. } => {
-            expr_contains_bitwise_op_rec(inner, pure_fns, bitfields, visited)
+        ExprKind::Cast { expr: inner, mode, .. } => {
+            matches!(mode, taut_syntax::CastMode::Wrapping)
+                || expr_contains_bitwise_op_rec(inner, pure_fns, bitfields, visited)
+        }
+        ExprKind::MatchPred { scrutinee, .. } => {
+            expr_contains_bitwise_op_rec(scrutinee, pure_fns, bitfields, visited)
         }
         ExprKind::RecordLit { name, fields, .. } => {
             bitfields.contains_key(name)
@@ -1267,10 +1275,19 @@ pub(super) fn expand_bitfield_expr_for_smt(
             span: sp,
             id: expr.id,
         },
-        ExprKind::Cast { expr: inner, ty } => Expr {
+        ExprKind::Cast { expr: inner, ty, mode } => Expr {
             kind: ExprKind::Cast {
                 expr: Box::new(expand_bitfield_expr_for_smt(bitfields, inner)),
                 ty: ty.clone(),
+                mode: *mode,
+            },
+            span: sp,
+            id: expr.id,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => Expr {
+            kind: ExprKind::MatchPred {
+                scrutinee: Box::new(expand_bitfield_expr_for_smt(bitfields, scrutinee)),
+                patterns: patterns.clone(),
             },
             span: sp,
             id: expr.id,

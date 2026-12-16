@@ -39,8 +39,8 @@ pure fn cr_rotr64(x Int, n Int) Int
 }
 
 pure fn cr_read_u64_be(b Bytes, off Int) Int {
-    let hi = bytes_read_u32_be(b, off) as Int
-    let lo = bytes_read_u32_be(b, wrapping_add(off, 4)) as Int
+    let hi = bytes_read_u32_be(b, off).as(Int)
+    let lo = bytes_read_u32_be(b, wrapping_add(off, 4)).as(Int)
     (hi << 32) | lo
 }
 
@@ -52,9 +52,9 @@ pub pure fn sha512(msg Bytes) Bytes {
     let init_cap = if orig_len <= 9223372036854775807 - 144 { orig_len + 144 } else { orig_len }
     var padded = bytes_new(init_cap)
     padded = bytes_append(padded, msg)
-    padded = bytes_push(padded, 128 as UInt8)
+    padded = bytes_push(padded, 128.as(UInt8))
     while (padded.len() % 128) != 112 {
-        padded = bytes_push(padded, 0 as UInt8)
+        padded = bytes_push(padded, 0.as(UInt8))
     }
     padded = bytes_push_u64_be(padded, bit_len_hi)
     padded = bytes_push_u64_be(padded, bit_len_lo)
@@ -150,7 +150,7 @@ pub pure fn crypto_sha512_hex(msg Text) Text {
 /// When `salt` is empty, uses 32 zero bytes as specified by RFC 5869.
 pub pure fn hkdf_sha256_extract(salt Bytes, ikm Bytes) Bytes {
     let eff_salt = if salt.len() == 0 {
-        bytes_filled(32, 0 as UInt8)
+        bytes_filled(32, 0.as(UInt8))
     } else {
         salt
     }
@@ -179,7 +179,7 @@ pub pure fn hkdf_sha256_expand(prk Bytes, info Bytes, out_len Int) Result[Bytes,
         var inp = bytes_new(block_cap)
         inp = bytes_append(inp, prev)
         inp = bytes_append(inp, info)
-        inp = bytes_push(inp, counter as UInt8)
+        inp = bytes_push(inp, counter.as(UInt8))
         prev = crypto_hmac_sha256(prk, inp)
         let rem = out_len - okm.len()
         let take = if rem < 32 { rem } else { 32 }

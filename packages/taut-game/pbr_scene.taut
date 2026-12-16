@@ -41,7 +41,7 @@ pub pure fn aces_tonemap_channel(x Float) Float {
 @gpu.kernel("elementwise")
 pub fn pbr_tonemap_kernel(hdr List[Float32], inout ldr List[Float32], n UInt32) {
     let i = gpu_global_id_x()
-    if i < (n as Int) {
+    if i < (n.as(Int)) {
         let v = hdr[i]
         let pos = if v < 0.0f32 { 0.0f32 } else { v }
         let num = pos * (2.51f32 * pos + 0.03f32)
@@ -97,28 +97,28 @@ len(physics.px) == len(physics.radius)
     let total = width * height * 3
     var fb = List.filled(total, 0.0)
     var lit types.NonNegative = 0
-    let wf = (width as Float)
-    let hf = (height as Float)
-    let lx = sun.dir_x as Float
-    let ly = sun.dir_y as Float
-    let lz = sun.dir_z as Float
+    let wf = (width.as(Float))
+    let hf = (height.as(Float))
+    let lx = sun.dir_x.as(Float)
+    let ly = sun.dir_y.as(Float)
+    let lz = sun.dir_z.as(Float)
     let l_len = math.sqrt(types.clamp_non_neg(lx * lx + ly * ly + lz * lz + 0.000001))
     let lnx = lx / l_len
     let lny = ly / l_len
     let lnz = lz / l_len
-    let rough = mat.roughness as Float
-    let metal = mat.metallic as Float
-    let ar = mat.albedo_r as Float
-    let ag = mat.albedo_g as Float
-    let ab = mat.albedo_b as Float
-    let lint = sun.intensity as Float
+    let rough = mat.roughness.as(Float)
+    let metal = mat.metallic.as(Float)
+    let ar = mat.albedo_r.as(Float)
+    let ag = mat.albedo_g.as(Float)
+    let ab = mat.albedo_b.as(Float)
+    let lint = sun.intensity.as(Float)
 
     var py = 0
     while py < height invariant len(fb) == total {
-        let ndc_y = 1.0 - 2.0 * ((py as Float) + 0.5) / hf
+        let ndc_y = 1.0 - 2.0 * ((py.as(Float)) + 0.5) / hf
         var px = 0
         while px < width invariant len(fb) == total {
-            let ndc_x = 2.0 * ((px as Float) + 0.5) / wf - 1.0
+            let ndc_x = 2.0 * ((px.as(Float)) + 0.5) / wf - 1.0
             // Camera at (0, 0, -4) looking +Z onto sphere at (sx, sy, sz)
             let dx = ndc_x * 2.0 - sx
             let dy = ndc_y * 2.0 - sy

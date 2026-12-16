@@ -68,14 +68,14 @@ pub pure fn siphash13_bytes_raw(data Bytes, k0 Int, k1 Int) Int {
     var i = 0
     while i < blocks {
         let base = i * 8
-        let m = (bytes_get(data, base) as Int) |
-        ((bytes_get(data, base + 1) as Int) << 8) |
-        ((bytes_get(data, base + 2) as Int) << 16) |
-        ((bytes_get(data, base + 3) as Int) << 24) |
-        ((bytes_get(data, base + 4) as Int) << 32) |
-        ((bytes_get(data, base + 5) as Int) << 40) |
-        ((bytes_get(data, base + 6) as Int) << 48) |
-        ((bytes_get(data, base + 7) as Int) << 56)
+        let m = (bytes_get(data, base).as(Int)) |
+        ((bytes_get(data, base + 1).as(Int)) << 8) |
+        ((bytes_get(data, base + 2).as(Int)) << 16) |
+        ((bytes_get(data, base + 3).as(Int)) << 24) |
+        ((bytes_get(data, base + 4).as(Int)) << 32) |
+        ((bytes_get(data, base + 5).as(Int)) << 40) |
+        ((bytes_get(data, base + 6).as(Int)) << 48) |
+        ((bytes_get(data, base + 7).as(Int)) << 56)
         v3 = v3 ^ m
         // 1 SipRound
         v0 = wrapping_add(v0, v1)
@@ -98,13 +98,13 @@ pub pure fn siphash13_bytes_raw(data Bytes, k0 Int, k1 Int) Int {
     let tail_base = blocks * 8
     let rem = n - tail_base
     var b = (n & 255) << 56
-    if rem >= 7 { b = b | ((bytes_get(data, tail_base + 6) as Int) << 48) }
-    if rem >= 6 { b = b | ((bytes_get(data, tail_base + 5) as Int) << 40) }
-    if rem >= 5 { b = b | ((bytes_get(data, tail_base + 4) as Int) << 32) }
-    if rem >= 4 { b = b | ((bytes_get(data, tail_base + 3) as Int) << 24) }
-    if rem >= 3 { b = b | ((bytes_get(data, tail_base + 2) as Int) << 16) }
-    if rem >= 2 { b = b | ((bytes_get(data, tail_base + 1) as Int) << 8) }
-    if rem >= 1 { b = b | (bytes_get(data, tail_base) as Int) }
+    if rem >= 7 { b = b | ((bytes_get(data, tail_base + 6).as(Int)) << 48) }
+    if rem >= 6 { b = b | ((bytes_get(data, tail_base + 5).as(Int)) << 40) }
+    if rem >= 5 { b = b | ((bytes_get(data, tail_base + 4).as(Int)) << 32) }
+    if rem >= 4 { b = b | ((bytes_get(data, tail_base + 3).as(Int)) << 24) }
+    if rem >= 3 { b = b | ((bytes_get(data, tail_base + 2).as(Int)) << 16) }
+    if rem >= 2 { b = b | ((bytes_get(data, tail_base + 1).as(Int)) << 8) }
+    if rem >= 1 { b = b | (bytes_get(data, tail_base).as(Int)) }
     v3 = v3 ^ b
     // 1 compression round
     v0 = wrapping_add(v0, v1)
@@ -228,7 +228,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         let empty_back List[Int32] = []
         Map {
             ctrl = bytes_filled(cap + 16, 128),
-            buckets = list_filled(cap, -1 as Int32),
+            buckets = list_filled(cap, (-1).as(Int32)),
             keys = empty_keys,
             vals = empty_vals,
             back = empty_back,
@@ -264,7 +264,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0 {
                 let slot = wrapping_add(pos, ctz(m)) & mask
-                let idx = self.buckets[slot] as Int
+                let idx = self.buckets[slot].as(Int)
                 if self.keys[idx] == key {
                     return Some(self.vals[idx])
                 }
@@ -297,7 +297,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0 {
                 let slot = wrapping_add(pos, ctz(m)) & mask
-                let idx = self.buckets[slot] as Int
+                let idx = self.buckets[slot].as(Int)
                 if self.keys[idx] == key {
                     return self.vals[idx]
                 }
@@ -330,7 +330,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0 {
                 let slot = wrapping_add(pos, ctz(m)) & mask
-                let idx = self.buckets[slot] as Int
+                let idx = self.buckets[slot].as(Int)
                 if self.keys[idx] == key {
                     return true
                 }
@@ -358,7 +358,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
         let cap = map_next_pow2_cap(target_cap)
         let mask = cap - 1
         var new_ctrl = bytes_filled(cap + 16, 128)
-        var new_buckets = list_filled(cap, -1 as Int32)
+        var new_buckets = list_filled(cap, (-1).as(Int32))
         let total = len(self.keys)
         var i = 0
         while i < total {
@@ -374,8 +374,8 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                     if target < 16 {
                         new_ctrl = bytes_set(new_ctrl, target + cap, h2)
                     }
-                    new_buckets[target] = i as Int32
-                    self.back[i] = target as Int32
+                    new_buckets[target] = i.as!(Int32)
+                    self.back[i] = target.as!(Int32)
                     break
                 }
                 if cap - step <= 16 {
@@ -445,7 +445,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0 {
                 let slot = wrapping_add(pos, ctz(m)) & mask
-                let idx = self.buckets[slot] as Int
+                let idx = self.buckets[slot].as(Int)
                 if self.keys[idx] == key {
                     self.vals[idx] = val
                     return
@@ -455,7 +455,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             let em = simd_bytes_cmpeq_mask16(self.ctrl, pos, 128)
             if em != 0 {
                 let target = if first_tombstone >= 0 { first_tombstone } else { wrapping_add(pos, ctz(em)) & mask }
-                let target32 = target as Int32
+                let target32 = target.as!(Int32)
                 let new_idx = len(self.keys)
                 if first_tombstone >= 0 {
                     self.keys = push(self.keys, key)
@@ -483,7 +483,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                         self.used += 1
                     }
                 }
-                self.buckets[target] = new_idx as Int32
+                self.buckets[target] = new_idx.as!(Int32)
                 return
             }
             if first_tombstone < 0 {
@@ -536,7 +536,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0 {
                 let slot = wrapping_add(pos, ctz(m)) & mask
-                let idx = self.buckets[slot] as Int
+                let idx = self.buckets[slot].as(Int)
                 if self.keys[idx] == key {
                     let prev = self.vals[idx]
                     self.vals[idx] = val
@@ -547,7 +547,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             let em = simd_bytes_cmpeq_mask16(self.ctrl, pos, 128)
             if em != 0 {
                 let target = if first_tombstone >= 0 { first_tombstone } else { wrapping_add(pos, ctz(em)) & mask }
-                let target32 = target as Int32
+                let target32 = target.as!(Int32)
                 let new_idx = len(self.keys)
                 if first_tombstone >= 0 {
                     self.keys = push(self.keys, key)
@@ -575,7 +575,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                         self.used += 1
                     }
                 }
-                self.buckets[target] = new_idx as Int32
+                self.buckets[target] = new_idx.as!(Int32)
                 return None
             }
             if first_tombstone < 0 {
@@ -614,7 +614,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             var m = simd_bytes_cmpeq_mask16(self.ctrl, pos, h2)
             while m > 0 {
                 let slot = wrapping_add(pos, ctz(m)) & mask
-                let idx = self.buckets[slot] as Int
+                let idx = self.buckets[slot].as(Int)
                 if self.keys[idx] == key {
                     let old_val = self.vals[idx]
                     let last_idx = len(self.keys) - 1
@@ -623,11 +623,11 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                         self.ctrl = bytes_set(self.ctrl, slot + cap, 254)
                     }
                     if idx != last_idx {
-                        let last_slot = self.back[last_idx] as Int
+                        let last_slot = self.back[last_idx].as(Int)
                         self.keys[idx] = self.keys[last_idx]
                         self.vals[idx] = self.vals[last_idx]
-                        self.back[idx] = last_slot as Int32
-                        self.buckets[last_slot] = idx as Int32
+                        self.back[idx] = last_slot.as(Int32)
+                        self.buckets[last_slot] = idx.as(Int32)
                     }
                     if self.count > 0 {
                         discard self.keys.pop()
@@ -689,7 +689,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             i += 1
         }
         let keep = types.clamp_non_neg(len(new_keys))
-        let new_back = list_filled(keep, 0 as Int32)
+        let new_back = list_filled(keep, 0.as(Int32))
         self.keys = new_keys
         self.vals = new_vals
         self.back = new_back

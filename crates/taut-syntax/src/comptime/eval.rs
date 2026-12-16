@@ -32,6 +32,7 @@ pub(super) fn validate_unquote_ident(name: &str) -> Result<(), String> {
 
 pub(super) struct Evaluator<'a> {
     pub(super) ctx: &'a ComptimeContext,
+    pub(super) var_types: Option<&'a BTreeMap<String, TypeExpr>>,
     pub(super) steps: usize,
     pub(super) depth: usize,
     pub(super) diagnostics: Vec<ComptimeDiagnostic>,
@@ -46,12 +47,253 @@ impl<'a> Evaluator<'a> {
     pub(super) fn new(ctx: &'a ComptimeContext) -> Self {
         Self {
             ctx,
+            var_types: None,
             steps: 0,
             depth: 0,
             diagnostics: Vec::new(),
             artifacts: BTreeMap::new(),
             bufs: Vec::new(),
             used_whole_program_reflection: false,
+        }
+    }
+
+    pub(super) fn with_var_types(
+        ctx: &'a ComptimeContext,
+        var_types: &'a BTreeMap<String, TypeExpr>,
+    ) -> Self {
+        let mut e = Self::new(ctx);
+        e.var_types = Some(var_types);
+        e
+    }
+
+    pub(super) fn canonical_comptime_type_name(&self, ty: &TypeExpr) -> String {
+        let resolved = self.ctx.layout.resolve_alias(ty);
+        match resolved {
+            TypeExpr::Named { name, args, .. } if args.is_empty() => match name.as_str() {
+                "Int64" | "ISize" => "Int".into(),
+                "Float64" => "Float".into(),
+                "Byte" => "UInt8".into(),
+                "CChar" => "Int8".into(),
+                "CInt" => "Int32".into(),
+                "CUInt" => "UInt32".into(),
+                "CSize" => "UInt64".into(),
+                _ => name,
+            },
+            TypeExpr::Named { name, version, args, span } => TypeExpr::Named {
+                name,
+                version,
+                args: args
+                    .iter()
+                    .map(|a| TypeExpr::Named {
+                        name: self.canonical_comptime_type_name(a),
+                        version: None,
+                        args: Vec::new(),
+                        span,
+                    })
+                    .collect(),
+                span,
+            }
+            .display_name(),
+            other => other.display_name(),
+        }
+    }
+
+    #[inline(never)]
+    fn try_eval_type_eq(&self, op: BinOp, l: &CtVal, r: &CtVal, span: Span) -> Option<CtVal> {
+        let type_info_name = |v: &CtVal| -> Option<String> {
+            match v {
+                CtVal::Record { name, fields } if name == "TypeInfo" => match fields.get("name") {
+                    Some(CtVal::Text(tname)) => {
+                        let ty = parse_type_str(tname, span.file_id).unwrap_or_else(|_| {
+                            TypeExpr::Named {
+                                name: tname.clone(),
+                                version: None,
+                                args: Vec::new(),
+                                span,
+                            }
+                        });
+                        Some(self.canonical_comptime_type_name(&ty))
+                    }
+                    _ => None,
+                },
+                CtVal::Type(t) => Some(self.canonical_comptime_type_name(t)),
+                _ => None,
+            }
+        };
+        let l_is_ti = matches!(l, CtVal::Record { name, .. } if name == "TypeInfo")
+            || matches!(l, CtVal::Type(_));
+        let r_is_ti = matches!(r, CtVal::Record { name, .. } if name == "TypeInfo")
+            || matches!(r, CtVal::Type(_));
+        if l_is_ti && r_is_ti
+            && let (Some(ln), Some(rn)) = (type_info_name(l), type_info_name(r))
+        {
+            let eq = ln == rn;
+            return Some(CtVal::Bool(if op == BinOp::Eq { eq } else { !eq }));
+        }
+        None
+    }
+
+    #[inline(never)]
+    fn eval_field_type_info(
+        &mut self,
+        target: &Expr,
+        env: &mut BTreeMap<String, CtVal>,
+    ) -> Result<CtVal, Flow> {
+        let ty = self.resolve_target_type_expr(target, env)?;
+        Ok(self.ctx.type_info_val(&ty))
+    }
+
+    #[inline(never)]
+    fn eval_index_type_app(
+        &mut self,
+        tv: CtVal,
+        index: &Expr,
+        env: &mut BTreeMap<String, CtVal>,
+    ) -> Result<CtVal, Flow> {
+        let CtVal::Type(TypeExpr::Named { name, version, mut args, span }) = tv else {
+            unreachable!()
+        };
+        let arg_ty = self.resolve_target_type_expr(index, env)?;
+        args.push(arg_ty);
+        Ok(CtVal::Type(TypeExpr::Named { name, version, args, span }))
+    }
+
+    #[inline(never)]
+    fn eval_match_pred_expr(
+        &mut self,
+        scrutinee: &Expr,
+        patterns: &[Pattern],
+        env: &mut BTreeMap<String, CtVal>,
+    ) -> Result<CtVal, Flow> {
+        let sv = self.eval_expr_env(scrutinee, env)?;
+        let mut bindings = BTreeMap::new();
+        let matched = patterns.iter().any(|p| match_ct_pattern(p, &sv, &mut bindings));
+        Ok(CtVal::Bool(matched))
+    }
+
+    pub(super) fn resolve_target_type_expr(
+        &mut self,
+        target: &Expr,
+        env: &mut BTreeMap<String, CtVal>,
+    ) -> Result<TypeExpr, Flow> {
+        let sp = target.span;
+        let mk_named = |name: String, args: Vec<TypeExpr>| TypeExpr::Named {
+            name,
+            version: None,
+            args,
+            span: sp,
+        };
+        match &target.kind {
+            ExprKind::Ident(name) => {
+                if let Some(CtVal::Type(ty)) = env.get(name) {
+                    return Ok(ty.clone());
+                }
+                if let Some(vt) = self.var_types
+                    && let Some(ty) = vt.get(name)
+                {
+                    return Ok(ty.clone());
+                }
+                if let Some(v) = env.get(name) {
+                    return Ok(match v {
+                        CtVal::Int(_) => mk_named("Int".into(), Vec::new()),
+                        CtVal::Float(_) => mk_named("Float".into(), Vec::new()),
+                        CtVal::Bool(_) => mk_named("Bool".into(), Vec::new()),
+                        CtVal::Text(_) => mk_named("Text".into(), Vec::new()),
+                        CtVal::Bytes(_) => mk_named("Bytes".into(), Vec::new()),
+                        CtVal::Record { name, .. } | CtVal::Enum { name, .. } => {
+                            mk_named(name.clone(), Vec::new())
+                        }
+                        CtVal::Type(t) => t.clone(),
+                        _ => mk_named("Any".into(), Vec::new()),
+                    });
+                }
+                Ok(mk_named(name.clone(), Vec::new()))
+            }
+            ExprKind::GenericInst { expr: inner, type_args } => {
+                let head = flatten_attr_id_expr(inner).unwrap_or_else(|| "Any".into());
+                Ok(mk_named(head, type_args.clone()))
+            }
+            ExprKind::Index { target: base, index } => {
+                if let ExprKind::Ident(h) = &base.kind
+                    && h.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                {
+                    let arg_ty = self.resolve_target_type_expr(index, env)?;
+                    return Ok(mk_named(h.clone(), vec![arg_ty]));
+                }
+                let base_ty = self.resolve_target_type_expr(base, env)?;
+                let resolved = self.ctx.layout.resolve_alias(&base_ty);
+                match resolved {
+                    TypeExpr::Named { name, args, .. }
+                        if matches!(name.as_str(), "List" | "Span" | "MutSpan" | "Slice")
+                            && !args.is_empty() =>
+                    {
+                        Ok(args[0].clone())
+                    }
+                    TypeExpr::Named { name, .. } if name == "Bytes" || name == "BytesSlice" => {
+                        Ok(mk_named("UInt8".into(), Vec::new()))
+                    }
+                    TypeExpr::Array { elem, .. } => Ok(*elem),
+                    _ => Ok(mk_named("Any".into(), Vec::new())),
+                }
+            }
+            ExprKind::Field { target: base, field } => {
+                if let Some(vt) = self.var_types
+                    && let ExprKind::Ident(vname) = &base.kind
+                    && vt.contains_key(vname)
+                {
+                    let base_ty = self.resolve_target_type_expr(base, env)?;
+                    let bname = base_ty.display_name();
+                    if let Some(rec) = self.ctx.lookup_record(&bname)
+                        && let Some(fd) = rec.fields.iter().find(|f| f.name == *field)
+                    {
+                        return Ok(fd.ty.clone());
+                    }
+                }
+                if let Some(dotted) = flatten_attr_id_expr(target)
+                    && field.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                {
+                    return Ok(mk_named(dotted, Vec::new()));
+                }
+                let base_ty = self.resolve_target_type_expr(base, env)?;
+                let bname = base_ty.display_name();
+                if let Some(rec) = self.ctx.lookup_record(&bname)
+                    && let Some(fd) = rec.fields.iter().find(|f| f.name == *field)
+                {
+                    return Ok(fd.ty.clone());
+                }
+                Err(Flow::Err(format!(
+                    "cannot resolve comptime `.type` for `{}` at {}",
+                    format_expr_src(target),
+                    sp
+                )))
+            }
+            ExprKind::ArrayRepeat { value, len } => {
+                let elem = self.resolve_target_type_expr(value, env)?;
+                Ok(TypeExpr::Array {
+                    elem: Box::new(elem),
+                    len: *len,
+                    span: sp,
+                })
+            }
+            ExprKind::Tuple(es) => {
+                let mut ts = Vec::with_capacity(es.len());
+                for e in es {
+                    ts.push(self.resolve_target_type_expr(e, env)?);
+                }
+                Ok(TypeExpr::Tuple(ts, sp))
+            }
+            ExprKind::Int(_) => Ok(mk_named("Int".into(), Vec::new())),
+            ExprKind::Float(_) => Ok(mk_named("Float".into(), Vec::new())),
+            ExprKind::Bool(_) => Ok(mk_named("Bool".into(), Vec::new())),
+            ExprKind::Str(_) => Ok(mk_named("Text".into(), Vec::new())),
+            ExprKind::CStr(_) => Ok(mk_named("Ptr".into(), vec![mk_named("UInt8".into(), Vec::new())])),
+            ExprKind::ByteStr(_) => Ok(mk_named("Span".into(), vec![mk_named("UInt8".into(), Vec::new())])),
+            ExprKind::Cast { ty, .. } => Ok(ty.clone()),
+            ExprKind::RecordLit { name, .. } => Ok(mk_named(name.clone(), Vec::new())),
+            _ => Err(Flow::Err(format!(
+                "cannot resolve comptime `.type` for expression at {}",
+                sp
+            ))),
         }
     }
 
@@ -384,6 +626,11 @@ impl<'a> Evaluator<'a> {
             ExprKind::Binary { op, left, right } => {
                 let l = self.eval_expr_env(left, env)?;
                 let r = self.eval_expr_env(right, env)?;
+                if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && let Some(eq_val) = self.try_eval_type_eq(*op, &l, &r, expr.span)
+                {
+                    return Ok(eq_val);
+                }
                 eval_binop(*op, l, r)
             }
             ExprKind::List(es) => {
@@ -450,6 +697,9 @@ impl<'a> Evaluator<'a> {
                 })
             }
             ExprKind::Field { target, field } => {
+                if field == "type" {
+                    return self.eval_field_type_info(target, env);
+                }
                 let enum_target_name = match &target.kind {
                     ExprKind::Ident(ename) => Some(ename.as_str()),
                     ExprKind::Field { field: ename, .. } => Some(ename.as_str()),
@@ -493,6 +743,9 @@ impl<'a> Evaluator<'a> {
             }
             ExprKind::Index { target, index } => {
                 let tv = self.eval_expr_env(target, env)?;
+                if matches!(&tv, CtVal::Type(TypeExpr::Named { .. })) {
+                    return self.eval_index_type_app(tv, index, env);
+                }
                 if let ExprKind::Range { start, end } = &index.kind {
                     let s = expect_int(&self.eval_expr_env(start, env)?)?;
                     let e = expect_int(&self.eval_expr_env(end, env)?)?;
@@ -532,7 +785,7 @@ impl<'a> Evaluator<'a> {
                     other => Err(Flow::Err(format!("cannot index {:?} in comptime", other))),
                 }
             }
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, ty, .. } => {
                 let v = self.eval_expr_env(inner, env)?;
                 match (&v, ty.display_name().as_str()) {
                     (CtVal::Int(n), "Float" | "Float64" | "Float32") => Ok(CtVal::Float(*n as f64)),
@@ -605,6 +858,9 @@ impl<'a> Evaluator<'a> {
                     }
                 }
                 Err(Flow::Err("non-exhaustive match in comptime".into()))
+            }
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                self.eval_match_pred_expr(scrutinee, patterns, env)
             }
             ExprKind::Call { callee, args } => self.eval_call(callee, args, env),
             ExprKind::QuoteExpr(blk) => {
@@ -1228,9 +1484,16 @@ impl<'a> Evaluator<'a> {
             | ExprKind::ArrayRepeat { value: inner, .. }
             | ExprKind::Field { target: inner, .. }
             | ExprKind::TupleIndex { target: inner, .. } => self.splice_quoted_expr(inner, env),
-            ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
                 self.splice_quoted_expr(inner, env)?;
                 self.splice_quoted_type(ty, env)
+            }
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                self.splice_quoted_expr(scrutinee, env)?;
+                for p in patterns {
+                    self.splice_quoted_pattern(p, env)?;
+                }
+                Ok(())
             }
             ExprKind::GenericInst {
                 expr: inner,
@@ -1784,9 +2047,19 @@ pub(super) fn subst_ident_in_expr(expr: &Expr, repl: &BTreeMap<String, String>) 
             target: Box::new(subst_ident_in_expr(target, repl)),
             index: Box::new(subst_ident_in_expr(index, repl)),
         },
-        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
             expr: Box::new(subst_ident_in_expr(inner, repl)),
             ty: ty.clone(),
+            mode: *mode,
+        },
+        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
+            expr: Box::new(subst_ident_in_expr(inner, repl)),
+            ty: ty.clone(),
+            returns_option: *returns_option,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+            scrutinee: Box::new(subst_ident_in_expr(scrutinee, repl)),
+            patterns: patterns.clone(),
         },
         other => other.clone(),
     };

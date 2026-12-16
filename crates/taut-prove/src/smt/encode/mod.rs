@@ -172,6 +172,7 @@ pub(in crate::smt) fn collect_calls_in_expr(e: &Expr, out: &mut Vec<String>) {
                 collect_calls_in_expr(&a.body, out);
             }
         }
+        ExprKind::MatchPred { scrutinee, .. } => collect_calls_in_expr(scrutinee, out),
         ExprKind::Block(b) | ExprKind::Wrapping(b) => collect_calls_in_block(b, out),
         _ => {}
     }
@@ -414,9 +415,12 @@ fn expr_has_no_residual_params(
         | ExprKind::TupleIndex { target: i, .. } => {
             expr_has_no_residual_params(i, replaced_tps, all_tps)
         }
-        ExprKind::Cast { expr: i, ty } | ExprKind::TryCast { expr: i, ty } => {
+        ExprKind::Cast { expr: i, ty, .. } | ExprKind::TryCast { expr: i, ty, .. } => {
             !type_expr_mentions_any(ty, all_tps)
                 && expr_has_no_residual_params(i, replaced_tps, all_tps)
+        }
+        ExprKind::MatchPred { scrutinee: i, .. } => {
+            expr_has_no_residual_params(i, replaced_tps, all_tps)
         }
         ExprKind::GenericInst { expr: i, type_args } => {
             type_args

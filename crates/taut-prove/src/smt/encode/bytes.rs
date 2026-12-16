@@ -116,7 +116,7 @@ pub(in crate::smt) fn extract_smt_pow2_bitand_modulus(expr: &Expr) -> Option<u12
             }
             *m as u64
         }
-        ExprKind::Cast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } => {
             let ExprKind::Int(m) = inner.kind else {
                 return None;
             };

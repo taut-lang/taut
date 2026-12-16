@@ -122,7 +122,8 @@ fn find_expr_at_span<'a>(blk: &'a Block, start: usize, end: usize) -> Option<&'a
             | ExprKind::Try(i)
             | ExprKind::Await(i)
             | ExprKind::Field { target: i, .. }
-            | ExprKind::TupleIndex { target: i, .. } => visit_expr(i, start, end),
+            | ExprKind::TupleIndex { target: i, .. }
+            | ExprKind::MatchPred { scrutinee: i, .. } => visit_expr(i, start, end),
             ExprKind::Call { callee, args } => visit_expr(callee, start, end)
                 .or_else(|| args.iter().find_map(|a| visit_expr(&a.value, start, end))),
             ExprKind::If {
@@ -378,7 +379,7 @@ fn synthesize_trap_counterexample(
                 ..
             },
         ) => Some(make_bin(BinOp::Ne, (**right).clone(), make_int_lit(0, sp), sp)),
-        (TrapKind::NarrowingCast, ExprKind::Cast { expr: inner, ty }) => {
+        (TrapKind::NarrowingCast, ExprKind::Cast { expr: inner, ty, .. }) => {
             scalar_kind_for_type(ty, aliases)
                 .and_then(|sk| Some((sk.min_i128()?, sk.max_i128()?)))
                 .and_then(|(lo, hi)| {

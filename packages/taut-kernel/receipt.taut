@@ -409,7 +409,7 @@ impl ReceiptAuditor {
         let cap = if raw_cap >= 0 { raw_cap } else { 0 }
         var buf = Bytes.new(cap)
         buf.push_text(DEP_KERNEL_CERT_FORMAT)
-        buf.push(0 as UInt8)
+        buf.push(0.as(UInt8))
         buf.push_text(decls_str)
         crypto.crypto_bytes_to_hex(crypto.crypto_sha256_bytes(buf))
     }

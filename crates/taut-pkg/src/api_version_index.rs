@@ -602,9 +602,12 @@ fn walk_expr(expr: &Expr, ctx: &mut WalkCtx<'_>) {
         | ExprKind::Old(inner)
         | ExprKind::TupleIndex { target: inner, .. }
         | ExprKind::ArrayRepeat { value: inner, .. } => walk_expr(inner, ctx),
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             walk_expr(inner, ctx);
             walk_type(ty, ctx);
+        }
+        ExprKind::MatchPred { scrutinee, .. } => {
+            walk_expr(scrutinee, ctx);
         }
         ExprKind::Tuple(es) | ExprKind::List(es) => {
             for e in es {

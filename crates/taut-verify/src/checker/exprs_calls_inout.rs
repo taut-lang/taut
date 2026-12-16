@@ -796,7 +796,8 @@ impl CheckerCtx {
             | ExprKind::Try(inner)
             | ExprKind::Await(inner)
             | ExprKind::GenericInst { expr: inner, .. }
-            | ExprKind::ArrayRepeat { value: inner, .. } => {
+            | ExprKind::ArrayRepeat { value: inner, .. }
+            | ExprKind::MatchPred { scrutinee: inner, .. } => {
                 self.collect_nested_inout_mutations_expr(inner, shadowed, out);
             }
             ExprKind::UnitValue { .. } => {}

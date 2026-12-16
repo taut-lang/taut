@@ -540,7 +540,7 @@ pub pure fn http_message_ready(b Bytes) Bool {
             var matched = true
             var k = 0
             while k < 15 {
-                let actual = b[pos + k] as Int
+                let actual = b[pos + k].as(Int)
                 let expect = byte_at(key, k)
                 let norm = if actual >= b'A' && actual <= b'Z' { actual + 32 } else { actual }
                 if norm != expect {
@@ -557,7 +557,7 @@ pub pure fn http_message_ready(b Bytes) Bool {
                 var cl = 0
                 var saw = false
                 while p < hdr_end {
-                    let c = b[p] as Int
+                    let c = b[p].as(Int)
                     if c >= b'0' && c <= b'9' {
                         let d = c - b'0'
                         if cl < 0 || cl > (HTTP_MAX_CONTENT_LEN - d) / 10 {

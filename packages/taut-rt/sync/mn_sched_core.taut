@@ -98,7 +98,7 @@ fn mn_worker_ptr(desc Int, idx Int) Int {
 @inline
 @mem.no_heap
 fn mn_sched_is_inited(desc Int) Bool {
-    desc != 0 && unsafe { atomic_load_raw(desc as MutPtr[Int], 1) != 0 }
+    desc != 0 && unsafe { atomic_load_raw(desc.as(MutPtr[Int]), 1) != 0 }
 }
 
 // --- Lock-Free 64K `TautTask` Slab Pool ---
@@ -110,7 +110,7 @@ fn mn_task_alloc_main(desc Int) Int {
     s_wr(cur_ptr, cur + 1)
     let idx = sync_sched_task_slot_main(cur)
     let slot = s_rd(desc + DESC_TASK_POOL_BASE) + idx * TASK_SIZE
-    let rc_ptr = (slot + TASK_OFF_REFCOUNT) as MutPtr[Int]
+    let rc_ptr = (slot + TASK_OFF_REFCOUNT).as(MutPtr[Int])
     if unsafe { atomic_load_raw(rc_ptr, 1) } == 0 {
         s_wr(slot + TASK_OFF_DONE, 0)
         s_wr(slot + TASK_OFF_RESULT, 0)
@@ -120,7 +120,7 @@ fn mn_task_alloc_main(desc Int) Int {
         unsafe { discard atomic_store_raw(rc_ptr, 2, 2) }
         return slot
     }
-    let heap_t = unsafe { calloc(1 as USize, TASK_SIZE as USize) as Int }
+    let heap_t = unsafe { calloc(1.as(USize), TASK_SIZE.as(USize)).as(Int) }
     if heap_t == 0 { return 0 }
     s_wr(heap_t + TASK_OFF_KIND, TN_TASK_SYNC_CLOSURE)
     s_wr(heap_t + TASK_OFF_REFCOUNT, 2)
@@ -129,11 +129,11 @@ fn mn_task_alloc_main(desc Int) Int {
 
 @mem.no_heap
 fn mn_task_alloc(desc Int) Int {
-    let cur_ptr = s_rd(desc + DESC_TASK_POOL_CUR_PTR) as MutPtr[Int]
+    let cur_ptr = s_rd(desc + DESC_TASK_POOL_CUR_PTR).as(MutPtr[Int])
     let c = unsafe { atomic_fetch_add_raw(cur_ptr, 1, 0) }
     let idx = sync_sched_task_slot_worker(c)
     let slot = s_rd(desc + DESC_TASK_POOL_BASE) + idx * TASK_SIZE
-    let rc_ptr = (slot + TASK_OFF_REFCOUNT) as MutPtr[Int]
+    let rc_ptr = (slot + TASK_OFF_REFCOUNT).as(MutPtr[Int])
     if unsafe { atomic_cas_val_raw(rc_ptr, 0, 2, 3, 0) } == 0 {
         s_wr(slot + TASK_OFF_DONE, 0)
         s_wr(slot + TASK_OFF_RESULT, 0)
@@ -142,7 +142,7 @@ fn mn_task_alloc(desc Int) Int {
         s_wr(slot + TASK_OFF_NEXT_WAIT, 0)
         return slot
     }
-    let heap_t = unsafe { calloc(1 as USize, TASK_SIZE as USize) as Int }
+    let heap_t = unsafe { calloc(1.as(USize), TASK_SIZE.as(USize)).as(Int) }
     if heap_t == 0 { return 0 }
     s_wr(heap_t + TASK_OFF_KIND, TN_TASK_SYNC_CLOSURE)
     s_wr(heap_t + TASK_OFF_REFCOUNT, 2)
@@ -156,17 +156,17 @@ pub fn rt_sched_task_release_abi(t Int) {
     let desc = mn_sched_desc()
     let pool_base = s_rd(desc + DESC_TASK_POOL_BASE)
     let pool_end = s_rd(desc + DESC_TASK_POOL_END)
-    let rc_ptr = (t + TASK_OFF_REFCOUNT) as MutPtr[Int]
+    let rc_ptr = (t + TASK_OFF_REFCOUNT).as(MutPtr[Int])
     if unsafe { atomic_load_raw(rc_ptr, 1) } == 1 {
         unsafe { discard atomic_store_raw(rc_ptr, 0, 2) }
         if t < pool_base || t >= pool_end {
-            unsafe { free(t as MutPtr[UInt8]) }
+            unsafe { free(t.as(MutPtr[UInt8])) }
         }
         return
     }
     if unsafe { atomic_fetch_sub_raw(rc_ptr, 1, 3) } == 1 {
         if t < pool_base || t >= pool_end {
-            unsafe { free(t as MutPtr[UInt8]) }
+            unsafe { free(t.as(MutPtr[UInt8])) }
         }
     }
 }
@@ -176,27 +176,27 @@ pub fn rt_sched_task_release_abi(t Int) {
 @mem.no_heap
 @ffi.export("taut_sched_deque_push_owner_abi")
 pub fn rt_sched_deque_push_owner_abi(w Int, t Int) Int {
-    let b = unsafe { atomic_load_raw((w + P_OFF_TAIL) as MutPtr[Int], 0) }
+    let b = unsafe { atomic_load_raw((w + P_OFF_TAIL).as(MutPtr[Int]), 0) }
     var ch = s_rd(w + P_OFF_CACHED_HEAD)
     if !sync_sched_deque_has_room(b, ch) {
-        ch = unsafe { atomic_load_raw((w + P_OFF_HEAD) as MutPtr[Int], 1) }
+        ch = unsafe { atomic_load_raw((w + P_OFF_HEAD).as(MutPtr[Int]), 1) }
         s_wr(w + P_OFF_CACHED_HEAD, ch)
         if !sync_sched_deque_has_room(b, ch) { return 0 }
     }
     let slot = sync_sched_ring_slot(b)
     unsafe {
-        discard atomic_store_raw((w + P_OFF_RING + slot * 8) as MutPtr[Int], t, 0)
-        discard atomic_store_raw((w + P_OFF_TAIL) as MutPtr[Int], b + 1, 2)
+        discard atomic_store_raw((w + P_OFF_RING + slot * 8).as(MutPtr[Int]), t, 0)
+        discard atomic_store_raw((w + P_OFF_TAIL).as(MutPtr[Int]), b + 1, 2)
     }
     1
 }
 
 @mem.no_heap
 fn mn_ring_take_batch_into(buf_ptr MutPtr[UInt8], desc Int, src Int, dst Int, is_steal Int) Int {
-    let buf_base = buf_ptr as Int
+    let buf_base = buf_ptr.as(Int)
     while true {
-        let top = unsafe { atomic_load_raw((src + P_OFF_HEAD) as MutPtr[Int], 1) }
-        let bot = unsafe { atomic_load_raw((src + P_OFF_TAIL) as MutPtr[Int], 1) }
+        let top = unsafe { atomic_load_raw((src + P_OFF_HEAD).as(MutPtr[Int]), 1) }
+        let bot = unsafe { atomic_load_raw((src + P_OFF_TAIL).as(MutPtr[Int]), 1) }
         let avail = bot - top
         if avail <= 0 { return 0 }
         var take = 1
@@ -209,11 +209,11 @@ fn mn_ring_take_batch_into(buf_ptr MutPtr[UInt8], desc Int, src Int, dst Int, is
         var i = 0
         while i < take {
             let slot = sync_sched_ring_slot(top + i)
-            let item = unsafe { atomic_load_raw((src + P_OFF_RING + slot * 8) as MutPtr[Int], 0) }
+            let item = unsafe { atomic_load_raw((src + P_OFF_RING + slot * 8).as(MutPtr[Int]), 0) }
             s_wr(buf_base + i * 8, item)
             i += 1
         }
-        if unsafe { atomic_cas_val_raw((src + P_OFF_HEAD) as MutPtr[Int], top, top + take, 3, 0) } == top {
+        if unsafe { atomic_cas_val_raw((src + P_OFF_HEAD).as(MutPtr[Int]), top, top + take, 3, 0) } == top {
             if dst != 0 && take > 1 {
                 var pc = s_rd(dst + P_OFF_PRIV_COUNT)
                 var j = 1
@@ -226,10 +226,10 @@ fn mn_ring_take_batch_into(buf_ptr MutPtr[UInt8], desc Int, src Int, dst Int, is
             }
             if is_steal != 0 {
                 if dst != 0 {
-                    unsafe { discard atomic_fetch_add_raw((dst + P_OFF_LOCAL_STEALS) as MutPtr[Int], take, 0) }
+                    unsafe { discard atomic_fetch_add_raw((dst + P_OFF_LOCAL_STEALS).as(MutPtr[Int]), take, 0) }
                 } else {
                     let ext_q = mn_worker_ptr(desc, s_rd(desc + DESC_NUM_WORKERS) + TN_INJ_SHARDS)
-                    unsafe { discard atomic_fetch_add_raw((ext_q + P_OFF_LOCAL_STEALS) as MutPtr[Int], take, 0) }
+                    unsafe { discard atomic_fetch_add_raw((ext_q + P_OFF_LOCAL_STEALS).as(MutPtr[Int]), take, 0) }
                 }
             }
             return s_rd(buf_base)
@@ -246,7 +246,7 @@ fn mn_ring_take_batch(desc Int, src Int, dst Int, is_steal Int) Int {
         w16 = 0, w17 = 0, w18 = 0, w19 = 0, w20 = 0, w21 = 0, w22 = 0, w23 = 0,
         w24 = 0, w25 = 0, w26 = 0, w27 = 0, w28 = 0, w29 = 0, w30 = 0, w31 = 0,
     }
-    mn_ring_take_batch_into(mut_ptr_of(buf) as MutPtr[UInt8], desc, src, dst, is_steal)
+    mn_ring_take_batch_into(mut_ptr_of(buf).as(MutPtr[UInt8]), desc, src, dst, is_steal)
 }
 
 @ffi.export("taut_sched_deque_pop_owner_abi")
@@ -257,8 +257,8 @@ pub fn rt_sched_deque_pop_owner_abi(w Int) Int {
         s_wr(w + P_OFF_PRIV_COUNT, npc)
         return s_rd(w + P_OFF_PRIV + npc * 8)
     }
-    let hd = unsafe { atomic_load_raw((w + P_OFF_HEAD) as MutPtr[Int], 0) }
-    let tl = unsafe { atomic_load_raw((w + P_OFF_TAIL) as MutPtr[Int], 0) }
+    let hd = unsafe { atomic_load_raw((w + P_OFF_HEAD).as(MutPtr[Int]), 0) }
+    let tl = unsafe { atomic_load_raw((w + P_OFF_TAIL).as(MutPtr[Int]), 0) }
     if hd >= tl { return 0 }
     let desc = mn_sched_desc()
     mn_ring_take_batch(desc, w, w, 0)
@@ -266,8 +266,8 @@ pub fn rt_sched_deque_pop_owner_abi(w Int) Int {
 
 @ffi.export("taut_sched_deque_steal_batch_abi")
 pub fn rt_sched_deque_steal_batch_abi(victim Int, thief Int) Int {
-    let hd = unsafe { atomic_load_raw((victim + P_OFF_HEAD) as MutPtr[Int], 0) }
-    let tl = unsafe { atomic_load_raw((victim + P_OFF_TAIL) as MutPtr[Int], 0) }
+    let hd = unsafe { atomic_load_raw((victim + P_OFF_HEAD).as(MutPtr[Int]), 0) }
+    let tl = unsafe { atomic_load_raw((victim + P_OFF_TAIL).as(MutPtr[Int]), 0) }
     if hd >= tl { return 0 }
     let desc = mn_sched_desc()
     mn_ring_take_batch(desc, victim, thief, 1)
@@ -281,8 +281,8 @@ pub fn rt_sched_any_work_abi() Int {
     var i = 0
     while i < nq {
         let q = mn_worker_ptr(desc, i)
-        let hd = unsafe { atomic_load_raw((q + P_OFF_HEAD) as MutPtr[Int], 1) }
-        let tl = unsafe { atomic_load_raw((q + P_OFF_TAIL) as MutPtr[Int], 1) }
+        let hd = unsafe { atomic_load_raw((q + P_OFF_HEAD).as(MutPtr[Int]), 1) }
+        let tl = unsafe { atomic_load_raw((q + P_OFF_TAIL).as(MutPtr[Int]), 1) }
         if hd < tl { return 1 }
         i += 1
     }
@@ -327,13 +327,13 @@ pub fn rt_sched_find_work_abi(self_p Int) Int {
 @ffi.export("taut_sched_wake_one_sleeper_abi")
 pub fn rt_sched_wake_one_sleeper_abi() {
     let desc = mn_sched_desc()
-    let slp_ptr = s_rd(desc + DESC_SLEEPING_PTR) as MutPtr[Int]
+    let slp_ptr = s_rd(desc + DESC_SLEEPING_PTR).as(MutPtr[Int])
     if unsafe { atomic_load_raw(slp_ptr, 1) } > 0 {
         let nw = s_rd(desc + DESC_NUM_WORKERS)
         var i = 0
         while i < nw {
             let q = mn_worker_ptr(desc, i)
-            let p_slp = (q + P_OFF_SLEEPING) as MutPtr[Int]
+            let p_slp = (q + P_OFF_SLEEPING).as(MutPtr[Int])
             if unsafe { atomic_load_raw(p_slp, 0) } != 0 {
                 if unsafe { atomic_xchg_raw(p_slp, 0, 3) } != 0 {
                     unsafe { discard atomic_fetch_sub_raw(slp_ptr, 1, 2) }
@@ -382,8 +382,8 @@ pub fn rt_sched_enter_blocking() {
     s_wr(m + M_OFF_BLOCKING_DEPTH, bd + 1)
     if bd > 0 { return }
     let now = unsafe { taut_time_now_ns() }
-    unsafe { discard atomic_store_raw((p + P_OFF_SYSCALL_NS) as MutPtr[Int], now, 0) }
-    if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS) as MutPtr[Int], TN_P_USER, TN_P_SYSCALL, 3, 0) } != TN_P_USER {
+    unsafe { discard atomic_store_raw((p + P_OFF_SYSCALL_NS).as(MutPtr[Int]), now, 0) }
+    if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_USER, TN_P_SYSCALL, 3, 0) } != TN_P_USER {
         s_wr(m + M_OFF_P, 0)
     }
 }
@@ -402,8 +402,8 @@ pub fn rt_sched_exit_blocking() {
     if nbd > 0 { return }
     let p = s_rd(m + M_OFF_P)
     if p == 0 { return }
-    if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS) as MutPtr[Int], TN_P_SYSCALL, TN_P_USER, 3, 0) } == TN_P_SYSCALL {
-        unsafe { discard atomic_store_raw((p + P_OFF_SYSCALL_NS) as MutPtr[Int], 0, 0) }
+    if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_SYSCALL, TN_P_USER, 3, 0) } == TN_P_SYSCALL {
+        unsafe { discard atomic_store_raw((p + P_OFF_SYSCALL_NS).as(MutPtr[Int]), 0, 0) }
     } else {
         s_wr(m + M_OFF_P, 0)
     }
@@ -423,7 +423,7 @@ pub fn rt_sched_consume_poll_budget() {
             if nb == 0 {
                 let p = s_rd(m + M_OFF_P)
                 if p != 0 {
-                    unsafe { discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 1, 0) }
+                    unsafe { discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 1, 0) }
                 }
                 unsafe { taut_sched_set_preempt_flag_abi(1) }
             }
@@ -439,7 +439,7 @@ pub fn rt_async_should_preempt() Int {
         if s_rd(m + M_OFF_POLL_BUDGET) <= 0 { return 1 }
         let p = s_rd(m + M_OFF_P)
         if p != 0 {
-            if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0) } != 0 { return 1 }
+            if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0) } != 0 { return 1 }
             return 0
         }
         if s_rd(m + M_OFF_IS_MAIN) != 0 { return 0 }
@@ -455,7 +455,7 @@ pub fn rt_sched_should_preempt() Int {
     if m != 0 {
         let p = s_rd(m + M_OFF_P)
         if p != 0 {
-            if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0) } != 0 { return 1 }
+            if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0) } != 0 { return 1 }
         }
     }
     0
@@ -469,15 +469,15 @@ pub fn rt_sched_preempt_point() {
     if m != 0 {
         let p = s_rd(m + M_OFF_P)
         if p != 0 {
-            if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0) } == 0 {
+            if unsafe { atomic_load_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0) } == 0 {
                 return
             }
-            unsafe { discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0, 0) }
+            unsafe { discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0, 0) }
         }
     }
     unsafe {
         taut_sched_set_preempt_flag_abi(0)
-        discard atomic_fetch_add_raw(s_rd(desc + DESC_PREEMPTIONS_PTR) as MutPtr[Int], 1, 0)
+        discard atomic_fetch_add_raw(s_rd(desc + DESC_PREEMPTIONS_PTR).as(MutPtr[Int]), 1, 0)
     }
     if m != 0 {
         let pd = s_rd(m + M_OFF_PREEMPT_DEPTH)
@@ -510,9 +510,9 @@ fn mn_sched_enqueue_task(desc Int, t Int, m Int) Int {
         pushed = rt_sched_deque_push_owner_abi(mn_worker_ptr(desc, nw + shard), t)
     } else if m != 0 && s_rd(m + M_OFF_P) != 0 {
         let p = s_rd(m + M_OFF_P)
-        if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS) as MutPtr[Int], TN_P_USER, TN_P_SCHED, 3, 0) } == TN_P_USER {
+        if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_USER, TN_P_SCHED, 3, 0) } == TN_P_USER {
             pushed = rt_sched_deque_push_owner_abi(p, t)
-            unsafe { discard atomic_store_raw((p + P_OFF_STATUS) as MutPtr[Int], TN_P_USER, 2) }
+            unsafe { discard atomic_store_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_USER, 2) }
         } else {
             s_wr(m + M_OFF_P, 0)
             let ext_mu = s_rd(desc + DESC_EXT_MU_PTR)
@@ -529,9 +529,9 @@ fn mn_sched_enqueue_task(desc Int, t Int, m Int) Int {
     if pushed == 0 {
         rt_sched_run_task_abi(t, 0)
     } else {
-        let slp = unsafe { atomic_load_raw(s_rd(desc + DESC_SLEEPING_PTR) as MutPtr[Int], 1) }
+        let slp = unsafe { atomic_load_raw(s_rd(desc + DESC_SLEEPING_PTR).as(MutPtr[Int]), 1) }
         if slp >= nw
-            || (slp > 0 && ((seq & 63) == 0) && unsafe { atomic_load_raw(s_rd(desc + DESC_SPINNING_PTR) as MutPtr[Int], 1) } == 0) {
+            || (slp > 0 && ((seq & 63) == 0) && unsafe { atomic_load_raw(s_rd(desc + DESC_SPINNING_PTR).as(MutPtr[Int]), 1) } == 0) {
             rt_sched_wake_one_sleeper_abi()
         }
     }
@@ -575,7 +575,7 @@ pub fn rt_sched_spawn_async_owned(frame_ptr Int) Int {
 @ffi.export("taut_sched_join")
 pub fn rt_sched_join(handle Int) Int {
     if handle == 0 { return 0 }
-    let done_ptr = (handle + TASK_OFF_DONE) as MutPtr[Int]
+    let done_ptr = (handle + TASK_OFF_DONE).as(MutPtr[Int])
     if unsafe { atomic_load_raw(done_ptr, 1) } != 0 {
         let res = s_rd(handle + TASK_OFF_RESULT)
         rt_sched_task_release_abi(handle)
@@ -613,7 +613,7 @@ pub fn rt_sched_workers() Int {
 pub fn rt_sched_preemptions() Int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
-    unsafe { atomic_load_raw(s_rd(desc + DESC_PREEMPTIONS_PTR) as MutPtr[Int], 0) }
+    unsafe { atomic_load_raw(s_rd(desc + DESC_PREEMPTIONS_PTR).as(MutPtr[Int]), 0) }
 }
 
 @mem.no_heap
@@ -621,7 +621,7 @@ pub fn rt_sched_preemptions() Int {
 pub fn rt_sched_detaches() Int {
     let desc = mn_sched_desc()
     if !mn_sched_is_inited(desc) { return 0 }
-    unsafe { atomic_load_raw(s_rd(desc + DESC_DETACHES_PTR) as MutPtr[Int], 0) }
+    unsafe { atomic_load_raw(s_rd(desc + DESC_DETACHES_PTR).as(MutPtr[Int]), 0) }
 }
 
 @mem.no_heap
@@ -634,7 +634,7 @@ pub fn rt_sched_steals() Int {
     var i = 0
     while i < nq {
         let q = mn_worker_ptr(desc, i)
-        sum += unsafe { atomic_load_raw((q + P_OFF_LOCAL_STEALS) as MutPtr[Int], 0) }
+        sum += unsafe { atomic_load_raw((q + P_OFF_LOCAL_STEALS).as(MutPtr[Int]), 0) }
         i += 1
     }
     sum
@@ -650,7 +650,7 @@ pub fn rt_sched_tasks_completed() Int {
     var i = 0
     while i < nq {
         let q = mn_worker_ptr(desc, i)
-        sum += unsafe { atomic_load_raw((q + P_OFF_LOCAL_COMPLETED) as MutPtr[Int], 0) }
+        sum += unsafe { atomic_load_raw((q + P_OFF_LOCAL_COMPLETED).as(MutPtr[Int]), 0) }
         i += 1
     }
     sum
@@ -666,10 +666,10 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
     if p != 0 {
         let now = unsafe { taut_time_now_ns() }
         unsafe {
-            discard atomic_fetch_add_raw((p + P_OFF_RUN_EPOCH) as MutPtr[Int], 1, 0)
-            discard atomic_store_raw((p + P_OFF_RUN_START_NS) as MutPtr[Int], now, 0)
-            discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0, 0)
-            discard atomic_store_raw((p + P_OFF_STATUS) as MutPtr[Int], TN_P_USER, 2)
+            discard atomic_fetch_add_raw((p + P_OFF_RUN_EPOCH).as(MutPtr[Int]), 1, 0)
+            discard atomic_store_raw((p + P_OFF_RUN_START_NS).as(MutPtr[Int]), now, 0)
+            discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0, 0)
+            discard atomic_store_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_USER, 2)
         }
     }
 
@@ -683,7 +683,7 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
         if cl != 0 {
             let fn_addr = s_rd(cl + SYNC_OFF_FIELDS)
             if fn_addr != 0 {
-                res = unsafe { c_call_ptr(fn_addr as Ptr[CVoid], cl) }
+                res = unsafe { c_call_ptr(fn_addr.as(Ptr[CVoid]), cl) }
             }
             unsafe { taut_rc_dec(cl) }
         }
@@ -717,7 +717,7 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
             wait_hint = unsafe { taut_async_wait_hint(frame) }
             let mp = if m != 0 { s_rd(m + M_OFF_P) } else { 0 }
             if budget_exhausted
-                || (m != 0 && (mp == 0 || unsafe { atomic_load_raw((mp + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0) } != 0)) {
+                || (m != 0 && (mp == 0 || unsafe { atomic_load_raw((mp + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0) } != 0)) {
                 was_preempted = 1
             }
         }
@@ -725,14 +725,14 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
 
     if m != 0 && s_rd(m + M_OFF_P) != 0 {
         let cur_p = s_rd(m + M_OFF_P)
-        if unsafe { atomic_cas_val_raw((cur_p + P_OFF_STATUS) as MutPtr[Int], TN_P_USER, TN_P_SCHED, 3, 0) } == TN_P_USER {
+        if unsafe { atomic_cas_val_raw((cur_p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_USER, TN_P_SCHED, 3, 0) } == TN_P_USER {
             unsafe {
-                discard atomic_store_raw((cur_p + P_OFF_RUN_START_NS) as MutPtr[Int], 0, 0)
-                discard atomic_store_raw((cur_p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0, 0)
-                discard atomic_fetch_add_raw((cur_p + P_OFF_RUN_EPOCH) as MutPtr[Int], 1, 0)
+                discard atomic_store_raw((cur_p + P_OFF_RUN_START_NS).as(MutPtr[Int]), 0, 0)
+                discard atomic_store_raw((cur_p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0, 0)
+                discard atomic_fetch_add_raw((cur_p + P_OFF_RUN_EPOCH).as(MutPtr[Int]), 1, 0)
             }
             if task_completed != 0 {
-                unsafe { discard atomic_fetch_add_raw((cur_p + P_OFF_LOCAL_COMPLETED) as MutPtr[Int], 1, 0) }
+                unsafe { discard atomic_fetch_add_raw((cur_p + P_OFF_LOCAL_COMPLETED).as(MutPtr[Int]), 1, 0) }
             }
         } else {
             s_wr(m + M_OFF_P, 0)
@@ -740,18 +740,18 @@ pub fn rt_sched_run_task_abi(t Int, m Int) {
         }
     } else if task_completed != 0 {
         let ext_q = mn_worker_ptr(desc, s_rd(desc + DESC_NUM_WORKERS) + TN_INJ_SHARDS)
-        unsafe { discard atomic_fetch_add_raw((ext_q + P_OFF_LOCAL_COMPLETED) as MutPtr[Int], 1, 0) }
+        unsafe { discard atomic_fetch_add_raw((ext_q + P_OFF_LOCAL_COMPLETED).as(MutPtr[Int]), 1, 0) }
     }
 
     if task_completed != 0 {
         s_wr(t + TASK_OFF_RESULT, res)
-        unsafe { discard atomic_store_raw((t + TASK_OFF_DONE) as MutPtr[Int], 1, 4) }
+        unsafe { discard atomic_store_raw((t + TASK_OFF_DONE).as(MutPtr[Int]), 1, 4) }
         let shard = sync_sched_join_shard(t)
         mn_join_wake(shard)
         rt_sched_task_release_abi(t)
     } else {
         if was_preempted != 0 {
-            unsafe { discard atomic_fetch_add_raw(s_rd(desc + DESC_PREEMPTIONS_PTR) as MutPtr[Int], 1, 0) }
+            unsafe { discard atomic_fetch_add_raw(s_rd(desc + DESC_PREEMPTIONS_PTR).as(MutPtr[Int]), 1, 0) }
         }
         let kind = (wait_hint >> 56) & 7
         let payload = wait_hint & TN_WAIT_PAYLOAD_MASK
@@ -786,11 +786,11 @@ pub fn rt_sched_try_claim_idle_p_abi() Int {
     var i = 0
     while i < nw {
         let p = mn_worker_ptr(desc, i)
-        if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS) as MutPtr[Int], TN_P_IDLE, TN_P_SCHED, 3, 0) } == TN_P_IDLE {
+        if unsafe { atomic_cas_val_raw((p + P_OFF_STATUS).as(MutPtr[Int]), TN_P_IDLE, TN_P_SCHED, 3, 0) } == TN_P_IDLE {
             unsafe {
-                discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG) as MutPtr[Int], 0, 0)
-                discard atomic_store_raw((p + P_OFF_RUN_START_NS) as MutPtr[Int], 0, 0)
-                discard atomic_store_raw((p + P_OFF_SYSCALL_NS) as MutPtr[Int], 0, 0)
+                discard atomic_store_raw((p + P_OFF_PREEMPT_FLAG).as(MutPtr[Int]), 0, 0)
+                discard atomic_store_raw((p + P_OFF_RUN_START_NS).as(MutPtr[Int]), 0, 0)
+                discard atomic_store_raw((p + P_OFF_SYSCALL_NS).as(MutPtr[Int]), 0, 0)
             }
             return p
         }
@@ -809,7 +809,7 @@ pub fn rt_thread_trampoline(rec Int) Int {
     if cl != 0 {
         let fn_addr = s_rd(cl + SYNC_OFF_FIELDS)
         if fn_addr != 0 {
-            res = unsafe { c_call_ptr(fn_addr as Ptr[CVoid], cl) }
+            res = unsafe { c_call_ptr(fn_addr.as(Ptr[CVoid]), cl) }
         }
         unsafe { taut_rc_dec(cl) }
     }
@@ -822,15 +822,15 @@ pub fn rt_thread_trampoline(rec Int) Int {
 pub fn rt_thread_spawn(closure_ptr Int) Int {
     if closure_ptr == 0 { return 0 }
     unsafe { taut_rc_mark_shared(closure_ptr) }
-    let rec = unsafe { calloc(1 as USize, 24 as USize) as Int }
+    let rec = unsafe { calloc(1.as(USize), 24.as(USize)).as(Int) }
     if rec == 0 { return 0 }
     s_wr(rec, unsafe { taut_rc_inc(closure_ptr) })
-    let tramp = unsafe { c_fn_ptr(rt_thread_trampoline) as Int }
+    let tramp = unsafe { c_fn_ptr(rt_thread_trampoline).as(Int) }
     let os_h = unsafe { taut_os_thread_spawn_joinable_abi(tramp, rec) }
     if os_h == 0 {
         unsafe {
             taut_rc_dec(s_rd(rec))
-            free(rec as MutPtr[UInt8])
+            free(rec.as(MutPtr[UInt8]))
         }
         return 0
     }
@@ -847,7 +847,7 @@ pub fn rt_thread_join(handle Int) Int {
     unsafe { taut_os_thread_join_abi(os_h) }
     rt_sched_exit_blocking()
     let res = s_rd(handle + 8)
-    unsafe { free(handle as MutPtr[UInt8]) }
+    unsafe { free(handle.as(MutPtr[UInt8])) }
     res
 }
 

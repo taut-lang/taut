@@ -17,16 +17,16 @@ fn simd_first_class_operators_across_all_vector_types() {
     let e4 = Float64x4.splat(2.0)
     assert (d4 / e4).reduce_sum() == 50.0
 
-    let i4 = Int32x4.new(1 as Int32, 2 as Int32, 3 as Int32, 4 as Int32)
-    let j4 = Int32x4.splat(3 as Int32)
-    assert (i4 * j4 + j4).reduce_sum() == 42 as Int32
+    let i4 = Int32x4.new(1.as(Int32), 2.as(Int32), 3.as(Int32), 4.as(Int32))
+    let j4 = Int32x4.splat(3.as(Int32))
+    assert (i4 * j4 + j4).reduce_sum() == 42.as(Int32)
 
     let l4 = Int64x4.new(10, 20, 30, 40)
     let m4 = Int64x4.splat(5)
     assert ((l4 - m4) * m4).reduce_sum() == 400
 
-    let u1 = UInt8x16.splat(0xAA as UInt8)
-    let u2 = UInt8x16.splat(0x55 as UInt8)
+    let u1 = UInt8x16.splat(0xAA.as(UInt8))
+    let u2 = UInt8x16.splat(0x55.as(UInt8))
     let ux = u1 ^ u2
     assert ux.reduce_sum() == 16 * 255
 }
@@ -80,7 +80,7 @@ fn simd_bytes_masks_and_u8x16_shuffle() {
 
     let v = UInt8x16.load_text(s, 0)
     assert v.cmpeq_mask(34) == (1 << 6)
-    assert v.cmpeq_vec_mask(UInt8x16.splat(92 as UInt8)) == (1 << 10)
+    assert v.cmpeq_vec_mask(UInt8x16.splat(92.as(UInt8))) == (1 << 10)
 
     // Control byte check (< 32)
     var ctrl = Bytes.filled(16, 128)
@@ -103,10 +103,10 @@ fn simd_bytes_masks_and_u8x16_shuffle() {
     idx_b[2] = 7
     let idxs = UInt8x16.load_bytes(idx_b, 0)
     let shuf = tbl.shuffle(idxs)
-    assert shuf.lane(0) == 80 as UInt8
-    assert shuf.lane(1) == 65 as UInt8
-    assert shuf.lane(2) == 72 as UInt8
-    assert shuf.lane(3) == 0 as UInt8
+    assert shuf.lane(0) == 80.as(UInt8)
+    assert shuf.lane(1) == 65.as(UInt8)
+    assert shuf.lane(2) == 72.as(UInt8)
+    assert shuf.lane(3) == 0.as(UInt8)
 }
 
 @test

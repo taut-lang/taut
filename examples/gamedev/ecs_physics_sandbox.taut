@@ -60,8 +60,8 @@ impl PhysicsWorld {
         var vy List[Float] = List.filled(n, 0.0)
         var i = 0
         while i < n {
-            let fi = (i % 64) as Float
-            let fj = (i / 64) as Float
+            let fi = (i % 64).as(Float)
+            let fj = (i / 64).as(Float)
             px[i] = fi * 12.0 + 4.0
             py[i] = fj * 12.0 + 4.0
             vx[i] = if (i & 1) == 0 { 120.0 } else { -90.0 }

@@ -36,7 +36,7 @@ const TAG_WEAK Int = 25
 @inline
 @mem.no_heap
 fn rt_weak_bucket(target ObjPtr) Int {
-    let h = ((wrapping { target.raw() as UInt64 }).wrapping_mul(11400714819323198485u64) >> 54) as Int
+    let h = ((target.raw().wrapping_as(UInt64)).wrapping_mul(11400714819323198485u64) >> 54).as!(Int)
     rt_weak_bucket_index(h)
 }
 
@@ -46,7 +46,7 @@ fn rt_weak_ensure_table_locked() RawAddr {
     if !cur.is_null() {
         return cur
     }
-    let tbl = RawAddr.from(unsafe { calloc(WEAK_BUCKETS as USize, 8 as USize) as Int })
+    let tbl = RawAddr.from(unsafe { calloc(WEAK_BUCKETS.as(USize), 8.as(USize)).as(Int) })
     unsafe { g_weak_table_ptr = tbl.raw() }
     tbl
 }
@@ -74,7 +74,7 @@ pub fn rt_weak_invalidate_target(target_raw Int) {
                 cur.set_target(NULL_OBJ)
                 unsafe { discard atomic_fetch_sub_raw(static_addr(g_weak_active), 1, 3) }
                 if cur.count() <= 0 {
-                    unsafe { free(cur.raw() as MutPtr[UInt8]) }
+                    unsafe { free(cur.raw().as(MutPtr[UInt8])) }
                 }
                 break
             }
@@ -115,7 +115,7 @@ pub fn rt_weak_release_cb(cb_raw Int) {
                 cur = nxt
             }
         }
-        unsafe { free(cb.raw() as MutPtr[UInt8]) }
+        unsafe { free(cb.raw().as(MutPtr[UInt8])) }
     }
     unsafe { taut_weak_unlock_abi() }
 }
@@ -154,7 +154,7 @@ pub fn rt_weak_new(target_raw Int) Int {
             cur = cur.next()
         }
         if found.is_null() {
-            let fresh = WeakCbPtr.from(unsafe { malloc(WCB_SIZE as USize) as Int })
+            let fresh = WeakCbPtr.from(unsafe { malloc(WCB_SIZE.as(USize)).as(Int) })
             if !fresh.is_null() {
                 fresh.set_target(target)
                 fresh.set_alive(1)

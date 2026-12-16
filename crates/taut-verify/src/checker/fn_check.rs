@@ -686,8 +686,9 @@ impl CheckerCtx {
             }
         }
         for req in &f_canon.requires {
+            let folded = self.fold_comptime_type_exprs_for_proof(req, &var_types);
             let mut conjuncts = Vec::new();
-            collect_and_conjuncts(req, &mut conjuncts);
+            collect_and_conjuncts(&folded, &mut conjuncts);
             for c in conjuncts {
                 if vacuous_reason.is_none() {
                     if matches!(c.kind, ExprKind::Bool(false)) {
@@ -699,7 +700,7 @@ impl CheckerCtx {
                 env.assume_expr(c, None);
                 env.assume_float_expr(c, None);
             }
-            smt_premises.push((req.clone(), BTreeMap::new()));
+            smt_premises.push((folded, BTreeMap::new()));
         }
         if vacuous_reason.is_none() {
             vacuous_reason = env.has_contradiction();

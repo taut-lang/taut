@@ -194,6 +194,10 @@ impl L0Env {
                     _ => None,
                 }
             }
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                let desugared = taut_syntax::desugar_match_pred(scrutinee, patterns, expr.span, expr.id);
+                self.ctfe_expr(&desugared, locals, local_kinds, budget - 1)
+            }
             ExprKind::Match { scrutinee, arms } => {
                 let sv = match self.ctfe_expr(scrutinee, locals, local_kinds, budget - 1)? {
                     CtfeFlow::Return(rv) => return Some(CtfeFlow::Return(rv)),

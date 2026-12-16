@@ -29,6 +29,23 @@ impl<'a> FnLowerer<'a> {
     }
 
     fn lower_expr_inner(&mut self, expr: &Expr, bind_name: Option<&str>) -> Option<MirVal> {
+        if expr.id.is_valid()
+            && let Some(cval) = self.hints.comptime_type_props.get(&expr.id)
+        {
+            return match cval {
+                taut_syntax::ComptimeTypePropVal::Int(n) => {
+                    let d = self.fresh_val(MirType::Int);
+                    self.val_is_int_lit.insert(d);
+                    self.emit(MirInst::ConstInt { dst: d, val: *n });
+                    Some(d)
+                }
+                taut_syntax::ComptimeTypePropVal::Text(s) => {
+                    let d = self.fresh_val(MirType::Text);
+                    self.emit(MirInst::ConstText { dst: d, val: s.clone() });
+                    Some(d)
+                }
+            };
+        }
         match &expr.kind {
             ExprKind::Int(n) => {
                 let d = self.fresh_val(MirType::Int);
@@ -1293,26 +1310,55 @@ proved_nonzero_div: false,
                 });
                 Some(d)
             }
-            ExprKind::Cast { expr: inner, ty } => self.lower_cast_expr(expr.id, inner, ty),
-            ExprKind::TryCast { expr: inner, ty } => {
-                // Lower `x as? T` to `Result[T, Text]`: narrowing/sign-changing integer targets
-                // emit an exact range check branching to `Ok(casted)` vs `Err(msg)`; widening /
-                // lossless casts emit `Ok(casted)` directly with zero `MirInst::Unsupported`.
-                // Always attach `Result[ty, Text]` AST metadata so downstream `?` unwraps to the
-                // exact target type instead of degrading to `MirType::Any`.
-                let result_ast_ty = TypeExpr::Named {
-                    name: "Result".into(),
-                    version: None,
-                    args: vec![
-                        ty.clone(),
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                let desugared = taut_syntax::desugar_match_pred(scrutinee, patterns, expr.span, expr.id);
+                self.lower_expr_inner(&desugared, bind_name)
+            }
+            ExprKind::Cast { expr: inner, ty, mode } => {
+                if *mode == CastMode::Wrapping {
+                    let prev = self.in_wrapping;
+                    self.in_wrapping = true;
+                    let res = self.lower_cast_expr(expr.id, inner, ty);
+                    self.in_wrapping = prev;
+                    res
+                } else {
+                    self.lower_cast_expr(expr.id, inner, ty)
+                }
+            }
+            ExprKind::TryCast { expr: inner, ty, returns_option } => {
+                // Lower `x.as?(T)` -> `Option[T]` (0 heap alloc) or legacy `x as? T` -> `Result[T, Text]`.
+                let (enum_nm, ok_var, err_var, result_ast_ty) = if *returns_option {
+                    (
+                        "Option",
+                        "Some",
+                        "None",
                         TypeExpr::Named {
-                            name: "Text".into(),
+                            name: "Option".into(),
                             version: None,
-                            args: Vec::new(),
+                            args: vec![ty.clone()],
                             span: expr.span,
                         },
-                    ],
-                    span: expr.span,
+                    )
+                } else {
+                    (
+                        "Result",
+                        "Ok",
+                        "Err",
+                        TypeExpr::Named {
+                            name: "Result".into(),
+                            version: None,
+                            args: vec![
+                                ty.clone(),
+                                TypeExpr::Named {
+                                    name: "Text".into(),
+                                    version: None,
+                                    args: Vec::new(),
+                                    span: expr.span,
+                                },
+                            ],
+                            span: expr.span,
+                        },
+                    )
                 };
                 let raw = self.lower_expr(inner, None)?;
                 let orig_src_ty = self.val_ty(raw);
@@ -1323,9 +1369,6 @@ proved_nonzero_div: false,
                     let (check_val, src_ty) = if orig_src_ty.is_int_like() {
                         (raw, orig_src_ty)
                     } else {
-                        // Fail-closed for `MirType::Any`: recover scalar integer type from
-                        // `val_ast_types` or AST peek; if signedness is genuinely unknown, do NOT
-                        // assume signed `Int` already fits `Int` (could hide `UInt64 >= 2^63`).
                         let ast_int_ty_opt = self
                             .val_ast_types
                             .get(&raw)
@@ -1385,8 +1428,8 @@ proved_nonzero_div: false,
                         self.val_ast_types.insert(ok_val, result_ast_ty.clone());
                         self.emit(MirInst::AllocEnum {
                             dst: ok_val,
-                            enum_name: "Result".into(),
-                            variant: "Ok".into(),
+                            enum_name: enum_nm.into(),
+                            variant: ok_var.into(),
                             fields: vec![casted],
                         });
                         self.set_term(MirTerminator::Jump {
@@ -1394,18 +1437,23 @@ proved_nonzero_div: false,
                             args: vec![ok_val],
                         });
                         self.switch_to(err_bb);
-                        let err_msg = self.fresh_val(MirType::Any);
-                        self.emit(MirInst::ConstText {
-                            dst: err_msg,
-                            val: format!("try-cast out of range for {}", ty.display_name()),
-                        });
+                        let err_fields = if *returns_option {
+                            Vec::new()
+                        } else {
+                            let err_msg = self.fresh_val(MirType::Any);
+                            self.emit(MirInst::ConstText {
+                                dst: err_msg,
+                                val: format!("try-cast out of range for {}", ty.display_name()),
+                            });
+                            vec![err_msg]
+                        };
                         let err_val = self.fresh_val(MirType::Any);
                         self.val_ast_types.insert(err_val, result_ast_ty);
                         self.emit(MirInst::AllocEnum {
                             dst: err_val,
-                            enum_name: "Result".into(),
-                            variant: "Err".into(),
-                            fields: vec![err_msg],
+                            enum_name: enum_nm.into(),
+                            variant: err_var.into(),
+                            fields: err_fields,
                         });
                         self.set_term(MirTerminator::Jump {
                             target: join_bb,
@@ -1426,8 +1474,8 @@ proved_nonzero_div: false,
                     self.val_ast_types.insert(ok_val, result_ast_ty);
                     self.emit(MirInst::AllocEnum {
                         dst: ok_val,
-                        enum_name: "Result".into(),
-                        variant: "Ok".into(),
+                        enum_name: enum_nm.into(),
+                        variant: ok_var.into(),
                         fields: vec![casted],
                     });
                     return Some(ok_val);
@@ -1436,8 +1484,8 @@ proved_nonzero_div: false,
                 self.val_ast_types.insert(ok_val, result_ast_ty);
                 self.emit(MirInst::AllocEnum {
                     dst: ok_val,
-                    enum_name: "Result".into(),
-                    variant: "Ok".into(),
+                    enum_name: enum_nm.into(),
+                    variant: ok_var.into(),
                     fields: vec![raw],
                 });
                 Some(ok_val)

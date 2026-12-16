@@ -113,7 +113,7 @@ fn rt_futex_ensure_init() Int {
     }
     let won = unsafe { atomic_cas_raw(static_addr(g_futex_init_state), 0, 1, 3, 1) }
     if won {
-        let tbl = unsafe { calloc(FUTEX_BUCKETS as USize, FB_SIZE as USize) as Int }
+        let tbl = unsafe { calloc(FUTEX_BUCKETS.as(USize), FB_SIZE.as(USize)).as(Int) }
         var i = 0
         while i < FUTEX_BUCKETS {
             s_wr(tbl + i * FB_SIZE + FB_OFF_MU, unsafe { taut_os_mu_alloc() })
@@ -159,7 +159,7 @@ fn rt_atomic_wait_common(addr Int, is64 Bool, expected Int, timeout_ns Int) Int 
     let mu = b.mu()
     unsafe { taut_os_mu_lock(mu.raw()) }
     let eq = if is64 {
-        unsafe { atomic_load_raw(target.raw() as MutPtr[Int], 4) } == expected
+        unsafe { atomic_load_raw(target.raw().as(MutPtr[Int]), 4) } == expected
     } else {
         let cur32 = rt_atomic_mem_load(target.raw(), 4)
         (cur32 & 4294967295) == (expected & 4294967295)
@@ -172,7 +172,7 @@ fn rt_atomic_wait_common(addr Int, is64 Bool, expected Int, timeout_ns Int) Int 
         unsafe { taut_os_mu_unlock(mu.raw()) }
         return 2
     }
-    let w = FutexWaiterPtr.from(unsafe { calloc(1 as USize, FW_SIZE as USize) as Int })
+    let w = FutexWaiterPtr.from(unsafe { calloc(1.as(USize), FW_SIZE.as(USize)).as(Int) })
     let cv = OsCondvarPtr.from(unsafe { taut_os_cv_alloc() })
     w.set_addr(target)
     w.set_cv(cv)
@@ -215,7 +215,7 @@ fn rt_atomic_wait_common(addr Int, is64 Bool, expected Int, timeout_ns Int) Int 
     unsafe {
         taut_os_mu_unlock(mu.raw())
         taut_os_cv_free(cv.raw())
-        free(w.raw() as MutPtr[UInt8])
+        free(w.raw().as(MutPtr[UInt8]))
     }
     if woken != 0 { 0 } else { 2 }
 }

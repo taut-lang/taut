@@ -651,6 +651,8 @@ impl ComptimeContext {
         m.insert("repr_ty".into(), CtVal::Text(repr_ty));
         let (sz, al) = self.layout.size_and_align(ty);
         let sl = self.layout.struct_layout(&tname);
+        m.insert("size".into(), CtVal::Int(sz as i64));
+        m.insert("align".into(), CtVal::Int(al as i64));
         m.insert("size_bytes".into(), CtVal::Int(sz as i64));
         m.insert("align_bytes".into(), CtVal::Int(al as i64));
         m.insert("is_repr_c".into(), CtVal::Bool(sl.as_ref().is_some_and(|s| s.is_c_repr)));
@@ -1075,6 +1077,67 @@ impl ComptimeContext {
     }
 }
 
+
+/// Purely syntactic conversion of a type-position expression (such as `PyObjectHdr`,
+/// `List[Int]`, `pkg.Hdr`, `[UInt8; 16]`, `(Int, Float32)`) into a `TypeExpr`.
+/// Returns `None` if the expression is not a syntactic type expression (e.g. lowercase
+/// local variable or value expression).
+pub fn expr_as_type_expr(target: &Expr) -> Option<TypeExpr> {
+    let sp = target.span;
+    let mk_named = |name: String, args: Vec<TypeExpr>| TypeExpr::Named {
+        name,
+        version: None,
+        args,
+        span: sp,
+    };
+    match &target.kind {
+        ExprKind::Ident(name) => {
+            if name.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                Some(mk_named(name.clone(), Vec::new()))
+            } else {
+                None
+            }
+        }
+        ExprKind::GenericInst { expr: inner, type_args } => {
+            let head = flatten_attr_id_expr(inner)?;
+            Some(mk_named(head, type_args.clone()))
+        }
+        ExprKind::Index { target: base, index } => {
+            let ExprKind::Ident(h) = &base.kind else {
+                return None;
+            };
+            if !h.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                return None;
+            }
+            let arg_ty = expr_as_type_expr(index)?;
+            Some(mk_named(h.clone(), vec![arg_ty]))
+        }
+        ExprKind::Field { field, .. } => {
+            if field.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                let dotted = flatten_attr_id_expr(target)?;
+                Some(mk_named(dotted, Vec::new()))
+            } else {
+                None
+            }
+        }
+        ExprKind::ArrayRepeat { value, len } => {
+            let elem = expr_as_type_expr(value)?;
+            Some(TypeExpr::Array {
+                elem: Box::new(elem),
+                len: *len,
+                span: sp,
+            })
+        }
+        ExprKind::Tuple(es) => {
+            let mut ts = Vec::with_capacity(es.len());
+            for e in es {
+                ts.push(expr_as_type_expr(e)?);
+            }
+            Some(TypeExpr::Tuple(ts, sp))
+        }
+        _ => None,
+    }
+}
 
 mod eval;
 mod eval_builtins;

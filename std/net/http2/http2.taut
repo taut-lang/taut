@@ -66,10 +66,10 @@ pub pure fn h2_decode_frame(buf Bytes, offset types.NonNegative) Result[H2Frame,
     if offset > n || n - offset < 9 {
         return Err("http2: incomplete 9-byte frame header")
     }
-    let plen = ((buf[offset] as Int) << 16) | (bytes_read_u16_be(buf, offset + 1) as Int)
-    let ftype = (buf[offset + 3] as Int) & 255
-    let flags = (buf[offset + 4] as Int) & 255
-    let sid = (bytes_read_u32_be(buf, offset + 5) as Int) & 0x7FFFFFFF
+    let plen = ((buf[offset].as(Int)) << 16) | (bytes_read_u16_be(buf, offset + 1).as(Int))
+    let ftype = (buf[offset + 3].as(Int)) & 255
+    let flags = (buf[offset + 4].as(Int)) & 255
+    let sid = (bytes_read_u32_be(buf, offset + 5).as(Int)) & 0x7FFFFFFF
     let body_start = offset + 9
     if plen < 0 || plen > n - body_start {
         return Err("http2: truncated frame payload")
@@ -294,7 +294,7 @@ pub pure fn hpack_read_int(
         return Err("hpack: unexpected EOF reading integer")
     }
     let max_prefix = (1 << prefix_bits) - 1
-    let first = (bytes_get(buf, off) as Int) & max_prefix
+    let first = (bytes_get(buf, off).as(Int)) & max_prefix
     if first < max_prefix {
         return Ok(HpackIntDecoded { value = types.clamp_non_neg(first), next = off + 1 })
     }
@@ -304,7 +304,7 @@ pub pure fn hpack_read_int(
     while pos < n && shift <= 28
         invariant val >= 0 && shift >= 0 && pos >= 0 && pos <= n
     {
-        let b = bytes_get(buf, pos) as Int
+        let b = bytes_get(buf, pos).as(Int)
         let term = (b & 127) << shift
         if term < 0 || val > 9223372036854775807 - term {
             return Err("hpack: truncated or overflowed varint")
@@ -334,7 +334,7 @@ pub pure fn hpack_read_str(buf Bytes, off types.NonNegative) Result[HpackStrDeco
     if off >= n {
         return Err("hpack: unexpected EOF reading string")
     }
-    let hbit = (bytes_get(buf, off) as Int) & 128
+    let hbit = (bytes_get(buf, off).as(Int)) & 128
     if hbit != 0 {
         return Err("hpack: Huffman-encoded strings not enabled in literal decoder")
     }
@@ -410,7 +410,7 @@ pub pure fn hpack_decode_headers(tbl HpackTable, block Bytes) Result[HpackDecode
     let n = block.len()
     var pos types.NonNegative = 0
     while pos < n {
-        let b = bytes_get(block, pos) as Int
+        let b = bytes_get(block, pos).as(Int)
         if (b & 128) != 0 {
             // Indexed Header Field (RFC 7541 §6.1)
             match hpack_read_int(block, pos, 7) {
@@ -596,11 +596,11 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
         while plen - off >= 6
             invariant off >= 0 && off <= plen
         {
-            let sid = ((bytes_get(frame.payload, off) as Int) << 8) | (bytes_get(frame.payload, off + 1) as Int)
-            let v0 = bytes_get(frame.payload, off + 2) as Int
-            let v1 = bytes_get(frame.payload, off + 3) as Int
-            let v2 = bytes_get(frame.payload, off + 4) as Int
-            let v3 = bytes_get(frame.payload, off + 5) as Int
+            let sid = ((bytes_get(frame.payload, off).as(Int)) << 8) | (bytes_get(frame.payload, off + 1).as(Int))
+            let v0 = bytes_get(frame.payload, off + 2).as(Int)
+            let v1 = bytes_get(frame.payload, off + 3).as(Int)
+            let v2 = bytes_get(frame.payload, off + 4).as(Int)
+            let v3 = bytes_get(frame.payload, off + 5).as(Int)
             let val = (v0 << 24) | (v1 << 16) | (v2 << 8) | v3
             if sid == H2_SETTING_INITIAL_WINDOW_SIZE && val > 0 && val <= H2_MAX_WINDOW_SIZE {
                 next_init_win = val
@@ -638,10 +638,10 @@ pub pure fn h2_conn_process_frame(conn H2Connection, frame H2Frame) Result[H2Ste
         if frame.payload.len() != 4 {
             return Err("http2: WINDOW_UPDATE must be 4 bytes")
         }
-        let w0 = (bytes_get(frame.payload, 0) as Int) & 127
-        let w1 = bytes_get(frame.payload, 1) as Int
-        let w2 = bytes_get(frame.payload, 2) as Int
-        let w3 = bytes_get(frame.payload, 3) as Int
+        let w0 = (bytes_get(frame.payload, 0).as(Int)) & 127
+        let w1 = bytes_get(frame.payload, 1).as(Int)
+        let w2 = bytes_get(frame.payload, 2).as(Int)
+        let w3 = bytes_get(frame.payload, 3).as(Int)
         let inc = (w0 << 24) | (w1 << 16) | (w2 << 8) | w3
         if inc <= 0 || inc > H2_MAX_WINDOW_SIZE {
             return Err("http2: WINDOW_UPDATE increment must be > 0")

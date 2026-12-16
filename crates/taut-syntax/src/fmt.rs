@@ -551,11 +551,25 @@ fn is_header_clause_line(trimmed: &str) -> bool {
         || trimmed.starts_with("invariant ")
 }
 
-/// Normalizes redundant spaces right before `{` (e.g. `UInt32  {` -> `UInt32 {`) outside strings
-/// and comments, while preserving intentional column alignment elsewhere on the line.
+/// Normalizes redundant spaces right before `{` (e.g. `UInt32  {` -> `UInt32 {`) and
+/// canonicalizes empty single-line `impl XTrait for Type {  }` -> `impl XTrait for Type {}`.
 fn normalize_space_before_lbrace(line: &str) -> String {
     let (code_part, comment_part) = split_line_comment(line);
     let trimmed_code = code_part.trim_end();
+    if let Some(before_rbrace) = trimmed_code.strip_suffix('}') {
+        let mid = before_rbrace.trim_end();
+        if let Some(before_lbrace) = mid.strip_suffix('{') {
+            let head = before_lbrace.trim_end();
+            if head.starts_with("impl ") || head.starts_with("impl[") {
+                let mut out = format!("{} {{}}", head);
+                if let Some(c) = comment_part {
+                    out.push(' ');
+                    out.push_str(c);
+                }
+                return out;
+            }
+        }
+    }
     if let Some(prefix) = trimmed_code.strip_suffix('{') {
         let p_trim = prefix.trim_end();
         if !p_trim.is_empty() && prefix.len() - p_trim.len() > 1 {
@@ -568,6 +582,210 @@ fn normalize_space_before_lbrace(line: &str) -> String {
         }
     }
     line.to_string()
+}
+
+/// Rewrites legacy prefix `await <expr>` into canonical chained `<expr>.await` using exact
+/// lexer token boundaries (skipping comments/strings; parenthesizing lower-precedence prefix
+/// unary operands like `await -x` -> `(-x).await`). Strictly idempotent on `.await`.
+fn normalize_prefix_await(src: &str) -> String {
+    use crate::lexer::{Token, TokenKind, lex_with_file_id};
+    if !src.contains("await") {
+        return src.to_string();
+    }
+    let mut cur = src.to_string();
+    for _pass in 0..4096 {
+        let Ok(toks) = lex_with_file_id(&cur, 0) else {
+            break;
+        };
+        let mut prefix_idxs: Vec<usize> = Vec::new();
+        for i in 0..toks.len() {
+            if toks[i].kind != TokenKind::Await {
+                continue;
+            }
+            let mut prev = i;
+            let mut is_postfix = false;
+            while prev > 0 {
+                prev -= 1;
+                if toks[prev].kind == TokenKind::Newline {
+                    continue;
+                }
+                is_postfix = toks[prev].kind == TokenKind::Dot;
+                break;
+            }
+            if !is_postfix {
+                prefix_idxs.push(i);
+            }
+        }
+        if prefix_idxs.is_empty() {
+            break;
+        }
+        fn skip_balanced(toks: &[Token], mut p: usize, open: &TokenKind, close: &TokenKind) -> Option<usize> {
+            let mut depth = 0usize;
+            while p < toks.len() {
+                if &toks[p].kind == open {
+                    depth += 1;
+                } else if &toks[p].kind == close {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        return Some(p + 1);
+                    }
+                } else if toks[p].kind == TokenKind::Eof {
+                    return None;
+                }
+                p += 1;
+            }
+            None
+        }
+        let mut changed = false;
+        // Rewrite right-to-left (innermost-first) so `await await f()` -> `f().await.await`.
+        for &ai in prefix_idxs.iter().rev() {
+            let mut p = ai + 1;
+            while p < toks.len() && toks[p].kind == TokenKind::Newline {
+                p += 1;
+            }
+            if p >= toks.len() || toks[p].kind == TokenKind::Eof {
+                continue;
+            }
+            let op_start_idx = p;
+            let mut needs_parens = false;
+            while p < toks.len()
+                && matches!(toks[p].kind, TokenKind::Minus | TokenKind::Bang | TokenKind::Tilde)
+            {
+                needs_parens = true;
+                p += 1;
+                while p < toks.len() && toks[p].kind == TokenKind::Newline {
+                    p += 1;
+                }
+            }
+            if p >= toks.len() || toks[p].kind == TokenKind::Await {
+                continue;
+            }
+            // Scan primary expression.
+            let end_after_primary = match &toks[p].kind {
+                TokenKind::LParen => skip_balanced(&toks, p, &TokenKind::LParen, &TokenKind::RParen),
+                TokenKind::LBracket => skip_balanced(&toks, p, &TokenKind::LBracket, &TokenKind::RBracket),
+                TokenKind::LBrace => skip_balanced(&toks, p, &TokenKind::LBrace, &TokenKind::RBrace),
+                TokenKind::Ident(_)
+                | TokenKind::Int(_)
+                | TokenKind::Float(_)
+                | TokenKind::Str(_)
+                | TokenKind::FStr(_)
+                | TokenKind::CStr(_)
+                | TokenKind::ByteStr(_)
+                | TokenKind::True
+                | TokenKind::False => Some(p + 1),
+                _ => None,
+            };
+            let Some(mut end_p) = end_after_primary else {
+                continue;
+            };
+            // Scan postfix chain (`?`, `(args)`, `[idx]`, `.field/.await/.as(...)`, `!(args)`).
+            loop {
+                let mut q = end_p;
+                if q < toks.len() && toks[q].kind == TokenKind::Newline {
+                    let mut look = q;
+                    while look < toks.len() && toks[look].kind == TokenKind::Newline {
+                        look += 1;
+                    }
+                    if look < toks.len() && toks[look].kind == TokenKind::Dot {
+                        q = look;
+                    } else {
+                        break;
+                    }
+                }
+                if q >= toks.len() {
+                    break;
+                }
+                match &toks[q].kind {
+                    TokenKind::Question => {
+                        end_p = q + 1;
+                    }
+                    TokenKind::LParen => {
+                        let Some(np) = skip_balanced(&toks, q, &TokenKind::LParen, &TokenKind::RParen) else {
+                            break;
+                        };
+                        end_p = np;
+                    }
+                    TokenKind::LBracket => {
+                        let Some(np) = skip_balanced(&toks, q, &TokenKind::LBracket, &TokenKind::RBracket) else {
+                            break;
+                        };
+                        end_p = np;
+                    }
+                    TokenKind::Bang if q + 1 < toks.len() && toks[q + 1].kind == TokenKind::LParen => {
+                        let Some(np) = skip_balanced(&toks, q + 1, &TokenKind::LParen, &TokenKind::RParen) else {
+                            break;
+                        };
+                        end_p = np;
+                    }
+                    TokenKind::Dot => {
+                        let next = q + 1;
+                        if next >= toks.len() {
+                            break;
+                        }
+                        match &toks[next].kind {
+                            TokenKind::Await | TokenKind::Type | TokenKind::Int(_) | TokenKind::Ident(_) | TokenKind::Union => {
+                                end_p = next + 1;
+                            }
+                            TokenKind::As => {
+                                let mut k = next + 1;
+                                if k < toks.len() && matches!(toks[k].kind, TokenKind::Question | TokenKind::Bang) {
+                                    k += 1;
+                                }
+                                if k < toks.len() && toks[k].kind == TokenKind::LParen {
+                                    let Some(np) = skip_balanced(&toks, k, &TokenKind::LParen, &TokenKind::RParen) else {
+                                        break;
+                                    };
+                                    end_p = np;
+                                } else {
+                                    break;
+                                }
+                            }
+                            TokenKind::Match => {
+                                let k = next + 1;
+                                if k < toks.len() && toks[k].kind == TokenKind::LParen {
+                                    let Some(np) = skip_balanced(&toks, k, &TokenKind::LParen, &TokenKind::RParen) else {
+                                        break;
+                                    };
+                                    end_p = np;
+                                } else if k < toks.len() && toks[k].kind == TokenKind::LBrace {
+                                    let Some(np) = skip_balanced(&toks, k, &TokenKind::LBrace, &TokenKind::RBrace) else {
+                                        break;
+                                    };
+                                    end_p = np;
+                                } else {
+                                    break;
+                                }
+                            }
+                            _ => break,
+                        }
+                    }
+                    _ => break,
+                }
+            }
+            if end_p <= op_start_idx {
+                continue;
+            }
+            let replace_start = toks[ai].span.start;
+            let op_start = toks[op_start_idx].span.start;
+            let op_end = toks[end_p - 1].span.end;
+            if replace_start < op_start && op_start < op_end && op_end <= cur.len() {
+                let operand = cur[op_start..op_end].to_string();
+                let replacement = if needs_parens {
+                    format!("({}).await", operand)
+                } else {
+                    format!("{}.await", operand)
+                };
+                cur.replace_range(replace_start..op_end, &replacement);
+                changed = true;
+                break; // re-lex cleanly after mutation so offsets stay exact
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    cur
 }
 
 /// Expands a complex single-line `{ stmt1; stmt2; ... }` block ending the line into multiple
@@ -1362,6 +1580,8 @@ fn maybe_wrap_long_paren_list_depth(line: &str, indent_cols: usize, depth: usize
 /// `"""..."""` strings and `/* ... */` block comments, and normalized
 /// `pub import` / `pub attr` / `@domain.name(...)` headers.
 pub fn format_taut_source(src: &str) -> String {
+    let normalized_src = normalize_prefix_await(src);
+    let src = normalized_src.as_str();
     let mut out = String::with_capacity(src.len());
     let mut indent: usize = 0;
     let mut paren_brack_depth: usize = 0;
@@ -1462,11 +1682,34 @@ pub fn format_taut_source(src: &str) -> String {
                 }
             };
             let line_indent = base_indent + extra_clause_indent;
-            for _ in 0..line_indent {
-                out.push_str("    ");
+            // Collapse empty two-line `impl XTrait for Type {\n}` -> `impl XTrait for Type {}` (`D-76`).
+            let collapsed_empty_impl = if block_comment_depth == 0 && normalized == "}" {
+                let without_nl = out.strip_suffix('\n').unwrap_or("");
+                let last_line = without_nl.rsplit('\n').next().unwrap_or("");
+                let last_trimmed = last_line.trim_start();
+                let last_spaces = last_line.len() - last_trimmed.len();
+                if last_spaces == line_indent * 4
+                    && (last_trimmed.starts_with("impl ") || last_trimmed.starts_with("impl["))
+                    && last_trimmed.ends_with(" {")
+                    && !last_trimmed.contains("//")
+                {
+                    let new_len = out.len() - 2; // strip `{\n`
+                    out.truncate(new_len);
+                    out.push_str("{}\n");
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !collapsed_empty_impl {
+                for _ in 0..line_indent {
+                    out.push_str("    ");
+                }
+                out.push_str(&normalized);
+                out.push('\n');
             }
-            out.push_str(&normalized);
-            out.push('\n');
 
             // Scan net delimiter delta outside strings, `"""..."""`, `/* ... */`, and `//` comments.
             let mut opens = 0usize;
@@ -1595,438 +1838,5 @@ pub fn format_taut_source(src: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::format_taut_source;
-
-    #[test]
-    fn formats_pub_import_pub_attr_domain_attrs_and_unsafe_idempotently() {
-        let messy = "\
-pub   import   std.gpu.attr   as   gpu
-import   std.ffi.{ CStr ,  Ptr  as  RawPtr }
-
-
-@builtin_attr (\"demo.tag\")
-pub   attr   tag (...args Any)
-
-@verify.model_check (
-init = init_s,
-events = all_evs,
-invariants = [
-inv_a,
-inv_b,
-],
-)
-pub fn run_it(x Int) Int {
-let s = \"\"\"
-  keep raw
-    indentation { intact }
-\"\"\"
-unsafe {
-let y = x + 1
-y
-}
-}
-";
-        let once = format_taut_source(messy);
-        let twice = format_taut_source(&once);
-        assert_eq!(once, twice, "formatter must be strictly idempotent");
-        assert!(once.contains("pub import std.gpu.attr as gpu\n"));
-        assert!(once.contains("import std.ffi.{CStr, Ptr as RawPtr}\n"));
-        assert!(once.contains("@builtin_attr(\"demo.tag\")\n"));
-        assert!(once.contains("pub attr tag(...args Any)\n"));
-        assert!(once.contains("@verify.model_check(\n    init = init_s,\n    events = all_evs,\n    invariants = [\n        inv_a,\n        inv_b,\n    ],\n)\n"));
-        assert!(once.contains("  keep raw\n    indentation { intact }\n"));
-        assert!(once.contains("    unsafe {\n        let y = x + 1\n        y\n    }\n"));
-    }
-
-    #[test]
-    fn formats_byte_literals_with_delimiters_and_record_shorthand_idempotently() {
-        let src = "\
-pub pure fn scan(b Bytes) Bool {
-    if b[0] == b'{' || b[0] == b'}' || b[0] == b'\"' || b[0] == b'\\'' || b[0] == b'/' {
-        return true
-    }
-    false
-}
-";
-        let once = format_taut_source(src);
-        let twice = format_taut_source(&once);
-        assert_eq!(once, twice, "byte literals with delimiters must format idempotently");
-        assert!(once.contains("    if b[0] == b'{'"));
-        assert!(once.contains("        return true\n    }\n    false\n"));
-    }
-
-    #[test]
-    fn indents_fn_and_loop_header_clauses_expands_semicolon_blocks_and_preserves_simple_if() {
-        let messy = "\
-pub pure fn align_up[T](
-    n Int,
-    xs List[T],
-) Int
-where T: Eq
-requires n >= 0
-ensures result >= n
-{
-    let simple = if n > 0 { n } else { 0 }
-    while n > 0
-    invariant n >= 0
-    decreases n
-    {
-        return simple
-    }
-    simple
-}
-
-pub pure fn enc_add_w(rd Int, rn Int, rm Int) UInt32  { let hi = 0x0b000000 | (rm << 16); let lo = (rn << 5) | rd; (hi | lo) as UInt32 }
-
-pub record Deque {
-    cap Int
-    where cap >= 0
-}
-";
-        let once = format_taut_source(messy);
-        let twice = format_taut_source(&once);
-        assert_eq!(once, twice, "upgraded formatter must be strictly idempotent");
-        assert!(
-            once.contains(") Int\n    where T: Eq\n    requires n >= 0\n    ensures result >= n\n{\n"),
-            "fn header clauses must be indented +1:\n{}",
-            once
-        );
-        assert!(
-            once.contains("    let simple = if n > 0 { n } else { 0 }\n"),
-            "simple single-line if must be preserved:\n{}",
-            once
-        );
-        assert!(
-            once.contains("    while n > 0\n        invariant n >= 0\n        decreases n\n    {\n"),
-            "while header clauses must be indented +1:\n{}",
-            once
-        );
-        assert!(
-            once.contains("pub pure fn enc_add_w(rd Int, rn Int, rm Int) UInt32 {\n    let hi = 0x0b000000 | (rm << 16)\n    let lo = (rn << 5) | rd\n    (hi | lo) as UInt32\n}\n"),
-            "multi-statement semicolon block must expand cleanly with single space before `{{`:\n{}",
-            once
-        );
-        assert!(
-            once.contains("pub record Deque {\n    cap Int\n    where cap >= 0\n}\n"),
-            "record body `where` must stay aligned with fields (no double indent):\n{}",
-            once
-        );
-    }
-
-    #[test]
-    fn formats_all_stdlib_taut_files_idempotently_and_preserves_parsing() {
-        fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                return;
-            };
-            for ent in entries.flatten() {
-                let p = ent.path();
-                if p.is_dir() {
-                    walk(&p, out);
-                } else if p.extension().and_then(|e| e.to_str()) == Some("taut") {
-                    out.push(p);
-                }
-            }
-        }
-        let std_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../std");
-        let mut files = Vec::new();
-        walk(&std_dir, &mut files);
-        assert!(files.len() >= 50, "expected >= 50 std/ .taut files");
-        for f in files {
-            let src = std::fs::read_to_string(&f).unwrap();
-            let once = format_taut_source(&src);
-            let twice = format_taut_source(&once);
-            assert_eq!(
-                once,
-                twice,
-                "formatter not idempotent on {}",
-                f.display()
-            );
-            crate::parse_with_file_id(&once, 0).unwrap_or_else(|e| {
-                panic!("formatted {} failed to parse: {}", f.display(), e);
-            });
-        }
-    }
-
-    #[test]
-    fn leading_binary_operators_and_long_line_auto_wrap_are_idempotent_and_parse_preserving() {
-        // 1. Parser accepts leading binary continuation operators across newlines (`&&`, `||`, `+`, `*`, `++`)
-        //    while preserving `-1` as a standalone tail expression (not subtraction!).
-        let leading_src = r#"
-pub fn check_leading(a Bool, b Bool, c Bool, x Int, y Int) Int {
-    if a
-        && b
-        || c {
-        let v = x
-            + y
-            * 2
-        let s = "hello"
-            ++ " world"
-        if len(s) > 0 {
-            return v
-        }
-    }
-    let _u = x
-    -1
-}
-"#;
-        let prog = crate::parse_with_file_id(leading_src, 0)
-            .expect("leading binary operators across newlines must parse cleanly");
-        assert_eq!(prog.items.len(), 1);
-        let fmt1 = format_taut_source(leading_src);
-        let fmt2 = format_taut_source(&fmt1);
-        assert_eq!(fmt1, fmt2, "leading binop formatting must be idempotent");
-        crate::parse_with_file_id(&fmt1, 0).expect("formatted leading binop code must parse");
-
-        // 2. Long >120-char boolean chain wraps at top-level `&&`/`||` with leading operator & idempotence,
-        //    and >120-char single-line helper expands to 3 lines while short `if cond { a } else { b }` stays intact.
-        let long_src = r#"
-pub fn long_helper(alpha_value Int, beta_value Int, gamma_value Int, delta_value Int) Int { alpha_value + beta_value + gamma_value + delta_value + 12345 }
-
-pub fn check_long(first_flag Bool, second_flag Bool, third_flag Bool, fourth_flag Bool, fifth_flag Bool) Int {
-    if first_flag && second_flag && third_flag && fourth_flag && fifth_flag && (first_flag || second_flag) && third_flag {
-        return if first_flag { 1 } else { 2 }
-    }
-    0
-}
-"#;
-        let wrapped1 = format_taut_source(long_src);
-        let wrapped2 = format_taut_source(&wrapped1);
-        assert_eq!(wrapped1, wrapped2, "auto-wrapped output must be strictly idempotent");
-        assert!(
-            wrapped1.contains("        && "),
-            "expected wrapped continuation line with leading `&& `, got:\n{}",
-            wrapped1
-        );
-        assert!(
-            wrapped1.contains("return if first_flag { 1 } else { 2 }"),
-            "short single-line if/else must remain compact, got:\n{}",
-            wrapped1
-        );
-        assert!(
-            wrapped1.contains("pub fn long_helper(alpha_value Int, beta_value Int, gamma_value Int, delta_value Int) Int {\n    alpha_value"),
-            "over-120-char single-line helper must expand, got:\n{}",
-            wrapped1
-        );
-        crate::parse_with_file_id(&wrapped1, 0)
-            .expect("auto-wrapped code must parse cleanly");
-    }
-
-    #[test]
-    fn round5_b3_leading_pipe_and_advanced_auto_wrapping() {
-        // 1. Parser accepts leading `|` inside `(...)` (`paren_depth > 0`) and in `match` arm patterns.
-        let leading_pipe_src = r#"
-pub fn encode_word(op Int, rd Int, rn Int, rm Int) Int {
-    (
-        (op << 24)
-        | (rm << 16)
-        | (rn << 5)
-        | rd
-    )
-}
-
-pub fn classify_op(op Int) Int {
-    match op {
-        1 | 2
-            | 3
-            | 4 => 10
-        _ => 0
-    }
-}
-"#;
-        let prog = crate::parse_with_file_id(leading_pipe_src, 0)
-            .expect("leading `|` inside (...) and in match arms must parse cleanly");
-        assert_eq!(prog.items.len(), 2);
-        let lp1 = format_taut_source(leading_pipe_src);
-        let lp2 = format_taut_source(&lp1);
-        assert_eq!(lp1, lp2, "leading pipe formatting must be idempotent");
-        crate::parse_with_file_id(&lp1, 0).expect("formatted leading pipe code must parse");
-
-        // 2. Auto-wrap >120-col multi-pattern match arm, >120-col parenthesized bitwise `|` chain,
-        //    and >120-col >=3-item function signature & call argument lists.
-        let long_src = r#"
-pub fn emit_long_signature(first_register_index Int, second_register_index Int, third_register_index Int, fourth_register_index Int) Int {
-    let packed = ((first_register_index << 24) | (second_register_index << 16) | (third_register_index << 8) | (fourth_register_index << 4) | 255)
-    let fallback = helper_call(first_register_index + 1000, second_register_index + 2000, third_register_index + 3000, fourth_register_index + 4000)
-    match packed {
-        100001 | 100002 | 100003 | 100004 | 100005 | 100006 | 100007 | 100008 | 100009 | 100010 | 100011 | 100012 | 100013 => 42
-        _ => fallback
-    }
-}
-"#;
-        let w1 = format_taut_source(long_src);
-        let w2 = format_taut_source(&w1);
-        assert_eq!(w1, w2, "Round 5 B3 auto-wrapping must be strictly idempotent");
-        assert!(
-            w1.contains("\n        | 1000") || w1.contains("\n            | 1000"),
-            "expected wrapped multi-pattern match arm, got:\n{}",
-            w1
-        );
-        assert!(
-            w1.contains(" |\n        ("),
-            "expected wrapped parenthesized bitwise-OR chain with trailing `|`, got:\n{}",
-            w1
-        );
-        assert!(
-            w1.contains("pub fn emit_long_signature(\n"),
-            "expected wrapped long function signature, got:\n{}",
-            w1
-        );
-        assert!(
-            w1.contains("helper_call(\n"),
-            "expected wrapped long call argument list, got:\n{}",
-            w1
-        );
-        crate::parse_with_file_id(&w1, 0)
-            .unwrap_or_else(|e| panic!("wrapped B3 output failed to parse: {}\n{}", e, w1));
-    }
-
-    #[test]
-    fn d67_canonical_modifier_order_is_enforced_and_idempotent() {
-        let messy = r#"pure pub fn add(a Int, b Int) Int {
-    a + b
-}
-
-unsafe async pub fn io_task() Int {
-    1
-}
-
-ghost pub pure fn law_id(x Int) {
-}
-
-pure proof pub fn law_proof(x Int) {
-}
-
-extern "C" pub fn c_puts(s CStr) Int
-
-ghost pub record GhostTok {
-    pub id Int
-}
-
-pub @linear record LinearTok {
-    id Int
-}
-
-pure pub(pkg) fn pkg_helper() Int {
-    let linear = 1
-    unsafe {
-        linear
-    }
-}
-"#;
-        let once = format_taut_source(messy);
-        let twice = format_taut_source(&once);
-        assert_eq!(once, twice, "D-67 canonical modifier formatting must be strictly idempotent");
-        assert!(once.contains("pub pure fn add(a Int, b Int) Int {\n"), "got:\n{}", once);
-        assert!(once.contains("pub async unsafe fn io_task() Int {\n"), "got:\n{}", once);
-        assert!(once.contains("pub ghost pure fn law_id(x Int) {\n"), "got:\n{}", once);
-        assert!(once.contains("pub proof pure fn law_proof(x Int) {\n"), "got:\n{}", once);
-        assert!(once.contains("pub extern \"C\" fn c_puts(s CStr) Int\n"), "got:\n{}", once);
-        assert!(once.contains("pub ghost record GhostTok {\n"), "got:\n{}", once);
-        assert!(once.contains("@linear\npub record LinearTok {\n"), "got:\n{}", once);
-        assert!(once.contains("pub(pkg) pure fn pkg_helper() Int {\n"), "got:\n{}", once);
-        assert!(once.contains("    let linear = 1\n    unsafe {\n"), "must not mangle local bindings/unsafe blocks:\n{}", once);
-        crate::parse_with_file_id(&once, 0)
-            .unwrap_or_else(|e| panic!("D-67 canonical formatted output failed to parse: {}\n{}", e, once));
-    }
-
-    #[test]
-    fn def93_call_paren_bitor_and_binop_wrap_reparse_and_idempotent() {
-        let src = r#"
-pub fn emit_bits(vals List[Int], first_field_bits Int, second_field_bits Int, third_field_bits Int, fourth_field_bits Int) List[Int] {
-    var out = vals
-    out.push((first_field_bits << 24) | (second_field_bits << 16) | (third_field_bits << 8) | (fourth_field_bits << 4) | 255)
-    let ok = first_field_bits > 0 && second_field_bits > 0 && third_field_bits > 0 && fourth_field_bits > 0 && (first_field_bits + second_field_bits) > 10
-    if ok { out } else { out }
-}
-"#;
-        let f1 = format_taut_source(src);
-        let f2 = format_taut_source(&f1);
-        assert_eq!(f1, f2, "DEF-93 formatted call-paren bitwise-OR must be strictly idempotent");
-        assert!(
-            !f1.contains("\n        | "),
-            "DEF-93 must keep trailing `|` rather than emitting leading `|` inside call parens:\n{}",
-            f1
-        );
-        crate::parse_with_file_id(&f1, 0)
-            .unwrap_or_else(|e| panic!("DEF-93 formatted output failed to re-parse: {}\n{}", e, f1));
-
-        // Hand-written leading `|` inside call parens must also parse cleanly now that call parens track `paren_depth`.
-        let hand_leading_pipe = r#"
-pub fn hand_call(vals List[Int], a Int, b Int, c Int) {
-    vals.push(
-        a
-        | b
-        | c
-    )
-}
-"#;
-        crate::parse_with_file_id(hand_leading_pipe, 0)
-            .expect("leading `|` inside call parens must also parse cleanly");
-    }
-
-    #[test]
-    fn hoists_leading_item_attrs_onto_own_lines_idempotently() {
-        let src = r#"@linear pub record LinearTok {
-    id Int
-}
-
-@ffi.repr(UInt8) pub enum WireKind {
-    Ping,
-    Pong,
-}
-
-@distinct @derive(Eq, Hash) pub type TokenId = Int where self > 0
-
-@verify.gate pub pure fn check_tok(t TokenId) Bool {
-    t.raw() > 0
-}
-
-@custom trait GateSink {
-    @verify.requires_gate(check_tok) fn commit(self) Int
-}
-
-@custom impl GateSink for LinearTok {
-    @verify.requires_gate(check_tok) fn commit(self) Int {
-        self.id
-    }
-}
-
-@distinct @derive(Eq)
-pub type AlreadyHoisted = Int
-"#;
-        let once = format_taut_source(src);
-        let twice = format_taut_source(&once);
-        assert_eq!(once, twice, "attr hoisting must be strictly idempotent");
-        assert!(once.contains("@linear\npub record LinearTok {\n"), "got:\n{}", once);
-        assert!(once.contains("@ffi.repr(UInt8)\npub enum WireKind {\n"), "got:\n{}", once);
-        assert!(
-            once.contains("@distinct\n@derive(Eq, Hash)\npub type TokenId = Int where self > 0\n"),
-            "got:\n{}",
-            once
-        );
-        assert!(
-            once.contains("@verify.gate\npub pure fn check_tok(t TokenId) Bool {\n"),
-            "got:\n{}",
-            once
-        );
-        assert!(
-            once.contains("@custom\ntrait GateSink {\n    @verify.requires_gate(check_tok)\n    fn commit(self) Int\n}\n"),
-            "got:\n{}",
-            once
-        );
-        assert!(
-            once.contains("@custom\nimpl GateSink for LinearTok {\n    @verify.requires_gate(check_tok)\n    fn commit(self) Int {\n"),
-            "got:\n{}",
-            once
-        );
-        assert!(
-            once.contains("@distinct @derive(Eq)\npub type AlreadyHoisted = Int\n"),
-            "already-hoisted attr line must stay untouched:\n{}",
-            once
-        );
-        crate::parse_with_file_id(&once, 0)
-            .unwrap_or_else(|e| panic!("hoisted formatted output failed to parse: {}\n{}", e, once));
-    }
-}
+#[path = "fmt_tests.rs"]
+mod tests;

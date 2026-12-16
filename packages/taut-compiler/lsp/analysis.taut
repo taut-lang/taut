@@ -402,7 +402,7 @@ impl DocAnalyzer {
             let err = doc.parsed.errors[i]
             var d = json.JsonValue.object()
             d.put("range", doc.mapper.span_to_range(err.span).to_json())
-            d.put("severity", json.JInt(DiagSeverity.SevError.tag() as Int))
+            d.put("severity", json.JInt(DiagSeverity.SevError.tag().as(Int)))
             d.put("code", json.JStr(err.code))
             d.put("source", json.JStr("taut-lsp-pure"))
             d.put("message", json.JStr(err.message))
@@ -414,7 +414,7 @@ impl DocAnalyzer {
             let cerr = doc.cycle_errors[ci]
             var d = json.JsonValue.object()
             d.put("range", LspRange.new(LspPos.new(0, 0), LspPos.new(0, 1)).to_json())
-            d.put("severity", json.JInt(DiagSeverity.SevError.tag() as Int))
+            d.put("severity", json.JInt(DiagSeverity.SevError.tag().as(Int)))
             d.put("code", json.JStr(cerr.code))
             d.put("source", json.JStr("taut-loader-pure"))
             d.put("message", json.JStr(cerr.message))
@@ -447,7 +447,7 @@ impl DocAnalyzer {
                             d.name
                         }
                         sym.put("name", json.JStr(disp_name))
-                        sym.put("kind", json.JInt(DocAnalyzer.decl_symbol_kind(d.kind).tag() as Int))
+                        sym.put("kind", json.JInt(DocAnalyzer.decl_symbol_kind(d.kind).tag().as(Int)))
                         sym.put("range", range_j)
                         sym.put("selectionRange", range_j)
                         if len(d.methods) > 0 {
@@ -462,7 +462,7 @@ impl DocAnalyzer {
                                         let mr = doc.mapper.span_to_range(m.span).to_json()
                                         var msym = json.JsonValue.object()
                                         msym.put("name", json.JStr(m.name))
-                                        msym.put("kind", json.JInt(SymbolKindTag.SkMethod.tag() as Int))
+                                        msym.put("kind", json.JInt(SymbolKindTag.SkMethod.tag().as(Int)))
                                         msym.put("range", mr)
                                         msym.put("selectionRange", mr)
                                         children.append(msym)

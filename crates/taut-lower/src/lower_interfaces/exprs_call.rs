@@ -30,7 +30,7 @@ impl LowerCtx {
                                     return lv;
                                 }
                                 return self.lower_fallible_refinement_check(
-                                    lv, &src_ty, dst_ty, var_types, ret_ty, sp,
+                                    lv, &src_ty, dst_ty, false, var_types, ret_ty, sp,
                                 );
                             }
                             if fname == "size_of" && args.is_empty() {
@@ -45,6 +45,7 @@ impl LowerCtx {
                                             span: sp,
                                          id: Default::default() }),
                                         ty: named_ty("USize"),
+                                        mode: taut_syntax::CastMode::Proved,
                                     },
                                     span: sp,
                                  id: Default::default() };
@@ -61,6 +62,7 @@ impl LowerCtx {
                                             span: sp,
                                          id: Default::default() }),
                                         ty: named_ty("USize"),
+                                        mode: taut_syntax::CastMode::Proved,
                                     },
                                     span: sp,
                                  id: Default::default() };
@@ -88,6 +90,7 @@ impl LowerCtx {
                                             id: Default::default(),
                                         }),
                                         ty: named_ty("USize"),
+                                        mode: taut_syntax::CastMode::Proved,
                                     },
                                     span: sp,
                                     id: Default::default(),
@@ -105,6 +108,7 @@ impl LowerCtx {
                                             span: sp,
                                          id: Default::default() }),
                                         ty: target_ty,
+                                        mode: taut_syntax::CastMode::Proved,
                                     },
                                     span: sp,
                                  id: Default::default() };
@@ -313,6 +317,7 @@ impl LowerCtx {
                                         span: sp,
                                      id: Default::default() }),
                                     ty: named_ty("USize"),
+                                    mode: taut_syntax::CastMode::Proved,
                                 },
                                 span: sp,
                              id: Default::default() };
@@ -493,6 +498,7 @@ impl LowerCtx {
                                                 kind: ExprKind::Cast {
                                                     expr: Box::new(lowered_arg),
                                                     ty: named_ty("Float"),
+                                                    mode: taut_syntax::CastMode::Proved,
                                                 },
                                                 span: sp,
                                              id: Default::default() },
@@ -753,6 +759,7 @@ impl LowerCtx {
                                         kind: ExprKind::Cast {
                                             expr: Box::new(lv),
                                             ty: named_ty(bl.backing.canonical_name()),
+                                            mode: taut_syntax::CastMode::Proved,
                                         },
                                         span: sp,
                                      id: Default::default() };
@@ -928,6 +935,7 @@ impl LowerCtx {
                                             kind: ExprKind::Cast {
                                                 expr: Box::new(lowered_target),
                                                 ty: named_ty(bl.backing.canonical_name()),
+                                                mode: taut_syntax::CastMode::Proved,
                                             },
                                             span: sp,
                                          id: Default::default() };
@@ -966,7 +974,7 @@ impl LowerCtx {
                                             | ExprKind::CStr(_)
                                             | ExprKind::ByteStr(_)
                                             | ExprKind::Ident(_) => true,
-                                            ExprKind::Cast { expr: inner, ty } => {
+                                            ExprKind::Cast { expr: inner, ty, .. } => {
                                                 matches!(inner.kind, ExprKind::Int(0))
                                                     && matches!(
                                                         ty,
@@ -1332,6 +1340,7 @@ impl LowerCtx {
                 kind: ExprKind::Cast {
                     expr: Box::new(lowered_target),
                     ty: named_ty(bl.backing.canonical_name()),
+                    mode: taut_syntax::CastMode::Proved,
                 },
                 span: sp,
                 id: Default::default(),

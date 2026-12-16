@@ -76,43 +76,43 @@ impl RawAddr {
     @inline
     @mem.no_heap
     pub pure fn as_ptr_u8(self) Ptr[UInt8] {
-        self.raw() as Ptr[UInt8]
+        self.raw().as(Ptr[UInt8])
     }
 
     @inline
     @mem.no_heap
     pub pure fn as_mut_u8(self) MutPtr[UInt8] {
-        self.raw() as MutPtr[UInt8]
+        self.raw().as(MutPtr[UInt8])
     }
 
     @inline
     @mem.no_heap
     pub pure fn as_mut_i64(self) MutPtr[Int] {
-        self.raw() as MutPtr[Int]
+        self.raw().as(MutPtr[Int])
     }
 
     @inline
     @mem.no_heap
     pub fn rd_i64(self) Int {
-        unsafe { ptr_read(self.raw() as Ptr[Int]) }
+        unsafe { ptr_read(self.raw().as(Ptr[Int])) }
     }
 
     @inline
     @mem.no_heap
     pub fn wr_i64(self, val Int) {
-        unsafe { ptr_write(self.raw() as MutPtr[Int], val) }
+        unsafe { ptr_write(self.raw().as(MutPtr[Int]), val) }
     }
 
     @inline
     @mem.no_heap
     pub fn rd_u8(self) UInt8 {
-        unsafe { ptr_read(self.raw() as Ptr[UInt8]) }
+        unsafe { ptr_read(self.raw().as(Ptr[UInt8])) }
     }
 
     @inline
     @mem.no_heap
     pub fn wr_u8(self, val UInt8) {
-        unsafe { ptr_write(self.raw() as MutPtr[UInt8], val) }
+        unsafe { ptr_write(self.raw().as(MutPtr[UInt8]), val) }
     }
 }
 
@@ -224,19 +224,19 @@ impl PayloadPtr {
     @inline
     @mem.no_heap
     pub pure fn as_ptr(self) Ptr[UInt8] {
-        self.raw() as Ptr[UInt8]
+        self.raw().as(Ptr[UInt8])
     }
 
     @inline
     @mem.no_heap
     pub pure fn as_mut_ptr(self) MutPtr[UInt8] {
-        self.raw() as MutPtr[UInt8]
+        self.raw().as(MutPtr[UInt8])
     }
 
     @inline
     @mem.no_heap
     pub pure fn as_mut_i64(self) MutPtr[Int] {
-        self.raw() as MutPtr[Int]
+        self.raw().as(MutPtr[Int])
     }
 }
 

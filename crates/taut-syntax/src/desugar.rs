@@ -372,6 +372,13 @@ fn check_expr_closed(expr: &Expr, ctx: &str) -> Result<(), String> {
             }
             Ok(())
         }
+        ExprKind::MatchPred { scrutinee, patterns } => {
+            check_expr_closed(scrutinee, ctx)?;
+            for p in patterns {
+                check_pat_closed(p, ctx)?;
+            }
+            Ok(())
+        }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => check_block_closed(b, ctx),
         ExprKind::Quantifier {
             triggers,
@@ -387,6 +394,40 @@ fn check_expr_closed(expr: &Expr, ctx: &str) -> Result<(), String> {
             check_expr_closed(hi, ctx)?;
             check_expr_closed(body, ctx)
         }
+    }
+}
+
+/// Desugars a postfix pattern predicate `x.match(Pat1 | Pat2)` (`ExprKind::MatchPred`) 1:1 into
+/// `match x { Pat1 | Pat2 => true, _ => false }`, preserving exact source `Span` and `NodeId`.
+pub fn desugar_match_pred(scrutinee: &Expr, patterns: &[Pattern], span: Span, id: NodeId) -> Expr {
+    Expr {
+        kind: ExprKind::Match {
+            scrutinee: Box::new(scrutinee.clone()),
+            arms: vec![
+                MatchArm {
+                    patterns: patterns.to_vec(),
+                    guard: None,
+                    body: Expr {
+                        kind: ExprKind::Bool(true),
+                        span,
+                        id: NodeId::DUMMY,
+                    },
+                    span,
+                },
+                MatchArm {
+                    patterns: vec![Pattern::Wildcard(span)],
+                    guard: None,
+                    body: Expr {
+                        kind: ExprKind::Bool(false),
+                        span,
+                        id: NodeId::DUMMY,
+                    },
+                    span,
+                },
+            ],
+        },
+        span,
+        id,
     }
 }
 
