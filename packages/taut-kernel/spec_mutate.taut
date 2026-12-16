@@ -507,8 +507,8 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                         let (after_blk, blk_nls) = skip_balanced(src, h, 123, 125)
                         if in_clause
                             && (is_contract_brace_continuation(src, after_blk)
-                                || prev_hdr_word == "else"
-                                || prev_hdr_word == "match")
+                            || prev_hdr_word == "else"
+                            || prev_hdr_word == "match")
                         {
                             cur_line = sum2_capped(cur_line, blk_nls)
                             h = after_blk
@@ -565,12 +565,12 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                     if has_ensures && !is_test && !is_skip && body_end > found_brace {
                         let bstart_line = if cur_line >= 1 { cur_line } else { 1 }
                         out.push(FnBodySpan {
-                            fn_name,
-                            body_start = found_brace,
-                            body_end,
-                            body_start_line = bstart_line,
-                            ret_is_int,
-                            ret_is_bool,
+                                fn_name,
+                                body_start = found_brace,
+                                body_end,
+                                body_start_line = bstart_line,
+                                ret_is_int,
+                                ret_is_bool,
                         })
                     }
                     line = sum2_capped(cur_line, body_nls)
@@ -624,7 +624,8 @@ pub record SpecMutator {
 }
 
 pure fn expr_can_precede_binary_op(prev_sig Int, prev_word Text) Bool {
-    if prev_word == "return" || prev_word == "else" || prev_word == "if" || prev_word == "while" || prev_word == "in" || prev_word == "match" {
+    if prev_word == "return" || prev_word == "else" || prev_word == "if" || prev_word == "while" || prev_word == "in"
+        || prev_word == "match" {
         return false
     }
     is_ident_char(prev_sig) || prev_sig == 41 || prev_sig == 93
@@ -880,14 +881,14 @@ impl SpecMutator {
                             let msrc = splice_source(src, cs, ce, repl)
                             let safe_ln = if sum2_capped(line, cnl0) >= 1 { sum2_capped(line, cnl0) } else { 1 }
                             out.push(SpecMutant {
-                                id = MutantId.from(next_id),
-                                file,
-                                fn_name = span.fn_name,
-                                line = LineNo.from(safe_ln),
-                                op = MutationOpKind.CondNegate,
-                                original = cond_txt,
-                                mutated = repl,
-                                mutated_source = msrc,
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.CondNegate,
+                                    original = cond_txt,
+                                    mutated = repl,
+                                    mutated_source = msrc,
                             })
                             next_id = next_pos_id(next_id)
                             emitted = step_inc(emitted)
@@ -911,42 +912,42 @@ impl SpecMutator {
                         if span.ret_is_bool {
                             let repl = "!(" ++ ret_txt ++ ")"
                             out.push(SpecMutant {
-                                id = MutantId.from(next_id),
-                                file,
-                                fn_name = span.fn_name,
-                                line = LineNo.from(safe_ln),
-                                op = MutationOpKind.ReturnPerturb,
-                                original = "return " ++ ret_txt,
-                                mutated = "return " ++ repl,
-                                mutated_source = splice_source(src, es, ee, repl),
-                            })
-                            next_id = next_pos_id(next_id)
-                            emitted = step_inc(emitted)
-                        } else {
-                            let repl_p = "(" ++ ret_txt ++ ") + 1"
-                            out.push(SpecMutant {
-                                id = MutantId.from(next_id),
-                                file,
-                                fn_name = span.fn_name,
-                                line = LineNo.from(safe_ln),
-                                op = MutationOpKind.ReturnPerturb,
-                                original = "return " ++ ret_txt,
-                                mutated = "return " ++ repl_p,
-                                mutated_source = splice_source(src, es, ee, repl_p),
-                            })
-                            next_id = next_pos_id(next_id)
-                            emitted = step_inc(emitted)
-                            if emitted < cap {
-                                let repl_m = "(" ++ ret_txt ++ ") - 1"
-                                out.push(SpecMutant {
                                     id = MutantId.from(next_id),
                                     file,
                                     fn_name = span.fn_name,
                                     line = LineNo.from(safe_ln),
                                     op = MutationOpKind.ReturnPerturb,
                                     original = "return " ++ ret_txt,
-                                    mutated = "return " ++ repl_m,
-                                    mutated_source = splice_source(src, es, ee, repl_m),
+                                    mutated = "return " ++ repl,
+                                    mutated_source = splice_source(src, es, ee, repl),
+                            })
+                            next_id = next_pos_id(next_id)
+                            emitted = step_inc(emitted)
+                        } else {
+                            let repl_p = "(" ++ ret_txt ++ ") + 1"
+                            out.push(SpecMutant {
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.ReturnPerturb,
+                                    original = "return " ++ ret_txt,
+                                    mutated = "return " ++ repl_p,
+                                    mutated_source = splice_source(src, es, ee, repl_p),
+                            })
+                            next_id = next_pos_id(next_id)
+                            emitted = step_inc(emitted)
+                            if emitted < cap {
+                                let repl_m = "(" ++ ret_txt ++ ") - 1"
+                                out.push(SpecMutant {
+                                        id = MutantId.from(next_id),
+                                        file,
+                                        fn_name = span.fn_name,
+                                        line = LineNo.from(safe_ln),
+                                        op = MutationOpKind.ReturnPerturb,
+                                        original = "return " ++ ret_txt,
+                                        mutated = "return " ++ repl_m,
+                                        mutated_source = splice_source(src, es, ee, repl_m),
                                 })
                                 next_id = next_pos_id(next_id)
                                 emitted = step_inc(emitted)
@@ -980,14 +981,14 @@ impl SpecMutator {
                             }
                             let safe_ln = if line >= 1 { line } else { 1 }
                             out.push(SpecMutant {
-                                id = MutantId.from(next_id),
-                                file,
-                                fn_name = span.fn_name,
-                                line = LineNo.from(safe_ln),
-                                op = MutationOpKind.ConstPerturb,
-                                original = lit,
-                                mutated = repl,
-                                mutated_source = splice_source(src, p, d_end, repl),
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.ConstPerturb,
+                                    original = lit,
+                                    mutated = repl,
+                                    mutated_source = splice_source(src, p, d_end, repl),
                             })
                             next_id = next_pos_id(next_id)
                             emitted = step_inc(emitted)
@@ -1010,14 +1011,14 @@ impl SpecMutator {
                 if b1 == 61 {
                     // '<=' -> '<'
                     out.push(SpecMutant {
-                        id = MutantId.from(next_id),
-                        file,
-                        fn_name = span.fn_name,
-                        line = LineNo.from(safe_ln),
-                        op = MutationOpKind.BoundaryFlip,
-                        original = "<=",
-                        mutated = "<",
-                        mutated_source = splice_source(src, p, step_inc(step_inc(p)), "<"),
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.BoundaryFlip,
+                            original = "<=",
+                            mutated = "<",
+                            mutated_source = splice_source(src, p, step_inc(step_inc(p)), "<"),
                     })
                     next_id = next_pos_id(next_id)
                     emitted = step_inc(emitted)
@@ -1034,14 +1035,14 @@ impl SpecMutator {
                 } else {
                     // '<' -> '<='
                     out.push(SpecMutant {
-                        id = MutantId.from(next_id),
-                        file,
-                        fn_name = span.fn_name,
-                        line = LineNo.from(safe_ln),
-                        op = MutationOpKind.BoundaryFlip,
-                        original = "<",
-                        mutated = "<=",
-                        mutated_source = splice_source(src, p, step_inc(p), "<="),
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.BoundaryFlip,
+                            original = "<",
+                            mutated = "<=",
+                            mutated_source = splice_source(src, p, step_inc(p), "<="),
                     })
                     next_id = next_pos_id(next_id)
                     emitted = step_inc(emitted)
@@ -1056,14 +1057,14 @@ impl SpecMutator {
                 if b1 == 61 {
                     // '>=' -> '>'
                     out.push(SpecMutant {
-                        id = MutantId.from(next_id),
-                        file,
-                        fn_name = span.fn_name,
-                        line = LineNo.from(safe_ln),
-                        op = MutationOpKind.BoundaryFlip,
-                        original = ">=",
-                        mutated = ">",
-                        mutated_source = splice_source(src, p, step_inc(step_inc(p)), ">"),
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.BoundaryFlip,
+                            original = ">=",
+                            mutated = ">",
+                            mutated_source = splice_source(src, p, step_inc(step_inc(p)), ">"),
                     })
                     next_id = next_pos_id(next_id)
                     emitted = step_inc(emitted)
@@ -1080,14 +1081,14 @@ impl SpecMutator {
                 } else if prev_sig != 61 && prev_sig != 45 {
                     // '>' (not '=>' or '->') -> '>='
                     out.push(SpecMutant {
-                        id = MutantId.from(next_id),
-                        file,
-                        fn_name = span.fn_name,
-                        line = LineNo.from(safe_ln),
-                        op = MutationOpKind.BoundaryFlip,
-                        original = ">",
-                        mutated = ">=",
-                        mutated_source = splice_source(src, p, step_inc(p), ">="),
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.BoundaryFlip,
+                            original = ">",
+                            mutated = ">=",
+                            mutated_source = splice_source(src, p, step_inc(p), ">="),
                     })
                     next_id = next_pos_id(next_id)
                     emitted = step_inc(emitted)
@@ -1110,14 +1111,14 @@ impl SpecMutator {
                 }
                 if expr_can_precede_binary_op(prev_sig, prev_word) {
                     out.push(SpecMutant {
-                        id = MutantId.from(next_id),
-                        file,
-                        fn_name = span.fn_name,
-                        line = LineNo.from(safe_ln),
-                        op = MutationOpKind.ArithOpFlip,
-                        original = "+",
-                        mutated = "-",
-                        mutated_source = splice_source(src, p, step_inc(p), "-"),
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.ArithOpFlip,
+                            original = "+",
+                            mutated = "-",
+                            mutated_source = splice_source(src, p, step_inc(p), "-"),
                     })
                     next_id = next_pos_id(next_id)
                     emitted = step_inc(emitted)
@@ -1138,14 +1139,14 @@ impl SpecMutator {
                 }
                 if expr_can_precede_binary_op(prev_sig, prev_word) {
                     out.push(SpecMutant {
-                        id = MutantId.from(next_id),
-                        file,
-                        fn_name = span.fn_name,
-                        line = LineNo.from(safe_ln),
-                        op = MutationOpKind.ArithOpFlip,
-                        original = "-",
-                        mutated = "+",
-                        mutated_source = splice_source(src, p, step_inc(p), "+"),
+                            id = MutantId.from(next_id),
+                            file,
+                            fn_name = span.fn_name,
+                            line = LineNo.from(safe_ln),
+                            op = MutationOpKind.ArithOpFlip,
+                            original = "-",
+                            mutated = "+",
+                            mutated_source = splice_source(src, p, step_inc(p), "+"),
                     })
                     next_id = next_pos_id(next_id)
                     emitted = step_inc(emitted)
@@ -1179,40 +1180,40 @@ impl SpecMutator {
                         if span.ret_is_bool {
                             let repl = "!(" ++ tail_txt ++ ")"
                             out.push(SpecMutant {
-                                id = MutantId.from(next_id),
-                                file,
-                                fn_name = span.fn_name,
-                                line = LineNo.from(safe_ln),
-                                op = MutationOpKind.ReturnPerturb,
-                                original = tail_txt,
-                                mutated = repl,
-                                mutated_source = splice_source(src, ts, te, repl),
-                            })
-                        } else {
-                            let repl_p = "(" ++ tail_txt ++ ") + 1"
-                            out.push(SpecMutant {
-                                id = MutantId.from(next_id),
-                                file,
-                                fn_name = span.fn_name,
-                                line = LineNo.from(safe_ln),
-                                op = MutationOpKind.ReturnPerturb,
-                                original = tail_txt,
-                                mutated = repl_p,
-                                mutated_source = splice_source(src, ts, te, repl_p),
-                            })
-                            next_id = next_pos_id(next_id)
-                            emitted = step_inc(emitted)
-                            if emitted < cap {
-                                let repl_m = "(" ++ tail_txt ++ ") - 1"
-                                out.push(SpecMutant {
                                     id = MutantId.from(next_id),
                                     file,
                                     fn_name = span.fn_name,
                                     line = LineNo.from(safe_ln),
                                     op = MutationOpKind.ReturnPerturb,
                                     original = tail_txt,
-                                    mutated = repl_m,
-                                    mutated_source = splice_source(src, ts, te, repl_m),
+                                    mutated = repl,
+                                    mutated_source = splice_source(src, ts, te, repl),
+                            })
+                        } else {
+                            let repl_p = "(" ++ tail_txt ++ ") + 1"
+                            out.push(SpecMutant {
+                                    id = MutantId.from(next_id),
+                                    file,
+                                    fn_name = span.fn_name,
+                                    line = LineNo.from(safe_ln),
+                                    op = MutationOpKind.ReturnPerturb,
+                                    original = tail_txt,
+                                    mutated = repl_p,
+                                    mutated_source = splice_source(src, ts, te, repl_p),
+                            })
+                            next_id = next_pos_id(next_id)
+                            emitted = step_inc(emitted)
+                            if emitted < cap {
+                                let repl_m = "(" ++ tail_txt ++ ") - 1"
+                                out.push(SpecMutant {
+                                        id = MutantId.from(next_id),
+                                        file,
+                                        fn_name = span.fn_name,
+                                        line = LineNo.from(safe_ln),
+                                        op = MutationOpKind.ReturnPerturb,
+                                        original = tail_txt,
+                                        mutated = repl_m,
+                                        mutated_source = splice_source(src, ts, te, repl_m),
                                 })
                             }
                         }
@@ -1387,12 +1388,12 @@ impl SpecMutateScorer {
                 ContractStrength.Partial
             }
             fn_summaries.push(FnMutateSummary {
-                fn_name = fn_names[k],
-                killed = fk,
-                survived = fs,
-                skipped = fsk,
-                score_pct = spct,
-                strength,
+                    fn_name = fn_names[k],
+                    killed = fk,
+                    survived = fs,
+                    skipped = fsk,
+                    score_pct = spct,
+                    strength,
             })
             k = step_inc(k)
         }
@@ -1442,15 +1443,15 @@ impl SpecMutateScorer {
             let raw_ln = json_nonneg_int(obj, "line")
             let safe_ln = if raw_ln >= 1 { raw_ln } else { 1 }
             outcomes.push(MutantOutcome {
-                id = MutantId.from(safe_id),
-                file = json_str_or(obj, "file", target),
-                fn_name = json_str_or(obj, "fn_name", "<fn>"),
-                line = LineNo.from(safe_ln),
-                op = MutationOpKind.parse(json_str_or(obj, "op", "return_perturb")),
-                original = json_str_or(obj, "original", ""),
-                mutated = json_str_or(obj, "mutated", ""),
-                verdict = MutantVerdict.parse(json_str_or(obj, "verdict", "parse_error")),
-                detail = json_str_or(obj, "detail", ""),
+                    id = MutantId.from(safe_id),
+                    file = json_str_or(obj, "file", target),
+                    fn_name = json_str_or(obj, "fn_name", "<fn>"),
+                    line = LineNo.from(safe_ln),
+                    op = MutationOpKind.parse(json_str_or(obj, "op", "return_perturb")),
+                    original = json_str_or(obj, "original", ""),
+                    mutated = json_str_or(obj, "mutated", ""),
+                    verdict = MutantVerdict.parse(json_str_or(obj, "verdict", "parse_error")),
+                    detail = json_str_or(obj, "detail", ""),
             })
             i = step_inc(i)
         }
