@@ -455,11 +455,12 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             let em = simd_bytes_cmpeq_mask16(self.ctrl, pos, 128)
             if em != 0 {
                 let target = if first_tombstone >= 0 { first_tombstone } else { wrapping_add(pos, ctz(em)) & mask }
+                let target32 = target as Int32
                 let new_idx = len(self.keys)
                 if first_tombstone >= 0 {
                     self.keys = push(self.keys, key)
                     self.vals = push(self.vals, val)
-                    self.back = push(self.back, target as Int32)
+                    self.back = push(self.back, target32)
                     self.ctrl = bytes_set(self.ctrl, target, h2)
                     if target < 16 && cap <= 9223372036854775807 - 16 {
                         self.ctrl = bytes_set(self.ctrl, target + cap, h2)
@@ -470,7 +471,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                 } else {
                     self.keys = push(self.keys, key)
                     self.vals = push(self.vals, val)
-                    self.back = push(self.back, target as Int32)
+                    self.back = push(self.back, target32)
                     self.ctrl = bytes_set(self.ctrl, target, h2)
                     if target < 16 && cap <= 9223372036854775807 - 16 {
                         self.ctrl = bytes_set(self.ctrl, target + cap, h2)
@@ -546,11 +547,12 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
             let em = simd_bytes_cmpeq_mask16(self.ctrl, pos, 128)
             if em != 0 {
                 let target = if first_tombstone >= 0 { first_tombstone } else { wrapping_add(pos, ctz(em)) & mask }
+                let target32 = target as Int32
                 let new_idx = len(self.keys)
                 if first_tombstone >= 0 {
                     self.keys = push(self.keys, key)
                     self.vals = push(self.vals, val)
-                    self.back = push(self.back, target as Int32)
+                    self.back = push(self.back, target32)
                     self.ctrl = bytes_set(self.ctrl, target, h2)
                     if target < 16 && cap <= 9223372036854775807 - 16 {
                         self.ctrl = bytes_set(self.ctrl, target + cap, h2)
@@ -561,7 +563,7 @@ impl[K ops.Hash + ops.Eq, V] Map[K, V] {
                 } else {
                     self.keys = push(self.keys, key)
                     self.vals = push(self.vals, val)
-                    self.back = push(self.back, target as Int32)
+                    self.back = push(self.back, target32)
                     self.ctrl = bytes_set(self.ctrl, target, h2)
                     if target < 16 && cap <= 9223372036854775807 - 16 {
                         self.ctrl = bytes_set(self.ctrl, target + cap, h2)

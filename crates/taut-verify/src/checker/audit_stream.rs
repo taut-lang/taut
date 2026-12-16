@@ -34,6 +34,12 @@ pub(super) fn run_streaming_mir_cfg_audit(
     if has_linear {
         linear_trigger_names.extend(cfg_spec.linear_records.iter().cloned());
         linear_trigger_names.extend(cfg_spec.linear_enums.iter().cloned());
+        for fnm in &cfg_spec.linear_ret_fns {
+            linear_trigger_names.insert(fnm.clone());
+            if let Some((_, m)) = fnm.rsplit_once('.') {
+                linear_trigger_names.insert(m.to_string());
+            }
+        }
         for item in &program.items {
             if let Item::Enum(e) = item
                 && cfg_spec.linear_enums.contains(&e.name)

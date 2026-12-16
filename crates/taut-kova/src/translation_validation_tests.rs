@@ -346,3 +346,32 @@ fn read_all_le(b Bytes, off Int) Int {
         r4
     );
 }
+
+#[test]
+fn kova_kir_tv_checked_narrowing_cast_trap_positive_and_dropped_trap_fault_injection() {
+    let src = r#"
+pub pure fn checked_to_u16(x Int) Int {
+    (x as UInt16) as Int
+}
+"#;
+    let (mir, kir_text) = emit_sample_kir(src);
+    let rep = validate_mir_to_kir(&mir, &kir_text).expect("tv checked cast");
+    assert!(
+        rep.ok && rep.proved >= 1 && rep.failed == 0 && rep.skipped == 0,
+        "checked narrowing cast with MirInst::Trap must prove equivalent in QF_BV TV: {:?}",
+        rep
+    );
+    // Fault injection: drop KIR `trap 3` (silently return 0 instead of trapping on out-of-range!)
+    assert!(
+        kir_text.contains("trap 3"),
+        "expected KIR to contain `trap 3` for checked narrowing cast:\n{}",
+        kir_text
+    );
+    let bad_kir = kir_text.replacen("trap 3", "ret 0", 1);
+    let bad_rep = validate_mir_to_kir(&mir, &bad_kir).expect("tv dropped cast trap");
+    assert!(
+        !bad_rep.ok && bad_rep.failed >= 1,
+        "QF_BV TV MUST catch dropped checked-cast trap in KIR as Mismatch: {:?}",
+        bad_rep
+    );
+}

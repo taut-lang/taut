@@ -152,7 +152,7 @@ def run_check(taut_bin: Path, fpath: Path, seed: int) -> tuple[bool, float, str]
     env["TAUT_SMT_SEED"] = str(seed)
     t0 = time.perf_counter()
     p = subprocess.run(
-        [str(taut_bin), "check", "--strict-overflow", str(fpath)],
+        [str(taut_bin), "check", str(fpath)],
         cwd=ROOT,
         env=env,
         stdout=subprocess.PIPE,

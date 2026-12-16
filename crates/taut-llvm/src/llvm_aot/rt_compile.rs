@@ -244,7 +244,6 @@ fn compile_unit_fresh(unit: PureRtUnit, digest: &str) -> Result<String, String> 
         .map_err(|e| format!("failed AST expansion for {}: {}", unit.tag(), e))?;
 
     let vcfg = taut_verify::CheckConfig {
-        strict_overflow: matches!(unit, PureRtUnit::RtCore),
         use_meta_cache: false,
         ..taut_verify::CheckConfig::default()
     };

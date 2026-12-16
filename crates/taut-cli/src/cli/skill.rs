@@ -14,7 +14,7 @@ const SKILLS: &[EmbeddedSkill] = &[
     },
     EmbeddedSkill {
         name: "taut-vericoding",
-        summary: "L0/L1/L2/L3 proofs, --strict-overflow --mir-verify, --export-lean4, live cvc5 Alethe 2.0 & 11 Lean 4 theorems",
+        summary: "L0/L1/L2/L3 proofs, @verify.checkfree, --mir-verify, --export-lean4, live cvc5 Alethe 2.0 & 11 Lean 4 theorems",
         content: include_str!("../../../../skills/taut-vericoding/SKILL.md"),
     },
     EmbeddedSkill {

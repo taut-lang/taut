@@ -479,11 +479,11 @@ pub fn main() Unit {
     )
     .unwrap();
 
-    // 1. Must pass `--strict-overflow` AND `@verify.checkfree`.
-    let chk = run_taut(&["check", "--strict-overflow", src_file.to_str().unwrap()]);
+    // 1. Must pass unified D-08 check AND `@verify.checkfree`.
+    let chk = run_taut(&["check", src_file.to_str().unwrap()]);
     assert!(
         chk.status.success(),
-        "`wrapping {{ ... }}` under `--strict-overflow` + `@verify.checkfree` failed:\n{}\n{}",
+        "`wrapping {{ ... }}` under `@verify.checkfree` failed:\n{}\n{}",
         String::from_utf8_lossy(&chk.stdout),
         String::from_utf8_lossy(&chk.stderr)
     );

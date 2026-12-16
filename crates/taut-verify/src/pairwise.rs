@@ -18,7 +18,7 @@ use std::collections::BTreeSet;
 use taut_mir::{MirInst, eval_mir_fn, lower_program_to_mir, verify_mir_program};
 use taut_syntax::{assert_post_expansion_closed, expand_program, parse};
 
-use crate::{MirVerifyOutcome, check_program, check_program_strict_overflow, verify_program_via_mir};
+use crate::{MirVerifyOutcome, check_program, verify_program_via_mir};
 
 // =========================================================================
 // 1. Orthogonal MIR Dimensions & Mutual-Exclusion Rules
@@ -587,7 +587,7 @@ pub struct PairwiseAuditResult {
 }
 
 /// Executes EVERY legal 2-way pairwise case through:
-///   `parse -> expand -> assert_post_expansion_closed -> check_program_strict_overflow -> MIR lower/verify -> M3/M5 -> eval_mir_fn`
+///   `parse -> expand -> assert_post_expansion_closed -> check_program -> MIR lower/verify -> M3/M5 -> eval_mir_fn`
 /// AND EVERY explicit illegal mutual-exclusion negative control asserting `must_fail(expected_code)`.
 pub fn run_pairwise_in_process_audit() -> PairwiseAuditResult {
     let (cases, summary) = build_mir_pairwise_covering_array();
@@ -613,11 +613,7 @@ pub fn run_pairwise_in_process_audit() -> PairwiseAuditResult {
             failures.push(format!("{}: post-expansion closure violated: {:?}", c.fn_name, e));
             continue;
         }
-        let rep = if c.guard == MirGuard::OverflowElided {
-            check_program_strict_overflow(&prog)
-        } else {
-            check_program(&prog)
-        };
+        let rep = check_program(&prog);
         if !(rep.ok && rep.diagnostics.is_empty()) {
             failures.push(format!(
                 "{} ({}/{}/{}/{}): AST verify failed: {:?}",

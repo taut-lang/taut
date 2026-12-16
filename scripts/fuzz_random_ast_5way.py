@@ -278,7 +278,7 @@ def main() -> int:
             fpath = td / f"rand_ast_{i}.taut"
             fpath.write_text(src, encoding="utf-8")
 
-            rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", "--strict-overflow", str(fpath)], env)
+            rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", str(fpath)], env)
             if is_fault:
                 fault_total += 1
                 if rc_ast != 0:
@@ -298,7 +298,7 @@ def main() -> int:
 
             # Oracle 2: --mir-verify
             rc_mv, out_mv, err_mv = run_cmd(
-                [str(taut_bin), "check", "--strict-overflow", "--mir-verify", str(fpath)], env
+                [str(taut_bin), "check", "--mir-verify", str(fpath)], env
             )
             if rc_mv != 0:
                 ast_mir_div += 1

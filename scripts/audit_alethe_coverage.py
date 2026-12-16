@@ -312,7 +312,7 @@ def main() -> int:
             bdir = tdir / f"corpus_{idx:02d}_{Path(rel).stem}"
             bf = ROOT / "benchmarks" / "verification" / rel
             p_chk = subprocess.run(
-                [str(taut_bin), "check", "--strict-overflow", "--emit-proofs", str(bdir), str(bf)],
+                [str(taut_bin), "check", "--emit-proofs", str(bdir), str(bf)],
                 cwd=str(ROOT),
                 capture_output=True,
                 text=True,

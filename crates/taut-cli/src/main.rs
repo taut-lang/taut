@@ -202,7 +202,6 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --emit-repro-test <file>    Emit counterexample regression test on failure\n  \
                --receipt-out <file>        Emit SHA-256-sealed Verification Receipt (spec cone hash & assumptions)\n  \
                --mir-verify                Run hybrid MIR CFG verifier alongside AST verifier\n  \
-               --strict-overflow           Fail closed on unproved signed integer overflows\n  \
                --strict-wired              Fail closed on unwired `@verify.pin` functions with 0 runtime call sites (D-67)\n  \
                --formal-coverage           Compute orthogonal formal verification coverage (D-53 strict per-layer)\n  \
                --formal-coverage-format    Select formal coverage format (`summary|json|markdown`)\n  \
@@ -432,7 +431,7 @@ fn print_usage() {
         r#"taut — Verified Systems, Web & Distributed Application Language
 
 USAGE:
-  taut check <file.taut>... [--strict-overflow] [--mir-verify] [--report-traps] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--receipt-out <receipt.json>]
+  taut check <file.taut>... [--mir-verify] [--report-traps] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--receipt-out <receipt.json>]
                                                   Run L0 + L1 (Z3/cvc5) Fail-Closed verification, MIR verifier, Lean 4 export & Receipts
   taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates

@@ -492,7 +492,7 @@ pub fn main() Unit {
         "manifest requiring taut=\"0.9\" must fail closed on 0.6.1"
     );
 
-    // 5. `[compat] strict_overflow = true` activates strict overflow check without CLI flag.
+    // 5. Unified D-08: `--strict-overflow` is removed and rejected as an unknown CLI option.
     let ovf_dir = tmp.join("ovf_pkg");
     fs::create_dir_all(&ovf_dir).unwrap();
     fs::write(
@@ -500,34 +500,29 @@ pub fn main() Unit {
         "pub fn add_unbounded(a Int, b Int) Int { a + b }\npub fn main() Unit { discard add_unbounded(1, 2) }\n",
     )
     .unwrap();
-
     fs::write(
         ovf_dir.join("taut.toml"),
-        "[package]\nname = \"ovf_pkg\"\nversion = \"0.1.0\"\ntaut = \"0.6\"\n\n[compat]\nstrict_overflow = false\n",
+        "[package]\nname = \"ovf_pkg\"\nversion = \"0.1.0\"\ntaut = \"0.6\"\n",
     )
     .unwrap();
-    let ovf_off = run_taut(
+    let ovf_default = run_taut(
         &["check", ovf_dir.to_str().unwrap()],
         &[("TAUT_STD_DIR", std_dir.to_str().unwrap())],
     );
     assert!(
-        ovf_off.status.success(),
-        "strict_overflow=false should pass:\n{}",
-        String::from_utf8_lossy(&ovf_off.stderr)
+        ovf_default.status.success(),
+        "default unified D-08 check should pass (runtime trap emitted for unproved overflow):\n{}",
+        String::from_utf8_lossy(&ovf_default.stderr)
     );
-
-    fs::write(
-        ovf_dir.join("taut.toml"),
-        "[package]\nname = \"ovf_pkg\"\nversion = \"0.1.0\"\ntaut = \"0.6\"\n\n[compat]\nstrict_overflow = true\n",
-    )
-    .unwrap();
-    let ovf_on = run_taut(
-        &["check", ovf_dir.to_str().unwrap()],
+    let ovf_removed_flag = run_taut(
+        &["check", "--strict-overflow", ovf_dir.to_str().unwrap()],
         &[("TAUT_STD_DIR", std_dir.to_str().unwrap())],
     );
     assert!(
-        !ovf_on.status.success(),
-        "[compat] strict_overflow=true must fail closed on unproved `a + b` overflow"
+        !ovf_removed_flag.status.success()
+            && String::from_utf8_lossy(&ovf_removed_flag.stderr).contains("unknown option"),
+        "removed `--strict-overflow` flag MUST be rejected as unknown option, got:\n{}",
+        String::from_utf8_lossy(&ovf_removed_flag.stderr)
     );
 
     let _ = fs::remove_dir_all(&tmp);

@@ -1201,16 +1201,19 @@ impl Lease {
         cells_checked += 1;
     }
 
-    // Cell 42: Mathematical Ghost Int vs Runtime 64-bit Int reconciliation (`--strict-overflow`):
-    // - `ghost pure fn` MUST stay unbounded mathematical Z (zero overflow errors even under strict_overflow!)
-    // - Bounded runtime `fn` MUST pass `--strict-overflow`
-    // - Unbounded runtime `fn` (`x + 1` on arbitrary `Int`) MUST be rejected with `E0412` under `--strict-overflow`!
+    // Cell 42: Mathematical Ghost Int vs Runtime 64-bit Int reconciliation (`@verify.checkfree`):
+    // - `ghost pure fn` MUST stay unbounded mathematical Z (zero overflow errors!)
+    // - Bounded runtime `@verify.checkfree fn` MUST pass with zero residual traps
+    // - Unbounded runtime `@verify.checkfree fn` (`x + 1` on arbitrary `Int`) MUST be rejected with `E0622`!
     let ghost_and_bounded_ok = parse(
         r#"
+import std.verify
+
 pub ghost pure fn lemma_unbounded_poly(a Int, b Int)
 ensures (a + b) * (a + b) == a * a + 2 * a * b + b * b
 {}
 
+@verify.checkfree
 pub pure fn inc_bounded(x Int where self >= -1000 && self <= 1000) Int
 ensures result == x + 1
 {
@@ -1219,14 +1222,17 @@ ensures result == x + 1
 "#,
     )
     .expect("parse cell 42 ok");
-    let rep_strict_ok = taut_verify::check_program_strict_overflow(&ghost_and_bounded_ok);
+    let rep_strict_ok = taut_verify::check_program(&ghost_and_bounded_ok);
     assert!(
         rep_strict_ok.diagnostics.is_empty(),
-        "ghost mathematical Z + bounded runtime fn must pass --strict-overflow: {:?}",
+        "ghost mathematical Z + bounded runtime @verify.checkfree fn must pass: {:?}",
         rep_strict_ok.diagnostics
     );
     let unbounded_runtime_bad = parse(
         r#"
+import std.verify
+
+@verify.checkfree
 pub pure fn inc_unbounded(x Int) Int
 ensures result > x
 {
@@ -1235,10 +1241,10 @@ ensures result > x
 "#,
     )
     .expect("parse cell 42 bad");
-    let rep_strict_bad = taut_verify::check_program_strict_overflow(&unbounded_runtime_bad);
+    let rep_strict_bad = taut_verify::check_program(&unbounded_runtime_bad);
     assert!(
-        rep_strict_bad.diagnostics.iter().any(|d| d.code == "E0412"),
-        "unbounded runtime `x + 1` MUST be rejected with E0412 under --strict-overflow, got: {:?}",
+        rep_strict_bad.diagnostics.iter().any(|d| d.code == "E0622"),
+        "unbounded runtime `x + 1` MUST be rejected with E0622 under @verify.checkfree, got: {:?}",
         rep_strict_bad.diagnostics
     );
     cells_checked += 1;

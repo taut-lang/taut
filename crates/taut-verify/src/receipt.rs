@@ -71,7 +71,6 @@ pub struct ReceiptProofSummary {
     pub diagnostics_count: usize,
     pub disk_cache_hit: bool,
     pub mir_verify_enabled: bool,
-    pub strict_overflow_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -154,7 +153,6 @@ pub struct ReceiptBuildOptions {
     pub compiler_version: String,
     pub disk_cache_hit: bool,
     pub mir_verify_enabled: bool,
-    pub strict_overflow_enabled: bool,
     pub include_std: bool,
     pub taint_reasons: Vec<String>,
 }
@@ -1096,9 +1094,6 @@ pub fn build_verification_receipt(
             if !opts.mir_verify_enabled {
                 tb.insert("mir_verify_disabled".into());
             }
-            if !opts.strict_overflow_enabled {
-                tb.insert("strict_overflow_disabled".into());
-            }
             function_breakdown.push(FunctionVerificationBreakdown {
                 symbol: sym.clone(),
                 file,
@@ -1170,9 +1165,6 @@ pub fn build_verification_receipt(
     if !opts.mir_verify_enabled {
         global_trust.insert("mir_verify_disabled".into());
     }
-    if !opts.strict_overflow_enabled {
-        global_trust.insert("strict_overflow_disabled".into());
-    }
     if opts.disk_cache_hit {
         global_trust.insert("disk_cache_reused".into());
     }
@@ -1202,7 +1194,6 @@ pub fn build_verification_receipt(
             diagnostics_count: report.diagnostics.len(),
             disk_cache_hit: opts.disk_cache_hit,
             mir_verify_enabled: opts.mir_verify_enabled,
-            strict_overflow_enabled: opts.strict_overflow_enabled,
         },
         module_breakdown,
         function_breakdown,
@@ -1516,7 +1507,6 @@ pub pure fn refuted_fn(x Int) Int
                 target: "tiered.taut".into(),
                 compiler_version: "0.6.1".into(),
                 mir_verify_enabled: false,
-                strict_overflow_enabled: true,
                 ..Default::default()
             },
         );
@@ -1546,7 +1536,6 @@ pub pure fn refuted_fn(x Int) Int
         assert_eq!(ok_fb.unknown, 0);
         assert!(ok_fb.trust_boundaries.contains(&"lean4_kernel".to_string()));
         assert!(ok_fb.trust_boundaries.contains(&"mir_verify_disabled".to_string()));
-        assert!(!ok_fb.trust_boundaries.contains(&"strict_overflow_disabled".to_string()));
 
         // `refuted_fn` records the refuted `ensures` explicitly.
         let ref_fb = receipt

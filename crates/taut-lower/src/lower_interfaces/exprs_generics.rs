@@ -832,14 +832,22 @@ impl LowerCtx {
             let mut push_cmp = |op: BinOp, bound: i64| {
                 let bound_expr = if s != ScalarKind::I64 {
                     Expr {
-                        kind: ExprKind::Cast {
-                            expr: Box::new(Expr {
-                                kind: ExprKind::Int(bound),
+                        kind: ExprKind::Wrapping(Block {
+                            stmts: vec![],
+                            tail: Some(Box::new(Expr {
+                                kind: ExprKind::Cast {
+                                    expr: Box::new(Expr {
+                                        kind: ExprKind::Int(bound),
+                                        span: sp,
+                                        id: Default::default(),
+                                    }),
+                                    ty: src_base.clone(),
+                                },
                                 span: sp,
                                 id: Default::default(),
-                            }),
-                            ty: src_base.clone(),
-                        },
+                            })),
+                            span: sp,
+                        }),
                         span: sp,
                         id: Default::default(),
                     }
@@ -883,14 +891,22 @@ impl LowerCtx {
                 push_cmp(BinOp::Le, dhi as i64);
             }
             let cast_from_src = Expr {
-                kind: ExprKind::Cast {
-                    expr: Box::new(Expr {
-                        kind: ExprKind::Ident(src_tmp.clone()),
+                kind: ExprKind::Wrapping(Block {
+                    stmts: vec![],
+                    tail: Some(Box::new(Expr {
+                        kind: ExprKind::Cast {
+                            expr: Box::new(Expr {
+                                kind: ExprKind::Ident(src_tmp.clone()),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                            ty: dst_base.clone(),
+                        },
                         span: sp,
                         id: Default::default(),
-                    }),
-                    ty: dst_base.clone(),
-                },
+                    })),
+                    span: sp,
+                }),
                 span: sp,
                 id: Default::default(),
             };

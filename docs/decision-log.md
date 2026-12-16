@@ -439,6 +439,21 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
    - Wired `crates/taut-cli/src/cli/api.rs` (`taut api {dump, generate, check, diff, next, --self-test}`) onto the cached on-demand Pure-Taut `packages/taut-pkg/api/main.taut` binary via `pure_tools::ensure_pure_tool_bin("taut-pkg/api", "TAUT_API_BIN")` (hashing `packages/taut-pkg/api/` together with `packages/taut-compiler/syntax/`).
    - Replaced the 4,255-LOC Rust `api_spec*.rs` suite with a minimal `crates/taut-pkg/src/api_version_index.rs` retaining only the lightweight `api/taut*.txt` `(pkg, symbol) -> TautVersion` index and `E0236` stdlib ceiling AST walker used during package loading, and migrated the 3 toolchain/manifest unit tests into `crates/taut-pkg/src/toolchain.rs`.
 
+---
+
+## 2026-12-16 · Gate 1 PR-B1 — Unified `D-08` Checked Arithmetic & Casts (Retire `--strict-overflow`), Linear-Across-`await` Ban (`E0862`), and `W0451` Redundant Type-Invariant Check Warning
+
+### Context & Rationale
+1. **Unified `D-08` Semantics & Retirement of `--strict-overflow`**:
+   - Maintaining a separate `--strict-overflow` / `TAUT_STRICT_OVERFLOW` / `[compat] strict_overflow` compiler mode created split language dialects where unannotated functions silently compiled in one mode and failed with `E0412` in another, while narrowing/sign-changing integer `as` casts (`300 as UInt8`, `(-1) as UInt64`, `u64_val as Int`) still performed silent two's-complement bit truncation at runtime.
+   - **Decision**: Retire `--strict-overflow`, `TAUT_STRICT_OVERFLOW`, and `[compat] strict_overflow` permanently. Unify integer arithmetic and narrowing/sign-changing `as` casts under one language semantics across MIR Eval, Cranelift JIT, LLVM AOT, Kova, and Wasm32: statically proved ops/casts (`ProofSet`) elide to zero-cost instructions; statically guaranteed overflows fail with `E0412`; unproved ops/casts trap deterministically at runtime (and fail closed at compile time with `E0622` inside `@verify.checkfree`). Explicit opt-outs are `.wrapping_*` / `wrapping { ... }` (including `wrapping { x as T }`) and fallible `x as? T -> Result[T, Text]`. Lowering unproved narrowing/sign-changing `as` checks directly in `taut-mir` (`lower_cast_expr` -> `MirInst::BinOp` + `MirInst::Trap`) guarantees 5-way backend parity and zero `MirInst` sprawl.
+2. **Ban Live `@linear` Resources Across `ExprKind::Await` (`E0862`, `VF-08` / `DEF-156`)**:
+   - Stackless async state-machine frames can be dropped/cancelled at any `await` suspension point, silently leaking or skipping finalizers of live `@linear` resources held across `await`.
+   - **Decision**: Reject any live `@linear` variable, linear-carrying enum/`Result`/`Option`/tuple, or earlier sibling linear temporary across `ExprKind::Await` with `E0862` in both AST (`crates/taut-verify/src/mir_linear.rs`) and MIR CFG (`crates/taut-mir/src/cfg_audit.rs`), requiring explicit consumption before suspending.
+3. **Suppressible `W0451` Warning + Dead-Branch Folding for Redundant Type-Invariant Checks**:
+   - Defensive runtime branches checking conditions already guaranteed `true` or `false` solely by a variable's `@distinct` or `type ... where` invariant (e.g., `if p.raw() < 0` on `@distinct type Port = Int where self >= 0 && self <= 65535`) indicate redundant boilerplate.
+   - **Decision**: Evaluate branch conditions in an isolated environment seeded ONLY from `@distinct`/`type ... where` invariants (strictly excluding `requires` preconditions) versus a base-type-only environment, emitting non-fatal warning `W0451` (exit `0`, suppressible via `@allow(redundant_check)`) and recording `VerifiedHir.const_if_conds` so `taut-mir` folds the dead check at zero runtime cost. Conditions implied only by `requires`, generics, `comptime`, `unsafe`, `@ffi.export`, `extern "C"`, `ghost`/`assert`, `@verify.model_check`, and `@test` stay 100% silent.
+
 
 
 

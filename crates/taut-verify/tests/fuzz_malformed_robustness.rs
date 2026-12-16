@@ -11,7 +11,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
 use std::time::Instant;
 use taut_syntax::parse;
-use taut_verify::check_program_strict_overflow;
+use taut_verify::check_program;
 
 struct Lcg(u64);
 impl Lcg {
@@ -41,7 +41,7 @@ const TOKENS: &[&str] = &[
 fn run_pipeline_no_panic(label: &str, src: &str) {
     let res = catch_unwind(AssertUnwindSafe(|| {
         if let Ok(prog) = parse(src) {
-            let rep = check_program_strict_overflow(&prog);
+            let rep = check_program(&prog);
             if rep.ok {
                 let _ = taut_verify::verify_program_via_mir(&prog);
                 let _ = taut_prove::lean4::export_program_to_lean4(&prog, "FuzzSpec");

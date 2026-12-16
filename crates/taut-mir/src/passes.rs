@@ -1217,9 +1217,9 @@ pub record Point {
 }
 
 pub fn cast_wrap_cases(v Int) Int {
-    let u8v = (v as UInt8) as Int
-    let i8v = (v as Int8) as Int
-    let i16v = (v as Int16) as Int
+    let u8v = (wrapping { v as UInt8 }) as Int
+    let i8v = (wrapping { v as Int8 }) as Int
+    let i16v = (wrapping { v as Int16 }) as Int
     u8v * 100000 + i8v * 1000 + i16v
 }
 
@@ -1232,7 +1232,7 @@ pub fn narrow_u8_add(a Int, b Int) Int {
 pub fn narrow_u8_wrap_add(a Int, b Int) Int {
     let x = a as UInt8
     let y = b as UInt8
-    (wrapping_add(x, y) as UInt8) as Int
+    (wrapping { wrapping_add(x, y) as UInt8 }) as Int
 }
 
 pub fn record_value_semantics(x Int) Int {

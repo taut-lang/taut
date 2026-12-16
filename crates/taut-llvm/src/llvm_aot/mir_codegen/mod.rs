@@ -1359,4 +1359,220 @@ pub fn main() Int {
             );
         }
     }
+
+    #[test]
+    fn pass_c_rejects_preexisting_borrowed_root_alias_same_block_and_cross_block_trap_guard() {
+        // Regression test for Codex P1 finding on Pass C (`find_rmw_move_out_loads`):
+        // Two `LoadLocal(r)` instructions before `FieldLoad(t, "xs")` produce distinct borrowed
+        // SSA aliases `a` and `t` without incrementing `r`'s RC. If an intervening instruction
+        // (either same-block or in a trap-guard successor block before `Call push`) executes
+        // `FieldLoad(a, "xs")` and stores it into `saved`, promoting `FieldLoad(t, "xs")` to
+        // `@taut_rc_take_slot` would zero `r.xs` before `FieldLoad(a, "xs")` reads it — exposing
+        // a NULL hole and silently corrupting `saved`!
+        let run_case = |label: &str, use_wrapping: bool, inject_alias_read: bool| {
+            let cast_expr = if use_wrapping {
+                "wrapping { v as Int32 }"
+            } else {
+                "v as Int32"
+            };
+            let src = format!(
+                r#"
+pub record Buf32 {{
+    xs List[Int32]
+}}
+
+pub fn push_and_save(inout r Buf32, v Int) Int {{
+    var saved List[Int32] = []
+    r.xs = push(r.xs, {cast_expr})
+    let s_sum = if len(saved) >= 2 {{ (saved[0] as Int) + (saved[1] as Int) }} else {{ 0 }}
+    (len(saved) * 1000) + (len(r.xs) * 100) + s_sum + (r.xs[len(r.xs) - 1] as Int)
+}}
+
+pub fn main() Int {{
+    var b = Buf32 {{ xs = [] }}
+    b.xs = push(b.xs, 10 as Int32)
+    b.xs = push(b.xs, 20 as Int32)
+    let res = push_and_save(b, 42)
+    res * 10 + len(b.xs)
+}}
+"#
+            );
+            let prog = taut_syntax::parse(&src).expect("parse pass-c alias regression");
+            let rep = taut_verify::check_program(&prog);
+            assert!(rep.ok, "{label}: verify failed: {:?}", rep.diagnostics);
+
+            let label_owned = label.to_string();
+            let _guard = if inject_alias_read {
+                Some(super::super::ir_module::install_test_mir_mutator(
+                    move |mir: &mut taut_mir::MirProgram| {
+                        let mfn = mir
+                            .functions
+                            .iter_mut()
+                            .find(|f| f.name == "push_and_save")
+                            .expect("find push_and_save MIR fn");
+                        let mut next_id = mfn
+                            .val_types
+                            .keys()
+                            .map(|v| v.0)
+                            .max()
+                            .unwrap_or(0)
+                            + 10;
+                        let (push_bi, push_ii, leaf_val) = mfn
+                            .blocks
+                            .iter()
+                            .enumerate()
+                            .find_map(|(bi, bb)| {
+                                bb.insts.iter().enumerate().find_map(|(ii, inst)| match inst {
+                                    taut_mir::MirInst::Call { callee, args, .. }
+                                        if (callee == "push" || callee == "list_push")
+                                            && !args.is_empty() =>
+                                    {
+                                        Some((bi, ii, args[0]))
+                                    }
+                                    _ => None,
+                                })
+                            })
+                            .expect("find consuming push call in push_and_save");
+                        let (load_bi, load_ii, r_ty, xs_ty) = mfn
+                            .blocks
+                            .iter()
+                            .enumerate()
+                            .find_map(|(bi, bb)| {
+                                bb.insts.iter().enumerate().find_map(|(ii, inst)| match inst {
+                                    taut_mir::MirInst::FieldLoad {
+                                        dst,
+                                        target,
+                                        field,
+                                        ty,
+                                    } if *dst == leaf_val && field == "xs" => {
+                                        let r_ty = mfn
+                                            .val_types
+                                            .get(target)
+                                            .cloned()
+                                            .unwrap_or(taut_mir::MirType::Any);
+                                        Some((bi, ii, r_ty, ty.clone()))
+                                    }
+                                    _ => None,
+                                })
+                            })
+                            .expect("find FieldLoad(t, xs) in push_and_save");
+                        if !use_wrapping {
+                            assert_ne!(
+                                load_bi, push_bi,
+                                "{label_owned}: expected checked cast to split FieldLoad and Call push across blocks"
+                            );
+                        } else {
+                            assert_eq!(
+                                load_bi, push_bi,
+                                "{label_owned}: expected wrapping cast to keep FieldLoad and Call push in same block"
+                            );
+                        }
+
+                        // Inject `alias_v = LoadLocal("r")` BEFORE `FieldLoad(t, "xs")` in `load_bi`.
+                        let alias_v = taut_mir::MirVal(next_id);
+                        next_id += 1;
+                        let snap_v = taut_mir::MirVal(next_id);
+                        mfn.val_types.insert(alias_v, r_ty.clone());
+                        mfn.val_types.insert(snap_v, xs_ty.clone());
+
+                        let alias_load = taut_mir::MirInst::LoadLocal {
+                            dst: alias_v,
+                            name: "r".to_string(),
+                            ty: r_ty,
+                            is_last_use_move: false,
+                            node_id: taut_syntax::NodeId::DUMMY,
+                        };
+                        let snap_load = taut_mir::MirInst::FieldLoad {
+                            dst: snap_v,
+                            target: alias_v,
+                            field: "xs".to_string(),
+                            ty: xs_ty,
+                        };
+                        let snap_store = taut_mir::MirInst::StoreLocal {
+                            name: "saved".to_string(),
+                            val: snap_v,
+                        };
+
+                        if load_bi == push_bi {
+                            mfn.blocks[push_bi].insts.insert(push_ii, snap_store);
+                            mfn.blocks[push_bi].insts.insert(push_ii, snap_load);
+                            mfn.blocks[load_bi].insts.insert(load_ii, alias_load);
+                        } else {
+                            mfn.blocks[load_bi].insts.insert(load_ii, alias_load);
+                            mfn.blocks[push_bi].insts.insert(push_ii, snap_store);
+                            mfn.blocks[push_bi].insts.insert(push_ii, snap_load);
+                        }
+                        taut_mir::verify::verify_mir_fn(mfn)
+                            .expect("adversarial alias MIR must remain valid MIR");
+                    },
+                ))
+            } else {
+                None
+            };
+
+            let mut opts = BuildOptions {
+                opt_level: "O2".into(),
+                ..Default::default()
+            };
+            opts.apply_verified_mir(&rep.mir);
+            let (ir, _stats) = emit_llvm_ir_with_mir_stats(&prog, &opts).expect("emit llvm ir");
+            crate::rc_verify::verify_emitted_llvm_rc_balance(&ir)
+                .unwrap_or_else(|e| panic!("{label}: static rc_verify failed: {e}"));
+
+            let fn_ir = ir
+                .split("push_and_save(")
+                .skip(1)
+                .find(|s| s.contains("{\n"))
+                .and_then(|s| s.split("\n}\n").next())
+                .expect("extract push_and_save LLVM IR");
+            if inject_alias_read {
+                assert!(
+                    !fn_ir.contains("@taut_rc_take_slot"),
+                    "{label}: Pass C MUST NOT emit @taut_rc_take_slot when pre-existing borrowed root alias reads r.xs!\n{fn_ir}"
+                );
+            } else {
+                assert!(
+                    fn_ir.contains("@taut_rc_take_slot") && fn_ir.contains("@taut_rt_overflow_trap"),
+                    "{label}: positive control expected both @taut_rc_take_slot and @taut_rt_overflow_trap!\n{fn_ir}"
+                );
+            }
+
+            if has_clang() {
+                let bin = std::env::temp_dir().join(format!(
+                    "taut_pass_c_alias_{}_{}",
+                    label,
+                    std::process::id()
+                ));
+                let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts)
+                    .expect("AOT compile & run pass-c alias regression");
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let expected = if inject_alias_read {
+                    // saved=[10,20] (len=2, sum=30), r.xs=[10,20,42] (len=3, last=42)
+                    // res = 2000 + 300 + 30 + 42 = 2372 -> main = 23723
+                    "main() => 23723"
+                } else {
+                    // saved=[] (len=0, sum=0), r.xs=[10,20,42] (len=3, last=42)
+                    // res = 300 + 42 = 342 -> main = 3423
+                    "main() => 3423"
+                };
+                assert!(
+                    out.status.success()
+                        && stdout.contains(expected)
+                        && stdout.contains("live_objects=0")
+                        && (inject_alias_read || stdout.contains("cow_clones=0")),
+                    "{label}: unexpected AOT output (expected {expected}): status={:?}\nstdout={}\nstderr={}",
+                    out.status,
+                    stdout,
+                    String::from_utf8_lossy(&out.stderr)
+                );
+            }
+        };
+
+        // 1. Adversarial cross-block checked-cast trap-guard + pre-existing borrowed alias `a`.
+        run_case("cross_block_alias", false, true);
+        // 2. Adversarial same-block wrapping-cast + pre-existing borrowed alias `a`.
+        run_case("same_block_alias", true, true);
+        // 3. Positive control: checked narrowing cast with NO alias read still gets zero-COW!
+        run_case("positive_zero_cow", false, false);
+    }
 }

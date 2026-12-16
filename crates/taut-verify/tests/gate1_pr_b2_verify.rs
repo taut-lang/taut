@@ -1055,8 +1055,8 @@ pub record S12 {
 }
 pub enum E12 { Step }
 pub pure fn init12() S12 {
-    let big UInt64 = (-1) as UInt64
-    let mid UInt32 = (-1) as UInt32
+    let big UInt64 = wrapping { (-1) as UInt64 }
+    let mid UInt32 = wrapping { (-1) as UInt32 }
     S12 { nums = [big], opt = Some(big), pair = (big, mid) }
 }
 pub pure fn evs12() List[E12] { [E12.Step] }

@@ -19,7 +19,7 @@ use taut_verify::completeness::{
     CoverageStatus, PipelineLayer, build_completeness_report, render_completeness_markdown,
 };
 use taut_verify::{
-    MirVerifyOutcome, check_program, check_program_strict_overflow, verify_program_via_mir,
+    MirVerifyOutcome, check_program, verify_program_via_mir,
 };
 
 fn workspace_root() -> PathBuf {
@@ -206,7 +206,7 @@ pub pure fn safe_{ty}(a {ty}, b {ty}) {ty}
             hi = w.safe_hi,
         );
         let safe_prog = parse(&safe_src).unwrap_or_else(|e| panic!("parse safe {}: {}", w.ty, e));
-        let safe_rep = check_program_strict_overflow(&safe_prog);
+        let safe_rep = check_program(&safe_prog);
         assert!(
             safe_rep.ok && safe_rep.diagnostics.is_empty(),
             "safe `{}` failed strict-overflow verification: {:?}",

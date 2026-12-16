@@ -610,7 +610,8 @@ impl CheckerCtx {
         if mutated.is_empty() || mutated.len() > MAX_HOUDINI_MUTATED {
             return Vec::new();
         }
-        if !self.smt.strict_overflow
+        let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
+        if !is_checkfree
             && cur_fn.ensures.is_empty()
             && !block_needs_houdini_synthesis(&cur_fn.body)
         {

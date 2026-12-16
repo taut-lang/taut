@@ -14,7 +14,7 @@ use std::fs;
 use std::path::PathBuf;
 use taut_pkg::LoadMode;
 use taut_syntax::parse;
-use taut_verify::audit_ast_mir_differential_strict;
+use taut_verify::audit_ast_mir_differential;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -51,7 +51,7 @@ fn ast_mir_differential_audit_all_150_industry_benchmarks_zero_divergences() {
         )
         .unwrap_or_else(|e| panic!("failed to load benchmark `{}` ({}): {}", id, rel, e));
 
-        let rep = audit_ast_mir_differential_strict(&prog, true);
+        let rep = audit_ast_mir_differential(&prog);
         audited += 1;
         mir_proved_total += rep.mir_summary.mir_proved;
         mir_refuted_total += rep.mir_summary.mir_refuted;
@@ -183,9 +183,9 @@ pub fn entry() Int {
 
     for (name, src, entry_fn, expected) in positive_cases {
         let prog = parse(src).unwrap_or_else(|e| panic!("parse `{}` failed: {}", name, e));
-        let rep = audit_ast_mir_differential_strict(&prog, true);
+        let rep = audit_ast_mir_differential(&prog);
         if !rep.ast_ok {
-            let full = taut_verify::check_program_strict_overflow(&prog);
+            let full = taut_verify::check_program(&prog);
             panic!("case `{}` AST diagnostics: {:?}", name, full.diagnostics);
         }
         assert!(
@@ -252,7 +252,7 @@ pub pure fn bad_clamp(x Int) Int
 
     for (name, src) in negative_cases {
         let prog = parse(src).unwrap_or_else(|e| panic!("parse neg `{}` failed: {}", name, e));
-        let rep = audit_ast_mir_differential_strict(&prog, true);
+        let rep = audit_ast_mir_differential(&prog);
         assert!(
             !rep.ast_ok,
             "negative control `{}` MUST fail AST verifier",

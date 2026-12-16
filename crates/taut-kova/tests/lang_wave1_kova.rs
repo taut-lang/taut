@@ -9,11 +9,11 @@
 
 use taut_kova::{KirEmitOptions, emit_kir_from_mir, prepare_ssa_mir_and_meta_for_kova};
 use taut_syntax::parse;
-use taut_verify::check_program_strict_overflow;
+use taut_verify::check_program;
 
 fn emit_kir(src: &str) -> String {
     let prog = parse(src).expect("parse");
-    let report = check_program_strict_overflow(&prog);
+    let report = check_program(&prog);
     assert!(
         report.ok,
         "program must verify cleanly, got: {:?}",

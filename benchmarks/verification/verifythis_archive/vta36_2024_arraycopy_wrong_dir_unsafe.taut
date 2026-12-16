@@ -2,6 +2,9 @@
 // Provenance: Single-fault mutant writing `dst + i` without `dst + count <= len(xs)`.
 // License: MIT
 
+import std.verify
+
+@verify.checkfree
 pub pure fn arraycopy_oob_bad(xs List[Int], src Int, dst Int, count Int) List[Int]
     requires len(xs) <= 1000 && 0 <= src && 0 <= dst && 0 <= count && src + count <= len(xs)
 {

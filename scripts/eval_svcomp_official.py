@@ -1665,7 +1665,7 @@ def evaluate_task(
                     tpath = tf.name
                 try:
                     proc = subprocess.run(
-                        [str(taut_bin), "check", "--strict-overflow", tpath],
+                        [str(taut_bin), "check", tpath],
                         env=base_env,
                         capture_output=True,
                         text=True,

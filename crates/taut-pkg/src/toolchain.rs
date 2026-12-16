@@ -3,7 +3,7 @@
 //! Supports:
 //! - Per-package `taut = "X.Y"` forward-compatible language/stdlib API ceiling.
 //! - Per-package `toolchain = "tautX.Y.Z"` minimum/preferred toolchain auto-switch target.
-//! - Per-package `[compat]` key-value overrides (e.g. `strict_overflow = false`).
+//! - Per-package `[compat]` key-value overrides (e.g. `legacy_check = false`).
 //! - Pre-installed bundled toolchains under `~/.taut/toolchains/taut-X.Y.Z/` with co-located
 //!   `bin/taut` + `share/taut/std/` + optional `share/taut/api/`.
 
@@ -533,14 +533,14 @@ mod tests {
         let tmp = unique_tmp_dir("manifest_3axis");
         fs::write(
             tmp.join("taut.toml"),
-            "[package]\nname = \"demo_pkg\"\nversion = \"0.1.0\"\ntaut = \"0.6\"\ntoolchain = \"taut0.6.1\"\n\n[compat]\nstrict_overflow = true\nlegacy_check = false\n",
+            "[package]\nname = \"demo_pkg\"\nversion = \"0.1.0\"\ntaut = \"0.6\"\ntoolchain = \"taut0.6.1\"\n\n[compat]\nstrict_wired = true\nlegacy_check = false\n",
         )
         .unwrap();
 
         let m = TautManifest::load_from_dir_unchecked(&tmp).unwrap().unwrap();
         assert_eq!(m.taut.as_deref(), Some("0.6"));
         assert_eq!(m.toolchain.as_deref(), Some("taut0.6.1"));
-        assert_eq!(m.compat_bool("strict_overflow"), Some(true));
+        assert_eq!(m.compat_bool("strict_wired"), Some(true));
         assert_eq!(m.compat_bool("legacy_check"), Some(false));
         assert_eq!(m.compat_bool("missing_key"), None);
 

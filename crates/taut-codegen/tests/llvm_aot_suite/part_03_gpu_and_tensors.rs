@@ -226,7 +226,7 @@ fn evolve_round14_jit_aot_verifier_parity_for_u64_pat_result_any_bitwise_arm_and
             "u64_match_neg1",
             r#"
 pub pure fn compute() Int {
-    let a = (-1) as UInt64
+    let a = wrapping { (-1) as UInt64 }
     match a { -1 => 7  _ => 0 }
 }
 "#,
@@ -238,7 +238,7 @@ pub pure fn compute() Int {
             "u8_match_neg1_no_match",
             r#"
 pub pure fn compute() Int {
-    let a = (-1) as UInt8
+    let a = wrapping { (-1) as UInt8 }
     match a { -1 => 7  _ => 0 }
 }
 "#,

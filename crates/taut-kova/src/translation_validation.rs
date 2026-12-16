@@ -523,6 +523,9 @@ fn eval_mir_block(
         .get(bb_idx)
         .ok_or_else(|| format!("invalid MIR block {}", bb_idx))?;
     for inst in &bb.insts {
+        if matches!(inst, MirInst::Trap { .. }) {
+            return Ok(SymOutcome::trapped());
+        }
         eval_mir_inst(f, inst, &mut locals, &mut vals, &mut trap, mir_fns, opts, call_depth)?;
     }
     match &bb.term {
@@ -570,7 +573,7 @@ fn eval_mir_block(
                 .cloned()
                 .ok_or_else(|| format!("missing branch cond {:?}", cond))?
                 .simplify();
-            let eval_arm = |tgt: usize, targs: &[MirVal]| -> Result<SymOutcome, String> {
+            let eval_arm = |tgt: usize, targs: &[MirVal], arm_trap: BvExpr| -> Result<SymOutcome, String> {
                 let mut avals = vals.clone();
                 let tbb = f
                     .blocks
@@ -588,7 +591,7 @@ fn eval_mir_block(
                     tgt,
                     locals.clone(),
                     avals,
-                    trap.clone(),
+                    arm_trap,
                     mir_fns,
                     opts,
                     steps + 1,
@@ -597,13 +600,30 @@ fn eval_mir_block(
             };
             if let BvExpr::Const(k) = cv {
                 return if k != 0 {
-                    eval_arm(then_bb.0 as usize, then_args)
+                    eval_arm(then_bb.0 as usize, then_args, trap)
                 } else {
-                    eval_arm(else_bb.0 as usize, else_args)
+                    eval_arm(else_bb.0 as usize, else_args, trap)
                 };
             }
-            let tv = eval_arm(then_bb.0 as usize, then_args)?;
-            let ev = eval_arm(else_bb.0 as usize, else_args)?;
+            // Checked narrowing-cast / guard trap block (`br %in_range, ok_bb, trap_bb`):
+            // fold trap predicate linearly into `trap` (mirroring KIR `is_pure_trap_blk`)
+            // so consecutive checked casts compose cleanly without ITE blowup!
+            let is_pure_mir_trap_blk = |idx: usize| {
+                f.blocks.get(idx).is_some_and(|b| {
+                    b.insts.first().is_some_and(|i| matches!(i, MirInst::Trap { .. }))
+                        || (b.insts.is_empty() && matches!(b.term, MirTerminator::Unreachable))
+                })
+            };
+            if is_pure_mir_trap_blk(then_bb.0 as usize) {
+                let next_trap = bv_or(trap, bv_bool(cv));
+                return eval_arm(else_bb.0 as usize, else_args, next_trap);
+            }
+            if is_pure_mir_trap_blk(else_bb.0 as usize) {
+                let next_trap = bv_or(trap, BvExpr::BoolNot(Box::new(cv)).simplify());
+                return eval_arm(then_bb.0 as usize, then_args, next_trap);
+            }
+            let tv = eval_arm(then_bb.0 as usize, then_args, trap.clone())?;
+            let ev = eval_arm(else_bb.0 as usize, else_args, trap)?;
             Ok(SymOutcome::ite(cv, tv, ev))
         }
         MirTerminator::Unreachable => Ok(SymOutcome::trapped()),

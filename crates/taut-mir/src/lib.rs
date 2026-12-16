@@ -213,6 +213,20 @@ pub struct MirProofHints {
     /// comparisons in `VerifiedHir.text_cmp_nodes` (`DEF-03`).
     #[serde(default)]
     pub text_cmp_nodes: BTreeSet<NodeId>,
+    /// Exact `(NodeId, inst)` keys of narrowing/sign-changing integer `as` casts statically
+    /// proved in-range (`D-08`) so runtime cast range checks can be elided.
+    #[serde(default)]
+    pub infallible_casts: ProofSet,
+    /// `Expr` / `Stmt::Assign` `NodeId`s inside `wrapping { ... }` blocks (`D-08` / `D-59`).
+    #[serde(default)]
+    pub wrapping_arith_nodes: BTreeSet<NodeId>,
+    /// Pure `ExprKind::If` `NodeId`s statically proved always-true or always-false from
+    /// `@distinct` / `type ... where` invariants (`W0451`) for zero-cost dead-branch folding.
+    #[serde(default)]
+    pub const_if_conds: BTreeMap<NodeId, bool>,
+    /// Disables runtime overflow/narrowing-cast trap checks (`--unchecked-overflow`).
+    #[serde(default)]
+    pub unchecked_overflow: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1051,6 +1065,21 @@ fn lower_program_core(
                 }
             }
             _ => {}
+        }
+    }
+    // Transitive closure: if `type AliasPos = Pos` and `Pos` is refined, `AliasPos` is also refined.
+    let mut changed_ref = true;
+    while changed_ref {
+        changed_ref = false;
+        for (name, base) in &aliases {
+            if !refined_aliases.contains(name)
+                && let TypeExpr::Named { name: bname, args, .. } = base
+                && args.is_empty()
+                && refined_aliases.contains(bname)
+            {
+                refined_aliases.insert(name.clone());
+                changed_ref = true;
+            }
         }
     }
     let mut known_records: BTreeSet<String> = BTreeSet::new();

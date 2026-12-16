@@ -324,6 +324,18 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::Unary { op, expr: inner } => {
+                if self.in_wrapping
+                    && matches!(op, UnOp::Neg)
+                    && let ExprKind::Int(v) = inner.kind
+                {
+                    let d = self.fresh_val(MirType::Int);
+                    self.val_lines.insert(d, expr.span.line as u32);
+                    self.emit(MirInst::ConstInt {
+                        dst: d,
+                        val: v.wrapping_neg(),
+                    });
+                    return Some(d);
+                }
                 let ov = self.lower_expr(inner, None)?;
                 let ty = match op {
                     UnOp::Not => MirType::Bool,
@@ -650,6 +662,10 @@ impl<'a> FnLowerer<'a> {
                     avs.push(self.lower_expr(e, None)?);
                 }
                 let d = self.fresh_val(MirType::Any);
+                // Only record `List[T]` when the element carries an explicit AST type (e.g.
+                // `UInt64`, `Int32`, `Record`). Never fabricate `List[Int]` from untyped integer
+                // literals (`[10, 11]` or lowered `@ffi.repr(Int32)` enum discriminants), or
+                // `StoreLocal` back-propagation into `var ops List[Op]` (`Scalar4`) is blocked!
                 if let Some(first_et) = avs.first().and_then(|v| self.val_ast_types.get(v).cloned()) {
                     self.val_ast_types.insert(
                         d,
@@ -669,17 +685,22 @@ impl<'a> FnLowerer<'a> {
             }
             ExprKind::Tuple(elems) => {
                 let mut avs = Vec::with_capacity(elems.len());
+                let mut elem_ats = Vec::with_capacity(elems.len());
                 for e in elems {
-                    avs.push(self.lower_expr(e, None)?);
+                    let v = self.lower_expr(e, None)?;
+                    let at = self.val_ast_types.get(&v).cloned().unwrap_or_else(|| {
+                        TypeExpr::Named {
+                            name: self.val_ty(v).display_str().into(),
+                            version: None,
+                            args: Vec::new(),
+                            span: e.span,
+                        }
+                    });
+                    elem_ats.push(at);
+                    avs.push(v);
                 }
                 let d = self.fresh_val(MirType::Any);
-                let elem_ats: Option<Vec<TypeExpr>> = avs
-                    .iter()
-                    .map(|v| self.val_ast_types.get(v).cloned())
-                    .collect();
-                if let Some(ts) = elem_ats {
-                    self.val_ast_types.insert(d, TypeExpr::Tuple(ts, expr.span));
-                }
+                self.val_ast_types.insert(d, TypeExpr::Tuple(elem_ats, expr.span));
                 self.emit(MirInst::AllocTuple {
                     dst: d,
                     elems: avs,
@@ -724,6 +745,19 @@ impl<'a> FnLowerer<'a> {
                 self.lower_call_expr(expr, callee, args, bind_name)
             }
             ExprKind::If { cond, then_block, else_branch } => {
+                // W0451 zero-cost dead-branch folding: when `taut-verify` proved a pure
+                // `if cond` is unconditionally true/false from `@distinct` / `type ... where`
+                // invariants, elide the runtime branch completely!
+                if let Some(&const_val) = self.hints.const_if_conds.get(&expr.id) {
+                    if const_val {
+                        return self.lower_block(then_block);
+                    } else {
+                        return match else_branch {
+                            Some(eb) => self.lower_expr(eb, bind_name),
+                            None => Some(self.emit_unit()),
+                        };
+                    }
+                }
                 let cv = self.lower_expr(cond, None)?;
                 let then_bb = self.new_block("if_then");
                 let else_bb = self.new_block("if_else");
@@ -1259,61 +1293,74 @@ proved_nonzero_div: false,
                 });
                 Some(d)
             }
-            ExprKind::Cast { expr: inner, ty } => self.lower_cast_expr(inner, ty),
+            ExprKind::Cast { expr: inner, ty } => self.lower_cast_expr(expr.id, inner, ty),
             ExprKind::TryCast { expr: inner, ty } => {
-                // Lower `x as? T` to `Result[T, Text]`: narrow integer targets emit an exact
-                // range check branching to `Ok(casted)` vs `Err(0)`; widening / same-width
-                // casts emit `Ok(casted)` directly with zero `MirInst::Unsupported`.
+                // Lower `x as? T` to `Result[T, Text]`: narrowing/sign-changing integer targets
+                // emit an exact range check branching to `Ok(casted)` vs `Err(msg)`; widening /
+                // lossless casts emit `Ok(casted)` directly with zero `MirInst::Unsupported`.
+                // Always attach `Result[ty, Text]` AST metadata so downstream `?` unwraps to the
+                // exact target type instead of degrading to `MirType::Any`.
+                let result_ast_ty = TypeExpr::Named {
+                    name: "Result".into(),
+                    version: None,
+                    args: vec![
+                        ty.clone(),
+                        TypeExpr::Named {
+                            name: "Text".into(),
+                            version: None,
+                            args: Vec::new(),
+                            span: expr.span,
+                        },
+                    ],
+                    span: expr.span,
+                };
                 let raw = self.lower_expr(inner, None)?;
-                let src_ty = self.val_ty(raw);
-                if src_ty.is_int_like()
-                    && let Some((bits, signed)) =
-                        resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+                let orig_src_ty = self.val_ty(raw);
+                if let Some((bits, signed)) =
+                    resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
+                    && (orig_src_ty.is_int_like() || orig_src_ty == MirType::Any)
                 {
-                    if bits < 64 {
-                        let (lo, hi): (i64, i64) = if signed {
-                            (-(1i64 << (bits - 1)), (1i64 << (bits - 1)) - 1)
-                        } else {
-                            (0, ((1u64 << bits) - 1) as i64)
+                    let (check_val, src_ty) = if orig_src_ty.is_int_like() {
+                        (raw, orig_src_ty)
+                    } else {
+                        // Fail-closed for `MirType::Any`: recover scalar integer type from
+                        // `val_ast_types` or AST peek; if signedness is genuinely unknown, do NOT
+                        // assume signed `Int` already fits `Int` (could hide `UInt64 >= 2^63`).
+                        let ast_int_ty_opt = self
+                            .val_ast_types
+                            .get(&raw)
+                            .cloned()
+                            .or_else(|| self.peek_expr_ast_type(inner))
+                            .map(|at| resolve_mir_type(&at, self.aliases))
+                            .filter(|mt| mt.is_int_like());
+                        let Some(ast_int_ty) = ast_int_ty_opt else {
+                            let d = self.fresh_val(MirType::Any);
+                            self.emit(MirInst::Unsupported {
+                                dst: d,
+                                reason: "ambiguous `Any` source type for integer `as?` cast".into(),
+                            });
+                            return Some(d);
                         };
-                        let lo_v = self.fresh_val(MirType::Int);
-                        self.emit(MirInst::ConstInt { dst: lo_v, val: lo });
-                        let hi_v = self.fresh_val(MirType::Int);
-                        self.emit(MirInst::ConstInt { dst: hi_v, val: hi });
-                        let ge_lo = self.fresh_val(MirType::Bool);
-                        self.emit(MirInst::BinOp {
-                            dst: ge_lo,
-                            op: "Ge".into(),
-                            lhs: raw,
-                            rhs: lo_v,
-                            ty: MirType::Bool,
-                            proved_no_overflow: true,
-proved_nonzero_div: false,
+                        let tmp = self.fresh_val(ast_int_ty);
+                        self.emit(MirInst::Call {
+                            dst: tmp,
+                            callee: "__mir_to_int".into(),
+                            args: vec![raw],
+                            ty: ast_int_ty,
                         });
-                        let le_hi = self.fresh_val(MirType::Bool);
-                        self.emit(MirInst::BinOp {
-                            dst: le_hi,
-                            op: "Le".into(),
-                            lhs: raw,
-                            rhs: hi_v,
-                            ty: MirType::Bool,
-                            proved_no_overflow: true,
-proved_nonzero_div: false,
-                        });
-                        let in_range = self.fresh_val(MirType::Bool);
-                        self.emit(MirInst::BinOp {
-                            dst: in_range,
-                            op: "And".into(),
-                            lhs: ge_lo,
-                            rhs: le_hi,
-                            ty: MirType::Bool,
-                            proved_no_overflow: true,
-proved_nonzero_div: false,
-                        });
+                        (tmp, ast_int_ty)
+                    };
+                    let (src_bits, src_signed) = src_ty.int_spec().unwrap_or((64, true));
+                    let (slo, shi) = super::exprs_calls::int_spec_bounds(src_bits, src_signed);
+                    let (dlo, dhi) = super::exprs_calls::int_spec_bounds(bits, signed);
+                    if slo < dlo || shi > dhi {
+                        let in_range =
+                            self.emit_int_range_check_cond(check_val, src_ty, slo, shi, dlo, dhi);
                         let ok_bb = self.new_block("trycast_ok");
                         let err_bb = self.new_block("trycast_err");
                         let join_bb = self.new_block("trycast_join");
                         let join_param = self.fresh_val(MirType::Any);
+                        self.val_ast_types.insert(join_param, result_ast_ty.clone());
                         self.blocks[join_bb.0 as usize].params.push(crate::BlockParam {
                             val: join_param,
                             ty: MirType::Any,
@@ -1327,13 +1374,15 @@ proved_nonzero_div: false,
                         });
                         self.switch_to(ok_bb);
                         let casted = self.fresh_val(MirType::from_int_spec(bits, signed));
+                        self.val_ast_types.insert(casted, ty.clone());
                         self.emit(MirInst::CastInt {
                             dst: casted,
-                            operand: raw,
+                            operand: check_val,
                             bits,
                             signed,
                         });
                         let ok_val = self.fresh_val(MirType::Any);
+                        self.val_ast_types.insert(ok_val, result_ast_ty.clone());
                         self.emit(MirInst::AllocEnum {
                             dst: ok_val,
                             enum_name: "Result".into(),
@@ -1351,6 +1400,7 @@ proved_nonzero_div: false,
                             val: format!("try-cast out of range for {}", ty.display_name()),
                         });
                         let err_val = self.fresh_val(MirType::Any);
+                        self.val_ast_types.insert(err_val, result_ast_ty);
                         self.emit(MirInst::AllocEnum {
                             dst: err_val,
                             enum_name: "Result".into(),
@@ -1365,13 +1415,15 @@ proved_nonzero_div: false,
                         return Some(join_param);
                     }
                     let casted = self.fresh_val(MirType::from_int_spec(bits, signed));
+                    self.val_ast_types.insert(casted, ty.clone());
                     self.emit(MirInst::CastInt {
                         dst: casted,
-                        operand: raw,
+                        operand: check_val,
                         bits,
                         signed,
                     });
                     let ok_val = self.fresh_val(MirType::Any);
+                    self.val_ast_types.insert(ok_val, result_ast_ty);
                     self.emit(MirInst::AllocEnum {
                         dst: ok_val,
                         enum_name: "Result".into(),
@@ -1381,6 +1433,7 @@ proved_nonzero_div: false,
                     return Some(ok_val);
                 }
                 let ok_val = self.fresh_val(MirType::Any);
+                self.val_ast_types.insert(ok_val, result_ast_ty);
                 self.emit(MirInst::AllocEnum {
                     dst: ok_val,
                     enum_name: "Result".into(),
@@ -1390,13 +1443,21 @@ proved_nonzero_div: false,
                 Some(ok_val)
             }
             ExprKind::GenericInst { expr: inner, .. } => self.lower_expr(inner, bind_name),
-            ExprKind::Await(inner)
-            | ExprKind::Old(inner) => {
+            ExprKind::Await(inner) => {
                 let _ = self.lower_expr(inner, None)?;
                 let d = self.fresh_val(MirType::Any);
                 self.emit(MirInst::Unsupported {
                     dst: d,
-                    reason: "`await`/`old` not modeled in MIR Milestone 1".into(),
+                    reason: "`await` suspension point".into(),
+                });
+                Some(d)
+            }
+            ExprKind::Old(inner) => {
+                let _ = self.lower_expr(inner, None)?;
+                let d = self.fresh_val(MirType::Any);
+                self.emit(MirInst::Unsupported {
+                    dst: d,
+                    reason: "`old` not modeled in MIR Milestone 1".into(),
                 });
                 Some(d)
             }

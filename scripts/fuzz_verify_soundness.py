@@ -353,7 +353,7 @@ def main() -> int:
             fpath.write_text(fc.source, encoding="utf-8")
 
             chk = subprocess.run(
-                [str(taut_bin), "check", "--strict-overflow", str(fpath)],
+                [str(taut_bin), "check", str(fpath)],
                 cwd=ROOT,
                 env=env,
                 stdout=subprocess.PIPE,

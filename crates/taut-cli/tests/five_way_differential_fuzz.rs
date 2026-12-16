@@ -130,11 +130,11 @@ fn check_nested_mvs() Int {
             r#"
 fn fuzz_{fi}(seed Int) Int {{
     var acc = seed.wrapping_add({k1})
-    var u UInt64 = ({u_const}u64).wrapping_add(seed as UInt64)
+    var u UInt64 = ({u_const}u64).wrapping_add(wrapping {{ seed as UInt64 }})
     var i = 0
     while i < {iters} {{
-        let narrow = (acc as {cast_ty}) as Int
-        let ush = (u >> {sh}) as Int
+        let narrow = (wrapping {{ acc as {cast_ty} }}) as Int
+        let ush = wrapping {{ (u >> {sh}) as Int }}
         if (i & 1) == 0 {{
             acc = acc.wrapping_mul({k2}).wrapping_add(narrow ^ ush)
         }} else {{
@@ -226,11 +226,11 @@ fn five_way_differential_fuzz_mir_jit_llvm_kova_and_wasm32_v8() {
     let scalar_code = r#"
 fn fuzz_scalar_mix(a Int, b Int) Int {
     var acc = a.wrapping_add(12345)
-    var u UInt64 = (0x9000000000000003u64).wrapping_add(b as UInt64)
+    var u UInt64 = (0x9000000000000003u64).wrapping_add(wrapping { b as UInt64 })
     var i = 0
     while i < 8 {
-        let n1 = (acc as Int8) as Int
-        let n2 = (u >> 5) as Int
+        let n1 = (wrapping { acc as Int8 }) as Int
+        let n2 = wrapping { (u >> 5) as Int }
         if (i & 1) == 0 {
             acc = acc.wrapping_mul(31).wrapping_add(n1 ^ n2)
         } else {

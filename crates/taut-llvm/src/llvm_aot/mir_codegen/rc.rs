@@ -1120,6 +1120,7 @@ impl MirRcPlan {
         let borrowed_children =
             super::rc_passes::build_borrowed_children_map(mfn, reachable, opt, &val_ownership);
 
+        let single_trap_pred = super::opt_passes::compute_single_trap_preds(mfn, reachable);
         let mut spilled_owned_slots: BTreeMap<MirVal, String> = BTreeMap::new();
         let mut move_sites: BTreeSet<(ConsumeSite, MirVal)> = BTreeSet::new();
         let mut drops_after_inst: BTreeMap<(u32, usize), Vec<MirVal>> = BTreeMap::new();
@@ -1136,6 +1137,31 @@ impl MirRcPlan {
                 super::rc_passes::collect_effective_uses(v, &all_uses, &borrowed_children);
             let all_same_bb = eff_uses.iter().all(|&(ubb, _)| ubb == def_bb);
             if !all_same_bb {
+                // If `v` has a single consuming sink reached strictly through a pure
+                // single-predecessor trap-guard chain from `def_bb` (e.g. checked narrowing cast
+                // splitting `self.back = push(self.back, target as Int32)`), every non-aborting
+                // execution leaving `def_bb` executes `sink_site` exactly once -> move directly
+                // with 0 `rc_inc` and 0 spill slot!
+                let sinks = owning_sinks.get(&v).map(Vec::as_slice).unwrap_or(&[]);
+                if child_uses.is_empty()
+                    && eff_uses.len() == 1
+                    && sinks.len() == 1
+                    && let (sink_bb, sink_ii, sink_site) = sinks[0]
+                    && eff_uses[0] == (sink_bb, sink_ii)
+                    && sink_bb != def_bb
+                    && (matches!(
+                        sink_site,
+                        ConsumeSite::Inst(_, _, _) | ConsumeSite::TermReturn(_)
+                    ) || (matches!(sink_site, ConsumeSite::TermEdge(_, _, _))
+                        && id_to_bb.get(&sink_bb).is_some_and(|&sbi| {
+                            matches!(mfn.blocks[sbi].term, MirTerminator::Jump { .. })
+                        })))
+                    && super::opt_passes::single_trap_chain(&single_trap_pred, def_bb, sink_bb)
+                        .is_some()
+                {
+                    move_sites.insert((sink_site, v));
+                    continue;
+                }
                 // Cross-block FreshOwned SSA value (or borrowed child used cross-block): spill!
                 let sname = format!("__mir_own_{}", v.0);
                 spilled_owned_slots.insert(v, sname.clone());

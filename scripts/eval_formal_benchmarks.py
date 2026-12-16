@@ -101,7 +101,7 @@ def run_task(
 
     with tempfile.TemporaryDirectory(prefix=f"taut_eval_{task['id']}_") as td:
         proof_dir = Path(td) / "proofs"
-        cmd = [str(taut_bin), "check", "--strict-overflow", str(fpath)]
+        cmd = [str(taut_bin), "check", str(fpath)]
         if audit_kernels and task["expected"] == "SAFE":
             cmd.extend(["--emit-proofs", str(proof_dir)])
 

@@ -113,7 +113,7 @@ fn assert_prod_three_way_parity(src: &str, entry: &str, args: &[i64], expected: 
 fn prod_three_way_control_flow_loops_casts_and_early_return() {
     let src = r#"
 pub pure fn clamp_u8(x Int) Int {
-    let w = (x as UInt8) as Int
+    let w = (wrapping { x as UInt8 }) as Int
     if w > 100 {
         return 100
     }

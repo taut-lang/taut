@@ -1179,7 +1179,7 @@ fn cross_gpu_link_bundle_uses_strictly_relative_paths_and_copies_local_headers()
                             shim_c_path.to_str().unwrap(),
                         ]);
                         if is_win {
-                            cmd.arg("-lws2_32");
+                            cmd.args(["-lws2_32", "-lbcrypt"]);
                         } else {
                             cmd.args(["-lm", "-ldl", "-lpthread", "-lrt"]);
                         }
@@ -1223,6 +1223,7 @@ fn cross_gpu_link_bundle_uses_strictly_relative_paths_and_copies_local_headers()
                                 tmp_dir.join("sched_win_rt.c").to_str().unwrap(),
                                 helper_c.to_str().unwrap(),
                                 "-lws2_32",
+                                "-lbcrypt",
                                 "-o",
                                 linked_sched.to_str().unwrap(),
                             ])
