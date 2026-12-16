@@ -184,6 +184,93 @@ impl CheckerCtx {
             if is_io {
                 if let Some(en) = lam_eff_param_names.get(i) {
                     lam_mut.insert(en.clone());
+                    // Snapshot entry state `old__{en}` (and record fields) before body mutates `en`.
+                    if let Some(pty) = lam_vars.get(en).cloned() {
+                        let old_k = format!("old__{}", en);
+                        self.fn_state.cur_used_idents.insert(old_k.clone());
+                        if self.is_repr_int_ty(&pty) {
+                            let cur_abs = lam_env.get_int(en);
+                            lam_env.set_int(old_k.clone(), cur_abs);
+                            lam_env.diffs.insert((en.clone(), old_k.clone()), 0);
+                            lam_env.diffs.insert((old_k.clone(), en.clone()), 0);
+                            lam_env.add_linear_var_eq(&old_k, en);
+                            lam_smt_vars.insert(old_k.clone());
+                            lam_premises.push((
+                                Expr::new(
+                                    ExprKind::Binary {
+                                        op: BinOp::Eq,
+                                        left: Box::new(Expr::new(
+                                            ExprKind::Ident(old_k.clone()),
+                                            p.span,
+                                        )),
+                                        right: Box::new(Expr::new(
+                                            ExprKind::Ident(en.clone()),
+                                            p.span,
+                                        )),
+                                    },
+                                    p.span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                            self.propagate_int_var_kind(&old_k, en, Some(&pty));
+                        } else if let Some(fsort) = self.float_sort_of_ty(&pty) {
+                            if let Some((lo, hi)) = lam_env.floats.get(en).copied() {
+                                lam_env.set_float(old_k.clone(), lo, hi);
+                            }
+                            self.fn_state.cur_float_sorts.insert(old_k.clone(), fsort);
+                            lam_premises.push((
+                                Self::make_bind_eq(
+                                    old_k,
+                                    Expr::new(ExprKind::Ident(en.clone()), p.span),
+                                    p.span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                        } else if self.is_bool_ty(&pty) {
+                            self.fn_state.cur_bool_vars.insert(old_k.clone());
+                            lam_premises.push((
+                                Self::make_bind_eq(
+                                    old_k,
+                                    Expr::new(ExprKind::Ident(en.clone()), p.span),
+                                    p.span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                        } else if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(&pty)
+                            && let Some(rec) = self.defs.records.get(&rname).cloned()
+                        {
+                            for fld in &rec.fields {
+                                if self.is_int_type_name(&fld.ty.display_name()) {
+                                    let fk = format!("{}.{}", en, fld.name);
+                                    let ok = format!("old__{}__{}", en, fld.name);
+                                    self.fn_state.cur_used_idents.insert(ok.clone());
+                                    let cur_abs = lam_env.get_int(&fk);
+                                    lam_env.set_int(ok.clone(), cur_abs);
+                                    lam_env.diffs.insert((fk.clone(), ok.clone()), 0);
+                                    lam_env.diffs.insert((ok.clone(), fk.clone()), 0);
+                                    lam_env.add_linear_var_eq(&ok, &fk);
+                                    lam_smt_vars.insert(ok.clone());
+                                    lam_premises.push((
+                                        Expr::new(
+                                            ExprKind::Binary {
+                                                op: BinOp::Eq,
+                                                left: Box::new(Expr::new(
+                                                    ExprKind::Ident(ok),
+                                                    p.span,
+                                                )),
+                                                right: Box::new(Expr::new(
+                                                    ExprKind::Ident(fk),
+                                                    p.span,
+                                                )),
+                                            },
+                                            p.span,
+                                        ),
+                                        BTreeMap::new(),
+                                    ));
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
                 lam_mut.remove(&p.name);
@@ -216,39 +303,49 @@ impl CheckerCtx {
                 counterexample: BTreeMap::new(),
             });
         }
-        // Verify contract-bearing function type postconditions (`ensures`) on lambda result (`E0504`).
-        if !renamed_lam_enss.is_empty() && !lam_saw_return {
+        // Verify contract-bearing function type postconditions (`ensures`) on lambda fallthrough/tail (`E0504`).
+        let tail_res_expr = match &body.kind {
+            ExprKind::Block(blk) => blk.tail.as_deref(),
+            _ => Some(body),
+        };
+        let body_diverges = matches!(&body.kind, ExprKind::Block(blk) if block_always_diverges(blk));
+        if !renamed_lam_enss.is_empty()
+            && !body_diverges
+            && (!lam_saw_return || tail_res_expr.is_some())
+        {
             let mut post_env = lam_env.clone();
             let mut post_smt_vars = lam_smt_vars.clone();
             let mut post_premises = lam_premises.clone();
-            let resolved_body = self.replace_call_ret_syms(body);
-            let abs = post_env.eval_abs_int(&resolved_body, None);
-            if abs.interval != Interval::TOP {
-                post_env.set_int("result", abs);
-            }
-            if let Some((flo, fhi)) = post_env.eval_abs_float(&resolved_body, None) {
-                post_env.set_float("result", flo, fhi);
-            }
             if let Some(ref rt) = effective_ret {
                 self.assume_type_facts("result", rt, &mut post_env, &mut post_smt_vars, &mut post_premises);
             }
-            let eq_res = Expr {
-                kind: ExprKind::Binary {
-                    op: BinOp::Eq,
-                    left: Box::new(Expr {
-                        kind: ExprKind::Ident("result".into()),
-                        span: body.span,
-                        id: Default::default(),
-                    }),
-                    right: Box::new(resolved_body),
-                },
-                span: body.span,
-                id: Default::default(),
-            };
-            post_env.assume_expr(&eq_res, None);
-            post_env.assume_float_expr(&eq_res, None);
-            if self.expr_smt_encodable(&eq_res) {
-                post_premises.push((eq_res, BTreeMap::new()));
+            if let Some(texpr) = tail_res_expr {
+                let resolved_body = self.replace_call_ret_syms(texpr);
+                let abs = post_env.eval_abs_int(&resolved_body, None);
+                if abs.interval != Interval::TOP {
+                    post_env.set_int("result", abs);
+                }
+                if let Some((flo, fhi)) = post_env.eval_abs_float(&resolved_body, None) {
+                    post_env.set_float("result", flo, fhi);
+                }
+                let eq_res = Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Ident("result".into()),
+                            span: texpr.span,
+                            id: Default::default(),
+                        }),
+                        right: Box::new(resolved_body),
+                    },
+                    span: texpr.span,
+                    id: Default::default(),
+                };
+                post_env.assume_expr(&eq_res, None);
+                post_env.assume_float_expr(&eq_res, None);
+                if self.expr_smt_encodable(&eq_res) {
+                    post_premises.push((eq_res, BTreeMap::new()));
+                }
             }
             for ens in &renamed_lam_enss {
                 self.check_predicate_obligation(

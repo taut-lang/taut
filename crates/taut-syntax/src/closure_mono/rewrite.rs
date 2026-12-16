@@ -1,6 +1,15 @@
 use super::*;
 use crate::node_id::NodeId;
 
+/// Maps an immutable local lambda binding name to `(lambda_expr, captured_idents, capture_types_at_def)`.
+pub(super) type LocalLambdaMap =
+    BTreeMap<String, (Expr, BTreeSet<String>, BTreeMap<String, TypeExpr>)>;
+
+fn invalidate_lambdas_for_ident(local_lambdas: &mut LocalLambdaMap, ident: &str) {
+    local_lambdas.remove(ident);
+    local_lambdas.retain(|_, (_, caps, _)| !caps.contains(ident));
+}
+
 pub(super) struct ClosureMonoCtx {
     pub aliases: BTreeMap<String, TypeAliasDecl>,
     pub fn_decls: BTreeMap<String, FnDecl>,
@@ -178,11 +187,15 @@ impl ClosureMonoCtx {
         &mut self,
         blk: &mut Block,
         locals: &mut BTreeMap<String, TypeExpr>,
-        local_lambdas: &mut BTreeMap<String, (Expr, BTreeSet<String>)>,
+        local_lambdas: &mut LocalLambdaMap,
     ) -> bool {
         let mut changed = false;
         let saved_locals = locals.clone();
-        let saved_lams = local_lambdas.clone();
+        let mut saved_lams = local_lambdas.clone();
+        // Record outer variables mutated anywhere inside this block so outer stored lambdas
+        // capturing them are invalidated even after this nested block exits.
+        let mut blk_mutated = BTreeSet::new();
+        collect_mutated_idents_block(blk, &BTreeSet::new(), &self.fn_inout_params, &mut blk_mutated);
         let mut candidate_dead_lam_lets: Vec<(usize, String)> = Vec::new();
         for (idx, stmt) in blk.stmts.iter_mut().enumerate() {
             match stmt {
@@ -200,15 +213,21 @@ impl ClosureMonoCtx {
                         .clone()
                         .unwrap_or_else(|| self.infer_expr_ty(value, locals));
                     if name != "_" {
+                        // Any prior stored lambda capturing `name` is invalidated because `name`
+                        // is now shadowed by a new binding in this scope!
+                        invalidate_lambdas_for_ident(local_lambdas, name);
                         locals.insert(name.clone(), vty);
                         if !*is_mut && matches!(value.kind, ExprKind::Lambda { .. }) {
                             let mut caps = BTreeSet::new();
                             collect_free_idents_expr(value, &BTreeSet::new(), &mut caps);
-                            caps.retain(|c| locals.contains_key(c));
-                            local_lambdas.insert(name.clone(), (value.clone(), caps));
+                            let mut cap_tys = BTreeMap::new();
+                            for c in &caps {
+                                if let Some(ct) = locals.get(c) {
+                                    cap_tys.insert(c.clone(), ct.clone());
+                                }
+                            }
+                            local_lambdas.insert(name.clone(), (value.clone(), caps, cap_tys));
                             candidate_dead_lam_lets.push((idx, name.clone()));
-                        } else {
-                            local_lambdas.remove(name);
                         }
                     }
                 }
@@ -227,6 +246,7 @@ impl ClosureMonoCtx {
                     };
                     for (i, n) in names.iter().enumerate() {
                         if n != "_" {
+                            invalidate_lambdas_for_ident(local_lambdas, n);
                             locals.insert(
                                 n.clone(),
                                 elem_tys
@@ -234,7 +254,6 @@ impl ClosureMonoCtx {
                                     .cloned()
                                     .unwrap_or_else(|| named_ty("Any", value.span)),
                             );
-                            local_lambdas.remove(n);
                         }
                     }
                 }
@@ -250,13 +269,13 @@ impl ClosureMonoCtx {
                     };
                     for (fname, bname, fsp) in fields {
                         if bname != "_" {
+                            invalidate_lambdas_for_ident(local_lambdas, bname);
                             let fty = rname
                                 .and_then(|rn| self.record_fields.get(rn))
                                 .and_then(|fs| fs.get(fname))
                                 .cloned()
                                 .unwrap_or_else(|| named_ty("Any", *fsp));
                             locals.insert(bname.clone(), fty);
-                            local_lambdas.remove(bname);
                         }
                     }
                 }
@@ -268,9 +287,7 @@ impl ClosureMonoCtx {
                         changed = true;
                     }
                     if let Some(root) = root_ident_of_lvalue(target) {
-                        let root_s = root.to_string();
-                        local_lambdas.remove(&root_s);
-                        local_lambdas.retain(|_, (_, caps)| !caps.contains(&root_s));
+                        invalidate_lambdas_for_ident(local_lambdas, root);
                     }
                 }
                 Stmt::Return { value: Some(v), .. } => {
@@ -289,6 +306,12 @@ impl ClosureMonoCtx {
                     }
                 }
                 Stmt::While { cond, body, .. } => {
+                    let mut loop_muts = BTreeSet::new();
+                    collect_mutated_idents_expr(cond, &BTreeSet::new(), &self.fn_inout_params, &mut loop_muts);
+                    collect_mutated_idents_block(body, &BTreeSet::new(), &self.fn_inout_params, &mut loop_muts);
+                    for m in &loop_muts {
+                        invalidate_lambdas_for_ident(local_lambdas, m);
+                    }
                     if self.rewrite_expr(cond, locals, local_lambdas) {
                         changed = true;
                     }
@@ -312,6 +335,11 @@ impl ClosureMonoCtx {
                     {
                         changed = true;
                     }
+                    let mut loop_muts = BTreeSet::new();
+                    collect_mutated_idents_block(body, &BTreeSet::new(), &self.fn_inout_params, &mut loop_muts);
+                    for m in &loop_muts {
+                        invalidate_lambdas_for_ident(local_lambdas, m);
+                    }
                     let mut inner_locals = locals.clone();
                     let mut inner_lams = local_lambdas.clone();
                     match binding {
@@ -326,14 +354,14 @@ impl ClosureMonoCtx {
                                 TypeExpr::Array { elem, .. } => *elem,
                                 _ => named_ty("Int", *span),
                             };
+                            invalidate_lambdas_for_ident(&mut inner_lams, n);
                             inner_locals.insert(n.clone(), ety);
-                            inner_lams.remove(n);
                         }
                         ForBinding::Tuple(ns) => {
                             for n in ns {
                                 if n != "_" {
+                                    invalidate_lambdas_for_ident(&mut inner_lams, n);
                                     inner_locals.insert(n.clone(), named_ty("Any", *span));
-                                    inner_lams.remove(n);
                                 }
                             }
                         }
@@ -381,6 +409,9 @@ impl ClosureMonoCtx {
                 });
             }
         }
+        for m in &blk_mutated {
+            invalidate_lambdas_for_ident(&mut saved_lams, m);
+        }
         *locals = saved_locals;
         *local_lambdas = saved_lams;
         changed
@@ -390,7 +421,7 @@ impl ClosureMonoCtx {
         &mut self,
         expr: &mut Expr,
         locals: &mut BTreeMap<String, TypeExpr>,
-        local_lambdas: &mut BTreeMap<String, (Expr, BTreeSet<String>)>,
+        local_lambdas: &mut LocalLambdaMap,
     ) -> bool {
         let mut changed = false;
         let sp = expr.span;
@@ -404,16 +435,44 @@ impl ClosureMonoCtx {
                         changed = true;
                     }
                 }
+                let mut call_muts = BTreeSet::new();
+                if let ExprKind::Ident(cname) = &callee.kind
+                    && let Some(io_idxs) = self.fn_inout_params.get(cname)
+                {
+                    for &idx in io_idxs {
+                        if let Some(a) = args.get(idx)
+                            && let Some(root) = root_ident_of_lvalue(&a.value)
+                        {
+                            call_muts.insert(root.to_string());
+                        }
+                    }
+                }
+                if let ExprKind::Field { target, .. } = &callee.kind
+                    && let Some(root) = root_ident_of_lvalue(target)
+                {
+                    // Conservatively treat any method call on a local receiver (including
+                    // user-defined `inout self` methods) as potentially mutating `target`.
+                    call_muts.insert(root.to_string());
+                }
                 if let ExprKind::Ident(cname) = &callee.kind
                     && let Some(slots) = self.hof_slots.get(cname).cloned()
                     && let Some(hof_decl) = self.fn_decls.get(cname).cloned()
                     && args.len() == hof_decl.params.len()
                     && args.iter().all(|a| a.name.is_none())
-                    && let Some(rewritten) =
+                    && let Some((rewritten, spec_muts)) =
                         self.try_specialize_call(&hof_decl, &slots, args, locals, local_lambdas, sp)
                 {
+                    for m in &call_muts {
+                        invalidate_lambdas_for_ident(local_lambdas, m);
+                    }
+                    for m in &spec_muts {
+                        invalidate_lambdas_for_ident(local_lambdas, m);
+                    }
                     *expr = rewritten;
                     return true;
+                }
+                for m in &call_muts {
+                    invalidate_lambdas_for_ident(local_lambdas, m);
                 }
             }
             ExprKind::Binary { left, right, .. } => {
@@ -461,13 +520,18 @@ impl ClosureMonoCtx {
                 else_branch,
             } => {
                 changed |= self.rewrite_expr(cond, locals, local_lambdas);
+                let pre_lams = local_lambdas.clone();
                 changed |= self.rewrite_block(then_block, locals, local_lambdas);
                 if let Some(eb) = else_branch {
-                    changed |= self.rewrite_expr(eb, locals, local_lambdas);
+                    let mut else_lams = pre_lams;
+                    changed |= self.rewrite_expr(eb, locals, &mut else_lams);
+                    // Retain only lambdas valid across BOTH branches.
+                    local_lambdas.retain(|k, _| else_lams.contains_key(k));
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
                 changed |= self.rewrite_expr(scrutinee, locals, local_lambdas);
+                let mut match_muts = BTreeSet::new();
                 for arm in arms {
                     let mut arm_locals = locals.clone();
                     let mut arm_lams = local_lambdas.clone();
@@ -475,14 +539,18 @@ impl ClosureMonoCtx {
                     for p in &arm.patterns {
                         collect_pattern_binds(p, &mut binds);
                     }
-                    for b in binds {
+                    for b in &binds {
+                        invalidate_lambdas_for_ident(&mut arm_lams, b);
                         arm_locals.insert(b.clone(), named_ty("Any", arm.span));
-                        arm_lams.remove(&b);
                     }
                     if let Some(g) = &mut arm.guard {
                         changed |= self.rewrite_expr(g, &mut arm_locals, &mut arm_lams);
                     }
+                    collect_mutated_idents_expr(&arm.body, &binds, &self.fn_inout_params, &mut match_muts);
                     changed |= self.rewrite_expr(&mut arm.body, &mut arm_locals, &mut arm_lams);
+                }
+                for m in &match_muts {
+                    invalidate_lambdas_for_ident(local_lambdas, m);
                 }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
@@ -493,11 +561,11 @@ impl ClosureMonoCtx {
                 let mut inner_lams = local_lambdas.clone();
                 for p in params {
                     if p.name != "_" {
+                        invalidate_lambdas_for_ident(&mut inner_lams, &p.name);
                         inner_locals.insert(
                             p.name.clone(),
                             p.ty.clone().unwrap_or_else(|| named_ty("Any", p.span)),
                         );
-                        inner_lams.remove(&p.name);
                     }
                 }
                 changed |= self.rewrite_expr(body, &mut inner_locals, &mut inner_lams);
@@ -513,9 +581,9 @@ impl ClosureMonoCtx {
         slots: &BTreeSet<usize>,
         args: &[CallArg],
         locals: &BTreeMap<String, TypeExpr>,
-        local_lambdas: &BTreeMap<String, (Expr, BTreeSet<String>)>,
+        local_lambdas: &LocalLambdaMap,
         sp: Span,
-    ) -> Option<Expr> {
+    ) -> Option<(Expr, BTreeSet<String>)> {
         enum SlotTarget {
             NamedFn(String),
             LiftedLambda {
@@ -524,18 +592,19 @@ impl ClosureMonoCtx {
             },
         }
 
-        let mut resolved_args: BTreeMap<usize, Expr> = BTreeMap::new();
+        let mut resolved_args: BTreeMap<usize, (Expr, Option<BTreeMap<String, TypeExpr>>)> =
+            BTreeMap::new();
         for &slot_idx in slots {
             let arg_expr = &args[slot_idx].value;
             match &arg_expr.kind {
                 ExprKind::Lambda { .. } => {
-                    resolved_args.insert(slot_idx, arg_expr.clone());
+                    resolved_args.insert(slot_idx, (arg_expr.clone(), None));
                 }
                 ExprKind::Ident(s) => {
-                    if let Some((lam_expr, _)) = local_lambdas.get(s) {
-                        resolved_args.insert(slot_idx, lam_expr.clone());
+                    if let Some((lam_expr, _, def_cap_tys)) = local_lambdas.get(s) {
+                        resolved_args.insert(slot_idx, (lam_expr.clone(), Some(def_cap_tys.clone())));
                     } else if !locals.contains_key(s) && self.fn_decls.contains_key(s) {
-                        resolved_args.insert(slot_idx, arg_expr.clone());
+                        resolved_args.insert(slot_idx, (arg_expr.clone(), None));
                     } else {
                         return None;
                     }
@@ -556,7 +625,7 @@ impl ClosureMonoCtx {
         let mut extra_caller_args: Vec<CallArg> = Vec::new();
         let mut cap_map: BTreeMap<String, (String, bool, TypeExpr)> = BTreeMap::new();
 
-        for (&slot_idx, arg_expr) in &resolved_args {
+        for (&slot_idx, (arg_expr, def_cap_tys)) in &resolved_args {
             match &arg_expr.kind {
                 ExprKind::Ident(target_fn) => {
                     slot_targets.insert(slot_idx, SlotTarget::NamedFn(target_fn.clone()));
@@ -578,7 +647,11 @@ impl ClosureMonoCtx {
                     collect_free_idents_expr(lam_body, &lam_bound, &mut free_idents);
                     let cap_names: Vec<String> = free_idents
                         .into_iter()
-                        .filter(|id| locals.contains_key(id))
+                        .filter(|id| {
+                            def_cap_tys
+                                .as_ref()
+                                .map_or_else(|| locals.contains_key(id), |m| m.contains_key(id))
+                        })
                         .collect();
                     let mut mutated_idents = BTreeSet::new();
                     collect_mutated_idents_expr(
@@ -594,9 +667,10 @@ impl ClosureMonoCtx {
                     let mut lifted_params = Vec::new();
                     let mut slot_caps = Vec::new();
                     for cname in cap_names {
-                        let cty = locals
-                            .get(&cname)
-                            .cloned()
+                        let cty = def_cap_tys
+                            .as_ref()
+                            .and_then(|m| m.get(&cname).cloned())
+                            .or_else(|| locals.get(&cname).cloned())
                             .unwrap_or_else(|| named_ty("Any", sp));
                         let is_mut = mutated_idents.contains(&cname);
                         let hof_cap_name = if let Some((existing_hof_name, existing_mut, _)) =
@@ -755,10 +829,14 @@ impl ClosureMonoCtx {
         new_caller_args.extend(extra_caller_args);
 
         let mut spec_body = hof_decl.body.clone();
+        let removed_slot_params: BTreeMap<usize, String> = slots
+            .iter()
+            .map(|&idx| (idx, hof_decl.params[idx].name.clone()))
+            .collect();
         let rw = HofBodyRewriter {
             orig_hof_name: &hof_decl.name,
             spec_hof_name: &spec_name,
-            removed_slots: slots,
+            removed_slot_params: &removed_slot_params,
             cap_hof_names: &all_cap_hof_names,
         };
         rw.rewrite_block(&mut spec_body, &param_rewrites);
@@ -818,25 +896,33 @@ impl ClosureMonoCtx {
         self.generated_fns.push(spec_fn);
         self.specialized_hofs.insert(hof_decl.name.clone());
 
-        Some(Expr {
-            kind: ExprKind::Call {
-                callee: Box::new(Expr {
-                    kind: ExprKind::Ident(spec_name),
-                    span: sp,
-                    id: NodeId::DUMMY,
-                }),
-                args: new_caller_args,
+        let spec_muts: BTreeSet<String> = cap_map
+            .iter()
+            .filter(|(_, (_, is_mut, _))| *is_mut)
+            .map(|(cname, _)| cname.clone())
+            .collect();
+        Some((
+            Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(Expr {
+                        kind: ExprKind::Ident(spec_name),
+                        span: sp,
+                        id: NodeId::DUMMY,
+                    }),
+                    args: new_caller_args,
+                },
+                span: sp,
+                id: NodeId::DUMMY,
             },
-            span: sp,
-            id: NodeId::DUMMY,
-        })
+            spec_muts,
+        ))
     }
 }
 
 struct HofBodyRewriter<'a> {
     orig_hof_name: &'a str,
     spec_hof_name: &'a str,
-    removed_slots: &'a BTreeSet<usize>,
+    removed_slot_params: &'a BTreeMap<usize, String>,
     cap_hof_names: &'a [String],
 }
 
@@ -945,9 +1031,14 @@ impl<'a> HofBodyRewriter<'a> {
                         return;
                     }
                     if cname == self.orig_hof_name
-                        && self.removed_slots.iter().all(|&idx| {
+                        && self.removed_slot_params.iter().all(|(&idx, orig_pname)| {
                             args.get(idx).is_some_and(|a| {
-                                matches!(&a.value.kind, ExprKind::Ident(id) if active.contains_key(id))
+                                a.name.is_none()
+                                    && matches!(
+                                        &a.value.kind,
+                                        ExprKind::Ident(id)
+                                            if id == orig_pname && active.contains_key(id)
+                                    )
                             })
                         })
                     {
@@ -956,7 +1047,7 @@ impl<'a> HofBodyRewriter<'a> {
                         expr.id = NodeId::DUMMY;
                         let mut new_args = Vec::new();
                         for (i, a) in args.iter().enumerate() {
-                            if !self.removed_slots.contains(&i) {
+                            if !self.removed_slot_params.contains_key(&i) {
                                 new_args.push(a.clone());
                             }
                         }

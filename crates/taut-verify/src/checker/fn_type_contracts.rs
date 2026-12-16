@@ -66,6 +66,24 @@ impl CheckerCtx {
                         counterexample: BTreeMap::new(),
                     });
                 }
+                for i in 0..act_params.len() {
+                    let exp_io = exp_c.param_inout.get(i).copied().unwrap_or(false);
+                    let act_io = ac
+                        .and_then(|c| c.param_inout.get(i).copied())
+                        .unwrap_or(false);
+                    if exp_io != act_io {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0205".into(),
+                            message: format!(
+                                "`inout` mismatch for {} passing `{}`: parameter {} expected `inout={}`, found `inout={}`",
+                                context_label, name, i, exp_io, act_io
+                            ),
+                            span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
                 let act_names: Vec<String> = (0..act_params.len())
                     .map(|i| {
                         ac.and_then(|c| c.param_names.get(i).and_then(|n| n.clone()))
@@ -126,9 +144,11 @@ impl CheckerCtx {
         }
         let act_params: Vec<TypeExpr> = fdecl.params.iter().map(|p| p.ty.clone()).collect();
         let act_names: Vec<String> = fdecl.params.iter().map(|p| p.name.clone()).collect();
-        // Also pull pure body tail expression when `fdecl` is a non-recursive pure fn so
-        // `pure fn inc(x Int) Int { x + 1 }` satisfies `ensures result >= 0` under `requires x >= 0`!
-        let pure_body = if act_is_pure && !self.defs.recursive_sccs.contains_key(name) {
+        // Also pull pure body tail expression when `fdecl` is a non-recursive pure fn with no `inout` params
+        // so `pure fn inc(x Int) Int { x + 1 }` satisfies `ensures result >= 0` under `requires x >= 0`!
+        let has_inout = fdecl.params.iter().any(|p| p.is_inout);
+        let pure_body = if act_is_pure && !has_inout && !self.defs.recursive_sccs.contains_key(name)
+        {
             self.defs
                 .pure_fns
                 .get(name)
@@ -204,6 +224,7 @@ impl CheckerCtx {
         }
 
         // Build verification environment assuming `exp_params` types and `renamed_exp_reqs`.
+        let pre_kinds = self.snapshot_lexical_kind_maps();
         let mut env = L0Env {
             pure_fns: self.defs.pure_fns.clone(),
             pure_fn_overloads: self.defs.pure_fn_overloads.clone(),
@@ -241,12 +262,64 @@ impl CheckerCtx {
             );
         }
 
-        // 3. Covariant postconditions: `exp_requires ∧ act_ensures (∧ result == pure_body) ==> exp_ensures` (`E0504`).
+        // 3. Covariant postconditions: `pre_state(exp_requires) ∧ act_ensures (∧ result == pure_body) ==> exp_ensures` (`E0504`).
+        //    CRITICAL SOUNDNESS: for any `inout` parameter `p`, pre-state facts MUST be separated
+        //    from post-state `p` (rewritten to `old(p)` / havoced in post-state) so an `inout`
+        //    implementation cannot inherit `requires p >= 0` onto its mutated post-state `p`!
         if !renamed_exp_enss.is_empty() {
+            let inout_names: BTreeSet<String> = act_names
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| exp_c.param_inout.get(*i).copied().unwrap_or(false))
+                .map(|(_, n)| n.clone())
+                .collect();
+            let (mut post_env, mut post_smt_vars, mut post_premises) = if inout_names.is_empty() {
+                (env, smt_int_vars, smt_premises)
+            } else {
+                let mut pe = L0Env {
+                    pure_fns: self.defs.pure_fns.clone(),
+                    pure_fn_overloads: self.defs.pure_fn_overloads.clone(),
+                    type_aliases: self.defs.type_aliases.clone(),
+                    overridden_distinct_ctors: self.defs.overridden_distinct_ctors.clone(),
+                    ..Default::default()
+                };
+                let mut pvars = BTreeSet::new();
+                let mut pprems = Vec::new();
+                for (i, ep) in exp_params.iter().enumerate() {
+                    if let Some(pname) = act_names.get(i) {
+                        // Post-state type facts (no pre-state `requires` value constraints on `inout` params!)
+                        self.assume_type_facts(pname, ep, &mut pe, &mut pvars, &mut pprems);
+                        if inout_names.contains(pname) {
+                            let old_k = format!("old__{}", pname);
+                            self.assume_type_facts(&old_k, ep, &mut pe, &mut pvars, &mut pprems);
+                            if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(ep)
+                                && let Some(rec) = self.defs.records.get(&rname).cloned()
+                            {
+                                for fld in &rec.fields {
+                                    let ok = format!("old__{}__{}", pname, fld.name);
+                                    self.assume_type_facts(&ok, &fld.ty, &mut pe, &mut pvars, &mut pprems);
+                                }
+                            }
+                        }
+                    }
+                }
+                for req in &renamed_exp_reqs {
+                    let pre_req = Self::wrap_inout_idents_with_old(req, &inout_names);
+                    pe.assume_expr(&pre_req, None);
+                    pe.assume_float_expr(&pre_req, None);
+                    if self.expr_smt_encodable(&pre_req) {
+                        pprems.push((pre_req, BTreeMap::new()));
+                    }
+                }
+                (pe, pvars, pprems)
+            };
+
             if let Some(rt) = act_ret.or(exp_ret) {
-                self.assume_type_facts("result", rt, &mut env, &mut smt_int_vars, &mut smt_premises);
+                self.assume_type_facts("result", rt, &mut post_env, &mut post_smt_vars, &mut post_premises);
             }
-            if let Some(body_expr) = pure_tail_body {
+            if inout_names.is_empty()
+                && let Some(body_expr) = pure_tail_body
+            {
                 let eq_expr = Expr {
                     kind: ExprKind::Binary {
                         op: BinOp::Eq,
@@ -260,36 +333,141 @@ impl CheckerCtx {
                     span,
                     id: Default::default(),
                 };
-                let abs = env.eval_abs_int(body_expr, None);
+                let abs = post_env.eval_abs_int(body_expr, None);
                 if abs.interval != Interval::TOP {
-                    env.set_int("result", abs);
+                    post_env.set_int("result", abs);
                 }
-                env.assume_expr(&eq_expr, None);
-                env.assume_float_expr(&eq_expr, None);
+                post_env.assume_expr(&eq_expr, None);
+                post_env.assume_float_expr(&eq_expr, None);
                 if self.expr_smt_encodable(&eq_expr) {
-                    smt_premises.push((eq_expr, BTreeMap::new()));
+                    post_premises.push((eq_expr, BTreeMap::new()));
                 }
             }
             for ens in act_enss {
-                env.assume_expr(ens, None);
-                env.assume_float_expr(ens, None);
+                post_env.assume_expr(ens, None);
+                post_env.assume_float_expr(ens, None);
                 if self.expr_smt_encodable(ens) {
-                    smt_premises.push((ens.clone(), BTreeMap::new()));
+                    post_premises.push((ens.clone(), BTreeMap::new()));
                 }
             }
             for exp_ens in &renamed_exp_enss {
                 self.check_predicate_obligation(
                     exp_ens,
                     None,
-                    &mut env,
-                    &mut smt_int_vars,
-                    &mut smt_premises,
+                    &mut post_env,
+                    &mut post_smt_vars,
+                    &mut post_premises,
                     &format!("Liskov postcondition covariance for {}", context_label),
                     "E0504",
                     "E0504",
                     span,
                 );
             }
+        }
+        self.restore_lexical_kind_maps(pre_kinds, false);
+    }
+
+    /// Rewrites pre-state occurrences of `inout` parameter identifiers (and their direct field
+    /// accesses `p.f`) into `ExprKind::Old(...)` so pre-state `requires` never pollutes post-state.
+    fn wrap_inout_idents_with_old(expr: &Expr, inout_names: &BTreeSet<String>) -> Expr {
+        let sp = expr.span;
+        let kind = match &expr.kind {
+            ExprKind::Old(_) => return expr.clone(),
+            ExprKind::Ident(s) if inout_names.contains(s) => ExprKind::Old(Box::new(expr.clone())),
+            ExprKind::Field { target, field }
+                if matches!(&target.kind, ExprKind::Ident(s) if inout_names.contains(s)) =>
+            {
+                let _ = field;
+                ExprKind::Old(Box::new(expr.clone()))
+            }
+            ExprKind::Field { target, field } => ExprKind::Field {
+                target: Box::new(Self::wrap_inout_idents_with_old(target, inout_names)),
+                field: field.clone(),
+            },
+            ExprKind::Binary { op, left, right } => ExprKind::Binary {
+                op: *op,
+                left: Box::new(Self::wrap_inout_idents_with_old(left, inout_names)),
+                right: Box::new(Self::wrap_inout_idents_with_old(right, inout_names)),
+            },
+            ExprKind::Unary { op, expr: e } => ExprKind::Unary {
+                op: *op,
+                expr: Box::new(Self::wrap_inout_idents_with_old(e, inout_names)),
+            },
+            ExprKind::Call { callee, args } => ExprKind::Call {
+                callee: Box::new(Self::wrap_inout_idents_with_old(callee, inout_names)),
+                args: args
+                    .iter()
+                    .map(|a| CallArg {
+                        name: a.name.clone(),
+                        value: Self::wrap_inout_idents_with_old(&a.value, inout_names),
+                    })
+                    .collect(),
+            },
+            ExprKind::Index { target, index } => ExprKind::Index {
+                target: Box::new(Self::wrap_inout_idents_with_old(target, inout_names)),
+                index: Box::new(Self::wrap_inout_idents_with_old(index, inout_names)),
+            },
+            ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
+                target: Box::new(Self::wrap_inout_idents_with_old(target, inout_names)),
+                index: *index,
+            },
+            ExprKind::Cast { expr: e, ty } => ExprKind::Cast {
+                expr: Box::new(Self::wrap_inout_idents_with_old(e, inout_names)),
+                ty: ty.clone(),
+            },
+            ExprKind::Tuple(es) => ExprKind::Tuple(
+                es.iter()
+                    .map(|e| Self::wrap_inout_idents_with_old(e, inout_names))
+                    .collect(),
+            ),
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => ExprKind::If {
+                cond: Box::new(Self::wrap_inout_idents_with_old(cond, inout_names)),
+                then_block: Block {
+                    stmts: then_block.stmts.clone(),
+                    tail: then_block
+                        .tail
+                        .as_deref()
+                        .map(|t| Box::new(Self::wrap_inout_idents_with_old(t, inout_names))),
+                    span: then_block.span,
+                },
+                else_branch: else_branch
+                    .as_deref()
+                    .map(|e| Box::new(Self::wrap_inout_idents_with_old(e, inout_names))),
+            },
+            ExprKind::Quantifier {
+                is_forall,
+                var,
+                var_ty,
+                triggers,
+                lo,
+                hi,
+                body,
+            } => {
+                let mut inner_io = inout_names.clone();
+                inner_io.remove(var);
+                ExprKind::Quantifier {
+                    is_forall: *is_forall,
+                    var: var.clone(),
+                    var_ty: var_ty.clone(),
+                    triggers: triggers
+                        .iter()
+                        .map(|t| Self::wrap_inout_idents_with_old(t, &inner_io))
+                        .collect(),
+                    lo: Box::new(Self::wrap_inout_idents_with_old(lo, inout_names)),
+                    hi: Box::new(Self::wrap_inout_idents_with_old(hi, inout_names)),
+                    body: Box::new(Self::wrap_inout_idents_with_old(body, &inner_io)),
+                }
+            }
+            other => other.clone(),
+        };
+        Expr {
+            kind,
+            span: sp,
+            id: expr.id,
         }
     }
 
@@ -508,20 +686,34 @@ impl CheckerCtx {
                 );
             }
         } else if !conv_fn.requires.is_empty() {
-            // Symbolic `Err(e)` payload from `?`: assume `arg_ty`'s invariants on a fresh binding.
-            let mut err_env = env.clone();
-            let mut err_smt_vars = smt_int_vars.clone();
-            let mut err_premises = smt_premises.clone();
+            // Symbolic `Err(e)` payload from `?`: verify `conv_fn.requires` in a COMPLETELY
+            // ISOLATED environment with a guaranteed-fresh symbolic variable so unrelated caller
+            // locals (e.g. a caller variable also named `val` or `e`) can NEVER pollute the proof!
+            let pre_kinds = self.snapshot_lexical_kind_maps();
+            let mut err_env = L0Env {
+                pure_fns: self.defs.pure_fns.clone(),
+                pure_fn_overloads: self.defs.pure_fn_overloads.clone(),
+                type_aliases: self.defs.type_aliases.clone(),
+                overridden_distinct_ctors: self.defs.overridden_distinct_ctors.clone(),
+                ..Default::default()
+            };
+            let mut err_smt_vars = BTreeSet::new();
+            let mut err_premises = Vec::new();
+            let fresh_err = self.fresh_internal_name("__try_err");
             self.assume_type_facts(
-                &pname,
+                &fresh_err,
                 arg_ty,
                 &mut err_env,
                 &mut err_smt_vars,
                 &mut err_premises,
             );
             for req in &conv_fn.requires {
+                let mut inst_req = req.clone();
+                if pname != fresh_err {
+                    rename_ident_in_expr(&mut inst_req, &pname, &fresh_err);
+                }
                 self.check_predicate_obligation(
-                    req,
+                    &inst_req,
                     None,
                     &mut err_env,
                     &mut err_smt_vars,
@@ -532,6 +724,7 @@ impl CheckerCtx {
                     span,
                 );
             }
+            self.restore_lexical_kind_maps(pre_kinds, false);
         }
     }
 }

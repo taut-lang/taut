@@ -257,3 +257,76 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn r1_closure_lexical_shadow_and_recursive_swap_runtime_parity() {
+    let dir = unique_tmp("r1_closures");
+    let cache = dir.join("cache");
+    let src_file = dir.join("r1_closures.taut");
+
+    let src = r#"
+pub fn apply(x Int, f fn(Int) Int) Int {
+    f(x)
+}
+
+pub fn test_shadowed() Int {
+    let cap = 1
+    let f = |x Int| x + cap
+    {
+        let cap = 999
+        apply(10, f) + (cap - cap)
+    }
+}
+
+pub fn ping_pong(n Int, f fn(Int) Int, g fn(Int) Int) Int {
+    if n <= 0 {
+        f(0)
+    } else {
+        ping_pong(n - 1, g, f)
+    }
+}
+
+pub fn repeat_apply(n Int, x Int, f fn(Int) Int) Int {
+    if n <= 0 {
+        x
+    } else {
+        repeat_apply(n - 1, f(x), f)
+    }
+}
+
+pub fn main() Int {
+    // 11 (lexical cap=1, NOT 1009!) + 200 (swapped g, NOT 10!) + 16 = 227
+    let a = test_shadowed()
+    let b = ping_pong(1, |x Int| x + 10, |x Int| x + 200)
+    let c = repeat_apply(3, 10, |v Int| v + 2)
+    print(a + b + c)
+    0
+}
+"#;
+    fs::write(&src_file, src).unwrap();
+
+    for backend in ["jit", "aot"] {
+        let out = run_taut(
+            &dir,
+            &cache,
+            &["run", "--backend", backend, src_file.to_str().unwrap()],
+        );
+        assert!(
+            out.status.success(),
+            "`taut run --backend {}` failed:\nstdout: {}\nstderr: {}",
+            backend,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        assert!(
+            stdout.lines().any(|l| l.trim() == "227"),
+            "backend `{}` produced wrong closure result (expected 227 = 11+200+16): stdout={:?} stderr={}",
+            backend,
+            stdout,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

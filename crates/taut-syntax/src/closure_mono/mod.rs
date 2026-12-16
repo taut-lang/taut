@@ -66,188 +66,417 @@ pub fn program_has_fn_params(program: &Program) -> bool {
 }
 
 /// Conservative static check: returns `true` iff `param_name` is invoked **at most once**
-/// and **at least once** (exactly once along every non-diverging path, never inside a loop)
-/// inside `f.body` and never escapes. Used by `taut-verify` linear-resource analysis for
-/// single-shot callbacks (`with_tx`, `apply_once`, etc.).
+/// and **at least once** (exactly once along every execution path — normal fallthrough,
+/// early `return`, `?` propagation, `&&`/`||` short-circuit, `if`/`match`, loops, and
+/// recursion) inside `f.body` and never escapes. Used by `taut-verify` linear-resource
+/// analysis for single-shot callbacks (`with_tx`, `apply_once`, etc.).
 pub fn is_fn_param_single_shot(f: &FnDecl, param_name: &str) -> bool {
+    let Some(param_idx) = f.params.iter().position(|p| p.name == param_name) else {
+        return false;
+    };
     let empty_hofs = BTreeMap::new();
-    if !is_param_non_escaping_block(&f.body, param_name, &f.name, &empty_hofs) {
+    // Never allow recursive self-forwarding for single-shot linear callbacks: recursion can
+    // execute `param_name` an unbounded number of times across frames.
+    if !is_param_non_escaping_block(
+        &f.body,
+        param_name,
+        param_idx,
+        &f.name,
+        &empty_hofs,
+        false,
+    ) {
         return false;
     }
-    count_param_calls_block(&f.body, param_name, 0) == Some(1)
+    let Some(flow) = count_param_calls_block(&f.body, param_name, &f.name, 0) else {
+        return false;
+    };
+    let fallthrough_ok = flow.fallthrough.is_none_or(|n| n == 1);
+    let early_ok = match flow.early_exit {
+        None => true,
+        Some(Some(1)) => true,
+        Some(_) => false,
+    };
+    let has_exit = flow.fallthrough.is_some() || flow.early_exit.is_some();
+    has_exit && fallthrough_ok && early_ok
 }
 
-fn count_param_calls_block(blk: &Block, param_name: &str, loop_depth: usize) -> Option<usize> {
-    let mut total = 0usize;
+/// Exact call-count flow summary for a single callback parameter across control-flow exits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CallFlow {
+    /// Exact invocation count along the normal fall-through path, or `None` if all paths diverge.
+    fallthrough: Option<usize>,
+    /// Exact invocation count along EVERY early-exit path (`return` or `?`) taken inside this node:
+    /// - `None`: no early exit can occur here.
+    /// - `Some(Some(k))`: every early exit from this node executed `param_name` exactly `k` times.
+    /// - `Some(None)`: conflicting/uncertain early-exit counts (fail closed).
+    early_exit: Option<Option<usize>>,
+}
+
+impl CallFlow {
+    const ZERO: Self = Self {
+        fallthrough: Some(0),
+        early_exit: None,
+    };
+
+    fn merge_early(a: Option<Option<usize>>, b: Option<Option<usize>>) -> Option<Option<usize>> {
+        match (a, b) {
+            (None, x) | (x, None) => x,
+            (Some(Some(x)), Some(Some(y))) if x == y => Some(Some(x)),
+            _ => Some(None),
+        }
+    }
+
+    fn shift_early(e: Option<Option<usize>>, delta: usize) -> Option<Option<usize>> {
+        e.map(|opt| opt.map(|k| k + delta))
+    }
+
+    /// Sequential composition `self ; next`.
+    fn seq(self, next: impl FnOnce() -> Option<Self>) -> Option<Self> {
+        let Some(n_a) = self.fallthrough else {
+            return Some(self);
+        };
+        let fb = next()?;
+        let merged_early = Self::merge_early(self.early_exit, Self::shift_early(fb.early_exit, n_a));
+        if matches!(merged_early, Some(None)) {
+            return None;
+        }
+        Some(Self {
+            fallthrough: fb.fallthrough.map(|n_b| n_a + n_b),
+            early_exit: merged_early,
+        })
+    }
+
+    /// Branch join `a | b` (e.g. `if`/`else`, `match` arms, short-circuit `&&`/`||`).
+    fn join(a: Self, b: Self) -> Option<Self> {
+        let fallthrough = match (a.fallthrough, b.fallthrough) {
+            (Some(x), Some(y)) if x == y => Some(x),
+            (Some(_), Some(_)) => return None,
+            (Some(x), None) | (None, Some(x)) => Some(x),
+            (None, None) => None,
+        };
+        let early_exit = Self::merge_early(a.early_exit, b.early_exit);
+        if matches!(early_exit, Some(None)) {
+            return None;
+        }
+        Some(Self {
+            fallthrough,
+            early_exit,
+        })
+    }
+
+    fn with_try_early_exit(self) -> Option<Self> {
+        let Some(n) = self.fallthrough else {
+            return Some(self);
+        };
+        let early_exit = Self::merge_early(self.early_exit, Some(Some(n)));
+        if matches!(early_exit, Some(None)) {
+            return None;
+        }
+        Some(Self {
+            fallthrough: Some(n),
+            early_exit,
+        })
+    }
+
+    fn into_return(self) -> Option<Self> {
+        let early_exit = match self.fallthrough {
+            Some(n) => Self::merge_early(self.early_exit, Some(Some(n))),
+            None => self.early_exit,
+        };
+        if matches!(early_exit, Some(None)) {
+            return None;
+        }
+        Some(Self {
+            fallthrough: None,
+            early_exit,
+        })
+    }
+}
+
+fn count_param_calls_block(
+    blk: &Block,
+    param_name: &str,
+    cur_fn_name: &str,
+    loop_depth: usize,
+) -> Option<CallFlow> {
+    let mut flow = CallFlow::ZERO;
     let mut shadowed = false;
     for stmt in &blk.stmts {
-        if shadowed {
+        if shadowed || flow.fallthrough.is_none() {
             break;
         }
         match stmt {
             Stmt::Let { name, value, .. } => {
-                total += count_param_calls_expr(value, param_name, loop_depth)?;
+                flow = flow.seq(|| count_param_calls_expr(value, param_name, cur_fn_name, loop_depth))?;
                 if name == param_name {
                     shadowed = true;
                 }
             }
             Stmt::LetTuple { names, value, .. } => {
-                total += count_param_calls_expr(value, param_name, loop_depth)?;
+                flow = flow.seq(|| count_param_calls_expr(value, param_name, cur_fn_name, loop_depth))?;
                 if names.iter().any(|n| n == param_name) {
                     shadowed = true;
                 }
             }
             Stmt::LetRecord { fields, value, .. } => {
-                total += count_param_calls_expr(value, param_name, loop_depth)?;
+                flow = flow.seq(|| count_param_calls_expr(value, param_name, cur_fn_name, loop_depth))?;
                 if fields.iter().any(|(_, b, _)| b == param_name) {
                     shadowed = true;
                 }
             }
             Stmt::Assign { target, value, .. } => {
-                total += count_param_calls_expr(target, param_name, loop_depth)?;
-                total += count_param_calls_expr(value, param_name, loop_depth)?;
+                flow = flow.seq(|| count_param_calls_expr(target, param_name, cur_fn_name, loop_depth))?;
+                flow = flow.seq(|| count_param_calls_expr(value, param_name, cur_fn_name, loop_depth))?;
             }
             Stmt::Expr { expr, .. } => {
-                total += count_param_calls_expr(expr, param_name, loop_depth)?;
+                flow = flow.seq(|| count_param_calls_expr(expr, param_name, cur_fn_name, loop_depth))?;
             }
             Stmt::Return { value, .. } => {
                 if let Some(v) = value {
-                    total += count_param_calls_expr(v, param_name, loop_depth)?;
+                    flow = flow.seq(|| count_param_calls_expr(v, param_name, cur_fn_name, loop_depth))?;
                 }
-                return Some(total);
+                flow = flow.into_return()?;
+                break;
+            }
+            Stmt::Break { value, .. } => {
+                if loop_depth == 0 {
+                    return None;
+                }
+                if let Some(v) = value {
+                    flow = flow.seq(|| count_param_calls_expr(v, param_name, cur_fn_name, loop_depth))?;
+                }
+                // Inside a loop (already verified 0 calls to `param_name`), break exits the loop.
+                flow.fallthrough = None;
+                break;
+            }
+            Stmt::Continue { .. } => {
+                if loop_depth == 0 {
+                    return None;
+                }
+                flow.fallthrough = None;
+                break;
             }
             Stmt::While { cond, body, .. } => {
-                total += count_param_calls_expr(cond, param_name, loop_depth + 1)?;
-                if count_param_calls_block(body, param_name, loop_depth + 1)? > 0 {
+                // Loop condition & body run 0..N times: ANY call to `param_name` fails closed,
+                // and any early-exit (`return`/`?`) inside the loop exits with pre-loop count.
+                let cf = count_param_calls_expr(cond, param_name, cur_fn_name, loop_depth + 1)?;
+                let bf = count_param_calls_block(body, param_name, cur_fn_name, loop_depth + 1)?;
+                if cf.fallthrough.unwrap_or(0) > 0 || bf.fallthrough.unwrap_or(0) > 0 {
                     return None;
                 }
+                let pre_n = flow.fallthrough.unwrap_or(0);
+                let loop_early = CallFlow::merge_early(cf.early_exit, bf.early_exit);
+                let merged_early =
+                    CallFlow::merge_early(flow.early_exit, CallFlow::shift_early(loop_early, pre_n));
+                if matches!(merged_early, Some(None)) {
+                    return None;
+                }
+                flow.early_exit = merged_early;
             }
-            Stmt::For { iter, step, body, .. } => {
-                total += count_param_calls_expr(iter, param_name, loop_depth)?;
+            Stmt::For {
+                binding,
+                iter,
+                step,
+                body,
+                ..
+            } => {
+                flow = flow.seq(|| count_param_calls_expr(iter, param_name, cur_fn_name, loop_depth))?;
                 if let Some(s) = step {
-                    total += count_param_calls_expr(s, param_name, loop_depth)?;
+                    flow = flow.seq(|| count_param_calls_expr(s, param_name, cur_fn_name, loop_depth))?;
                 }
-                if count_param_calls_block(body, param_name, loop_depth + 1)? > 0 {
+                let shadows = match binding {
+                    ForBinding::Ident(n) => n == param_name,
+                    ForBinding::Tuple(ns) => ns.iter().any(|n| n == param_name),
+                };
+                if !shadows {
+                    let bf = count_param_calls_block(body, param_name, cur_fn_name, loop_depth + 1)?;
+                    if bf.fallthrough.unwrap_or(0) > 0 {
+                        return None;
+                    }
+                    let pre_n = flow.fallthrough.unwrap_or(0);
+                    let merged_early = CallFlow::merge_early(
+                        flow.early_exit,
+                        CallFlow::shift_early(bf.early_exit, pre_n),
+                    );
+                    if matches!(merged_early, Some(None)) {
+                        return None;
+                    }
+                    flow.early_exit = merged_early;
+                }
+            }
+            Stmt::Defer { body, .. } => {
+                // Fail closed if a `defer` block invokes `param_name` or can early-exit.
+                let df = count_param_calls_block(body, param_name, cur_fn_name, loop_depth + 1)?;
+                if df.fallthrough.unwrap_or(0) > 0 || df.early_exit.is_some() {
                     return None;
                 }
             }
-            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                total += count_param_calls_block(body, param_name, loop_depth)?;
+            Stmt::Phase { body, .. } => {
+                flow = flow.seq(|| count_param_calls_block(body, param_name, cur_fn_name, loop_depth))?;
             }
-            Stmt::Assert { .. } | Stmt::Ghost { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::Assert { .. } | Stmt::Ghost { .. } => {}
         }
     }
     if !shadowed
+        && flow.fallthrough.is_some()
         && let Some(tail) = &blk.tail
     {
-        total += count_param_calls_expr(tail, param_name, loop_depth)?;
+        flow = flow.seq(|| count_param_calls_expr(tail, param_name, cur_fn_name, loop_depth))?;
     }
-    Some(total)
+    Some(flow)
 }
 
-fn count_param_calls_expr(expr: &Expr, param_name: &str, loop_depth: usize) -> Option<usize> {
+fn count_param_calls_expr(
+    expr: &Expr,
+    param_name: &str,
+    cur_fn_name: &str,
+    loop_depth: usize,
+) -> Option<CallFlow> {
     match &expr.kind {
         ExprKind::Call { callee, args } => {
-            let mut n = 0usize;
-            if matches!(&callee.kind, ExprKind::Ident(s) if s == param_name) {
+            // Recursive self-call passing `param_name` is never single-shot.
+            if matches!(&callee.kind, ExprKind::Ident(c) if c == cur_fn_name)
+                && args.iter().any(|a| expr_mentions_free_ident(&a.value, param_name))
+            {
+                return None;
+            }
+            let mut flow = CallFlow::ZERO;
+            let is_direct_param = matches!(&callee.kind, ExprKind::Ident(s) if s == param_name);
+            if !is_direct_param {
+                flow = flow.seq(|| count_param_calls_expr(callee, param_name, cur_fn_name, loop_depth))?;
+            }
+            for a in args {
+                flow = flow.seq(|| count_param_calls_expr(&a.value, param_name, cur_fn_name, loop_depth))?;
+            }
+            if is_direct_param {
                 if loop_depth > 0 {
                     return None;
                 }
-                n += 1;
-            } else {
-                n += count_param_calls_expr(callee, param_name, loop_depth)?;
+                flow = flow.seq(|| {
+                    Some(CallFlow {
+                        fallthrough: Some(1),
+                        early_exit: None,
+                    })
+                })?;
             }
-            for a in args {
-                n += count_param_calls_expr(&a.value, param_name, loop_depth)?;
-            }
-            Some(n)
+            Some(flow)
         }
-        ExprKind::Binary { left, right, .. } => {
-            Some(count_param_calls_expr(left, param_name, loop_depth)?
-                + count_param_calls_expr(right, param_name, loop_depth)?)
+        ExprKind::Binary { op, left, right } => {
+            let fl = count_param_calls_expr(left, param_name, cur_fn_name, loop_depth)?;
+            if matches!(op, BinOp::And | BinOp::Or) {
+                // Short-circuit RHS executes conditionally (0 or 1 times): branch `(skip, eval_rhs)`.
+                let Some(nl) = fl.fallthrough else {
+                    return Some(fl);
+                };
+                let fr = count_param_calls_expr(right, param_name, cur_fn_name, loop_depth)?;
+                let skip_branch = CallFlow {
+                    fallthrough: Some(nl),
+                    early_exit: fl.early_exit,
+                };
+                let eval_branch = fl.seq(|| Some(fr))?;
+                CallFlow::join(skip_branch, eval_branch)
+            } else {
+                fl.seq(|| count_param_calls_expr(right, param_name, cur_fn_name, loop_depth))
+            }
+        }
+        ExprKind::Try(e) => {
+            let fe = count_param_calls_expr(e, param_name, cur_fn_name, loop_depth)?;
+            fe.with_try_early_exit()
         }
         ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
         | ExprKind::Await(e)
         | ExprKind::Field { target: e, .. }
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => count_param_calls_expr(e, param_name, loop_depth),
+        | ExprKind::GenericInst { expr: e, .. } => {
+            count_param_calls_expr(e, param_name, cur_fn_name, loop_depth)
+        }
         ExprKind::Index { target, index } => {
-            Some(count_param_calls_expr(target, param_name, loop_depth)?
-                + count_param_calls_expr(index, param_name, loop_depth)?)
+            let ft = count_param_calls_expr(target, param_name, cur_fn_name, loop_depth)?;
+            ft.seq(|| count_param_calls_expr(index, param_name, cur_fn_name, loop_depth))
         }
         ExprKind::Range { start, end } => {
-            Some(count_param_calls_expr(start, param_name, loop_depth)?
-                + count_param_calls_expr(end, param_name, loop_depth)?)
+            let fs = count_param_calls_expr(start, param_name, cur_fn_name, loop_depth)?;
+            fs.seq(|| count_param_calls_expr(end, param_name, cur_fn_name, loop_depth))
         }
         ExprKind::Tuple(es) | ExprKind::List(es) => {
-            let mut n = 0;
+            let mut flow = CallFlow::ZERO;
             for e in es {
-                n += count_param_calls_expr(e, param_name, loop_depth)?;
+                flow = flow.seq(|| count_param_calls_expr(e, param_name, cur_fn_name, loop_depth))?;
             }
-            Some(n)
+            Some(flow)
         }
         ExprKind::RecordLit { fields, .. } => {
-            let mut n = 0;
+            let mut flow = CallFlow::ZERO;
             for (_, v) in fields {
-                n += count_param_calls_expr(v, param_name, loop_depth)?;
+                flow = flow.seq(|| count_param_calls_expr(v, param_name, cur_fn_name, loop_depth))?;
             }
-            Some(n)
+            Some(flow)
         }
         ExprKind::RecordUpdate { base, fields, .. } => {
-            let mut n = count_param_calls_expr(base, param_name, loop_depth)?;
+            let mut flow = count_param_calls_expr(base, param_name, cur_fn_name, loop_depth)?;
             for (_, v) in fields {
-                n += count_param_calls_expr(v, param_name, loop_depth)?;
+                flow = flow.seq(|| count_param_calls_expr(v, param_name, cur_fn_name, loop_depth))?;
             }
-            Some(n)
+            Some(flow)
         }
         ExprKind::If {
             cond,
             then_block,
             else_branch,
         } => {
-            let c = count_param_calls_expr(cond, param_name, loop_depth)?;
-            let t = count_param_calls_block(then_block, param_name, loop_depth)?;
-            let e = match else_branch {
-                Some(eb) => count_param_calls_expr(eb, param_name, loop_depth)?,
-                None => 0,
-            };
-            if t != e {
-                return None;
-            }
-            Some(c + t)
+            let fc = count_param_calls_expr(cond, param_name, cur_fn_name, loop_depth)?;
+            fc.seq(|| {
+                let ft = count_param_calls_block(then_block, param_name, cur_fn_name, loop_depth)?;
+                let fe = match else_branch {
+                    Some(eb) => count_param_calls_expr(eb, param_name, cur_fn_name, loop_depth)?,
+                    None => CallFlow::ZERO,
+                };
+                CallFlow::join(ft, fe)
+            })
         }
         ExprKind::Match { scrutinee, arms } => {
-            let s = count_param_calls_expr(scrutinee, param_name, loop_depth)?;
-            let mut arm_count: Option<usize> = None;
-            for arm in arms {
-                if let Some(g) = &arm.guard
-                    && count_param_calls_expr(g, param_name, loop_depth)? > 0
-                {
-                    return None;
-                }
-                let ac = count_param_calls_expr(&arm.body, param_name, loop_depth)?;
-                match arm_count {
-                    None => arm_count = Some(ac),
-                    Some(prev) if prev != ac => return None,
-                    Some(_) => {}
-                }
-            }
-            Some(s + arm_count.unwrap_or(0))
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            count_param_calls_block(b, param_name, loop_depth)
-        }
-        ExprKind::Lambda { body, .. } => {
-            if count_param_calls_expr(body, param_name, loop_depth + 1)? > 0 {
+            if arms.is_empty() {
                 return None;
             }
-            Some(0)
+            let fs = count_param_calls_expr(scrutinee, param_name, cur_fn_name, loop_depth)?;
+            fs.seq(|| {
+                let mut merged: Option<CallFlow> = None;
+                for arm in arms {
+                    if arm.patterns.iter().any(|p| pattern_binds_name(p, param_name)) {
+                        return None;
+                    }
+                    if let Some(g) = &arm.guard {
+                        let gf = count_param_calls_expr(g, param_name, cur_fn_name, loop_depth + 1)?;
+                        if gf.fallthrough.unwrap_or(0) > 0 || gf.early_exit.is_some() {
+                            return None;
+                        }
+                    }
+                    let af = count_param_calls_expr(&arm.body, param_name, cur_fn_name, loop_depth)?;
+                    merged = Some(match merged {
+                        None => af,
+                        Some(prev) => CallFlow::join(prev, af)?,
+                    });
+                }
+                merged
+            })
         }
-        _ => Some(0),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+            count_param_calls_block(b, param_name, cur_fn_name, loop_depth)
+        }
+        ExprKind::Lambda { params, body, .. } => {
+            if params.iter().any(|p| p.name == param_name) {
+                return Some(CallFlow::ZERO);
+            }
+            let bf = count_param_calls_expr(body, param_name, cur_fn_name, loop_depth + 1)?;
+            if bf.fallthrough.unwrap_or(0) > 0 || bf.early_exit.is_some() {
+                return None;
+            }
+            Some(CallFlow::ZERO)
+        }
+        _ => Some(CallFlow::ZERO),
     }
 }
 
@@ -301,8 +530,10 @@ pub(super) fn collect_pattern_binds(pat: &Pattern, out: &mut BTreeSet<String>) {
 fn is_param_non_escaping_block(
     blk: &Block,
     param_name: &str,
+    param_idx: usize,
     cur_fn_name: &str,
     hof_non_escaping_slots: &BTreeMap<String, BTreeSet<usize>>,
+    allow_self_recursion: bool,
 ) -> bool {
     let mut shadowed = false;
     for stmt in &blk.stmts {
@@ -311,7 +542,14 @@ fn is_param_non_escaping_block(
         }
         match stmt {
             Stmt::Let { name, value, .. } => {
-                if !is_param_non_escaping_expr(value, param_name, cur_fn_name, hof_non_escaping_slots) {
+                if !is_param_non_escaping_expr(
+                    value,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) {
                     return false;
                 }
                 if name == param_name {
@@ -319,7 +557,14 @@ fn is_param_non_escaping_block(
                 }
             }
             Stmt::LetTuple { names, value, .. } => {
-                if !is_param_non_escaping_expr(value, param_name, cur_fn_name, hof_non_escaping_slots) {
+                if !is_param_non_escaping_expr(
+                    value,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) {
                     return false;
                 }
                 if names.iter().any(|n| n == param_name) {
@@ -327,7 +572,14 @@ fn is_param_non_escaping_block(
                 }
             }
             Stmt::LetRecord { fields, value, .. } => {
-                if !is_param_non_escaping_expr(value, param_name, cur_fn_name, hof_non_escaping_slots) {
+                if !is_param_non_escaping_expr(
+                    value,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) {
                     return false;
                 }
                 if fields.iter().any(|(_, b, _)| b == param_name) {
@@ -335,31 +587,76 @@ fn is_param_non_escaping_block(
                 }
             }
             Stmt::Assign { target, value, .. } => {
-                if !is_param_non_escaping_expr(target, param_name, cur_fn_name, hof_non_escaping_slots)
-                    || !is_param_non_escaping_expr(value, param_name, cur_fn_name, hof_non_escaping_slots)
-                {
+                if !is_param_non_escaping_expr(
+                    target,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) || !is_param_non_escaping_expr(
+                    value,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) {
                     return false;
                 }
             }
             Stmt::Return { value: Some(v), .. } => {
-                if !is_param_non_escaping_expr(v, param_name, cur_fn_name, hof_non_escaping_slots) {
+                if !is_param_non_escaping_expr(
+                    v,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) {
                     return false;
                 }
             }
             Stmt::Break { value: Some(v), .. } => {
-                if !is_param_non_escaping_expr(v, param_name, cur_fn_name, hof_non_escaping_slots) {
+                if !is_param_non_escaping_expr(
+                    v,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) {
                     return false;
                 }
             }
             Stmt::Expr { expr, .. } => {
-                if !is_param_non_escaping_expr(expr, param_name, cur_fn_name, hof_non_escaping_slots) {
+                if !is_param_non_escaping_expr(
+                    expr,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) {
                     return false;
                 }
             }
             Stmt::While { cond, body, .. } => {
-                if !is_param_non_escaping_expr(cond, param_name, cur_fn_name, hof_non_escaping_slots)
-                    || !is_param_non_escaping_block(body, param_name, cur_fn_name, hof_non_escaping_slots)
-                {
+                if !is_param_non_escaping_expr(
+                    cond,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) || !is_param_non_escaping_block(
+                    body,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) {
                     return false;
                 }
             }
@@ -370,11 +667,25 @@ fn is_param_non_escaping_block(
                 body,
                 ..
             } => {
-                if !is_param_non_escaping_expr(iter, param_name, cur_fn_name, hof_non_escaping_slots) {
+                if !is_param_non_escaping_expr(
+                    iter,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) {
                     return false;
                 }
                 if let Some(s) = step
-                    && !is_param_non_escaping_expr(s, param_name, cur_fn_name, hof_non_escaping_slots)
+                    && !is_param_non_escaping_expr(
+                        s,
+                        param_name,
+                        param_idx,
+                        cur_fn_name,
+                        hof_non_escaping_slots,
+                        allow_self_recursion,
+                    )
                 {
                     return false;
                 }
@@ -383,13 +694,27 @@ fn is_param_non_escaping_block(
                     ForBinding::Tuple(ns) => ns.iter().any(|n| n == param_name),
                 };
                 if !shadows
-                    && !is_param_non_escaping_block(body, param_name, cur_fn_name, hof_non_escaping_slots)
+                    && !is_param_non_escaping_block(
+                        body,
+                        param_name,
+                        param_idx,
+                        cur_fn_name,
+                        hof_non_escaping_slots,
+                        allow_self_recursion,
+                    )
                 {
                     return false;
                 }
             }
             Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                if !is_param_non_escaping_block(body, param_name, cur_fn_name, hof_non_escaping_slots) {
+                if !is_param_non_escaping_block(
+                    body,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                ) {
                     return false;
                 }
             }
@@ -398,7 +723,14 @@ fn is_param_non_escaping_block(
     }
     if !shadowed
         && let Some(tail) = &blk.tail
-        && !is_param_non_escaping_expr(tail, param_name, cur_fn_name, hof_non_escaping_slots)
+        && !is_param_non_escaping_expr(
+            tail,
+            param_name,
+            param_idx,
+            cur_fn_name,
+            hof_non_escaping_slots,
+            allow_self_recursion,
+        )
     {
         return false;
     }
@@ -408,36 +740,74 @@ fn is_param_non_escaping_block(
 fn is_param_non_escaping_expr(
     expr: &Expr,
     param_name: &str,
+    param_idx: usize,
     cur_fn_name: &str,
     hof_non_escaping_slots: &BTreeMap<String, BTreeSet<usize>>,
+    allow_self_recursion: bool,
 ) -> bool {
     match &expr.kind {
         ExprKind::Ident(s) => s != param_name,
         ExprKind::Call { callee, args } => {
             if matches!(&callee.kind, ExprKind::Ident(s) if s == param_name) {
                 return args.iter().all(|a| {
-                    is_param_non_escaping_expr(&a.value, param_name, cur_fn_name, hof_non_escaping_slots)
+                    is_param_non_escaping_expr(
+                        &a.value,
+                        param_name,
+                        param_idx,
+                        cur_fn_name,
+                        hof_non_escaping_slots,
+                        allow_self_recursion,
+                    )
                 });
             }
-            if !is_param_non_escaping_expr(callee, param_name, cur_fn_name, hof_non_escaping_slots) {
+            if !is_param_non_escaping_expr(
+                callee,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            ) {
                 return false;
             }
+            let is_self_rec = matches!(&callee.kind, ExprKind::Ident(cname) if cname == cur_fn_name);
+            if is_self_rec {
+                // Every recursive self-call MUST either pass `param_name` identically in its own
+                // positional slot `param_idx` (when `allow_self_recursion` is true) or fail closed.
+                // This rejects permuted/swapped callbacks like `ping_pong(n - 1, g, f)` and
+                // recursive calls substituting a different closure in `param_idx`.
+                if !allow_self_recursion {
+                    if args.iter().any(|a| expr_mentions_free_ident(&a.value, param_name)) {
+                        return false;
+                    }
+                } else {
+                    let slot_matches = args.get(param_idx).is_some_and(|a| {
+                        a.name.is_none()
+                            && matches!(&a.value.kind, ExprKind::Ident(s) if s == param_name)
+                    });
+                    if !slot_matches {
+                        return false;
+                    }
+                }
+            }
             let callee_slots = match &callee.kind {
-                ExprKind::Ident(cname) => hof_non_escaping_slots.get(cname),
+                ExprKind::Ident(cname) if !is_self_rec => hof_non_escaping_slots.get(cname),
                 _ => None,
             };
             for (idx, a) in args.iter().enumerate() {
                 if matches!(&a.value.kind, ExprKind::Ident(s) if s == param_name) {
-                    let allowed_forward = callee_slots.is_some_and(|s| s.contains(&idx))
-                        || matches!(&callee.kind, ExprKind::Ident(cname) if cname == cur_fn_name);
+                    let allowed_forward = (is_self_rec && allow_self_recursion && idx == param_idx && a.name.is_none())
+                        || callee_slots.is_some_and(|s| s.contains(&idx) && a.name.is_none());
                     if !allowed_forward {
                         return false;
                     }
                 } else if !is_param_non_escaping_expr(
                     &a.value,
                     param_name,
+                    param_idx,
                     cur_fn_name,
                     hof_non_escaping_slots,
+                    allow_self_recursion,
                 ) {
                     return false;
                 }
@@ -445,8 +815,21 @@ fn is_param_non_escaping_expr(
             true
         }
         ExprKind::Binary { left, right, .. } => {
-            is_param_non_escaping_expr(left, param_name, cur_fn_name, hof_non_escaping_slots)
-                && is_param_non_escaping_expr(right, param_name, cur_fn_name, hof_non_escaping_slots)
+            is_param_non_escaping_expr(
+                left,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            ) && is_param_non_escaping_expr(
+                right,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            )
         }
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Try(e)
@@ -457,69 +840,158 @@ fn is_param_non_escaping_expr(
         | ExprKind::Field { target: e, .. }
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => {
-            is_param_non_escaping_expr(e, param_name, cur_fn_name, hof_non_escaping_slots)
-        }
+        | ExprKind::GenericInst { expr: e, .. } => is_param_non_escaping_expr(
+            e,
+            param_name,
+            param_idx,
+            cur_fn_name,
+            hof_non_escaping_slots,
+            allow_self_recursion,
+        ),
         ExprKind::Index { target, index } => {
-            is_param_non_escaping_expr(target, param_name, cur_fn_name, hof_non_escaping_slots)
-                && is_param_non_escaping_expr(index, param_name, cur_fn_name, hof_non_escaping_slots)
+            is_param_non_escaping_expr(
+                target,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            ) && is_param_non_escaping_expr(
+                index,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            )
         }
         ExprKind::Range { start, end } => {
-            is_param_non_escaping_expr(start, param_name, cur_fn_name, hof_non_escaping_slots)
-                && is_param_non_escaping_expr(end, param_name, cur_fn_name, hof_non_escaping_slots)
+            is_param_non_escaping_expr(
+                start,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            ) && is_param_non_escaping_expr(
+                end,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            )
         }
         ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().all(|e| {
-            is_param_non_escaping_expr(e, param_name, cur_fn_name, hof_non_escaping_slots)
+            is_param_non_escaping_expr(
+                e,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            )
         }),
         ExprKind::RecordLit { fields, .. } => fields.iter().all(|(_, v)| {
-            is_param_non_escaping_expr(v, param_name, cur_fn_name, hof_non_escaping_slots)
+            is_param_non_escaping_expr(
+                v,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            )
         }),
         ExprKind::RecordUpdate { base, fields, .. } => {
-            is_param_non_escaping_expr(base, param_name, cur_fn_name, hof_non_escaping_slots)
-                && fields.iter().all(|(_, v)| {
-                    is_param_non_escaping_expr(v, param_name, cur_fn_name, hof_non_escaping_slots)
-                })
+            is_param_non_escaping_expr(
+                base,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            ) && fields.iter().all(|(_, v)| {
+                is_param_non_escaping_expr(
+                    v,
+                    param_name,
+                    param_idx,
+                    cur_fn_name,
+                    hof_non_escaping_slots,
+                    allow_self_recursion,
+                )
+            })
         }
         ExprKind::If {
             cond,
             then_block,
             else_branch,
         } => {
-            is_param_non_escaping_expr(cond, param_name, cur_fn_name, hof_non_escaping_slots)
-                && is_param_non_escaping_block(
-                    then_block,
+            is_param_non_escaping_expr(
+                cond,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            ) && is_param_non_escaping_block(
+                then_block,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            ) && else_branch.as_deref().is_none_or(|eb| {
+                is_param_non_escaping_expr(
+                    eb,
                     param_name,
+                    param_idx,
                     cur_fn_name,
                     hof_non_escaping_slots,
+                    allow_self_recursion,
                 )
-                && else_branch.as_deref().is_none_or(|eb| {
-                    is_param_non_escaping_expr(eb, param_name, cur_fn_name, hof_non_escaping_slots)
-                })
+            })
         }
         ExprKind::Match { scrutinee, arms } => {
-            is_param_non_escaping_expr(scrutinee, param_name, cur_fn_name, hof_non_escaping_slots)
-                && arms.iter().all(|arm| {
-                    if arm.patterns.iter().any(|p| pattern_binds_name(p, param_name)) {
-                        true
-                    } else {
-                        arm.guard.as_ref().is_none_or(|g| {
-                            is_param_non_escaping_expr(
-                                g,
-                                param_name,
-                                cur_fn_name,
-                                hof_non_escaping_slots,
-                            )
-                        }) && is_param_non_escaping_expr(
-                            &arm.body,
+            is_param_non_escaping_expr(
+                scrutinee,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            ) && arms.iter().all(|arm| {
+                if arm.patterns.iter().any(|p| pattern_binds_name(p, param_name)) {
+                    true
+                } else {
+                    arm.guard.as_ref().is_none_or(|g| {
+                        is_param_non_escaping_expr(
+                            g,
                             param_name,
+                            param_idx,
                             cur_fn_name,
                             hof_non_escaping_slots,
+                            allow_self_recursion,
                         )
-                    }
-                })
+                    }) && is_param_non_escaping_expr(
+                        &arm.body,
+                        param_name,
+                        param_idx,
+                        cur_fn_name,
+                        hof_non_escaping_slots,
+                        allow_self_recursion,
+                    )
+                }
+            })
         }
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            is_param_non_escaping_block(b, param_name, cur_fn_name, hof_non_escaping_slots)
+            is_param_non_escaping_block(
+                b,
+                param_name,
+                param_idx,
+                cur_fn_name,
+                hof_non_escaping_slots,
+                allow_self_recursion,
+            )
         }
         ExprKind::Lambda { params, body, .. } => {
             if params.iter().any(|p| p.name == param_name) {
@@ -1049,7 +1521,14 @@ pub fn monomorphize_non_escaping_closures(program: &mut Program) -> bool {
         for (fname, slots) in hof_slots.iter_mut() {
             let f = &fn_decls[fname];
             slots.retain(|&idx| {
-                let keep = is_param_non_escaping_block(&f.body, &f.params[idx].name, fname, &snapshot);
+                let keep = is_param_non_escaping_block(
+                    &f.body,
+                    &f.params[idx].name,
+                    idx,
+                    fname,
+                    &snapshot,
+                    true,
+                );
                 if !keep {
                     removed_any = true;
                 }
