@@ -1,16 +1,28 @@
 use taut_syntax::parse;
-use taut_verify::{ProofTier, check_program_with_strict_overflow};
+use taut_verify::{CheckConfig, ProofTier, check_program_with_config};
 
 fn check_user_src(src: &str) -> taut_verify::CheckReport {
     let mut prog = parse(src).expect("parse user bytes program");
     prog.source_files = vec!["codec.taut".to_string()];
-    check_program_with_strict_overflow(&prog, false, true, false)
+    check_program_with_config(
+        &prog,
+        CheckConfig {
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    )
 }
 
 fn check_std_src(src: &str) -> taut_verify::CheckReport {
     let mut prog = parse(src).expect("parse std bytes program");
     prog.source_files = vec!["std/encoding/codec_test.taut".to_string()];
-    check_program_with_strict_overflow(&prog, false, true, false)
+    check_program_with_config(
+        &prog,
+        CheckConfig {
+            bypass_fn_cache: true,
+            ..CheckConfig::default()
+        },
+    )
 }
 
 #[test]

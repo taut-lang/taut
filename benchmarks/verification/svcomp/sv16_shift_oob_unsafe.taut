@@ -2,6 +2,9 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks bitvector.
 // License: MIT
 
+import std.verify
+
+@verify.checkfree
 pub pure fn oob_shift_u32(val UInt32, sh UInt32) UInt32
     requires sh <= 32
 {

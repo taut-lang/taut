@@ -85,6 +85,7 @@ impl CheckerCtx {
             active_mutate,
             saw_return,
         );
+        self.check_redundant_type_invariant_if(expr_id, cond, cur_fn, var_types);
         let pre_prem_len = smt_premises.len();
         let pre_call_rets: BTreeSet<String> = self.fn_state.cur_call_ret_syms.values().cloned().collect();
         let cond_anf = self.replace_call_ret_syms(cond);

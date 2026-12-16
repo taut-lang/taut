@@ -922,14 +922,14 @@ impl CheckerCtx {
         let mut combined: Option<Expr> = None;
         let mut cur = ty.clone();
         for _ in 0..16 {
-            let TypeExpr::Named { name, args, .. } = cur else {
+            let TypeExpr::Named { ref name, ref args, .. } = cur else {
                 break;
             };
-            let Some(alias) = self.defs.type_aliases.get(&name) else {
+            let Some(alias) = self.defs.type_aliases.get(name) else {
                 break;
             };
             if alias.predicate.is_some() {
-                let p = instantiate_alias_predicate(alias, &args).unwrap_or_else(|| Expr {
+                let p = instantiate_alias_predicate(alias, args).unwrap_or_else(|| Expr {
                     kind: ExprKind::Bool(false),
                     span: alias.span,
                     id: Default::default(),
@@ -947,7 +947,30 @@ impl CheckerCtx {
                      id: Default::default() },
                 });
             }
-            cur = instantiate_alias_base(alias, &args);
+            cur = instantiate_alias_base(alias, args);
+        }
+        // Fail closed if an alias chain exceeds the 16-hop resolution bound so inherited
+        // predicates can never be silently dropped.
+        if let TypeExpr::Named { ref name, span, .. } = cur
+            && self.defs.type_aliases.contains_key(name)
+        {
+            let fail_closed = Expr {
+                kind: ExprKind::Bool(false),
+                span,
+                id: Default::default(),
+            };
+            combined = Some(match combined {
+                None => fail_closed,
+                Some(acc) => Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::And,
+                        left: Box::new(acc),
+                        right: Box::new(fail_closed),
+                    },
+                    span,
+                    id: Default::default(),
+                },
+            });
         }
         combined
     }
@@ -1154,22 +1177,63 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
     ) -> CastVerdict {
         let mut dst_pred = self.resolve_alias_predicate(dst_ty);
-        // Primitive narrow integer target types (e.g. `as? UInt8`, `as? Int16`, `as? UInt64`)
-        // carry implicit numeric bounds `[dlo, dhi]` that MUST be proved before eliding checks!
-        let dst_base_resolved = self.resolve_base_type(dst_ty);
+        let has_explicit_refinement = dst_pred.is_some();
+        let inner_base_ty = self.resolve_base_type(&self.infer_expr_type(inner, var_types));
+        let inner_is_u64 = self.scalar_kind_of_ty(&inner_base_ty) == Some(ScalarKind::U64)
+            || matches!(
+                &inner.kind,
+                ExprKind::Ident(vn)
+                    if self.fn_state.cur_int_var_kinds.get(vn) == Some(&ScalarKind::U64)
+                        || self.fn_state.cur_uint64_vars.contains(vn)
+            );
+        // Compute range-corrected L0 abstract integer interval ONCE and preserve it for BOTH
+        // range predicate synthesis AND `__cast_v` predicate checking (never lose `[0, u64::MAX]`
+        // for any `UInt64` identifier or compound expression!).
+        let mut corrected_abs = env.eval_abs_int(inner, None);
+        if inner_is_u64 {
+            if corrected_abs.interval == Interval::FULL_I64
+                || corrected_abs.interval == Interval::TOP
+            {
+                corrected_abs = AbsInt::from_interval(Interval {
+                    min: 0,
+                    max: u64::MAX as i128,
+                });
+            } else if corrected_abs.interval.min < 0 {
+                if corrected_abs.interval.min == corrected_abs.interval.max
+                    && let Ok(raw_i64) = i64::try_from(corrected_abs.interval.min)
+                {
+                    let u = raw_i64 as u64 as i128;
+                    corrected_abs = AbsInt::from_interval(Interval { min: u, max: u });
+                } else {
+                    corrected_abs = AbsInt::from_interval(Interval {
+                        min: 0,
+                        max: u64::MAX as i128,
+                    });
+                }
+            }
+        }
+        // Primitive narrow/unsigned integer target types (e.g. `as? UInt8`, `as? Int16`, `as? UInt64`,
+        // or `@distinct` aliases over them) carry implicit numeric bounds `[dlo, dhi]` that MUST be
+        // proved before eliding runtime checks!
+        let dst_base_resolved = self.resolve_repr_type(dst_ty);
         if let TypeExpr::Named { name, args, .. } = &dst_base_resolved {
             if args.is_empty() {
                 if let Some(dsk) = ScalarKind::from_name(name).filter(|k| k.is_int()) {
                     let dlo = dsk.min_i128().unwrap();
                     let dhi = dsk.max_i128().unwrap();
-                    let abs = env.eval_abs_int(inner, None);
+                    let abs = corrected_abs;
                     if abs.interval.max < dlo || abs.interval.min > dhi {
-                        return CastVerdict::Disjoint(format!(
-                            "value interval [{}, {}] is disjoint from `{}` range [{}, {}]",
-                            abs.interval.min, abs.interval.max, name, dlo, dhi
-                        ));
+                        if has_explicit_refinement {
+                            return CastVerdict::Disjoint(format!(
+                                "value interval [{}, {}] is disjoint from `{}` range [{}, {}]",
+                                abs.interval.min, abs.interval.max, name, dlo, dhi
+                            ));
+                        }
+                        // Plain fixed-width integer `300 as? UInt8` / `(-1) as? UInt64` returns `Err(...)` at runtime.
+                        return CastVerdict::Fallible;
                     }
                     if abs.interval.min < dlo || abs.interval.max > dhi {
                         let sp = inner.span;
@@ -1231,8 +1295,7 @@ impl CheckerCtx {
             return CastVerdict::Infallible;
         };
         let mut check_env = env.clone();
-        let abs = env.eval_abs_int(inner, None);
-        check_env.set_int("__cast_v", abs);
+        check_env.set_int("__cast_v", corrected_abs);
         let dst_fsk = self.float_scalar_of_ty(dst_ty);
         if let Some(sk) = dst_fsk {
             check_env.float_precisions.insert("__cast_v".into(), sk);
@@ -1248,7 +1311,12 @@ impl CheckerCtx {
         }
         match check_env.check_predicate(&pred, Some("__cast_v")) {
             L0Result::Proved => return CastVerdict::Infallible,
-            L0Result::Disproved(reason) => return CastVerdict::Disjoint(reason),
+            L0Result::Disproved(reason) => {
+                if has_explicit_refinement {
+                    return CastVerdict::Disjoint(reason);
+                }
+                return CastVerdict::Fallible;
+            }
             L0Result::Unknown => {}
         }
         if !self.expr_smt_encodable(inner) {
@@ -1265,6 +1333,9 @@ impl CheckerCtx {
             q.declare_bool("__cast_v");
         } else {
             q.declare_int("__cast_v");
+            if inner_is_u64 {
+                q.mark_uint64_var("__cast_v");
+            }
         }
         for (p, s) in smt_premises {
             let _ = q.add_premise_expr(p, s);
@@ -1287,7 +1358,7 @@ impl CheckerCtx {
             },
             span: inner.span,
          id: Default::default() };
-        if q.set_goal_expr(&neg_pred, &subst).is_ok() && q.solve() == SmtOutcome::Proved {
+        if has_explicit_refinement && q.set_goal_expr(&neg_pred, &subst).is_ok() && q.solve() == SmtOutcome::Proved {
             return CastVerdict::Disjoint(format!(
                 "Z3 proved value can never satisfy `{}` under current constraints",
                 dst_ty.display_name()

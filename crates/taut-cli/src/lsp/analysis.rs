@@ -258,6 +258,43 @@ impl LspServer {
                 }
                 lsp_diags.push(diag_obj);
             }
+            for w in &rep.warnings {
+                let fid_is_other_file = w.span.file_id != analyzed.active_file_id
+                    && !(w.span.file_id == 0
+                        && (!is_multi_file
+                            || analyzed
+                                .full_program
+                                .as_ref()
+                                .and_then(|fp| fp.source_files.first())
+                                .is_some_and(|s| s.starts_with('<'))));
+                if fid_is_other_file {
+                    continue;
+                }
+                let l0 = w.span.line.saturating_sub(1);
+                let c0 = span_line_utf16_col(&doc.text, l0, w.span.col);
+                let end_c = if w.span.end > w.span.start {
+                    let span_bytes = (w.span.end - w.span.start).min(80);
+                    let end_byte_col = w.span.col.saturating_sub(1).saturating_add(span_bytes);
+                    let c1 = span_line_utf16_col(&doc.text, l0, end_byte_col + 1);
+                    c1.max(c0 + 1)
+                } else {
+                    c0 + 1
+                };
+                let mut full_msg = w.message.clone();
+                for note in &w.notes {
+                    full_msg.push_str(&format!("\nnote: {}", note));
+                }
+                lsp_diags.push(json!({
+                    "range": {
+                        "start": { "line": l0, "character": c0 },
+                        "end": { "line": l0, "character": end_c }
+                    },
+                    "severity": 2,
+                    "code": w.code,
+                    "source": "taut-verify",
+                    "message": full_msg
+                }));
+            }
         }
 
         // Preserve last-known-good AST & SemanticIndex across transient syntax errors

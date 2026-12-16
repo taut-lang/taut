@@ -39,6 +39,7 @@ mod modifies;
 mod overload;
 mod parallel_driver;
 pub(crate) mod purity_ghost;
+mod redundant_check;
 mod runtime_primitives;
 mod smt_bridge;
 mod state;
@@ -237,6 +238,10 @@ pub struct CheckReport {
     pub ok: bool,
     pub proofs: Vec<ProofRecord>,
     pub diagnostics: Vec<Diagnostic>,
+    /// Suppressible non-fatal warnings (e.g. `W0451` redundant type-invariant check).
+    /// Warnings never cause `ok == false` or fail `taut check`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Diagnostic>,
     pub manifest: Option<DistributedAppManifest>,
     /// Exact `(NodeId, inst)` keys of `target[index]` expressions statically proved in-bounds (`0 <= i < len(target)`).
     #[serde(default)]
@@ -345,7 +350,6 @@ fn generic_ty(name: &str, args: Vec<TypeExpr>) -> TypeExpr {
 pub struct CheckConfig {
     pub force_serial: bool,
     pub bypass_fn_cache: bool,
-    pub strict_overflow: bool,
     /// `D-67` / `DEF-86b`: fail closed on unwired `@verify.pin` functions even in library mode (0 runtime call sites).
     pub strict_wired: bool,
     /// Populate LSP-only `SemanticIndex` tables (`local_types`, `scopes`, `expr_end_types`,
@@ -365,7 +369,6 @@ impl Default for CheckConfig {
         Self {
             force_serial: false,
             bypass_fn_cache: false,
-            strict_overflow: false,
             strict_wired: false,
             collect_semantic: true,
             retain_fn_mem_cache: true,
@@ -376,11 +379,10 @@ impl Default for CheckConfig {
 }
 
 impl CheckConfig {
-    pub fn for_cli(strict_overflow: bool) -> Self {
+    pub fn for_cli() -> Self {
         Self {
             force_serial: false,
             bypass_fn_cache: false,
-            strict_overflow,
             strict_wired: false,
             collect_semantic: false,
             retain_fn_mem_cache: false,
@@ -389,15 +391,10 @@ impl CheckConfig {
         }
     }
 
-    pub fn for_cli_with_meta(
-        strict_overflow: bool,
-        use_meta_cache: bool,
-        summary_only: bool,
-    ) -> Self {
+    pub fn for_cli_with_meta(use_meta_cache: bool, summary_only: bool) -> Self {
         Self {
             force_serial: false,
             bypass_fn_cache: false,
-            strict_overflow,
             strict_wired: false,
             collect_semantic: false,
             retain_fn_mem_cache: false,
@@ -411,30 +408,19 @@ pub fn check_program(program: &Program) -> CheckReport {
     check_program_with_config(program, CheckConfig::default())
 }
 
-pub fn check_program_for_cli(program: &Program, strict_overflow: bool) -> CheckReport {
-    check_program_with_config(program, CheckConfig::for_cli(strict_overflow))
+pub fn check_program_for_cli(program: &Program) -> CheckReport {
+    check_program_with_config(program, CheckConfig::for_cli())
 }
 
 /// CLI `taut check` entrypoint supporting topological per-package `.tautmeta` short-circuiting.
 pub fn check_program_cli_with_meta(
     program: &Program,
-    strict_overflow: bool,
     use_meta_cache: bool,
     summary_only: bool,
 ) -> CheckReport {
     check_program_with_config(
         program,
-        CheckConfig::for_cli_with_meta(strict_overflow, use_meta_cache, summary_only),
-    )
-}
-
-pub fn check_program_strict_overflow(program: &Program) -> CheckReport {
-    check_program_with_config(
-        program,
-        CheckConfig {
-            strict_overflow: true,
-            ..CheckConfig::default()
-        },
+        CheckConfig::for_cli_with_meta(use_meta_cache, summary_only),
     )
 }
 
@@ -453,23 +439,6 @@ pub fn check_program_with_options(
     )
 }
 
-pub fn check_program_with_strict_overflow(
-    program: &Program,
-    force_serial: bool,
-    bypass_fn_cache: bool,
-    strict_overflow: bool,
-) -> CheckReport {
-    check_program_with_config(
-        program,
-        CheckConfig {
-            force_serial,
-            bypass_fn_cache,
-            strict_overflow,
-            ..CheckConfig::default()
-        },
-    )
-}
-
 pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckReport {
     crate::rss_profile::checkpoint("verify:enter");
 
@@ -483,7 +452,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         && !crate::pkg_meta_plan::meta_cache_disabled()
         && !crate::smt::is_proof_recording()
     {
-        let plan = crate::pkg_meta_plan::build_pkg_meta_plan(program, cfg.strict_overflow);
+        let plan = crate::pkg_meta_plan::build_pkg_meta_plan(program);
         if plan.can_short_circuit_whole_program(cfg.summary_only) {
             if let Some(rep) = plan.try_into_all_hit_report(program) {
                 return rep;
@@ -526,7 +495,6 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
 
     let mut ctx = CheckerCtx::new(program);
     crate::rss_profile::checkpoint("verify:after_ctx_new");
-    ctx.smt.strict_overflow = cfg.strict_overflow;
     ctx.smt.collect_semantic = cfg.collect_semantic;
     ctx.smt.retain_fn_mem_cache = cfg.retain_fn_mem_cache;
 
@@ -539,8 +507,9 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
             // from every `.tautmeta`-hit package so downstream missed packages inherit identical facts!
             let mut hit_pub_ens: BTreeMap<(u32, String), Vec<Expr>> = BTreeMap::new();
             for &pid in &plan.topo_order {
-                if let Some((meta, reanchored)) = plan.cached_hits.remove(&pid) {
+                if let Some((meta, reanchored, reanchored_warnings)) = plan.cached_hits.remove(&pid) {
                     ctx.acc.proofs.extend(reanchored);
+                    ctx.acc.warnings.extend(reanchored_warnings);
                     ctx.acc.meta_replayed_bounds_elided += meta.proof_summary.bounds_checks_elided;
                     ctx.acc.meta_replayed_overflow_free += meta.proof_summary.overflow_free_ops;
                     ctx.acc.meta_replayed_nonzero_divs += meta.proof_summary.nonzero_divs_proved;
@@ -635,7 +604,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
                     && (existing.span.file_id == cd.span.file_id
                         && existing.span.line.abs_diff(cd.span.line) <= 2)
             });
-            if !already_reported && matches!(cd.code.as_str(), "E0433" | "E0821") {
+            if !already_reported && matches!(cd.code.as_str(), "E0433" | "E0821" | "E0862") {
                 ctx.acc.diagnostics.push(Diagnostic {
                     code: cd.code,
                     message: cd.message,
@@ -939,6 +908,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         ok: ctx.acc.diagnostics.is_empty(),
         proofs: ctx.acc.proofs,
         diagnostics: ctx.acc.diagnostics,
+        warnings: ctx.acc.warnings,
         manifest,
         proved_safe_indices: ctx.acc.proved_safe_indices,
         infallible_casts: ctx.acc.infallible_casts,
@@ -1081,6 +1051,8 @@ pub(crate) struct ItemCheckDelta {
     pub inferred_ensures: Vec<Expr>,
     pub proofs: Vec<ProofRecord>,
     pub diagnostics: Vec<Diagnostic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<Diagnostic>,
 }
 
 impl ItemCheckDelta {
@@ -1112,6 +1084,7 @@ impl ItemCheckDelta {
         self.inferred_ensures.extend(d.inferred_ensures);
         self.proofs.extend(d.proofs);
         self.diagnostics.extend(d.diagnostics);
+        self.warnings.extend(d.warnings);
     }
 }
 

@@ -349,6 +349,8 @@ fn parse_smt_int_literal(s: &str) -> Option<i64> {
 fn u64_norm_smt(term: &str, bits: u8, signed: bool) -> String {
     if bits == 64 && !signed {
         term.to_string()
+    } else if let Ok(v) = term.parse::<u64>() {
+        v.to_string()
     } else {
         format!("(mod {} 18446744073709551616)", term)
     }

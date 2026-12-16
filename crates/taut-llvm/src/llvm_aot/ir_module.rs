@@ -63,6 +63,34 @@ pub fn emit_llvm_ir_units_with_build_options(
     Ok(units)
 }
 
+#[cfg(test)]
+thread_local! {
+    static TEST_MIR_MUTATOR: std::cell::RefCell<Option<Box<dyn FnMut(&mut taut_mir::MirProgram)>>> =
+        std::cell::RefCell::new(None);
+}
+
+#[cfg(test)]
+pub(super) struct TestMirMutatorGuard;
+
+#[cfg(test)]
+impl Drop for TestMirMutatorGuard {
+    fn drop(&mut self) {
+        TEST_MIR_MUTATOR.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
+#[cfg(test)]
+pub(super) fn install_test_mir_mutator<F: FnMut(&mut taut_mir::MirProgram) + 'static>(
+    f: F,
+) -> TestMirMutatorGuard {
+    TEST_MIR_MUTATOR.with(|cell| {
+        *cell.borrow_mut() = Some(Box::new(f));
+    });
+    TestMirMutatorGuard
+}
+
 fn emit_llvm_ir_units_inner(
     program: &Program,
     opts: &BuildOptions,
@@ -110,6 +138,16 @@ fn emit_llvm_ir_units_inner(
         proved_safe_indices: proved_safe_indices.clone(),
         proved_no_overflow: proved_no_overflow.clone(),
         proved_nonzero_divs: proved_nonzero_divs.clone(),
+        infallible_casts: effective_mir
+            .map(|m| m.infallible_casts.clone())
+            .unwrap_or_default(),
+        wrapping_arith_nodes: effective_mir
+            .map(|m| m.hir.wrapping_arith_nodes.clone())
+            .unwrap_or_default(),
+        const_if_conds: effective_mir
+            .map(|m| m.hir.const_if_conds.clone())
+            .unwrap_or_default(),
+        unchecked_overflow: !checked_overflow,
         stack_promotable_vars: stack_promotable_vars.clone(),
         arena_verified_fns: BTreeSet::new(),
         fip_verified_fns: BTreeSet::new(),
@@ -117,7 +155,18 @@ fn emit_llvm_ir_units_inner(
             .map(|m| m.hir.text_cmp_nodes.clone())
             .unwrap_or_default(),
     };
+    #[cfg(not(test))]
     let prepared_ssa_mir = taut_mir::lower_program_to_ssa_mir(program, &hints);
+    #[cfg(test)]
+    let prepared_ssa_mir = {
+        let mut mir = taut_mir::lower_program_to_ssa_mir(program, &hints);
+        TEST_MIR_MUTATOR.with(|cell| {
+            if let Some(ref mut f) = *cell.borrow_mut() {
+                f(&mut mir);
+            }
+        });
+        mir
+    };
     let effective_last_use_move_nodes = if last_use_move_nodes.is_empty() {
         taut_mir::collect_last_use_move_nodes(&prepared_ssa_mir)
     } else {

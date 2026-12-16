@@ -48,6 +48,9 @@ pub(super) fn relativize_delta_for_item(
     for d in &out.diagnostics {
         referenced_fids.insert(d.span.file_id);
     }
+    for w in &out.warnings {
+        referenced_fids.insert(w.span.file_id);
+    }
     for sc in &out.semantic_scopes {
         referenced_fids.insert(sc.file_id);
     }
@@ -152,6 +155,9 @@ pub(super) fn reanchor_delta_for_item(
     }
     for d in &mut out.diagnostics {
         d.span.file_id = resolve_fid(d.span.file_id)?;
+    }
+    for w in &mut out.warnings {
+        w.span.file_id = resolve_fid(w.span.file_id)?;
     }
     let remap_pos_map = |m: &BTreeMap<u64, String>| -> Option<BTreeMap<u64, String>> {
         let mut res = BTreeMap::new();
@@ -471,6 +477,8 @@ struct CachedCheckReportDisk {
     ok: bool,
     proofs: Vec<ProofRecord>,
     diagnostics: Vec<Diagnostic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<Diagnostic>,
     manifest: Option<DistributedAppManifest>,
     mir: VerifiedMir,
     summary: VerificationSummary,
@@ -484,6 +492,7 @@ impl CachedCheckReportDisk {
             ok: r.ok,
             proofs: r.proofs.clone(),
             diagnostics: r.diagnostics.clone(),
+            warnings: r.warnings.clone(),
             manifest: r.manifest.clone(),
             mir: r.mir.clone(),
             summary: r.summary.clone(),
@@ -499,6 +508,7 @@ impl CachedCheckReportDisk {
             ok: self.ok,
             proofs: self.proofs,
             diagnostics: self.diagnostics,
+            warnings: self.warnings,
             manifest: self.manifest,
             proved_safe_indices,
             infallible_casts,
@@ -520,6 +530,8 @@ struct CliVerifySummaryDisk {
     ok: bool,
     proofs: Vec<ProofRecord>,
     diagnostics: Vec<Diagnostic>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<Diagnostic>,
     manifest: Option<DistributedAppManifest>,
     summary: VerificationSummary,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -532,6 +544,7 @@ impl CliVerifySummaryDisk {
             ok: r.ok,
             proofs: r.proofs.clone(),
             diagnostics: r.diagnostics.clone(),
+            warnings: r.warnings.clone(),
             manifest: r.manifest.clone(),
             summary: r.summary.clone(),
             gpu_graphs: r.mir.gpu_graphs.clone(),
@@ -545,6 +558,7 @@ impl CliVerifySummaryDisk {
             ok: self.ok,
             proofs: self.proofs,
             diagnostics: self.diagnostics,
+            warnings: self.warnings,
             manifest: self.manifest,
             proved_safe_indices: Default::default(),
             infallible_casts: Default::default(),
@@ -590,7 +604,7 @@ pub fn check_program_cached_on_disk(
         }
     }
 
-    let report = check_program_for_cli(prog, false);
+    let report = check_program_for_cli(prog);
     if report.ok {
         let disk_rec = CachedCheckReportDisk::from_report(&report);
         write_sharded_json(cache_dir, "verify_v", &dir_name, &entry_key, &disk_rec);
@@ -649,7 +663,7 @@ pub fn check_program_summary_cached_on_disk(
         }
     }
 
-    let report = check_program_for_cli(prog, false);
+    let report = check_program_for_cli(prog);
     if report.ok {
         let disk_rec = CachedCheckReportDisk::from_report(&report);
         write_sharded_json(cache_dir, "verify_v", &dir_name, &entry_key, &disk_rec);

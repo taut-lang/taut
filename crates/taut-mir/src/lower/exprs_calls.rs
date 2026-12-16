@@ -1,5 +1,18 @@
 use super::*;
 
+pub(crate) fn int_spec_bounds(bits: u8, signed: bool) -> (i128, i128) {
+    match (bits, signed) {
+        (8, true) => (i8::MIN as i128, i8::MAX as i128),
+        (16, true) => (i16::MIN as i128, i16::MAX as i128),
+        (32, true) => (i32::MIN as i128, i32::MAX as i128),
+        (8, false) => (0, u8::MAX as i128),
+        (16, false) => (0, u16::MAX as i128),
+        (32, false) => (0, u32::MAX as i128),
+        (64, false) => (0, u64::MAX as i128),
+        _ => (i64::MIN as i128, i64::MAX as i128),
+    }
+}
+
 impl<'a> FnLowerer<'a> {
     #[inline(never)]
     pub(crate) fn lower_call_expr(
@@ -126,6 +139,31 @@ impl<'a> FnLowerer<'a> {
                                                 span: expr.span,
                                             },
                                             ety,
+                                        ],
+                                        span: expr.span,
+                                    },
+                                );
+                            }
+                        } else if s == "Ok" && fvs.len() == 1 {
+                            let ok_ast = self
+                                .val_ast_types
+                                .get(&fvs[0])
+                                .cloned()
+                                .or_else(|| Self::mir_scalar_to_ast(self.val_ty(fvs[0])));
+                            if let Some(oty) = ok_ast {
+                                self.val_ast_types.insert(
+                                    d,
+                                    TypeExpr::Named {
+                                        name: "Result".into(),
+                                        version: None,
+                                        args: vec![
+                                            oty,
+                                            TypeExpr::Named {
+                                                name: "Any".into(),
+                                                version: None,
+                                                args: Vec::new(),
+                                                span: expr.span,
+                                            },
                                         ],
                                         span: expr.span,
                                     },
@@ -964,8 +1002,14 @@ impl<'a> FnLowerer<'a> {
 
     /// Pure side-effect-free lookup of a place expression's AST type (for peeking `fn_inout_params`
     /// on method calls BEFORE emitting Step 1 instructions).
-    fn peek_expr_ast_type(&self, expr: &Expr) -> Option<TypeExpr> {
+    pub(crate) fn peek_expr_ast_type(&self, expr: &Expr) -> Option<TypeExpr> {
         match &expr.kind {
+            ExprKind::Int(_) => Some(TypeExpr::Named {
+                name: "Int".into(),
+                version: None,
+                args: Vec::new(),
+                span: expr.span,
+            }),
             ExprKind::Ident(n) => {
                 let slot = self.resolve_slot(n);
                 self.local_ast_types.get(&slot).cloned().or_else(|| {
@@ -984,6 +1028,28 @@ impl<'a> FnLowerer<'a> {
                     .get(&(rn, field.clone()))
                     .cloned()
             }
+            ExprKind::TupleIndex { target, index } => {
+                let pt = self.peek_expr_ast_type(target)?;
+                match self.resolve_alias_ast(&pt) {
+                    TypeExpr::Tuple(ts, _) => ts.get(*index).cloned(),
+                    _ => None,
+                }
+            }
+            ExprKind::Tuple(elems) => {
+                let ts: Vec<TypeExpr> = elems
+                    .iter()
+                    .map(|e| {
+                        self.peek_expr_ast_type(e).unwrap_or_else(|| TypeExpr::Named {
+                            name: "Any".into(),
+                            version: None,
+                            args: Vec::new(),
+                            span: e.span,
+                        })
+                    })
+                    .collect();
+                Some(TypeExpr::Tuple(ts, expr.span))
+            }
+            ExprKind::Cast { ty, .. } => Some(ty.clone()),
             ExprKind::Index { target, .. } => {
                 let pt = self.peek_expr_ast_type(target)?;
                 self.resolve_seq_elem_ast(&pt)
@@ -1123,16 +1189,109 @@ impl<'a> FnLowerer<'a> {
         Some(d)
     }
 
+    pub(crate) fn emit_int_range_check_cond(
+        &mut self,
+        v: MirVal,
+        src_ty: MirType,
+        slo: i128,
+        shi: i128,
+        dlo: i128,
+        dhi: i128,
+    ) -> MirVal {
+        let is_unsigned_src = matches!(
+            src_ty,
+            MirType::UInt8 | MirType::UInt16 | MirType::UInt32 | MirType::UInt64
+        );
+        let const_ty = if src_ty == MirType::UInt64 {
+            MirType::UInt64
+        } else {
+            MirType::Int
+        };
+        let mut cond: Option<MirVal> = None;
+        if slo < dlo {
+            let lo_v = self.fresh_val(const_ty);
+            self.emit(MirInst::ConstInt {
+                dst: lo_v,
+                val: dlo as i64,
+            });
+            let ge_lo = self.fresh_val(MirType::Bool);
+            self.emit(MirInst::BinOp {
+                dst: ge_lo,
+                op: if is_unsigned_src { "UGe" } else { "Ge" }.into(),
+                lhs: v,
+                rhs: lo_v,
+                ty: MirType::Bool,
+                proved_no_overflow: true,
+                proved_nonzero_div: false,
+            });
+            cond = Some(ge_lo);
+        }
+        if shi > dhi {
+            let hi_v = self.fresh_val(const_ty);
+            self.emit(MirInst::ConstInt {
+                dst: hi_v,
+                val: dhi as i64,
+            });
+            let le_hi = self.fresh_val(MirType::Bool);
+            self.emit(MirInst::BinOp {
+                dst: le_hi,
+                op: if is_unsigned_src { "ULe" } else { "Le" }.into(),
+                lhs: v,
+                rhs: hi_v,
+                ty: MirType::Bool,
+                proved_no_overflow: true,
+                proved_nonzero_div: false,
+            });
+            cond = Some(match cond {
+                None => le_hi,
+                Some(prev) => {
+                    let both = self.fresh_val(MirType::Bool);
+                    self.emit(MirInst::BinOp {
+                        dst: both,
+                        op: "And".into(),
+                        lhs: prev,
+                        rhs: le_hi,
+                        ty: MirType::Bool,
+                        proved_no_overflow: true,
+                        proved_nonzero_div: false,
+                    });
+                    both
+                }
+            });
+        }
+        cond.unwrap_or_else(|| {
+            let t = self.fresh_val(MirType::Bool);
+            self.emit(MirInst::ConstBool { dst: t, val: true });
+            t
+        })
+    }
+
+    fn const_int_expr_value(e: &Expr) -> Option<i128> {
+        match &e.kind {
+            ExprKind::Int(n) => Some(*n as i128),
+            ExprKind::Unary {
+                op: UnOp::Neg,
+                expr: inner,
+            } => match inner.kind {
+                ExprKind::Int(n) if n == i64::MIN => Some(i64::MIN as i128),
+                ExprKind::Int(n) => Some(-(n as i128)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     #[inline(never)]
-    pub(crate) fn lower_cast_expr(&mut self, inner: &Expr, ty: &TypeExpr) -> Option<MirVal> {
+    pub(crate) fn lower_cast_expr(&mut self, cast_id: NodeId, inner: &Expr, ty: &TypeExpr) -> Option<MirVal> {
         let v = self.lower_expr(inner, None)?;
         let src_ty = self.val_ty(v);
         let resolved_dst_ty = self.resolve_alias_ast(ty);
         let dst_name = resolved_dst_ty.display_name();
-        let src_ast_name = self
+        let src_ast_resolved = self
             .val_ast_types
             .get(&v)
-            .map(|t| self.resolve_alias_ast(t).display_name());
+            .map(|t| self.resolve_alias_ast(t));
+        let src_ast_name = src_ast_resolved.as_ref().map(|t| t.display_name());
         // IEEE-754 Float16 / BFloat16 widening casts to Float64 / Float32 must run regardless of
         // whether `resolve_mir_type(Float16)` mapped the MIR scalar slot to `Int`, `Float`, or `Any`.
         if matches!(src_ast_name.as_deref(), Some("Float16" | "BFloat16"))
@@ -1182,6 +1341,62 @@ impl<'a> FnLowerer<'a> {
             if let Some((bits, signed)) =
                 resolve_int_cast_spec(ty, self.aliases, self.refined_aliases)
             {
+                // Unified D-08 checked narrowing / sign-changing integer casts:
+                // elided when statically proved in-range (`infallible_casts`), wrapped inside
+                // `wrapping { ... }`, otherwise runtime range check trapping deterministically.
+                let src_is_non_int_ast = matches!(
+                    src_ast_resolved.as_ref(),
+                    Some(TypeExpr::Named { name, .. })
+                        if taut_syntax::layout::ScalarKind::from_name(name)
+                            .is_none_or(|k| !k.is_int())
+                            && name != "Any"
+                );
+                if !src_is_non_int_ast && !self.hints.unchecked_overflow {
+                    let (src_bits, src_signed) = src_ty.int_spec().unwrap_or((64, true));
+                    let (slo, shi) = int_spec_bounds(src_bits, src_signed);
+                    let (dlo, dhi) = int_spec_bounds(bits, signed);
+                    let is_narrow_or_sign = slo < dlo || shi > dhi;
+                    let is_wrapping =
+                        self.in_wrapping || self.hints.wrapping_arith_nodes.contains(&cast_id);
+                    let is_u64_high_lit = bits == 64
+                        && !signed
+                        && matches!(
+                            inner.kind,
+                            ExprKind::Int(n)
+                                if n < 0
+                                    && inner.span.start < inner.span.end
+                                    && inner.span.end == ty.span().start
+                        );
+                    let is_proved_infallible = is_u64_high_lit
+                        || self
+                            .hints
+                            .infallible_casts
+                            .contains_for(cast_id, Some(&self.fn_name))
+                        || Self::const_int_expr_value(inner)
+                            .is_some_and(|c| c >= dlo && c <= dhi);
+                    if is_narrow_or_sign && !is_wrapping && !is_proved_infallible {
+                        let in_range =
+                            self.emit_int_range_check_cond(v, src_ty, slo, shi, dlo, dhi);
+                        let ok_bb = self.new_block("cast_ok");
+                        let trap_bb = self.new_block("cast_trap");
+                        self.set_term(MirTerminator::Branch {
+                            cond: in_range,
+                            then_bb: ok_bb,
+                            then_args: Vec::new(),
+                            else_bb: trap_bb,
+                            else_args: Vec::new(),
+                        });
+                        self.switch_to(trap_bb);
+                        self.emit(MirInst::Trap {
+                            reason: format!(
+                                "integer overflow: cast out of range for `{}`",
+                                ty.display_name()
+                            ),
+                        });
+                        self.set_term(MirTerminator::Unreachable);
+                        self.switch_to(ok_bb);
+                    }
+                }
                 let d = self.fresh_val(MirType::from_int_spec(bits, signed));
                 self.val_ast_types.insert(d, resolved_dst_ty);
                 self.emit(MirInst::CastInt {

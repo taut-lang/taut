@@ -194,9 +194,10 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
     let mut has_call_approx = false;
     let mut pure_call_history: Vec<(String, Vec<String>, String)> = Vec::new();
 
+    let is_checkfree = decl.attrs.iter().any(|a| a.name == "verify.checkfree");
     for &bb_idx in &topo {
         let bb = &mf.blocks[bb_idx];
-        let (rc, mut slots, cur_tag_eq, cur_tag_ne) = if bb_idx == 0 {
+        let (mut rc, mut slots, cur_tag_eq, cur_tag_ne) = if bb_idx == 0 {
             (
                 "true".to_string(),
                 entry_env.clone(),
@@ -467,17 +468,39 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                     slots.insert(name.clone(), sv);
                 }
                 MirInst::UnaryOp {
-                    dst, op, operand, ..
+                    dst, op, operand, ty,
                 } => {
                     let Some(ov) = val_syms.get(operand).cloned() else {
                         return MirVerifyOutcome::Unsupported("missing unary operand".into());
                     };
                     let res = match (op.as_str(), ov) {
-                        ("Neg" | "-", M5Sym::Int { term, bits, signed }) => M5Sym::Int {
-                            term: encode_wrap64_neg(&term),
-                            bits,
-                            signed,
-                        },
+                        ("Neg" | "-", M5Sym::Int { term, bits, signed }) => {
+                            let (eff_bits, eff_signed) = ty.int_spec().unwrap_or((bits, signed));
+                            let safe_cond = if eff_signed {
+                                let min_abs = 1u128 << (eff_bits.saturating_sub(1));
+                                format!("(not (= {} (- {})))", term, min_abs)
+                            } else {
+                                format!("(= {} 0)", term)
+                            };
+                            if is_checkfree {
+                                obligations.push((
+                                    "checked unary integer negation overflow check".into(),
+                                    implies_cond(&rc, &safe_cond),
+                                ));
+                            }
+                            // Checked `-x` traps at runtime on `INT_MIN` (or nonzero unsigned);
+                            // surviving executions satisfy `safe_cond` and compute exact `(- term)`.
+                            rc = if rc == "true" {
+                                safe_cond
+                            } else {
+                                b.bind_fresh("rc_neg", "Bool", format!("(and {} {})", rc, safe_cond))
+                            };
+                            M5Sym::Int {
+                                term: format!("(- {})", term),
+                                bits: eff_bits,
+                                signed: eff_signed,
+                            }
+                        }
                         ("Neg" | "-", M5Sym::Float { term, is_f32 }) => M5Sym::Float {
                             term: format!("(fp.neg {})", term),
                             is_f32,
@@ -556,13 +579,21 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         if *src_bits == 64 && !*src_signed {
                             term.clone()
                         } else {
-                            format!("(mod {} 18446744073709551616)", term)
+                            b.bind_fresh(
+                                "cast_u64",
+                                "Int",
+                                format!("(mod {} 18446744073709551616)", term),
+                            )
                         }
                     } else if *bits == 64 && *signed {
                         if *src_bits == 64 && !*src_signed {
-                            format!(
-                                "(ite (>= {} 9223372036854775808) (- {} 18446744073709551616) {})",
-                                term, term, term
+                            b.bind_fresh(
+                                "cast_i64",
+                                "Int",
+                                format!(
+                                    "(ite (>= {} 9223372036854775808) (- {} 18446744073709551616) {})",
+                                    term, term, term
+                                ),
                             )
                         } else {
                             term.clone()
@@ -1218,14 +1249,27 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         let Some(av) = val_syms.get(&args[0]) else {
                             return MirVerifyOutcome::Unsupported("missing __mir_to_int arg".into());
                         };
+                        let (dst_bits, dst_signed) = ty.int_spec().unwrap_or((64, true));
                         match av {
-                            M5Sym::Int { term, .. } => {
+                            M5Sym::Int { term, bits, signed } => {
+                                let conv_term = if *bits == 64 && !*signed && dst_signed {
+                                    b.bind_fresh(
+                                        "u64_to_i64",
+                                        "Int",
+                                        format!(
+                                            "(ite (>= {} 9223372036854775808) (- {} 18446744073709551616) {})",
+                                            term, term, term
+                                        ),
+                                    )
+                                } else {
+                                    term.clone()
+                                };
                                 val_syms.insert(
                                     *dst,
                                     M5Sym::Int {
-                                        term: term.clone(),
-                                        bits: 64,
-                                        signed: true,
+                                        term: conv_term,
+                                        bits: dst_bits,
+                                        signed: dst_signed,
                                     },
                                 );
                             }
@@ -1234,8 +1278,8 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                                     *dst,
                                     M5Sym::Int {
                                         term: format!("(ite {} 1 0)", t),
-                                        bits: 64,
-                                        signed: true,
+                                        bits: dst_bits,
+                                        signed: dst_signed,
                                     },
                                 );
                             }
@@ -1724,6 +1768,15 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         "exhaustive match check (fallthrough unreachable)".into(),
                         implies_cond(&rc, "false"),
                     ));
+                    block_dead = true;
+                    break;
+                }
+                MirInst::Trap { reason }
+                    if reason.starts_with("integer overflow:") =>
+                {
+                    if decl.attrs.iter().any(|a| a.name == "verify.checkfree") {
+                        obligations.push((reason.clone(), implies_cond(&rc, "false")));
+                    }
                     block_dead = true;
                     break;
                 }

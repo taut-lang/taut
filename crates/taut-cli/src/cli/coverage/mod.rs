@@ -21,7 +21,6 @@ use taut_syntax::Item;
 use taut_verify::{
     FormalCoverageOptions, FormalCoverageReport, FunctionalSpecSummary, SAFETY_CATEGORIES,
     SafetyCategoryCounts, TrustBoundarySummary, build_formal_coverage_report,
-    check_program_for_cli,
 };
 
 fn write_output_file(path: &Path, content: &str, label: &str) -> Result<(), String> {
@@ -147,7 +146,6 @@ pub(crate) fn cmd_coverage(args: &[String]) -> ExitCode {
     let mut workspace_mode = false;
     let mut check_leaks = true;
     let mut include_std = false;
-    let mut strict_overflow = std::env::var("TAUT_STRICT_OVERFLOW").as_deref() == Ok("1");
     let mut backend = ExecBackend::Auto;
 
     let mut diff_base: Option<String> = None;
@@ -180,10 +178,6 @@ pub(crate) fn cmd_coverage(args: &[String]) -> ExitCode {
             }
             "--include-std" => {
                 include_std = true;
-                i += 1;
-            }
-            "--strict-overflow" => {
-                strict_overflow = true;
                 i += 1;
             }
             "--fail-on-untested-unsafe" => {
@@ -364,11 +358,7 @@ pub(crate) fn cmd_coverage(args: &[String]) -> ExitCode {
                 continue;
             }
         };
-        let report = if strict_overflow {
-            check_program_for_cli(&prog, true)
-        } else {
-            verify_program_cached(&prog).0
-        };
+        let report = verify_program_cached(&prog).0;
         let formal_pkg = build_formal_coverage_report(
             &prog,
             &report,

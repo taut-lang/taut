@@ -837,7 +837,7 @@ impl<'a> TrapScanCtx<'a> {
         let Some(dst_sk) = self.resolve_scalar_kind(&eff_dst) else {
             return false;
         };
-        if !dst_sk.is_int() || dst_sk == ScalarKind::I64 {
+        if !dst_sk.is_int() {
             return false;
         }
         let Some(src_sk) = self.infer_scalar_kind(inner, locals, subst) else {

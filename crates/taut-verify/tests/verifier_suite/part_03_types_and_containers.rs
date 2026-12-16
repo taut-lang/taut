@@ -352,7 +352,7 @@ pub fn match_enum_outside_subset(c Color) Int
 pub fn narrowing_cast_refuted() Int
     ensures result == 256
 {
-    (256 as UInt8) as Int
+    (wrapping { 256 as UInt8 }) as Int
 }
 
 pub fn uint64_cast_outside_subset() Int

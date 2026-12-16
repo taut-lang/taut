@@ -1163,9 +1163,10 @@ impl CheckerCtx {
                     });
                 } else if let TypeExpr::Named { name: dst_name, .. } = ty {
                     self.check_type_bounds(ty, expr.span);
-                    // If target is a refined type alias (e.g. `Range2to6` or `NonNegative[Int]`), `x as T` MUST be proved statically!
-                    if self.defs.type_aliases.get(dst_name).and_then(|a| a.predicate.as_ref()).is_some() {
-                        match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises) {
+                    // If target is a refined type alias (including aliases inheriting a refinement
+                    // predicate from an ancestor alias!), `x as T` MUST be proved statically!
+                    if self.resolve_alias_predicate(ty).is_some() {
+                        match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
                             CastVerdict::Infallible => {
                                 let ty_dep = self.type_depends_on_active_tparam(&src_ty)
                                     || self.type_depends_on_active_tparam(ty);
@@ -1201,37 +1202,113 @@ impl CheckerCtx {
                                 );
                             }
                         }
-                    } else if let Some(dst_sk) = ScalarKind::from_name(dst_name)
+                    } else if let Some(dst_sk) = self.scalar_kind_of_ty(&dst_ty)
                         && dst_sk.is_int()
-                        && dst_sk != ScalarKind::I64
                         && let Some(src_sk) = self.scalar_kind_of_ty(&src_ty)
                         && src_sk.is_int()
-                        && let (Some(lo), Some(hi)) = (dst_sk.min_i128(), dst_sk.max_i128())
+                        && let (Some(slo), Some(shi), Some(lo), Some(hi)) = (
+                            src_sk.min_i128(),
+                            src_sk.max_i128(),
+                            dst_sk.min_i128(),
+                            dst_sk.max_i128(),
+                        )
                     {
-                        // Prove zero-truncation narrowing casts (e.g., `(0x8b000000 | (rm << 16) | (rn << 5) | rd) as UInt32`)
-                        // in L0Fast and record `infallible_casts` + independent kernel witness!
-                        let abs = env.eval_abs_int(inner, None);
-                        if abs.interval.min >= lo && abs.interval.max <= hi {
-                            let ty_dep = self.type_depends_on_active_tparam(&src_ty)
-                                || self.type_depends_on_active_tparam(ty);
+                        let ty_dep = self.type_depends_on_active_tparam(&src_ty)
+                            || self.type_depends_on_active_tparam(ty);
+                        if self.fn_state.in_wrapping {
+                            // Explicit bit-truncating / reinterpreting cast inside `wrapping { ... }`.
+                            if expr.id.is_valid() {
+                                self.acc.hir.wrapping_arith_nodes.insert(expr.id);
+                            }
+                        } else if slo >= lo && shi <= hi {
+                            // Lossless widening or same-width cast is unconditionally in-range.
                             self.record_infallible_cast(expr.id, ty_dep);
-                            if let (Ok(alo), Ok(ahi), Ok(rlo), Ok(rhi)) = (
-                                i64::try_from(abs.interval.min),
-                                i64::try_from(abs.interval.max),
-                                i64::try_from(lo),
-                                i64::try_from(hi),
-                            ) {
-                                let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
-                                    lo: alo,
-                                    hi: ahi,
-                                    req_lo: Some(rlo),
-                                    req_hi: Some(rhi),
-                                };
-                                if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
-                                    self.record_farkas_audit(
-                                        format!("infallible narrowing cast `as {}`", dst_name),
-                                        rule,
+                        } else {
+                            // Unified D-08 narrowing / sign-changing integer cast:
+                            // prove in-range in L0Fast (or L1-Z3), otherwise leave runtime trap
+                            // (or compile-time E0622 inside `@verify.checkfree`).
+                            let mut abs = self.eval_checked_expr_abs_int(inner, env);
+                            if dst_sk == ScalarKind::U64
+                                && let ExprKind::Int(n) = inner.kind
+                                && n < 0
+                                && inner.span.start < inner.span.end
+                                && inner.span.end == ty.span().start
+                            {
+                                let u = n as u64 as i128;
+                                abs = AbsInt::from_interval(Interval { min: u, max: u });
+                            }
+                            if src_sk == ScalarKind::U64 {
+                                if abs.interval == Interval::FULL_I64
+                                    || abs.interval == Interval::TOP
+                                {
+                                    abs = AbsInt::from_interval(Interval {
+                                        min: 0,
+                                        max: u64::MAX as i128,
+                                    });
+                                } else if abs.interval.min < 0 {
+                                    if abs.interval.min == abs.interval.max
+                                        && let Ok(raw_i64) = i64::try_from(abs.interval.min)
+                                    {
+                                        let u = raw_i64 as u64 as i128;
+                                        abs = AbsInt::from_interval(Interval { min: u, max: u });
+                                    } else {
+                                        abs = AbsInt::from_interval(Interval {
+                                            min: 0,
+                                            max: u64::MAX as i128,
+                                        });
+                                    }
+                                }
+                            }
+                            if abs.interval.min >= lo && abs.interval.max <= hi {
+                                self.record_infallible_cast(expr.id, ty_dep);
+                                if let (Ok(alo), Ok(ahi), Ok(rlo), Ok(rhi)) = (
+                                    i64::try_from(abs.interval.min),
+                                    i64::try_from(abs.interval.max),
+                                    i64::try_from(lo),
+                                    i64::try_from(hi),
+                                ) {
+                                    let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
+                                        lo: alo,
+                                        hi: ahi,
+                                        req_lo: Some(rlo),
+                                        req_hi: Some(rhi),
+                                    };
+                                    if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                                        self.record_farkas_audit(
+                                            format!("infallible narrowing cast `as {}`", dst_name),
+                                            rule,
+                                        );
+                                    }
+                                }
+                            } else if !cur_fn.is_ghost && !self.fn_state.in_ghost {
+                                let is_checkfree =
+                                    cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
+                                let proved_smt = (is_checkfree || !smt_premises.is_empty())
+                                    && self.smt_proves_int_bounds(
+                                        inner,
+                                        lo,
+                                        hi,
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        !is_checkfree,
                                     );
+                                if proved_smt {
+                                    self.record_infallible_cast(expr.id, ty_dep);
+                                    self.acc.proofs.push(ProofRecord {
+                                        obligation: format!(
+                                            "infallible narrowing cast `as {}`",
+                                            dst_name
+                                        ),
+                                        tier: ProofTier::L1Smt,
+                                        span: expr.span,
+                                    });
+                                } else {
+                                    self.fn_state.cur_unproved_narrow_casts.push((
+                                        expr.id,
+                                        expr.span,
+                                        ty.display_name(),
+                                    ));
                                 }
                             }
                         }
@@ -1251,7 +1328,7 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
-                match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises) {
+                match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
                     CastVerdict::Infallible => {
                         let inner_ty = self.infer_expr_type(inner, var_types);
                         let ty_dep = self.type_depends_on_active_tparam(&inner_ty)

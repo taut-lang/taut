@@ -2,7 +2,7 @@
 //! Extracted from `translation_validation.rs` to keep modules concise (`H15`).
 
 use std::collections::BTreeMap;
-use taut_mir::{MirFunction, MirTerminator, MirType, MirVal};
+use taut_mir::{MirFunction, MirInst, MirTerminator, MirType, MirVal};
 
 use super::translation_validation::{
     BvExpr, KirTvStatus, MAX_STEPS, ParsedKirFn, canonical_param_bv, eval_kir_non_term_line,
@@ -38,6 +38,9 @@ fn eval_mir_seg(
         .get(bb_idx)
         .ok_or_else(|| format!("invalid block {}", bb_idx))?;
     for inst in &bb.insts {
+        if matches!(inst, MirInst::Trap { .. }) {
+            return Ok((None, None, BvExpr::Const(1)));
+        }
         eval_mir_inst(f, inst, &mut locals, &mut vals, &mut trap, mir_fns, opts, 0)?;
     }
     match &bb.term {
@@ -75,7 +78,7 @@ fn eval_mir_seg(
             else_args,
         } => {
             let cv = vals.get(cond).cloned().ok_or("missing cond")?.simplify();
-            let eval_arm = |tgt: usize, targs: &[MirVal]| {
+            let eval_arm = |tgt: usize, targs: &[MirVal], arm_trap: BvExpr| {
                 let mut av = vals.clone();
                 if stop_bb != Some(tgt) {
                     let tbb = &f.blocks[tgt];
@@ -89,14 +92,29 @@ fn eval_mir_seg(
                     stop_bb,
                     locals.clone(),
                     av,
-                    trap.clone(),
+                    arm_trap,
                     mir_fns,
                     opts,
                     steps + 1,
                 )
             };
-            let (tl, tr, tt) = eval_arm(then_bb.0 as usize, then_args)?;
-            let (el, er, et) = eval_arm(else_bb.0 as usize, else_args)?;
+            let is_pure_mir_trap_blk = |idx: usize| {
+                stop_bb != Some(idx)
+                    && f.blocks.get(idx).is_some_and(|b| {
+                        b.insts.first().is_some_and(|i| matches!(i, MirInst::Trap { .. }))
+                            || (b.insts.is_empty() && matches!(b.term, MirTerminator::Unreachable))
+                    })
+            };
+            if is_pure_mir_trap_blk(then_bb.0 as usize) {
+                let next_trap = bv_or(trap, bv_bool(cv));
+                return eval_arm(else_bb.0 as usize, else_args, next_trap);
+            }
+            if is_pure_mir_trap_blk(else_bb.0 as usize) {
+                let next_trap = bv_or(trap, BvExpr::BoolNot(Box::new(cv)).simplify());
+                return eval_arm(then_bb.0 as usize, then_args, next_trap);
+            }
+            let (tl, tr, tt) = eval_arm(then_bb.0 as usize, then_args, trap.clone())?;
+            let (el, er, et) = eval_arm(else_bb.0 as usize, else_args, trap)?;
             let merged_trap = bv_bool(BvExpr::Ite(Box::new(cv.clone()), Box::new(tt), Box::new(et)).simplify());
             match (tl, tr, el, er) {
                 (Some(mut tm), None, Some(em), None) => {
@@ -111,10 +129,17 @@ fn eval_mir_seg(
                     Some(BvExpr::Ite(Box::new(cv), Box::new(tv), Box::new(ev)).simplify()),
                     merged_trap,
                 )),
+                (Some(tm), None, None, None) | (None, None, Some(tm), None) => {
+                    Ok((Some(tm), None, merged_trap))
+                }
+                (None, Some(rv), None, None) | (None, None, None, Some(rv)) => {
+                    Ok((None, Some(rv), merged_trap))
+                }
+                (None, None, None, None) => Ok((None, None, merged_trap)),
                 _ => Err("mixed return/continue branch in MIR cutpoint".into()),
             }
         }
-        MirTerminator::Unreachable => Err("unreachable in MIR cutpoint".into()),
+        MirTerminator::Unreachable => Ok((None, None, BvExpr::Const(1))),
     }
 }
 

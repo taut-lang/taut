@@ -6,7 +6,7 @@
 //!
 //! Exercises:
 //!   1. `taut_syntax::parse` (lexer + parser + macro/comptime expansion)
-//!   2. `taut_verify::check_program_strict_overflow` (type/refinement/linearity/L0/L1 verifier)
+//!   2. `taut_verify::check_program` (type/refinement/linearity/L0/L1 verifier)
 //!   3. `taut_verify::verify_program_via_mir` (exact two's-complement MIR CFG verifier)
 //!   4. `taut_prove::lean4::export_program_to_lean4` (compiler Lean 4 proof obligation exporter)
 //! Asserts ZERO panics and ZERO stack overflows across arbitrary byte streams.
@@ -21,7 +21,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     if let Ok(prog) = taut_syntax::parse(src) {
-        let rep = taut_verify::check_program_strict_overflow(&prog);
+        let rep = taut_verify::check_program(&prog);
         if rep.ok {
             let _ = taut_verify::verify_program_via_mir(&prog);
             let _ = taut_prove::lean4::export_program_to_lean4(&prog, "FuzzSpec");

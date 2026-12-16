@@ -2,6 +2,9 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks NoOverflows.
 // License: MIT
 
+import std.verify
+
+@verify.checkfree
 pub pure fn unguarded_div_min(a Int, b Int) Int
     requires b != 0
 {

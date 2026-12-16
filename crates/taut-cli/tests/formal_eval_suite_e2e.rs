@@ -42,7 +42,6 @@ fn smt_seed_env_controls_emitted_smt2_header() {
             .env("TAUT_SMT_SEED", seed)
             .args([
                 "check",
-                "--strict-overflow",
                 "--emit-proofs",
                 dir.to_str().unwrap(),
                 "benchmarks/verification/verifythis/vt01_binary_search_safe.taut",

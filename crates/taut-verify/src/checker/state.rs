@@ -66,6 +66,8 @@ pub(super) struct TypeDefsState {
     pub(super) embedded_dir_consts: Arc<BTreeMap<String, taut_syntax::EmbeddedDirConstMeta>>,
     /// Constant names declared more than once in `program.items` (never eligible for trusted embed seeding).
     pub(super) duplicate_const_names: Arc<BTreeSet<String>>,
+    /// Function names referenced by `@verify.model_check(...)` protocols (exempt from `W0451`).
+    pub(super) model_check_fns: Arc<BTreeSet<String>>,
 }
 
 impl TypeDefsState {
@@ -115,6 +117,7 @@ impl TypeDefsState {
             file_visibility: Arc::clone(&self.file_visibility),
             embedded_dir_consts: Arc::clone(&self.embedded_dir_consts),
             duplicate_const_names: Arc::clone(&self.duplicate_const_names),
+            model_check_fns: Arc::clone(&self.model_check_fns),
         }
     }
 
@@ -169,7 +172,6 @@ pub(super) struct SmtConfigState {
     pub(super) smt_const_int_kinds: Arc<BTreeMap<String, ScalarKind>>,
     pub(super) smt_bitfields: Arc<BTreeMap<String, taut_syntax::layout::BitfieldLayout>>,
     pub(super) adt_registry: Arc<crate::smt::SmtAdtRegistry>,
-    pub(super) strict_overflow: bool,
     pub(super) collect_semantic: bool,
     pub(super) retain_fn_mem_cache: bool,
     pub(super) record_kernel_witnesses: bool,
@@ -188,7 +190,6 @@ impl SmtConfigState {
             smt_const_int_kinds: Arc::clone(&self.smt_const_int_kinds),
             smt_bitfields: Arc::clone(&self.smt_bitfields),
             adt_registry: Arc::clone(&self.adt_registry),
-            strict_overflow: self.strict_overflow,
             collect_semantic: self.collect_semantic,
             retain_fn_mem_cache: self.retain_fn_mem_cache,
             record_kernel_witnesses: self.record_kernel_witnesses,
@@ -257,6 +258,13 @@ pub(super) struct FnCheckState {
     /// Sound post-check L0 integer intervals for checked compound expressions (`if`/`match`/`block`),
     /// keyed strictly by valid `NodeId` (`NodeId::DUMMY` is never stored or queried; wrapping contexts clear).
     pub(super) expr_abs_ints: HashMap<NodeId, AbsInt>,
+    /// True when the enclosing `impl` block carries `@allow(redundant_check)` (`W0451`).
+    pub(super) cur_allow_redundant_check: bool,
+    /// Immutable `let r = p.raw()` bindings -> originating `@distinct` type (`W0451` tracking).
+    pub(super) cur_distinct_raw_origins: BTreeMap<String, TypeExpr>,
+    /// Unproved narrowing/sign-changing `as` integer casts encountered in the current function
+    /// (reported as `E0622` when `@verify.checkfree` is active).
+    pub(super) cur_unproved_narrow_casts: Vec<(NodeId, Span, String)>,
     /// Checker-resolved RHS `TypeExpr` for `Stmt::LetRecord` (keyed by valid `value.id`), so
     /// `mir_linear` inspects concrete instantiated generic args (e.g. `Box[Token]`).
     pub(super) cur_let_record_rhs_tys: HashMap<NodeId, TypeExpr>,
@@ -294,6 +302,8 @@ impl FnCheckState {
         self.cur_closure_mutated_vars = BTreeSet::new();
         self.cur_inferred_ensures = Vec::new();
         self.expr_abs_ints.clear();
+        self.cur_distinct_raw_origins.clear();
+        self.cur_unproved_narrow_casts.clear();
         self.cur_let_record_rhs_tys.clear();
     }
 }
@@ -327,6 +337,7 @@ pub(super) struct ProofAccumState {
     pub(super) fn_summaries: BTreeMap<String, MirFnSummary>,
     pub(super) proofs: Vec<ProofRecord>,
     pub(super) diagnostics: Vec<Diagnostic>,
+    pub(super) warnings: Vec<Diagnostic>,
     pub(super) skipped_pkg_ids: BTreeSet<u32>,
     pub(super) per_pkg_acc: BTreeMap<u32, crate::pkg_meta_plan::PkgProofAcc>,
     pub(super) meta_replayed_bounds_elided: usize,
@@ -367,6 +378,7 @@ impl ProofAccumState {
             inferred_ensures: std::mem::take(inferred_ensures),
             proofs: std::mem::take(&mut self.proofs),
             diagnostics: std::mem::take(&mut self.diagnostics),
+            warnings: std::mem::take(&mut self.warnings),
         }
     }
 
@@ -396,6 +408,7 @@ impl ProofAccumState {
         self.fn_summaries.extend(d.fn_summaries);
         self.proofs.extend(d.proofs);
         self.diagnostics.extend(d.diagnostics);
+        self.warnings.extend(d.warnings);
     }
 }
 

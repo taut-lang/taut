@@ -115,6 +115,7 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
         name,
         "test"
             | "bench"
+            | "allow"
             | "must_use"
             | "linear"
             | "distinct"

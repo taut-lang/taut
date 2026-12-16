@@ -1,13 +1,9 @@
 //! D-73 Regression Gate: Every production `std/` package MUST verify cleanly under
-//! `--strict-overflow` with ZERO `E0412` overflow diagnostics and ZERO errors.
-//!
-//! This ensures whole-program formal verification receipts for user applications importing
-//! `std.*` never downgrade `strict_overflow_enabled` due to unresolved overflow obligations
-//! inside the standard library.
+//! unified D-08 checked arithmetic/casts with ZERO `E0412` overflow diagnostics and ZERO errors.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use taut_verify::check_program_strict_overflow;
+use taut_verify::check_program;
 
 fn repo_root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -62,7 +58,7 @@ fn all_std_packages_pass_strict_overflow_with_zero_e0412() {
                 continue;
             }
         };
-        let report = check_program_strict_overflow(&prog);
+        let report = check_program(&prog);
         if !report.ok {
             let e0412_count = report
                 .diagnostics

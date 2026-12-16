@@ -171,7 +171,7 @@ pub struct TautManifest {
     pub taut: Option<String>,
     /// Minimum/preferred bundled toolchain auto-switch target (`toolchain = "taut0.7.2"`, `D-70`).
     pub toolchain: Option<String>,
-    /// Explicit per-package compatibility overrides declared under `[compat]` (e.g. `strict_overflow = false`, `D-70`).
+    /// Explicit per-package compatibility overrides declared under `[compat]` (e.g. `legacy_check = false`, `D-70`).
     pub compat: BTreeMap<String, String>,
     /// Optional minimum required `taut` compiler SemVer (`min_taut_version = "0.4.0"`).
     pub min_taut_version: Option<String>,
@@ -411,7 +411,7 @@ impl TautManifest {
         Ok(Some(manifest))
     }
 
-    /// Parses a boolean override from `[compat]` (e.g. `strict_overflow = true|false`).
+    /// Parses a boolean override from `[compat]` (e.g. `legacy_check = true|false`).
     pub fn compat_bool(&self, key: &str) -> Option<bool> {
         match self.compat.get(key).map(|s| s.trim().to_ascii_lowercase()).as_deref() {
             Some("true" | "1" | "yes" | "on") => Some(true),

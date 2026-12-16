@@ -9,15 +9,15 @@
 
 use taut_syntax::parse;
 use taut_verify::{
-    check_program, check_program_strict_overflow, verify_program_hybrid_with_options,
+    check_program, verify_program_hybrid,
 };
 
 fn assert_rejected_strict(label: &str, src: &str) {
     let prog = parse(src).unwrap_or_else(|e| panic!("adversarial case `{}` failed to parse: {}", label, e));
-    let rep = check_program_strict_overflow(&prog);
+    let rep = check_program(&prog);
     assert!(
         !rep.ok && !rep.diagnostics.is_empty(),
-        "RED-TEAM EXPLOIT ESCAPED (`{}`): verifier accepted unsound code under --strict-overflow!\n{}",
+        "RED-TEAM EXPLOIT ESCAPED (`{}`): verifier accepted unsound code!\n{}",
         label,
         src
     );
@@ -25,10 +25,10 @@ fn assert_rejected_strict(label: &str, src: &str) {
 
 fn assert_rejected_hybrid_strict(label: &str, src: &str) {
     let prog = parse(src).unwrap_or_else(|e| panic!("adversarial case `{}` failed to parse: {}", label, e));
-    let (rep, _) = verify_program_hybrid_with_options(&prog, true);
+    let (rep, _) = verify_program_hybrid(&prog);
     assert!(
         !rep.ok && !rep.diagnostics.is_empty(),
-        "RED-TEAM EXPLOIT ESCAPED (`{}`): hybrid verifier (--mir-verify + --strict-overflow) accepted unsound code!\n{}",
+        "RED-TEAM EXPLOIT ESCAPED (`{}`): hybrid verifier (--mir-verify) accepted unsound code!\n{}",
         label,
         src
     );
@@ -36,10 +36,13 @@ fn assert_rejected_hybrid_strict(label: &str, src: &str) {
 
 #[test]
 fn redteam_integer_and_bitwise_overflow_exploits_fail_closed() {
-    // 1. Unary negation of unconstrained signed Int (`-i64::MIN` overflows)
+    // 1. Unary negation of unconstrained signed Int (`-i64::MIN` overflows) inside `@verify.checkfree`
     assert_rejected_strict(
         "adv_01_neg_i64_min",
         r#"
+import std.verify
+
+@verify.checkfree
 pub pure fn neg_unconstrained(x Int) Int {
     -x
 }
@@ -58,10 +61,13 @@ pub pure fn div_i8_min() Int8 {
 "#,
     );
 
-    // 3. Signed 64-bit `a / b` with only `b != 0` still permits `i64::MIN / -1`
+    // 3. Signed 64-bit `a / b` with only `b != 0` still permits `i64::MIN / -1` inside `@verify.checkfree`
     assert_rejected_strict(
         "adv_03_i64_div_min_neg1",
         r#"
+import std.verify
+
+@verify.checkfree
 pub pure fn div_i64_missing_min_guard(a Int, b Int) Int
     requires b != 0
 {
@@ -70,10 +76,13 @@ pub pure fn div_i64_missing_min_guard(a Int, b Int) Int
 "#,
     );
 
-    // 4. Negative shift count UB
+    // 4. Negative shift count UB inside `@verify.checkfree`
     assert_rejected_strict(
         "adv_04_shift_negative",
         r#"
+import std.verify
+
+@verify.checkfree
 pub pure fn shift_neg(x Int, s Int) Int
     requires -4 <= s && s <= 4
 {
@@ -92,8 +101,11 @@ pub pure fn shift_oob_u32(x UInt32) UInt32 {
 "#,
     );
 
-    // 6 & 7. CWE-190 allocation multiplication overflow under BOTH strict-overflow AND hybrid --mir-verify!
+    // 6 & 7. CWE-190 allocation multiplication overflow under BOTH checkfree AND hybrid --mir-verify!
     let cwe190_src = r#"
+import std.verify
+
+@verify.checkfree
 pub pure fn cwe190_alloc_mul(count Int, elem_size Int) Int
     requires count > 0 && elem_size > 0
     ensures result >= count
@@ -102,12 +114,15 @@ pub pure fn cwe190_alloc_mul(count Int, elem_size Int) Int
 }
 "#;
     assert_rejected_strict("adv_06_cwe190_mul_overflow", cwe190_src);
-    assert_rejected_hybrid_strict("adv_07_cwe190_hybrid_strict_overflow", cwe190_src);
+    assert_rejected_hybrid_strict("adv_07_cwe190_hybrid_checkfree", cwe190_src);
 
-    // 8. Unsigned UInt8 subtraction underflow without `a >= b`
+    // 8. Unsigned UInt8 subtraction underflow without `a >= b` inside `@verify.checkfree`
     assert_rejected_strict(
         "adv_08_u8_underflow_sub",
         r#"
+import std.verify
+
+@verify.checkfree
 pub pure fn sub_u8_underflow(a UInt8, b UInt8) UInt8 {
     a - b
 }
@@ -391,8 +406,10 @@ pub pure fn claim_float_self_sub(x Float64) Float64
 "#,
     );
 
-    // 24. Per-function verification cache MUST isolate `strict_overflow=false` vs `strict_overflow=true`!
+    // 24. Per-function verification cache MUST isolate non-checkfree vs `@verify.checkfree`!
     let cache_src = r#"
+import std.verify
+
 pub pure fn cache_isolation_probe(a Int, b Int) Int
     requires a >= 0 && b >= 0
     ensures result >= 0
@@ -401,21 +418,23 @@ pub pure fn cache_isolation_probe(a Int, b Int) Int
 }
 "#;
     let prog = parse(cache_src).expect("parse cache probe");
-    let non_strict = check_program(&prog);
+    let non_cf = check_program(&prog);
     assert!(
-        non_strict.ok,
-        "non-strict overflow mode should accept mathematical `a + b >= 0`: {:?}",
-        non_strict.diagnostics
+        non_cf.ok,
+        "default mode allows runtime checked trap on `a + b`: {:?}",
+        non_cf.diagnostics
     );
-    let strict = check_program_strict_overflow(&prog);
+    let cf_prog = parse(&cache_src.replace("pub pure fn", "@verify.checkfree\npub pure fn"))
+        .expect("parse checkfree probe");
+    let cf_rep = check_program(&cf_prog);
     assert!(
-        !strict.ok,
-        "RED-TEAM CACHE POISONING: strict-overflow mode MUST NOT reuse non-strict cache hit for `a + b`!"
+        !cf_rep.ok,
+        "RED-TEAM CACHE POISONING: @verify.checkfree MUST NOT reuse non-checkfree cache hit for `a + b`!"
     );
-    let (hybrid_strict, _) = verify_program_hybrid_with_options(&prog, true);
+    let (hybrid_cf, _) = verify_program_hybrid(&cf_prog);
     assert!(
-        !hybrid_strict.ok,
-        "RED-TEAM HYBRID ESCAPE: hybrid strict-overflow MUST reject unconstrained `a + b`!"
+        !hybrid_cf.ok,
+        "RED-TEAM HYBRID ESCAPE: hybrid verifier MUST reject unconstrained `a + b` under @verify.checkfree!"
     );
 }
 

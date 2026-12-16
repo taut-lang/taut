@@ -617,11 +617,9 @@ impl CheckerCtx {
         None
     }
 
-    /// Under `--strict-overflow`, detects statically guaranteed out-of-bounds `List`/`Bytes`
-    /// indexing (`idx < 0` or `idx >= len(xs)`) in L0 (e.g. `xs[-1]`, `xs[len(xs)]`), while
-    /// preserving default zero-clamped `List` semantics outside `--strict-overflow`, skipping
-    /// dead/contradictory branches, and keeping unknown dynamic indices runtime-checked unless
-    /// `@verify.checkfree` is active.
+    /// Detects statically guaranteed out-of-bounds `List`/`Bytes` indexing (`idx < 0` or
+    /// `idx >= len(xs)`) in L0 (e.g. `xs[-1]`, `xs[len(xs)]`), skipping dead/contradictory
+    /// branches and keeping unknown dynamic indices runtime-checked unless `@verify.checkfree` is active.
     pub(super) fn check_list_index_guaranteed_oob(
         &mut self,
         list_expr: &Expr,
@@ -630,7 +628,7 @@ impl CheckerCtx {
         cur_fn: &FnDecl,
         env: &L0Env,
     ) {
-        if !self.smt.strict_overflow || cur_fn.is_ghost || self.fn_state.in_ghost {
+        if cur_fn.is_ghost || self.fn_state.in_ghost {
             return;
         }
         let lk = format!("__len__{}", lpath.replace('.', "__"));

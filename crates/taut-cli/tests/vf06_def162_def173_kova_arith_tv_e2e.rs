@@ -309,15 +309,15 @@ fn main() Int {
     let umax = 18446744073709551615u64
 
     // Exact DEF-162.2 repro: UInt64(0).saturating_sub(1) MUST be 0, NOT -1/u64::MAX!
-    let u0 = sat_u64_sub(0u64, 1u64) as Int
-    let u0c = U64_ZERO.saturating_sub(1u64) as Int
-    let u1 = sat_u64_sub(5u64, 100u64) as Int
-    let u2 = sat_u64_sub(10u64, 3u64) as Int
-    let u3 = sat_u64_add(umax, 1u64) as Int
-    let u4 = sat_u64_add(umax, umax) as Int
-    let u5 = sat_u64_mul(umax, 2u64) as Int
-    let u6 = sat_u64_mul(0u64, umax) as Int
-    let u7 = sat_u64_mul(10000000000u64, 10000000000u64) as Int
+    let u0 = wrapping { sat_u64_sub(0u64, 1u64) as Int }
+    let u0c = wrapping { U64_ZERO.saturating_sub(1u64) as Int }
+    let u1 = wrapping { sat_u64_sub(5u64, 100u64) as Int }
+    let u2 = wrapping { sat_u64_sub(10u64, 3u64) as Int }
+    let u3 = wrapping { sat_u64_add(umax, 1u64) as Int }
+    let u4 = wrapping { sat_u64_add(umax, umax) as Int }
+    let u5 = wrapping { sat_u64_mul(umax, 2u64) as Int }
+    let u6 = wrapping { sat_u64_mul(0u64, umax) as Int }
+    let u7 = wrapping { sat_u64_mul(10000000000u64, 10000000000u64) as Int }
 
     // Signed 64-bit boundary cases
     let s0 = sat_i64_add(imax, 1)
@@ -544,11 +544,11 @@ fn main() Int {
     }
     let b16 = (0x1234u16).bswap() as Int
     let b32 = (0x12345678u32).bswap() as Int
-    let b64 = (0x0123456789abcdefu64).bswap() as Int
+    let b64 = wrapping { (0x0123456789abcdefu64).bswap() as Int }
     let cz = (0x0010000000000000u64).clz()
     let tz = (0x0010000000000000u64).ctz()
     let pc = (0x0123456789abcdefu64).popcnt()
-    let summary = f"{acc as Int}:{b16}:{b32}:{b64}:{cz}:{tz}:{pc}"
+    let summary = f"{wrapping { acc as Int }}:{b16}:{b32}:{b64}:{cz}:{tz}:{pc}"
     print(summary)
     0
 }

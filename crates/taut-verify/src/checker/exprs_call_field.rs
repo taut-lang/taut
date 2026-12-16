@@ -679,6 +679,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            var_types,
                         ) {
                             CastVerdict::Infallible => {
                                 let src_ty = self.infer_expr_type(&args[0].value, var_types);

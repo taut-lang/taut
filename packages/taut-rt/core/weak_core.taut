@@ -36,7 +36,7 @@ const TAG_WEAK Int = 25
 @inline
 @mem.no_heap
 fn rt_weak_bucket(target ObjPtr) Int {
-    let h = ((target.raw() as UInt64).wrapping_mul(11400714819323198485u64) >> 54) as Int
+    let h = ((wrapping { target.raw() as UInt64 }).wrapping_mul(11400714819323198485u64) >> 54) as Int
     rt_weak_bucket_index(h)
 }
 

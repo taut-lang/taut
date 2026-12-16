@@ -446,6 +446,22 @@ fn compile_with_options_impl(
                 proved_safe_indices: opts.proved_safe_indices.clone(),
                 proved_no_overflow: opts.proved_no_overflow.clone(),
                 proved_nonzero_divs: opts.proved_nonzero_divs.clone(),
+                infallible_casts: opts
+                    .verified_mir
+                    .as_ref()
+                    .map(|m| m.infallible_casts.clone())
+                    .unwrap_or_default(),
+                wrapping_arith_nodes: opts
+                    .verified_mir
+                    .as_ref()
+                    .map(|m| m.hir.wrapping_arith_nodes.clone())
+                    .unwrap_or_default(),
+                const_if_conds: opts
+                    .verified_mir
+                    .as_ref()
+                    .map(|m| m.hir.const_if_conds.clone())
+                    .unwrap_or_default(),
+                unchecked_overflow: !opts.checked_overflow,
                 stack_promotable_vars: opts.stack_promotable_vars.clone(),
                 arena_verified_fns: std::collections::BTreeSet::new(),
                 fip_verified_fns: std::collections::BTreeSet::new(),

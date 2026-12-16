@@ -11,14 +11,14 @@
     "svcomp_score": 253,
     "svcomp_max_score": 253,
     "svcomp_pct": 100.0,
-    "total_l0": 1546,
-    "total_l1": 602,
-    "l0_offload_pct": 72.0,
+    "total_l0": 1542,
+    "total_l1": 574,
+    "l0_offload_pct": 72.9,
     "median_annotation_ratio": 0.48,
     "mean_annotation_ratio": 0.47,
     "kernel_checked": 103,
     "kernel_passed": 103,
-    "total_kernel_certs": 2528,
+    "total_kernel_certs": 2496,
     "mir_checked": 103,
     "mir_passed": 103,
     "tracks": {
@@ -30,7 +30,7 @@
         "max_score": 28,
         "wrong_true": 0,
         "wrong_false": 0,
-        "l0_offload_pct": 68.5,
+        "l0_offload_pct": 68.4,
         "mean_annotation_ratio": 0.62
       },
       "svcomp": {
@@ -41,7 +41,7 @@
         "max_score": 24,
         "wrong_true": 0,
         "wrong_false": 0,
-        "l0_offload_pct": 77.8,
+        "l0_offload_pct": 80.0,
         "mean_annotation_ratio": 0.64
       },
       "systems": {
@@ -52,7 +52,7 @@
         "max_score": 16,
         "wrong_true": 0,
         "wrong_false": 0,
-        "l0_offload_pct": 83.1,
+        "l0_offload_pct": 89.1,
         "mean_annotation_ratio": 0.47
       },
       "advanced": {
@@ -74,7 +74,7 @@
         "max_score": 53,
         "wrong_true": 0,
         "wrong_false": 0,
-        "l0_offload_pct": 75.6,
+        "l0_offload_pct": 76.9,
         "mean_annotation_ratio": 0.44
       },
       "verifythis_archive": {
@@ -85,7 +85,7 @@
         "max_score": 70,
         "wrong_true": 0,
         "wrong_false": 0,
-        "l0_offload_pct": 65.8,
+        "l0_offload_pct": 66.6,
         "mean_annotation_ratio": 0.47
       },
       "svcomp_heap_wmm": {
@@ -96,7 +96,7 @@
         "max_score": 32,
         "wrong_true": 0,
         "wrong_false": 0,
-        "l0_offload_pct": 66.7,
+        "l0_offload_pct": 67.1,
         "mean_annotation_ratio": 0.18
       }
     }
@@ -111,12 +111,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 10,
-      "l1_proved": 5,
+      "l1_proved": 4,
       "spec_lines": 5,
       "code_lines": 13,
       "annotation_ratio": 0.38,
       "kernel_ok": true,
-      "kernel_certs": 17,
+      "kernel_certs": 16,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -132,13 +132,13 @@
       "l0_proved": 1,
       "l1_proved": 1,
       "spec_lines": 2,
-      "code_lines": 2,
-      "annotation_ratio": 1.0,
+      "code_lines": 4,
+      "annotation_ratio": 0.5,
       "kernel_ok": null,
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412"
+        "E0622"
       ],
       "error_snippet": ""
     },
@@ -169,13 +169,13 @@
       "expected": "SAFE",
       "outcome": "correct_true",
       "score": 2,
-      "l0_proved": 11,
-      "l1_proved": 3,
+      "l0_proved": 8,
+      "l1_proved": 5,
       "spec_lines": 4,
       "code_lines": 20,
       "annotation_ratio": 0.2,
       "kernel_ok": true,
-      "kernel_certs": 17,
+      "kernel_certs": 16,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -189,12 +189,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 7,
-      "l1_proved": 8,
+      "l1_proved": 7,
       "spec_lines": 7,
       "code_lines": 9,
       "annotation_ratio": 0.78,
       "kernel_ok": true,
-      "kernel_certs": 17,
+      "kernel_certs": 16,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -343,12 +343,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 8,
-      "l1_proved": 6,
+      "l1_proved": 5,
       "spec_lines": 6,
       "code_lines": 10,
       "annotation_ratio": 0.6,
       "kernel_ok": true,
-      "kernel_certs": 16,
+      "kernel_certs": 15,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -381,7 +381,7 @@
       "outcome": "correct_false",
       "score": 1,
       "l0_proved": 5,
-      "l1_proved": 3,
+      "l1_proved": 2,
       "spec_lines": 5,
       "code_lines": 9,
       "annotation_ratio": 0.56,
@@ -404,13 +404,13 @@
       "l0_proved": 4,
       "l1_proved": 1,
       "spec_lines": 3,
-      "code_lines": 8,
-      "annotation_ratio": 0.38,
+      "code_lines": 10,
+      "annotation_ratio": 0.3,
       "kernel_ok": null,
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412"
+        "E0622"
       ],
       "error_snippet": ""
     },
@@ -444,13 +444,13 @@
       "l0_proved": 0,
       "l1_proved": 0,
       "spec_lines": 1,
-      "code_lines": 2,
-      "annotation_ratio": 0.5,
+      "code_lines": 4,
+      "annotation_ratio": 0.25,
       "kernel_ok": null,
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412"
+        "E0622"
       ],
       "error_snippet": ""
     },
@@ -484,13 +484,13 @@
       "l0_proved": 1,
       "l1_proved": 0,
       "spec_lines": 1,
-      "code_lines": 2,
-      "annotation_ratio": 0.5,
+      "code_lines": 4,
+      "annotation_ratio": 0.25,
       "kernel_ok": null,
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412"
+        "E0622"
       ],
       "error_snippet": ""
     },
@@ -503,12 +503,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 6,
-      "l1_proved": 2,
+      "l1_proved": 1,
       "spec_lines": 6,
       "code_lines": 7,
       "annotation_ratio": 0.86,
       "kernel_ok": true,
-      "kernel_certs": 8,
+      "kernel_certs": 7,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -530,7 +530,6 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412",
         "V1004"
       ],
       "error_snippet": ""
@@ -584,12 +583,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 9,
-      "l1_proved": 3,
+      "l1_proved": 2,
       "spec_lines": 7,
       "code_lines": 11,
       "annotation_ratio": 0.64,
       "kernel_ok": true,
-      "kernel_certs": 14,
+      "kernel_certs": 13,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -691,7 +690,6 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412",
         "V1004"
       ],
       "error_snippet": ""
@@ -726,13 +724,13 @@
       "l0_proved": 1,
       "l1_proved": 0,
       "spec_lines": 1,
-      "code_lines": 2,
-      "annotation_ratio": 0.5,
+      "code_lines": 4,
+      "annotation_ratio": 0.25,
       "kernel_ok": null,
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412"
+        "E0622"
       ],
       "error_snippet": ""
     },
@@ -745,12 +743,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 11,
-      "l1_proved": 6,
+      "l1_proved": 4,
       "spec_lines": 7,
       "code_lines": 7,
       "annotation_ratio": 1.0,
       "kernel_ok": true,
-      "kernel_certs": 18,
+      "kernel_certs": 16,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -885,12 +883,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 7,
-      "l1_proved": 2,
+      "l1_proved": 0,
       "spec_lines": 5,
       "code_lines": 17,
       "annotation_ratio": 0.29,
       "kernel_ok": true,
-      "kernel_certs": 11,
+      "kernel_certs": 9,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -904,7 +902,7 @@
       "outcome": "correct_false",
       "score": 1,
       "l0_proved": 0,
-      "l1_proved": 1,
+      "l1_proved": 0,
       "spec_lines": 2,
       "code_lines": 8,
       "annotation_ratio": 0.25,
@@ -1165,7 +1163,6 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412",
         "E0953"
       ],
       "error_snippet": ""
@@ -1197,7 +1194,7 @@
       "expected": "UNSAFE",
       "outcome": "correct_false",
       "score": 1,
-      "l0_proved": 1,
+      "l0_proved": 2,
       "l1_proved": 0,
       "spec_lines": 0,
       "code_lines": 44,
@@ -1206,7 +1203,6 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412",
         "E0950"
       ],
       "error_snippet": ""
@@ -1300,12 +1296,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 55,
-      "l1_proved": 47,
+      "l1_proved": 38,
       "spec_lines": 39,
       "code_lines": 46,
       "annotation_ratio": 0.85,
       "kernel_ok": true,
-      "kernel_certs": 111,
+      "kernel_certs": 102,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -1557,13 +1553,13 @@
       "l0_proved": 0,
       "l1_proved": 1,
       "spec_lines": 2,
-      "code_lines": 2,
-      "annotation_ratio": 1.0,
+      "code_lines": 4,
+      "annotation_ratio": 0.5,
       "kernel_ok": null,
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412"
+        "E0622"
       ],
       "error_snippet": ""
     },
@@ -2063,12 +2059,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 5,
-      "l1_proved": 9,
+      "l1_proved": 7,
       "spec_lines": 1,
       "code_lines": 53,
       "annotation_ratio": 0.02,
       "kernel_ok": true,
-      "kernel_certs": 15,
+      "kernel_certs": 13,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -2177,12 +2173,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 3,
-      "l1_proved": 11,
+      "l1_proved": 9,
       "spec_lines": 1,
       "code_lines": 63,
       "annotation_ratio": 0.02,
       "kernel_ok": true,
-      "kernel_certs": 13,
+      "kernel_certs": 11,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -2271,13 +2267,13 @@
       "expected": "SAFE",
       "outcome": "correct_true",
       "score": 2,
-      "l0_proved": 34,
+      "l0_proved": 33,
       "l1_proved": 4,
       "spec_lines": 11,
       "code_lines": 23,
       "annotation_ratio": 0.48,
       "kernel_ok": true,
-      "kernel_certs": 46,
+      "kernel_certs": 45,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -2310,12 +2306,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 16,
-      "l1_proved": 40,
+      "l1_proved": 39,
       "spec_lines": 20,
       "code_lines": 42,
       "annotation_ratio": 0.48,
       "kernel_ok": true,
-      "kernel_certs": 72,
+      "kernel_certs": 71,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -2329,12 +2325,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 26,
-      "l1_proved": 9,
+      "l1_proved": 8,
       "spec_lines": 15,
       "code_lines": 19,
       "annotation_ratio": 0.79,
       "kernel_ok": true,
-      "kernel_certs": 38,
+      "kernel_certs": 37,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -2462,12 +2458,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 14,
-      "l1_proved": 10,
+      "l1_proved": 6,
       "spec_lines": 8,
       "code_lines": 15,
       "annotation_ratio": 0.53,
       "kernel_ok": true,
-      "kernel_certs": 26,
+      "kernel_certs": 22,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -2481,12 +2477,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 3,
-      "l1_proved": 5,
+      "l1_proved": 4,
       "spec_lines": 1,
       "code_lines": 40,
       "annotation_ratio": 0.03,
       "kernel_ok": true,
-      "kernel_certs": 13,
+      "kernel_certs": 12,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""
@@ -2567,7 +2563,6 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412",
         "E0414"
       ],
       "error_snippet": ""
@@ -2604,13 +2599,13 @@
       "l0_proved": 3,
       "l1_proved": 3,
       "spec_lines": 3,
-      "code_lines": 7,
-      "annotation_ratio": 0.43,
+      "code_lines": 9,
+      "annotation_ratio": 0.33,
       "kernel_ok": null,
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412"
+        "E0622"
       ],
       "error_snippet": ""
     },
@@ -2732,7 +2727,6 @@
       "kernel_certs": 0,
       "mir_ok": null,
       "diag_codes": [
-        "E0412",
         "E0433"
       ],
       "error_snippet": ""
@@ -2826,12 +2820,12 @@
       "outcome": "correct_true",
       "score": 2,
       "l0_proved": 3,
-      "l1_proved": 5,
+      "l1_proved": 4,
       "spec_lines": 1,
       "code_lines": 38,
       "annotation_ratio": 0.03,
       "kernel_ok": true,
-      "kernel_certs": 8,
+      "kernel_certs": 7,
       "mir_ok": true,
       "diag_codes": [],
       "error_snippet": ""

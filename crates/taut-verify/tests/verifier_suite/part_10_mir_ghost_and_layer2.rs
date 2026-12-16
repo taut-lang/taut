@@ -20,35 +20,35 @@ pub record BadInvRec {
     where x >= 0
 }
 
-// --- 1. Exact two's-complement scalar integer casts & narrow widths ---
+// --- 1. Exact two's-complement scalar integer wrapping casts & narrow widths ---
 pub fn cast_u8_wrap_proved() Int
     ensures result == 0
 {
-    (256 as UInt8) as Int
+    (wrapping { 256 as UInt8 }) as Int
 }
 
 pub fn cast_neg1_u8_proved() Int
     ensures result == 255
 {
-    (-1 as UInt8) as Int
+    (wrapping { -1 as UInt8 }) as Int
 }
 
 pub fn cast_128_i8_proved() Int
     ensures result == -128
 {
-    (128 as Int8) as Int
+    (wrapping { 128 as Int8 }) as Int
 }
 
 pub fn cast_u8_range_proved(x Int) Int
     ensures result >= 0 && result <= 255
 {
-    (x as UInt8) as Int
+    (wrapping { x as UInt8 }) as Int
 }
 
 pub fn cast_i16_range_proved(x Int) Int
     ensures result >= -32768 && result <= 32767
 {
-    (x as Int16) as Int
+    (wrapping { x as Int16 }) as Int
 }
 
 pub fn narrow_u8_add_proved(a UInt8, b UInt8) Int
@@ -131,7 +131,7 @@ pub fn record_while_loop_proved(n Int) Int
 pub fn record_narrow_field_proved(x Int) Int
     ensures result >= 0 && result <= 255
 {
-    let bp = BytePair { lo = x as UInt8, hi = 0 as UInt8 }
+    let bp = BytePair { lo = wrapping { x as UInt8 }, hi = 0 as UInt8 }
     bp.lo as Int
 }
 

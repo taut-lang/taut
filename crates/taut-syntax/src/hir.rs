@@ -442,10 +442,15 @@ pub struct VerifiedHir {
     /// as lexicographical UTF-8 `Text` comparisons (`DEF-03` single-source operator contract).
     #[serde(default)]
     pub text_cmp_nodes: BTreeSet<NodeId>,
-    /// Integer arithmetic `Expr` / `Stmt::Assign` `NodeId`s inside block-scoped `wrapping { ... }`
-    /// blocks, verified as two's-complement wrapping without `--strict-overflow` or `nsw` assumptions.
+    /// Integer arithmetic / cast `Expr` / `Stmt::Assign` `NodeId`s inside block-scoped
+    /// `wrapping { ... }` blocks, lowered as two's-complement wrapping without checked-overflow traps.
     #[serde(default)]
     pub wrapping_arith_nodes: BTreeSet<NodeId>,
+    /// `ExprKind::If` `NodeId`s whose pure branch condition was statically proved always-true or
+    /// always-false from `@distinct` / `type ... where` type invariants (`W0451`), allowing
+    /// backends to fold the dead branch with zero runtime cost.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub const_if_conds: BTreeMap<NodeId, bool>,
     /// `ExprKind::Call` `NodeId`s statically resolved by `taut-verify` as zero-cost `.raw()`
     /// extractions on `@distinct` nominal type aliases (`DEF-58` single-source erasure contract).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -464,6 +469,7 @@ impl VerifiedHir {
             && self.op_calls.is_empty()
             && self.text_cmp_nodes.is_empty()
             && self.wrapping_arith_nodes.is_empty()
+            && self.const_if_conds.is_empty()
             && self.distinct_raw_nodes.is_empty()
             && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
     }
@@ -476,6 +482,7 @@ impl VerifiedHir {
         self.op_calls.extend(other.op_calls);
         self.text_cmp_nodes.extend(other.text_cmp_nodes);
         self.wrapping_arith_nodes.extend(other.wrapping_arith_nodes);
+        self.const_if_conds.extend(other.const_if_conds);
         self.distinct_raw_nodes.extend(other.distinct_raw_nodes);
         if other.ghost_plan.is_some() {
             self.ghost_plan = other.ghost_plan;
@@ -544,6 +551,13 @@ impl VerifiedHir {
             if let Some(&nk) = map.get(k) {
                 if nk.is_valid() {
                     out.wrapping_arith_nodes.insert(nk);
+                }
+            }
+        }
+        for (k, &v) in &self.const_if_conds {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    out.const_if_conds.insert(nk, v);
                 }
             }
         }
@@ -709,6 +723,14 @@ impl VerifiedHir {
                 return None;
             }
             out.wrapping_arith_nodes.insert(nk);
+        }
+        for (k, &v) in &self.const_if_conds {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            out.const_if_conds.insert(nk, v);
         }
         for k in &self.distinct_raw_nodes {
             let idx = k.0.checked_sub(1)? as usize;

@@ -1050,8 +1050,8 @@ def main() -> int:
                 fpath = tdir / f"deep_{i}_{case.family}.taut"
                 fpath.write_text(case.source, encoding="utf-8")
 
-            # Oracle 1: AST verifier (`taut check --strict-overflow`)
-            rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", "--strict-overflow", str(fpath)], env)
+            # Oracle 1: AST verifier (`taut check`)
+            rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", str(fpath)], env)
             ast_passed = rc_ast == 0
 
             if is_fault:
@@ -1077,7 +1077,7 @@ def main() -> int:
 
             # Oracle 2: Exact 2's-Complement MIR CFG Verifier (`--mir-verify`)
             rc_mir_v, out_mir_v, err_mir_v = run_cmd(
-                [str(taut_bin), "check", "--strict-overflow", "--mir-verify", str(fpath)], env
+                [str(taut_bin), "check", "--mir-verify", str(fpath)], env
             )
             if rc_mir_v != 0:
                 ast_mir_div += 1

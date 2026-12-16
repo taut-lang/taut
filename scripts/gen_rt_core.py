@@ -550,7 +550,7 @@ def main() -> int:
 
     # 1. Formally verify packages/taut-rt-core/ with strict overflow + MIR CFG verifier
     chk = subprocess.run(
-        [str(taut_bin), "check", "--strict-overflow", "--mir-verify", str(RT_CORE_TAUT)],
+        [str(taut_bin), "check", "--mir-verify", str(RT_CORE_TAUT)],
         cwd=str(ROOT),
         capture_output=True,
         text=True,

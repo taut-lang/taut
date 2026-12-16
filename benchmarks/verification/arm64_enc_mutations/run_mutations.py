@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent
 
 
 def classify_result(taut_bin: str, path: Path, use_mir_verify: bool) -> dict:
-    cmd = [taut_bin, "check", "--json", "--strict-overflow"]
+    cmd = [taut_bin, "check", "--json"]
     if use_mir_verify:
         cmd.append("--mir-verify")
     cmd.append(str(path))

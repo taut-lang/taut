@@ -9,7 +9,7 @@ Use this guide when authoring refinements, contracts, bitfield proofs, loop inva
    - Multi-statement hygienic `quote expr` macros, `if let`/`let ... else`, and `if`/`match` opcode bases penetrate `L0Fast` `BitPackSpec` automatically.
 2. **L1 SMT (Z3 / live cvc5 Alethe 2.0, deterministic `rlimit`, Fail-Closed)**:
    - Discharges nonlinear arithmetic, cross-field invariants, `requires`/`ensures`/`old()`, and `evolve` migration lenses.
-   - Use `--strict-overflow --mir-verify` for M5 SSA MIR verification + zero silent overflow assumptions.
+   - Use `@verify.checkfree` + `--mir-verify` for zero-trap M5 SSA MIR verification + zero silent overflow/cast assumptions.
    - Export offline-checkable certificates with `taut check --emit-proofs <dir>` and audit independently with `taut verify-proofs <dir> --solver kernel|alethe|z3|cvc5|lean4|all`.
 3. **Production Lean 4 Compiler Export & Metatheory (`D-33`/`D-42`)**:
    - Export zero-`sorry` Lean 4 proof obligations directly from real Taut programs (including Hoare while-loop invariants and N-field `pack_bits`) via `taut check <file> --export-lean4 <dir>` and machine-check with `taut verify-proofs <dir> --solver lean4`.

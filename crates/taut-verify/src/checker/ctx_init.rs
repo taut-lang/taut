@@ -909,6 +909,50 @@ impl CheckerCtx {
             .filter_map(|name| layout.bitfield_layout(name).map(|bfl| (name.clone(), bfl)))
             .collect();
 
+        let mut model_check_fns: BTreeSet<String> = BTreeSet::new();
+        let collect_mc_attr = |attrs: &[Attr], out: &mut BTreeSet<String>| {
+            for a in attrs {
+                if a.name == "verify.model_check" {
+                    for arg in &a.args {
+                        match &arg.value.kind {
+                            ExprKind::Ident(s) | ExprKind::Str(s) => {
+                                out.insert(s.clone());
+                            }
+                            ExprKind::List(es) => {
+                                for e in es {
+                                    if let ExprKind::Ident(s) | ExprKind::Str(s) = &e.kind {
+                                        out.insert(s.clone());
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        };
+        for item in &program.items {
+            match item {
+                Item::Record(r) => collect_mc_attr(&r.attrs, &mut model_check_fns),
+                Item::Fn(f) => {
+                    if f.attrs.iter().any(|a| a.name == "verify.model_check") {
+                        model_check_fns.insert(f.name.clone());
+                    }
+                    collect_mc_attr(&f.attrs, &mut model_check_fns);
+                }
+                Item::Impl(imp) => {
+                    collect_mc_attr(&imp.attrs, &mut model_check_fns);
+                    for m in &imp.methods {
+                        if m.attrs.iter().any(|a| a.name == "verify.model_check") {
+                            model_check_fns.insert(m.name.clone());
+                        }
+                        collect_mc_attr(&m.attrs, &mut model_check_fns);
+                    }
+                }
+                _ => {}
+            }
+        }
+
         let mut acc = ProofAccumState::default();
         acc.diagnostics = init_diagnostics;
 
@@ -962,6 +1006,7 @@ impl CheckerCtx {
                 file_visibility: Arc::new(program.file_visibility.clone()),
                 embedded_dir_consts: Arc::new(program.embedded_dir_consts.clone()),
                 duplicate_const_names: Arc::new(duplicate_const_names),
+                model_check_fns: Arc::new(model_check_fns),
             },
             smt: SmtConfigState {
                 smt_pure_fns: Arc::new(smt_pure_fns),
@@ -972,7 +1017,6 @@ impl CheckerCtx {
                 smt_const_int_kinds: Arc::new(smt_const_int_kinds),
                 smt_bitfields: Arc::new(smt_bitfields),
                 adt_registry,
-                strict_overflow: false,
                 collect_semantic: true,
                 retain_fn_mem_cache: true,
                 record_kernel_witnesses: crate::smt::is_proof_recording(),

@@ -591,19 +591,33 @@ pub fn bad_oob_read_after_ssa_write() Int
         );
 
         let ok_p1_11 = r#"
-pub fn ok_in_bounds_write_and_oob_read() Int
-    ensures result == 99
+pub fn ok_in_bounds_write_and_read() Int
+    ensures result == 106
 {
     var xs = list_filled(2, 7)
     xs[1] = 99
-    xs[1] + xs[5]
+    xs[0] + xs[1]
 }
 "#;
         let r11_ok = check_program(&parse(ok_p1_11).unwrap());
         assert!(
             r11_ok.ok,
-            "expected in-bounds write + OOB read (= 0) to prove 99 + 0 == 99: {:?}",
+            "expected in-bounds write + read to prove 7 + 99 == 106: {:?}",
             r11_ok.diagnostics
+        );
+        // Statically guaranteed OOB read `xs[5]` on `len == 2` is now ALWAYS rejected with E0410!
+        let guaranteed_oob = r#"
+pub fn bad_guaranteed_oob_read() Int {
+    var xs = list_filled(2, 7)
+    xs[1] = 99
+    xs[1] + xs[5]
+}
+"#;
+        let r11_oob = check_program(&parse(guaranteed_oob).unwrap());
+        assert!(
+            !r11_oob.ok && r11_oob.diagnostics.iter().any(|d| d.code == "E0410"),
+            "expected guaranteed OOB xs[5] on len==2 to fail with E0410: {:?}",
+            r11_oob.diagnostics
         );
 
         // 12. P1-12: Signed integer `/=`, `/`, and `%` in SMT must truncate toward zero (`sdiv`/`srem`)!

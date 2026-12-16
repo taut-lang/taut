@@ -1,7 +1,6 @@
 {
   "flags": [
     "--json",
-    "--strict-overflow",
     "--mir-verify"
   ],
   "no_cache": true,
