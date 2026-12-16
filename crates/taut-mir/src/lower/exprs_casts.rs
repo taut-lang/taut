@@ -669,7 +669,9 @@ impl<'a> FnLowerer<'a> {
                 if expr.id.is_valid()
                     && let Some(conv) = self.hints.cast_conversions.get(&expr.id).cloned()
                 {
-                    if conv.trait_name == "TryFrom" || conv.trait_name == "Distinct" {
+                    if conv.trait_name == "TryFrom"
+                        || (*returns_option && conv.trait_name == "Distinct")
+                    {
                         let target_fn = if !conv.resolved_sym.is_empty()
                             && self.fn_ret_types.contains_key(&conv.resolved_sym)
                         {
@@ -717,7 +719,8 @@ impl<'a> FnLowerer<'a> {
                     });
                     return Some(d);
                 }
-                if let TypeExpr::Named { name: dn, .. } = ty
+                if *returns_option
+                    && let TypeExpr::Named { name: dn, .. } = ty
                     && self.distinct_aliases.contains(dn)
                 {
                     let q = format!("{}.try_from", dn);

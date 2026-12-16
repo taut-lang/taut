@@ -661,6 +661,7 @@ struct LowerCtx {
 
 mod ergonomics;
 mod exprs;
+mod exprs_try_cast;
 mod exprs_call;
 mod exprs_builtins;
 mod exprs_builtins_ops;
