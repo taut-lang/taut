@@ -1071,10 +1071,19 @@ impl L0Env {
                 false
             }
             (
-                ExprKind::Cast { expr: e1, ty: t1, .. },
-                ExprKind::Cast { expr: e2, ty: t2, .. },
+                ExprKind::Cast {
+                    expr: e1,
+                    ty: t1,
+                    mode: m1,
+                },
+                ExprKind::Cast {
+                    expr: e2,
+                    ty: t2,
+                    mode: m2,
+                },
             ) => {
-                self.resolve_base_scalar(t1) == self.resolve_base_scalar(t2)
+                m1 == m2
+                    && self.resolve_base_scalar(t1) == self.resolve_base_scalar(t2)
                     && self.bit_exprs_equiv_depth(e1, e2, self_var, depth + 1)
             }
             _ => false,

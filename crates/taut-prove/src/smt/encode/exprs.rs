@@ -190,7 +190,11 @@ pub(in crate::smt) fn encode_expr_with_mode(
             }
             _ => Err("old(...) expects variable or field in SMT".into()),
         },
-        ExprKind::Cast { expr: inner, ty, .. } => {
+        ExprKind::Cast {
+            expr: inner,
+            ty,
+            mode,
+        } => {
             let resolved_name = resolve_alias_base_name(ty, type_aliases)
                 .map(ToString::to_string)
                 .unwrap_or_else(|| ty.display_name());
@@ -255,27 +259,71 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     Err(format!("unsupported `{}` cast in SMT (Fail-Closed)", resolved_name))
                 }
                 "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "UInt8" | "UInt16" | "UInt32"
-                | "UInt64" | "USize" | "ISize" => match inner_sort {
-                    Some(SmtSort::Float64 | SmtSort::Float32) => {
-                        // Taut runtime (Cranelift `fcvt_to_sint_sat` & LLVM `fptosi`/`fptoui`)
-                        // truncates toward zero (`RTZ`), NEVER floors (`to_int`)!
-                        Ok(encode_fp_to_int_rtz(&s, resolved_name.as_str()))
-                    }
-                    Some(SmtSort::Real) => Ok(format!(
-                        "(let ((__tn_r {})) (ite (>= __tn_r 0.0) (to_int __tn_r) (- (to_int (- __tn_r)))))",
-                        s
-                    )),
-                    _ => {
-                        if matches!(resolved_name.as_str(), "UInt64" | "USize")
-                            && let ExprKind::Int(n) = inner.kind
-                            && n < 0
-                        {
-                            return Ok((n as u64).to_string());
+                | "UInt64" | "USize" | "ISize" => {
+                    let int_s = match inner_sort {
+                        Some(SmtSort::Float64 | SmtSort::Float32) => {
+                            // Taut runtime (Cranelift `fcvt_to_sint_sat` & LLVM `fptosi`/`fptoui`)
+                            // truncates toward zero (`RTZ`), NEVER floors (`to_int`)!
+                            encode_fp_to_int_rtz(&s, resolved_name.as_str())
                         }
+                        Some(SmtSort::Real) => format!(
+                            "(let ((__tn_r {})) (ite (>= __tn_r 0.0) (to_int __tn_r) (- (to_int (- __tn_r)))))",
+                            s
+                        ),
+                        _ => {
+                            if expr_encodes_as_bool_term_with_subst(inner, subst) {
+                                format!("(ite {} 1 0)", s)
+                            } else if matches!(resolved_name.as_str(), "UInt64" | "USize")
+                                && let ExprKind::Int(n) = inner.kind
+                                && n < 0
+                            {
+                                (n as u64).to_string()
+                            } else {
+                                s
+                            }
+                        }
+                    };
+                    if *mode == taut_syntax::CastMode::Wrapping {
+                        // DEF-188: Two's-complement modular reduction for `wrapping_as(T)` in
+                        // integer SMT (`QF_LIA`); NEVER emit identity (which is unsound when the
+                        // source exceeds `T`'s range!).
+                        match resolved_name.as_str() {
+                            "UInt8" => Ok(format!("(mod {} 256)", int_s)),
+                            "UInt16" => Ok(format!("(mod {} 65536)", int_s)),
+                            "UInt32" => Ok(format!("(mod {} 4294967296)", int_s)),
+                            "UInt64" => Ok(format!("(mod {} 18446744073709551616)", int_s)),
+                            "Int8" => Ok(format!("(- (mod (+ {} 128) 256) 128)", int_s)),
+                            "Int16" => Ok(format!("(- (mod (+ {} 32768) 65536) 32768)", int_s)),
+                            "Int32" => Ok(format!(
+                                "(- (mod (+ {} 2147483648) 4294967296) 2147483648)",
+                                int_s
+                            )),
+                            "Int64" | "Int" => Ok(format!(
+                                "(- (mod (+ {} 9223372036854775808) 18446744073709551616) 9223372036854775808)",
+                                int_s
+                            )),
+                            "USize" | "ISize" => {
+                                Err("target-width wrapping cast unsupported in QF_LIA".into())
+                            }
+                            _ => Err(format!(
+                                "unsupported wrapping cast to `{}` in SMT (Fail-Closed)",
+                                resolved_name
+                            )),
+                        }
+                    } else {
+                        Ok(int_s)
+                    }
+                }
+                _ => {
+                    if *mode == taut_syntax::CastMode::Wrapping {
+                        Err(format!(
+                            "unsupported wrapping cast to `{}` in SMT (Fail-Closed)",
+                            resolved_name
+                        ))
+                    } else {
                         Ok(s)
                     }
-                },
-                _ => Ok(s),
+                }
             }
         }
         ExprKind::Field { target, field } => {
@@ -2051,130 +2099,5 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
                 .and_then(|e| infer_smt_int_scalar_kind(e, subst, type_aliases))
         }
         _ => None,
-    }
-}
-
-std::thread_local! {
-    static ACTIVE_SMT_BOOL_VARS: std::cell::RefCell<Option<*const BTreeSet<String>>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// Runs `f` with `bool_vars` installed as the active set of SMT `Bool`-sorted variables,
-/// allowing sort alignment when `List[Bool]` indexing (`flags[i]`, encoded as SMT `Int`)
-/// is compared against or merged with a `Bool` variable.
-pub(in crate::smt) fn with_active_bool_vars<R>(
-    bool_vars: &BTreeSet<String>,
-    f: impl FnOnce() -> R,
-) -> R {
-    let ptr: *const BTreeSet<String> = bool_vars;
-    ACTIVE_SMT_BOOL_VARS.with(|cell| {
-        let prev = cell.replace(Some(ptr));
-        struct Reset<'a>(&'a std::cell::RefCell<Option<*const BTreeSet<String>>>, Option<*const BTreeSet<String>>);
-        impl Drop for Reset<'_> {
-            fn drop(&mut self) {
-                self.0.replace(self.1);
-            }
-        }
-        let _guard = Reset(cell, prev);
-        f()
-    })
-}
-
-fn is_active_bool_var(name: &str) -> bool {
-    ACTIVE_SMT_BOOL_VARS.with(|cell| {
-        cell.borrow().is_some_and(|ptr| {
-            // SAFETY: `with_active_bool_vars` restores the previous pointer via RAII guard before returning.
-            let set = unsafe { &*ptr };
-            set.contains(name)
-        })
-    })
-}
-
-/// Returns `true` when `expr` encodes to an SMT `Int` term even when Taut types it as `Bool`
-/// (e.g. `flags[i]` on `List[Bool]`, which lowers via `(Array Int Int)` with `0`/`1`, or
-/// `__smt_list_get(...)`).
-pub(in crate::smt) fn expr_encodes_as_int_in_bool_ctx(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Index { .. } => true,
-        ExprKind::Call { callee, .. } => {
-            matches!(&callee.kind, ExprKind::Ident(f) if f == "__smt_list_get")
-        }
-        ExprKind::Block(b) => b
-            .tail
-            .as_deref()
-            .is_some_and(expr_encodes_as_int_in_bool_ctx),
-        ExprKind::If {
-            then_block,
-            else_branch,
-            ..
-        } => {
-            let t_int = then_block
-                .tail
-                .as_deref()
-                .is_some_and(expr_encodes_as_int_in_bool_ctx);
-            let e_int = else_branch
-                .as_deref()
-                .is_some_and(expr_encodes_as_int_in_bool_ctx);
-            t_int && e_int
-        }
-        _ => false,
-    }
-}
-
-fn expr_encodes_as_bool_term(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Bool(_) => true,
-        ExprKind::Ident(v) => is_active_bool_var(v),
-        ExprKind::Unary { op: UnOp::Not, .. } => true,
-        ExprKind::Binary { op, .. } => matches!(
-            op,
-            BinOp::And
-                | BinOp::Or
-                | BinOp::Implies
-                | BinOp::Eq
-                | BinOp::Ne
-                | BinOp::Lt
-                | BinOp::Le
-                | BinOp::Gt
-                | BinOp::Ge
-        ),
-        ExprKind::Block(b) | ExprKind::Wrapping(b) => b
-            .tail
-            .as_deref()
-            .is_some_and(expr_encodes_as_bool_term),
-        ExprKind::If {
-            then_block,
-            else_branch,
-            ..
-        } => {
-            then_block
-                .tail
-                .as_deref()
-                .is_some_and(expr_encodes_as_bool_term)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(expr_encodes_as_bool_term)
-        }
-        _ => false,
-    }
-}
-
-/// Coerces an SMT term produced for `expr` to SMT sort `Bool` when `expr` encodes as `Int`
-/// (e.g. `List[Bool]` indexing `flags[i]` -> `(not (= <term> 0))`).
-pub(in crate::smt) fn coerce_smt_term_to_bool(expr: &Expr, term: String) -> String {
-    if expr_encodes_as_int_in_bool_ctx(expr) {
-        format!("(not (= {} 0))", term)
-    } else {
-        term
-    }
-}
-
-fn align_bool_int_pair(le: &Expr, l: String, re: &Expr, r: String) -> (String, String) {
-    if expr_encodes_as_bool_term(le) && expr_encodes_as_int_in_bool_ctx(re) {
-        (l, format!("(not (= {} 0))", r))
-    } else if expr_encodes_as_bool_term(re) && expr_encodes_as_int_in_bool_ctx(le) {
-        (format!("(not (= {} 0))", l), r)
-    } else {
-        (l, r)
     }
 }

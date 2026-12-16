@@ -979,7 +979,7 @@ fn build_bitpack_branch_tactic(
         format!("\n  rw [{}]", all_rws.join(", "))
     };
     Some(format!(
-        "  {}\n  simp only [taut_bv_ofInt_band, taut_bv_ofInt_shr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_and_idem, {}]{}\n  {}",
+        "  {}\n  simp only [taut_bv_ofInt_band, taut_bv_ofInt_shr, taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_and_idem, {}]{}\n  {}",
         apply_line,
         distrib_lemma,
         rw_line,

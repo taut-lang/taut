@@ -67,9 +67,36 @@ pub(super) fn collect_expr_call_deps(
             collect_expr_call_deps(left, dctx, locals, deps)
                 && collect_expr_call_deps(right, dctx, locals, deps)
         }
+        ExprKind::Cast {
+            expr: e, ty, mode, ..
+        } => {
+            if *mode == CastMode::Wrapping {
+                let is_fixed_int = matches!(
+                    ty,
+                    TypeExpr::Named { name, args, .. }
+                        if args.is_empty()
+                            && matches!(
+                                name.rsplit('.').next().unwrap_or(name.as_str()),
+                                "UInt8"
+                                    | "Byte"
+                                    | "UInt16"
+                                    | "UInt32"
+                                    | "UInt64"
+                                    | "Int8"
+                                    | "Int16"
+                                    | "Int32"
+                                    | "Int64"
+                                    | "Int"
+                            )
+                );
+                if !is_fixed_int {
+                    return false;
+                }
+            }
+            collect_expr_call_deps(e, dctx, locals, deps)
+        }
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Old(e)
-        | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
         | ExprKind::GenericInst { expr: e, .. }
         | ExprKind::TupleIndex { target: e, .. } => collect_expr_call_deps(e, dctx, locals, deps),

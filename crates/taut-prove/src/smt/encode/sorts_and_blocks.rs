@@ -1049,3 +1049,163 @@ pub fn expr_is_real_in(
     expr_float_sort(expr, subst, &fvars, &ffns, None).is_some()
 }
 
+std::thread_local! {
+    static ACTIVE_SMT_BOOL_VARS: std::cell::RefCell<Option<*const BTreeSet<String>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `bool_vars` installed as the active set of SMT `Bool`-sorted variables,
+/// allowing sort alignment when `List[Bool]` indexing (`flags[i]`, encoded as SMT `Int`)
+/// is compared against or merged with a `Bool` variable.
+pub(in crate::smt) fn with_active_bool_vars<R>(
+    bool_vars: &BTreeSet<String>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeSet<String> = bool_vars;
+    ACTIVE_SMT_BOOL_VARS.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(
+            &'a std::cell::RefCell<Option<*const BTreeSet<String>>>,
+            Option<*const BTreeSet<String>>,
+        );
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+pub(super) fn is_active_bool_var(name: &str) -> bool {
+    ACTIVE_SMT_BOOL_VARS.with(|cell| {
+        cell.borrow().is_some_and(|ptr| {
+            // SAFETY: `with_active_bool_vars` restores the previous pointer via RAII guard before returning.
+            let set = unsafe { &*ptr };
+            set.contains(name)
+        })
+    })
+}
+
+/// Returns `true` when `expr` encodes to an SMT `Int` term even when Taut types it as `Bool`
+/// (e.g. `flags[i]` on `List[Bool]`, which lowers via `(Array Int Int)` with `0`/`1`, or
+/// `__smt_list_get(...)`).
+pub(in crate::smt) fn expr_encodes_as_int_in_bool_ctx(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Index { .. } => true,
+        ExprKind::Call { callee, .. } => {
+            matches!(&callee.kind, ExprKind::Ident(f) if f == "__smt_list_get")
+        }
+        ExprKind::Block(b) => b
+            .tail
+            .as_deref()
+            .is_some_and(expr_encodes_as_int_in_bool_ctx),
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            let t_int = then_block
+                .tail
+                .as_deref()
+                .is_some_and(expr_encodes_as_int_in_bool_ctx);
+            let e_int = else_branch
+                .as_deref()
+                .is_some_and(expr_encodes_as_int_in_bool_ctx);
+            t_int && e_int
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn expr_encodes_as_bool_term_with_subst(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+) -> bool {
+    match &expr.kind {
+        ExprKind::Ident(v) => {
+            if let Some(rep) = subst.get(v) {
+                return rep == "true" || rep == "false" || is_active_bool_var(rep);
+            }
+            is_active_bool_var(v)
+        }
+        ExprKind::Block(b) | ExprKind::Wrapping(b) => b
+            .tail
+            .as_deref()
+            .is_some_and(|t| expr_encodes_as_bool_term_with_subst(t, subst)),
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            then_block
+                .tail
+                .as_deref()
+                .is_some_and(|t| expr_encodes_as_bool_term_with_subst(t, subst))
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_encodes_as_bool_term_with_subst(e, subst))
+        }
+        _ => expr_encodes_as_bool_term(expr),
+    }
+}
+
+pub(super) fn expr_encodes_as_bool_term(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Bool(_) => true,
+        ExprKind::Ident(v) => is_active_bool_var(v),
+        ExprKind::Unary { op: UnOp::Not, .. } => true,
+        ExprKind::Binary { op, .. } => matches!(
+            op,
+            BinOp::And
+                | BinOp::Or
+                | BinOp::Implies
+                | BinOp::Eq
+                | BinOp::Ne
+                | BinOp::Lt
+                | BinOp::Le
+                | BinOp::Gt
+                | BinOp::Ge
+        ),
+        ExprKind::Block(b) | ExprKind::Wrapping(b) => b
+            .tail
+            .as_deref()
+            .is_some_and(expr_encodes_as_bool_term),
+        ExprKind::If {
+            then_block,
+            else_branch,
+            ..
+        } => {
+            then_block
+                .tail
+                .as_deref()
+                .is_some_and(expr_encodes_as_bool_term)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_encodes_as_bool_term)
+        }
+        _ => false,
+    }
+}
+
+/// Coerces an SMT term produced for `expr` to SMT sort `Bool` when `expr` encodes as `Int`
+/// (e.g. `List[Bool]` indexing `flags[i]` -> `(not (= <term> 0))`).
+pub(in crate::smt) fn coerce_smt_term_to_bool(expr: &Expr, term: String) -> String {
+    if expr_encodes_as_int_in_bool_ctx(expr) {
+        format!("(not (= {} 0))", term)
+    } else {
+        term
+    }
+}
+
+pub(super) fn align_bool_int_pair(le: &Expr, l: String, re: &Expr, r: String) -> (String, String) {
+    if expr_encodes_as_bool_term(le) && expr_encodes_as_int_in_bool_ctx(re) {
+        (l, format!("(not (= {} 0))", r))
+    } else if expr_encodes_as_bool_term(re) && expr_encodes_as_int_in_bool_ctx(le) {
+        (format!("(not (= {} 0))", l), r)
+    } else {
+        (l, r)
+    }
+}
+

@@ -992,3 +992,236 @@ pub pure fn circular_assert_must_fail(n Int) Int
         let rep_bad2 = check_program(&parse(bad_circular).expect("parse bad2"));
         assert!(!rep_bad2.ok, "Houdini MUST never circularly assume in-loop assert");
     }
+
+    #[test]
+    fn def185_refined_alias_auto_opaque_and_non_vacuous_pure_summary() {
+        // Regression for DEF-185:
+        // 1. `ctx_init` must preserve refined alias parameter types (`Reg`, `Shift2`) on SMT pure
+        //    functions so `auto_opaque` includes their domain guards in universally quantified
+        //    contract axioms (preventing globally UNSAT axioms!).
+        // 2. `Bool.as(Int)` must encode as `(ite b 1 0)` instead of raw SMT `Bool`.
+        // 3. `verify_candidate_ensures_silent` must reject vacuous proofs so speculative pure
+        //    summaries never infer false `result < param` and poison callers with inverted intervals.
+        let src = r#"
+pub alias Reg = Int where 0 <= self && self <= 31
+pub alias Shift2 = Int where 0 <= self && self <= 3
+
+pub pure fn a64_logic_reg(is64 Bool, opc Shift2, rd Reg, rn Reg, rm Reg) UInt32
+    ensures (((result.as(Int)) >> 31) & 1) == (is64.as(Int))
+    ensures (((result.as(Int)) >> 29) & 3) == opc
+    ensures (((result.as(Int)) >> 16) & 31) == rm
+    ensures (((result.as(Int)) >> 5) & 31) == rn
+    ensures ((result.as(Int)) & 31) == rd
+{
+    pack_bits[UInt32](
+        31: is64,
+        30..29: opc,
+        28..24: 0x0A,
+        23..22: 0,
+        21: false,
+        20..16: rm,
+        15..10: 0,
+        9..5: rn,
+        4..0: rd,
+    )
+}
+
+pub pure fn a64_mov_reg(is64 Bool, rd Reg, rm Reg) UInt32 {
+    a64_logic_reg(is64, 1, rd, 31, rm)
+}
+
+fn sink(w UInt32) {}
+
+pub fn main() {
+    sink(a64_mov_reg(true, 0, 21))
+    sink(a64_mov_reg(false, 31, 0))
+}
+"#;
+        let prog = parse(src).expect("parse DEF-185 repro");
+        let rep = check_program(&prog);
+        assert!(
+            rep.ok && rep.diagnostics.is_empty(),
+            "DEF-185: expected 0 false E0410 diagnostics, got: {:?}",
+            rep.diagnostics
+        );
+        // Verify `a64_mov_reg` never inferred an inverted/contradictory interval or bogus `result < rd`.
+        if let Some(mov_sum) = rep.mir.fn_summaries.get("a64_mov_reg")
+            && let Some((lo, hi)) = mov_sum.inferred_ret_interval
+        {
+            assert!(
+                lo <= hi && lo >= 0 && hi <= u32::MAX as i64,
+                "DEF-185: a64_mov_reg inferred invalid interval [{lo}, {hi}]"
+            );
+        }
+
+        // Soundness negative control: `ghost { assert a64_mov_reg(true, 0, 21) < 0 }` MUST be rejected
+        // (before DEF-185, vacuous summary `result < rd` made `result < 0` falsely provable!).
+        let bad_src = format!(
+            "{}\npub fn bad_caller() {{ ghost {{ assert a64_mov_reg(true, 0, 21) < 0 }} }}\n",
+            src
+        );
+        let bad_rep = check_program(&parse(&bad_src).expect("parse DEF-185 negative"));
+        assert!(
+            !bad_rep.ok,
+            "DEF-185: false `a64_mov_reg(true, 0, 21) < 0` must NEVER be proved!"
+        );
+
+        // Vacuous-premise summary guard: a pure fn whose preconditions are contradictory
+        // (`requires x > 10 && x < 0`) must NEVER vacuously infer `result < x` via Z3.
+        let vac_src = r#"
+pub pure fn vacuous_fn(x Int) Int
+    requires x > 10 && x < 0
+{
+    if x >= 0 { x + 1 } else { x + 2 }
+}
+"#;
+        let vac_prog = parse(vac_src).expect("parse vacuous pure fn");
+        let vac_rep = check_program(&vac_prog);
+        if let Some(vsum) = vac_rep.mir.fn_summaries.get("vacuous_fn")
+            && let Some((lo, hi)) = vsum.inferred_ret_interval
+        {
+            assert!(
+                lo <= hi,
+                "DEF-185: vacuous pure fn must not infer inverted interval [{lo}, {hi}]"
+            );
+        }
+    }
+
+    #[test]
+    fn def186_while_body_early_return_propagates_to_pure_summary() {
+        // Regression for DEF-186: early `return` inside a `while` loop MUST propagate to outer
+        // `saw_return` so Phase-1 pure-summary inference NEVER summarizes `find_idx` as `result == -1`!
+        let src = r#"
+pure fn find_idx(xs List[Int], target Int) Int {
+    var i = 0
+    while i < len(xs) {
+        if xs[i] == target {
+            return i
+        }
+        i += 1
+    }
+    -1
+}
+
+pub fn valid_caller(xs List[Int]) Int {
+    find_idx(xs, 42)
+}
+"#;
+        let rep = check_program(&parse(src).expect("parse DEF-186 valid"));
+        assert!(
+            rep.ok,
+            "DEF-186 valid find_idx should verify cleanly, got: {:?}",
+            rep.diagnostics
+        );
+        if let Some(sum) = rep.mir.fn_summaries.get("find_idx") {
+            assert_ne!(
+                sum.inferred_ret_interval,
+                Some((-1, -1)),
+                "DEF-186: find_idx with early return inside while MUST NOT be summarized as [-1, -1]"
+            );
+        }
+
+        // Soundness negative control: `ghost { assert find_idx(xs, 42) == -1 }` MUST FAIL!
+        let bad_src = format!(
+            "{}\npub fn unsound_caller(xs List[Int]) {{ ghost {{ assert find_idx(xs, 42) == -1 }} }}\n",
+            src
+        );
+        let bad_rep = check_program(&parse(&bad_src).expect("parse DEF-186 negative"));
+        assert!(
+            !bad_rep.ok,
+            "DEF-186: false `find_idx(xs, 42) == -1` must NEVER be proved!"
+        );
+    }
+
+    #[test]
+    fn def188_wrapping_cast_two_complement_soundness_negative_and_positive() {
+        // Negative 1 (DEF-188 ex-falso repro): `x.wrapping_as(Int32)` on `x >= 0x80000000u32`
+        // wraps to negative `Int32`, so `a.as(UInt32)` (`E0413`) and `ensures result == 0u32`
+        // (`V1004`) MUST be rejected (NEVER vacuously proved via identity `a == x`)!
+        let bad_src = r#"
+pub pure fn unsound_wrapping_cast(x UInt32) UInt32
+    requires x >= 0x80000000u32
+    ensures result == 0u32
+{
+    let a = x.wrapping_as(Int32)
+    a.as(UInt32)
+}
+"#;
+        let bad_rep = check_program(&parse(bad_src).expect("parse DEF-188 negative"));
+        assert!(
+            !bad_rep.ok,
+            "DEF-188: `unsound_wrapping_cast` MUST fail verification, got PASS"
+        );
+        assert!(
+            bad_rep.diagnostics.iter().any(|d| d.code == "E0413")
+                && bad_rep.diagnostics.iter().any(|d| d.code == "V1004"),
+            "DEF-188: expected both E0413 (negative Int32->UInt32) and V1004 (false ensures), got: {:?}",
+            bad_rep.diagnostics
+        );
+
+        // Negative 2: static `ghost { assert a >= 0i32 }` MUST be refuted (`E0434`).
+        let bad_ghost_src = r#"
+pub pure fn unsound_wrapping_cast_ghost(x UInt32) Int32
+    requires x >= 0x80000000u32
+{
+    let a = x.wrapping_as(Int32)
+    ghost { assert a >= 0i32 }
+    a
+}
+"#;
+        let bad_ghost_rep = check_program(&parse(bad_ghost_src).expect("parse DEF-188 ghost negative"));
+        assert!(
+            !bad_ghost_rep.ok && bad_ghost_rep.diagnostics.iter().any(|d| d.code == "E0434"),
+            "DEF-188: `ghost {{ assert a >= 0i32 }}` on wrapped high UInt32 MUST fail E0434, got: {:?}",
+            bad_ghost_rep.diagnostics
+        );
+
+        // Negative 2: `wrapping { x.as(Int32) }` must likewise never collapse to identity.
+        let bad_wrap_blk = r#"
+pub pure fn unsound_wrapping_block_cast(x UInt32) Int32
+    requires x >= 0x80000000u32
+    ensures result >= 0i32
+{
+    wrapping { x.as(Int32) }
+}
+"#;
+        let bad_blk_rep = check_program(&parse(bad_wrap_blk).expect("parse DEF-188 block negative"));
+        assert!(
+            !bad_blk_rep.ok,
+            "DEF-188: `wrapping {{ x.as(Int32) }}` must not prove `result >= 0i32` for `x >= 0x80000000u32`"
+        );
+
+        // Positive: exact two's-complement wrap semantics in both L0 and L1 SMT.
+        let ok_src = r#"
+pub pure fn wrap_max_u32_to_i32() Int32
+    ensures result == -1i32
+{
+    (0xFFFFFFFFu32).wrapping_as(Int32)
+}
+
+pub pure fn wrap_neg_one_to_u32() UInt32
+    ensures result == 0xFFFFFFFFu32
+{
+    (-1i32).wrapping_as(UInt32)
+}
+
+pub pure fn wrap_any_to_u8(x Int) UInt8
+    ensures result >= 0u8 && result <= 255u8
+{
+    x.wrapping_as(UInt8)
+}
+
+pub pure fn wrap_hi_u32_is_neg(x UInt32) Int32
+    requires x >= 0x80000000u32
+    ensures result < 0i32
+{
+    x.wrapping_as(Int32)
+}
+"#;
+        let ok_rep = check_program(&parse(ok_src).expect("parse DEF-188 positive"));
+        assert!(
+            ok_rep.ok,
+            "DEF-188 positive two's-complement wrapping casts must verify cleanly, got: {:?}",
+            ok_rep.diagnostics
+        );
+    }

@@ -167,3 +167,47 @@ pub pure fn caller_of_unexportable(x Int) Text
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_def188_wrapping_cast_emits_exact_two_complement_mod_machine_check() {
+    let src = r#"
+pub pure fn wrap_u32_to_i32(x UInt32) Int32
+    requires x >= 2147483648u32 && x <= 4294967295u32
+    ensures result < 0i32
+{
+    x.wrapping_as(Int32)
+}
+
+pub pure fn wrap_int_to_u8(x Int) UInt8
+    ensures result >= 0u8 && result <= 255u8
+{
+    x.wrapping_as(UInt8)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-188 Lean 4 program");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def188_wrap_cast_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def188Spec").expect("export DEF-188");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+    assert!(
+        spec.contains("% 4294967296") && spec.contains("% 256"),
+        "DEF-188: wrapping_as must emit exact modular wrap in Lean 4:\n{}",
+        spec
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-188: expected 0 sorry/admit/axiom in Lean 4 export:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-188");
+    assert!(
+        rep.ok && rep.verified == manifest.obligations.len() && manifest.obligations.len() == 2,
+        "DEF-188 live Lean 4 verification failed: {:?}\n--- SPEC ---\n{}",
+        rep.failed,
+        spec
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

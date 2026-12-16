@@ -229,7 +229,9 @@ pub(super) fn eval_layout_expr(expr: &Expr, layout: Option<&LayoutEngine>) -> Op
             }
             None
         }
-        ExprKind::Cast { expr: inner, .. } => eval_layout_expr(inner, Some(layout)),
+        ExprKind::Cast { expr: inner, mode, .. } if *mode != CastMode::Wrapping => {
+            eval_layout_expr(inner, Some(layout))
+        }
         _ => None,
     }
 }
@@ -248,7 +250,9 @@ pub(super) fn eval_scalar_const_i64(
             op: UnOp::Neg,
             expr: inner,
         } => eval_scalar_const_i64(inner, distinct_types, layout).and_then(|v| v.checked_neg()),
-        ExprKind::Cast { expr: inner, .. } => eval_scalar_const_i64(inner, distinct_types, layout),
+        ExprKind::Cast { expr: inner, mode, .. } if *mode != CastMode::Wrapping => {
+            eval_scalar_const_i64(inner, distinct_types, layout)
+        }
         ExprKind::Comptime(blk) if blk.stmts.is_empty() => blk
             .tail
             .as_deref()
@@ -1117,7 +1121,36 @@ pub(super) fn render_lean_expr_with_ctx(
                 .collect();
             format!("({{ {} with {} }} : {})", base_s, fparts.join(", "), rname)
         }
-        ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
+        ExprKind::Cast {
+            expr: inner,
+            ty,
+            mode,
+        } => {
+            let rendered = render_lean_expr_with_ctx(inner, prop_mode, ctx);
+            if *mode == CastMode::Wrapping {
+                if let TypeExpr::Named { name, args, .. } = ty
+                    && args.is_empty()
+                {
+                    let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                    return match short {
+                        "UInt8" | "Byte" => format!("({} % 256)", rendered),
+                        "UInt16" => format!("({} % 65536)", rendered),
+                        "UInt32" => format!("({} % 4294967296)", rendered),
+                        "UInt64" => format!("({} % 18446744073709551616)", rendered),
+                        "Int8" => format!("((({} + 128) % 256) - 128)", rendered),
+                        "Int16" => format!("((({} + 32768) % 65536) - 32768)", rendered),
+                        "Int32" => format!("((({} + 2147483648) % 4294967296) - 2147483648)", rendered),
+                        "Int64" | "Int" => format!(
+                            "((({} + 9223372036854775808) % 18446744073709551616) - 9223372036854775808)",
+                            rendered
+                        ),
+                        _ => rendered,
+                    };
+                }
+            }
+            rendered
+        }
+        ExprKind::TryCast { expr: inner, .. } => {
             render_lean_expr_with_ctx(inner, prop_mode, ctx)
         }
         ExprKind::GenericInst { expr: inner, .. } => {
@@ -1351,8 +1384,13 @@ fn rewrite_wrapping_expr_for_lean(expr: &Expr) -> Expr {
             *left = Box::new(nl);
             *right = Box::new(nr);
         }
+        ExprKind::Cast {
+            expr: inner, mode, ..
+        } => {
+            *inner = Box::new(rewrite_wrapping_expr_for_lean(inner));
+            *mode = CastMode::Wrapping;
+        }
         ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
         | ExprKind::TryCast { expr: inner, .. }
         | ExprKind::GenericInst { expr: inner, .. } => {
             *inner = Box::new(rewrite_wrapping_expr_for_lean(inner));
