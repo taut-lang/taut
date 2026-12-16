@@ -2176,7 +2176,8 @@ impl SmtQuery {
             return outcome;
         }
 
-        let mut outcome = run_z3(&script, &self.vars);
+        let shrink = !self.speculative;
+        let mut outcome = run_z3_with_options(&script, &self.vars, true, shrink);
         if matches!(outcome, SmtOutcome::Unknown(_))
             && (self.goal.contains("int2bv")
                 || self.premises.iter().any(|p| p.contains("int2bv"))
@@ -2194,14 +2195,14 @@ impl SmtQuery {
             && (!self.speculative || self.goal.contains("(* "))
             && let Some(retry) = simplified_z3_check(&script)
         {
-            outcome = run_z3(&retry, &self.vars);
+            outcome = run_z3_with_options(&retry, &self.vars, true, shrink);
         }
         if matches!(outcome, SmtOutcome::Unknown(_))
             && script.contains("int2bv")
             && (script.contains("(forall ") || script.contains("(exists "))
             && let Some(retry) = snf_z3_check(&script)
         {
-            outcome = run_z3(&retry, &self.vars);
+            outcome = run_z3_with_options(&retry, &self.vars, true, shrink);
         }
         if outcome == SmtOutcome::Proved {
             maybe_record_proved_cert(&hash, &script);

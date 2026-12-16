@@ -186,10 +186,10 @@ pub pure fn guarded_valid(x Int) Int
 
 #[test]
 fn l0_probe_negative_control_contradictory_premises_never_falsely_refutes() {
-    // Relational contradiction (`x + y > 10 && x + y < 5`) bypasses L0 1D interval
-    // analysis and reaches `try_probe_counterexample`, which MUST return `None`
-    // (never invent a counterexample under unsatisfiable premises).
-    let src = r#"
+    // 1. Contradictory `requires` (`x + y > 10 && x + y < 5`) with `ensures`:
+    //    S1 anti-vacuity gate MUST catch it with `E0460`, while the L0 concrete probe
+    //    MUST NOT falsely emit `E0410`/`E0412` or invent a concrete counterexample.
+    let src_vacuous_req = r#"
 pub pure fn vacuous(x Int, y Int) Int
     requires x + y > 10 && x + y < 5
     ensures result == 999
@@ -197,10 +197,43 @@ pub pure fn vacuous(x Int, y Int) Int
     x + y
 }
 "#;
-    let rep = check_src(src);
+    let rep_req = check_src(src_vacuous_req);
     assert!(
-        rep.ok,
-        "vacuously true contract must NOT be refuted by L0 probe: {:?}",
-        rep.diagnostics
+        !rep_req.ok && rep_req.diagnostics.iter().any(|d| d.code == "E0460"),
+        "S1 anti-vacuity check must reject contradictory `requires` + `ensures` with E0460, got: {:?}",
+        rep_req.diagnostics
+    );
+    assert!(
+        rep_req.diagnostics.iter().all(|d| {
+            d.code != "E0410"
+                && d.code != "E0412"
+                && !d
+                    .notes
+                    .iter()
+                    .any(|n| n.contains("concrete counterexample found by L0 verifier"))
+        }),
+        "L0 probe must never falsely refute under contradictory premises, got: {:?}",
+        rep_req.diagnostics
+    );
+
+    // 2. Satisfiable function with contradictory relational branch premises (`x + y > 10 && x + y < 5`):
+    //    bypasses L0 1D interval analysis and reaches `try_probe_counterexample` on `assert x + y == 999`,
+    //    which MUST return `None` (never invent a counterexample under unsatisfiable path premises),
+    //    allowing Z3 to discharge the unreachable branch cleanly (`rep.ok == true`).
+    let src_branch = r#"
+pub pure fn unreachable_branch(x Int, y Int) Int
+    requires x >= -100 && x <= 100 && y >= -100 && y <= 100
+{
+    if x + y > 10 && x + y < 5 {
+        assert x + y == 999
+    }
+    x + y
+}
+"#;
+    let rep_branch = check_src(src_branch);
+    assert!(
+        rep_branch.ok,
+        "unreachable relational branch must NOT be falsely refuted by L0 probe: {:?}",
+        rep_branch.diagnostics
     );
 }
