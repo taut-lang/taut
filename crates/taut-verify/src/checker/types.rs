@@ -1410,42 +1410,247 @@ impl CheckerCtx {
                 }
             },
             ExprKind::If { then_block, else_branch, .. } => {
-                if let Some(t) = &then_block.tail {
-                    let t_untyped_int = is_untyped_int_expr(t);
-                    let t_untyped_float = is_untyped_float_expr(t);
-                    if expected.is_none() && (t_untyped_int || t_untyped_float) {
-                        if let Some(eb) = else_branch {
-                            let ety = self.infer_expr_type_expected(eb, None, var_types);
-                            if (t_untyped_int && self.is_int_ty(&ety))
-                                || (t_untyped_float && self.is_float_ty(&ety))
-                            {
-                                return ety;
-                            }
+                if let Some(eb) = else_branch {
+                    let then_div = block_always_diverges(then_block);
+                    let else_div = expr_always_diverges(eb);
+                    if then_div && !else_div {
+                        return self.infer_expr_type_expected(eb, expected, var_types);
+                    }
+                    if !then_div && else_div {
+                        return self.infer_block_type_expected(then_block, expected, var_types);
+                    }
+                    if then_div && else_div {
+                        return expected.cloned().unwrap_or_else(|| named_ty("Unit"));
+                    }
+                    let then_untyped_int = then_block
+                        .tail
+                        .as_deref()
+                        .is_some_and(Self::is_untyped_int_branch_expr);
+                    let then_untyped_float = then_block
+                        .tail
+                        .as_deref()
+                        .is_some_and(Self::is_untyped_float_branch_expr);
+                    let else_untyped_int = Self::is_untyped_int_branch_expr(eb);
+                    let else_untyped_float = Self::is_untyped_float_branch_expr(eb);
+                    let then_ty = self.infer_block_type_expected(then_block, expected, var_types);
+                    let else_ty = self.infer_expr_type_expected(eb, expected, var_types);
+                    if expected.is_none() {
+                        // Untyped literal arm adopts the other arm's concrete scalar width ONLY
+                        // after widening any `type ... where` refinement alias to its base scalar
+                        // (`DEF-178`: never unsoundly inherit a stricter refinement onto a literal).
+                        if (then_untyped_int && !else_untyped_int && self.is_int_ty(&else_ty))
+                            || (then_untyped_float
+                                && !else_untyped_float
+                                && self.is_float_ty(&else_ty))
+                        {
+                            return self.resolve_base_type(&else_ty);
+                        }
+                        if (else_untyped_int && !then_untyped_int && self.is_int_ty(&then_ty))
+                            || (else_untyped_float
+                                && !then_untyped_float
+                                && self.is_float_ty(&then_ty))
+                        {
+                            return self.resolve_base_type(&then_ty);
                         }
                     }
+                    return self.join_branch_types(&then_ty, &else_ty);
+                }
+                if then_block.tail.is_some() {
                     let ty = self.infer_block_type_expected(then_block, expected, var_types);
                     if ty.display_name() != "Any" {
                         return ty;
                     }
                 }
-                if let Some(eb) = else_branch {
-                    return self.infer_expr_type_expected(eb, expected, var_types);
-                }
                 named_ty("Unit")
             }
             ExprKind::Match { scrutinee, arms } => {
                 let st = self.infer_expr_type(scrutinee, var_types);
+                let mut surviving: Vec<(TypeExpr, bool, bool)> = Vec::new();
                 for arm in arms {
+                    if expr_always_diverges(&arm.body) {
+                        continue;
+                    }
                     let mut arm_vars = var_types.clone();
                     self.bind_match_arm_types(&st, arm, &mut arm_vars);
                     let aty = self.infer_expr_type_expected(&arm.body, expected, &arm_vars);
-                    if aty.display_name() != "Any" {
-                        return aty;
-                    }
+                    surviving.push((
+                        aty,
+                        Self::is_untyped_int_branch_expr(&arm.body),
+                        Self::is_untyped_float_branch_expr(&arm.body),
+                    ));
                 }
-                named_ty("Any")
+                if surviving.is_empty() {
+                    for arm in arms {
+                        let mut arm_vars = var_types.clone();
+                        self.bind_match_arm_types(&st, arm, &mut arm_vars);
+                        let aty = self.infer_expr_type_expected(&arm.body, expected, &arm_vars);
+                        if aty.display_name() != "Any" {
+                            return aty;
+                        }
+                    }
+                    return expected.cloned().unwrap_or_else(|| named_ty("Any"));
+                }
+                let typed_int_base = if expected.is_none() {
+                    surviving.iter().find_map(|(t, ui, _)| {
+                        (!ui && self.is_int_ty(t)).then(|| self.resolve_base_type(t))
+                    })
+                } else {
+                    None
+                };
+                let typed_float_base = if expected.is_none() {
+                    surviving.iter().find_map(|(t, _, uf)| {
+                        (!uf && self.is_float_ty(t)).then(|| self.resolve_base_type(t))
+                    })
+                } else {
+                    None
+                };
+                let mut acc: Option<TypeExpr> = None;
+                for (aty, is_ui, is_uf) in surviving {
+                    let eff = if is_ui
+                        && let Some(ref b) = typed_int_base
+                    {
+                        b.clone()
+                    } else if is_uf
+                        && let Some(ref b) = typed_float_base
+                    {
+                        b.clone()
+                    } else {
+                        aty
+                    };
+                    acc = Some(match acc {
+                        None => eff,
+                        Some(prev) => self.join_branch_types(&prev, &eff),
+                    });
+                }
+                acc.unwrap_or_else(|| named_ty("Any"))
             }
             _ => named_ty("Any"),
+        }
+    }
+
+    fn is_untyped_int_branch_expr(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Block(b) if b.stmts.is_empty() => {
+                b.tail.as_deref().is_some_and(Self::is_untyped_int_branch_expr)
+            }
+            _ => is_untyped_int_expr(expr),
+        }
+    }
+
+    fn is_untyped_float_branch_expr(expr: &Expr) -> bool {
+        match &expr.kind {
+            ExprKind::Block(b) if b.stmts.is_empty() => b
+                .tail
+                .as_deref()
+                .is_some_and(Self::is_untyped_float_branch_expr),
+            _ => is_untyped_float_expr(expr),
+        }
+    }
+
+    /// Walks the chain of transparent (non-`@distinct`) `type` aliases from `ty` down to its
+    /// underlying base type, preserving each refinement alias hop (`[Pow2Align, Int]`).
+    fn transparent_alias_chain(&self, ty: &TypeExpr) -> Vec<TypeExpr> {
+        let mut chain = vec![ty.clone()];
+        let mut cur = ty.clone();
+        for _ in 0..16 {
+            let TypeExpr::Named { name, args, .. } = &cur else {
+                break;
+            };
+            let Some(alias) = self.defs.type_aliases.get(name) else {
+                break;
+            };
+            if alias.is_distinct {
+                break;
+            }
+            let next = instantiate_alias_base(alias, args);
+            if next.display_name() == cur.display_name() {
+                break;
+            }
+            chain.push(next.clone());
+            cur = next;
+        }
+        chain
+    }
+
+    /// Soundly joins two surviving branch types (`DEF-178`):
+    /// - Identical types stay identical (`Pow2Align` ⊔ `Pow2Align` = `Pow2Align`);
+    /// - Different transparent refinement aliases of a common base widen to their lowest common
+    ///   ancestor (`Pow2Align` ⊔ `Int` = `Int`, `Pow2Align` ⊔ `PosInt` = `Int`), NEVER keeping
+    ///   arm 0's stricter refinement predicate;
+    /// - Recurses structurally into generic type arguments (`Option`, `Result`, `List`), tuples,
+    ///   and fixed arrays.
+    pub(super) fn join_branch_types(&self, t1: &TypeExpr, t2: &TypeExpr) -> TypeExpr {
+        let d1 = t1.display_name();
+        let d2 = t2.display_name();
+        if d1 == "Any" {
+            return t2.clone();
+        }
+        if d2 == "Any" {
+            return t1.clone();
+        }
+        if d1 == d2 {
+            return t1.clone();
+        }
+        let c1 = self.transparent_alias_chain(t1);
+        let c2 = self.transparent_alias_chain(t2);
+        let c2_names: Vec<String> = c2.iter().map(|t| t.display_name()).collect();
+        for cand in &c1 {
+            let cn = cand.display_name();
+            if c2_names.iter().any(|n| n == &cn) {
+                return cand.clone();
+            }
+        }
+        let b1 = c1.last().unwrap_or(t1);
+        let b2 = c2.last().unwrap_or(t2);
+        match (b1, b2) {
+            (
+                TypeExpr::Named {
+                    name: n1,
+                    version: v1,
+                    args: a1,
+                    span: s1,
+                },
+                TypeExpr::Named {
+                    name: n2,
+                    args: a2,
+                    ..
+                },
+            ) if n1 == n2 && a1.len() == a2.len() && !a1.is_empty() => TypeExpr::Named {
+                name: n1.clone(),
+                version: v1.clone(),
+                args: a1
+                    .iter()
+                    .zip(a2.iter())
+                    .map(|(x, y)| self.join_branch_types(x, y))
+                    .collect(),
+                span: *s1,
+            },
+            (TypeExpr::Tuple(e1, s1), TypeExpr::Tuple(e2, _)) if e1.len() == e2.len() => {
+                TypeExpr::Tuple(
+                    e1.iter()
+                        .zip(e2.iter())
+                        .map(|(x, y)| self.join_branch_types(x, y))
+                        .collect(),
+                    *s1,
+                )
+            }
+            (
+                TypeExpr::Array {
+                    elem: e1,
+                    len: l1,
+                    span: s1,
+                },
+                TypeExpr::Array {
+                    elem: e2,
+                    len: l2,
+                    ..
+                },
+            ) if l1 == l2 => TypeExpr::Array {
+                elem: Box::new(self.join_branch_types(e1, e2)),
+                len: *l1,
+                span: *s1,
+            },
+            _ => t1.clone(),
         }
     }
 

@@ -1782,6 +1782,10 @@ impl Expr {
                 _ => 0,
             },
             ExprKind::Cast { expr, .. } => expr.eval_static_init_bits(),
+            ExprKind::Wrapping(b) | ExprKind::Block(b) if b.stmts.is_empty() => b
+                .tail
+                .as_deref()
+                .map_or(0, |t| t.eval_static_init_bits()),
             ExprKind::Call { callee, args }
                 if args.len() == 1
                     && matches!(&callee.kind, ExprKind::Field { field, .. } if field == "from" || field == "new") =>

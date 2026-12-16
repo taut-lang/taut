@@ -791,6 +791,9 @@ impl CheckerCtx {
         }
         self.check_distinct_const_value(&c.value);
         self.check_const_field_visibility(&c.value);
+        // DEF-180: Record `wrapping_arith_nodes` for any `wrapping { ... }` subexpressions in
+        // `const` RHS so callers inlining the constant preserve wrapping cast/arithmetic proofs.
+        Self::collect_wrapping_nodes_in_expr(&c.value, false, &mut self.acc.hir.wrapping_arith_nodes);
         let vt = BTreeMap::new();
         let actual = self.infer_expr_type_expected(&c.value, Some(&c.ty), &vt);
         if !self.types_compatible(&c.ty, &actual) {
@@ -808,6 +811,148 @@ impl CheckerCtx {
             });
         }
         self.fn_state.cur_file_id = prev_fid;
+    }
+
+    /// Recursively records `NodeId`s of casts/arithmetic ops inside `wrapping { ... }` blocks
+    /// within a `const` RHS into `wrapping_arith_nodes` (`DEF-180`).
+    fn collect_wrapping_nodes_in_expr(
+        expr: &Expr,
+        in_wrapping: bool,
+        out: &mut BTreeSet<NodeId>,
+    ) {
+        if in_wrapping
+            && expr.id.is_valid()
+            && matches!(
+                expr.kind,
+                ExprKind::Cast { .. } | ExprKind::Binary { .. } | ExprKind::Unary { .. }
+            )
+        {
+            out.insert(expr.id);
+        }
+        match &expr.kind {
+            ExprKind::Wrapping(blk) => {
+                Self::collect_wrapping_nodes_in_block(blk, true, out);
+            }
+            ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Comptime(blk) => {
+                Self::collect_wrapping_nodes_in_block(blk, in_wrapping, out);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::collect_wrapping_nodes_in_expr(left, in_wrapping, out);
+                Self::collect_wrapping_nodes_in_expr(right, in_wrapping, out);
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::Try(inner)
+            | ExprKind::Await(inner)
+            | ExprKind::GenericInst { expr: inner, .. }
+            | ExprKind::Field { target: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. }
+            | ExprKind::ArrayRepeat { value: inner, .. } => {
+                Self::collect_wrapping_nodes_in_expr(inner, in_wrapping, out);
+            }
+            ExprKind::Index { target, index } => {
+                Self::collect_wrapping_nodes_in_expr(target, in_wrapping, out);
+                Self::collect_wrapping_nodes_in_expr(index, in_wrapping, out);
+            }
+            ExprKind::Call { callee, args } => {
+                Self::collect_wrapping_nodes_in_expr(callee, in_wrapping, out);
+                for a in args {
+                    Self::collect_wrapping_nodes_in_expr(&a.value, in_wrapping, out);
+                }
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) => {
+                for e in es {
+                    Self::collect_wrapping_nodes_in_expr(e, in_wrapping, out);
+                }
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, fe) in fields {
+                    Self::collect_wrapping_nodes_in_expr(fe, in_wrapping, out);
+                }
+            }
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                Self::collect_wrapping_nodes_in_expr(base, in_wrapping, out);
+                for (_, fe) in fields {
+                    Self::collect_wrapping_nodes_in_expr(fe, in_wrapping, out);
+                }
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                Self::collect_wrapping_nodes_in_expr(cond, in_wrapping, out);
+                Self::collect_wrapping_nodes_in_block(then_block, in_wrapping, out);
+                if let Some(eb) = else_branch {
+                    Self::collect_wrapping_nodes_in_expr(eb, in_wrapping, out);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                Self::collect_wrapping_nodes_in_expr(scrutinee, in_wrapping, out);
+                for arm in arms {
+                    if let Some(g) = &arm.guard {
+                        Self::collect_wrapping_nodes_in_expr(g, in_wrapping, out);
+                    }
+                    Self::collect_wrapping_nodes_in_expr(&arm.body, in_wrapping, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn collect_wrapping_nodes_in_block(
+        blk: &Block,
+        in_wrapping: bool,
+        out: &mut BTreeSet<NodeId>,
+    ) {
+        for s in &blk.stmts {
+            match s {
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. } => {
+                    Self::collect_wrapping_nodes_in_expr(value, in_wrapping, out);
+                }
+                Stmt::Assign {
+                    id, target, value, ..
+                } => {
+                    if in_wrapping && id.is_valid() {
+                        out.insert(*id);
+                    }
+                    Self::collect_wrapping_nodes_in_expr(target, in_wrapping, out);
+                    Self::collect_wrapping_nodes_in_expr(value, in_wrapping, out);
+                }
+                Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => {
+                    Self::collect_wrapping_nodes_in_expr(expr, in_wrapping, out);
+                }
+                Stmt::Return { value: Some(v), .. } => {
+                    Self::collect_wrapping_nodes_in_expr(v, in_wrapping, out);
+                }
+                Stmt::Break { value: Some(v), .. } => {
+                    Self::collect_wrapping_nodes_in_expr(v, in_wrapping, out);
+                }
+                Stmt::While { cond, body, .. } => {
+                    Self::collect_wrapping_nodes_in_expr(cond, in_wrapping, out);
+                    Self::collect_wrapping_nodes_in_block(body, in_wrapping, out);
+                }
+                Stmt::For {
+                    iter, step, body, ..
+                } => {
+                    Self::collect_wrapping_nodes_in_expr(iter, in_wrapping, out);
+                    if let Some(st) = step {
+                        Self::collect_wrapping_nodes_in_expr(st, in_wrapping, out);
+                    }
+                    Self::collect_wrapping_nodes_in_block(body, in_wrapping, out);
+                }
+                Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+                    Self::collect_wrapping_nodes_in_block(body, in_wrapping, out);
+                }
+                _ => {}
+            }
+        }
+        if let Some(tail) = &blk.tail {
+            Self::collect_wrapping_nodes_in_expr(tail, in_wrapping, out);
+        }
     }
 
 
