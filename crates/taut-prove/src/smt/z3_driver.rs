@@ -38,7 +38,13 @@ impl PersistentZ3 {
         })
     }
 
-    pub(super) fn query(&mut self, script: &str, vars: &BTreeMap<String, SmtSort>) -> Result<SmtOutcome, String> {
+    pub(super) fn query(
+        &mut self,
+        script: &str,
+        vars: &BTreeMap<String, SmtSort>,
+        fetch_model: bool,
+        shrink: bool,
+    ) -> Result<SmtOutcome, String> {
         // Strip trailing `(get-model)` so UNSAT queries finish in 1 roundtrip with zero model overhead!
         let core_script = script.trim_end().trim_end_matches("(get-model)").trim_end();
         let seed = super::effective_smt_random_seed();
@@ -77,6 +83,9 @@ impl PersistentZ3 {
         match first {
             "unsat" => Ok(SmtOutcome::Proved),
             "sat" => {
+                if !fetch_model {
+                    return Ok(SmtOutcome::Counterexample(BTreeMap::new()));
+                }
                 writeln!(self.stdin, "(get-model)\n(echo \"__TAUT_Z3_MODEL_END__\")")
                     .map_err(|e| e.to_string())?;
                 self.stdin.flush().map_err(|e| e.to_string())?;
@@ -100,7 +109,12 @@ impl PersistentZ3 {
                         model_errors.join("; ")
                     )));
                 }
-                let model = parse_z3_model(&model_buf, vars);
+                let mut model = parse_z3_model(&model_buf, vars);
+                if shrink && !model.is_empty() {
+                    if let Ok(shrunk) = self.shrink_sat_model(core_script, vars, model.clone()) {
+                        model = shrunk;
+                    }
+                }
                 Ok(SmtOutcome::Counterexample(model))
             }
             other => Ok(SmtOutcome::Unknown(format!("z3 returned `{}` (Fail-Closed)", other))),
@@ -231,9 +245,11 @@ impl Z3Checkout {
         &mut self,
         script: &str,
         vars: &BTreeMap<String, SmtSort>,
+        fetch_model: bool,
+        shrink: bool,
     ) -> Result<SmtOutcome, String> {
         match self.inner.as_mut() {
-            Some(z) => z.query(script, vars),
+            Some(z) => z.query(script, vars, fetch_model, shrink),
             None => Err("z3 checkout already discarded".into()),
         }
     }
@@ -265,11 +281,26 @@ impl Drop for Z3Checkout {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn run_z3(_script: &str, _vars: &BTreeMap<String, SmtSort>) -> SmtOutcome {
+pub(super) fn run_z3_with_options(
+    _script: &str,
+    _vars: &BTreeMap<String, SmtSort>,
+    _fetch_model: bool,
+    _shrink: bool,
+) -> SmtOutcome {
     SmtOutcome::Unknown(
         "L1 SMT solver (z3) is unavailable in browser WASM (Fail-Closed); L0 proofs, ghost E0703, and Shared-MIR model checking ran natively — run `taut check` locally for full Z3/cvc5 discharge"
             .into(),
     )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn run_z3(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutcome {
+    run_z3_with_options(script, vars, true, true)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn run_z3_check_sat_only(script: &str) -> SmtOutcome {
+    run_z3_with_options(script, &BTreeMap::new(), false, false)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -279,17 +310,32 @@ pub fn run_z3_oneshot(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutc
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_z3(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutcome {
+    run_z3_with_options(script, vars, true, true)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn run_z3_check_sat_only(script: &str) -> SmtOutcome {
+    run_z3_with_options(script, &BTreeMap::new(), false, false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn run_z3_with_options(
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    fetch_model: bool,
+    shrink: bool,
+) -> SmtOutcome {
     // Fast path: check out a warm `PersistentZ3` from the process-global bounded `Z3_POOL`
     // (survives `std::thread::scope` wave boundaries across Phase-1 & Phase-2 verification!).
     if let Ok(mut guard) = Z3Checkout::checkout() {
-        match guard.query(script, vars) {
+        match guard.query(script, vars, fetch_model, shrink) {
             Ok(outcome) => return outcome,
             Err(_) => {
                 let was_pooled = guard.from_pool;
                 guard.discard();
                 if was_pooled {
                     if let Ok(mut fresh) = Z3Checkout::spawn_fresh() {
-                        match fresh.query(script, vars) {
+                        match fresh.query(script, vars, fetch_model, shrink) {
                             Ok(outcome) => return outcome,
                             Err(_) => fresh.discard(),
                         }

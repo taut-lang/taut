@@ -837,7 +837,7 @@
 
 ### D-76 · Chained Postfix Ergonomics, Cross-File `impl Trait for Type {}` Aggregation & Comptime `.type` (`TypeInfo`)
 - **Zero New Lexer Hard Keywords (`D-01` Locked at 35)** & **Zero Proof-Kernel TCB Expansion (`H16`)**:
-  - All 5 syntax upgrades reuse existing `D-01` hard keywords (`await`, `as`, `match`, `type`) and contextual method syntax with zero additions to `taut-prove::proof_kernel` (`VERIFY_CACHE_VERSION = v68`, `FN_VERIFY_CACHE_VERSION = v58`).
+  - All 5 syntax upgrades reuse existing `D-01` hard keywords (`await`, `as`, `match`, `type`) and contextual method syntax with zero additions to `taut-prove::proof_kernel` (`VERIFY_CACHE_VERSION = v69`, `FN_VERIFY_CACHE_VERSION = v59`).
 - **Cross-File Inherent Method Aggregation (`impl XTrait for Type {}`)**:
   - A package defining `Type` MAY declare an empty or partial `impl XTrait for Type { ... }` whose omitted methods are fulfilled by inherent `impl Type { ... }` blocks anywhere in the same package (declaration-order independent).
   - Resolution order for each required method `m` in `XTrait`: (1) explicit method in `impl XTrait for Type`, (2) matching same-package inherent method `Type.m` (restricted to `Type`'s defining package), (3) `XTrait` default method, else fail closed with **`E0501`**.

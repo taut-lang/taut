@@ -666,11 +666,95 @@ impl CheckerCtx {
         }
 
         // 2. Assume function `requires` (spec identifier resolution already enforced by `resolve::resolve_program`)
+        //    and run S1 Automatic Precondition Vacuity Check (never opt-outable for contradictory `requires`).
+        let is_checkfree = f.attrs.iter().any(|a| a.name == "verify.checkfree");
+        let has_preconditions = !f_canon.requires.is_empty()
+            || f_canon.params.iter().any(|p| p.predicate.is_some())
+            || !f_canon.type_param_where.is_empty();
+        let mut vacuous_reason: Option<String> = None;
+        fn collect_and_conjuncts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+            if let ExprKind::Binary {
+                op: BinOp::And,
+                left,
+                right,
+            } = &e.kind
+            {
+                collect_and_conjuncts(left, out);
+                collect_and_conjuncts(right, out);
+            } else {
+                out.push(e);
+            }
+        }
         for req in &f_canon.requires {
             let folded = self.fold_comptime_type_exprs_for_proof(req, &var_types);
-            env.assume_expr(&folded, None);
-            env.assume_float_expr(&folded, None);
+            let mut conjuncts = Vec::new();
+            collect_and_conjuncts(&folded, &mut conjuncts);
+            for c in conjuncts {
+                if vacuous_reason.is_none() {
+                    if matches!(c.kind, ExprKind::Bool(false)) {
+                        vacuous_reason = Some("precondition evaluates to `false`".into());
+                    } else if let L0Result::Disproved(reason) = env.check_predicate(c, None) {
+                        vacuous_reason = Some(reason);
+                    }
+                }
+                env.assume_expr(c, None);
+                env.assume_float_expr(c, None);
+            }
             smt_premises.push((folded, BTreeMap::new()));
+        }
+        if vacuous_reason.is_none() {
+            vacuous_reason = env.has_contradiction();
+        }
+        if vacuous_reason.is_none()
+            && has_preconditions
+            && (!f_canon.ensures.is_empty() || is_checkfree || !f_canon.requires.is_empty())
+        {
+            let mut vq = self.new_smt_query();
+            self.declare_query_vars(&mut vq, &smt_int_vars);
+            for (p, s) in &smt_premises {
+                let _ = vq.add_premise_expr(p, s);
+            }
+            if vq.check_premises_unsat() {
+                vacuous_reason = Some(
+                    "SMT solver proved the conjunction of `requires` and parameter `where` predicates is unsatisfiable (UNSAT)"
+                        .into(),
+                );
+            }
+        }
+        let vacuous_preconditions = vacuous_reason.is_some();
+        if let Some(reason) = vacuous_reason {
+            let vac_span = f
+                .requires
+                .first()
+                .map(|r| r.span)
+                .or_else(|| f.params.iter().find_map(|p| p.predicate.as_ref().map(|e| e.span)))
+                .unwrap_or(f.span);
+            if !f_canon.ensures.is_empty() || is_checkfree {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0460".into(),
+                    message: format!(
+                        "vacuous preconditions on `{}`: `requires` + parameter `where` predicates are contradictory (UNSAT), which would make postconditions vacuously true",
+                        f.name
+                    ),
+                    span: vac_span,
+                    notes: vec![
+                        reason,
+                        "fix contradictory `requires` / parameter `where` clauses so at least one valid input state exists".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            } else {
+                self.acc.warnings.push(Diagnostic {
+                    code: "W0460".into(),
+                    message: format!(
+                        "vacuous preconditions on `{}`: `requires` + parameter `where` predicates are unsatisfiable (UNSAT)",
+                        f.name
+                    ),
+                    span: vac_span,
+                    notes: vec![reason],
+                    counterexample: BTreeMap::new(),
+                });
+            }
         }
 
         // 2b. Verify explicit recursive `decreases` measures are non-negative on entry and
@@ -754,7 +838,6 @@ impl CheckerCtx {
             self.acc.stack_promotable_vars
                 .insert(f.name.clone(), stack_promo.clone());
         }
-        let is_checkfree = f.attrs.iter().any(|a| a.name == "verify.checkfree");
         self.acc.fn_summaries.insert(
             f.name.clone(),
             MirFnSummary {
@@ -1055,7 +1138,7 @@ impl CheckerCtx {
                 let n = a.name.as_str();
                 n == "verify.induct" || n == "induct" || n.ends_with(".induct")
             });
-            if !handled_by_lean {
+            if !handled_by_lean && !vacuous_preconditions {
                 for ens in &f_canon.ensures {
                     self.check_ensures_with_auto_induction(
                         &f_canon,
@@ -1076,11 +1159,47 @@ impl CheckerCtx {
                     );
                 }
             }
-            // I4 + E1: Interprocedural Pure Return Summary Inference — automatically infer
-            // `[lo, hi]` intervals, exact affine equalities, branch-relational bounds (min/max/abs/clamp),
-            // and List/Text length summaries for unannotated `pure fn`s so callers discharge
-            // bounds, refinement, and overflow proofs with ZERO annotations!
-            if !saw_return && self.acc.diagnostics.len() == diag_start && self.may_infer_pure_summary(f) {
+        } else if !saw_return && !handled_by_lean && !vacuous_preconditions {
+            let has_induct_attr = f.attrs.iter().any(|a| {
+                let n = a.name.as_str();
+                n == "verify.induct" || n == "induct" || n.ends_with(".induct")
+            });
+            for ens in &f_canon.ensures {
+                self.check_ensures_with_auto_induction(
+                    &f_canon,
+                    ens,
+                    None,
+                    &alpha_body,
+                    has_induct_attr,
+                    &env,
+                    &smt_int_vars,
+                    &smt_premises,
+                    &var_types,
+                    &pre_body_env,
+                    &pre_body_smt_vars,
+                    &pre_body_premises,
+                    &pre_body_var_types,
+                    &pre_body_mut_vars,
+                    &pre_body_adt_vars,
+                );
+            }
+        }
+        // I4 + E1: Interprocedural Pure Return Summary Inference — automatically infer
+        // `[lo, hi]` intervals, exact affine equalities, relational bounds (min/max/abs/clamp/div/mod/early-return),
+        // and List/Text/Bytes/Span length summaries for unannotated pure / private pure helpers
+        // so callers discharge bounds, refinement, and overflow proofs with ZERO annotations!
+        if !vacuous_preconditions && self.acc.diagnostics.len() == diag_start && self.may_infer_pure_summary(f) {
+            let summary_target: Option<(Expr, bool)> = if !saw_return {
+                alpha_body.tail.as_deref().map(|t| (t.clone(), false))
+            } else {
+                normalize_guard_returns_to_expr(&f_canon, &alpha_body).map(|e| (e, true))
+            };
+            if let Some((sum_expr, use_pre_body)) = summary_target {
+                let (sum_env, sum_vars, sum_prems) = if use_pre_body {
+                    (&pre_body_env, &pre_body_smt_vars, &pre_body_premises)
+                } else {
+                    (&env, &smt_int_vars, &smt_premises)
+                };
                 let mut inferred_ens = Vec::new();
                 let mut inferred_interval: Option<(i64, i64)> = None;
 
@@ -1090,7 +1209,7 @@ impl CheckerCtx {
                     .is_some_and(|rt| self.is_repr_int_ty(rt));
 
                 if is_int_ret {
-                    let abs = eval_abs_int_branch_sensitive(&env, ret_expr);
+                    let abs = eval_abs_int_branch_sensitive(sum_env, &sum_expr);
                     let has_lo = abs.interval.min > (i64::MIN as i128) / 2
                         && abs.interval.min <= i64::MAX as i128;
                     let has_hi = abs.interval.max < (i64::MAX as i128) / 2
@@ -1138,21 +1257,29 @@ impl CheckerCtx {
                     }
                 }
 
-                let rel_ens = self.infer_pure_relational_and_length_ensures(
-                    f,
-                    &f_canon,
-                    ret_expr,
-                    &env,
-                    &smt_int_vars,
-                    &smt_premises,
-                    inferred_interval.map(|(lo, _)| lo),
-                );
+                // Skip parameter-referencing relational/length summary inference when `canon_map`
+                // renamed colliding parameter identifiers (e.g. `__len__xs` -> `__up_0`), preventing
+                // un-canonicalized parameter names from aliasing internal verifier symbols.
+                let rel_ens = if canon_map.is_empty() {
+                    self.infer_pure_relational_and_length_ensures(
+                        f,
+                        &f_canon,
+                        &sum_expr,
+                        sum_env,
+                        sum_vars,
+                        sum_prems,
+                        inferred_interval.map(|(lo, _)| lo),
+                    )
+                } else {
+                    Vec::new()
+                };
                 inferred_ens.extend(rel_ens);
 
                 if !inferred_ens.is_empty() {
                     self.fn_state.cur_inferred_ensures.extend(inferred_ens.clone());
-                    // Drop `env` first so `Arc::strong_count == 1` and `Arc::make_mut` mutates in-place (zero clone!).
+                    // Drop `env` and `pre_body_env` first so `Arc::strong_count == 1` and `Arc::make_mut` mutates in-place (zero clone!).
                     drop(env);
+                    drop(pre_body_env);
                     if !self.smt.is_worker {
                         self.apply_phase1_inferred_ensures(f, &inferred_ens);
                     }
@@ -1162,30 +1289,6 @@ impl CheckerCtx {
                         }
                     }
                 }
-            }
-        } else if !saw_return && !handled_by_lean {
-            let has_induct_attr = f.attrs.iter().any(|a| {
-                let n = a.name.as_str();
-                n == "verify.induct" || n == "induct" || n.ends_with(".induct")
-            });
-            for ens in &f_canon.ensures {
-                self.check_ensures_with_auto_induction(
-                    &f_canon,
-                    ens,
-                    None,
-                    &alpha_body,
-                    has_induct_attr,
-                    &env,
-                    &smt_int_vars,
-                    &smt_premises,
-                    &var_types,
-                    &pre_body_env,
-                    &pre_body_smt_vars,
-                    &pre_body_premises,
-                    &pre_body_var_types,
-                    &pre_body_mut_vars,
-                    &pre_body_adt_vars,
-                );
             }
         }
         // 6. Post-checking contracts: `@verify.checkfree` (E0622) and `@linear`/`@must_use` resource tokens (E0821)

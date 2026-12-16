@@ -1,0 +1,212 @@
+// packages/taut-kernel/spec_mutate_test.taut
+// Pure-Taut unit tests for S1 Specification Mutation (`spec_mutate.taut`) and
+// 3D Trust-Cone Health Receipt (`trust_report.taut`) — positive + fault-injection negative cases.
+
+import std.encoding.json
+import std.testing
+
+@test
+fn test_spec_mutator_generates_all_five_operators_and_skips_specs_and_tests() {
+    let src = "// comment: a + b < 0\n"
+        ++ "@test\n"
+        ++ "fn test_ignored(x Int) Int ensures result == x { x + 1 }\n\n"
+        ++ "pub pure fn no_ensures(x Int) Int { x + 1 }\n\n"
+        ++ "pub pure fn clamp_inc(x Int, limit Int) Int\n"
+        ++ "    requires x >= 0 && limit > 0\n"
+        ++ "    ensures result >= 0\n"
+        ++ "{\n"
+        ++ "    if x < limit {\n"
+        ++ "        return x + 1\n"
+        ++ "    }\n"
+        ++ "    limit - 0\n"
+        ++ "}\n"
+
+    let muts = SpecMutator.new().generate("demo.taut", src)
+    testing.assert_true(muts.len() >= 5, "should emit all 5 mutation operator categories")
+
+    var saw_boundary = false
+    var saw_arith = false
+    var saw_const = false
+    var saw_cond = false
+    var saw_ret = false
+    var i = 0
+    while i < muts.len() {
+        let m = muts[i]
+        testing.assert_true(m.fn_name == "clamp_inc", "only ensures-bearing non-test fn mutated")
+        match m.op {
+            BoundaryFlip => { saw_boundary = true }
+            ArithOpFlip => { saw_arith = true }
+            ConstPerturb => { saw_const = true }
+            CondNegate => { saw_cond = true }
+            ReturnPerturb => { saw_ret = true }
+        }
+        i = step_inc(i)
+    }
+    testing.assert_true(saw_boundary, "expected BoundaryFlip mutant")
+    testing.assert_true(saw_arith, "expected ArithOpFlip mutant")
+    testing.assert_true(saw_const, "expected ConstPerturb mutant")
+    testing.assert_true(saw_cond, "expected CondNegate mutant")
+    testing.assert_true(saw_ret, "expected ReturnPerturb mutant")
+}
+
+@test
+fn test_spec_mutate_scorer_distinguishes_strong_vs_weak_contracts() {
+    let scorer = SpecMutateScorer.new()
+    let outcomes = [
+        MutantOutcome {
+            id = MutantId.from(1),
+            file = "a.taut",
+            fn_name = "strong_fn",
+            line = LineNo.from(4),
+            op = MutationOpKind.ArithOpFlip,
+            original = "+",
+            mutated = "-",
+            verdict = MutantVerdict.Killed,
+            detail = "V1004",
+        },
+        MutantOutcome {
+            id = MutantId.from(2),
+            file = "a.taut",
+            fn_name = "weak_fn",
+            line = LineNo.from(10),
+            op = MutationOpKind.ReturnPerturb,
+            original = "x + 1",
+            mutated = "(x + 1) + 1",
+            verdict = MutantVerdict.Survived,
+            detail = "verifier accepted mutant",
+        },
+        MutantOutcome {
+            id = MutantId.from(3),
+            file = "a.taut",
+            fn_name = "weak_fn",
+            line = LineNo.from(10),
+            op = MutationOpKind.ConstPerturb,
+            original = "1",
+            mutated = "2",
+            verdict = MutantVerdict.SkippedParseErr,
+            detail = "parse error",
+        },
+    ]
+
+    let rep = scorer.score("a.taut", outcomes)
+    testing.assert_eq_int(rep.killed, 1, "1 killed")
+    testing.assert_eq_int(rep.survived, 1, "1 survived")
+    testing.assert_eq_int(rep.skipped, 1, "1 skipped parse error not counted as killed")
+    testing.assert_eq_int(rep.score_pct.raw(), 500, "50.0% overall mutation score")
+    testing.assert_true(rep.has_weak_specs(), "weak_fn has 0 killed / 1 survived")
+    testing.assert_true(rep.render_table().contains("WEAK SPEC"), "table flags WEAK SPEC")
+    testing.assert_true(rep.render_table().contains("[SURVIVED]"), "table prints survived mutant")
+    testing.assert_true(rep.to_json().contains("taut-spec-mutate-v1"), "JSON includes format tag")
+}
+
+@test
+fn test_trust_report_aggregator_gold_vs_warning_and_d53_separation() {
+    let agg = TrustReportAggregator.new()
+
+    // Positive: Gold clean target (0 residual traps, 0 trust surface, 90% L0Fast + 10% L1 + 2 Lean4 pinned)
+    let gold_json = json.JsonValue.object()
+    .set("target", json.JStr("clean.taut"))
+    .set("verified_ok", json.JBool(true))
+    .set("loc", json.JInt(500))
+    .set("bounds_eliminated", json.JInt(12))
+    .set("bounds_residual", json.JInt(0))
+    .set("overflow_eliminated", json.JInt(8))
+    .set("overflow_residual", json.JInt(0))
+    .set("div_zero_eliminated", json.JInt(2))
+    .set("div_zero_residual", json.JInt(0))
+    .set("cast_eliminated", json.JInt(3))
+    .set("cast_residual", json.JInt(0))
+    .set("unwrap_eliminated", json.JInt(0))
+    .set("unwrap_residual", json.JInt(0))
+    .set("total_fns", json.JInt(10))
+    .set("proved_fns", json.JInt(10))
+    .set("unsafe_fns", json.JInt(0))
+    .set("extern_decls", json.JInt(0))
+    .set("trusted_fns", json.JInt(0))
+    .set("assumed_sites", json.JInt(0))
+    .set("unproved_fns", json.JInt(0))
+    .set("l0_fast_count", json.JInt(18))
+    .set("l1_smt_count", json.JInt(2))
+    .set("kernel_rechecked", json.JInt(16))
+    .set("lean4_pinned_count", json.JInt(2))
+    .stringify()
+
+    match agg.aggregate_json(gold_json) {
+        Err(_) => testing.assert_true(false, "valid trust-report JSON must parse")
+        Ok(rep) => {
+            testing.assert_true(rep.grade == TrustHealthGrade.Gold, "0 traps + 0 TCB must be Gold")
+            testing.assert_eq_int(rep.total_traps.raw(), 25, "total traps")
+            testing.assert_eq_int(rep.elimination_pct.raw(), 1000, "100.0% eliminated")
+            testing.assert_eq_int(rep.residual_per_kloc_tenths, 0, "0.0 / KLOC")
+            testing.assert_eq_int(rep.l0_fast_pct.raw(), 900, "90.0% L0-fast")
+            testing.assert_eq_int(rep.l1_smt_pct.raw(), 100, "10.0% L1-SMT")
+            testing.assert_eq_int(rep.kernel_rechecked_pct.raw(), 800, "80.0% kernel rechecked")
+            testing.assert_eq_int(rep.input.lean4_pinned_count.raw(), 2, "2 Lean 4 pinned kept separate (D-53)")
+            let tbl = rep.render_table()
+            testing.assert_true(tbl.contains("[GOLD]"), "table renders GOLD badge")
+            testing.assert_true(tbl.contains("D-53"), "table affirms D-53 non-conflating")
+        }
+    }
+
+    // Negative / fault-injection: residual traps + unsafe + unproved fn -> Warning
+    let warn_json = json.JsonValue.object()
+    .set("target", json.JStr("risky.taut"))
+    .set("verified_ok", json.JBool(false))
+    .set("loc", json.JInt(200))
+    .set("bounds_eliminated", json.JInt(1))
+    .set("bounds_residual", json.JInt(1))
+    .set("unwrap_residual", json.JInt(2))
+    .set("total_fns", json.JInt(4))
+    .set("proved_fns", json.JInt(2))
+    .set("unsafe_fns", json.JInt(1))
+    .set("extern_decls", json.JInt(1))
+    .set("unproved_fns", json.JInt(1))
+    .set("l0_fast_count", json.JInt(2))
+    .set("l1_smt_count", json.JInt(2))
+    .stringify()
+
+    match agg.aggregate_json(warn_json) {
+        Err(_) => testing.assert_true(false, "risky trust-report JSON must parse")
+        Ok(rep) => {
+            testing.assert_true(rep.grade == TrustHealthGrade.Warning, "unproved fn must be Warning")
+            testing.assert_eq_int(rep.total_residual.raw(), 3, "1 bounds + 2 unwrap residual")
+            testing.assert_eq_int(rep.residual_per_kloc_tenths, 150, "3 traps / 200 LOC = 15.0 / KLOC")
+            testing.assert_eq_int(rep.trust_surface_sites.raw(), 2, "1 unsafe + 1 extern")
+        }
+    }
+
+    // Adversarial: malformed JSON fails closed
+    match agg.aggregate_json("{not valid json") {
+        Ok(_) => testing.assert_true(false, "malformed JSON must fail closed")
+        Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat")
+    }
+}
+
+@test
+fn test_spec_mutator_skips_braces_inside_ensures_if_else_contract() {
+    // Line 1: pub pure fn clamp_pos(x Int) Int
+    // Line 2:     ensures if x > 0 { result > 0 } else { result == 0 }
+    // Line 3: {
+    // Line 4:     if x > 0 { x } else { 0 }
+    // Line 5: }
+    let src = "pub pure fn clamp_pos(x Int) Int\n"
+        ++ "    ensures if x > 0 { result > 0 } else { result == 0 }\n"
+        ++ "{\n"
+        ++ "    if x > 0 { x } else { 0 }\n"
+        ++ "}\n"
+
+    let muts = SpecMutator.new().generate("braced_spec.taut", src)
+    testing.assert_true(muts.len() >= 3, "should mutate body of clamp_pos")
+    var i = 0
+    while i < muts.len() {
+        let m = muts[i]
+        testing.assert_true(m.fn_name == "clamp_pos", "expected clamp_pos")
+        // Line 2 is the `ensures if ... { ... } else { ... }` contract — MUST NEVER be mutated!
+        testing.assert_true(m.line.raw() >= 4, "mutants must target body line >= 4, never ensures line 2")
+        testing.assert_true(
+            m.mutated_source.contains("ensures if x > 0 { result > 0 } else { result == 0 }"),
+            "ensures contract must remain completely untouched"
+        )
+        i = step_inc(i)
+    }
+}

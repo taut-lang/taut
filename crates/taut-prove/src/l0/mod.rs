@@ -4,6 +4,7 @@ mod ctfe;
 mod domain;
 mod eval;
 mod float;
+mod relational;
 mod rref;
 
 pub use bitpack::{BitPackSpec, BitSegment, BitUnpackProof, BitUnpackWitness};
@@ -173,6 +174,8 @@ pub struct L0Env {
     pub bit_expr_aliases: BTreeMap<String, Expr>,
     /// Difference bounds `a - b <= c` stored as `(a, b) -> c`.
     pub diffs: BTreeMap<(String, String), i128>,
+    /// Integer disequalities `a != b` stored canonically as `(min(a,b), max(a,b))`.
+    pub diseqs: BTreeSet<(String, String)>,
     /// Linear difference aliases `var == a - b + c` stored as `var -> (a, b, c)`
     /// (soundly invalidated in `remove_var_and_fields` whenever `var`, `a`, or `b` changes).
     pub diff_aliases: BTreeMap<String, (String, String, i128)>,
@@ -846,9 +849,12 @@ impl L0Env {
         }
     }
 
-    pub fn record_diff(&mut self, a: String, b: String, bound: i128) {
+    pub fn record_diff(&mut self, a: String, b: String, mut bound: i128) {
         if a == b {
             return;
+        }
+        if bound == 0 && self.has_diseq(&a, &b) {
+            bound = -1;
         }
         self.diffs
             .entry((a, b))
@@ -1248,6 +1254,8 @@ impl L0Env {
             .retain(|k, e| !key_matches_var(k, name) && !Self::expr_mentions_var_matching(e, name));
         self.diffs
             .retain(|(a, b), _| !key_matches_var(a, name) && !key_matches_var(b, name));
+        self.diseqs
+            .retain(|(a, b)| !key_matches_var(a, name) && !key_matches_var(b, name));
         self.diff_aliases.retain(|k, (a, b, _)| {
             !key_matches_var(k, name) && !key_matches_var(a, name) && !key_matches_var(b, name)
         });
@@ -1282,6 +1290,7 @@ impl L0Env {
         self.bit_expr_aliases
             .retain(|k, e| k != name && !Self::expr_mentions_var_matching(e, name));
         self.diffs.retain(|(a, b), _| a != name && b != name);
+        self.diseqs.retain(|(a, b)| a != name && b != name);
         self.diff_aliases
             .retain(|k, (a, b, _)| k != name && a != name && b != name);
         self.eliminate_linear_exact_var(name);
@@ -1456,6 +1465,13 @@ impl L0Env {
                     .and_modify(|prev| *prev = (*prev).min(c))
                     .or_insert(c);
             }
+        }
+        let old_diseqs = std::mem::take(&mut self.diseqs);
+        for (a, b) in old_diseqs {
+            let na = rename_key_var(&a, old_sym, new_sym).unwrap_or(a);
+            let nb = rename_key_var(&b, old_sym, new_sym).unwrap_or(b);
+            let pair = if na <= nb { (na, nb) } else { (nb, na) };
+            self.diseqs.insert(pair);
         }
         let old_aliases = std::mem::take(&mut self.diff_aliases);
         for (k, (a, b, c)) in old_aliases {
@@ -1910,8 +1926,15 @@ impl L0Env {
                             self.record_diff(b, a, d2);
                         }
                     }
+                    BinOp::Ne => {
+                        if ca == cb {
+                            self.record_diseq(a, b);
+                        }
+                    }
                     _ => {}
                 }
+            } else if op == BinOp::Ne && ca == cb {
+                self.record_diseq(a, b);
             }
         }
 
@@ -2025,58 +2048,9 @@ impl L0Env {
             }
         }
 
-        // General interval refinement: `var <op> expr` refines `var` using `eval_abs_int(expr).interval`
-        if let Some(var) = expr_var_name(left, self_var) {
-            let ri = self.eval_abs_int(right, self_var).interval;
-            let mut cur = self.get_int(&var);
-            match op {
-                BinOp::Le => cur = cur.refine_interval(Interval { min: cur.interval.min, max: ri.max }),
-                BinOp::Lt => {
-                    if !ri.is_unbounded_max()
-                        && let Some(hi1) = ri.max.checked_sub(1).filter(|&v| v > i128::MIN)
-                    {
-                        cur = cur.refine_interval(Interval { min: cur.interval.min, max: hi1 });
-                    }
-                }
-                BinOp::Ge => cur = cur.refine_interval(Interval { min: ri.min, max: cur.interval.max }),
-                BinOp::Gt => {
-                    if !ri.is_unbounded_min()
-                        && let Some(lo1) = ri.min.checked_add(1).filter(|&v| v < i128::MAX)
-                    {
-                        cur = cur.refine_interval(Interval { min: lo1, max: cur.interval.max });
-                    }
-                }
-                BinOp::Eq => cur = cur.refine_interval(ri),
-                _ => {}
-            }
-            self.set_int(var.clone(), cur);
-            self.propagate_diff_alias_bounds(&var);
-        } else if let Some(var) = expr_var_name(right, self_var) {
-            let li = self.eval_abs_int(left, self_var).interval;
-            let mut cur = self.get_int(&var);
-            match op {
-                BinOp::Ge => cur = cur.refine_interval(Interval { min: cur.interval.min, max: li.max }),
-                BinOp::Gt => {
-                    if !li.is_unbounded_max()
-                        && let Some(hi1) = li.max.checked_sub(1).filter(|&v| v > i128::MIN)
-                    {
-                        cur = cur.refine_interval(Interval { min: cur.interval.min, max: hi1 });
-                    }
-                }
-                BinOp::Le => cur = cur.refine_interval(Interval { min: li.min, max: cur.interval.max }),
-                BinOp::Lt => {
-                    if !li.is_unbounded_min()
-                        && let Some(lo1) = li.min.checked_add(1).filter(|&v| v < i128::MAX)
-                    {
-                        cur = cur.refine_interval(Interval { min: lo1, max: cur.interval.max });
-                    }
-                }
-                BinOp::Eq => cur = cur.refine_interval(li),
-                _ => {}
-            }
-            self.set_int(var.clone(), cur);
-            self.propagate_diff_alias_bounds(&var);
-        }
+        // Bidirectional relational interval refinement: refines BOTH `left` and `right`
+        // (including affine offsets `a + c <op> b + d` and `a == b` congruence/non-zero/bitmask propagation).
+        self.refine_both_sides_cmp(op, left, right, self_var);
     }
 
 }

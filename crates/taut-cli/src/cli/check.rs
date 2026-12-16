@@ -35,6 +35,11 @@ fn cmd_check_with_artifact_tracker(
     let mut formal_coverage_out: Option<PathBuf> = None;
     let mut max_unknown: Option<usize> = None;
     let mut fail_on_unproved_unsafe = false;
+    let mut trust_report = false;
+    let mut trust_report_json: Option<PathBuf> = None;
+    let mut spec_mutate = false;
+    let mut spec_mutate_min_score: Option<usize> = None;
+    let mut autoharness = false;
     let mut format = "text".to_string();
     let as_json = args.iter().any(|a| a == "--json");
     let profile_proofs = args.iter().any(|a| a == "--profile-proofs");
@@ -128,6 +133,34 @@ fn cmd_check_with_artifact_tracker(
                 fail_on_unproved_unsafe = true;
                 i += 1;
             }
+            "--trust-report" => {
+                trust_report = true;
+                i += 1;
+            }
+            "--trust-report-json" if i + 1 < args.len() => {
+                trust_report = true;
+                trust_report_json = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--spec-mutate" => {
+                spec_mutate = true;
+                i += 1;
+            }
+            "--spec-mutate-min-score" if i + 1 < args.len() => {
+                spec_mutate = true;
+                match args[i + 1].parse::<usize>() {
+                    Ok(n) if n <= 100 => spec_mutate_min_score = Some(n),
+                    _ => {
+                        eprintln!("error: `--spec-mutate-min-score` expects an integer in 0..=100");
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            "--autoharness" => {
+                autoharness = true;
+                i += 1;
+            }
             "--json" | "--profile-proofs" | "--profile-compile" | "--report-traps" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-wired" | "--no-meta-cache" | "--warn-redundant-checks" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
@@ -168,7 +201,7 @@ fn cmd_check_with_artifact_tracker(
         let mut j = 0usize;
         while j < args.len() {
             match args[j].as_str() {
-                "--emit-proofs" | "--emit-artifacts" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--emit-meta" | "--format" | "--target" | "--formal-coverage-format" | "--formal-coverage-out" | "--max-unknown" if j + 1 < args.len() => {
+                "--emit-proofs" | "--emit-artifacts" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--emit-meta" | "--format" | "--target" | "--formal-coverage-format" | "--formal-coverage-out" | "--max-unknown" | "--trust-report-json" | "--spec-mutate-min-score" if j + 1 < args.len() => {
                     flag_args.push(args[j].clone());
                     flag_args.push(args[j + 1].clone());
                     j += 2;
@@ -209,7 +242,7 @@ fn cmd_check_with_artifact_tracker(
             cur_args.extend(args.iter().cloned());
             return cmd_check_with_artifact_tracker(&cur_args, seen_artifacts);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--trust-report] [--trust-report-json <out.json>] [--spec-mutate] [--autoharness] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
 
@@ -276,8 +309,14 @@ fn cmd_check_with_artifact_tracker(
         && emit_proofs.is_none()
         && emit_repro_test.is_none()
         && disk_cache_enabled();
-    let summary_only =
-        !profile_proofs && !report_traps && !as_json && format != "json" && !formal_coverage;
+    let summary_only = !profile_proofs
+        && !report_traps
+        && !as_json
+        && format != "json"
+        && !formal_coverage
+        && !trust_report
+        && !spec_mutate
+        && !autoharness;
     if emit_proofs.is_some() {
         taut_verify::begin_proof_recording();
     }
@@ -507,14 +546,112 @@ fn cmd_check_with_artifact_tracker(
     } else {
         None
     };
+    let mut formal_tool_gate_failed = false;
+    let trust_report_opt = if trust_report {
+        match super::formal_tools::run_trust_report_via_pure_taut(
+            &prog,
+            &report,
+            &taut_verify::TrustReportOptions {
+                target: file.to_string(),
+                include_std: show_std_proofs,
+                include_tests,
+            },
+        ) {
+            Ok(out) => {
+                if let Some(ref json_path) = trust_report_json {
+                    if let Some(parent) = json_path.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    if let Err(e) = fs::write(json_path, &out.json) {
+                        eprintln!(
+                            "error: failed to write trust report JSON `{}`: {}",
+                            json_path.display(),
+                            e
+                        );
+                        return ExitCode::from(1);
+                    }
+                }
+                Some(out)
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
+    let spec_mutate_opt = if spec_mutate && report.ok {
+        match super::formal_tools::run_spec_mutate_via_pure_taut(
+            file,
+            &prog,
+            show_std_proofs,
+            include_tests,
+        ) {
+            Ok(out) => {
+                if let Some(min_pct) = spec_mutate_min_score
+                    && out.score_pct_tenths < min_pct * 10
+                {
+                    eprintln!(
+                        "error: `--spec-mutate` score {:.1}% is below required threshold {}% ({} killed, {} survived)",
+                        (out.score_pct_tenths as f64) / 10.0,
+                        min_pct,
+                        out.killed,
+                        out.survived
+                    );
+                    formal_tool_gate_failed = true;
+                }
+                let _ = out.has_weak_specs;
+                Some(out)
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
+    let autoharness_opt = if autoharness {
+        Some(super::formal_tools::run_autoharness_cli(
+            &prog,
+            &taut_verify::AutoharnessOptions {
+                target: file.to_string(),
+                include_std: show_std_proofs,
+                include_tests,
+            },
+        ))
+    } else {
+        None
+    };
     if as_json || format == "json" {
-        if dep_graph_opt.is_some() || trap_report_opt.is_some() {
+        if dep_graph_opt.is_some()
+            || trap_report_opt.is_some()
+            || trust_report_opt.is_some()
+            || spec_mutate_opt.is_some()
+            || autoharness_opt.is_some()
+        {
             let mut obj = serde_json::Map::new();
             if let Some(ref dg) = dep_graph_opt {
                 obj.insert("dep_graph".into(), dg.to_json_value(show_std_proofs));
             }
             if let Some(ref tr) = trap_report_opt {
                 obj.insert("trap_report".into(), serde_json::to_value(tr).unwrap());
+            }
+            if let Some(ref trc) = trust_report_opt {
+                let v: serde_json::Value =
+                    serde_json::from_str(&trc.json).unwrap_or(serde_json::Value::Null);
+                obj.insert("trust_report".into(), v);
+            }
+            if let Some(ref sm) = spec_mutate_opt {
+                let v: serde_json::Value =
+                    serde_json::from_str(&sm.json).unwrap_or(serde_json::Value::Null);
+                obj.insert("spec_mutate".into(), v);
+            }
+            if let Some(ref ah) = autoharness_opt {
+                obj.insert("autoharness".into(), serde_json::to_value(ah).unwrap());
             }
             obj.insert("report".into(), serde_json::to_value(&report).unwrap());
             println!(
@@ -524,7 +661,7 @@ fn cmd_check_with_artifact_tracker(
         } else {
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }
-        return if report.ok {
+        return if report.ok && !formal_cov_gate_failed && !formal_tool_gate_failed {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(1)
@@ -696,6 +833,15 @@ fn cmd_check_with_artifact_tracker(
     if let Some(ref tr) = trap_report_opt {
         print!("{}", tr.render_text());
     }
+    if let Some(ref trc) = trust_report_opt {
+        print!("{}", trc.table);
+    }
+    if let Some(ref sm) = spec_mutate_opt {
+        print!("{}", sm.table);
+    }
+    if let Some(ref ah) = autoharness_opt {
+        print!("{}", ah.render_table());
+    }
 
     if let Some(m) = &report.manifest {
         println!("Derived DistributedAppManifest (Universal SyncKernel):");
@@ -767,7 +913,7 @@ fn cmd_check_with_artifact_tracker(
         println!("  total                 : {:>8.2} ms", total_ms);
     }
 
-    if report.ok && !formal_cov_gate_failed {
+    if report.ok && !formal_cov_gate_failed && !formal_tool_gate_failed {
         if use_disk_cache {
             taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());
         }

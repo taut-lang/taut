@@ -27,7 +27,8 @@ impl CheckerCtx {
             let base = self.resolve_base_type(rt);
             match base {
                 TypeExpr::Named { name, .. } => {
-                    self.is_int_type_name(&name) || name == "List" || name == "Text"
+                    self.is_int_type_name(&name)
+                        || matches!(name.as_str(), "List" | "Text" | "Bytes" | "Span" | "MutSpan")
                 }
                 _ => false,
             }
