@@ -722,6 +722,7 @@ impl CheckerCtx {
 
     /// Silently verifies a candidate `ensures` predicate via L0 + Z3 SMT without emitting
     /// any diagnostics or inflating proof records (100% sound-by-construction filter).
+    #[cfg(test)]
     pub(super) fn verify_candidate_ensures_silent(
         &self,
         f_canon: &FnDecl,
@@ -730,6 +731,28 @@ impl CheckerCtx {
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) -> bool {
+        self.verify_candidate_ensures_silent_checked(
+            f_canon,
+            cand,
+            tail_expr,
+            env,
+            smt_int_vars,
+            smt_premises,
+            &mut None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn verify_candidate_ensures_silent_checked(
+        &self,
+        f_canon: &FnDecl,
+        cand: &Expr,
+        tail_expr: &Expr,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        vacuous_premises: &mut Option<bool>,
     ) -> bool {
         let ret_sym = if smt_int_vars.contains("result")
             || env.int_kinds.contains_key("result")
@@ -784,6 +807,9 @@ impl CheckerCtx {
         ) {
             return true;
         }
+        if *vacuous_premises == Some(true) {
+            return false;
+        }
         let mut q = self.new_smt_query();
         q.speculative = true;
         q.need_model = false;
@@ -817,7 +843,13 @@ impl CheckerCtx {
         if q.set_goal_expr(cand, &goal_subst).is_err() {
             return false;
         }
-        matches!(q.solve(), SmtOutcome::Proved)
+        if !matches!(q.solve(), SmtOutcome::Proved) {
+            return false;
+        }
+        // Fail-closed vacuity guard (`DEF-185`): never infer a speculative postcondition from
+        // unsatisfiable premises (which would vacuously prove `result < param` and poison callers).
+        let is_vacuous = *vacuous_premises.get_or_insert_with(|| q.check_premises_unsat_any_stage());
+        !is_vacuous
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -871,6 +903,7 @@ impl CheckerCtx {
         };
 
         // Case 1: Integer-returning pure functions
+        let mut vacuous_premises: Option<bool> = None;
         if self.is_int_type_name(ret_name) {
             if let Some(inlined) = inline_simple_pure_tail(f) {
                 // 1a. Exact affine / length expression (`i + 1`, `a - b`, `len(xs)`, `2 * x + 1`)
@@ -886,13 +919,14 @@ impl CheckerCtx {
                         span: sp,
                         id: Default::default(),
                     };
-                    if self.verify_candidate_ensures_silent(
+                    if self.verify_candidate_ensures_silent_checked(
                         f_canon,
                         &eq_cand,
                         ret_expr_canon,
                         env,
                         smt_int_vars,
                         smt_premises,
+                        &mut vacuous_premises,
                     ) {
                         out.push(eq_cand);
                         return out;
@@ -957,13 +991,14 @@ impl CheckerCtx {
                             span: sp,
                             id: Default::default(),
                         };
-                        if self.verify_candidate_ensures_silent(
+                        if self.verify_candidate_ensures_silent_checked(
                             f_canon,
                             &lt_p,
                             ret_expr_canon,
                             env,
                             smt_int_vars,
                             smt_premises,
+                            &mut vacuous_premises,
                         ) {
                             out.push(lt_p);
                         } else {
@@ -995,13 +1030,14 @@ impl CheckerCtx {
                             span: sp,
                             id: Default::default(),
                         };
-                        if self.verify_candidate_ensures_silent(
+                        if self.verify_candidate_ensures_silent_checked(
                             f_canon,
                             &lt_len,
                             ret_expr_canon,
                             env,
                             smt_int_vars,
                             smt_premises,
+                            &mut vacuous_premises,
                         ) {
                             out.push(lt_len);
                         } else {
@@ -1018,13 +1054,14 @@ impl CheckerCtx {
                     }
                 }
                 for cand in candidates {
-                    if self.verify_candidate_ensures_silent(
+                    if self.verify_candidate_ensures_silent_checked(
                         f_canon,
                         &cand,
                         ret_expr_canon,
                         env,
                         smt_int_vars,
                         smt_premises,
+                        &mut vacuous_premises,
                     ) {
                         out.push(cand);
                     }

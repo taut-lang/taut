@@ -116,7 +116,11 @@ fn strip_lossless_int_casts(expr: &Expr) -> &Expr {
     let mut cur = expr;
     loop {
         match &cur.kind {
-            ExprKind::Cast { expr: inner, ty, .. } => {
+            ExprKind::Cast {
+                expr: inner,
+                ty,
+                mode,
+            } if *mode != taut_syntax::CastMode::Wrapping => {
                 let is_int_cast = matches!(
                     ty,
                     TypeExpr::Named { name, args, .. }

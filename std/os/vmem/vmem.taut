@@ -100,10 +100,10 @@ fn _vmem_seal_code_raw(base Int, mapped Int) Int {
 @target(os = "macos", arch = "x86_64")
 fn _vmem_alloc_code_raw(mapped Int) Int {
     // PROT_READ|PROT_WRITE = 3; MAP_PRIVATE|MAP_ANON|MAP_JIT = 0x1802 (6146)
-    let p = unsafe { mmap(0.as(MutPtr[UInt8]), mapped.as(USize), 3i32, 6146i32, -1i32, 0).as(Int) }
+    let p = unsafe { mmap(0.as(MutPtr[UInt8]), mapped.as!(USize), 3i32, 6146i32, -1i32, 0).as(Int) }
     if p != -1 && p != 0 { return p }
     // Fallback without MAP_JIT on older macOS x86_64 hosts
-    let p2 = unsafe { mmap(0.as(MutPtr[UInt8]), mapped.as(USize), 3i32, 4098i32, -1i32, 0).as(Int) }
+    let p2 = unsafe { mmap(0.as(MutPtr[UInt8]), mapped.as!(USize), 3i32, 4098i32, -1i32, 0).as(Int) }
     if p2 == -1 || p2 == 0 { 0 } else { p2 }
 }
 
@@ -115,9 +115,9 @@ fn _vmem_code_write_end() {}
 
 @target(os = "macos", arch = "x86_64")
 fn _vmem_seal_code_raw(base Int, mapped Int) Int {
-    let rc = unsafe { mprotect(base.as(MutPtr[UInt8]), mapped.as(USize), 5i32).as(Int) }
+    let rc = unsafe { mprotect(base.as(MutPtr[UInt8]), mapped.as!(USize), 5i32).as(Int) }
     if rc == 0 {
-        unsafe { sys_icache_invalidate(base.as(MutPtr[UInt8]), mapped.as(USize)) }
+        unsafe { sys_icache_invalidate(base.as(MutPtr[UInt8]), mapped.as!(USize)) }
     }
     rc
 }

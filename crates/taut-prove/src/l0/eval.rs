@@ -241,28 +241,54 @@ impl L0Env {
             ExprKind::UnitValue { value, unit } => {
                 AbsInt::exact(taut_syntax::unit_value_scaled(*value, unit) as i128)
             }
-            ExprKind::Cast { expr: inner, ty, .. } => {
+            ExprKind::Cast {
+                expr: inner,
+                ty,
+                mode,
+            } => {
                 let a = self.eval_abs_int(inner, self_var);
-                if let TypeExpr::Named { name, .. } = ty {
-                    if let Some(sk) = taut_syntax::ScalarKind::from_name(name) {
-                        if sk.is_int() {
-                            if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
-                                if a.interval.min >= lo && a.interval.max <= hi {
-                                    return a;
-                                }
-                                if sk == taut_syntax::ScalarKind::U64 {
-                                    if let ExprKind::Int(n) = &inner.kind {
-                                        return AbsInt::exact((*n as u64) as i128);
-                                    }
-                                }
-                                return AbsInt {
-                                    interval: Interval { min: lo, max: hi },
-                                    cong: Congruence::TOP,
-                                    non_zero: false,
-                                };
+                if let Some(sk) = self.resolve_base_scalar(ty) {
+                    if sk.is_int() {
+                        if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
+                            if a.interval.min >= lo && a.interval.max <= hi {
+                                return a;
                             }
+                            if *mode == taut_syntax::CastMode::Wrapping
+                                && a.interval.min == a.interval.max
+                            {
+                                let v = a.interval.min;
+                                let wrapped = match sk {
+                                    taut_syntax::ScalarKind::U8 => Some((v as u8) as i128),
+                                    taut_syntax::ScalarKind::U16 => Some((v as u16) as i128),
+                                    taut_syntax::ScalarKind::U32 => Some((v as u32) as i128),
+                                    taut_syntax::ScalarKind::U64 => Some((v as u64) as i128),
+                                    taut_syntax::ScalarKind::I8 => Some((v as i8) as i128),
+                                    taut_syntax::ScalarKind::I16 => Some((v as i16) as i128),
+                                    taut_syntax::ScalarKind::I32 => Some((v as i32) as i128),
+                                    taut_syntax::ScalarKind::I64 => Some((v as i64) as i128),
+                                    _ => None,
+                                };
+                                if let Some(w) = wrapped {
+                                    return AbsInt::exact(w);
+                                }
+                            }
+                            if sk == taut_syntax::ScalarKind::U64 {
+                                if let ExprKind::Int(n) = &inner.kind {
+                                    return AbsInt::exact((*n as u64) as i128);
+                                }
+                            }
+                            return AbsInt {
+                                interval: Interval { min: lo, max: hi },
+                                cong: Congruence::TOP,
+                                non_zero: false,
+                            };
+                        }
+                        if *mode == taut_syntax::CastMode::Wrapping {
+                            return AbsInt::unbounded();
                         }
                     }
+                } else if *mode == taut_syntax::CastMode::Wrapping {
+                    return AbsInt::unbounded();
                 }
                 a
             }

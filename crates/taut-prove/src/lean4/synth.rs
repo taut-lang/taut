@@ -979,7 +979,7 @@ fn build_bitpack_branch_tactic(
         format!("\n  rw [{}]", all_rws.join(", "))
     };
     Some(format!(
-        "  {}\n  simp only [taut_bv_ofInt_band, taut_bv_ofInt_shr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_and_idem, {}]{}\n  {}",
+        "  {}\n  simp only [taut_bv_ofInt_band, taut_bv_ofInt_shr, taut_bv_ofInt_ushr, taut_bv_ofInt_bor, taut_bv_ofInt_shl, taut_bv_and_idem, {}]{}\n  {}",
         apply_line,
         distrib_lemma,
         rw_line,
@@ -1645,6 +1645,7 @@ fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, fname: &str) -> Option<Str
         local_types: &empty_map,
         record_field_types: &empty_fields,
         repr_tag_fns: &empty_map,
+        repr_from_tag_fns: &empty_map,
         lifted_method_fns: &empty_fields,
         enum_variant_sets: &empty_enums,
         ret_enum_hint: None,

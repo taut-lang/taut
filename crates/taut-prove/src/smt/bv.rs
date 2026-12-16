@@ -1466,7 +1466,8 @@ pub(super) fn try_solve_exact_qfbv(q: &SmtQuery) -> Option<SmtOutcome> {
     script.push_str(&format!("(assert (not {}))\n", goal_s));
     script.push_str("(check-sat)\n");
 
-    match solve_raw_smtlib(&script, &model_vars) {
+    let fetch_model = q.need_model && !q.speculative;
+    match solve_raw_smtlib_with_options(&script, &model_vars, fetch_model, fetch_model) {
         SmtOutcome::Proved => {
             // Soundness gate: if any checked `+`/`-`/`*` or variable shift was encoded into 64-bit
             // BV, independently prove EVERY such op is overflow/range-safe under `bv_assertions`!
@@ -1479,7 +1480,9 @@ pub(super) fn try_solve_exact_qfbv(q: &SmtQuery) -> Option<SmtOutcome> {
                 };
                 ovf_script.push_str(&format!("(assert (not {}))\n", all_ok));
                 ovf_script.push_str("(check-sat)\n");
-                if solve_raw_smtlib(&ovf_script, &BTreeMap::new()) != SmtOutcome::Proved {
+                if solve_raw_smtlib_with_options(&ovf_script, &BTreeMap::new(), false, false)
+                    != SmtOutcome::Proved
+                {
                     return None;
                 }
             }
@@ -1497,7 +1500,12 @@ pub(super) fn try_solve_exact_qfbv(q: &SmtQuery) -> Option<SmtOutcome> {
                 }
                 safe_ce_script.push_str(&format!("(assert (not {}))\n", goal_s));
                 safe_ce_script.push_str("(check-sat)\n");
-                return match solve_raw_smtlib(&safe_ce_script, &model_vars) {
+                return match solve_raw_smtlib_with_options(
+                    &safe_ce_script,
+                    &model_vars,
+                    fetch_model,
+                    fetch_model,
+                ) {
                     SmtOutcome::Counterexample(safe_ce) => {
                         Some(SmtOutcome::Counterexample(format_qfbv_counterexample(
                             safe_ce,

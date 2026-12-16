@@ -632,29 +632,36 @@ impl L0Env {
                     | BinOp::Or,
                 ..
             } => Some((0, 1)),
-            ExprKind::Cast { expr: inner, ty, .. } => {
+            ExprKind::Cast {
+                expr: inner,
+                ty,
+                mode,
+            } => {
                 let inner_mask = self.eval_bit_mask_inner(inner, self_var, depth + 1);
-                if let TypeExpr::Named { name, .. } = ty {
-                    if let Some(sk) = ScalarKind::from_name(name) {
-                        if sk.is_int() {
-                            if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
-                                if let Some((im, ip)) = inner_mask {
-                                    if (im as i128) >= lo && (ip as i128) <= hi && hi <= i64::MAX as i128 {
-                                        return Some((im, ip));
-                                    }
-                                    // Unsigned narrowing cast truncates to low `w` bits.
-                                    if lo == 0 && hi <= i64::MAX as i128 {
-                                        let width_mask = hi as u64;
-                                        return Some((im & width_mask, ip & width_mask));
-                                    }
+                if let Some(sk) = self.resolve_base_scalar(ty) {
+                    if sk.is_int() {
+                        if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
+                            if let Some((im, ip)) = inner_mask {
+                                if (im as i128) >= lo && (ip as i128) <= hi && hi <= i64::MAX as i128 {
+                                    return Some((im, ip));
                                 }
+                                // Unsigned narrowing cast truncates to low `w` bits.
                                 if lo == 0 && hi <= i64::MAX as i128 {
-                                    return Some((0, hi as u64));
+                                    let width_mask = hi as u64;
+                                    return Some((im & width_mask, ip & width_mask));
                                 }
-                                return None;
                             }
+                            if lo == 0 && hi <= i64::MAX as i128 {
+                                return Some((0, hi as u64));
+                            }
+                            return None;
+                        }
+                        if *mode == taut_syntax::CastMode::Wrapping {
+                            return None;
                         }
                     }
+                } else if *mode == taut_syntax::CastMode::Wrapping {
+                    return None;
                 }
                 inner_mask
             }
@@ -732,7 +739,8 @@ impl L0Env {
                     }
                 }
             },
-            ExprKind::Block(b) | ExprKind::Wrapping(b) => {
+            ExprKind::Wrapping(_) => None,
+            ExprKind::Block(b) => {
                 if b.stmts.is_empty() {
                     b.tail
                         .as_deref()
@@ -1741,13 +1749,15 @@ impl L0Env {
                     {
                         self.bit_pack_bindings.insert(var.clone(), pack);
                     }
-                    if matches!(
-                        &val_side.kind,
+                    let is_bit_alias_rhs = match &val_side.kind {
                         ExprKind::Binary {
                             op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
                             ..
-                        } | ExprKind::Cast { .. }
-                    ) && !Self::expr_mentions_var_matching(val_side, &var)
+                        } => true,
+                        ExprKind::Cast { mode, .. } => *mode != taut_syntax::CastMode::Wrapping,
+                        _ => false,
+                    };
+                    if is_bit_alias_rhs && !Self::expr_mentions_var_matching(val_side, &var)
                     {
                         self.bit_expr_aliases.insert(var.clone(), val_side.clone());
                     }
