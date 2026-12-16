@@ -704,12 +704,32 @@ impl L0Env {
                     let k = self.eval_const_int(right, self_var)?;
                     let sk = self.expr_int_scalar_kind(left, self_var)?;
                     let bits = sk.bit_width();
-                    if k < 0 || k >= i128::from(bits) || k > 62 {
+                    if k < 0 || k >= i128::from(bits) || k > 63 {
                         return None;
                     }
-                    let (lm, lp) = self.eval_bit_mask_inner(left, self_var, depth + 1)?;
                     let shift = k as u32;
-                    Some((lm >> shift, lp >> shift))
+                    let (lm, lp) = match self.eval_bit_mask_inner(left, self_var, depth + 1) {
+                        Some(mask) => mask,
+                        // Unsigned `UInt64 >> k` for `1 <= k < 64` always clears the top `k`
+                        // bits (so `u >> k <= u64::MAX >> k <= i64::MAX`), even when `left`
+                        // itself may exceed `i64::MAX`.
+                        None if sk.is_unsigned() && shift >= 1 => {
+                            let ty_max = sk.max_i128()?;
+                            let iv = self.eval_abs_int(left, self_var).interval;
+                            if iv.min >= 0 && iv.min <= iv.max && iv.max <= ty_max {
+                                Self::interval_bit_mask(iv.min as u64, iv.max as u64)
+                            } else {
+                                (0u64, ty_max as u64)
+                            }
+                        }
+                        None => return None,
+                    };
+                    let out_must = lm >> shift;
+                    let out_poss = lp >> shift;
+                    if out_poss > i64::MAX as u64 {
+                        return None;
+                    }
+                    Some((out_must, out_poss))
                 }
                 BinOp::BitAnd => {
                     let l_mask = self.eval_bit_mask_inner(left, self_var, depth + 1);

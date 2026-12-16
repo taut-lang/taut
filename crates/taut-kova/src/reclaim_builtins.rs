@@ -28,6 +28,8 @@ pub(crate) fn builtin_arg_is_non_escaping_ro(callee: &str, arg_idx: usize) -> bo
         | "sys_fs_utimensat"
         | "net_write"
         | "net_write_text"
+        | "raw_memcpy"
+        | "raw_memmove"
         | "sys_condvar_wait"
         | "sys_condvar_wait_timeout_ns" => arg_idx == 1,
         "bytes_copy_range" => arg_idx == 2,
@@ -56,7 +58,8 @@ pub(crate) fn builtin_arg_is_non_escaping_ro(callee: &str, arg_idx: usize) -> bo
         | "sys_fs_open"
         | "sys_fs_write_bytes"
         | "sys_fs_write_file_bytes"
-        | "sys_fs_rename" => arg_idx <= 1,
+        | "sys_fs_rename"
+        | "raw_memcmp" => arg_idx <= 1,
         "str_replace_all" | "text_replace_all" | "sys_http_sse_open" => arg_idx <= 2,
         "sys_http_open" => arg_idx <= 3,
         "__mir_slice"

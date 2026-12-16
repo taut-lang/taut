@@ -1225,3 +1225,78 @@ pub pure fn wrap_hi_u32_is_neg(x UInt32) Int32
             ok_rep.diagnostics
         );
     }
+
+    #[test]
+    fn def190_u64_shr_and_nonneg_bitor_xor_l0fast_and_negative_control() {
+        // Positive: `((u >> 1) | (u & 1u64)).as(Int64)` (and `BitXor` + `u >> 63`) MUST discharge
+        // purely in `L0Fast` with ZERO `L1Smt` calls so Ubuntu Z3 4.8.12 never hits `undetermined`.
+        let ok_src = r#"
+pub pure fn fold_round_to_odd_or(u UInt64) Int64
+    ensures result >= 0i64
+{
+    let half = (u >> 1) | (u & 1u64)
+    half.as(Int64)
+}
+
+pub pure fn fold_round_to_odd_xor(u UInt64) Int64
+    ensures result >= 0i64
+{
+    let half = (u >> 1) ^ (u & 1u64)
+    half.as(Int64)
+}
+
+pub pure fn top_bit_only(u UInt64) Int64
+    ensures result >= 0i64 && result <= 1i64
+{
+    (u >> 63).as(Int64)
+}
+"#;
+        let ok_rep = check_program(&parse(ok_src).expect("parse DEF-190 positive"));
+        assert!(
+            ok_rep.ok,
+            "DEF-190 positive `((u >> 1) | (u & 1u64)).as(Int64)` must verify cleanly, got: {:?}",
+            ok_rep.diagnostics
+        );
+        let l1_proofs: Vec<_> = ok_rep
+            .proofs
+            .iter()
+            .filter(|p| p.tier == ProofTier::L1Smt)
+            .collect();
+        assert!(
+            l1_proofs.is_empty(),
+            "DEF-190 MUST discharge 100% in L0Fast with ZERO L1Smt proofs, got: {:?}",
+            l1_proofs
+        );
+        assert!(
+            ok_rep.proofs.iter().any(|p| p.tier == ProofTier::L0Fast),
+            "DEF-190 expected L0Fast proofs recorded, got: {:?}",
+            ok_rep.proofs
+        );
+        assert!(
+            !ok_rep.infallible_casts.is_empty(),
+            "DEF-190 expected infallible casts recorded in L0"
+        );
+
+        // Negative control: unshifted `u.as(Int64)` (and `u >> 0`) MUST still fail closed (`E0413`).
+        let bad_src = r#"
+pub pure fn unshifted_u64_to_i64(u UInt64) Int64 {
+    u.as(Int64)
+}
+
+pub pure fn shr0_u64_to_i64(u UInt64) Int64 {
+    let x = (u >> 0) | (u & 1u64)
+    x.as(Int64)
+}
+"#;
+        let bad_rep = check_program(&parse(bad_src).expect("parse DEF-190 negative"));
+        let e0413_count = bad_rep
+            .diagnostics
+            .iter()
+            .filter(|d| d.code == "E0413")
+            .count();
+        assert!(
+            !bad_rep.ok && e0413_count == 2,
+            "DEF-190 negative control MUST fail closed with 2 E0413 diagnostics, got: {:?}",
+            bad_rep.diagnostics
+        );
+    }

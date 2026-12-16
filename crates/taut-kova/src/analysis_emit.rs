@@ -780,8 +780,9 @@ pub(crate) fn emit_std_list_store_index(
         let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", rc, cur_p);
         let _ = writeln!(body_out, "    {} = const.i64 4294967297", c1);
         let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", not_u, rc, c1);
-        if proved_in_bounds {
+        let oob_reg = if proved_in_bounds {
             let _ = writeln!(body_out, "    br.cold {}, {}(), {}()", not_u, slow_lbl, fast_lbl);
+            None
         } else {
             let c16 = next_tmp("c16");
             let lp = next_tmp("lp");
@@ -795,7 +796,8 @@ pub(crate) fn emit_std_list_store_index(
             let _ = writeln!(body_out, "    {} = icmp.uge.i1 {}, {}", oob, ireg, ln);
             let _ = writeln!(body_out, "    {} = or.i1 {}, {}", need_slow, not_u, oob);
             let _ = writeln!(body_out, "    br.cold {}, {}(), {}()", need_slow, slow_lbl, fast_lbl);
-        }
+            Some(oob)
+        };
         let _ = writeln!(body_out, "{}():", fast_lbl);
         let c40 = next_tmp("c40");
         let data = next_tmp("ldata");
@@ -845,19 +847,19 @@ pub(crate) fn emit_std_list_store_index(
         }
         let _ = writeln!(body_out, "    jmp {}()", done_lbl);
         let _ = writeln!(body_out, "{}():", slow_lbl);
-        let upd_p = next_tmp("updp");
-        let _ = writeln!(
-            body_out,
-            "    {} = call.ptr<as0> @{}({}, {}, {})",
-            upd_p, cold_sym, cur_p, ireg, val_coerced
-        );
-        let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, upd_p);
-        if let Some(ref helper) = slow_cow_drop_rec_helper {
-            let drop_s_lbl = format!("lset_sdrop_{}_{}", bb_id, sid);
-            let neq = next_tmp("lneq");
-            let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", neq, upd_p, cur_p);
-            let _ = writeln!(body_out, "    br {}, {}(), {}()", neq, drop_s_lbl, done_lbl);
-            let _ = writeln!(body_out, "{}():", drop_s_lbl);
+        // Load the pre-overwrite element BEFORE `cold_sym`: on worker threads (`owner_tid >= 2`)
+        // or formerly-shared lists (`tid == 0, rc == 1`), `rc != 4294967297` enters `slow_lbl`
+        // and mutates `cur_p->fields[ireg]` in-place (`updp == cur_p`), where `taut_rc_set_field`
+        // does not drop `List[Rec]`/`List[Enum]`/`List[Tuple]` (`rc_mask == 0`).
+        let old_slow = if slow_cow_drop_rec_helper.is_some() {
+            if let Some(ref oob) = oob_reg {
+                let soob_lbl = format!("lset_soob_{}_{}", bb_id, sid);
+                let sib_lbl = format!("lset_sib_{}_{}", bb_id, sid);
+                let _ = writeln!(body_out, "    br.cold {}, {}(), {}()", oob, soob_lbl, sib_lbl);
+                let _ = writeln!(body_out, "{}():", soob_lbl);
+                let _ = writeln!(body_out, "    trap 2");
+                let _ = writeln!(body_out, "{}():", sib_lbl);
+            }
             let sc40 = next_tmp("sc40");
             let sdata = next_tmp("sdata");
             let sc3 = next_tmp("sc3");
@@ -870,7 +872,31 @@ pub(crate) fn emit_std_list_store_index(
             let _ = writeln!(body_out, "    {} = shl.i64 {}, {}", ssh, ireg, sc3);
             let _ = writeln!(body_out, "    {} = ptr_add.ptr<as0> {}, {}", sep, sdata, ssh);
             let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", olds, sep);
-            emit_list_elem_drop_call(body_out, next_tmp, used_bcast, helper, &olds);
+            Some(olds)
+        } else {
+            None
+        };
+        let upd_p = next_tmp("updp");
+        let _ = writeln!(
+            body_out,
+            "    {} = call.ptr<as0> @{}({}, {}, {})",
+            upd_p, cold_sym, cur_p, ireg, val_coerced
+        );
+        let _ = writeln!(body_out, "    store {}, {}, align 8", sreg, upd_p);
+        if let (Some(helper), Some(olds)) = (&slow_cow_drop_rec_helper, old_slow) {
+            if drop_rec_helper.is_some() {
+                // Both paths require dropping `olds` once: COW clone (`updp != cur_p`) balances
+                // `emit_mark_list_records_shared_if_rc_shared`'s `+1`, while unique in-place
+                // mutation (`updp == cur_p`, worker thread or `tid == 0`) drops the overwritten slot.
+                emit_list_elem_drop_call(body_out, next_tmp, used_bcast, helper, &olds);
+            } else {
+                let drop_s_lbl = format!("lset_sdrop_{}_{}", bb_id, sid);
+                let neq = next_tmp("lneq");
+                let _ = writeln!(body_out, "    {} = icmp.ne.i1 {}, {}", neq, upd_p, cur_p);
+                let _ = writeln!(body_out, "    br {}, {}(), {}()", neq, drop_s_lbl, done_lbl);
+                let _ = writeln!(body_out, "{}():", drop_s_lbl);
+                emit_list_elem_drop_call(body_out, next_tmp, used_bcast, helper, &olds);
+            }
         }
         let _ = writeln!(body_out, "    jmp {}()", done_lbl);
         let _ = writeln!(body_out, "{}():", done_lbl);

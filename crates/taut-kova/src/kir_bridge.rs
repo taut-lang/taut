@@ -561,8 +561,12 @@ fn emit_one_kir_bridge_helper(
                      br %ln, set2(), chk_rc()\n\
                  chk_rc():\n\
                      %rc = load.i64 %lst, align 8\n\
-                     %cuniq = const.i64 4294967297\n\
-                     %isu = icmp.eq.i1 %rc, %cuniq\n\
+                     %pos = icmp.sgt.i1 %rc, %z\n\
+                     %m32 = const.i64 4294967295\n\
+                     %low = and.i64 %rc, %m32\n\
+                     %c1u = const.i64 1\n\
+                     %is1u = icmp.eq.i1 %low, %c1u\n\
+                     %isu = and.i1 %pos, %is1u\n\
                      br %isu, chk_tag(), set2()\n\
                  chk_tag():\n\
                      %c8 = const.i64 8\n\
