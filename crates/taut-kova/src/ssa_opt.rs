@@ -650,7 +650,7 @@ pub(crate) fn compute_inline_pod_allocs(
     unique_local_lists: &BTreeSet<String>,
     flat_pod_enabled: &BTreeSet<String>,
     unboxed_scalar_records: &BTreeSet<String>,
-    layouts: &mut LayoutTables,
+    layouts: &LayoutTables,
     meta: Option<&KovaProgramMeta>,
     uses_taut_rt: bool,
 ) -> InlinePodPlan {
@@ -709,7 +709,7 @@ pub(crate) fn compute_inline_pod_allocs(
                 MirInst::FieldLoad { dst, target, field, .. } => {
                     if let Some((l, idx)) = borrowed_src_of_val.get(target).cloned() {
                         let rec_tn = val_ty_names.get(target).map(String::as_str);
-                        if let Ok(slot) = layouts.field_slot_checked(&f.name, rec_tn, field) {
+                        if let Ok(slot) = layouts.field_slot_checked_ro(&f.name, rec_tn, field) {
                             field_load_origin.insert(*dst, (l, idx, slot));
                         }
                     }
@@ -719,12 +719,12 @@ pub(crate) fn compute_inline_pod_allocs(
                         && !is_unboxed_scalar_rec(record, unboxed_scalar_records)
                         && total_uses.get(dst).copied().unwrap_or(0) == 1
                     {
-                        let nwords = layouts.record_word_count(record, fields);
+                        let nwords = layouts.record_word_count_ro(record, fields);
                         if nwords >= 1 && nwords <= 6 && fields.len() == nwords {
                             let mut ordered: Vec<Option<MirVal>> = vec![None; nwords];
                             let mut ok = true;
                             for (fname, fv) in fields {
-                                let slot = layouts.field_slot_for(Some(record), fname);
+                                let slot = layouts.field_slot_for_ro(Some(record), fname);
                                 if slot < nwords && ordered[slot].is_none() {
                                     ordered[slot] = Some(*fv);
                                 } else {

@@ -12,6 +12,7 @@ pub mod closure_rc;
 pub mod containers;
 pub mod driver;
 pub mod driver_bridge;
+mod driver_split;
 pub mod drop_ir;
 pub mod fastbin;
 pub mod ffi_bridge;
@@ -24,6 +25,7 @@ pub mod kova_header_check;
 pub mod lower;
 pub mod lower_aggr;
 pub mod lower_ops;
+mod lower_par;
 pub mod microkernel;
 pub use taut_lower::kova_prep as prep;
 pub mod proof_opts;
@@ -60,11 +62,12 @@ pub use fastbin::{
 };
 pub use ffi_bridge::{
     KOVA_ABI_MEM_API_VERSION, MIN_KOVA_ABI_VERSION, can_use_kbc_mem_in_process,
-    check_static_libkova_abi, effective_min_abi_version, explicit_kova_lib_override,
-    find_libkova_path, is_kova_available, is_static_libkova_linked, static_libkova_abi_version,
-    supports_kbc_mem_api, try_compile_file_ex_in_process, try_compile_file_in_process,
-    try_compile_kbc_mem_in_process, try_jit_eval_0_in_process, validate_kova_abi_version,
-    validate_kova_abi_version_with_min,
+    can_use_kbc_mem_reentrant_in_process, check_static_libkova_abi, effective_min_abi_version,
+    explicit_kova_lib_override, find_libkova_path, is_kova_available, is_static_libkova_linked,
+    static_libkova_abi_version, supports_kbc_mem_api, try_compile_file_ex_in_process,
+    try_compile_file_in_process, try_compile_kbc_mem_in_process,
+    try_compile_kbc_mem_reentrant_in_process, try_jit_eval_0_in_process,
+    validate_kova_abi_version, validate_kova_abi_version_with_min,
 };
 pub use kbc::encode_kir_text_to_kbc;
 pub use lower::{KirEmitOptions, KirModuleOutput, emit_kir_from_mir};

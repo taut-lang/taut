@@ -562,7 +562,8 @@ pub(crate) fn validate_module_extern_call_sigs(kir_text: &str) -> Result<(), Str
     validate_module_no_unconditional_self_call(kir_text)?;
 
     // 1. Collect all `extern fn @sym(p0, p1, ...) -> (...)` signatures.
-    let mut ext_sigs: BTreeMap<&str, (Vec<&'static str>, bool)> = BTreeMap::new();
+    let mut ext_sigs: std::collections::HashMap<&str, (Vec<&'static str>, bool)> =
+        std::collections::HashMap::new();
     for line in kir_text.lines() {
         let trimmed = line.trim();
         let Some(rest) = trimmed.strip_prefix("extern fn @") else {
@@ -601,7 +602,8 @@ pub(crate) fn validate_module_extern_call_sigs(kir_text: &str) -> Result<(), Str
 
     // 2. Walk every defined function, tracking SSA register types and checking calls to externs.
     let mut cur_fn: Option<&str> = None;
-    let mut reg_tys: BTreeMap<&str, &'static str> = BTreeMap::new();
+    let mut reg_tys: std::collections::HashMap<&str, &'static str> =
+        std::collections::HashMap::with_capacity(256);
 
     for line in kir_text.lines() {
         let trimmed = line.trim();
@@ -637,15 +639,12 @@ pub(crate) fn validate_module_extern_call_sigs(kir_text: &str) -> Result<(), Str
                 && rp > lp
             {
                 for raw_p in trimmed[lp + 1..rp].split(',') {
-                    let toks: Vec<&str> = raw_p.split_whitespace().collect();
-                    if toks.len() >= 2 {
-                        let reg = toks[toks.len() - 1];
-                        let ty_tok = toks[toks.len() - 2];
-                        if reg.starts_with('%')
-                            && let Some(ty) = normalize_kir_ty(ty_tok)
-                        {
-                            reg_tys.insert(reg, ty);
-                        }
+                    let mut it = raw_p.split_whitespace().rev();
+                    if let (Some(reg), Some(ty_tok)) = (it.next(), it.next())
+                        && reg.starts_with('%')
+                        && let Some(ty) = normalize_kir_ty(ty_tok)
+                    {
+                        reg_tys.insert(reg, ty);
                     }
                 }
             }
@@ -681,32 +680,38 @@ pub(crate) fn validate_module_extern_call_sigs(kir_text: &str) -> Result<(), Str
         let Some((args_s, _)) = after_sym.split_once(')') else {
             continue;
         };
-        let args: Vec<&str> = args_s
+        let arg_count = args_s
             .split(',')
-            .map(str::trim)
-            .filter(|a| !a.is_empty())
-            .collect();
-        if (!*is_variadic && args.len() != expected_params.len())
-            || (*is_variadic && args.len() < expected_params.len())
+            .filter(|a| !a.trim().is_empty())
+            .count();
+        if (!*is_variadic && arg_count != expected_params.len())
+            || (*is_variadic && arg_count < expected_params.len())
         {
             return Err(format!(
                 "DEF-75 Kova KIR extern arity mismatch in `@{}`: call `@{}` passed {} arg(s), expected {}{}",
                 fname,
                 sym,
-                args.len(),
+                arg_count,
                 if *is_variadic { ">=" } else { "" },
                 expected_params.len()
             ));
         }
-        for (i, (arg, &exp_ty)) in args.iter().zip(expected_params.iter()).enumerate() {
-            if let Some(&actual_ty) = reg_tys.get(arg)
+        let mut arg_idx = 0usize;
+        for raw_a in args_s.split(',') {
+            let arg = raw_a.trim();
+            if arg.is_empty() {
+                continue;
+            }
+            if let Some(&exp_ty) = expected_params.get(arg_idx)
+                && let Some(&actual_ty) = reg_tys.get(arg)
                 && actual_ty != exp_ty
             {
                 return Err(format!(
                     "DEF-75 Kova KIR extern arg type mismatch in `@{}`: call `@{}` arg #{} (`{}`) has type `{}`, expected `{}`",
-                    fname, sym, i, arg, actual_ty, exp_ty
+                    fname, sym, arg_idx, arg, actual_ty, exp_ty
                 ));
             }
+            arg_idx += 1;
         }
     }
     Ok(())

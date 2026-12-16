@@ -26,6 +26,7 @@ fn validate_header_at(path: &Path, require_abi710: bool) {
 fn main() {
     println!("cargo::rustc-check-cfg=cfg(has_static_libkova)");
     println!("cargo::rustc-check-cfg=cfg(has_static_libkova_abi710)");
+    println!("cargo::rustc-check-cfg=cfg(has_static_libkova_reentrant)");
     println!("cargo:rerun-if-env-changed=KOVA_STATIC_LIB_DIR");
     println!("cargo:rerun-if-env-changed=KOVA_INCLUDE_DIR");
     println!("cargo:rerun-if-env-changed=TAUT_NO_STATIC_KOVA");
@@ -100,11 +101,17 @@ fn main() {
                 let has_mem = raw
                     .windows(b"kova_compile_kbc_mem".len())
                     .any(|w| w == b"kova_compile_kbc_mem");
+                let has_reentrant = raw
+                    .windows(b"kova_compile_kbc_mem_reentrant".len())
+                    .any(|w| w == b"kova_compile_kbc_mem_reentrant");
                 let has_free = raw
                     .windows(b"kova_free_buf".len())
                     .any(|w| w == b"kova_free_buf");
                 if has_mem && has_free {
                     println!("cargo:rustc-cfg=has_static_libkova_abi710");
+                }
+                if has_reentrant && has_free {
+                    println!("cargo:rustc-cfg=has_static_libkova_reentrant");
                 }
             }
             println!("cargo:rustc-link-search=native={}", dir.display());
