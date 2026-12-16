@@ -62,6 +62,25 @@ pub fn bundled_std_meta_dir() -> Option<std::path::PathBuf> {
     None
 }
 
+/// Target-validated, strictly fail-closed lookup for the read-only bundled `std_meta` directory.
+///
+/// Requires `std_meta_target.txt` to exist inside the discovered directory AND its trimmed
+/// contents to equal `target_fp` verbatim. Missing, unreadable, or mismatched manifests return
+/// `None` so neither package `.tautmeta` nor bundled `fn_<VER>/std_*.json` entries can ever hit
+/// across targets or on untargeted bundles.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn bundled_std_meta_dir_for_target(target_fp: &str) -> Option<std::path::PathBuf> {
+    let dir = bundled_std_meta_dir()?;
+    let target_file = dir.join(crate::pkg_meta::STD_META_TARGET_FILE);
+    let text = std::fs::read_to_string(&target_file).ok()?;
+    (text.trim() == target_fp).then_some(dir)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn bundled_std_meta_dir_for_target(_target_fp: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
 /// Converts all `NodeId`s in `delta` into item-local 1-based pre-order ordinals so cached entries
 /// remain valid across edits/processes even when global `NodeId` numbering shifts.
 pub(super) fn relativize_delta_for_item(
@@ -227,7 +246,8 @@ pub(crate) fn load_fn_delta_cached_for_item_with_opts(
     prog: &Program,
     retain_mem_cache: bool,
 ) -> Option<ItemCheckDelta> {
-    let raw = load_fn_delta_cached_with_opts(key, retain_mem_cache)?;
+    let target_fp = prog.target_cfg.fingerprint();
+    let raw = load_fn_delta_cached_with_opts_and_target(key, retain_mem_cache, &target_fp)?;
     reanchor_delta_for_item(&raw, item, prog)
 }
 
@@ -247,12 +267,14 @@ pub(crate) fn store_fn_delta_cached_for_item_with_opts(
 
 #[cfg(test)]
 pub(crate) fn load_fn_delta_cached(key: &str) -> Option<ItemCheckDelta> {
-    load_fn_delta_cached_with_opts(key, true)
+    let target_fp = taut_syntax::active_target_cfg().fingerprint();
+    load_fn_delta_cached_with_opts_and_target(key, true, &target_fp)
 }
 
-pub(crate) fn load_fn_delta_cached_with_opts(
+fn load_fn_delta_cached_with_opts_and_target(
     key: &str,
     retain_mem_cache: bool,
+    target_fp: &str,
 ) -> Option<ItemCheckDelta> {
     if fn_mem_cache_disabled() {
         return None;
@@ -284,9 +306,9 @@ pub(crate) fn load_fn_delta_cached_with_opts(
                 return Some(delta);
             }
         }
-        // Read-only fallback into bundled precomputed `std_meta/fn_<VER>/` for `std_` keys.
+        // Read-only fallback into target-validated bundled `std_meta/fn_<VER>/` for `std_` keys.
         if key.starts_with("std_")
-            && let Some(std_meta_dir) = bundled_std_meta_dir()
+            && let Some(std_meta_dir) = bundled_std_meta_dir_for_target(target_fp)
         {
             let ro_path = std_meta_dir
                 .join(format!("fn_{}", FN_VERIFY_CACHE_VERSION))

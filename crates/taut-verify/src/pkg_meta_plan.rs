@@ -1137,16 +1137,7 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program) -> PkgMetaPlan {
 
     let allow_hits = prog.comptime_diagnostics.is_empty();
     let bundled_std_meta: Option<PathBuf> = if allow_hits && !meta_cache_disabled() {
-        crate::db::bundled_std_meta_dir().filter(|dir| {
-            // Fail-closed target verification: if `std_meta_target.txt` is present and its
-            // fingerprint does not match the active target, ignore the bundled std_meta dir.
-            let target_file = dir.join(crate::pkg_meta::STD_META_TARGET_FILE);
-            match std::fs::read_to_string(&target_file) {
-                Ok(text) => text.trim() == target_fp,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => true,
-                Err(_) => false,
-            }
-        })
+        crate::db::bundled_std_meta_dir_for_target(&target_fp)
     } else {
         None
     };

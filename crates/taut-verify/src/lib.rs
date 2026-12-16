@@ -61,8 +61,8 @@ pub use checker_builtins::{
     is_firewalled_std_intrinsic, std_intrinsic_replacement_hint,
 };
 pub use db::{
-    IncrementalDb, QueryStats, bundled_std_meta_dir, canonical_std_rel_path,
-    check_program_cached_on_disk, check_program_cached_on_disk_with_opts,
+    IncrementalDb, QueryStats, bundled_std_meta_dir, bundled_std_meta_dir_for_target,
+    canonical_std_rel_path, check_program_cached_on_disk, check_program_cached_on_disk_with_opts,
     check_program_cached_on_disk_with_warn_opts, check_program_protocols_cached_on_disk,
     check_program_summary_cached_on_disk, clear_fn_mem_cache, program_full_hash,
     program_signature_hash,

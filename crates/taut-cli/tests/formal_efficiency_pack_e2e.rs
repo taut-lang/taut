@@ -257,3 +257,170 @@ fn bundled_std_meta_fails_closed_on_tampered_meta_and_modified_std_source() {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn bundled_std_meta_fails_closed_on_mismatched_or_missing_target_manifest() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let pid = std::process::id();
+    let tmp = std::env::temp_dir().join(format!("taut_std_meta_tgt_{}", pid));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let std_copy = tmp.join("std");
+    for sub in ["verify", "mem", "core", "random"] {
+        copy_dir_recursive(&repo_root.join("std").join(sub), &std_copy.join(sub));
+    }
+    let std_meta_dir = tmp.join("std_meta");
+
+    // 1. Prewarm package `.tautmeta` + populate bundled `fn_<VER>/std_*.json` entries.
+    let prewarm = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .env("TAUT_STD_DIR", &std_copy)
+        .env_remove("TAUT_STD_META_DIR")
+        .args([
+            "check",
+            "--prewarm-std-cache",
+            std_meta_dir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run --prewarm-std-cache");
+    assert!(prewarm.status.success());
+
+    let app_file = tmp.join("app.taut");
+    fs::write(
+        &app_file,
+        "import std.random\npub fn main() Int { var r = random.Rng.from_seed(9); let v = r.next_non_neg(); if v >= 0 { 1 } else { 0 } }\n",
+    )
+    .unwrap();
+
+    // Generate `fn_<VER>/std_*.json` via a normal `--no-meta-cache` run and copy into `std_meta_dir`.
+    let seed_cache = tmp.join("seed_cache");
+    fs::create_dir_all(&seed_cache).unwrap();
+    let seed_out = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .env("TAUT_STD_DIR", &std_copy)
+        .env("TAUT_CACHE_DIR", &seed_cache)
+        .env_remove("TAUT_STD_META_DIR")
+        .env_remove("TAUT_NO_CACHE")
+        .env_remove("TAUT_NO_DISK_CACHE")
+        .args(["check", "--no-meta-cache", app_file.to_str().unwrap()])
+        .output()
+        .expect("seed fn cache");
+    assert!(seed_out.status.success());
+    let mut copied_fn_dir = false;
+    if let Ok(rd) = fs::read_dir(seed_cache.join("verify")) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.is_dir()
+                && ent
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|n| n.starts_with("fn_"))
+            {
+                copy_dir_recursive(&p, &std_meta_dir.join(ent.file_name()));
+                copied_fn_dir = true;
+            }
+        }
+    }
+    assert!(copied_fn_dir, "expected verify/fn_* cache dir to be populated");
+
+    // Sanity positive check: matching `std_meta_target.txt` hits BOTH package and function bundled caches.
+    let ok_fn_cache = tmp.join("ok_fn_cache");
+    fs::create_dir_all(&ok_fn_cache).unwrap();
+    let ok_fn_out = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .env("TAUT_STD_DIR", &std_copy)
+        .env("TAUT_CACHE_DIR", &ok_fn_cache)
+        .env("TAUT_STD_META_DIR", &std_meta_dir)
+        .env_remove("TAUT_NO_CACHE")
+        .env_remove("TAUT_NO_DISK_CACHE")
+        .args([
+            "check",
+            "--no-meta-cache",
+            "--profile-compile",
+            app_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("bundled fn cache positive check");
+    let ok_fn_comb = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&ok_fn_out.stdout),
+        String::from_utf8_lossy(&ok_fn_out.stderr)
+    );
+    assert!(
+        ok_fn_out.status.success() && ok_fn_comb.contains("fn_cache=HIT:") && !ok_fn_comb.contains("fn_cache=HIT:0/"),
+        "expected bundled fn cache HITs when std_meta_target.txt matches:\n{}",
+        ok_fn_comb
+    );
+
+    // 2. Mismatched `std_meta_target.txt` AND 3. Missing `std_meta_target.txt` MUST fail closed
+    //    (MISS on BOTH package `.tautmeta` and bundled `fn_<VER>/std_*.json` caches!).
+    let target_file = std_meta_dir.join("std_meta_target.txt");
+    for (label, action_mismatch) in [("mismatched", true), ("missing", false)] {
+        if action_mismatch {
+            fs::write(&target_file, "wrong-target-triple-00\n").unwrap();
+        } else {
+            fs::remove_file(&target_file).unwrap();
+        }
+
+        // Package `.tautmeta` must MISS (no `std_meta=` in output).
+        let pkg_cache = tmp.join(format!("pkg_cache_{}", label));
+        fs::create_dir_all(&pkg_cache).unwrap();
+        let pkg_out = Command::new(taut_bin)
+            .current_dir(repo_root)
+            .env("TAUT_STD_DIR", &std_copy)
+            .env("TAUT_CACHE_DIR", &pkg_cache)
+            .env("TAUT_STD_META_DIR", &std_meta_dir)
+            .env_remove("TAUT_NO_CACHE")
+            .env_remove("TAUT_NO_DISK_CACHE")
+            .env_remove("TAUT_NO_META_CACHE")
+            .args(["check", app_file.to_str().unwrap()])
+            .output()
+            .expect("pkg check under bad target manifest");
+        let pkg_stdout = String::from_utf8_lossy(&pkg_out.stdout);
+        assert!(
+            pkg_out.status.success() && !pkg_stdout.contains("std_meta="),
+            "{} std_meta_target.txt must fail closed on package std_meta (0 hits):\nstdout={}\nstderr={}",
+            label,
+            pkg_stdout,
+            String::from_utf8_lossy(&pkg_out.stderr)
+        );
+
+        // Bundled `fn_<VER>/std_*.json` must ALSO MISS (`fn_cache=HIT:0/`).
+        let fn_cache = tmp.join(format!("fn_cache_{}", label));
+        fs::create_dir_all(&fn_cache).unwrap();
+        let fn_out = Command::new(taut_bin)
+            .current_dir(repo_root)
+            .env("TAUT_STD_DIR", &std_copy)
+            .env("TAUT_CACHE_DIR", &fn_cache)
+            .env("TAUT_STD_META_DIR", &std_meta_dir)
+            .env_remove("TAUT_NO_CACHE")
+            .env_remove("TAUT_NO_DISK_CACHE")
+            .args([
+                "check",
+                "--no-meta-cache",
+                "--profile-compile",
+                app_file.to_str().unwrap(),
+            ])
+            .output()
+            .expect("fn check under bad target manifest");
+        let fn_comb = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&fn_out.stdout),
+            String::from_utf8_lossy(&fn_out.stderr)
+        );
+        assert!(
+            fn_out.status.success() && fn_comb.contains("fn_cache=HIT:0/"),
+            "{} std_meta_target.txt must fail closed on bundled fn cache (`fn_cache=HIT:0/`):\n{}",
+            label,
+            fn_comb
+        );
+    }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
