@@ -946,7 +946,7 @@ fn compile_with_options_impl(
 
     let res = match opts.output_kind {
         OutputKind::Object => {
-            let mut c1 = Command::new("clang");
+            let mut c1 = Command::new(rt_parallel::resolve_clang_bin_for_target(&target_clang_args));
             c1.arg(opt_flag).arg("-c").arg("-Wno-override-module");
             if !windows_target && !is_freestanding {
                 c1.arg("-fPIC");
@@ -1069,7 +1069,8 @@ fn compile_with_options_impl(
                     out_str,
                     if is_target_win_bundle { "bat" } else { "sh" }
                 ));
-                let mut c1 = Command::new("clang");
+                let mut c1 =
+                    Command::new(rt_parallel::resolve_clang_bin_for_target(&target_clang_args));
                 c1.arg(opt_flag).arg("-c").arg("-Wno-override-module");
                 for ta in &target_clang_args {
                     c1.arg(ta);
@@ -1232,7 +1233,8 @@ fn compile_with_options_impl(
                 compiled_objects += 2 + all_c_sources.len();
             }
 
-            let mut cmd = Command::new("clang");
+            let mut cmd =
+                Command::new(rt_parallel::resolve_clang_bin_for_target(&target_clang_args));
             cmd.arg(opt_flag);
             for ta in &target_clang_args {
                 cmd.arg(ta);

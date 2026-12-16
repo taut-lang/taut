@@ -1,6 +1,7 @@
 use super::mir_eval::{MAX_TV_BLOCK_VISITS, MAX_TV_CALL_DEPTH, MAX_TV_DEPTH, MAX_TV_SYM_BRANCHES};
 use super::*;
 pub(super) use super::llvm_agg::*;
+pub(super) use super::llvm_call_sig::*;
 pub(super) use super::llvm_intrinsics::*;
 pub(super) use super::llvm_ir_parse::*;
 
@@ -40,23 +41,24 @@ pub(super) fn is_llvm_overflow_trap_block(blocks: &BTreeMap<String, Vec<String>>
     let mut saw_unreach = false;
     for raw in lines {
         let line = strip_llvm_metadata(raw);
-        let line_no_tail = line
-            .strip_prefix("tail ")
-            .or_else(|| line.strip_prefix("musttail "))
-            .unwrap_or(line);
+        let void_callee = strip_llvm_void_call_callee(line);
         if line.is_empty()
             || line.starts_with(';')
-            || line_no_tail.starts_with("call void @llvm.dbg.")
-            || line_no_tail.starts_with("call void @llvm.lifetime.")
-            || line_no_tail.starts_with("call void @taut_trace_push(")
-            || line_no_tail.starts_with("call void @taut_trace_pop(")
+            || void_callee.is_some_and(|c| {
+                c.starts_with("llvm.dbg.")
+                    || c.starts_with("llvm.lifetime.")
+                    || c.starts_with("taut_trace_push(")
+                    || c.starts_with("taut_trace_pop(")
+            })
         {
             continue;
         }
         if !saw_trap
-            && (line_no_tail.starts_with("call void @taut_rt_overflow_trap(")
-                || line_no_tail.starts_with("call void @taut_rt_assert_fail(")
-                || line_no_tail.starts_with("call void @llvm.trap("))
+            && void_callee.is_some_and(|c| {
+                c.starts_with("taut_rt_overflow_trap(")
+                    || c.starts_with("taut_rt_assert_fail(")
+                    || c.starts_with("llvm.trap(")
+            })
         {
             saw_trap = true;
             continue;
@@ -580,8 +582,14 @@ fn eval_llvm_store_stmt(
     }
     let parts = split_top_level_commas(rest);
     if parts.len() >= 2 {
-        let (_, after_ty) =
+        let (val_ty, after_ty) =
             scan_llvm_token(parts[0]).ok_or_else(|| format!("malformed store val: `{}`", line))?;
+        // Only full 64-bit word scalar stores are modeled by the word-granular slot store;
+        // narrow stores (e.g. `store i8`, `store i16`, `store i32`, `store i1`, `store float`)
+        // or atomic/volatile stores MUST NOT overwrite an entire 64-bit symbolic word!
+        if !matches!(val_ty, "i64" | "ptr" | "double") {
+            return Ok(false);
+        }
         let ptr_tok = extract_llvm_ptr_operand(parts[1], line)?;
         let (v, flags) = eval_llvm_value_expr(after_ty, regs, mem)?;
         let (base, off) = mem.resolve_ptr(ptr_tok);
@@ -866,70 +874,20 @@ pub(super) fn eval_llvm_block_with_assumes(
         idx += 1;
         // Strip trailing metadata `, !tbaa ...` / `, !dbg ...`
         let line = strip_llvm_metadata(raw_line);
-        let line_no_tail = line
-            .strip_prefix("tail ")
-            .or_else(|| line.strip_prefix("musttail "))
-            .unwrap_or(line);
-        if line_no_tail.starts_with("call void @llvm.assume(") {
-            // NEVER blindly assume LLVM IR `@llvm.assume(i1 %cond)` (which would allow vacuous
-            // proofs on UB assumes!). Instead, record `(path_cond => cond != 0)` as a PROOF
-            // OBLIGATION verified against source `FnDecl.requires`! Fail closed if malformed.
-            let Some((_, cargs, _)) = parse_llvm_direct_call(line_no_tail, &regs, &mut mem)? else {
-                return Err(format!("{}malformed @llvm.assume call: `{}`", TV_HARD_FAIL_PREFIX, line));
-            };
-            if cargs.len() != 1 {
-                return Err(format!(
-                    "{}unexpected @llvm.assume arity {}: `{}`",
-                    TV_HARD_FAIL_PREFIX,
-                    cargs.len(),
-                    line
-                ));
-            }
-            let obligation = BvExpr::Ite(
-                Box::new(path_cond.clone()),
-                Box::new(BvExpr::Cmp(
-                    "ne",
-                    Box::new(cargs[0].clone()),
-                    Box::new(BvExpr::Const(0)),
-                )),
-                Box::new(BvExpr::Const(1)),
-            )
-            .simplify();
-            if obligation != BvExpr::Const(1) && !emitted_assume_checks.contains(&obligation) {
-                emitted_assume_checks.push(obligation);
-            }
-            continue;
-        }
-        if line_no_tail.starts_with("call void @llvm.lifetime.")
-            || line_no_tail.starts_with("call void @llvm.dbg.")
-            || line_no_tail.starts_with("call void @taut_trace_push(")
-            || line_no_tail.starts_with("call void @taut_trace_pop(")
-            || line_no_tail.starts_with("call void @__tn_rc_inc(")
-            || line_no_tail.starts_with("call void @__tn_rc_dec(")
-            || line_no_tail.starts_with("call void @taut_rc_inc(")
-            || line_no_tail.starts_with("call void @taut_rc_dec(")
-            || line_no_tail.starts_with("call void @taut_rc_free_obj(")
-            || line_no_tail.starts_with("call void @__tn_rc_set_rc_mask(")
-            || line_no_tail.starts_with("call void @__tn_assume_unique(")
-        {
-            continue;
-        }
-        if line.starts_with("call void @__tn_slot_set_prim(")
-            || line.starts_with("call void @__tn_slot_set(")
-            || line.starts_with("call void @__tn_slot_set_rc(")
-            || line.starts_with("call void @__tn_list_set_prim_unchecked(")
-            || line.starts_with("call void @__tn_list_set_prim_nonnull(")
-            || line.starts_with("call void @__tn_list_set_prim(")
-        {
-            if eval_llvm_slot_set_stmt(line, &regs, &mut mem)? {
-                continue;
-            }
-        }
-        if line_no_tail.starts_with("call void @taut_rt_overflow_trap(")
-            || line_no_tail.starts_with("call void @taut_rt_assert_fail(")
-            || line_no_tail.starts_with("call void @llvm.trap(")
-        {
-            return Ok((BvExpr::Const(0), BvExpr::Const(1), mem, 0));
+        match eval_llvm_void_call_stmt(
+            line,
+            llvm_fns,
+            &regs,
+            &mut mem,
+            call_depth,
+            sym_branches,
+            &mut cur_trap,
+            &mut path_cond,
+            emitted_assume_checks,
+        )? {
+            VoidCallAction::Continue => continue,
+            VoidCallAction::Trap => return Ok((BvExpr::Const(0), BvExpr::Const(1), mem, 0)),
+            VoidCallAction::NotVoidCall => {}
         }
         if line == "unreachable" {
             // Bare LLVM `unreachable` (not preceded by a deterministic runtime trap) is LLVM
@@ -1285,6 +1243,9 @@ fn eval_llvm_assign_stmt(
     if let Some((sym, cargs, arg_taints, is_indirect)) =
         parse_llvm_call_with_fns(rhs, regs, mem, llvm_fns)?
     {
+        if let Some(callee_fn) = llvm_fns.get(&sym) {
+            validate_defined_call_signature(rhs, callee_fn, &sym)?;
+        }
         if !is_indirect {
         if try_eval_llvm_runtime_call(
             &sym,

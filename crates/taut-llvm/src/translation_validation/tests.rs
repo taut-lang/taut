@@ -1369,3 +1369,250 @@ pub fn main() Int {
         );
     }
 }
+
+#[test]
+fn tv_strips_fastcc_and_calling_conventions_on_void_runtime_calls() {
+    use super::llvm_call_sig::strip_llvm_void_call_callee;
+
+    assert_eq!(
+        strip_llvm_void_call_callee("call void @__tn_rc_dec(i64 0)"),
+        Some("__tn_rc_dec(i64 0)")
+    );
+    assert_eq!(
+        strip_llvm_void_call_callee("tail call fastcc void @__tn_rc_dec(i64 0)"),
+        Some("__tn_rc_dec(i64 0)")
+    );
+    assert_eq!(
+        strip_llvm_void_call_callee(
+            "tail call fastcc void @__tn_slot_set_prim(i64 %mv_1.i, i64 0, i64 %t17)"
+        ),
+        Some("__tn_slot_set_prim(i64 %mv_1.i, i64 0, i64 %t17)")
+    );
+    assert_eq!(
+        strip_llvm_void_call_callee("musttail call coldcc void @taut_rt_overflow_trap(i64 1)"),
+        Some("taut_rt_overflow_trap(i64 1)")
+    );
+    assert_eq!(
+        strip_llvm_void_call_callee(
+            "notail call preserve_mostcc void @__tn_list_set_prim_unchecked(i64 %l, i64 0, i64 %v)"
+        ),
+        Some("__tn_list_set_prim_unchecked(i64 %l, i64 0, i64 %v)")
+    );
+    assert_eq!(
+        strip_llvm_void_call_callee("call ccc noundef void @taut_sched_preempt_point()"),
+        Some("taut_sched_preempt_point()")
+    );
+    // Non-void or indirect calls MUST return None (fail closed).
+    assert_eq!(
+        strip_llvm_void_call_callee("tail call fastcc i64 @__tn_slot_get(i64 %h, i64 0)"),
+        None
+    );
+    assert_eq!(
+        strip_llvm_void_call_callee("tail call fastcc void %fp(i64 0)"),
+        None
+    );
+
+    // End-to-end TV check: post-O2 LLVM IR with `tail call fastcc void @__tn_slot_set_prim(...)`
+    // and `tail call fastcc void @__tn_rc_dec(i64 0)` proves equivalent, while mutating the stored
+    // slot value fails closed as Mismatch.
+    let prog = taut_syntax::parse("pub fn echo_val(x Int) Int { x }\n").expect("parse");
+    let ok_fastcc_ir = r#"
+define i64 @taut_fn_echo_val(i64 %arg_0) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 1, i64 1)
+  tail call fastcc void @__tn_slot_set_prim(i64 %h, i64 0, i64 %arg_0)
+  %v = call i64 @__tn_slot_get(i64 %h, i64 0)
+  tail call fastcc void @__tn_rc_dec(i64 0)
+  ret i64 %v
+}
+"#;
+    let rep_ok =
+        validate_program_lowering_with_opts(&prog, ok_fastcc_ir, true).expect("TV fastcc ok");
+    assert!(
+        rep_ok.ok && rep_ok.proved == 1 && rep_ok.failed == 0,
+        "fastcc void runtime calls (`__tn_slot_set_prim` + `__tn_rc_dec`) MUST prove equivalent: {:?}",
+        rep_ok
+    );
+
+    let bad_fastcc_ir = r#"
+define i64 @taut_fn_echo_val(i64 %arg_0) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 1, i64 1)
+  %bad = add i64 %arg_0, 1
+  tail call fastcc void @__tn_slot_set_prim(i64 %h, i64 0, i64 %bad)
+  %v = call i64 @__tn_slot_get(i64 %h, i64 0)
+  tail call fastcc void @__tn_rc_dec(i64 0)
+  ret i64 %v
+}
+"#;
+    let rep_bad =
+        validate_program_lowering_with_opts(&prog, bad_fastcc_ir, true).expect("TV fastcc bad");
+    assert!(
+        !rep_bad.ok && rep_bad.proved == 0 && rep_bad.failed == 1,
+        "corrupted value written via `tail call fastcc void @__tn_slot_set_prim` MUST fail closed: {:?}",
+        rep_bad
+    );
+
+    // LLVM 23+ DAE/IPSCCP specialization: internal `fastcc void` helper with constant index/value
+    // folded into its body (`tail call fastcc void @__tn_list_set_prim_unchecked(i64 %h)`).
+    let const25_prog = taut_syntax::parse("pub fn ret_25() Int { 25 }\n").expect("parse");
+    let dae_fastcc_ir = r#"
+define internal fastcc void @__tn_list_set_prim_unchecked(i64 %p) {
+entry:
+  %daddr = add nuw i64 %p, 40
+  %base = inttoptr i64 %daddr to ptr
+  %fp = getelementptr inbounds nuw i8, ptr %base, i64 8
+  store i64 25, ptr %fp, align 8
+  ret void
+}
+
+define i64 @taut_fn_ret_25() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 4, i64 2)
+  tail call fastcc void @__tn_list_set_prim_unchecked(i64 %h)
+  %v = call i64 @__tn_list_get_unchecked(i64 %h, i64 1)
+  tail call fastcc void @__tn_rc_dec(i64 %h)
+  ret i64 %v
+}
+"#;
+    let rep_dae_ok =
+        validate_program_lowering_with_opts(&const25_prog, dae_fastcc_ir, true).expect("TV DAE ok");
+    assert!(
+        rep_dae_ok.ok && rep_dae_ok.proved == 1 && rep_dae_ok.failed == 0,
+        "DAE-specialized 1-arg `tail call fastcc void @__tn_list_set_prim_unchecked(i64 %h)` MUST prove equivalent: {:?}",
+        rep_dae_ok
+    );
+
+    let dae_fastcc_bad_ir = dae_fastcc_ir.replace("store i64 25,", "store i64 26,");
+    let rep_dae_bad = validate_program_lowering_with_opts(&const25_prog, &dae_fastcc_bad_ir, true)
+        .expect("TV DAE bad");
+    assert!(
+        !rep_dae_bad.ok && rep_dae_bad.proved == 0 && rep_dae_bad.failed == 1,
+        "corrupted store inside DAE-specialized `fastcc void` helper MUST fail closed: {:?}",
+        rep_dae_bad
+    );
+
+    // P1 #1: Defined `@__tn_rc_dec` with trapping body MUST NOT be bypassed as a name-based RC no-op!
+    let trapping_rc_dec_ir = r#"
+define internal fastcc void @__tn_rc_dec(i64 %p) {
+entry:
+  call void @llvm.trap()
+  unreachable
+}
+
+define i64 @taut_fn_ret_25() {
+entry:
+  tail call fastcc void @__tn_rc_dec(i64 0)
+  ret i64 25
+}
+"#;
+    let rep_trap_rc = validate_program_lowering_with_opts(&const25_prog, trapping_rc_dec_ir, true)
+        .expect("TV trapping __tn_rc_dec");
+    assert!(
+        !rep_trap_rc.ok && rep_trap_rc.proved == 0 && rep_trap_rc.failed == 1,
+        "P1 #1: trapping defined `@__tn_rc_dec` MUST fail closed as Mismatch (never skipped): {:?}",
+        rep_trap_rc
+    );
+
+    // P1 #1b: Defined 3-arg `@__tn_slot_set_prim` with mutated body MUST NOT be bypassed by the
+    // name-based `eval_llvm_slot_set_stmt` shortcut!
+    let mutated_slot_set_ir = r#"
+define internal fastcc void @__tn_slot_set_prim(i64 %p, i64 %idx, i64 %val) {
+entry:
+  %obj = inttoptr i64 %p to ptr
+  %base = getelementptr inbounds i8, ptr %obj, i64 40
+  %fp = getelementptr inbounds i64, ptr %base, i64 %idx
+  store i64 999, ptr %fp, align 8
+  ret void
+}
+
+define i64 @taut_fn_echo_val(i64 %arg_0) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 1, i64 1)
+  tail call fastcc void @__tn_slot_set_prim(i64 %h, i64 0, i64 %arg_0)
+  %v = call i64 @__tn_slot_get(i64 %h, i64 0)
+  ret i64 %v
+}
+"#;
+    let rep_mut_slot = validate_program_lowering_with_opts(&prog, mutated_slot_set_ir, true)
+        .expect("TV mutated 3-arg __tn_slot_set_prim");
+    assert!(
+        !rep_mut_slot.ok && rep_mut_slot.proved == 0 && rep_mut_slot.failed == 1,
+        "P1 #1b: mutated 3-arg defined `@__tn_slot_set_prim` MUST fail closed as Mismatch: {:?}",
+        rep_mut_slot
+    );
+
+    // P1 #2: Narrow scalar store (`store i8 25, ptr %fp, align 1`) after `store i64 -1, ptr %fp`
+    // MUST NOT overwrite the entire 64-bit symbolic slot with `25`!
+    let narrow_store_ir = r#"
+define internal fastcc void @__tn_list_set_prim_unchecked(i64 %p) {
+entry:
+  %daddr = add nuw i64 %p, 40
+  %base = inttoptr i64 %daddr to ptr
+  %fp = getelementptr inbounds nuw i8, ptr %base, i64 8
+  store i64 -1, ptr %fp, align 8
+  store i8 25, ptr %fp, align 1
+  ret void
+}
+
+define i64 @taut_fn_ret_25() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 4, i64 2)
+  tail call fastcc void @__tn_list_set_prim_unchecked(i64 %h)
+  %v = call i64 @__tn_list_get_unchecked(i64 %h, i64 1)
+  ret i64 %v
+}
+"#;
+    let rep_narrow_store =
+        validate_program_lowering_with_opts(&const25_prog, narrow_store_ir, true)
+            .expect("TV narrow store");
+    assert!(
+        !rep_narrow_store.ok && rep_narrow_store.proved == 0 && rep_narrow_store.failed == 1,
+        "P1 #2: `store i8 25` after `store i64 -1` MUST fail closed (never overwrite full 64-bit word): {:?}",
+        rep_narrow_store
+    );
+
+    // P1 #3: Calling convention mismatch (`tail call fastcc void @...` vs `define internal ccc void @...`)
+    // is LLVM UB and MUST fail closed as Mismatch!
+    let cc_mismatch_ir = dae_fastcc_ir.replace(
+        "define internal fastcc void @__tn_list_set_prim_unchecked(i64 %p)",
+        "define internal ccc void @__tn_list_set_prim_unchecked(i64 %p)",
+    );
+    let rep_cc_mismatch =
+        validate_program_lowering_with_opts(&const25_prog, &cc_mismatch_ir, true)
+            .expect("TV calling conv mismatch");
+    assert!(
+        !rep_cc_mismatch.ok && rep_cc_mismatch.proved == 0 && rep_cc_mismatch.failed == 1,
+        "P1 #3: `fastcc` call to `ccc` definition MUST fail closed as Mismatch: {:?}",
+        rep_cc_mismatch
+    );
+
+    // P1 #3b: Argument type mismatch (`i32` passed to `i64` parameter) MUST fail closed!
+    let arg_ty_mismatch_ir = r#"
+define internal fastcc void @__tn_list_set_prim_unchecked(i64 %p) {
+entry:
+  %daddr = add nuw i64 %p, 40
+  %base = inttoptr i64 %daddr to ptr
+  %fp = getelementptr inbounds nuw i8, ptr %base, i64 8
+  store i64 25, ptr %fp, align 8
+  ret void
+}
+
+define i64 @taut_fn_ret_25() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 4, i64 2)
+  %h32 = trunc i64 %h to i32
+  tail call fastcc void @__tn_list_set_prim_unchecked(i32 %h32)
+  %v = call i64 @__tn_list_get_unchecked(i64 %h, i64 1)
+  ret i64 %v
+}
+"#;
+    let rep_arg_ty =
+        validate_program_lowering_with_opts(&const25_prog, arg_ty_mismatch_ir, true)
+            .expect("TV arg type mismatch");
+    assert!(
+        !rep_arg_ty.ok && rep_arg_ty.proved == 0 && rep_arg_ty.failed == 1,
+        "P1 #3b: arg type mismatch (`i32` vs `i64`) MUST fail closed as Mismatch: {:?}",
+        rep_arg_ty
+    );
+}

@@ -1,3 +1,7 @@
+use super::llvm_call_sig::{
+    parse_llvm_cc_and_ret_ty, parse_llvm_leading_type, scan_last_llvm_operand_tok,
+    strip_llvm_void_call_callee,
+};
 use super::llvm_intrinsics::parse_llvm_global_decl_header;
 use super::*;
 use std::collections::BTreeSet;
@@ -59,6 +63,9 @@ pub(super) fn parse_llvm_operand(tok: &str, regs: &BTreeMap<String, BvExpr>) -> 
 #[derive(Debug, Clone)]
 pub(super) struct TvLlvmFn {
     pub(super) params: Vec<String>,
+    pub(super) param_types: Vec<String>,
+    pub(super) calling_conv: String,
+    pub(super) ret_ty: String,
     pub(super) entry_lbl: String,
     pub(super) blocks: BTreeMap<String, Vec<String>>,
     pub(super) block_order: BTreeMap<String, usize>,
@@ -375,18 +382,15 @@ pub(super) fn try_match_canonical_preempt_poll(
     let mut saw_br = false;
     for raw in slow_lines {
         let l = strip_llvm_metadata(raw);
-        let l_no_tail = l
-            .strip_prefix("tail ")
-            .or_else(|| l.strip_prefix("musttail "))
-            .unwrap_or(l);
+        let void_callee = strip_llvm_void_call_callee(l);
         if l.is_empty()
             || l.starts_with(';')
-            || l_no_tail.starts_with("call void @llvm.dbg.")
-            || l_no_tail.starts_with("call void @llvm.lifetime.")
+            || void_callee
+                .is_some_and(|c| c.starts_with("llvm.dbg.") || c.starts_with("llvm.lifetime."))
         {
             continue;
         }
-        if !saw_yield && l_no_tail == "call void @taut_sched_preempt_point()" {
+        if !saw_yield && void_callee == Some("taut_sched_preempt_point()") {
             saw_yield = true;
             continue;
         }
@@ -746,7 +750,7 @@ fn is_direct_call_callee(t: &str, at_pos: usize, end_pos: usize) -> bool {
 /// finds the VERY FIRST depth-0 `@<sym>` outside quotes/parens/brackets/braces (the defined
 /// function's actual identifier, NEVER trailing `prefix ptr @...` or `personality ptr @...`)
 /// and requires `(` immediately following `@<sym>`.
-fn parse_llvm_define_header(t: &str) -> Option<(String, usize, usize)> {
+fn parse_llvm_define_header(t: &str) -> Option<(String, usize, usize, usize)> {
     let bytes = t.as_bytes();
     let n = bytes.len();
     let mut i = "define ".len();
@@ -779,7 +783,7 @@ fn parse_llvm_define_header(t: &str) -> Option<(String, usize, usize)> {
                 }
                 if lp < n && bytes[lp] == b'(' {
                     let rp = find_matching_paren(t, lp)?;
-                    return Some((sym, lp, rp));
+                    return Some((sym, i, lp, rp));
                 }
                 return None;
             }
@@ -791,6 +795,17 @@ fn parse_llvm_define_header(t: &str) -> Option<(String, usize, usize)> {
 }
 
 pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
+    parse_all_llvm_fns_inner(ir, false)
+}
+
+/// Parses all `@taut_fn_*` / `@taut_fn.*` functions PLUS module-local (`internal`/`private`)
+/// `@__tn_*` runtime helpers so post-`O2` TV can symbolically evaluate LLVM DAE/IPSCCP-specialized
+/// internal helpers (e.g. `define internal fastcc void @__tn_list_set_prim_unchecked(i64 %p)`).
+pub(super) fn parse_all_llvm_fns_with_internal_helpers(ir: &str) -> BTreeMap<String, TvLlvmFn> {
+    parse_all_llvm_fns_inner(ir, true)
+}
+
+fn parse_all_llvm_fns_inner(ir: &str, include_internal_tn_helpers: bool) -> BTreeMap<String, TvLlvmFn> {
     let mut out = BTreeMap::new();
     let mut escaped_syms: BTreeSet<String> = BTreeSet::new();
     let mut const_objs_map: BTreeMap<String, (i64, i64, i64, Vec<i64>)> = BTreeMap::new();
@@ -804,6 +819,9 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
     let mut in_any_fn = false;
     let mut cur_sym: Option<String> = None;
     let mut cur_params: Vec<String> = Vec::new();
+    let mut cur_param_types: Vec<String> = Vec::new();
+    let mut cur_calling_conv = String::from("ccc");
+    let mut cur_ret_ty = String::new();
     let mut cur_blocks: Vec<LlvmBlock> = Vec::new();
     let mut cur_label = String::from("entry");
     let mut cur_lines: Vec<String> = Vec::new();
@@ -815,7 +833,7 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
         if !in_any_fn {
             if t.starts_with("define ") && t.ends_with('{') {
                 in_any_fn = true;
-                if let Some((sym, lp, rp)) = parse_llvm_define_header(t) {
+                if let Some((sym, at_pos, lp, rp)) = parse_llvm_define_header(t) {
                     let fn_at = format!("@{}", sym);
                     if !super::llvm_intrinsics::llvm_header_has_addrspace(t) {
                         nonnull_globals_map.insert(fn_at.clone());
@@ -828,13 +846,24 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                     for (_, _, ref_sym) in collect_taut_fn_refs(&t[rp + 1..]) {
                         escaped_syms.insert(ref_sym);
                     }
-                    if sym.starts_with("taut_fn_") || sym.starts_with("taut_fn.") {
+                    let is_local_linkage =
+                        t.starts_with("define internal ") || t.starts_with("define private ");
+                    let keep_fn = sym.starts_with("taut_fn_")
+                        || sym.starts_with("taut_fn.")
+                        || (include_internal_tn_helpers
+                            && is_local_linkage
+                            && sym.starts_with("__tn_"));
+                    if keep_fn {
                         cur_sym = Some(sym);
                         // Require positively established module-local linkage (`internal` or `private`).
                         // `define hidden` is external linkage with hidden DSO visibility — never local!
-                        cur_is_local = t.starts_with("define internal ")
-                            || t.starts_with("define private ");
+                        cur_is_local = is_local_linkage;
+                        let (cc, rty) = parse_llvm_cc_and_ret_ty(&t["define ".len()..at_pos])
+                            .unwrap_or_else(|| ("ccc".to_string(), String::new()));
+                        cur_calling_conv = cc;
+                        cur_ret_ty = rty;
                         cur_params.clear();
+                        cur_param_types.clear();
                         cur_blocks.clear();
                         cur_lines.clear();
                         saw_any_label = false;
@@ -842,12 +871,11 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                         for part in split_top_level_commas(&t[lp + 1..rp]) {
                             let pt = part.trim();
                             if !pt.is_empty() {
-                                let mut rem = pt;
-                                let mut last_tok = "";
-                                while let Some((tok, next)) = scan_llvm_token(rem) {
-                                    last_tok = tok;
-                                    rem = next;
-                                }
+                                let pty = parse_llvm_leading_type(pt)
+                                    .map(|(ty, _)| ty)
+                                    .unwrap_or_default();
+                                cur_param_types.push(pty);
+                                let last_tok = scan_last_llvm_operand_tok(pt).unwrap_or("");
                                 if last_tok.starts_with('%') {
                                     cur_params.push(canon_llvm_local_sym(last_tok));
                                 } else {
@@ -917,6 +945,9 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                         sym,
                         TvLlvmFn {
                             params: std::mem::take(&mut cur_params),
+                            param_types: std::mem::take(&mut cur_param_types),
+                            calling_conv: std::mem::replace(&mut cur_calling_conv, String::from("ccc")),
+                            ret_ty: std::mem::take(&mut cur_ret_ty),
                             entry_lbl,
                             blocks,
                             block_order,

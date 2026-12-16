@@ -82,14 +82,14 @@ TAUT_MEMFN_QUAL int TAUT_MEMCMP(const void* a, const void* b, size_t n) {
 #  define TAUT_MEMCMP memcmp
 #endif
 
-#if defined(_MSC_VER)
+#if defined(_MSC_VER) && !defined(__clang__)
 #  pragma warning(disable: 4200)
 #  include <intrin.h>
 #  define TAUT_LIKELY(x)                (x)
 #  define TAUT_UNLIKELY(x)              (x)
 #  define TAUT_NOINLINE                 __declspec(noinline)
 #  define TAUT_ALIGN64_STRUCT           __declspec(align(64)) struct
-#  if defined(_M_X64) || defined(_M_ARM64)
+#  if defined(_M_X64)
 #    define TAUT_ATOMIC_LOAD64(p)       ((int64_t)__iso_volatile_load64((const volatile __int64*)(p)))
 #    define TAUT_ATOMIC_LOAD64_RLX(p)   ((int64_t)__iso_volatile_load64((const volatile __int64*)(p)))
 #    define TAUT_ATOMIC_STORE64_RLX(p, v) (__iso_volatile_store64((volatile __int64*)(p), (__int64)(v)))

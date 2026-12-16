@@ -758,13 +758,7 @@ fn parse_llvm_call_args_and_sym(
                 arg_taints.push(flags);
                 continue;
             }
-            let mut rem = pt;
-            let mut last_tok = None;
-            while let Some((tok, next)) = scan_llvm_token(rem) {
-                last_tok = Some(tok);
-                rem = next;
-            }
-            let val_tok = last_tok
+            let val_tok = super::llvm_call_sig::scan_last_llvm_operand_tok(pt)
                 .ok_or_else(|| format!("malformed call arg `{}`", pt))?;
             let v = parse_llvm_operand(val_tok, regs)?.simplify();
             let flags = mem.operand_taints(val_tok, &v);
@@ -907,7 +901,7 @@ pub(super) fn eval_llvm_gep(
         }
         let final_off = checked_word_off_add(base_off, i1, "getelementptr")?;
         check_gep_result(final_off)
-    } else if elem_ty == "i64" && parts.len() == 3 {
+    } else if (elem_ty == "i64" || elem_ty == "[8 x i8]") && parts.len() == 3 {
         let k = idx_const(parts[2])?;
         let final_off = checked_word_off_add(base_off, k, "getelementptr")?;
         check_gep_result(final_off)
