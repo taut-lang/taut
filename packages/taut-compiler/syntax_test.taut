@@ -373,21 +373,27 @@ pub enum EffectResolution {
         where !exited || !slot_held
 }
 
-pub fn f(cfg Option[Int], s EffectResolution) EffectResolution {
-    let x = cfg?.to_text() ?? "none"
-    let y = cfg?[0]
+pub fn f(cfg Option[Int], xs Option[List[Int]], s EffectResolution) Option[EffectResolution] {
+    let x = cfg??.to_text() ?? "none"
+    let y = xs??[0]
+    let z = xs ?? [1, 2]
+    let t = cfg?.to_text()
     discard x
     discard y
+    discard z
+    discard t
     if s == .DispatchDenied {
-        return .OutcomeUnknown { attempt = 1, exited = false, slot_held = true }
+        return Some(.OutcomeUnknown { attempt = 1, exited = false, slot_held = true })
     }
+    let fallback = None ?? .DispatchDenied
+    discard fallback
     match s {
         .DispatchDenied => {
             touch(1)
-            .DispatchDenied
+            Some(.DispatchDenied)
         }
-        .OutcomeUnknown { attempt: a, exited = false, .. } => .CompletedOk { attempt = a, cost = 0 }
-        _ => .DispatchDenied
+        .OutcomeUnknown { attempt: a, exited = false, .. } => Some(.CompletedOk { attempt = a, cost = 0 })
+        _ => Some(.DispatchDenied)
     }
 }
 """

@@ -2041,7 +2041,7 @@ pub enum EffectResolution {
 }
 
 pub fn run(cfg Option[Int], s EffectResolution) EffectResolution {
-    let x = cfg?.to_text() ?? \"none\"
+    let x = cfg??.to_text() ?? \"none\"
     discard x
     if s == .DispatchDenied {
         return .OutcomeUnknown { attempt = 1, exited = false, slot_held = true }
@@ -2053,7 +2053,7 @@ pub fn run(cfg Option[Int], s EffectResolution) EffectResolution {
         let twice = format_taut_source(&once);
         assert_eq!(once, twice, "Wave L-2a formatting must be strictly idempotent");
         assert!(once.contains("    .DispatchDenied\n"), "got:\n{}", once);
-        assert!(once.contains("cfg?.to_text() ?? \"none\""), "got:\n{}", once);
+        assert!(once.contains("cfg??.to_text() ?? \"none\""), "got:\n{}", once);
         crate::parse_with_file_id(&once, 0).unwrap_or_else(|e| {
             panic!("formatted Wave L-2a source must re-parse cleanly: {}\n{}", e, once)
         });

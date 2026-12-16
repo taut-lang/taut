@@ -57,7 +57,15 @@ impl CheckerCtx {
                 return;
             }
             if fname.starts_with('.') {
-                self.record_pending_dot_variant(expr.id, expr.span, fname);
+                self.record_pending_dot_variant(
+                    expr.id,
+                    expr.span,
+                    fname,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                );
                 return;
             }
         }

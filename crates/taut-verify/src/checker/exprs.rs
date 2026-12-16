@@ -196,7 +196,15 @@ impl CheckerCtx {
             }
             ExprKind::Ident(name) => {
                 if name.starts_with('.') {
-                    self.record_pending_dot_variant(expr.id, expr.span, name);
+                    self.record_pending_dot_variant(
+                        expr.id,
+                        expr.span,
+                        name,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                    );
                     return;
                 }
                 if !self.fn_state.cur_shadowed_consts.contains(name) {
@@ -1741,7 +1749,15 @@ impl CheckerCtx {
                     );
                 }
                 if name.starts_with('.') {
-                    self.record_pending_dot_variant(expr.id, expr.span, name);
+                    self.record_pending_dot_variant(
+                        expr.id,
+                        expr.span,
+                        name,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                    );
                     return;
                 }
                 if let Some((ed, vd, eargs)) =

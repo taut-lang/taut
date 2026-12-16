@@ -4,14 +4,14 @@
 //! 2. Named-field enum variants (`Variant { pub f T, ... }`) & variant-level `where` invariants:
 //!    - Fail-closed L0/L1-SMT verification (`E0412`) at every construction site;
 //!    - Automatic assumption injection into L0 & L1-SMT inside every matching `match` arm.
-//! 3. Optional chaining (`?.` / `?[`) receiver validation (`Option[T]`) & auto-flattening
+//! 3. Optional chaining (`??.` / `??[`) receiver validation (`Option[T]`) & auto-flattening
 //!    (`VerifiedHir.opt_chain_wraps`).
 
 use super::*;
 
 impl CheckerCtx {
     // -------------------------------------------------------------------------
-    // 3. Optional Chaining (`?.` / `?[`)
+    // 3. Optional Chaining (`??.` / `??[`)
     // -------------------------------------------------------------------------
 
     /// Detects the 1:1 parser-desugared optional chaining `Match`:
@@ -71,7 +71,7 @@ impl CheckerCtx {
                 self.acc.diagnostics.push(Diagnostic {
                     code: "E0205".into(),
                     message: format!(
-                        "optional chaining `?.` / `?[` requires an `Option[T]` receiver, found `{}`",
+                        "optional chaining `??.` / `??[` requires an `Option[T]` receiver, found `{}`",
                         scrutinee_ty.display_name()
                     ),
                     span,
@@ -141,11 +141,30 @@ impl CheckerCtx {
         expr.id.is_valid() && self.fn_state.cur_reported_dot_variants.contains(&expr.id)
     }
 
-    pub(super) fn record_pending_dot_variant(&mut self, id: NodeId, span: Span, name: &str) {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn record_pending_dot_variant(
+        &mut self,
+        id: NodeId,
+        span: Span,
+        name: &str,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
         if id.is_valid() {
             self.fn_state
                 .cur_pending_dot_variants
                 .push((id, span, name.to_string()));
+            self.fn_state.cur_dot_variant_envs.insert(
+                id,
+                state::DotVariantSiteEnv {
+                    env: env.clone(),
+                    smt_int_vars: smt_int_vars.clone(),
+                    smt_premises: smt_premises.to_vec(),
+                    var_types: var_types.clone(),
+                },
+            );
         }
     }
 
@@ -417,14 +436,23 @@ impl CheckerCtx {
                                 self.fn_state.cur_reported_dot_variants.insert(expr.id);
                             }
                         } else if let Some((ed, vd)) = ed_vd {
+                            let site_opt = if expr.id.is_valid() {
+                                self.fn_state.cur_dot_variant_envs.get(&expr.id).cloned()
+                            } else {
+                                None
+                            };
+                            let (s_env, s_vars, s_prems, s_vt) = match site_opt.as_ref() {
+                                Some(s) => (&s.env, &s.smt_int_vars, s.smt_premises.as_slice(), &s.var_types),
+                                None => (env, smt_int_vars, smt_premises, var_types),
+                            };
                             self.check_variant_where_obligation(
                                 &ed,
                                 &vd,
                                 &[],
-                                env,
-                                smt_int_vars,
-                                smt_premises,
-                                var_types,
+                                s_env,
+                                s_vars,
+                                s_prems,
+                                s_vt,
                                 expr.span,
                             );
                         }
@@ -522,17 +550,26 @@ impl CheckerCtx {
                                 counterexample: BTreeMap::new(),
                             });
                         }
+                        let site_opt = if expr.id.is_valid() {
+                            self.fn_state.cur_dot_variant_envs.get(&expr.id).cloned()
+                        } else {
+                            None
+                        };
+                        let (s_env, s_vars, s_prems, s_vt) = match site_opt.as_ref() {
+                            Some(s) => (&s.env, &s.smt_int_vars, s.smt_premises.as_slice(), &s.var_types),
+                            None => (env, smt_int_vars, smt_premises, var_types),
+                        };
                         for (pty, a) in payload_tys.iter().zip(args.iter()) {
                             self.apply_expected_type_to_dot_variants(
                                 &a.value,
                                 Some(pty),
-                                env,
-                                smt_int_vars,
-                                smt_premises,
-                                var_types,
+                                s_env,
+                                s_vars,
+                                s_prems,
+                                s_vt,
                             );
                             let actual =
-                                self.infer_expr_type_expected(&a.value, Some(pty), var_types);
+                                self.infer_expr_type_expected(&a.value, Some(pty), s_vt);
                             if !self.is_reported_dot_variant_expr(&a.value)
                                 && !self.types_compatible(pty, &actual)
                             {
@@ -553,10 +590,10 @@ impl CheckerCtx {
                             self.check_expr_satisfies_type(
                                 &a.value,
                                 pty,
-                                env,
-                                smt_int_vars,
-                                smt_premises,
-                                var_types,
+                                s_env,
+                                s_vars,
+                                s_prems,
+                                s_vt,
                                 &format!("variant `{}.{}` payload", strip_pkg_prefix(&enum_name), vname),
                                 a.value.span,
                             );
@@ -573,10 +610,10 @@ impl CheckerCtx {
                                 &ed,
                                 &vd,
                                 &field_exprs,
-                                env,
-                                smt_int_vars,
-                                smt_premises,
-                                var_types,
+                                s_env,
+                                s_vars,
+                                s_prems,
+                                s_vt,
                                 expr.span,
                             );
                         }
@@ -622,15 +659,24 @@ impl CheckerCtx {
                                 },
                             );
                         }
+                        let site_opt = if expr.id.is_valid() {
+                            self.fn_state.cur_dot_variant_envs.get(&expr.id).cloned()
+                        } else {
+                            None
+                        };
+                        let (s_env, s_vars, s_prems, s_vt) = match site_opt.as_ref() {
+                            Some(s) => (&s.env, &s.smt_int_vars, s.smt_premises.as_slice(), &s.var_types),
+                            None => (env, smt_int_vars, smt_premises, var_types),
+                        };
                         self.check_variant_record_lit(
                             &ed,
                             &vd,
                             &eargs,
                             fields,
-                            env,
-                            smt_int_vars,
-                            smt_premises,
-                            var_types,
+                            s_env,
+                            s_vars,
+                            s_prems,
+                            s_vt,
                             expr.span,
                         );
                     }
@@ -1104,17 +1150,44 @@ impl CheckerCtx {
                 });
                 continue;
             };
+            ordered_field_exprs.push((fdecl.name.clone(), eff_fty, val_expr.clone()));
+        }
+        // Soundness guard across field initializers (P1 #1): if any field initializer mutates
+        // a variable/static/closure target, do not verify tainted sibling fields against stale
+        // post-mutation facts from `env`/`smt_premises`.
+        let all_mutated =
+            self.collect_variant_field_mutated_targets(&ordered_field_exprs, var_types);
+        let (havoc_env_opt, havoc_prems_opt) = if all_mutated.is_empty() {
+            (None, None)
+        } else {
+            let mut he = env.clone();
+            let mut hp = smt_premises.to_vec();
+            for mv in &all_mutated {
+                he.remove_var_and_fields(mv);
+                hp.retain(|(p, s)| !premise_mentions_target(p, s, mv));
+            }
+            (Some(he), Some(hp))
+        };
+        for (fname, eff_fty, val_expr) in &ordered_field_exprs {
+            let is_tainted = self.expr_tainted_by_mutations(val_expr, &all_mutated, var_types);
+            let (chk_env, chk_prems) = if is_tainted {
+                (
+                    havoc_env_opt.as_ref().unwrap_or(env),
+                    havoc_prems_opt.as_deref().unwrap_or(smt_premises),
+                )
+            } else {
+                (env, smt_premises)
+            };
             self.check_expr_satisfies_type(
                 val_expr,
-                &eff_fty,
-                env,
+                eff_fty,
+                chk_env,
                 smt_int_vars,
-                smt_premises,
+                chk_prems,
                 var_types,
-                &format!("field `{}` of enum variant `{}`", fdecl.name, vlabel),
+                &format!("field `{}` of enum variant `{}`", fname, vlabel),
                 val_expr.span,
             );
-            ordered_field_exprs.push((fdecl.name.clone(), eff_fty, val_expr.clone()));
         }
         if ordered_field_exprs.len() == vd.fields.len() {
             self.check_variant_where_obligation(
@@ -1128,6 +1201,267 @@ impl CheckerCtx {
                 span,
             );
         }
+    }
+
+    /// Collects all variables/paths mutated by any field/argument initializer of a variant
+    /// construction, conservatively including closure-captured mutations and mutable statics
+    /// whenever an impure call occurs.
+    fn collect_variant_field_mutated_targets(
+        &self,
+        field_exprs: &[(String, TypeExpr, Expr)],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> BTreeSet<String> {
+        let mut all_mutated = BTreeSet::new();
+        let mut any_impure_call = false;
+        for (_, _, val_expr) in field_exprs {
+            self.collect_mutated_targets_in_expr(val_expr, var_types, &mut all_mutated);
+            self.collect_named_inout_targets_in_expr(val_expr, var_types, &mut all_mutated);
+            if self.expr_has_non_pure_call(val_expr, var_types) {
+                any_impure_call = true;
+            }
+        }
+        if any_impure_call {
+            for cv in &self.fn_state.cur_closure_mutated_vars {
+                all_mutated.insert(cv.clone());
+            }
+            for (sv, (cdecl, _, _)) in self.defs.consts.iter() {
+                if cdecl.is_mutable_static() {
+                    all_mutated.insert(sv.clone());
+                }
+            }
+        }
+        all_mutated
+    }
+
+    /// Catches `inout` arguments passed by keyword name (`bump(x = v)`) in addition to positional `inout`.
+    fn collect_named_inout_targets_in_expr(
+        &self,
+        expr: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        out: &mut BTreeSet<String>,
+    ) {
+        let record_target = |e: &Expr, out: &mut BTreeSet<String>| {
+            if let Some(tp) = expr_simple_path(e) {
+                out.insert(tp);
+            } else if let Some(root) = extract_access_path(e).and_then(|ap| ap.into_iter().next()) {
+                out.insert(root);
+            }
+        };
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                self.collect_named_inout_targets_in_expr(callee, var_types, out);
+                for a in args {
+                    self.collect_named_inout_targets_in_expr(&a.value, var_types, out);
+                }
+                if args.iter().any(|a| a.name.is_some()) {
+                    if let ExprKind::Ident(fname) = &callee.kind
+                        && let Some(cands) = self.defs.fn_overloads.get(fname)
+                    {
+                        for fd in cands {
+                            for a in args {
+                                if let Some(aname) = &a.name
+                                    && fd.params.iter().any(|p| p.is_inout && p.name == *aname)
+                                {
+                                    record_target(&a.value, out);
+                                }
+                            }
+                        }
+                    } else if let ExprKind::Field { target, field } = &callee.kind {
+                        let recv_ty = self.infer_expr_type(target, var_types);
+                        if let Some(mdecl) =
+                            self.resolve_method_overload_best(&recv_ty, field, &[], args, var_types)
+                        {
+                            for a in args {
+                                if let Some(aname) = &a.name
+                                    && mdecl.params.iter().any(|p| p.is_inout && p.name == *aname)
+                                {
+                                    record_target(&a.value, out);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Index { target: left, index: right }
+            | ExprKind::Range { start: left, end: right } => {
+                self.collect_named_inout_targets_in_expr(left, var_types, out);
+                self.collect_named_inout_targets_in_expr(right, var_types, out);
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Field { target: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::Try(inner)
+            | ExprKind::Await(inner)
+            | ExprKind::ArrayRepeat { value: inner, .. } => {
+                self.collect_named_inout_targets_in_expr(inner, var_types, out);
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) => {
+                for e in es {
+                    self.collect_named_inout_targets_in_expr(e, var_types, out);
+                }
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                for (_, v) in fields {
+                    self.collect_named_inout_targets_in_expr(v, var_types, out);
+                }
+            }
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                self.collect_named_inout_targets_in_expr(base, var_types, out);
+                for (_, v) in fields {
+                    self.collect_named_inout_targets_in_expr(v, var_types, out);
+                }
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.collect_named_inout_targets_in_expr(cond, var_types, out);
+                if let Some(t) = &then_block.tail {
+                    self.collect_named_inout_targets_in_expr(t, var_types, out);
+                }
+                if let Some(eb) = else_branch {
+                    self.collect_named_inout_targets_in_expr(eb, var_types, out);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.collect_named_inout_targets_in_expr(scrutinee, var_types, out);
+                for arm in arms {
+                    self.collect_named_inout_targets_in_expr(&arm.body, var_types, out);
+                }
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+                if let Some(t) = &b.tail {
+                    self.collect_named_inout_targets_in_expr(t, var_types, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Returns `true` if `expr` contains a call to any non-pure function/method/closure.
+    fn expr_has_non_pure_call(&self, expr: &Expr, var_types: &BTreeMap<String, TypeExpr>) -> bool {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                if args.iter().any(|a| self.expr_has_non_pure_call(&a.value, var_types)) {
+                    return true;
+                }
+                match &callee.kind {
+                    ExprKind::Ident(fname) => {
+                        if fname.starts_with('.')
+                            || matches!(fname.as_str(), "Some" | "Ok" | "Err" | "len")
+                            || self.defs.enum_variants.contains_key(fname)
+                        {
+                            false
+                        } else if var_types.contains_key(fname) {
+                            true
+                        } else if let Some(fd) = self.defs.all_fns.get(fname) {
+                            !fd.is_pure && !self.defs.inferred_pure_fns.contains(fname)
+                        } else {
+                            taut_syntax::lookup_builtin_decl(fname)
+                                .is_none_or(|b| !b.is_pure)
+                        }
+                    }
+                    ExprKind::Field { target, field } => {
+                        if self.expr_has_non_pure_call(target, var_types) {
+                            return true;
+                        }
+                        if let ExprKind::Ident(en) = &target.kind
+                            && self.defs.enum_variants.contains_key(&format!("{}.{}", en, field))
+                        {
+                            return false;
+                        }
+                        let recv_ty = self.infer_expr_type(target, var_types);
+                        if let Some(mdecl) =
+                            self.resolve_method_overload_best(&recv_ty, field, &[], args, var_types)
+                        {
+                            !mdecl.is_pure
+                                && !self.defs.inferred_pure_fns.contains(&mdecl.name)
+                                || mdecl.params.iter().any(|p| p.is_inout)
+                        } else {
+                            true
+                        }
+                    }
+                    _ => true,
+                }
+            }
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Index { target: left, index: right }
+            | ExprKind::Range { start: left, end: right } => {
+                self.expr_has_non_pure_call(left, var_types)
+                    || self.expr_has_non_pure_call(right, var_types)
+            }
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Field { target: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::Try(inner)
+            | ExprKind::Await(inner)
+            | ExprKind::ArrayRepeat { value: inner, .. } => {
+                self.expr_has_non_pure_call(inner, var_types)
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) => {
+                es.iter().any(|e| self.expr_has_non_pure_call(e, var_types))
+            }
+            ExprKind::RecordLit { fields, .. } => {
+                fields.iter().any(|(_, v)| self.expr_has_non_pure_call(v, var_types))
+            }
+            ExprKind::RecordUpdate { base, fields, .. } => {
+                self.expr_has_non_pure_call(base, var_types)
+                    || fields.iter().any(|(_, v)| self.expr_has_non_pure_call(v, var_types))
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                self.expr_has_non_pure_call(cond, var_types)
+                    || then_block
+                        .tail
+                        .as_deref()
+                        .is_some_and(|t| self.expr_has_non_pure_call(t, var_types))
+                    || else_branch
+                        .as_deref()
+                        .is_some_and(|e| self.expr_has_non_pure_call(e, var_types))
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.expr_has_non_pure_call(scrutinee, var_types)
+                    || arms.iter().any(|a| self.expr_has_non_pure_call(&a.body, var_types))
+            }
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+                !b.stmts.is_empty()
+                    || b.tail
+                        .as_deref()
+                        .is_some_and(|t| self.expr_has_non_pure_call(t, var_types))
+            }
+            _ => false,
+        }
+    }
+
+    fn expr_tainted_by_mutations(
+        &self,
+        val_expr: &Expr,
+        all_mutated: &BTreeSet<String>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> bool {
+        if all_mutated.is_empty() {
+            return false;
+        }
+        let mut own_muts = BTreeSet::new();
+        self.collect_mutated_targets_in_expr(val_expr, var_types, &mut own_muts);
+        self.collect_named_inout_targets_in_expr(val_expr, var_types, &mut own_muts);
+        if !own_muts.is_empty() {
+            return true;
+        }
+        let mut val_refs = BTreeSet::new();
+        collect_expr_var_refs(val_expr, &BTreeMap::new(), &mut val_refs);
+        val_refs
+            .iter()
+            .any(|r| all_mutated.iter().any(|m| paths_overlap(r, m)))
     }
 
     /// Verifies a variant-level `where` invariant (plus any per-field `where` predicates)
@@ -1160,6 +1494,7 @@ impl CheckerCtx {
         let mut field_subst: BTreeMap<String, Expr> = BTreeMap::new();
         let mut field_nc: BTreeSet<String> = BTreeSet::new();
         let mut field_syms: BTreeMap<String, String> = BTreeMap::new();
+        let all_mutated = self.collect_variant_field_mutated_targets(field_exprs, var_types);
 
         for (fname, fty, val_expr) in field_exprs {
             let fsym = self.fresh_internal_name(&format!("__vf_{}", fname));
@@ -1176,7 +1511,14 @@ impl CheckerCtx {
             }
             field_syms.insert(fname.clone(), fsym.clone());
 
-            let abs = self.eval_checked_expr_abs_int(val_expr, env);
+            let resolved_val = self.replace_call_ret_syms(val_expr);
+            let tainted = self.expr_tainted_by_mutations(val_expr, &all_mutated, var_types)
+                || self.expr_has_non_pure_call(&resolved_val, var_types);
+            let abs = if tainted {
+                AbsInt::top()
+            } else {
+                self.eval_checked_expr_abs_int(val_expr, env)
+            };
             local_env.set_int(fsym.clone(), abs);
             if let Some(sk) = self.repr_scalar_kind_of_ty(fty) {
                 if sk.is_int() {
@@ -1184,29 +1526,33 @@ impl CheckerCtx {
                     local_int_kinds.insert(fsym.clone(), sk);
                 } else if sk.is_float() {
                     local_env.float_precisions.insert(fsym.clone(), sk);
-                    if let Some((lo, hi)) = env.eval_abs_float_with_prec(val_expr, None, Some(sk))
-                    {
-                        local_env.floats.insert(fsym.clone(), (lo, hi));
-                    }
-                    if env.eval_is_finite_with_prec(val_expr, None, Some(sk)) {
-                        local_env.finite_floats.insert(fsym.clone());
+                    if !tainted {
+                        if let Some((lo, hi)) =
+                            env.eval_abs_float_with_prec(val_expr, None, Some(sk))
+                        {
+                            local_env.floats.insert(fsym.clone(), (lo, hi));
+                        }
+                        if env.eval_is_finite_with_prec(val_expr, None, Some(sk)) {
+                            local_env.finite_floats.insert(fsym.clone());
+                        }
                     }
                 }
             }
             if let Some(esk) = self.container_elem_scalar_kind(fty) {
                 local_elem_kinds.insert(fsym.clone(), esk);
             }
-            let resolved_val = self.replace_call_ret_syms(val_expr);
             let repr_fty = self.resolve_repr_type(fty);
             let is_smt_scalar = if self.is_bool_ty(&repr_fty) {
                 local_vars.remove(&fsym);
                 local_bool_vars.insert(fsym.clone());
-                if let ExprKind::Bool(b) = &val_expr.kind {
-                    local_env.bools.insert(fsym.clone(), *b);
-                } else if let ExprKind::Ident(src) = &val_expr.kind
-                    && let Some(&b) = env.bools.get(src)
-                {
-                    local_env.bools.insert(fsym.clone(), b);
+                if !tainted {
+                    if let ExprKind::Bool(b) = &val_expr.kind {
+                        local_env.bools.insert(fsym.clone(), *b);
+                    } else if let ExprKind::Ident(src) = &val_expr.kind
+                        && let Some(&b) = env.bools.get(src)
+                    {
+                        local_env.bools.insert(fsym.clone(), b);
+                    }
                 }
                 true
             } else if let Some(fsort) = self.float_sort_of_ty(&repr_fty) {
@@ -1228,7 +1574,7 @@ impl CheckerCtx {
             } else {
                 false
             };
-            if is_smt_scalar {
+            if is_smt_scalar && !tainted {
                 local_premises.push((
                     Self::make_bind_eq(fsym.clone(), resolved_val.clone(), val_expr.span),
                     BTreeMap::new(),
@@ -1245,7 +1591,7 @@ impl CheckerCtx {
                     &mut local_premises,
                 );
             }
-            if self.is_repr_int_ty(fty) {
+            if self.is_repr_int_ty(fty) && !tainted {
                 local_env.apply_linear_assign(&fsym, &resolved_val, None);
             }
         }

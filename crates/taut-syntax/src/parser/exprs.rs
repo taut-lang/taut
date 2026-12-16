@@ -456,6 +456,15 @@ impl<'a> Parser<'a> {
         loop {
             match self.peek().kind {
                 TokenKind::Question => {
+                    let qspan = self.bump().span;
+                    let span = expr.span.merge(qspan);
+                    expr = Expr {
+                        kind: ExprKind::Try(Box::new(expr)),
+                        span,
+                        id: Default::default(),
+                    };
+                }
+                TokenKind::QuestionQuestion => {
                     let qspan = self.peek().span;
                     let adjacent_next = self.tokens.get(self.pos + 1).and_then(|t| {
                         if t.span.start == qspan.end {
@@ -465,7 +474,13 @@ impl<'a> Parser<'a> {
                         }
                     });
                     match adjacent_next {
-                        Some(TokenKind::Dot) => {
+                        Some(TokenKind::Dot)
+                            if !matches!(
+                                self.tokens.get(self.pos + 2).map(|n| &n.kind),
+                                Some(TokenKind::Ident(s))
+                                    if s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                            ) =>
+                        {
                             let (next_expr, stop) = self.parse_postfix_opt_chain_dot(expr)?;
                             expr = next_expr;
                             if stop {
@@ -476,13 +491,8 @@ impl<'a> Parser<'a> {
                             expr = self.parse_postfix_opt_chain_bracket(expr)?;
                         }
                         _ => {
-                            let qspan = self.bump().span;
-                            let span = expr.span.merge(qspan);
-                            expr = Expr {
-                                kind: ExprKind::Try(Box::new(expr)),
-                                span,
-                                id: Default::default(),
-                            };
+                            // Binary null-coalescing `a ?? b`, `a ?? [1, 2]`, `a ?? .Idle`
+                            break;
                         }
                     }
                 }
@@ -507,7 +517,7 @@ impl<'a> Parser<'a> {
                     expr = self.parse_postfix_bracket(expr)?;
                 }
                 _ => {
-                    // Allow fluent multiline `.method()` / `?.method()` / `?[idx]` chaining across newlines,
+                    // Allow fluent multiline `.method()` / `??.method()` / `??[idx]` chaining across newlines,
                     // EXCEPT when `.` is followed by a PascalCase identifier (target-typed enum shorthand
                     // like `foo()\n.Idle`, which MUST parse as a separate primary expression!).
                     let saved = self.pos;
@@ -518,10 +528,18 @@ impl<'a> Parser<'a> {
                             TokenKind::Ident(s)
                                 if s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
                         );
-                    let next_is_opt_chain = self.peek().kind == TokenKind::Question
+                    let next_is_opt_chain = self.peek().kind == TokenKind::QuestionQuestion
                         && self.tokens.get(self.pos + 1).is_some_and(|t| {
                             t.span.start == self.peek().span.end
-                                && matches!(t.kind, TokenKind::Dot | TokenKind::LBracket)
+                                && match t.kind {
+                                    TokenKind::LBracket => true,
+                                    TokenKind::Dot => !matches!(
+                                        self.tokens.get(self.pos + 2).map(|n| &n.kind),
+                                        Some(TokenKind::Ident(s))
+                                            if s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                                    ),
+                                    _ => false,
+                                }
                         });
                     if next_is_dot_chain || next_is_opt_chain {
                         continue;
@@ -594,7 +612,7 @@ impl<'a> Parser<'a> {
 
     #[inline(never)]
     fn parse_postfix_opt_chain_dot(&mut self, expr: Expr) -> Result<(Expr, bool), ParseError> {
-        let qspan = self.bump().span; // `?`
+        let qspan = self.bump().span; // `??`
         let dot_span = self.bump().span; // `.`
         let oc_name = self.fresh_synth_ident("__oc");
         let base = Expr {
@@ -618,7 +636,7 @@ impl<'a> Parser<'a> {
         if self.recover && !matches!(self.peek().kind, TokenKind::Ident(_) | TokenKind::Union) {
             self.errors.push(ParseError {
                 message: format!(
-                    "expected identifier after `?.`, found {:?}",
+                    "expected identifier after `??.`, found {:?}",
                     self.peek().kind
                 ),
                 span: dot_span,

@@ -1118,8 +1118,8 @@ impl LspServer {
             let after_dot = &line_prefix[dot_idx + 1..];
             if after_dot.chars().all(|c| c.is_alphanumeric() || c == '_') {
                 let before_dot = &line_prefix[..dot_idx];
-                let is_opt_chain = before_dot.ends_with('?');
-                let before_op = before_dot.strip_suffix('?').unwrap_or(before_dot);
+                let is_opt_chain = before_dot.ends_with("??");
+                let before_op = before_dot.strip_suffix("??").unwrap_or(before_dot);
                 let receiver_ident: String = before_op
                     .chars()
                     .rev()
@@ -1129,7 +1129,7 @@ impl LspServer {
                     .rev()
                     .collect();
                 let dot_byte_off = line_start_offset(&doc.text, line)
-                    + dot_idx.saturating_sub(if is_opt_chain { 1 } else { 0 });
+                    + dot_idx.saturating_sub(if is_opt_chain { 2 } else { 0 });
                 let expr_recv_ty =
                     Self::semantic_receiver_type_before_dot(analyzed, &doc.text, dot_byte_off);
 

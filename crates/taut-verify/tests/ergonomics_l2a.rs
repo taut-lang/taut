@@ -4,8 +4,8 @@
 //! 2. Named-field enum variants + variant-level `where` invariants:
 //!    construction obligation (L0/L1-SMT fail-closed `E0412`), `match` assumption injection,
 //!    `=` & `:` pattern syntax, and Comptime `TypeInfo` / `@derive(ToJson, FromJson, JsonSchema)`.
-//! 3. Optional chaining (`?.` and `?[`) with single-eval desugaring, auto-flattening `Option[U]`,
-//!    `??` / `?` interop, and fail-closed non-`Option` receiver rejection (`E0205`).
+//! 3. Optional chaining (`??.` and `??[`) with single-eval desugaring, auto-flattening `Option[U]`,
+//!    `??` / `?` interop (preserving `expr?.m()` as `(expr?).m()` Try), and fail-closed non-`Option` receiver rejection (`E0205`).
 
 use std::fs;
 use std::path::PathBuf;
@@ -341,15 +341,115 @@ pub fn bad() EffectResolution {
         "positional call on named-field variant MUST fail closed with E0204, got: {:?}",
         rep3.diagnostics
     );
+
+    // 4. P1 #1 soundness regression: mutating `inout x` between field initializers
+    //    `{ a = x, b = bump(x), c = x }` MUST NOT falsely prove `where a == c`!
+    let mut_field_bad = r#"
+fn bump(inout x Int) Int {
+    x += 1
+    x
+}
+
+pub enum Pair {
+    Same { pub a Int, pub b Int, pub c Int } where a == c
+}
+
+pub fn bad_explicit() Pair {
+    var x = 1
+    Pair.Same { a = x, b = bump(x), c = x }
+}
+
+pub fn bad_dot() Pair {
+    var x = 1
+    .Same { a = x, b = bump(x), c = x }
+}
+"#;
+    let rep4 = check_program(&parse(mut_field_bad).expect("parse mut_field_bad"));
+    let e0412_count = rep4.diagnostics.iter().filter(|d| d.code == "E0412").count();
+    assert!(
+        !rep4.ok && e0412_count >= 2,
+        "variant `where a == c` across mutating field initializer MUST fail closed with E0412 for both explicit and `.Same`, got: {:?}",
+        rep4.diagnostics
+    );
+}
+
+#[test]
+fn dot_variant_preserves_branch_local_proof_facts_for_variant_where() {
+    // P1 #2 positive: branch-refined `n > 0`, block-local `let`, and `match` arm guards
+    // MUST reach `.Positive { n }` variant `where` verification cleanly (0 errors).
+    let ok_src = r#"
+pub enum MaybePos {
+    Empty
+    Positive { pub n Int } where n > 0
+}
+
+pub fn from_if(n Int) MaybePos {
+    if n > 0 {
+        .Positive { n }
+    } else {
+        .Empty
+    }
+}
+
+pub fn from_if_local(n Int) MaybePos {
+    let r MaybePos = if n > 0 {
+        let k = n
+        .Positive { n = k }
+    } else {
+        .Empty
+    }
+    r
+}
+
+pub fn from_match_guard(opt Option[Int]) MaybePos {
+    match opt {
+        Some(v) if v > 0 => .Positive { n = v }
+        _ => .Empty
+    }
+}
+"#;
+    let rep_ok = check_program(&parse(ok_src).expect("parse ok_src"));
+    assert!(
+        rep_ok.ok,
+        "branch-refined `.Positive {{ n }}` MUST verify cleanly with 0 errors, got: {:?}",
+        rep_ok.diagnostics
+    );
+
+    // P1 #2 fault-injection negative: flipped branch (`else` where `n <= 0`) MUST fail with E0412!
+    let bad_src = r#"
+pub enum MaybePos {
+    Empty
+    Positive { pub n Int } where n > 0
+}
+
+pub fn flipped_bad(n Int) MaybePos {
+    if n > 0 {
+        .Empty
+    } else {
+        .Positive { n }
+    }
+}
+"#;
+    let rep_bad = check_program(&parse(bad_src).expect("parse bad_src"));
+    assert!(
+        !rep_bad.ok && has_code(&rep_bad, "E0412"),
+        "flipped branch `.Positive {{ n }}` under `n <= 0` MUST fail closed with E0412, got: {:?}",
+        rep_bad.diagnostics
+    );
 }
 
 // =========================================================================
-// 3. Optional Chaining (`?.` and `?[`)
+// 3. Optional Chaining (`??.` and `??[`) + Try (`?.` / `?[`) Preservation
 // =========================================================================
 
 #[test]
 fn optional_chaining_positive_auto_flatten_methods_index_and_coalesce() {
     let src = r#"
+pub enum State {
+    Idle
+    Busy
+}
+
 pub record TlsConfig {
     pub cert_path Option[Text]
     pub port Int
@@ -371,27 +471,99 @@ pub record Config {
 
 pub fn cert_or_default(cfg Config) Text {
     // Auto-flattens Option[Option[Text]] -> Option[Text], chains cleanly with `??`
-    let flat Option[Text] = cfg.tls?.cert_path
-    let via_method Option[Text] = cfg.tls?.opt_cert()
+    let flat Option[Text] = cfg.tls??.cert_path
+    let via_method Option[Text] = cfg.tls??.opt_cert()
     discard via_method
     flat ?? "default.pem"
 }
 
-pub fn port_or_zero(cfg Option[Config]) Int {
-    let p Option[Int] = cfg?.tls?.effective_port(10)
-    let first Option[Int] = cfg?.ports?[0]
+pub fn port_or_zero(cfg Option[Config], fallback_list Option[List[Int]], opt_s Option[State]) Int {
+    let p Option[Int] = cfg??.tls??.effective_port(10)
+    let first Option[Int] = cfg??.ports??[0]
+    // Spaced `?? [1, 2]` and `?? .Idle` MUST remain binary null-coalescing!
+    let ls List[Int] = fallback_list ?? [1, 2]
+    let st State = opt_s ?? .Idle
+    let st2 State = opt_s??.Idle
+    discard ls
+    discard st
+    discard st2
     (p ?? 0) + (first ?? 0)
 }
 
 pub fn propagate_with_try(cfg Option[Config]) Option[Text] {
-    let cert Text = cfg?.tls?.cert_path?
+    let cert Text = cfg??.tls??.cert_path?
     Some(cert)
 }
+
+// Single `?` MUST ALWAYS remain early-return `Try`: `res?.effective_port(1)` == `(res?).effective_port(1)`,
+// `opt?.effective_port(1)` == `(opt?).effective_port(1)`, and `opt_xs?[0]` == `(opt_xs?)[0]`!
+pub fn try_chaining_preserved(
+    res Result[TlsConfig, Text],
+    opt Option[TlsConfig],
+    opt_xs Option[List[Int]]
+) Result[Int, Text] {
+    let a = res?.effective_port(1)
+    discard opt
+    discard opt_xs
+    Ok(a)
+}
+
+pub fn try_chaining_preserved_option(
+    opt Option[TlsConfig],
+    opt_xs Option[List[Int]]
+) Option[Int] {
+    let p = opt?.effective_port(2)
+    let xs = opt_xs?
+    if len(xs) > 0 {
+        Some(p + xs[0])
+    } else {
+        Some(p)
+    }
+}
+
+pub fn try_bracket_preserved_option(opt_xs Option[List[Int]]) Option[Int] {
+    let xs = opt_xs
+    if xs.is_some() {
+        let len_ok = xs??.len() ?? 0
+        if len_ok > 0 {
+            return Some(opt_xs?[0])
+        }
+    }
+    None
+}
 "#;
-    let rep = check_program(&parse(src).expect("parse opt_chain"));
+    let prog = parse(src).expect("parse opt_chain");
+    // Explicitly assert `res?.effective_port(1)` parsed with `ExprKind::Try` as method receiver!
+    let try_fn = prog
+        .items
+        .iter()
+        .find_map(|it| match it {
+            Item::Fn(f) if f.name == "try_chaining_preserved" => Some(f),
+            _ => None,
+        })
+        .expect("try_chaining_preserved");
+    match &try_fn.body.stmts[0] {
+        taut_syntax::Stmt::Let { value, .. } => match &value.kind {
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Field { target, field } => {
+                    assert_eq!(field, "effective_port");
+                    assert!(
+                        matches!(target.kind, ExprKind::Try(_)),
+                        "single `?` in `res?.effective_port(1)` MUST parse as `(res?).effective_port(1)`, got: {:?}",
+                        target.kind
+                    );
+                }
+                other => panic!("expected Field callee, got {:?}", other),
+            },
+            other => panic!("expected Call, got {:?}", other),
+        },
+        other => panic!("expected Let stmt, got {:?}", other),
+    }
+
+    let rep = check_program(&prog);
     assert!(
         rep.ok,
-        "optional chaining `?.` / `?[` positive suite must verify cleanly, got: {:?}",
+        "optional chaining `??.` / `??[` + Try `?.` preservation suite must verify cleanly, got: {:?}",
         rep.diagnostics
     );
 }
@@ -403,25 +575,25 @@ pub record Boxed {
     pub x Int
 }
 pub fn bad(b Boxed) Option[Int] {
-    b?.x
+    b??.x
 }
 "#;
     let rep1 = check_program(&parse(bad_field).expect("parse bad_field"));
     assert!(
         !rep1.ok && has_code(&rep1, "E0205"),
-        "`?.` on non-Option record receiver MUST fail closed with E0205, got: {:?}",
+        "`??.` on non-Option record receiver MUST fail closed with E0205, got: {:?}",
         rep1.diagnostics
     );
 
     let bad_index = r#"
 pub fn bad(xs List[Int]) Option[Int] {
-    xs?[0]
+    xs??[0]
 }
 "#;
     let rep2 = check_program(&parse(bad_index).expect("parse bad_index"));
     assert!(
         !rep2.ok && has_code(&rep2, "E0205"),
-        "`?[` on non-Option List receiver MUST fail closed with E0205, got: {:?}",
+        "`??[` on non-Option List receiver MUST fail closed with E0205, got: {:?}",
         rep2.diagnostics
     );
 }

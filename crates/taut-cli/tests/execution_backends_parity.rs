@@ -874,29 +874,29 @@ pub fn main() Int {
     let sch = EffectResolution.json_schema().stringify()
     assert sch.contains("OutcomeUnknown") && sch.contains("slot_held")
 
-    // 3. Optional chaining (`?.` / `?[`), auto-flattening, `??`, and STRICT single-evaluation!
+    // 3. Optional chaining (`??.` / `??[`), auto-flattening, `??`, and STRICT single-evaluation!
     let cfg_some Option[AppCfg] = .Some(AppCfg {
         tls = Some(TlsConfig { cert = Some("prod.pem"), port = 8443 }),
         nums = Some([11, 22, 33])
     })
     let cfg_none Option[AppCfg] = .None
-    let cert1 = cfg_some?.tls?.cert ?? "fallback.pem"
-    let cert2 = cfg_none?.tls?.cert ?? "fallback.pem"
+    let cert1 = cfg_some??.tls??.cert ?? "fallback.pem"
+    let cert2 = cfg_none??.tls??.cert ?? "fallback.pem"
     assert cert1 == "prod.pem"
     assert cert2 == "fallback.pem"
-    let p1 = cfg_some?.tls?.bumped_port(7) ?? 0
-    let p2 = cfg_none?.tls?.bumped_port(7) ?? -1
+    let p1 = cfg_some??.tls??.bumped_port(7) ?? 0
+    let p2 = cfg_none??.tls??.bumped_port(7) ?? -1
     assert p1 == 8450
     assert p2 == -1
-    let n1 = cfg_some?.nums?[1] ?? 0
-    let n2 = cfg_none?.nums?[1] ?? -1
+    let n1 = cfg_some??.nums??[1] ?? 0
+    let n2 = cfg_none??.nums??[1] ?? -1
     assert n1 == 22
     assert n2 == -1
 
     var calls = 0
-    let c1 = fetch_tls(calls, true)?.port ?? 0
+    let c1 = fetch_tls(calls, true)??.port ?? 0
     assert calls == 1 && c1 == 443
-    let c2 = fetch_tls(calls, false)?.port ?? 99
+    let c2 = fetch_tls(calls, false)??.port ?? 99
     assert calls == 2 && c2 == 99
 
     let total = s0 + s1 + n1 + 61
@@ -936,7 +936,7 @@ pub fn main() Int {
         );
     }
 
-    // Pure-MIR parity (without SIMD-using `std.encoding.json`) for `.Variant`, named enum, and `?.`/`?[`:
+    // Pure-MIR parity (without SIMD-using `std.encoding.json`) for `.Variant`, named enum, and `??.`/`??[`:
     let mir_src = dir.join("l2a_mir.taut");
     fs::write(
         &mir_src,
@@ -1015,14 +1015,14 @@ pub fn main() Int {
         nums = Some([11, 22, 33])
     })
     let cfg_none Option[AppCfg] = .None
-    assert (cfg_some?.tls?.cert ?? "x") == "prod.pem"
-    assert (cfg_none?.tls?.cert ?? "x") == "x"
-    assert (cfg_some?.tls?.bumped_port(7) ?? 0) == 8450
-    let n1 = cfg_some?.nums?[1] ?? 0
+    assert (cfg_some??.tls??.cert ?? "x") == "prod.pem"
+    assert (cfg_none??.tls??.cert ?? "x") == "x"
+    assert (cfg_some??.tls??.bumped_port(7) ?? 0) == 8450
+    let n1 = cfg_some??.nums??[1] ?? 0
     var calls = 0
-    let c1 = fetch_tls(calls, true)?.port ?? 0
+    let c1 = fetch_tls(calls, true)??.port ?? 0
     assert calls == 1 && c1 == 443
-    let c2 = fetch_tls(calls, false)?.port ?? 99
+    let c2 = fetch_tls(calls, false)??.port ?? 99
     assert calls == 2 && c2 == 99
     let total = s0 + s1 + n1 + 61
     print(total)
