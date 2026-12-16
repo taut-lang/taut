@@ -1017,6 +1017,9 @@ pub fn block_uses_raw_atomic_or_static(
     in_blk(blk, mutable_statics)
 }
 
+pub(crate) type EnumVariantFieldSpec =
+    (String, String, Vec<(String, MirType, TypeExpr, Option<Expr>)>);
+
 fn lower_program_core(
     program: &Program,
     hints: &MirProofHints,
@@ -1099,6 +1102,7 @@ fn lower_program_core(
     let mut static_globals: BTreeMap<String, MirStaticGlobal> = BTreeMap::new();
     let mut static_global_ast_types: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut enum_variants: BTreeMap<String, (String, usize)> = BTreeMap::new();
+    let mut enum_variant_fields: BTreeMap<String, EnumVariantFieldSpec> = BTreeMap::new();
     let mut known_type_names: BTreeSet<String> = BTreeSet::new();
     // Built-in Option / Result variants & standard collections
     enum_variants.insert("None".into(), ("Option".into(), 0));
@@ -1197,6 +1201,26 @@ fn lower_program_core(
                             .or_insert_with(|| (en.name.clone(), arity));
                         enum_variants
                             .insert(format!("{}.{}", en.name, v.name), (en.name.clone(), arity));
+                        if v.is_named_fields() {
+                            let fspecs: Vec<(String, MirType, TypeExpr, Option<Expr>)> = v
+                                .fields
+                                .iter()
+                                .map(|fl| {
+                                    (
+                                        fl.name.clone(),
+                                        resolve_mir_type(&fl.ty, &aliases),
+                                        fl.ty.clone(),
+                                        fl.default.clone(),
+                                    )
+                                })
+                                .collect();
+                            let spec = (en.name.clone(), v.name.clone(), fspecs);
+                            enum_variant_fields
+                                .entry(v.name.clone())
+                                .or_insert_with(|| spec.clone());
+                            enum_variant_fields
+                                .insert(format!("{}.{}", en.name, v.name), spec);
+                        }
                     }
                 }
             }
@@ -1503,6 +1527,7 @@ fn lower_program_core(
             &static_globals,
             &static_global_ast_types,
             &enum_variants,
+            &enum_variant_fields,
             &known_type_names,
             &inout_self_methods,
             &fn_inout_params,

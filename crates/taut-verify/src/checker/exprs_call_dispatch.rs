@@ -66,6 +66,24 @@ impl CheckerCtx {
                 );
             }
         }
+        if let ExprKind::Ident(fname) = &callee.kind {
+            if fname == "__opt_chain_wrap" {
+                self.check_opt_chain_wrap_call(expr, args, var_types);
+                return;
+            }
+            if fname.starts_with('.') {
+                self.record_pending_dot_variant(
+                    expr.id,
+                    expr.span,
+                    fname,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                );
+                return;
+            }
+        }
         let mut lambdas_checked = false;
         match &callee.kind {
             ExprKind::Field { target, field }
@@ -427,8 +445,18 @@ impl CheckerCtx {
                         });
                     }
                     for (p, a) in ef.params.iter().zip(args.iter()) {
+                        self.apply_expected_type_to_dot_variants(
+                            &a.value,
+                            Some(&p.ty),
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            var_types,
+                        );
                         let actual = self.infer_expr_type_expected(&a.value, Some(&p.ty), var_types);
-                        if !self.types_compatible(&p.ty, &actual) {
+                        if !self.is_reported_dot_variant_expr(&a.value)
+                            && !self.types_compatible(&p.ty, &actual)
+                        {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),
                                 message: format!(
@@ -460,7 +488,16 @@ impl CheckerCtx {
                     }
                     ResolvedVariant::NotFound => None,
                 } {
-                    self.check_variant_ctor_args(fname, &vi, args, var_types, expr.span);
+                    self.check_variant_ctor_args(
+                        fname,
+                        &vi,
+                        args,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                        expr.span,
+                    );
                     for a in args {
                         self.check_unsealed_record_escape(
                             &a.value,
@@ -511,6 +548,14 @@ impl CheckerCtx {
                         let lty = self.infer_expr_type(&args[0].value, var_types);
                         if let TypeExpr::Named { name, args: la, .. } = self.resolve_base_type(&lty) {
                             if name == "List" && la.len() == 1 {
+                                self.apply_expected_type_to_dot_variants(
+                                    &args[1].value,
+                                    Some(&la[0]),
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    var_types,
+                                );
                                 self.check_expr_satisfies_type(
                                     &args[1].value,
                                     &la[0],

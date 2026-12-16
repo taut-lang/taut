@@ -227,6 +227,41 @@ impl CheckerCtx {
         } else {
             None
         };
+        // Sibling-branch expected-type propagation for `if cond { E.A } else { .B }`!
+        if !self.fn_state.cur_pending_dot_variants.is_empty()
+            && let (Some(ttail), Some(eb)) = (&then_block.tail, else_branch)
+        {
+            let then_ty = self.infer_block_type_expected(then_block, None, var_types);
+            let else_ty = self.infer_expr_type(eb, var_types);
+            let is_enum_ty = |t: &TypeExpr| {
+                matches!(
+                    self.resolve_base_type(t),
+                    TypeExpr::Named { ref name, .. }
+                        if name != "Any"
+                            && (self.defs.enums.contains_key(name)
+                                || matches!(name.as_str(), "Option" | "Result"))
+                )
+            };
+            if is_enum_ty(&then_ty) && !is_enum_ty(&else_ty) {
+                self.apply_expected_type_to_dot_variants(
+                    eb,
+                    Some(&then_ty),
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                );
+            } else if is_enum_ty(&else_ty) && !is_enum_ty(&then_ty) {
+                self.apply_expected_type_to_dot_variants(
+                    ttail,
+                    Some(&else_ty),
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                );
+            }
+        }
         self.record_expr_abs_int(expr_id, joined_if_abs);
 
         let mut mutated = BTreeSet::new();
@@ -465,6 +500,11 @@ impl CheckerCtx {
             saw_return,
         );
         let st = self.infer_expr_type(scrutinee, var_types);
+        if Self::opt_chain_wrap_call_arg(arms).is_some()
+            && !self.check_opt_chain_receiver(&st, expr.span)
+        {
+            return;
+        }
         self.validate_match_patterns(&st, arms);
         self.check_match_exhaustiveness(&st, arms, cur_fn, expr.span);
         // Running fallthrough state across match arms so side effects from a failed
@@ -659,6 +699,13 @@ impl CheckerCtx {
                     &mut arm_premises,
                 );
             }
+            self.assume_variant_where_in_match_arm(
+                &st,
+                arm,
+                &mut arm_env,
+                &mut arm_smt_vars,
+                &mut arm_premises,
+            );
             if let Some(g) = &arm.guard {
                 let mut guard_muts = BTreeSet::new();
                 self.collect_mutated_targets_in_expr(g, &arm_vars, &mut guard_muts);
@@ -758,6 +805,42 @@ impl CheckerCtx {
                     None => arm_abs,
                 });
                 branch_envs.push(*arm_env);
+            }
+        }
+        // Sibling-branch expected-type propagation for `match` (including `opt ?? .Idle`):
+        // if at least one arm has a concrete Enum/Option/Result type, propagate it to any
+        // target-typed `.Variant` in sibling arms!
+        if !self.fn_state.cur_pending_dot_variants.is_empty() {
+            let mut sibling_enum_ty: Option<TypeExpr> = None;
+            for arm in arms {
+                let mut av = var_types.clone();
+                self.bind_match_arm_types(&st, arm, &mut av);
+                let aty = self.infer_expr_type(&arm.body, &av);
+                let abase = self.resolve_base_type(&aty);
+                if matches!(
+                    &abase,
+                    TypeExpr::Named { name, .. }
+                        if name != "Any"
+                            && (self.defs.enums.contains_key(name)
+                                || matches!(name.as_str(), "Option" | "Result"))
+                ) {
+                    sibling_enum_ty = Some(aty);
+                    break;
+                }
+            }
+            if let Some(ref sib_ty) = sibling_enum_ty {
+                for arm in arms {
+                    let mut av = var_types.clone();
+                    self.bind_match_arm_types(&st, arm, &mut av);
+                    self.apply_expected_type_to_dot_variants(
+                        &arm.body,
+                        Some(sib_ty),
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        &av,
+                    );
+                }
             }
         }
         self.record_expr_abs_int(expr.id, joined_match_abs);

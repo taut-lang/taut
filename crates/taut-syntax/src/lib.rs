@@ -88,10 +88,10 @@ pub use gpu_ir::{
 };
 pub use hir::{
     ComptimeTypePropVal, GhostErasurePlan, IndexAssignKind, IndexTargetKind,
-    IndexWritebackStrategy, ResolvedGenericCall, ResolvedIndexAssignOp, ResolvedIndexOp,
-    ResolvedMethodCall, ResolvedTraitImplMethod, VerifiedHir, expr_references_ghost_field,
-    mangle_inherent_method_sym, mangle_interface_method_sym, mangle_mono_fn_name,
-    mangle_top_fn_sym, mangle_type_for_mono,
+    IndexWritebackStrategy, ResolvedDotVariant, ResolvedGenericCall, ResolvedIndexAssignOp,
+    ResolvedIndexOp, ResolvedMethodCall, ResolvedTraitImplMethod, VerifiedHir,
+    expr_references_ghost_field, mangle_inherent_method_sym, mangle_interface_method_sym,
+    mangle_mono_fn_name, mangle_top_fn_sym, mangle_type_for_mono,
 };
 pub use layout::*;
 pub use literate::{

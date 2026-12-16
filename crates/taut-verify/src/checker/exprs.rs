@@ -217,6 +217,18 @@ impl CheckerCtx {
                 );
             }
             ExprKind::Ident(name) => {
+                if name.starts_with('.') {
+                    self.record_pending_dot_variant(
+                        expr.id,
+                        expr.span,
+                        name,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                    );
+                    return;
+                }
                 if !self.fn_state.cur_shadowed_consts.contains(name) {
                     if let Some((cdecl, _, _)) = self.defs.consts.get(name).cloned() {
                         let def_fid = cdecl.span.file_id;
@@ -481,6 +493,39 @@ impl CheckerCtx {
                 }
                 let mut lt = self.resolve_base_type(&raw_lt);
                 let mut rt = self.resolve_base_type(&self.infer_expr_type(right, var_types));
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    let l_is_dot = Self::is_dot_variant_expr(left);
+                    let r_is_dot = Self::is_dot_variant_expr(right);
+                    if r_is_dot && !l_is_dot && lt.display_name() != "Any" {
+                        self.apply_expected_type_to_dot_variants(
+                            right,
+                            Some(&raw_lt),
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            var_types,
+                        );
+                        rt = self.resolve_base_type(&self.infer_expr_type_expected(
+                            right,
+                            Some(&raw_lt),
+                            var_types,
+                        ));
+                    } else if l_is_dot && !r_is_dot && rt.display_name() != "Any" {
+                        self.apply_expected_type_to_dot_variants(
+                            left,
+                            Some(&rt),
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                            var_types,
+                        );
+                        lt = self.resolve_base_type(&self.infer_expr_type_expected(
+                            left,
+                            Some(&rt),
+                            var_types,
+                        ));
+                    }
+                }
                 if is_untyped_int_expr(left) && self.is_int_ty(&rt) {
                     lt = rt.clone();
                 } else if is_untyped_int_expr(right) && self.is_int_ty(&lt) {
@@ -726,7 +771,10 @@ impl CheckerCtx {
                         }
                     }
                     BinOp::Eq | BinOp::Ne => {
-                        if !self.types_compatible(&lt, &rt) {
+                        if self.is_reported_dot_variant_expr(left)
+                            || self.is_reported_dot_variant_expr(right)
+                        {
+                        } else if !self.types_compatible(&lt, &rt) {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0205".into(),
                                 message: format!(
@@ -1916,6 +1964,34 @@ impl CheckerCtx {
                         &format!("record `{}.{}` field initializer", name, fname_lit),
                         val.span,
                     );
+                }
+                if name.starts_with('.') {
+                    self.record_pending_dot_variant(
+                        expr.id,
+                        expr.span,
+                        name,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                    );
+                    return;
+                }
+                if let Some((ed, vd, eargs)) =
+                    self.resolve_enum_variant_for_lit(name, None, expr.span)
+                {
+                    self.check_variant_record_lit(
+                        &ed,
+                        &vd,
+                        &eargs,
+                        fields,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                        expr.span,
+                    );
+                    return;
                 }
                 self.check_record_lit_expr(
                     name,

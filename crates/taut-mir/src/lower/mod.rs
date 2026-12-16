@@ -62,6 +62,7 @@ pub(crate) struct FnLowerer<'a> {
     /// Maps unqualified variant name (e.g. `Takeover`, `TermNone`, `Ok`) or qualified
     /// `Enum.Variant` to `(enum_name, arity)`.
     pub(crate) enum_variants: &'a BTreeMap<String, (String, usize)>,
+    pub(crate) enum_variant_fields: &'a BTreeMap<String, crate::EnumVariantFieldSpec>,
     /// Set of known enum / static collection type names (e.g. `Map`, `Set`, `LeaseEvent`).
     pub(crate) known_type_names: &'a BTreeSet<String>,
     /// Set of method names known to mutate `inout self` (both stdlib collections and user impls).
@@ -144,6 +145,7 @@ impl<'a> FnLowerer<'a> {
         static_globals: &'a BTreeMap<String, MirStaticGlobal>,
         static_global_ast_types: &'a BTreeMap<String, TypeExpr>,
         enum_variants: &'a BTreeMap<String, (String, usize)>,
+        enum_variant_fields: &'a BTreeMap<String, crate::EnumVariantFieldSpec>,
         known_type_names: &'a BTreeSet<String>,
         inout_self_methods: &'a BTreeSet<String>,
         fn_inout_params: &'a BTreeMap<String, Vec<usize>>,
@@ -185,6 +187,7 @@ impl<'a> FnLowerer<'a> {
             static_globals,
             static_global_ast_types,
             enum_variants,
+            enum_variant_fields,
             known_type_names,
             inout_self_methods,
             fn_inout_params,

@@ -545,6 +545,9 @@ impl LowerCtx {
                 ExprKind::Float(*x)
             }
             ExprKind::Ident(s) => {
+                if s.starts_with('.') {
+                    return self.lower_dot_variant_ident(expr.id, s, expected_ty, sp);
+                }
                 if self.boxed_cells.contains_key(s) {
                     return Expr {
                         kind: ExprKind::Call {
@@ -564,8 +567,8 @@ impl LowerCtx {
                      id: Default::default() };
                 }
                 if !var_types.contains_key(s) {
-                    if let Some((_, cval)) = self.consts.get(s).cloned() {
-                        return self.lower_expr(&cval, var_types, ret_ty, expected_ty);
+                    if let Some((cty, cval)) = self.consts.get(s).cloned() {
+                        return self.lower_expr(&cval, var_types, ret_ty, expected_ty.or(Some(&cty)));
                     }
                 }
                 ExprKind::Ident(s.clone())
@@ -987,6 +990,18 @@ impl LowerCtx {
                 version,
                 fields,
             } => {
+                if let Some((ed, vd)) = self.resolve_enum_variant_lit_decl(expr.id, name, expected_ty) {
+                    return self.lower_enum_variant_record_lit(
+                        expr.id,
+                        &ed,
+                        &vd,
+                        fields,
+                        var_types,
+                        ret_ty,
+                        expected_ty,
+                        sp,
+                    );
+                }
                 // Pure or mixed bitfield literal (extracted `#[inline(never)]` to keep debug stack frames small).
                 if let Some(bf_lit) =
                     self.try_lower_bitfield_record_lit(name, version, fields, var_types, ret_ty, sp)
@@ -1074,16 +1089,34 @@ impl LowerCtx {
                     fields: new_fields,
                 }
             }
-            ExprKind::Tuple(es) => ExprKind::Tuple(
-                es.iter()
-                    .map(|e| self.lower_expr(e, var_types, ret_ty, None))
-                    .collect(),
-            ),
-            ExprKind::List(es) => ExprKind::List(
-                es.iter()
-                    .map(|e| self.lower_expr(e, var_types, ret_ty, None))
-                    .collect(),
-            ),
+            ExprKind::Tuple(es) => {
+                let elem_exps: Vec<TypeExpr> = match expected_ty.map(|t| self.resolve_alias(t)) {
+                    Some(TypeExpr::Tuple(ts, _)) => ts,
+                    _ => Vec::new(),
+                };
+                ExprKind::Tuple(
+                    es.iter()
+                        .enumerate()
+                        .map(|(i, e)| self.lower_expr(e, var_types, ret_ty, elem_exps.get(i)))
+                        .collect(),
+                )
+            }
+            ExprKind::List(es) => {
+                let elem_exp = match expected_ty.map(|t| self.resolve_alias(t)) {
+                    Some(TypeExpr::Named { name, args, .. })
+                        if name == "List" && !args.is_empty() =>
+                    {
+                        Some(args[0].clone())
+                    }
+                    Some(TypeExpr::Array { elem, .. }) => Some(*elem),
+                    _ => None,
+                };
+                ExprKind::List(
+                    es.iter()
+                        .map(|e| self.lower_expr(e, var_types, ret_ty, elem_exp.as_ref()))
+                        .collect(),
+                )
+            }
             ExprKind::ComptimeIf {
                 cond,
                 then_block,
@@ -1120,17 +1153,37 @@ impl LowerCtx {
             ExprKind::Match { scrutinee, arms } => {
                 let ls = self.lower_expr(scrutinee, var_types, ret_ty, None);
                 let st = self.infer_expr_ty(&ls, var_types);
+                let mut sibling_arm_ty: Option<TypeExpr> = None;
+                if expected_ty.is_none() {
+                    for arm in arms {
+                        if !Self::is_dot_variant_expr(&arm.body) {
+                            let mut av = var_types.clone();
+                            self.bind_arm_vars(&st, arm, &mut av);
+                            let t = self.infer_expr_ty(&arm.body, &av);
+                            if t.display_name() != "Any" {
+                                sibling_arm_ty = Some(t);
+                                break;
+                            }
+                        }
+                    }
+                }
+                let arm_exp = expected_ty.or(sibling_arm_ty.as_ref());
                 let mut new_arms = Vec::with_capacity(arms.len());
                 for arm in arms {
                     let mut av = var_types.clone();
                     self.bind_arm_vars(&st, arm, &mut av);
+                    let lowered_pats: Vec<Pattern> = arm
+                        .patterns
+                        .iter()
+                        .map(|p| self.lower_enum_pattern(&st, p))
+                        .collect();
                     let lg = arm
                         .guard
                         .as_ref()
                         .map(|g| self.lower_expr(g, &av, ret_ty, None));
-                    let lb = self.lower_expr(&arm.body, &av, ret_ty, expected_ty);
+                    let lb = self.lower_expr(&arm.body, &av, ret_ty, arm_exp);
                     new_arms.push(MatchArm {
-                        patterns: arm.patterns.clone(),
+                        patterns: lowered_pats,
                         guard: lg,
                         body: lb,
                         span: arm.span,
@@ -1206,22 +1259,43 @@ impl LowerCtx {
         } else {
             None
         };
-        let ll0 = self.lower_expr(left, var_types, ret_ty, arith_exp);
-        let l_inferred = self.infer_expr_ty(&ll0, var_types);
-        let r_exp = if matches!(self.resolve_alias(&l_inferred), TypeExpr::Named { ref name, .. } if name == "Float32") {
-            Some(named_ty("Float32"))
-        } else {
-            arith_exp.cloned()
-        };
-        let lr = self.lower_expr(right, var_types, ret_ty, r_exp.as_ref());
-        let r_inferred = self.infer_expr_ty(&lr, var_types);
-        let ll = if matches!(left.kind, ExprKind::Float(_))
-            && matches!(self.resolve_alias(&r_inferred), TypeExpr::Named { ref name, .. } if name == "Float32")
-            && !matches!(self.resolve_alias(&l_inferred), TypeExpr::Named { ref name, .. } if name == "Float32")
+        let (ll, lr) = if matches!(op, BinOp::Eq | BinOp::Ne)
+            && Self::is_dot_variant_expr(left)
+            && !Self::is_dot_variant_expr(right)
         {
-            self.lower_expr(left, var_types, ret_ty, Some(&named_ty("Float32")))
+            let lr0 = self.lower_expr(right, var_types, ret_ty, None);
+            let r_inferred = self.infer_expr_ty(&lr0, var_types);
+            let l_exp = if r_inferred.display_name() != "Any" {
+                Some(&r_inferred)
+            } else {
+                None
+            };
+            let ll0 = self.lower_expr(left, var_types, ret_ty, l_exp);
+            (ll0, lr0)
         } else {
-            ll0
+            let ll0 = self.lower_expr(left, var_types, ret_ty, arith_exp);
+            let l_inferred = self.infer_expr_ty(&ll0, var_types);
+            let r_exp = if matches!(op, BinOp::Eq | BinOp::Ne)
+                && Self::is_dot_variant_expr(right)
+                && l_inferred.display_name() != "Any"
+            {
+                Some(l_inferred.clone())
+            } else if matches!(self.resolve_alias(&l_inferred), TypeExpr::Named { ref name, .. } if name == "Float32") {
+                Some(named_ty("Float32"))
+            } else {
+                arith_exp.cloned()
+            };
+            let lr0 = self.lower_expr(right, var_types, ret_ty, r_exp.as_ref());
+            let r_inferred = self.infer_expr_ty(&lr0, var_types);
+            let ll1 = if matches!(left.kind, ExprKind::Float(_))
+                && matches!(self.resolve_alias(&r_inferred), TypeExpr::Named { ref name, .. } if name == "Float32")
+                && !matches!(self.resolve_alias(&l_inferred), TypeExpr::Named { ref name, .. } if name == "Float32")
+            {
+                self.lower_expr(left, var_types, ret_ty, Some(&named_ty("Float32")))
+            } else {
+                ll0
+            };
+            (ll1, lr0)
         };
         let l_simd_ty = self.resolve_alias(&self.infer_expr_ty(&ll, var_types));
         if let Some(sk) = taut_syntax::layout::SimdKind::from_type_expr(&l_simd_ty) {

@@ -31,13 +31,14 @@ Every fault-injected program MUST be rejected by the verifier (`WrongTrue == 0`)
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import os
 import random
 import re
 import subprocess
 import sys
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import List, Tuple
 
@@ -1005,6 +1006,223 @@ def extract_first_int_line(stdout: str) -> str:
     return m.group(1) if m else ""
 
 
+@dataclass
+class DeepCaseOutcome:
+    case_id: int
+    sound_total: int = 0
+    sound_pass: int = 0
+    fault_total: int = 0
+    fault_killed: int = 0
+    wrong_true: int = 0
+    ast_mir_div: int = 0
+    backend_mismatches: int = 0
+    rc_leaks: int = 0
+    aot_checked: int = 0
+    kova_checked: int = 0
+    errors: list[str] = field(default_factory=list)
+
+
+def resolve_jobs(explicit: int | None, default_cap: int = 4) -> int:
+    if explicit is not None:
+        return max(1, explicit)
+    env_jobs = os.environ.get("TAUT_AUDIT_JOBS")
+    if env_jobs:
+        try:
+            parsed = int(env_jobs.strip())
+            if parsed > 0:
+                return parsed
+        except ValueError:
+            pass
+    return max(1, min(os.cpu_count() or 1, default_cap))
+
+
+def _run_deep_case(
+    case: DeepCase,
+    taut_bin: Path,
+    base_env: dict[str, str],
+    skip_aot: bool,
+    with_kova: bool,
+) -> DeepCaseOutcome:
+    i = case.case_id
+    out = DeepCaseOutcome(case_id=i)
+
+    with tempfile.TemporaryDirectory(prefix=f"taut_deep_5way_{i}_") as td:
+        tdir = Path(td)
+        work_tmp = tdir / "tmp"
+        cache_dir = tdir / "cache"
+        work_tmp.mkdir(parents=True, exist_ok=True)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+        env = dict(base_env)
+        env["TAUT_CACHE_DIR"] = str(cache_dir)
+        env["TMPDIR"] = str(work_tmp)
+        if os.name == "nt":
+            env["TEMP"] = str(work_tmp)
+            env["TMP"] = str(work_tmp)
+
+        if case.extra_files:
+            pkg_dir = tdir / f"deep_{i}_{case.family}"
+            pkg_dir.mkdir(parents=True, exist_ok=True)
+            for rel_name, content in case.extra_files.items():
+                (pkg_dir / rel_name).write_text(content, encoding="utf-8")
+            fpath = pkg_dir / "main.taut"
+            fpath.write_text(case.source, encoding="utf-8")
+        else:
+            fpath = tdir / f"deep_{i}_{case.family}.taut"
+            fpath.write_text(case.source, encoding="utf-8")
+
+        # Oracle 1: AST verifier (`taut check`)
+        rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", str(fpath)], env)
+        ast_passed = rc_ast == 0
+
+        if case.is_fault:
+            out.fault_total = 1
+            if not ast_passed:
+                out.fault_killed = 1
+            else:
+                out.wrong_true = 1
+                out.errors.append(
+                    f"  [CRITICAL WRONG-TRUE] case #{i} ({case.family}) accepted injected fault!\n{case.source}"
+                )
+            return out
+
+        out.sound_total = 1
+        if not ast_passed:
+            out.errors.append(
+                f"  [FALSE REJECT] sound case #{i} ({case.family}) rejected by AST verifier:\n"
+                f"{(out_ast + err_ast).strip()}\n--- SOURCE ---\n{case.source}"
+            )
+            return out
+
+        # Oracle 2: Exact 2's-Complement MIR CFG Verifier (`--mir-verify`)
+        rc_mir_v, out_mir_v, err_mir_v = run_cmd(
+            [str(taut_bin), "check", "--mir-verify", str(fpath)], env
+        )
+        if rc_mir_v != 0:
+            out.ast_mir_div = 1
+            out.errors.append(
+                f"  [AST-MIR DIVERGENCE] case #{i} ({case.family}) passed AST but FAILED --mir-verify:\n"
+                f"{(out_mir_v + err_mir_v).strip()}"
+            )
+            return out
+
+        # Oracle 3: MIR Reference Evaluator (when supported by MIR eval subset)
+        mir_val: str | None = None
+        if case.supports_mir_eval:
+            rc_mir, out_mir, err_mir = run_cmd([str(taut_bin), "run", "--backend", "mir", str(fpath)], env)
+            if rc_mir != 0:
+                out.backend_mismatches = 1
+                out.errors.append(
+                    f"  [MIR EVAL FAIL] case #{i} ({case.family}): rc={rc_mir}\n{(out_mir + err_mir).strip()}"
+                )
+                return out
+            mir_val = extract_first_int_line(out_mir)
+
+        # Oracle 4: Cranelift JIT + Perceus live_objects=0
+        rc_jit, out_jit, err_jit = run_cmd([str(taut_bin), "run", "--backend", "jit", str(fpath)], env)
+        if rc_jit != 0:
+            out.backend_mismatches = 1
+            out.errors.append(
+                f"  [JIT FAIL] case #{i} ({case.family}): rc={rc_jit}\n{(out_jit + err_jit).strip()}"
+            )
+            return out
+        jit_val = extract_first_int_line(out_jit)
+        if not jit_val:
+            out.backend_mismatches = 1
+            out.errors.append(
+                f"  [JIT MISSING CHECKSUM] case #{i} ({case.family}): out={out_jit!r}"
+            )
+            return out
+        if mir_val is not None and jit_val != mir_val:
+            out.backend_mismatches = 1
+            out.errors.append(
+                f"  [5-WAY MISMATCH] case #{i} ({case.family}): MIR=`{mir_val}` != JIT=`{jit_val}`"
+            )
+            return out
+        ref_val = mir_val if mir_val is not None else jit_val
+        m_live = LIVE_OBJ_RE.search(out_jit + "\n" + err_jit)
+        if m_live and int(m_live.group(1)) != 0:
+            out.rc_leaks = 1
+            out.errors.append(
+                f"  [JIT PERCEUS LEAK] case #{i} ({case.family}): live_objects={m_live.group(1)}"
+            )
+            return out
+
+        # Oracle 5: LLVM AOT -O0 & -O2 + AOT Perceus leak test (`taut test --backend aot`)
+        if not skip_aot:
+            for opt in ("O0", "O2"):
+                exe = tdir / f"deep_{i}_{opt}"
+                if os.name == "nt":
+                    exe = exe.with_suffix(".exe")
+                rc_b, out_b, err_b = run_cmd(
+                    [str(taut_bin), "build", "--backend", "llvm", "--opt", opt, "-o", str(exe), str(fpath)], env
+                )
+                if rc_b != 0:
+                    out.backend_mismatches = 1
+                    out.errors.append(
+                        f"  [AOT-{opt} BUILD FAIL] case #{i} ({case.family}):\n{(out_b + err_b).strip()}"
+                    )
+                    return out
+                rc_e, out_e, err_e = run_cmd([str(exe)], env)
+                if rc_e != 0:
+                    out.backend_mismatches = 1
+                    out.errors.append(
+                        f"  [AOT-{opt} RUN FAIL] case #{i} ({case.family}): rc={rc_e}\n{(out_e + err_e).strip()}"
+                    )
+                    return out
+                aot_val = extract_first_int_line(out_e)
+                if aot_val != ref_val:
+                    out.backend_mismatches = 1
+                    out.errors.append(
+                        f"  [5-WAY MISMATCH] case #{i} ({case.family}): REF=`{ref_val}` != AOT-{opt}=`{aot_val}`"
+                    )
+                    return out
+
+            # Also verify Perceus `live_objects == 0` on AOT via `taut test --backend aot`
+            rc_t, out_t, err_t = run_cmd([str(taut_bin), "test", "--backend", "aot", str(fpath)], env)
+            if rc_t != 0:
+                out.rc_leaks = 1
+                out.errors.append(
+                    f"  [AOT TEST/LEAK FAIL] case #{i} ({case.family}):\n{(out_t + err_t).strip()}"
+                )
+                return out
+            out.aot_checked = 1
+
+        # Oracle 6 (optional `--with-kova`): Kova Native AOT `-O2` differential leg
+        if with_kova:
+            kexe = tdir / f"deep_{i}_kova_O2"
+            if os.name == "nt":
+                kexe = kexe.with_suffix(".exe")
+            rc_kb, out_kb, err_kb = run_cmd(
+                [str(taut_bin), "build", "--backend", "kova", "--opt", "O2", "-o", str(kexe), str(fpath)],
+                env,
+            )
+            if rc_kb != 0:
+                out.backend_mismatches = 1
+                out.errors.append(
+                    f"  [KOVA-O2 BUILD FAIL] case #{i} ({case.family}):\n{(out_kb + err_kb).strip()}"
+                )
+                return out
+            rc_ke, out_ke, err_ke = run_cmd([str(kexe)], env)
+            if rc_ke != 0:
+                out.backend_mismatches = 1
+                out.errors.append(
+                    f"  [KOVA-O2 RUN FAIL] case #{i} ({case.family}): rc={rc_ke}\n{(out_ke + err_ke).strip()}"
+                )
+                return out
+            kova_val = extract_first_int_line(out_ke)
+            if kova_val != ref_val:
+                out.backend_mismatches = 1
+                out.errors.append(
+                    f"  [6-WAY MISMATCH] case #{i} ({case.family}): REF=`{ref_val}` != KOVA-O2=`{kova_val}`"
+                )
+                return out
+            out.kova_checked = 1
+
+        out.sound_pass = 1
+        return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="YARPGen/Csmith-style 5-way deep differential compiler fuzzer (D-29).")
     ap.add_argument("--taut-bin", default=None, help="Path to taut binary")
@@ -1012,14 +1230,40 @@ def main() -> int:
     ap.add_argument("--cases", type=int, default=24, help="Total deep cases to generate")
     ap.add_argument("--skip-aot", action="store_true", help="Skip LLVM AOT -O0/-O2 and AOT leak check")
     ap.add_argument("--with-kova", action="store_true", help="Also run 6th differential leg with --backend kova --opt O2")
+    ap.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Parallel worker count (default: TAUT_AUDIT_JOBS or min(cpu_count, 4))",
+    )
     args = ap.parse_args()
 
     taut_bin = find_taut_bin(args.taut_bin)
+    jobs = resolve_jobs(args.jobs, default_cap=4)
     rng = random.Random(args.seed)
 
     env = os.environ.copy()
     env["TAUT_NO_CACHE"] = "1"
     env["TAUT_NO_DISK_CACHE"] = "1"
+
+    # Generate all cases serially upfront so RNG draws are 100% identical regardless of `--jobs`.
+    cases: list[DeepCase] = []
+    for i in range(args.cases):
+        gen = GENERATORS[i % len(GENERATORS)]
+        # Rotate fault phase per round so every family exercises BOTH sound & injected-fault cases
+        is_fault = ((i + (i // len(GENERATORS))) % 4 == 3)
+        cases.append(gen(rng, i, is_fault))
+
+    if jobs == 1 or len(cases) <= 1:
+        outcomes = [_run_deep_case(case, taut_bin, env, args.skip_aot, args.with_kova) for case in cases]
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as pool:
+            futs = [
+                pool.submit(_run_deep_case, case, taut_bin, env, args.skip_aot, args.with_kova)
+                for case in cases
+            ]
+            outcomes = [f.result() for f in futs]
+        outcomes.sort(key=lambda o: o.case_id)
 
     sound_total = 0
     sound_pass = 0
@@ -1032,194 +1276,19 @@ def main() -> int:
     aot_checked = 0
     kova_checked = 0
 
-    with tempfile.TemporaryDirectory(prefix="taut_deep_5way_") as td:
-        tdir = Path(td)
-        for i in range(args.cases):
-            gen = GENERATORS[i % len(GENERATORS)]
-            # Rotate fault phase per round so every family exercises BOTH sound & injected-fault cases
-            is_fault = ((i + (i // len(GENERATORS))) % 4 == 3)
-            case = gen(rng, i, is_fault)
-            if case.extra_files:
-                pkg_dir = tdir / f"deep_{i}_{case.family}"
-                pkg_dir.mkdir(parents=True, exist_ok=True)
-                for rel_name, content in case.extra_files.items():
-                    (pkg_dir / rel_name).write_text(content, encoding="utf-8")
-                fpath = pkg_dir / "main.taut"
-                fpath.write_text(case.source, encoding="utf-8")
-            else:
-                fpath = tdir / f"deep_{i}_{case.family}.taut"
-                fpath.write_text(case.source, encoding="utf-8")
-
-            # Oracle 1: AST verifier (`taut check`)
-            rc_ast, out_ast, err_ast = run_cmd([str(taut_bin), "check", str(fpath)], env)
-            ast_passed = rc_ast == 0
-
-            if is_fault:
-                fault_total += 1
-                if not ast_passed:
-                    fault_killed += 1
-                else:
-                    wrong_true += 1
-                    print(
-                        f"  [CRITICAL WRONG-TRUE] case #{i} ({case.family}) accepted injected fault!\n{case.source}",
-                        file=sys.stderr,
-                    )
-                continue
-
-            sound_total += 1
-            if not ast_passed:
-                print(
-                    f"  [FALSE REJECT] sound case #{i} ({case.family}) rejected by AST verifier:\n"
-                    f"{(out_ast + err_ast).strip()}\n--- SOURCE ---\n{case.source}",
-                    file=sys.stderr,
-                )
-                continue
-
-            # Oracle 2: Exact 2's-Complement MIR CFG Verifier (`--mir-verify`)
-            rc_mir_v, out_mir_v, err_mir_v = run_cmd(
-                [str(taut_bin), "check", "--mir-verify", str(fpath)], env
-            )
-            if rc_mir_v != 0:
-                ast_mir_div += 1
-                print(
-                    f"  [AST-MIR DIVERGENCE] case #{i} ({case.family}) passed AST but FAILED --mir-verify:\n"
-                    f"{(out_mir_v + err_mir_v).strip()}",
-                    file=sys.stderr,
-                )
-                continue
-
-            # Oracle 3: MIR Reference Evaluator (when supported by MIR eval subset)
-            mir_val: str | None = None
-            if case.supports_mir_eval:
-                rc_mir, out_mir, err_mir = run_cmd([str(taut_bin), "run", "--backend", "mir", str(fpath)], env)
-                if rc_mir != 0:
-                    backend_mismatches += 1
-                    print(
-                        f"  [MIR EVAL FAIL] case #{i} ({case.family}): rc={rc_mir}\n{(out_mir + err_mir).strip()}",
-                        file=sys.stderr,
-                    )
-                    continue
-                mir_val = extract_first_int_line(out_mir)
-
-            # Oracle 4: Cranelift JIT + Perceus live_objects=0
-            rc_jit, out_jit, err_jit = run_cmd([str(taut_bin), "run", "--backend", "jit", str(fpath)], env)
-            if rc_jit != 0:
-                backend_mismatches += 1
-                print(
-                    f"  [JIT FAIL] case #{i} ({case.family}): rc={rc_jit}\n{(out_jit + err_jit).strip()}",
-                    file=sys.stderr,
-                )
-                continue
-            jit_val = extract_first_int_line(out_jit)
-            if not jit_val:
-                backend_mismatches += 1
-                print(
-                    f"  [JIT MISSING CHECKSUM] case #{i} ({case.family}): out={out_jit!r}",
-                    file=sys.stderr,
-                )
-                continue
-            if mir_val is not None and jit_val != mir_val:
-                backend_mismatches += 1
-                print(
-                    f"  [5-WAY MISMATCH] case #{i} ({case.family}): MIR=`{mir_val}` != JIT=`{jit_val}`",
-                    file=sys.stderr,
-                )
-                continue
-            ref_val = mir_val if mir_val is not None else jit_val
-            m_live = LIVE_OBJ_RE.search(out_jit + "\n" + err_jit)
-            if m_live and int(m_live.group(1)) != 0:
-                rc_leaks += 1
-                print(
-                    f"  [JIT PERCEUS LEAK] case #{i} ({case.family}): live_objects={m_live.group(1)}",
-                    file=sys.stderr,
-                )
-                continue
-
-            # Oracle 5: LLVM AOT -O0 & -O2 + AOT Perceus leak test (`taut test --backend aot`)
-            if not args.skip_aot:
-                aot_ok = True
-                for opt in ("O0", "O2"):
-                    exe = tdir / f"deep_{i}_{opt}"
-                    if os.name == "nt":
-                        exe = exe.with_suffix(".exe")
-                    rc_b, out_b, err_b = run_cmd(
-                        [str(taut_bin), "build", "--backend", "llvm", "--opt", opt, "-o", str(exe), str(fpath)], env
-                    )
-                    if rc_b != 0:
-                        backend_mismatches += 1
-                        aot_ok = False
-                        print(
-                            f"  [AOT-{opt} BUILD FAIL] case #{i} ({case.family}):\n{(out_b + err_b).strip()}",
-                            file=sys.stderr,
-                        )
-                        break
-                    rc_e, out_e, err_e = run_cmd([str(exe)], env)
-                    if rc_e != 0:
-                        backend_mismatches += 1
-                        aot_ok = False
-                        print(
-                            f"  [AOT-{opt} RUN FAIL] case #{i} ({case.family}): rc={rc_e}\n{(out_e + err_e).strip()}",
-                            file=sys.stderr,
-                        )
-                        break
-                    aot_val = extract_first_int_line(out_e)
-                    if aot_val != ref_val:
-                        backend_mismatches += 1
-                        aot_ok = False
-                        print(
-                            f"  [5-WAY MISMATCH] case #{i} ({case.family}): REF=`{ref_val}` != AOT-{opt}=`{aot_val}`",
-                            file=sys.stderr,
-                        )
-                        break
-                if not aot_ok:
-                    continue
-
-                # Also verify Perceus `live_objects == 0` on AOT via `taut test --backend aot`
-                rc_t, out_t, err_t = run_cmd([str(taut_bin), "test", "--backend", "aot", str(fpath)], env)
-                if rc_t != 0:
-                    rc_leaks += 1
-                    print(
-                        f"  [AOT TEST/LEAK FAIL] case #{i} ({case.family}):\n{(out_t + err_t).strip()}",
-                        file=sys.stderr,
-                    )
-                    continue
-                aot_checked += 1
-
-            # Oracle 6 (optional `--with-kova`): Kova Native AOT `-O2` differential leg
-            if args.with_kova:
-                kexe = tdir / f"deep_{i}_kova_O2"
-                if os.name == "nt":
-                    kexe = kexe.with_suffix(".exe")
-                rc_kb, out_kb, err_kb = run_cmd(
-                    [str(taut_bin), "build", "--backend", "kova", "--opt", "O2", "-o", str(kexe), str(fpath)],
-                    env,
-                )
-                if rc_kb != 0:
-                    backend_mismatches += 1
-                    print(
-                        f"  [KOVA-O2 BUILD FAIL] case #{i} ({case.family}):\n{(out_kb + err_kb).strip()}",
-                        file=sys.stderr,
-                    )
-                    continue
-                rc_ke, out_ke, err_ke = run_cmd([str(kexe)], env)
-                if rc_ke != 0:
-                    backend_mismatches += 1
-                    print(
-                        f"  [KOVA-O2 RUN FAIL] case #{i} ({case.family}): rc={rc_ke}\n{(out_ke + err_ke).strip()}",
-                        file=sys.stderr,
-                    )
-                    continue
-                kova_val = extract_first_int_line(out_ke)
-                if kova_val != ref_val:
-                    backend_mismatches += 1
-                    print(
-                        f"  [6-WAY MISMATCH] case #{i} ({case.family}): REF=`{ref_val}` != KOVA-O2=`{kova_val}`",
-                        file=sys.stderr,
-                    )
-                    continue
-                kova_checked += 1
-
-            sound_pass += 1
+    for o in outcomes:
+        for err_msg in o.errors:
+            print(err_msg, file=sys.stderr)
+        sound_total += o.sound_total
+        sound_pass += o.sound_pass
+        fault_total += o.fault_total
+        fault_killed += o.fault_killed
+        wrong_true += o.wrong_true
+        ast_mir_div += o.ast_mir_div
+        backend_mismatches += o.backend_mismatches
+        rc_leaks += o.rc_leaks
+        aot_checked += o.aot_checked
+        kova_checked += o.kova_checked
 
     kova_part = f" | kova_O2={kova_checked}/{sound_total}" if args.with_kova else ""
     print(

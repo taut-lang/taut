@@ -231,6 +231,26 @@ impl CheckerCtx {
                                 sub_rows.push(nr);
                             }
                         }
+                        Pattern::Record { name, fields, .. } => {
+                            let short = name.rsplit('.').next().unwrap_or(name);
+                            if short == cname
+                                && let Some((_, vd, _)) =
+                                    self.resolve_enum_variant_in_pattern(&head_ty, name)
+                                && vd.fields.len() == arity
+                            {
+                                let mut nr = Vec::with_capacity(arity + row.len().saturating_sub(1));
+                                for fd in &vd.fields {
+                                    if let Some((_, fp)) = fields.iter().find(|(k, _)| k == &fd.name)
+                                    {
+                                        nr.push(fp.clone());
+                                    } else {
+                                        nr.push(wild.clone());
+                                    }
+                                }
+                                nr.extend(row[1..].iter().cloned());
+                                sub_rows.push(nr);
+                            }
+                        }
                         Pattern::Ident(s, _) if s == &cname => {
                             let mut nr = vec![wild.clone(); arity];
                             nr.extend(row[1..].iter().cloned());
@@ -428,8 +448,9 @@ impl CheckerCtx {
         let is_known_enum_var = self.defs.enum_variants.contains_key(name)
             || self.defs.enum_variants.contains_key(short);
 
+        let is_dot_shorthand = name.starts_with('.');
         let Some((enum_tname, ctors)) = self.enum_constructors_for_type(&base) else {
-            if has_payload || is_builtin || is_known_enum_var {
+            if has_payload || is_builtin || is_known_enum_var || is_dot_shorthand {
                 let mut notes = Vec::new();
                 if matches!(short, "Ok" | "Err") {
                     notes.push(format!(
@@ -458,7 +479,9 @@ impl CheckerCtx {
         };
 
         // Check explicit enum qualifier mismatch (e.g. `OtherEnum.Var`, `Result.Ok` on `Option`).
-        if let Some((pfx, _)) = name.rsplit_once('.') {
+        if let Some((pfx, _)) = name.rsplit_once('.')
+            && !pfx.is_empty()
+        {
             let qual = pfx.rsplit('.').next().unwrap_or(pfx);
             let unmangled_scrut = strip_pkg_prefix(&enum_tname);
             let unmangled_qual = strip_pkg_prefix(qual);
@@ -491,7 +514,7 @@ impl CheckerCtx {
         }
 
         let Some((_, payload_tys)) = ctors.iter().find(|(cn, _)| cn == short) else {
-            if has_payload || is_builtin || is_known_enum_var {
+            if has_payload || is_builtin || is_known_enum_var || is_dot_shorthand {
                 self.acc.diagnostics.push(Diagnostic {
                     code: "E0205".into(),
                     message: format!(
@@ -610,6 +633,9 @@ impl CheckerCtx {
                 self.validate_variant_pattern(ty, name, false, Some(patterns.as_slice()), *span);
             }
             Pattern::Record { name, fields, has_rest, span } => {
+                if self.validate_enum_variant_record_pattern(ty, name, fields, *has_rest, *span) {
+                    return;
+                }
                 let rec_lookup = if self.defs.records.contains_key(name) {
                     Some(name.clone())
                 } else {

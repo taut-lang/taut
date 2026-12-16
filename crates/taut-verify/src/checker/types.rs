@@ -462,6 +462,11 @@ impl CheckerCtx {
             ExprKind::CStr(_) => generic_ty("Ptr", vec![named_ty("UInt8")]),
             ExprKind::ByteStr(_) => generic_ty("Span", vec![named_ty("UInt8")]),
             ExprKind::Ident(s) => {
+                if s.starts_with('.') {
+                    return self
+                        .infer_dot_variant_expr_type(expr, expected, var_types)
+                        .unwrap_or_else(|| named_ty("Any"));
+                }
                 if s == "None" {
                     return generic_ty("Option", vec![named_ty("Any")]);
                 }
@@ -605,6 +610,42 @@ impl CheckerCtx {
     ) -> TypeExpr {
         match &expr.kind {
             ExprKind::RecordLit { name, fields, .. } => {
+                if name.starts_with('.') {
+                    return self
+                        .infer_dot_variant_expr_type(expr, expected, var_types)
+                        .unwrap_or_else(|| named_ty("Any"));
+                }
+                if let Some((ed, vd, eargs)) =
+                    self.resolve_enum_variant_for_lit(name, expected, expr.span)
+                {
+                    if !ed.type_params.is_empty() {
+                        let mut subst = BTreeMap::new();
+                        for (tp, ta) in ed.type_params.iter().zip(eargs.iter()) {
+                            if ta.display_name() != "Any" {
+                                subst.insert(tp.clone(), ta.clone());
+                            }
+                        }
+                        for (fname, fval) in fields {
+                            if let Some(fd) = vd.fields.iter().find(|f| f.name == *fname) {
+                                let aty = self.infer_expr_type(fval, var_types);
+                                self.unify_type_pattern(&fd.ty, &aty, &ed.type_params, &mut subst);
+                            }
+                        }
+                        let targs: Vec<TypeExpr> = ed
+                            .type_params
+                            .iter()
+                            .map(|tp| {
+                                subst
+                                    .get(tp)
+                                    .cloned()
+                                    .or_else(|| ed.type_param_defaults.get(tp).cloned())
+                                    .unwrap_or_else(|| named_ty("Any"))
+                            })
+                            .collect();
+                        return generic_ty(&ed.name, targs);
+                    }
+                    return named_ty(&ed.name);
+                }
                 if let Some(rec) = self.defs.records.get(name) {
                     if !rec.type_params.is_empty() {
                         let mut subst = BTreeMap::new();
@@ -1250,6 +1291,14 @@ impl CheckerCtx {
                     if fname == "reveal" {
                         return named_ty("Unit");
                     }
+                    if fname == "__opt_chain_wrap" {
+                        return self.infer_opt_chain_wrap_type(args, var_types);
+                    }
+                    if fname.starts_with('.') {
+                        return self
+                            .infer_dot_variant_expr_type(expr, expected, var_types)
+                            .unwrap_or_else(|| named_ty("Any"));
+                    }
                     if fname == "Ok" && args.len() == 1 && !self.defs.all_fns.contains_key(fname) {
                         let exp_ok = match expected.map(|t| self.resolve_base_type(t)) {
                             Some(TypeExpr::Named { name, args: ea, .. })
@@ -1858,6 +1907,30 @@ impl CheckerCtx {
                 }
             }
             Pattern::Record { name, fields, .. } => {
+                if let Some((ed, vd, scrut_args)) =
+                    self.resolve_enum_variant_in_pattern(&base, name)
+                {
+                    let mut subst = BTreeMap::new();
+                    for (tp, arg) in ed.type_params.iter().zip(scrut_args.iter()) {
+                        subst.insert(tp.clone(), arg.clone());
+                    }
+                    for (fname, sp) in fields {
+                        let fty = vd
+                            .fields
+                            .iter()
+                            .find(|f| f.name == *fname)
+                            .map(|f| {
+                                if subst.is_empty() {
+                                    f.ty.clone()
+                                } else {
+                                    subst_type_expr(&f.ty, &subst)
+                                }
+                            })
+                            .unwrap_or_else(|| named_ty("Any"));
+                        self.bind_pattern_types(&fty, sp, arm_vars);
+                    }
+                    return;
+                }
                 let leaf = name.rsplit('.').next().unwrap_or(name);
                 let rec_decl = self
                     .defs.records

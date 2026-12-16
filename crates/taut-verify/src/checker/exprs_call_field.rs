@@ -27,7 +27,16 @@ impl CheckerCtx {
                         if let Some(vi) =
                             self.defs.enum_variants.get(&format!("{}.{}", ename, field)).cloned()
                         {
-                            self.check_variant_ctor_args(&format!("{}.{}", ename, field), &vi, args, var_types, expr.span);
+                            self.check_variant_ctor_args(
+                                &format!("{}.{}", ename, field),
+                                &vi,
+                                args,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                var_types,
+                                expr.span,
+                            );
                         }
                     }
                 } else if let ExprKind::GenericInst { expr: inner, type_args } = &target.kind {

@@ -346,6 +346,14 @@ impl CheckerCtx {
                     a.value.span,
                 );
             }
+            self.apply_expected_type_to_dot_variants(
+                &a.value,
+                Some(&eff_pty),
+                env,
+                smt_int_vars,
+                smt_premises,
+                var_types,
+            );
             let actual_ty = self.infer_expr_type_expected(&a.value, Some(&eff_pty), var_types);
             if let Some(ap) = extract_access_path(&a.value) {
                 if p.is_inout {
@@ -775,6 +783,14 @@ impl CheckerCtx {
                     a.value.span,
                 );
             }
+            self.apply_expected_type_to_dot_variants(
+                &a.value,
+                Some(&expected_pty),
+                env,
+                smt_int_vars,
+                smt_premises,
+                var_types,
+            );
             let actual_ty = self.infer_expr_type_expected(&a.value, Some(&expected_pty), var_types);
             if let TypeExpr::Dyn { interface, .. } = &expected_pty {
                 if !self.type_implements(&actual_ty, interface) {
@@ -1130,8 +1146,16 @@ impl CheckerCtx {
                     a.value.span,
                 );
             }
+            self.apply_expected_type_to_dot_variants(
+                &a.value,
+                Some(ep),
+                env,
+                smt_int_vars,
+                smt_premises,
+                var_types,
+            );
             let actual = self.infer_expr_type_expected(&a.value, Some(ep), var_types);
-            if !self.types_compatible(ep, &actual) {
+            if !self.is_reported_dot_variant_expr(&a.value) && !self.types_compatible(ep, &actual) {
                 self.acc.diagnostics.push(Diagnostic {
                     code: "E0205".into(),
                     message: format!(
@@ -1159,14 +1183,43 @@ impl CheckerCtx {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_variant_ctor_args(
         &mut self,
         label: &str,
         vi: &VariantInfo,
         args: &[CallArg],
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
         var_types: &BTreeMap<String, TypeExpr>,
         span: Span,
     ) {
+        let short_v = label.rsplit('.').next().unwrap_or(label);
+        let ed_vd = self.defs.enums.get(&vi.enum_name).and_then(|ed| {
+            ed.variants
+                .iter()
+                .find(|v| v.name == short_v)
+                .map(|vd| (ed.clone(), vd.clone()))
+        });
+        if let Some((ref ed, ref vd)) = ed_vd
+            && vd.is_named_fields()
+            && !vd.fields.is_empty()
+        {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0204".into(),
+                message: format!(
+                    "enum variant `{}.{}` has named fields; construct it with `{} {{ ... }}`",
+                    strip_pkg_prefix(&ed.name),
+                    vd.name,
+                    label
+                ),
+                span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
         if args.len() != vi.payload_tys.len() {
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0202".into(),
@@ -1213,14 +1266,25 @@ impl CheckerCtx {
                 }
             }
         }
-        for (pty, a) in vi.payload_tys.iter().zip(args.iter()) {
+        let mut field_exprs: Vec<(String, TypeExpr, Expr)> = Vec::new();
+        for (idx, (pty, a)) in vi.payload_tys.iter().zip(args.iter()).enumerate() {
             let expected = if esubst.is_empty() {
                 pty.clone()
             } else {
                 subst_type_expr(pty, &esubst)
             };
-            let actual_ty = self.infer_expr_type(&a.value, var_types);
-            if !self.types_compatible(&expected, &actual_ty) {
+            self.apply_expected_type_to_dot_variants(
+                &a.value,
+                Some(&expected),
+                env,
+                smt_int_vars,
+                smt_premises,
+                var_types,
+            );
+            let actual_ty = self.infer_enum_payload_arg_type(&a.value, &expected, var_types);
+            if !self.is_reported_dot_variant_expr(&a.value)
+                && !self.types_compatible(&expected, &actual_ty)
+            {
                 self.acc.diagnostics.push(Diagnostic {
                     code: "E0205".into(),
                     message: format!(
@@ -1234,6 +1298,35 @@ impl CheckerCtx {
                     counterexample: BTreeMap::new(),
                 });
             }
+            self.check_expr_satisfies_type(
+                &a.value,
+                &expected,
+                env,
+                smt_int_vars,
+                smt_premises,
+                var_types,
+                &format!("variant `{}` payload #{}", label, idx + 1),
+                a.value.span,
+            );
+            if let Some((_, ref vd)) = ed_vd
+                && let Some(fd) = vd.fields.get(idx)
+            {
+                field_exprs.push((fd.name.clone(), expected, a.value.clone()));
+            }
+        }
+        if let Some((ed, vd)) = ed_vd
+            && field_exprs.len() == vd.fields.len()
+        {
+            self.check_variant_where_obligation(
+                &ed,
+                &vd,
+                &field_exprs,
+                env,
+                smt_int_vars,
+                smt_premises,
+                var_types,
+                span,
+            );
         }
     }
 
