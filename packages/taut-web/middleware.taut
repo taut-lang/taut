@@ -5,8 +5,8 @@ import std.sync
 import std.text
 import std.time
 
-pub type Handler = fn(Context) http.HttpResponse
-pub type Middleware = fn(Context, fn(Context) http.HttpResponse) http.HttpResponse
+pub alias Handler = fn(Context) http.HttpResponse
+pub alias Middleware = fn(Context, fn(Context) http.HttpResponse) http.HttpResponse
 
 pub pure fn cors_middleware(origin Text) Middleware {
     |ctx, next| {

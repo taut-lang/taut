@@ -152,6 +152,28 @@ fn take_leading_word(s: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// Returns `true` when `s` starts with a contextual `alias <Ident>[...] = ...` declaration header
+/// (requires an identifier followed by `=` or `[` so assignments like `alias = 1` are never matched).
+fn is_alias_decl_head(s: &str) -> bool {
+    let Some(rest) = s
+        .strip_prefix("alias ")
+        .or_else(|| s.strip_prefix("alias\t"))
+    else {
+        return false;
+    };
+    let rest = rest.trim_start();
+    let bytes = rest.as_bytes();
+    if bytes.is_empty() || !(bytes[0].is_ascii_alphabetic() || bytes[0] == b'_') {
+        return false;
+    }
+    let mut i = 1usize;
+    while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+        i += 1;
+    }
+    let after = rest[i..].trim_start();
+    after.starts_with('=') || after.starts_with('[')
+}
+
 fn is_decl_head(s: &str, has_extern: bool) -> bool {
     s.starts_with("fn ")
         || s.starts_with("fn[")
@@ -163,6 +185,7 @@ fn is_decl_head(s: &str, has_extern: bool) -> bool {
         || s.starts_with("impl ")
         || s.starts_with("impl[")
         || s.starts_with("type ")
+        || is_alias_decl_head(s)
         || s.starts_with("const ")
         || s.starts_with("var ")
         || s.starts_with("static ")
@@ -182,6 +205,7 @@ fn is_hoistable_item_decl_head(s: &str) -> bool {
         || s.starts_with("impl ")
         || s.starts_with("impl[")
         || s.starts_with("type ")
+        || is_alias_decl_head(s)
 }
 
 /// Hoists leading inline `@attr` annotations onto their own lines above
@@ -514,6 +538,7 @@ fn starts_clause_bearing_header(trimmed: &str) -> bool {
         || s.starts_with("while ")
         || s.starts_with("for ")
         || s.starts_with("type ")
+        || is_alias_decl_head(s)
 }
 
 fn is_header_clause_line(trimmed: &str) -> bool {

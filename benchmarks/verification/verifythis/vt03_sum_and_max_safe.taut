@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port of VSTTE 2010 Sum & Max (`sum <= len(xs) * max`).
 // License: MIT
 
-pub type SmallElem = Int where 0 <= self && self <= 100000
+pub alias SmallElem = Int where 0 <= self && self <= 100000
 
 pub pure fn sum_and_max(xs List[SmallElem]) (Int, Int)
     requires len(xs) <= 10000

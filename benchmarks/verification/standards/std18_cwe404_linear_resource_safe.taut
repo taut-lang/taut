@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of CWE-404 (resource leak) & CWE-415 (double-free) prevention via linear types.
 // License: MIT
 
-pub type TxnErrCode = Int where self == 1 || self == 2
+pub alias TxnErrCode = Int where self == 1 || self == 2
 
 pub const ERR_WRITE_FAILED TxnErrCode = 1
 pub const ERR_VALIDATION_FAILED TxnErrCode = 2

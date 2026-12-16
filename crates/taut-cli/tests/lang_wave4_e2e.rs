@@ -312,11 +312,9 @@ fn wave4_d64a_distinct_auto_try_from_check_and_run() {
     fs::write(
         &src_file,
         r#"
-@distinct
 @derive(Eq)
 pub type Port = Int where self >= 1 && self <= 65535
 
-@distinct
 @derive(Eq)
 pub type CustomByte = Int where self >= 0 && self <= 255
 

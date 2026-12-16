@@ -550,7 +550,7 @@ POSITIVE_CONFORMANCE_CASES = [
     },
     {
         "name": "refined_positive",
-        "taut_src": """type Pos = Int where self > 0
+        "taut_src": """alias Pos = Int where self > 0
 
 pure fn make_pos() Pos {
     let x = 5
@@ -701,7 +701,7 @@ pub fn main() Int {
     },
     {
         "name": "reject_refinement_violation",
-        "taut_src": """type Pos = Int where self > 0
+        "taut_src": """alias Pos = Int where self > 0
 
 pub pure fn bad_pos() Pos {
     -3

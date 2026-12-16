@@ -10,32 +10,32 @@ Taut provides four zero-GC data-modeling tools. Pick the lightest one that enfor
 
 | Construct | Nominal Isolation | Runtime Representation | Typical Use Cases |
 |---|---|---|---|
-| **Refined alias** (`type Reg5 = Int where self >= 0 && self <= 31`) | Transparent (`Reg5` interoperates with `Int`) | Identical to `Base` | Domain ranges, bit widths, validated indices shared across arithmetic helpers |
-| **Distinct type** (`@distinct pub type BlockId = Int32 where self >= 0`, `D-54`) | **Strict** (0 implicit conversions; `BlockId` != `Int32` != `VRegId`) | **Identical to `Base`** (0 bytes overhead, flat 4B `List[BlockId]`) | Compiler IR IDs, opaque FFI pointers (`PyObjPtr`, `GoMutexPtr`), units, aligned offsets |
+| **Refined alias** (`alias Reg5 = Int where self >= 0 && self <= 31`) | Transparent (`Reg5` interoperates with `Int`) | Identical to `Base` | Domain ranges, bit widths, validated indices shared across arithmetic helpers |
+| **Nominal distinct type** (`pub type BlockId = Int32 where self >= 0`, `D-54`) | **Strict** (0 implicit conversions; `BlockId` != `Int32` != `VRegId`) | **Identical to `Base`** (0 bytes overhead, flat 4B `List[BlockId]`) | Compiler IR IDs, opaque FFI pointers (`PyObjPtr`, `GoMutexPtr`), units, aligned offsets |
 | **Invariant record** (`record Ring { ... } where ...`) | Nominal composite | Flat POD or Perceus record | Multi-field state with conservation laws (`head <= cap`, `avail + reserved == total`) |
 | **Linear record** (`@linear pub record MappedFile { ... }`) | Nominal + exact-once (`E0821`) | Flat POD / handle | OS descriptors, `mmap` regions, `ScratchArena`, `AllocScope`, W^X code memory |
 
 ---
 
-## 2. Nominal Zero-Cost IDs & Typed Raw Pointers (`@distinct`, `D-54`)
+## 2. Nominal Zero-Cost IDs & Typed Raw Pointers (`type`, `D-54`)
 
 ### 2.1 Preventing Index & Pointer Mixups with Zero Overhead
 
-Never pass raw `Int32` IDs or untyped `MutPtr[UInt8]` handles across subsystem boundaries. Wrap them in `@distinct` types with explicit `@derive(...)`:
+Never pass raw `Int32` IDs or untyped `MutPtr[UInt8]` handles across subsystem boundaries. Wrap them in nominal `type` declarations (distinct by default) with explicit `@derive(...)`:
 
 ```taut
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type BlockId = Int32 where self >= -1
 
 pub const NO_BLOCK BlockId = BlockId.from(-1)
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ValidBlockId = Int32 where self >= 0
 
-@distinct @derive(Eq)
+@derive(Eq)
 pub type PyObjPtr = MutPtr[UInt8]
 
-@distinct @derive(Eq)
+@derive(Eq)
 pub type GoMutexPtr = MutPtr[UInt8]
 ```
 
@@ -46,7 +46,7 @@ Key guarantees:
   - `bb.raw()` returns `Int32` **with `bb.raw() >= 0` preserved in L0/L1**, eliding bounds checks in `blocks[bb.raw()]`.
 - **100% zero-cost runtime erasure**:
   - `List[BlockId]` packs into a contiguous **4 bytes/element** flat `Int32` buffer in Kova (`TAG_LIST_FLAT_I32`), with zero heap boxing.
-  - `@distinct` types over scalars or `Ptr`/`MutPtr` work directly in `@static_global var` (`E0825`), `@ffi.export` / `extern "C"`, and `@mem.no_cow` (classified non-RC).
+  - Nominal `type` wrappers over scalars or `Ptr`/`MutPtr` work directly in `@static_global var` (`E0825`), `@ffi.export` / `extern "C"`, and `@mem.no_cow` (classified non-RC).
   - Exports cleanly to `--export-lean4` with `0 sorry`.
 
 ### 2.2 Phantom Generic IDs & Closed Refinement Arithmetic
@@ -54,7 +54,7 @@ Key guarantees:
 Use phantom type parameters to keep arena indices for different IR tables strictly distinct without defining separate helper boilerplate:
 
 ```taut
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type Id[T] = Int32 where self >= 0
 
 pub record ExprNode { op Int32 }
@@ -68,11 +68,11 @@ Opt into closed arithmetic with `@derive(Add)` / `@derive(Sub)` **only** when yo
 
 ```taut
 // PASS: `a >= 0 && a % 8 == 0` and `b >= 0 && b % 8 == 0` implies `(a + b) >= 0 && (a + b) % 8 == 0`
-@distinct @derive(Eq, Ord, Hash, Add)
+@derive(Eq, Ord, Hash, Add)
 pub type Aligned8 = Int where self >= 0 && self % 8 == 0
 
 // COMPILE ERROR (E0412): sum of two odd integers is even, not odd!
-// @distinct @derive(Add)
+// @derive(Add)
 // pub type Odd = Int where self % 2 == 1
 ```
 
@@ -119,7 +119,7 @@ Never hardcode C struct sizes or field byte offsets by hand. Derive them once at
 ```taut
 import std.ffi
 
-@distinct @derive(Eq)
+@derive(Eq)
 pub type PyTypePtr = MutPtr[UInt8]
 
 @ffi.repr(C)

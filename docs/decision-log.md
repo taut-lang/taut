@@ -454,6 +454,20 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
    - Defensive runtime branches checking conditions already guaranteed `true` or `false` solely by a variable's `@distinct` or `type ... where` invariant (e.g., `if p.raw() < 0` on `@distinct type Port = Int where self >= 0 && self <= 65535`) indicate redundant boilerplate.
    - **Decision**: Evaluate branch conditions in an isolated environment seeded ONLY from `@distinct`/`type ... where` invariants (strictly excluding `requires` preconditions) versus a base-type-only environment, emitting non-fatal warning `W0451` (exit `0`, suppressible via `@allow(redundant_check)`) and recording `VerifiedHir.const_if_conds` so `taut-mir` folds the dead check at zero runtime cost. Conditions implied only by `requires`, generics, `comptime`, `unsafe`, `@ffi.export`, `extern "C"`, `ghost`/`assert`, `@verify.model_check`, and `@test` stay 100% silent.
 
+---
+
+## 2026-12-16 · Default-Nominal `type`, Contextual `alias`, Transitional `W0452`, and Opt-In `--warn-redundant-checks` (`W0451`)
+
+### Context & Rationale
+1. **Default-Nominal `type` + Contextual `alias` (0 New Lexer Hard Keywords, Locking `D-01` at 35)**:
+   - Requiring `@distinct` on every nominal handle/ID type (`@distinct pub type Fd = Int where self >= 0`) made safe nominal modeling verbose while making unsafe transparent aliasing the shortest path (`pub type UserId = Int`).
+   - **Decision**: Make `type Name[T...] = Base [where ...]` **nominal distinct by default** (`TypeAliasDecl { is_distinct: true, .. }`, identical zero-cost Pass 4.4 erasure, `.from()`/`.try_from()`/`.raw()`, and `@derive(...)` rules as former `@distinct type`) and introduce **contextual `alias Name[T...] = Target [where ...]`** (`is_distinct: false`) parsed strictly at item position before `<Ident>` + `=`/`[`, keeping `alias` a 100% ordinary identifier everywhere else (`let alias = 1`, `fn alias(...)`, fields, variants, import aliases).
+   - **Transitional Migration Path**: `@distinct type Foo = ...` remains accepted as nominal distinct with non-fatal warning **`W0452`** (suppressible via `@allow(redundant_distinct)`), while `@distinct alias Foo = ...` fails closed with **`E0216`**. `taut fmt` formats `alias` cleanly (including `@attr` hoisting) without stripping `@distinct` yet so downstream ecosystem repos pass `taut fmt --check` before their convergence PRs. `api/taut0.6.txt` remains 100% backwards-compatible (`pub alias` extracts as `type`, `pub type` extracts as `distinct type`).
+2. **Make `W0451` Opt-In via `taut check --warn-redundant-checks` (Default OFF, Dead-Branch Folding Stays ON)**:
+   - Everyday defensive checks can carry intentional business clarity even when already implied by a `where` refinement.
+   - **Decision**: Keep zero-cost MIR dead-branch folding (`VerifiedHir.const_if_conds`) active automatically in all modes, cache `W0451` internally across `.tautmeta` and disk caches, and gate surfacing `W0451` behind `CheckConfig.warn_redundant_checks` / `taut check --warn-redundant-checks` (default `false`), still honoring `@allow(redundant_check)` and all exemptions when enabled. `W0452` stays enabled by default.
+
+
 
 
 

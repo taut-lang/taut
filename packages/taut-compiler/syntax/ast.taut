@@ -74,39 +74,30 @@ pub pure fn span_merge_end(a_end Int, b_end Int) Int
 // Nominal @distinct IDs (0 bytes runtime overhead, zero cross-domain confusion)
 // ============================================================================
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type NodeId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type SpanStart = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type SpanEnd = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type TokIdx = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type ExprId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type StmtId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type TypeId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type DeclId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type PatId = Int where self >= 0
 
@@ -669,6 +660,7 @@ pub record DeclNode {
     pub is_ghost    Bool
     pub is_proof    Bool
     pub is_comptime Bool
+    pub is_distinct Bool
     pub type_params List[Text]
     pub params      List[ParamNode]
     pub ret_ty      TypeId
@@ -852,6 +844,7 @@ impl DeclNode {
             is_ghost = false
             is_proof = false
             is_comptime = false
+            is_distinct = false
             type_params = []
             params = []
             ret_ty = TypeId.none()

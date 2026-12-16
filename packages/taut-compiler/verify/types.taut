@@ -119,19 +119,19 @@ pub pure fn parse_int_lit(raw Text) Option[Int] {
 // 1. Zero-Cost Nominal `@distinct` Semantic IDs (`D-54`)
 // ============================================================================
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type TypeId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type SymId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type ScopeId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type ObligId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type GateId = Int where self >= 0
 
 // ============================================================================

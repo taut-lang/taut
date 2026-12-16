@@ -520,7 +520,7 @@ pub fn implies_exact(flag Bool, x Int) Int
 
         // P2-1: Refined type aliases on parameters AND return types (Positive = Int where self > 0)
         let p2_1_src = r#"
-pub type Positive = Int where self > 0
+pub alias Positive = Int where self > 0
 
 pub fn id_pos_ensures(x Positive) Int
     ensures result > 0
@@ -558,7 +558,7 @@ pub fn bad_ret_pos(x Int) Positive {
         //    Renaming an unrelated parameter `FLOOR` <-> `limit` MUST yield the exact same outcome!
         let alias_alpha_src = r#"
 pub const FLOOR Int = 0
-pub type Positive = Int where self > FLOOR
+pub alias Positive = Int where self > FLOOR
 
 pub fn param_capture_shadow(x Positive, FLOOR Int) Int
     ensures result > FLOOR
@@ -637,7 +637,7 @@ pub fn ret_alias_ok_renamed(x Int, limit Int) Positive
         // 2. Unified 64-bit two's-complement Int arithmetic across body, `requires`, `ensures`,
         //    and type-alias refinement predicates (same expression `x + 1` in all 4 positions!):
         let unified_i64_src = r#"
-pub type NotMax = Int where self + 1 > self
+pub alias NotMax = Int where self + 1 > self
 
 pub fn body_and_ensures_wrap_eq(x Int) Int
     ensures result == x + 1
@@ -1460,7 +1460,7 @@ pub fn countdown_mutating_cond(n Int) Int
     #[test]
     fn mir_verify_round15_nested_loop_spec_discovery_and_spec_div_fault_confirmation() {
         let src = r#"
-pub type BadDiv = Int where 1 / self > 0
+pub alias BadDiv = Int where 1 / self > 0
 
 pub fn plain_helper(x Int) Int {
     x + 1

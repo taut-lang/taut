@@ -280,6 +280,9 @@ impl ComptimeContext {
                 return true;
             }
             if let Some(ta) = self.aliases.get(name) {
+                if ta.is_distinct {
+                    return ta.has_distinct_derive(iface);
+                }
                 return self.type_implements(&ta.base, iface);
             }
         }
@@ -562,9 +565,21 @@ impl ComptimeContext {
                     en.type_params.iter().map(|t| CtVal::Text(t.clone())).collect(),
                     en.span,
                 )
+            } else if let Some(ta) = self.aliases.get(&tname) {
+                (
+                    &ta.attrs,
+                    ta.predicate
+                        .iter()
+                        .map(|w| CtVal::Text(format_expr_src(w)))
+                        .collect(),
+                    ta.type_params.iter().map(|t| CtVal::Text(t.clone())).collect(),
+                    ta.span,
+                )
             } else {
                 (&[], Vec::new(), Vec::new(), Span::default())
             };
+        let is_distinct_type = self.aliases.get(&tname).is_some_and(|ta| ta.is_distinct);
+        m.insert("is_distinct".into(), CtVal::Bool(is_distinct_type));
         m.insert("span".into(), Self::span_info_val(decl_span));
         let type_attrs: Vec<CtVal> = type_attrs_slice
             .iter()

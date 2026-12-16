@@ -301,7 +301,7 @@ pub pure fn branch_local_let_clamp(load Int, n Int) Int
 #[test]
 fn part_c_arm64_encoder_baseline_and_mutations_refuted_with_concrete_qfbv_counterexamples() {
     let baseline = r#"
-pub type Reg = Int where 0 <= self && self <= 31
+pub alias Reg = Int where 0 <= self && self <= 31
 
 pub pure fn a64_sub_reg(is64 Bool, set_flags Bool, rd Reg, rn Reg, rm Reg) UInt32
     ensures (((result as Int) >> 31) & 1) == (is64 as Int)
@@ -379,7 +379,7 @@ pub pure fn a64_sub_reg(is64 Bool, set_flags Bool, rd Reg, rn Reg, rm Reg) UInt3
 #[test]
 fn part_c_pure_boolean_predicate_helper_verifies_and_refutes_identically_to_inline() {
     let src = r#"
-pub type Reg = Int where 0 <= self && self <= 31
+pub alias Reg = Int where 0 <= self && self <= 31
 
 pure fn reg_form(w UInt32, wide Bool, flags Bool, rd Reg, rn Reg, rm Reg) Bool {
     (((w as Int) >> 31) & 1) == (wide as Int) &&
@@ -448,7 +448,7 @@ pub pure fn a64_sub_reg(is64 Bool, set_flags Bool, rd Reg, rn Reg, rm Reg) UInt3
 
 #[test]
 fn part_c_comptime_text_macro_preserves_call_site_span_not_line_1() {
-    let src = r#"pub type Reg = Int where 0 <= self && self <= 31
+    let src = r#"pub alias Reg = Int where 0 <= self && self <= 31
 
 comptime fn reg_form(types List[TypeInfo]) Text {
     """

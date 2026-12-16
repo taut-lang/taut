@@ -31,11 +31,11 @@ import std.time
 // 1. Formally Verified Domain Types & @derive DTOs
 // =========================================================================
 
-pub type OrderId    = Int where self > 0
-pub type PriceCents = Int where self >= 1 && self <= 10000000
-pub type OrderQty   = Int where self >= 1 && self <= 10000
-pub type RoleLevel  = Int where self >= 0 && self <= 3
-pub type RateCap    = Int where self >= 1 && self <= 100000
+pub alias OrderId    = Int where self > 0
+pub alias PriceCents = Int where self >= 1 && self <= 10000000
+pub alias OrderQty   = Int where self >= 1 && self <= 10000
+pub alias RoleLevel  = Int where self >= 0 && self <= 3
+pub alias RateCap    = Int where self >= 1 && self <= 100000
 
 pub const ROLE_GUEST    RoleLevel = 0
 pub const ROLE_USER     RoleLevel = 1

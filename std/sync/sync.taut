@@ -9,23 +9,23 @@ pub const ORDER_ACQ_REL Int = 3
 pub const ORDER_SEQ_CST Int = 4
 
 /// Opaque OS mutex handle, nominally distinct from channels, threads, and bare `Int`.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type MutexHandle = Int
 
 /// Opaque OS channel handle, nominally distinct from mutexes, threads, and bare `Int`.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type ChanHandle = Int
 
 /// Opaque OS thread handle, nominally distinct from mutexes, channels, and bare `Int`.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type ThreadHandle = Int
 
 /// Opaque OS condition-variable handle, nominally distinct from bare `Int`.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type CondvarHandle = Int
 
 /// Opaque raw atomic memory address handle, nominally distinct from counts and IDs.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type AtomicPtr = Int
 
 impl MutexHandle {

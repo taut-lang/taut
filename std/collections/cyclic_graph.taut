@@ -13,7 +13,7 @@
 import std.core as types
 
 /// Packed 64-bit unboxed generational node handle: upper 32 bits = odd generation, lower 32 bits = slot index.
-pub type NodeId = Int
+pub alias NodeId = Int
 
 @inline
 pub pure fn pack_node_id(slot Int, gen Int) NodeId {

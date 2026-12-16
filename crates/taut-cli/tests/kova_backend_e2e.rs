@@ -666,7 +666,7 @@ impl Calc for Times {
     pub pure fn step(self, x Int) Int { x * self.k }
 }
 
-pub type Small = Int where 1 <= self && self <= 10
+pub alias Small = Int where 1 <= self && self <= 10
 pub record Pair {
     a Small
     b Int where self > a

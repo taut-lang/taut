@@ -2,8 +2,8 @@
 // Provenance: Clean-room MIT Taut port of SEI CERT INT33-C / CWE-369 fixed-point division safety.
 // License: MIT
 
-pub type Q16 = Int where -1000000000 <= self && self <= 1000000000
-pub type NonZeroQ16 = Int where -1000000000 <= self && self <= 1000000000 && self != 0
+pub alias Q16 = Int where -1000000000 <= self && self <= 1000000000
+pub alias NonZeroQ16 = Int where -1000000000 <= self && self <= 1000000000 && self != 0
 
 // Q16.16 fixed-point division: `(a * 65536) / b`, proving zero overflow and non-zero divisor.
 pub pure fn q16_div_safe(a Q16, b NonZeroQ16) Int

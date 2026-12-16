@@ -11,19 +11,19 @@ import std.text
 // 1. Nominal `@distinct` Domain IDs & `@ffi.repr(UInt8)` Tag Enums
 // =========================================================================
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type EntityIdx = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type EnumSchemaIdx = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type FieldTag = Int where self >= 1
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type SchemaRev = Int where self >= 1
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type LockSeq = Int where self >= 1
 
 pub const EVOLVE_SCHEMA_REV Int = 1

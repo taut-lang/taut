@@ -39,7 +39,6 @@ fn def124_user_objptr_methods_no_runtime_symbol_clash() {
     let src = r#"
 import std.os.env
 
-@distinct
 pub type RawAddr = Int
 
 impl RawAddr {

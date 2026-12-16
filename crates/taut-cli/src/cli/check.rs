@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use taut_syntax::Item;
 use taut_verify::{
-    ProofTier, check_program_for_cli, export_kernel_proof_bundle_with_witnesses,
+    ProofTier, export_kernel_proof_bundle_with_witnesses,
     export_program_quint_specs, export_program_tla_specs, export_quint_specs, export_tla_specs,
     run_all_protocol_checks,
 };
@@ -50,6 +50,7 @@ fn cmd_check_with_artifact_tracker(
         || std::env::var("TAUT_STRICT_WIRED").as_deref() == Ok("1");
     let no_meta_cache = args.iter().any(|a| a == "--no-meta-cache")
         || taut_verify::meta_cache_disabled();
+    let warn_redundant_checks = args.iter().any(|a| a == "--warn-redundant-checks");
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -127,7 +128,7 @@ fn cmd_check_with_artifact_tracker(
                 fail_on_unproved_unsafe = true;
                 i += 1;
             }
-            "--json" | "--profile-proofs" | "--profile-compile" | "--report-traps" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-wired" | "--no-meta-cache" => i += 1,
+            "--json" | "--profile-proofs" | "--profile-compile" | "--report-traps" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-wired" | "--no-meta-cache" | "--warn-redundant-checks" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
                 i += 1;
@@ -208,7 +209,7 @@ fn cmd_check_with_artifact_tracker(
             cur_args.extend(args.iter().cloned());
             return cmd_check_with_artifact_tracker(&cur_args, seen_artifacts);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
 
@@ -284,22 +285,34 @@ fn cmd_check_with_artifact_tracker(
     let t_start = std::time::Instant::now();
     let mut mir_summary: Option<taut_verify::HybridVerifySummary> = None;
     let (report, disk_cache_hit) = if mir_verify_mode {
-        let (rep, msum) = taut_verify::verify_program_hybrid(&prog);
+        let mut cfg = taut_verify::CheckConfig::default();
+        cfg.warn_redundant_checks = warn_redundant_checks;
+        let (rep, msum) = taut_verify::verify_program_hybrid_with_config(&prog, cfg);
         mir_summary = Some(msum);
         (rep, false)
     } else if use_meta_cache && summary_only {
-        let rep = taut_verify::check_program_cli_with_meta(&prog, true, true);
+        let mut cfg = taut_verify::CheckConfig::for_cli_with_meta(true, true);
+        cfg.warn_redundant_checks = warn_redundant_checks;
+        let rep = taut_verify::check_program_with_config(&prog, cfg);
         let all_hit = rep.meta_stats.all_packages_hit;
         (rep, all_hit)
     } else if strict_wired_mode {
         let mut cfg = taut_verify::CheckConfig::for_cli();
         cfg.strict_wired = true;
+        cfg.warn_redundant_checks = warn_redundant_checks;
         (taut_verify::check_program_with_config(&prog, cfg), false)
     } else if use_disk_cache {
         let vdir = taut_syntax::cache::verify_cache_dir();
-        taut_verify::check_program_cached_on_disk_with_opts(&prog, &vdir, summary_only)
+        taut_verify::check_program_cached_on_disk_with_warn_opts(
+            &prog,
+            &vdir,
+            summary_only,
+            warn_redundant_checks,
+        )
     } else {
-        (check_program_for_cli(&prog), false)
+        let mut cfg = taut_verify::CheckConfig::for_cli();
+        cfg.warn_redundant_checks = warn_redundant_checks;
+        (taut_verify::check_program_with_config(&prog, cfg), false)
     };
     let (fn_hits_after, fn_misses_after) = taut_verify::db::fn_cache_stats();
     let fn_cache_hits_delta = fn_hits_after.saturating_sub(fn_hits_before);

@@ -123,6 +123,10 @@
           "match": "\\b(fn|pure|comptime|record|enum|trait|impl|type|const|union|import|as|extern|let|var|test|lemma)\\b"
         },
         {
+          "name": "keyword.declaration.alias.taut",
+          "match": "\\b(alias)(?=\\s+[A-Za-z_][A-Za-z0-9_]*\\s*[=\\[])"
+        },
+        {
           "name": "keyword.other.contextual.taut",
           "match": "\\b(macro|attr|ghost|quote|unquote|unquote_ident|pack_bits|proof|evolve)\\b"
         },

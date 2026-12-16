@@ -2,9 +2,9 @@
 // Provenance: Clean-room Taut port inspired by Apache-2.0 sosy-lab/sv-benchmarks bitvector.
 // License: MIT
 
-pub type U5 = Int where 0 <= self && self <= 31
-pub type U7 = Int where 0 <= self && self <= 127
-pub type U3 = Int where 0 <= self && self <= 7
+pub alias U5 = Int where 0 <= self && self <= 31
+pub alias U7 = Int where 0 <= self && self <= 127
+pub alias U3 = Int where 0 <= self && self <= 7
 
 pub pure fn bv_pack_roundtrip(hi U7, mid U5, lo U3, flag Bool) UInt32
     ensures (((result as Int) >> 31) & 1) == (flag as Int)

@@ -8,12 +8,12 @@
 
 import std.verify
 
-pub type Range3to5 = Int where self >= 3 && self <= 5
-pub type Range2to6 = Int where self >= 2 && self <= 6
-pub type Range2to4 = Int where self >= 2 && self <= 4
-pub type NonNeg    = Int where self >= 0
-pub type Mask8     = Int where self >= 0 && self <= 255
-pub type UnitFloat = Float where self >= 0.0 && self <= 1.0
+pub alias Range3to5 = Int where self >= 3 && self <= 5
+pub alias Range2to6 = Int where self >= 2 && self <= 6
+pub alias Range2to4 = Int where self >= 2 && self <= 4
+pub alias NonNeg    = Int where self >= 0
+pub alias Mask8     = Int where self >= 0 && self <= 255
+pub alias UnitFloat = Float where self >= 0.0 && self <= 1.0
 
 // --- 1. Refinement-Aware Static Casting ---
 

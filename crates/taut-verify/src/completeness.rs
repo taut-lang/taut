@@ -417,7 +417,7 @@ pub fn classify_item(item: &Item) -> CapabilityRow {
             C::full(),
             C::na("type-level refinement alias"),
             Some((
-                "pub type Pos = Int where self > 0\npub pure fn id_pos(x Pos) Pos ensures result > 0 { x }\n",
+                "pub alias Pos = Int where self > 0\npub pure fn id_pos(x Pos) Pos ensures result > 0 { x }\n",
                 "id_pos",
             )),
         ),

@@ -1,13 +1,33 @@
-//! Nominal `@distinct pub type Name = Base [where ...]` verification (`D-54`).
+//! Nominal distinct `type Name = Base [where ...]` verification (`D-54`).
 //!
 //! Enforces:
-//!   - Default 0 implicit inheritance (strict nominal isolation from `Base` and other `@distinct` types)
+//!   - Default 0 implicit inheritance (strict nominal isolation from `Base` and other nominal `type`s)
 //!   - Explicit boundary construction (`Type.from(x)` / `Type.new(x)`) with static L0/L1 `where` proof
 //!   - Explicit extraction (`x.raw()`) preserving `where` refinement facts into L0/L1
 //!   - Explicit `@derive(Eq, Ord, Hash, Display, Json, Add, Sub)` authorization with automatic
-//!     L0/L1 refinement-closure verification for closed value-producing arithmetic (`Add` / `Sub`).
+//!     L0/L1 refinement-closure verification for closed value-producing arithmetic (`Add` / `Sub`)
+//!   - Transitional `@distinct` compatibility: `W0452` on redundant `@distinct type`, fail-closed
+//!     `E0216` on contradictory `@distinct alias`.
 
 use super::*;
+
+/// Returns `true` if `attrs` carries an `@allow(...)` attribute suppressing `W0452`
+/// (`redundant_distinct`, `W0452`, `all`, or `warnings`).
+fn has_allow_redundant_distinct(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| {
+        a.name == "allow"
+            && a.args.iter().any(|arg| {
+                let name = match &arg.value.kind {
+                    ExprKind::Ident(s) | ExprKind::Str(s) => Some(s.as_str()),
+                    _ => None,
+                };
+                matches!(
+                    name,
+                    Some("redundant_distinct" | "W0452" | "w0452" | "all" | "warnings")
+                )
+            })
+    })
+}
 
 const DISTINCT_ALLOWED_DERIVES: &[&str] = &[
     "Eq",
@@ -217,7 +237,7 @@ impl CheckerCtx {
                 this.acc.diagnostics.push(Diagnostic {
                     code: "E0205".into(),
                     message: format!(
-                        "cannot index `{}` with `@distinct` type `{}`; use `.raw()` or `TypedList[{}, {}]`",
+                        "cannot index `{}` with nominal distinct type `{}`; use `.raw()` or `TypedList[{}, {}]`",
                         raw_tty.display_name(),
                         dname,
                         dname,
@@ -275,11 +295,44 @@ impl CheckerCtx {
         Some((ta.clone(), distinct_ty, base_ty))
     }
 
-    /// Validates `@distinct` declaration rules (`@derive(...)` allow-list & L0/L1 closure proofs
-    /// for `@derive(Add)` / `@derive(Sub)` when a `where` refinement is present).
+    /// Validates nominal `type` vs transparent `alias` declaration rules:
+    /// - Rejects contradictory `@distinct alias` with `E0216`;
+    /// - Emits non-fatal transitional warning `W0452` for redundant `@distinct type` (suppressible via `@allow(redundant_distinct)`);
+    /// - Checks `@derive(...)` allow-list & L0/L1 closure proofs for `@derive(Add)` / `@derive(Sub)` when a `where` refinement is present.
     pub(super) fn check_distinct_type_alias_decl(&mut self, ta: &TypeAliasDecl) {
         if !ta.is_distinct {
+            if let Some(da) = ta.attrs.iter().find(|a| a.name == "distinct") {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0216".into(),
+                    message: format!(
+                        "cannot apply `@distinct` to transparent `alias {}`: `alias` declares a transparent alias; use `type` for a nominal distinct type",
+                        ta.name
+                    ),
+                    span: da.span,
+                    notes: vec![format!(
+                        "write `type {} = ...` for a nominal distinct type, or remove `@distinct` to keep a transparent `alias`",
+                        ta.name
+                    )],
+                    counterexample: BTreeMap::new(),
+                });
+            }
             return;
+        }
+        if let Some(da) = ta.attrs.iter().find(|a| a.name == "distinct")
+            && !has_allow_redundant_distinct(&ta.attrs)
+        {
+            self.acc.warnings.push(Diagnostic {
+                code: "W0452".into(),
+                message: format!(
+                    "redundant `@distinct` on `type {}`: `type` declarations are nominal distinct by default; remove `@distinct` or use `alias` for a transparent alias",
+                    ta.name
+                ),
+                span: da.span,
+                notes: vec![
+                    "remove `@distinct` (nominal distinct is now the default for `type`), use `alias` for a transparent alias, or silence with `@allow(redundant_distinct)`".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
         }
         let repr_base = self.resolve_repr_type(&ta.base);
         let repr_scalar = match &repr_base {
@@ -292,12 +345,12 @@ impl CheckerCtx {
                 self.acc.diagnostics.push(Diagnostic {
                     code: "E0506".into(),
                     message: format!(
-                        "unsupported `@derive({})` on `@distinct` type `{}`",
+                        "unsupported `@derive({})` on nominal `type {}`",
                         d, ta.name
                     ),
                     span: ta.span,
                     notes: vec![
-                        "supported `@distinct` derives are `Eq`, `Ord`, `Hash`, `Display`, `Json`, `Add`, `Sub` (D-54)".into(),
+                        "supported nominal `type` derives are `Eq`, `Ord`, `Hash`, `Display`, `Json`, `Add`, `Sub` (D-54)".into(),
                     ],
                     counterexample: BTreeMap::new(),
                 });
@@ -308,7 +361,7 @@ impl CheckerCtx {
                     self.acc.diagnostics.push(Diagnostic {
                         code: "E0506".into(),
                         message: format!(
-                            "`@derive({})` on `@distinct` type `{}` requires a numeric scalar base type, found `{}`",
+                            "`@derive({})` on nominal `type {}` requires a numeric scalar base type, found `{}`",
                             d,
                             ta.name,
                             ta.base.display_name()
@@ -392,7 +445,7 @@ impl CheckerCtx {
             if matches!(l0.check_predicate(&p_res, None), L0Result::Proved) {
                 self.acc.proofs.push(ProofRecord {
                     obligation: format!(
-                        "@derive({}) refinement closure on `@distinct {}`",
+                        "@derive({}) refinement closure on `type {}`",
                         derive_name, ta.name
                     ),
                     tier: ProofTier::L0Fast,
@@ -422,7 +475,7 @@ impl CheckerCtx {
             SmtOutcome::Proved => {
                 self.acc.proofs.push(ProofRecord {
                     obligation: format!(
-                        "@derive({}) refinement closure on `@distinct {}`",
+                        "@derive({}) refinement closure on `type {}`",
                         derive_name, ta.name
                     ),
                     tier: ProofTier::L1Smt,
@@ -433,7 +486,7 @@ impl CheckerCtx {
                 self.acc.diagnostics.push(Diagnostic {
                     code: "E0412".into(),
                     message: format!(
-                        "`@derive({})` on `@distinct` type `{}` violates refinement closure: `where` predicate is not closed under `{}`",
+                        "`@derive({})` on nominal `type {}` violates refinement closure: `where` predicate is not closed under `{}`",
                         derive_name,
                         ta.name,
                         if op == BinOp::Add { "+" } else { "-" }
@@ -451,7 +504,7 @@ impl CheckerCtx {
                 self.acc.diagnostics.push(Diagnostic {
                     code: "E0412".into(),
                     message: format!(
-                        "`@derive({})` on `@distinct` type `{}` could not prove refinement closure",
+                        "`@derive({})` on nominal `type {}` could not prove refinement closure",
                         derive_name, ta.name
                     ),
                     span: sp,
@@ -712,7 +765,7 @@ impl CheckerCtx {
                 ),
                 span: expr.span,
                 notes: vec![
-                    "`@distinct` types never implicitly mix with their base type or other distinct types; convert explicitly via `.raw()` or `Type.from(...)`".into(),
+                    "nominal `type` declarations never implicitly mix with their base type or other distinct types; convert explicitly via `.raw()` or `Type.from(...)` (or use `alias` for a transparent alias)".into(),
                 ],
                 counterexample: BTreeMap::new(),
             });
@@ -734,16 +787,16 @@ impl CheckerCtx {
         };
         if !allowed {
             let hint = match required_derive {
-                Some(d) => format!("add `@derive({})` to `@distinct type {}` or extract `.raw()`", d, ta.name),
+                Some(d) => format!("add `@derive({})` to `type {}` or extract `.raw()`", d, ta.name),
                 None => format!(
-                    "`@distinct` type `{}` has 0 implicit operators; extract `.raw()` or implement a method in `impl {}`",
+                    "nominal `type {}` has 0 implicit operators; extract `.raw()` or implement a method in `impl {}`",
                     ta.name, ta.name
                 ),
             };
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0205".into(),
                 message: format!(
-                    "operator `{}` is not enabled on `@distinct` type `{}`",
+                    "operator `{}` is not enabled on nominal `type {}`",
                     op_sym,
                     lt.display_name()
                 ),
@@ -807,7 +860,7 @@ impl CheckerCtx {
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0205".into(),
                 message: format!(
-                    "unary operator `{}` is not enabled on `@distinct` type `{}`",
+                    "unary operator `{}` is not enabled on nominal `type {}`",
                     sym,
                     ity.display_name()
                 ),

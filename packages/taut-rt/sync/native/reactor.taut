@@ -13,10 +13,10 @@
 import std.ffi
 import std.mem
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ReactorId = Int
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ReactorFd = Int
 
 @ffi.repr(UInt8)

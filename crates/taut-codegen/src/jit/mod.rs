@@ -147,8 +147,8 @@ mod tests {
     #[test]
     fn cranelift_jits_and_runs_days_in_month_and_add_odds() {
         let src = r#"
-pub type Odd = Int64 where self % 2 != 0
-pub type Even = Int64 where self % 2 == 0
+pub alias Odd = Int64 where self % 2 != 0
+pub alias Even = Int64 where self % 2 == 0
 
 pub pure fn add_odds(a Odd, b Odd) Even {
     a + b
@@ -935,7 +935,7 @@ pub fn main() Int {
     #[test]
     fn p0_expressiveness_jit_zero_leaks() {
         let src = r#"
-pub type NonNegative = Int where self >= 0
+pub alias NonNegative = Int where self >= 0
 
 pub trait Display {
     pure fn display(self) Text
@@ -1240,7 +1240,7 @@ pub fn main() Int {
         // paying repeated OS Mach-O Gatekeeper/syspolicyd first-launch overhead per case.
         let pid = std::process::id();
         let mut combined = String::from(
-            "pub type SmallPos = Int where self >= 1 && self <= 100\n\npub record Pair {\n    x Int\n    y Int\n}\n\n",
+            "pub alias SmallPos = Int where self >= 1 && self <= 100\n\npub record Pair {\n    x Int\n    y Int\n}\n\n",
         );
         let mut call_sum = Vec::new();
         for case_idx in 0..8 {

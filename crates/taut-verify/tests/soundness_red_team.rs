@@ -105,7 +105,7 @@ fn red_team_match_guard_side_effects_must_not_leak_stale_facts() {
     assert_rejected(
         "match_guard_side_effect_breaks_pos",
         r#"
-pub type NonNeg = Int where self >= 0
+pub alias NonNeg = Int where self >= 0
 
 pub fn sneak(n Int) NonNeg {
     var bal = 10
@@ -148,7 +148,7 @@ fn red_team_closure_mutation_and_capture_soundness() {
     assert_rejected(
         "closure_mutable_capture_sneak_neg",
         r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 
 pub fn sneak_closure() Pos {
     var x = 10
@@ -567,7 +567,7 @@ impl Pricer for EvilPricer {
     // 2. Narrowed parameter refinement (`Pos` vs interface `Int`) MUST be rejected (E0504)!
     let r2 = check_fresh(
         r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub trait Scorer {
     pure fn score(self, x Int) Int
 }
@@ -589,7 +589,7 @@ impl Scorer for StrictScorer {
     assert_rejected(
         "liskov_broken_semantic_return_refinement",
         r#"
-pub type NonNeg = Int where self >= 0
+pub alias NonNeg = Int where self >= 0
 pub trait Hasher {
     pure fn hash(self, x Int) NonNeg
 }
@@ -606,7 +606,7 @@ impl Hasher for BadHasher {
     //    semantic return refinement proof, AND verified generic `T: Pricer` caller!
     let r4 = check_fresh(
         r#"
-pub type NonNeg = Int where self >= 0
+pub alias NonNeg = Int where self >= 0
 pub trait Pricer {
     pure fn quote(self, a Int) NonNeg
         requires a >= 1 && a <= 1000
@@ -643,7 +643,7 @@ pub fn main() Int {
     assert_rejected(
         "liskov_generic_caller_violates_iface_requires",
         r#"
-pub type NonNeg = Int where self >= 0
+pub alias NonNeg = Int where self >= 0
 pub trait Pricer {
     pure fn quote(self, a Int) NonNeg
         requires a >= 1 && a <= 1000
@@ -1149,7 +1149,7 @@ pub fn bad_mutex_publish_mid_mutate(m Mutex[SharedLedger], qty Int where self > 
     assert_rejected(
         "mutex_refinement_set_negative",
         r#"
-pub type Positive = Int where self > 0
+pub alias Positive = Int where self > 0
 pub fn bad_mutex_refinement(m Mutex[Positive]) {
     m.set(-5)
 }
@@ -1439,7 +1439,7 @@ pub fn safe_early_return(x Ledger) Ledger {
     assert_rejected(
         "probe6_list_index_write_refinement",
         r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub fn bad_list_write() List[Pos] {
     var xs List[Pos] = [1, 2, 3]
     xs[0] = -5
@@ -1452,7 +1452,7 @@ pub fn bad_list_write() List[Pos] {
     assert_rejected(
         "probe6b_list_literal_refinement",
         r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub fn bad_list_lit() List[Pos] {
     let xs List[Pos] = [1, -5]
     xs
@@ -1462,7 +1462,7 @@ pub fn bad_list_lit() List[Pos] {
     assert_rejected(
         "probe6c_list_push_refinement",
         r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub fn bad_list_push() List[Pos] {
     var xs List[Pos] = [1, 2]
     push(xs, -5)
@@ -1475,7 +1475,7 @@ pub fn bad_list_push() List[Pos] {
     assert_rejected(
         "probe7_option_some_refinement",
         r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub fn bad_opt() Option[Pos] {
     Some(-5)
 }
@@ -1486,7 +1486,7 @@ pub fn bad_opt() Option[Pos] {
     assert_rejected(
         "probe7b_result_ok_refinement",
         r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub fn bad_res() Result[Pos, Text] {
     Ok(-5)
 }
@@ -1495,7 +1495,7 @@ pub fn bad_res() Result[Pos, Text] {
     assert_rejected(
         "probe7c_generic_enum_payload_refinement",
         r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub enum Boxed[T] {
     Wrap(T)
     Empty
@@ -1509,7 +1509,7 @@ pub fn bad_boxed() Boxed[Pos] {
     // Positive control 3: valid refined elements in List/Option/Result/Enum/Tuple pass cleanly!
     let r_cont_ok = check_fresh(
         r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub enum Boxed[T] {
     Wrap(T)
     Empty

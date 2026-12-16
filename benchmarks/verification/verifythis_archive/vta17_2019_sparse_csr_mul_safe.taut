@@ -2,9 +2,9 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2019 Challenge 3 (CSR SpMV).
 // License: MIT
 
-pub type CsrVal = Int where -1000 <= self && self <= 1000
-pub type RowOff = Int where 0 <= self && self <= 4096
-pub type ColIdx = Int where 0 <= self && self <= 511
+pub alias CsrVal = Int where -1000 <= self && self <= 1000
+pub alias RowOff = Int where 0 <= self && self <= 4096
+pub alias ColIdx = Int where 0 <= self && self <= 511
 
 pub pure fn csr_spmv(
     row_ptr List[RowOff],

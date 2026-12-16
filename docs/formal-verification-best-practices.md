@@ -310,7 +310,7 @@ Run `verify_mixed_version_upgrade` in the protocol package's CI to exhaustively 
 ## 6. Quick Decision Cheat Sheet
 
 - **Arithmetic / bounds / conservation invariant on a struct?** -> `record ... where` + direct field mutation (`D-65`, automatic restoration verification).
-- **Distinct IDs, FDs, pointers, ports, offsets, or word counts?** -> `@distinct pub type Name = Int [where ...]` (`D-54`, 0-byte erased) — never bare `Int`.
+- **Distinct IDs, FDs, pointers, ports, offsets, or word counts?** -> `pub type Name = Int [where ...]` (`D-54`, nominal distinct by default, 0-byte erased) — never bare `Int`; use `pub alias Name = Base [where ...]` only for transparent aliases.
 - **C-ABI tags, opcodes, or wire discriminants?** -> `@ffi.repr(UInt8|Int32)` unit `enum` (`D-59`) with `.tag()` / `from_tag(...)`.
 - **FFI/runtime struct offsets or zero-alloc C strings?** -> `comptime size_of[T]()` / `offset_of[T, field]()` (`D-56`) and `c"..."` / `b"..."` `.rodata` literals (`D-55`).
 - **Helper needed inside `requires`/`ensures`/`where`?** -> Private `fn` (automatically inferred pure; add `pub pure fn` only on exported APIs).
@@ -323,27 +323,27 @@ Run `verify_mixed_version_upgrade` in the protocol package's CI to exhaustively 
 
 ---
 
-## 6.5. Strong Nominal Typing (`@distinct`), `@ffi.repr` Enums, `@linear record` Typestates & `comptime` Layout
+## 6.5. Strong Nominal Typing (`type`), `@ffi.repr` Enums, `@linear record` Typestates & `comptime` Layout
 
 For systems, runtime, compiler, FFI, and domain code, combine four zero-cost Taut primitives so entire bug classes fail at compile time with **0 bytes of runtime overhead**:
 
-1. **Nominal Zero-Cost Handles & Quantities (`@distinct`, `D-54`)**:
+1. **Nominal Zero-Cost Handles & Quantities (`type`, `D-54`)**:
    - Never pass bare `Int` for distinct domains such as file descriptors (`Fd`), socket descriptors (`SocketFd`), TCP/UDP ports (`Port`), object header pointers (`ObjPtr`) vs inline payload pointers (`PayloadPtr`), byte offsets (`ArenaOff`) vs 8-byte word counts (`WordCount`), virtual/physical addresses, or register indices.
-   - Pair `@distinct` with `where` invariants so construction (`Type.from(...)`) is statically verified against bounds, and derive only safe traits (`@derive(Eq, Ord, Hash, Display)`; opt into `Add`/`Sub` only for affine counts/offsets, never opaque handles):
+   - `type Name = Base [where ...]` is nominal distinct by default (use `alias Name = Target [where ...]` for transparent aliases). Pair `type` with `where` invariants so construction (`Type.from(...)` / `Type.try_from(...)`) is statically verified against bounds, and derive only safe traits (`@derive(Eq, Ord, Hash, Display)`; opt into `Add`/`Sub` only for affine counts/offsets, never opaque handles):
    ```taut
-   @distinct @derive(Eq, Ord, Hash, Display)
+   @derive(Eq, Ord, Hash, Display)
    pub type Port = Int where self >= 0 && self <= 65535
 
-   @distinct @derive(Eq, Ord, Hash, Add)
+   @derive(Eq, Ord, Hash, Add)
    pub type WordCount = Int where self >= 0
 
-   @distinct @derive(Eq, Ord, Hash)
+   @derive(Eq, Ord, Hash)
    pub type ObjPtr = Int
 
-   @distinct @derive(Eq, Ord, Hash)
+   @derive(Eq, Ord, Hash)
    pub type PayloadPtr = Int
    ```
-   - Pass 4.4 erases every `@distinct` type to its raw machine scalar (`i64`, `Ptr[T]`, etc.), so `@distinct` imposes **zero boxing, zero indirection, and zero C-ABI change**.
+   - Pass 4.4 erases every nominal `type` to its raw machine scalar (`i64`, `Ptr[T]`, etc.), imposing **zero boxing, zero indirection, and zero C-ABI change**.
 2. **Closed ABI Discriminants (`@ffi.repr` Unit Enums, `D-59`)**:
    - Replace untyped `const TAG_* Int` wire/C-ABI discriminants with `@ffi.repr(UInt8)` / `@ffi.repr(Int32)` unit enums and checked `.tag()` / `Enum.from_tag(raw)` conversions.
 3. **Must-Consume Protocol & Resource States (`@linear record`, `E0821`)**:

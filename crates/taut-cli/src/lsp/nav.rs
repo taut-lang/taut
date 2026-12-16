@@ -1377,11 +1377,12 @@ impl LspServer {
                     syms.push(make_doc_symbol(&label, 5, im.span, "impl".into(), children));
                 }
                 Item::TypeAlias(ta) => {
+                    let kw = if ta.is_distinct { "type" } else { "alias" };
                     syms.push(make_doc_symbol(
                         &ta.name,
                         26,
                         ta.span,
-                        format!("type = {}", ta.base.display_name()),
+                        format!("{} = {}", kw, ta.base.display_name()),
                         vec![],
                     ));
                 }

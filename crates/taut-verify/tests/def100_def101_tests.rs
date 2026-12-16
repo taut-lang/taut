@@ -4,14 +4,12 @@ use taut_verify::{ProofTier, check_program, check_program_cli_with_meta};
 #[test]
 fn def101_text_match_and_distinct_ctor_discharge_purely_in_l0_fast() {
     let src = r#"
-@distinct
 pub type RegId = Int where self >= -1 && self <= 31
 
 impl RegId {
     pub pure fn none() RegId { RegId.from(-1) }
 }
 
-@distinct
 pub type PlainId = Int
 
 pub pure fn parse_small_reg_num(s Text, start Int, max_val Int where 0 <= self && self <= 31) Int
@@ -110,7 +108,6 @@ pub pure fn caller_of_inferred(name Text) Int
 
     // Negative control: out-of-range arm ("BAD" => 32) MUST STILL fail closed!
     let bad_src = r#"
-@distinct
 pub type RegId = Int where self >= -1 && self <= 31
 
 pub pure fn bad_match(name Text) RegId
@@ -203,7 +200,6 @@ fn def100_inline_test_trait_bounds_not_poisoned_by_normal_mode_tautmeta() {
     let bad_key_src = r#"
 import std.collections
 
-@distinct
 pub type BadKey = Int
 
 pub fn prod_ok() Int { 1 }
@@ -242,7 +238,7 @@ fn test_map_missing_hash() {
     );
 
     // Step 3: Add `@derive(Eq, Hash)` -> Test-mode check PASSES, and second run hits `.tautmeta`.
-    let fixed_src = bad_key_src.replace("@distinct", "@distinct @derive(Eq, Hash)");
+    let fixed_src = bad_key_src.replace("pub type BadKey", "@derive(Eq, Hash)\npub type BadKey");
     std::fs::write(&main_file, &fixed_src).unwrap();
     let ok_test_prog = taut_pkg::load_program_for_test(&main_file).expect("load fixed test");
     let ok_rep1 = check_program_cli_with_meta(&ok_test_prog, true, true);
@@ -265,7 +261,7 @@ fn test_map_missing_hash() {
 #[test]
 fn def121_impure_if_match_block_tail_intervals_l0_fast_and_fail_closed() {
     let ok_src = r#"
-type Reg0_15 = Int where 0 <= self && self <= 15
+alias Reg0_15 = Int where 0 <= self && self <= 15
 
 fn side_effect(inout buf List[Int], r Reg0_15) {
     buf.push(r)
@@ -335,7 +331,7 @@ pub fn emit_match_and_block(inout buf List[Int], tag Int, rm Reg0_15) Reg0_15 {
 
     // Negative control 1: out-of-range branch value (`16`) MUST fail closed with E0410!
     let bad_oob = r#"
-type Reg0_15 = Int where 0 <= self && self <= 15
+alias Reg0_15 = Int where 0 <= self && self <= 15
 fn side_effect(inout buf List[Int], r Int) { buf.push(r) }
 pub fn bad_div(inout buf List[Int], rm Reg0_15) Reg0_15 {
     let div_r = if rm == 0 {
@@ -358,7 +354,7 @@ pub fn bad_div(inout buf List[Int], rm Reg0_15) Reg0_15 {
 
     // Negative control 2: unbounded Int parameter branch MUST fail closed!
     let bad_unbounded = r#"
-type Reg0_15 = Int where 0 <= self && self <= 15
+alias Reg0_15 = Int where 0 <= self && self <= 15
 fn side_effect(inout buf List[Int], r Int) { buf.push(r) }
 pub fn bad_unb(inout buf List[Int], u Int, rm Reg0_15) Reg0_15 {
     let div_r = if rm == 0 {
@@ -380,7 +376,7 @@ pub fn bad_unb(inout buf List[Int], u Int, rm Reg0_15) Reg0_15 {
 
     // Negative control 3: `wrapping { ... }` MUST NOT fabricate non-wrapping bounds!
     let bad_wrap = r#"
-type Reg0_15 = Int where 0 <= self && self <= 15
+alias Reg0_15 = Int where 0 <= self && self <= 15
 fn side_effect(inout buf List[Int], r Int) { buf.push(r) }
 pub fn bad_wrapping(inout buf List[Int], a Reg0_15, b Int) Reg0_15 {
     let w = wrapping {
@@ -401,7 +397,7 @@ pub fn bad_wrapping(inout buf List[Int], a Reg0_15, b Int) Reg0_15 {
 
     // Negative control 4: loop widening MUST NOT observe stale pre-loop expr_abs_ints!
     let bad_loop = r#"
-type Reg0_15 = Int where 0 <= self && self <= 15
+alias Reg0_15 = Int where 0 <= self && self <= 15
 fn side_effect(inout buf List[Int], r Int) { buf.push(r) }
 pub fn bad_loop_stale(inout buf List[Int], n Int, cond Bool) Reg0_15 {
     var x Int = 0

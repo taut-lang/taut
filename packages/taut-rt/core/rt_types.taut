@@ -13,43 +13,43 @@ import std.ffi
 import std.mem
 
 /// Arbitrary 64-bit byte address inside runtime-managed memory (never a word count or tag).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type RawAddr = Int
 
 /// Pointer to a 40-byte Perceus `TautObj` header (`+0 rc, +8 tag, +16 len, +24 cap, +32 mask, +40 fields`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ObjPtr = Int
 
 /// Pointer to the inline payload area (`obj + 40`) of a `TautObj` (never passed to `taut_rc_dec`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type PayloadPtr = Int
 
 /// Perceus reference count word (positive live counts or negative immortal/stack/arena sentinels).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type RefCount = Int
 
 /// Pointer to a `TautBuf` growable byte buffer struct (`buf_core.taut`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type BufHandle = Int
 
 /// Pointer to a `TautWeakCB` weak-reference control block (`weak_core.taut`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type WeakCbPtr = Int
 
 /// Pointer to a stackless `AsyncFrame` Perceus object (`async_core.taut`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type AsyncFramePtr = Int
 
 /// Pointer to the thread-local `TautArenaState` control struct (`perceus_core.taut`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ArenaStatePtr = Int
 
 /// Pointer to a chunked bump-arena `TautSlab` header (`perceus_core.taut`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type SlabPtr = Int
 
 /// Pointer to a `TautDropWorklist` iterative drop stack (`perceus_core.taut`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type WorklistPtr = Int
 
 pub const NULL_ADDR      RawAddr       = RawAddr.from(0)

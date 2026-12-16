@@ -341,6 +341,11 @@ impl<'a> Parser<'a> {
                 {
                     break;
                 }
+                TokenKind::Ident(ref s)
+                    if brace_depth == 0 && s == "alias" && self.is_contextual_alias_decl() =>
+                {
+                    break;
+                }
                 _ => {
                     self.bump();
                 }

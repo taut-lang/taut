@@ -362,6 +362,9 @@ pub struct CheckConfig {
     pub use_meta_cache: bool,
     /// Summary-only CLI mode: omits full codegen `VerifiedHir` materialization for `.tautmeta`-hit packages.
     pub summary_only: bool,
+    /// Opt-in warning `W0451` for runtime `if` conditions implied/contradicted by `type`/`alias`
+    /// `where` invariants (default `false`; zero-cost MIR dead-branch folding remains active regardless).
+    pub warn_redundant_checks: bool,
 }
 
 impl Default for CheckConfig {
@@ -374,6 +377,7 @@ impl Default for CheckConfig {
             retain_fn_mem_cache: true,
             use_meta_cache: false,
             summary_only: false,
+            warn_redundant_checks: false,
         }
     }
 }
@@ -388,6 +392,7 @@ impl CheckConfig {
             retain_fn_mem_cache: false,
             use_meta_cache: false,
             summary_only: false,
+            warn_redundant_checks: false,
         }
     }
 
@@ -400,6 +405,7 @@ impl CheckConfig {
             retain_fn_mem_cache: false,
             use_meta_cache,
             summary_only,
+            warn_redundant_checks: false,
         }
     }
 }
@@ -454,7 +460,10 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     {
         let plan = crate::pkg_meta_plan::build_pkg_meta_plan(program);
         if plan.can_short_circuit_whole_program(cfg.summary_only) {
-            if let Some(rep) = plan.try_into_all_hit_report(program) {
+            if let Some(mut rep) = plan.try_into_all_hit_report(program) {
+                if !cfg.warn_redundant_checks {
+                    rep.warnings.retain(|w| w.code != "W0451");
+                }
                 return rep;
             }
             None
@@ -904,7 +913,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         .map(|p| p.stats.clone())
         .unwrap_or_default();
 
-    let report = CheckReport {
+    let mut report = CheckReport {
         ok: ctx.acc.diagnostics.is_empty(),
         proofs: ctx.acc.proofs,
         diagnostics: ctx.acc.diagnostics,
@@ -927,6 +936,9 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     };
     if let Some(plan) = meta_plan {
         plan.persist_missed_packages(program, &per_pkg_acc, &report);
+    }
+    if !cfg.warn_redundant_checks {
+        report.warnings.retain(|w| w.code != "W0451");
     }
     report
 }

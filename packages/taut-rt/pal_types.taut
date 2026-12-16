@@ -9,23 +9,23 @@ import std.ffi
 import std.mem
 
 /// Arbitrary 64-bit byte address inside PAL buffers or handle tables.
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type PalAddr = Int
 
 /// Pointer to a Perceus `TautObj` header (`Text` / `Bytes`) crossing the PAL C-ABI.
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type PalObjPtr = Int
 
 /// Pointer to the inline payload area (`obj + 40`) of a `TautObj`.
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type PalPayloadPtr = Int
 
 /// Valid index into the lock-free open-file handle table (`1..=1023`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type PalFileSlot = Int where self >= 1 && self < 1024
 
 /// Opaque C `FILE*` stream pointer stored inside the lock-free open-file table.
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type PalFilePtr = Int
 
 impl PalAddr {

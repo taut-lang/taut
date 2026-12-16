@@ -121,8 +121,8 @@ pub fn entry() Int {
         (
             "pack_bits_desugar_and_compound_assign",
             r#"
-pub type Reg5 = Int where 0 <= self && self <= 31
-pub type Op6 = Int where 0 <= self && self <= 63
+pub alias Reg5 = Int where 0 <= self && self <= 31
+pub alias Op6 = Int where 0 <= self && self <= 63
 
 pub pure fn pack_inst(op Op6, rd Reg5, rs Reg5) UInt32
     ensures ((result as Int) & 31) == rs

@@ -32,15 +32,12 @@ pub pure fn pg_inc(i Int) Int
 // Nominal @distinct IDs & @ffi.repr(UInt8) Tag Enums
 // ============================================================================
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type PresetId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type ProofCount = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type DiagCount = Int where self >= 0
 

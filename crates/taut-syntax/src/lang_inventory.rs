@@ -140,6 +140,7 @@ pub const CORE_KEYWORDS: &[&str] = &[
 
 /// Contextual & contract/meta keywords recognized by the parser.
 pub const CONTEXTUAL_KEYWORDS: &[&str] = &[
+    "alias",
     "macro",
     "attr",
     "quote",

@@ -10,18 +10,18 @@ import taut_compiler.syntax
 
 @test
 pub fn test_resolve_distinct_isolation_and_d71() {
-    // Positive: `@distinct` with explicit `.raw()` index passes
-    let ok_src = "@distinct\npub type Idx = Int where self >= 0\npub pure fn read_at(xs List[Int], idx Idx) Int\n    requires idx.raw() >= 0\n    requires idx.raw() < len(xs)\n{\n    xs[idx.raw()]\n}\n"
+    // Positive: nominal `type` with explicit `.raw()` index passes
+    let ok_src = "pub type Idx = Int where self >= 0\npub pure fn read_at(xs List[Int], idx Idx) Int\n    requires idx.raw() >= 0\n    requires idx.raw() < len(xs)\n{\n    xs[idx.raw()]\n}\n"
     let r_ok = PureVerifier.check_source(ok_src, false)
-    testing.assert_true(r_ok.ok, "valid @distinct .raw() indexing must pass")
+    testing.assert_true(r_ok.ok, "valid distinct type .raw() indexing must pass")
 
-    // Negative D-71: bare `@distinct` index into `xs[idx]` fails with E0205
-    let bad_idx = "@distinct\npub type Idx = Int where self >= 0\npub pure fn bad_read(xs List[Int], idx Idx) Int {\n    xs[idx]\n}\n"
+    // Negative D-71: bare nominal `type` index into `xs[idx]` fails with E0205
+    let bad_idx = "pub type Idx = Int where self >= 0\npub pure fn bad_read(xs List[Int], idx Idx) Int {\n    xs[idx]\n}\n"
     let r_bad_idx = PureVerifier.check_source(bad_idx, false)
-    testing.assert_true(!r_bad_idx.ok && r_bad_idx.has_code(DiagCode.E0205), "bare @distinct index must fail with E0205")
+    testing.assert_true(!r_bad_idx.ok && r_bad_idx.has_code(DiagCode.E0205), "bare nominal type index must fail with E0205")
 
     // Negative D-54: mixing two distinct nominal types fails with E0205
-    let bad_mix = "@distinct\npub type UserId = Int where self >= 0\n@distinct\npub type OrderId = Int where self >= 0\npub pure fn takes_order(o OrderId) Int { o.raw() }\npub pure fn bad_call(u UserId) Int { takes_order(u) }\n"
+    let bad_mix = "pub type UserId = Int where self >= 0\npub type OrderId = Int where self >= 0\npub pure fn takes_order(o OrderId) Int { o.raw() }\npub pure fn bad_call(u UserId) Int { takes_order(u) }\n"
     let r_mix = PureVerifier.check_source(bad_mix, false)
     testing.assert_true(!r_mix.ok && r_mix.has_code(DiagCode.E0205), "mixing UserId and OrderId must fail with E0205")
 }
@@ -132,7 +132,7 @@ pub fn test_l0_nonzero_divisor_and_bv_cert() {
 @test
 pub fn test_l0_refinements_and_e0414_counterexample() {
     // Positive refinement return type
-    let ok_pct = "pub type Percent = Int where self >= 0 && self <= 100\npub pure fn remaining_ok(used Percent) Percent {\n    100 - used\n}\n"
+    let ok_pct = "pub alias Percent = Int where self >= 0 && self <= 100\npub pure fn remaining_ok(used Percent) Percent {\n    100 - used\n}\n"
     let r_ok = PureVerifier.check_source(ok_pct, true)
     testing.assert_true(r_ok.ok, "100 - Percent satisfies Percent")
     testing.assert_true(r_ok.farkas_certified >= 1, "refinement return must be Farkas-certified")
@@ -356,13 +356,13 @@ pub fn test_preset_ghost_field_non_interference_and_mc_invariants() {
 @test
 pub fn test_preset_refinements_call_propagation_and_match_join() {
     // Positive: callee Percent return propagates to let & call site + match joins arm intervals [28, 31]
-    let ok_src = "pub type Percent = Int where 0 <= self && self <= 100\npub pure fn clamp(x Int) Percent { if x < 0 { 0 } else if x > 100 { 100 } else { x } }\npub pure fn rem(u Percent) Percent { 100 - u }\npub pure fn days(m Int) Int\n    ensures 28 <= result && result <= 31\n{\n    match m {\n        2 => 28\n        4 => 30\n        _ => 31\n    }\n}\npub fn run() Int {\n    let u Percent = clamp(42)\n    let l Percent = rem(u)\n    l + days(2)\n}\n"
+    let ok_src = "pub alias Percent = Int where 0 <= self && self <= 100\npub pure fn clamp(x Int) Percent { if x < 0 { 0 } else if x > 100 { 100 } else { x } }\npub pure fn rem(u Percent) Percent { 100 - u }\npub pure fn days(m Int) Int\n    ensures 28 <= result && result <= 31\n{\n    match m {\n        2 => 28\n        4 => 30\n        _ => 31\n    }\n}\npub fn run() Int {\n    let u Percent = clamp(42)\n    let l Percent = rem(u)\n    l + days(2)\n}\n"
     let r_ok = PureVerifier.check_source(ok_src, false)
     testing.assert_true(r_ok.ok, "Percent call return propagation and match interval join must pass")
     testing.assert_true(r_ok.farkas_certified >= 4, "Percent and days_in_month contracts must be Farkas-certified")
 
     // Negative 1: passing 120 to Percent parameter -> E0411
-    let bad_arg = "pub type Percent = Int where 0 <= self && self <= 100\npub pure fn rem(u Percent) Percent { 100 - u }\npub fn bad() Percent { rem(120) }\n"
+    let bad_arg = "pub alias Percent = Int where 0 <= self && self <= 100\npub pure fn rem(u Percent) Percent { 100 - u }\npub fn bad() Percent { rem(120) }\n"
     let r_arg = PureVerifier.check_source(bad_arg, false)
     testing.assert_true(!r_arg.ok && r_arg.has_code(DiagCode.E0411), "out-of-range refined call argument must fail with E0411")
 

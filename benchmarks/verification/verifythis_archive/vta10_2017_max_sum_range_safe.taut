@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2017 Challenge 2 (`max_subarray_range`).
 // License: MIT
 
-pub type BoundedElem = Int where -1000000 <= self && self <= 1000000
+pub alias BoundedElem = Int where -1000000 <= self && self <= 1000000
 
 pub pure fn max_subarray_range(xs List[BoundedElem]) (Int, Int, Int)
     requires len(xs) <= 10000

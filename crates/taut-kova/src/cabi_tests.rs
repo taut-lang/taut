@@ -60,8 +60,8 @@ fn assert_call_sequence(kir: &str, fn_name: &str, sym: &str, expected_ops: &[&st
 #[test]
 fn kova_kir_emits_trunc_and_sext_zext_for_all_narrow_extern_c_returns() {
     let src = r#"
-type AliasedI16 = Int16
-type AliasedU32 = UInt32
+alias AliasedI16 = Int16
+alias AliasedU32 = UInt32
 
 extern "C" fn c_ret_i8() Int8
 extern "C" fn c_ret_u8() UInt8

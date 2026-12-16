@@ -13,11 +13,11 @@ import std.text
 import taut_db.sqlite
 import std.mem
 
-pub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI
-pub type Price    = Range[1, 1000000]
-pub type Qty      = Range[1, 100000]
-pub type FeeBps   = Range[0, 500]
-pub type SafePx   = Range[1, 500000]
+pub alias Range[LO Int, HI Int] = Int where self >= LO && self <= HI
+pub alias Price    = Range[1, 1000000]
+pub alias Qty      = Range[1, 100000]
+pub alias FeeBps   = Range[0, 500]
+pub alias SafePx   = Range[1, 500000]
 
 pub record Order {
     id    Int

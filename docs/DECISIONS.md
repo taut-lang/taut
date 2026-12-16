@@ -13,8 +13,8 @@
   - Effects & modifiers: `pure`, `async`, `await`, `unsafe`, `inout`, `comptime`, `dyn` (7)
   - Control flow & bindings: `let`, `var`, `if`, `else`, `while`, `for`, `in`, `break`, `continue`, `match`, `return`, `defer` (12)
   - Contracts & literals: `where`, `assert`, `true`, `false` (4)
-- Contracts, quantifiers, metaprogramming, and Layer-3 proofs use **contextual keywords** (`requires`, `ensures`, `invariant`, `decreases`, `old`, `forall`, `exists`, `ghost`, `macro`, `quote`, `attr`, `discard`, `proof`, `by`) and **namespaced/core attributes** (`@linear`, `@distinct`, `@must_use`, `@gpu.*`, `@mem.*`, `@ffi.*`, `@verify.*`, `@lock.*`, `@sync.*`, `@evolve.*`, `@proof.*`, `@web.*`, `@db.*`, `@ddl.*`).
-- Zero new lexer hard keywords may be added for domain libraries or formal proof extensions.
+- Contracts, transparent aliases, quantifiers, metaprogramming, and Layer-3 proofs use **contextual keywords** (`alias`, `requires`, `ensures`, `invariant`, `decreases`, `old`, `forall`, `exists`, `ghost`, `macro`, `quote`, `attr`, `discard`, `proof`, `by`) and **namespaced/core attributes** (`@linear`, `@must_use`, `@gpu.*`, `@mem.*`, `@ffi.*`, `@verify.*`, `@lock.*`, `@sync.*`, `@evolve.*`, `@proof.*`, `@web.*`, `@db.*`, `@ddl.*`).
+- Zero new lexer hard keywords may be added for domain libraries or formal proof extensions (`alias` remains an ordinary identifier outside item declaration position).
 
 ### D-02 · Single Orthogonal Syntax & API Style Norm
 - **Infinite loops**: `while true { ... }` is the sole canonical form. `loop { ... }` (`ExprKind::Loop`) does not exist in the language AST or parser.
@@ -75,9 +75,9 @@
 - Narrowing and sign-changing integer `as` casts (e.g., `Int as UInt8`, `Int as Int32`, `Int as UInt64`, `UInt64 as Int`, `Int32 as UInt32`) unconditionally use unified **checked range semantics**:
   - Casts statically proved in-range by L0/Z3 (`infallible_casts` `ProofSet`) elide to zero-cost casts;
   - Unproved narrowing/sign-changing casts trap deterministically at runtime (and fail closed with `E0622` inside `@verify.checkfree`), never performing silent two's-complement bit truncation;
-  - Explicit fallible conversions use `x as? T -> Result[T, Text]` across all fixed-width integer targets, refined aliases, and `@distinct` types;
+  - Explicit fallible conversions use `x as? T -> Result[T, Text]` across all fixed-width integer targets, transparent `alias ... where` refinements, and nominal `type` declarations;
   - Explicit bit-truncating/wrapping casts use `wrapping { x as T }`.
-- Redundant runtime `if` conditions implied (always `true`) or contradicted (always `false`) purely by a variable's `@distinct` or `type ... where` refinement invariant emit suppressible Warning **`W0451`** (non-fatal, exit `0`, suppressible via `@allow(redundant_check)`) and fold the dead check at codegen with zero runtime cost, while remaining silent for conditions implied only by `requires`, generics, `comptime`, `unsafe`, `@ffi.export`, `extern "C"`, `ghost`/`assert`, `@verify.model_check`, and `@test`.
+- Redundant runtime `if` conditions implied (always `true`) or contradicted (always `false`) purely by a variable's nominal `type ... where` or transparent `alias ... where` refinement invariant fold away at MIR/codegen with zero runtime cost by default; opt-in Warning **`W0451`** is enabled via `taut check --warn-redundant-checks` (non-fatal, exit `0`, default OFF, suppressible via `@allow(redundant_check)`), while remaining silent for conditions implied only by `requires`, generics, `comptime`, `unsafe`, `@ffi.export`, `extern "C"`, `ghost`/`assert`, `@verify.model_check`, and `@test`.
 - `UInt64` division (`/`), modulo (`%`), and right shift (`>>`) execute with native unsigned 64-bit semantics across all backends including `taut-mir::eval`.
 - Specification and `ghost` contexts reason over exact unbounded mathematical integers ($\mathbb{Z}$); runtime fixed-width integer bounds are enforced independently at runtime boundaries.
 
@@ -652,20 +652,22 @@
 - **Tiered Non-Conflating Verification Receipts (`crates/taut-verify/src/receipt.rs`)**: Verification receipts MUST report per-layer outcomes (`Proved-Lean4`, `Proved-Z3/L0`, `Unknown`, `Skipped`, `Refuted`) and trust boundaries separately, and MUST NOT sum heterogeneous layers.
 - **Keyword-Free Everyday Verification Ergonomics (`crates/taut-syntax/src/comptime/`, `crates/taut-verify/`, `crates/taut-prove/`)**: Everyday verification ergonomics MUST prioritize pure-predicate reuse, refinement types, and macro source-span preservation without adding new verification keywords.
 
-### D-54 · Nominal Zero-Cost Distinct Types (`@distinct pub type Name = Base [where ...]`)
-- **Zero-Keyword Syntax & Phantom Generics (`crates/taut-syntax/src/{ast,parser/items,comptime}.rs`)**:
-  - `@distinct` (and optional `@derive(...)`) attach directly to `type` alias declarations (`TypeAliasDecl { is_distinct: true, .. }`), adding zero new lexer keywords (`D-01`) and supporting both concrete types (`@distinct pub type UserId = Int where self > 0`, `@distinct pub type GoMutexPtr = MutPtr[UInt8]`) and phantom generics (`@distinct pub type Id[T] = Int32 where self >= 0`).
+### D-54 · Default-Nominal `type` Declarations & Contextual Transparent `alias` (`pub type Name = Base [where ...]` / `pub alias Name = Target [where ...]`)
+- **Zero-Keyword Syntax & Phantom Generics (`crates/taut-syntax/src/{ast,parser/items,fmt,comptime}.rs`)**:
+  - `type Name[T...] = Base [where ...]` declares a **nominal distinct type by default** (`TypeAliasDecl { is_distinct: true, .. }`), adding zero new lexer keywords (`D-01`) and supporting both concrete types (`pub type UserId = Int where self > 0`, `pub type GoMutexPtr = MutPtr[UInt8]`) and phantom generics (`pub type Id[T] = Int32 where self >= 0`).
+  - Contextual `alias Name[T...] = Target [where ...]` (parsed strictly at item position before `<Ident>` + `=`/`[`, remaining a legal ordinary identifier everywhere else) declares a **transparent type or refinement alias** (`TypeAliasDecl { is_distinct: false, .. }`, e.g., `pub alias NonNegative = Int where self >= 0`).
+  - Transitional `@distinct` compatibility: `@distinct type Name = ...` remains accepted as nominal distinct with non-fatal warning **`W0452`** (suppressible via `@allow(redundant_distinct)`); `@distinct alias Name = ...` fails closed with **`E0216`**.
   - `pub const` sentinels (`pub const NO_BLOCK BlockId = BlockId.from(-1)`) evaluate at compile time and participate directly in `match` patterns.
 - **Default Zero Implicit Inheritance & Explicit Sound Boundary (`crates/taut-verify/src/checker/distinct.rs`)**:
-  - A `@distinct` type is strictly nominal: it NEVER implicitly converts to or from `Base`, another `@distinct` type, or a different phantom instantiation (`Id[Expr]` vs `Id[Stmt]`).
-  - Construction MUST go through `T.from(x)` / `T.new(x)`, which statically verifies any `where` refinement predicate via L0/L1 (`E0412` on failure). Extraction goes through `u.raw()`, returning `Base` while preserving all `where` refinement facts in L0/L1 (enabling bounds-check elision on `xs[id.raw()]`).
-  - Inherent `impl T { ... }` blocks and `impl Trait for T` attach cleanly to `@distinct` types.
+  - A nominal `type` is strictly isolated: it NEVER implicitly converts to or from `Base`, another nominal `type`, or a different phantom instantiation (`Id[Expr]` vs `Id[Stmt]`).
+  - Construction MUST go through `T.from(x)` / `T.new(x)` (or auto-synthesized `T.try_from(x)` on `where`-refined types, `D-64`), statically verifying any `where` refinement predicate via L0/L1 (`E0412` on failure). Extraction goes through `u.raw()`, returning `Base` while preserving all `where` refinement facts in L0/L1 (enabling bounds-check elision on `xs[id.raw()]`).
+  - Inherent `impl T { ... }` blocks and `impl Trait for T` attach cleanly to nominal `type` declarations.
 - **Opt-In `@derive(...)` with Static Refinement-Closure Soundness (`E0506` / `E0412`)**:
-  - Supported `@distinct` derives are restricted to `{Eq, Ord, Hash, Display, Json, Add, Sub}` (any other trait on a `@distinct` alias fails closed with `E0506`).
-  - Read-only interfaces (`Eq`, `Ord`, `Hash`, `Display`, `Json`) forward zero-cost to `Base` strictly within `T` (never allowing `T == Base` or `T == OtherDistinct`). `@derive(Json)` synthesizes `ToJson`/`FromJson` validating any `where` predicate on decode.
+  - Supported nominal `type` derives are restricted to `{Eq, Ord, Hash, Display, Json, Add, Sub}` (any other trait on a nominal `type` fails closed with `E0506`).
+  - Read-only interfaces (`Eq`, `Ord`, `Hash`, `Display`, `Json`) forward zero-cost to `Base` strictly within `T` (never allowing `T == Base` or `T == OtherType`). `@derive(Json)` synthesizes `ToJson`/`FromJson` validating any `where` predicate on decode.
   - Closed arithmetic derives (`Add`, `Sub`) allow strictly `T + T -> T` / `T - T -> T` (forbidding `T + Base` and unary ops) and automatically prove universal refinement closure `∀ a b. P(a) ∧ P(b) => P(a op b)` via L0/L1 (failing closed with `E0412` when closure does not hold).
 - **100% Zero-Cost Erasure Across All Backends, Systems Constraints & Lean 4 (`crates/taut-lower/`, `crates/taut-{mir,kova,llvm,codegen,prove}/`)**:
-  - Pass 4.4 (`erase_distinct_type_aliases`) erases all `@distinct` types after method flattening and monomorphization, guaranteeing zero runtime boxing across MIR, Cranelift JIT, LLVM AOT, and Kova AOT — including 4-byte flat scalar packing for `List[BlockId]` (`@distinct pub type BlockId = Int32`) in `taut-kova`, `static var` (`E0825`) eligibility, direct C-ABI scalar/pointer passing in `@ffi.export` / `extern "C"`, non-RC classification in `@mem.no_cow` for non-RC bases, and 0-`sorry` Lean 4 export (`--export-lean4`, `VERIFY_CACHE_VERSION = v45`, `FN_VERIFY_CACHE_VERSION = v34`).
+  - Pass 4.4 (`erase_distinct_type_aliases`) erases all nominal `type` declarations after method flattening and monomorphization, guaranteeing zero runtime boxing across MIR, Cranelift JIT, LLVM AOT, and Kova AOT — including 4-byte flat scalar packing for `List[BlockId]` (`pub type BlockId = Int32`) in `taut-kova`, `static var` (`E0825`) eligibility, direct C-ABI scalar/pointer passing in `@ffi.export` / `extern "C"`, non-RC classification in `@mem.no_cow` for non-RC bases, and 0-`sorry` Lean 4 export (`--export-lean4`, `VERIFY_CACHE_VERSION = v66`, `FN_VERIFY_CACHE_VERSION = v56`).
 
 ### D-55 · Zero-Allocation Static `.rodata` Literals (`c"..."` and `b"..."`)
 - **Lexer & Static Type Semantics (`crates/taut-syntax/src/{lexer,ast,parser/exprs}.rs`, `crates/taut-verify/`)**:
@@ -730,9 +732,9 @@
   - Across package boundaries, reading (`r.field`), mutating (`r.field = ...` / nested field assignment / `inout r.field`), constructing via record literal (`Pkg.Rec { ... }`, including omitted defaulted private fields and `const` initializers), or pattern-destructuring (`Pattern::Record`) any non-`pub` field fails closed with **`E0235`**, statically preventing external forgery of capability tokens and resource handles (`File`, `TcpStream`, `HttpStream`, `ScratchArena`, `AllocScope`, `Span`, `MutSpan`, `LinearTaskScope`, `WritableCodeMem`, `MappedFile`).
   - `VERIFY_CACHE_VERSION` (`v51`), `FN_VERIFY_CACHE_VERSION` (`v40`), and `ExportedFieldMeta.is_pub` track field visibility across incremental caches and `.tautmeta` digests.
 
-### D-64 · Auto-Synthesized `T.try_from(v Base) Option[T]` on `@distinct ... where` Types
+### D-64 · Auto-Synthesized `T.try_from(v Base) Option[T]` on Nominal `type ... where` Declarations
 - **Zero-Boilerplate Checked Boundary Construction (`crates/taut-syntax/src/{derive,comptime/expand}.rs`)**:
-  - Every `@distinct` type alias carrying a `where` refinement predicate (`@distinct pub type Port = Int where self >= 1 && self <= 65535`) automatically synthesizes `pub pure fn try_from(v Base) Option[T]` (respecting alias visibility and explicit user `try_from` overrides) during `expand_program()`, checking the `where` predicate at runtime and returning `Some(T.from(v))` or `None` with L0/L1-verified zero-panic safety.
+  - Every nominal `type` declaration carrying a `where` refinement predicate (`pub type Port = Int where self >= 1 && self <= 65535`) automatically synthesizes `pub pure fn try_from(v Base) Option[T]` (respecting visibility and explicit user `try_from` overrides) during `expand_program()`, checking the `where` predicate at runtime and returning `Some(T.from(v))` or `None` with L0/L1-verified zero-panic safety.
 
 ### D-65 · Automatic `where` Invariant Restoration & Retirement of `mutate` Keyword (`crates/taut-syntax/`, `crates/taut-verify/`, `crates/taut-mir/`)
 - **Hard Keyword Reduction (`36 -> 35`)**: `TokenKind::Mutate` and `Stmt::Mutate` are removed from the lexer, parser, and AST (`D-01`). `mutate` is restored as an ordinary identifier everywhere except the retired 3-token statement pattern `mutate <Ident> { ... }`, which emits an actionable migration diagnostic pointing to direct field mutation.
@@ -784,13 +786,13 @@
   - `TAUT_TOOLCHAIN` selects startup dispatch (`local` default, `auto` re-exec when `taut.toml` requires a newer `toolchain`/`taut` version than the active binary, or explicit pinned `tautX.Y.Z`), guarding recursion with `TAUT_TOOLCHAIN_REEXEC=1` and binding `TAUT_STD_DIR` to the switched toolchain's bundled `share/taut/std/`.
   - `taut toolchain <list|current|path [<ver>]>` reports installed bundled toolchains, active compatibility state, and executable paths.
 
-### D-71 · Strict `match` Pattern-vs-Scrutinee Typing, Enum Exhaustiveness & Nominal `@distinct` Indexing
+### D-71 · Strict `match` Pattern-vs-Scrutinee Typing, Enum Exhaustiveness & Nominal `type` Indexing
 - **Strict `Pattern::Variant` Type & Arity Checking (`crates/taut-verify/src/checker/exprs_patterns.rs`, closing `DEF-123`)**:
   - Every `Pattern::Variant` (both unit and single-payload forms) and `Pattern::VariantMulti` inside a `match` expression MUST match the scrutinee's resolved enum type (`Option`, `Result`, or a user `enum`), including qualifier name, variant membership, and payload arity, recursively through nested tuple, record, bind, and payload patterns.
   - Matching a variant pattern against a non-enum scrutinee (e.g., `Ok(x)`/`Err(e)` on `List[Text]` or `Int`), matching a variant belonging to a different enum (`Ok(x)` on `Option[Int]`, `OtherEnum.Var` on `MyEnum`), attaching a payload to a unit variant (`None(x)`), or passing a mismatched payload arity fails closed with **`E0205`** (`VERIFY_CACHE_VERSION = v55`, `FN_VERIFY_CACHE_VERSION = v44`).
   - Enum `match` expressions enforce full-branch exhaustiveness (**`E0301`**); wildcard `_` arms are permitted whenever they cover the remaining variants. Existing opt-in `std.verify.strict_match` (`E0302`) remains unchanged and is not mandated on ordinary `match` expressions.
-- **Nominal `@distinct` Built-In Sequence Index Rejection (`crates/taut-verify/src/checker/{distinct,exprs,fn_check_assign}.rs`, closing `DEF-102`)**:
-  - Indexing built-in sequence types (`List[T]`, `[T; N]`, `Bytes`, `BytesSlice`, `Span[T]`, `MutSpan[T]`, `Text`, `ByteStr`) on reads (`xs[i]`), slices (`xs[a..b]`), or element writes (`xs[i] = v`) MUST reject bare `@distinct` nominal types as index expressions fail-closed with **`E0205`**.
+- **Nominal `type` Built-In Sequence Index Rejection (`crates/taut-verify/src/checker/{distinct,exprs,fn_check_assign}.rs`, closing `DEF-102`)**:
+  - Indexing built-in sequence types (`List[T]`, `[T; N]`, `Bytes`, `BytesSlice`, `Span[T]`, `MutSpan[T]`, `Text`, `ByteStr`) on reads (`xs[i]`), slices (`xs[a..b]`), or element writes (`xs[i] = v`) MUST reject bare nominal `type` declarations as index expressions fail-closed with **`E0205`**.
   - Callers MUST either extract the underlying integer explicitly via `.raw()` (`xs[id.raw()]`) or use a nominal-keyed container implementing `ops.Index` such as `std.collections.TypedList[K, V]`.
 
 ### D-72 · `union` Keyword Retention & Anti-Capability-Theatre Verification (`E0823`, `E0763`)

@@ -645,7 +645,7 @@ fn set_total(inout c Cart, v Int) { c.total = v }</code></pre>
               <h3>Types That Enforce Invariants</h3>
               <p>Add <code>where</code>, <code>requires</code>, and <code>ensures</code> to prove bounds and ranges in L0 / Z3 before runtime.</p>
             </div>
-            <pre class="ladder-snippet"><code data-lang="taut">type Percent = Int where 0 &lt;= self &amp;&amp; self &lt;= 100
+            <pre class="ladder-snippet"><code data-lang="taut">alias Percent = Int where 0 &lt;= self &amp;&amp; self &lt;= 100
 pure fn remaining(used Percent) Percent { 100 - used }</code></pre>
           </article>
 

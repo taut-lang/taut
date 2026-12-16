@@ -517,7 +517,7 @@ pub fn f6(x Int where self >= 5 && self <= 15) Int ensures result >= 0 {
         // verification keys (via either `base_env_hash` or per-function `compute_fn_item_key`).
         let base_src = r#"
 pub const BASE_CAP Int = 100
-pub type Bounded = Int where self >= 0 && self <= 50
+pub alias Bounded = Int where self >= 0 && self <= 50
 pub record Boxed {
     lo Int
     hi Int

@@ -384,7 +384,7 @@ impl CheckerCtx {
         // `match` arms returning `T`) without re-proving `where` in SMT.
         if let Some(dname) = self.is_pure_distinct_refinement(ty) {
             self.acc.proofs.push(ProofRecord {
-                obligation: format!("{} satisfies nominal `@distinct` refinement `{}`", context, dname),
+                obligation: format!("{} satisfies nominal `type` refinement `{}`", context, dname),
                 tier: ProofTier::L0Fast,
                 span,
             });

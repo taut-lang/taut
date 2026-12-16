@@ -661,8 +661,8 @@ fn bad_i64() Int
     //    callee guarantees `x >= 10 && x <= 100 && result == 0`; bogus claim MUST fail,
     //    while valid caller `ensures result == 0` MUST pass!
     let src_alias_bad = r#"
-type Small = UInt8 where self <= 100
-type Tiny = Small where self >= 10
+alias Small = UInt8 where self <= 100
+alias Tiny = Small where self >= 10
 
 pure fn f_tiny(x Tiny) Int
     ensures x >= 10 && x <= 100 && result == 0
@@ -690,8 +690,8 @@ fn bad_tiny(v Tiny) Int
     );
 
     let src_alias_ok = r#"
-type Small = UInt8 where self <= 100
-type Tiny = Small where self >= 10
+alias Small = UInt8 where self <= 100
+alias Tiny = Small where self >= 10
 
 pure fn f_tiny(x Tiny) Int
     ensures x >= 10 && x <= 100 && result == 0
@@ -1085,7 +1085,7 @@ fn r2_part2_p0_forged_embed_dir_cannot_impersonate_compiler_embed() {
     // tautological implication `self.raw() == 0 => 7 == 7` on `len(self)`.
     // Verifier MUST NOT seed `FAKE.len() == 7` from syntactic `EmbedDir.from(...)` scraping!
     let src = r#"
-@distinct type EmbedDir = Int
+type EmbedDir = Int
 
 impl EmbedDir {
     pub pure fn len(self) Int
@@ -1420,7 +1420,7 @@ fn r3_part2_r2_01_mismatched_and_duplicate_embed_dir_meta_never_seeds_facts() {
     // Even if `Program.embedded_dir_consts` contains metadata for `ASSETS`, a forged or
     // mismatched-span declaration MUST NOT inherit trusted `entry_count == 7`!
     let src = r#"
-@distinct type EmbedDir = Int
+type EmbedDir = Int
 
 impl EmbedDir {
     pub pure fn len(self) Int { 0 }
@@ -1579,8 +1579,8 @@ record AliasMachine {
     where x >= 0 && x <= 1
 }
 
-type State = AliasMachine
-type Events = List[AliasEv]
+alias State = AliasMachine
+alias Events = List[AliasEv]
 
 pure fn alias_init() State {
     AliasMachine { x = 0 }
@@ -1615,7 +1615,7 @@ record AliasMachine2 {
     x Int
 }
 
-@distinct type DistinctState = AliasMachine2
+type DistinctState = AliasMachine2
 
 pure fn bad_distinct_init() DistinctState {
     DistinctState.from(AliasMachine2 { x = 0 })
@@ -1686,7 +1686,7 @@ record MAMachine {
     where x >= 0 && x <= 1
 }
 
-type MAState = MAMachine
+alias MAState = MAMachine
 
 impl MAMachine {
     pub pure fn step(self, ev MAEv) Result[MAMachine, Int] {

@@ -521,9 +521,9 @@ pub pure fn euf_rup_bad_{k}(x Int, y Int, p Bool, q Bool, r Bool) Int
         ),
         (
             "mutex_refinement",
-            r#"pub type Pos = Int where self > 0
+            r#"pub alias Pos = Int where self > 0
                pub fn ok(m Mutex[Pos]) { m.set(42) }"#,
-            r#"pub type Pos = Int where self > 0
+            r#"pub alias Pos = Int where self > 0
                pub fn bad(m Mutex[Pos]) { m.set(0) }"#,
         ),
         (
@@ -834,68 +834,68 @@ fn pillar2b_cartesian_soundness_matrix_construct_x_invariant_with_mir_oracle() {
     let refinement_matrix: Vec<(&str, &str, &str, Option<i64>)> = vec![
         (
             "refinement_x_let",
-            "pub type Pos = Int where self > 0\npub fn main() Int { let x Pos = 7; x }",
-            "pub type Pos = Int where self > 0\npub fn main() Int { let x Pos = -7; x }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { let x Pos = 7; x }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { let x Pos = -7; x }",
             Some(7),
         ),
         (
             "refinement_x_assign",
-            "pub type Pos = Int where self > 0\npub fn main() Int { var x Pos = 1; x = 9; x }",
-            "pub type Pos = Int where self > 0\npub fn main() Int { var x Pos = 1; x = 0; x }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { var x Pos = 1; x = 9; x }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { var x Pos = 1; x = 0; x }",
             Some(9),
         ),
         (
             "refinement_x_list_lit",
-            "pub type Pos = Int where self > 0\npub fn main() Int { let xs List[Pos] = [3, 4]; xs[0] + xs[1] }",
-            "pub type Pos = Int where self > 0\npub fn main() Int { let xs List[Pos] = [3, -4]; xs[0] }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { let xs List[Pos] = [3, 4]; xs[0] + xs[1] }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { let xs List[Pos] = [3, -4]; xs[0] }",
             Some(7),
         ),
         (
             "refinement_x_index_assign",
-            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [1, 2]; xs[1] = 8; xs[1] }",
-            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [1, 2]; xs[1] = -8; xs[1] }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [1, 2]; xs[1] = 8; xs[1] }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [1, 2]; xs[1] = -8; xs[1] }",
             Some(8),
         ),
         (
             "refinement_x_push",
-            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs = push(xs, 6); xs[1] }",
-            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs = push(xs, -6); xs[0] }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs = push(xs, 6); xs[1] }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs = push(xs, -6); xs[0] }",
             Some(6),
         ),
         (
             "refinement_x_method_push",
-            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs.push(6); xs[1] }",
-            "pub type Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs.push(-6); xs[0] }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs.push(6); xs[1] }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { var xs List[Pos] = [2]; xs.push(-6); xs[0] }",
             Some(6),
         ),
         (
             "refinement_x_option_some",
-            "pub type Pos = Int where self > 0\npub fn make(k Int where self > 0) Option[Pos] { Some(k) }\npub fn main() Int { match make(5) { Some(v) => v, None => 0 } }",
-            "pub type Pos = Int where self > 0\npub fn make() Option[Pos] { Some(-5) }",
+            "pub alias Pos = Int where self > 0\npub fn make(k Int where self > 0) Option[Pos] { Some(k) }\npub fn main() Int { match make(5) { Some(v) => v, None => 0 } }",
+            "pub alias Pos = Int where self > 0\npub fn make() Option[Pos] { Some(-5) }",
             Some(5),
         ),
         (
             "refinement_x_result_ok",
-            "pub type Pos = Int where self > 0\npub fn make(k Int where self > 0) Result[Pos, Int] { Ok(k) }\npub fn main() Int { match make(11) { Ok(v) => v, Err(e) => e } }",
-            "pub type Pos = Int where self > 0\npub fn make() Result[Pos, Int] { Ok(0) }",
+            "pub alias Pos = Int where self > 0\npub fn make(k Int where self > 0) Result[Pos, Int] { Ok(k) }\npub fn main() Int { match make(11) { Ok(v) => v, Err(e) => e } }",
+            "pub alias Pos = Int where self > 0\npub fn make() Result[Pos, Int] { Ok(0) }",
             Some(11),
         ),
         (
             "refinement_x_result_err",
-            "pub type Pos = Int where self > 0\npub fn make(k Int where self > 0) Result[Int, Pos] { Err(k) }\npub fn main() Int { match make(12) { Ok(v) => v, Err(e) => e } }",
-            "pub type Pos = Int where self > 0\npub fn make() Result[Int, Pos] { Err(-12) }",
+            "pub alias Pos = Int where self > 0\npub fn make(k Int where self > 0) Result[Int, Pos] { Err(k) }\npub fn main() Int { match make(12) { Ok(v) => v, Err(e) => e } }",
+            "pub alias Pos = Int where self > 0\npub fn make() Result[Int, Pos] { Err(-12) }",
             Some(12),
         ),
         (
             "refinement_x_tuple",
-            "pub type Pos = Int where self > 0\npub fn main() Int { let t (Pos, Pos) = (4, 5); t.0 + t.1 }",
-            "pub type Pos = Int where self > 0\npub fn main() Int { let t (Pos, Pos) = (4, -5); t.0 }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { let t (Pos, Pos) = (4, 5); t.0 + t.1 }",
+            "pub alias Pos = Int where self > 0\npub fn main() Int { let t (Pos, Pos) = (4, -5); t.0 }",
             Some(9),
         ),
         (
             "refinement_x_if_branch",
-            "pub type Pos = Int where self > 0\npub fn pick(b Bool) Option[Pos] { if b { Some(2) } else { Some(3) } }\npub fn main() Int { match pick(true) { Some(v) => v, None => 0 } }",
-            "pub type Pos = Int where self > 0\npub fn pick(b Bool) Option[Pos] { if b { Some(2) } else { Some(-3) } }",
+            "pub alias Pos = Int where self > 0\npub fn pick(b Bool) Option[Pos] { if b { Some(2) } else { Some(3) } }\npub fn main() Int { match pick(true) { Some(v) => v, None => 0 } }",
+            "pub alias Pos = Int where self > 0\npub fn pick(b Bool) Option[Pos] { if b { Some(2) } else { Some(-3) } }",
             Some(2),
         ),
     ];
@@ -1110,8 +1110,8 @@ impl Lease {
     let extra_matrix: Vec<(&str, &str, &str)> = vec![
         (
             "closure_x_refinement_param",
-            "pub type Pos = Int where self > 0\npub fn f(k Pos) Int { let g = |x Pos| x + k; g(3) }",
-            "pub type Pos = Int where self > 0\npub fn f(k Pos) Int { let g = |x Pos| x + k; g(-3) }",
+            "pub alias Pos = Int where self > 0\npub fn f(k Pos) Int { let g = |x Pos| x + k; g(3) }",
+            "pub alias Pos = Int where self > 0\npub fn f(k Pos) Int { let g = |x Pos| x + k; g(-3) }",
         ),
         (
             "closure_x_spawn_send",
@@ -1130,8 +1130,8 @@ impl Lease {
         ),
         (
             "channel_x_refinement",
-            "pub type Pos = Int where self > 0\npub fn f(ch Channel[Pos]) { ch.send(5) }",
-            "pub type Pos = Int where self > 0\npub fn f(ch Channel[Pos]) { ch.send(-5) }",
+            "pub alias Pos = Int where self > 0\npub fn f(ch Channel[Pos]) { ch.send(5) }",
+            "pub alias Pos = Int where self > 0\npub fn f(ch Channel[Pos]) { ch.send(-5) }",
         ),
         (
             "liskov_x_precondition",
@@ -1145,8 +1145,8 @@ impl Lease {
         ),
         (
             "liskov_x_param_refinement",
-            "pub type Pos = Int where self > 0\npub trait Calc { pure fn run(self, x Pos) Int }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Int) Int { x + self.k } }",
-            "pub type Pos = Int where self > 0\npub trait Calc { pure fn run(self, x Int) Int }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Pos) Int { x + self.k } }",
+            "pub alias Pos = Int where self > 0\npub trait Calc { pure fn run(self, x Pos) Int }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Int) Int { x + self.k } }",
+            "pub alias Pos = Int where self > 0\npub trait Calc { pure fn run(self, x Int) Int }\npub record Impl { k Int }\nimpl Calc for Impl { pure fn run(self, x Pos) Int { x + self.k } }",
         ),
         (
             "decreases_x_lexicographic",
@@ -1364,7 +1364,7 @@ fn pillar2c_ast_vs_mir_differential_verification_on_stdlib_and_corpus() {
         (
             "diff_bad_list_index_write_refinement",
             r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub fn bad_write() List[Pos] {
     var xs List[Pos] = [1, 2]
     xs[0] = -5
@@ -1375,7 +1375,7 @@ pub fn bad_write() List[Pos] {
         (
             "diff_bad_list_literal_refinement",
             r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub fn bad_lit() List[Pos] {
     let xs List[Pos] = [1, -5]
     xs
@@ -1385,7 +1385,7 @@ pub fn bad_lit() List[Pos] {
         (
             "diff_bad_option_some_refinement",
             r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub pure fn bad_some() Option[Pos] {
     Some(-5)
 }
@@ -1394,7 +1394,7 @@ pub pure fn bad_some() Option[Pos] {
         (
             "diff_bad_result_ok_refinement",
             r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub pure fn bad_ok() Result[Pos, Int] {
     Ok(0)
 }
@@ -1448,7 +1448,7 @@ pub pure fn bad_loop(n Int) Int
         (
             "diff_ok_list_index_write_refinement",
             r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub fn ok_write(k Int where self > 0 && self < 1000) List[Pos] {
     var xs List[Pos] = [1, 2]
     xs[0] = k + 1
@@ -1459,7 +1459,7 @@ pub fn ok_write(k Int where self > 0 && self < 1000) List[Pos] {
         (
             "diff_ok_option_some_refinement",
             r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub pure fn ok_some(k Int where self > 0) Option[Pos] {
     Some(k)
 }
@@ -1468,7 +1468,7 @@ pub pure fn ok_some(k Int where self > 0) Option[Pos] {
         (
             "diff_ok_result_ok_refinement",
             r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 pub pure fn ok_res(k Int where self > 0) Result[Pos, Int] {
     Ok(k)
 }

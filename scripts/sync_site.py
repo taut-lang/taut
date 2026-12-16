@@ -232,11 +232,12 @@ ERROR_FAMILY_META: list[tuple[str, str, str, str]] = [
     ("E09", "E0901&ndash;E0953", "Evolution, Model Checking &amp; Locks", "<code>E0901</code> schema lens law failure, <code>E0950</code> protocol invariant violated, <code>E0951</code> fail-closed <code>Unknown</code>, <code>E0952</code> negative control not triggered, <code>E0953</code> lock lattice inversion"),
     ("M04", "M0401&ndash;M0403", "MIR Hybrid Verifier", "<code>M0401</code> MIR-level static refutation (nested records, ADTs, lists, IEEE-754 floats, <code>inout</code>/<code>old</code>), <code>M0403</code> MIR contract unknown"),
     ("P20", "P2014&ndash;P2019", "Pure-Taut Sync Topology", "Emitted via <code>@comptime.check</code> in <code>std/sync/topology.taut</code> for offline recovery / dead-stream contradictions"),
+    ("W04", "W0451&ndash;W0452", "Warnings &amp; Migration", "<code>W0451</code> opt-in redundant runtime check implied by <code>type</code> / <code>alias</code> refinement invariant (<code>--warn-redundant-checks</code>, suppressible via <code>@allow(redundant_check)</code>), <code>W0452</code> redundant <code>@distinct</code> on nominal-by-default <code>type</code> (suppressible via <code>@allow(redundant_distinct)</code>)"),
 ]
 
 # Contextual keywords & built-in types synced into site/site.js alongside lexer.rs core keywords.
 CONTEXTUAL_KEYWORDS = [
-    "discard", "requires", "ensures", "decreases", "invariant",
+    "alias", "discard", "requires", "ensures", "decreases", "invariant",
     "ghost", "macro", "attr", "quote", "unquote", "unquote_ident",
     "pack_bits", "forall", "exists", "old", "self", "result",
     "phase", "select", "io",
@@ -302,7 +303,7 @@ def extract_std_inventory() -> list[dict]:
     result = []
     pub_sym_re = re.compile(
         r"^\s*pub\s+(?:(?:pure|async|unsafe|comptime|distinct)\s+)*"
-        r"(?:fn|record|enum|union|type|trait|attr|const|macro)\s+([A-Za-z_][A-Za-z0-9_]*)",
+        r"(?:fn|record|enum|union|type|alias|trait|attr|const|macro)\s+([A-Za-z_][A-Za-z0-9_]*)",
         re.M,
     )
     for ns in ordered:
@@ -459,7 +460,7 @@ def extract_cli_commands() -> list[dict]:
 
 
 def extract_error_codes() -> dict[str, list[str]]:
-    code_re = re.compile(r'"((?:E0|M0)\d{3}|P\d{4})"')
+    code_re = re.compile(r'"((?:E0|M0|W0)\d{3}|P\d{4})"')
     codes: set[str] = set()
     for p in (ROOT / "crates").rglob("*.rs"):
         txt = p.read_text(encoding="utf-8", errors="ignore")

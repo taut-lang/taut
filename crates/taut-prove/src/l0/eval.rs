@@ -1669,7 +1669,6 @@ mod def101_l0_tests {
     #[test]
     fn def101_text_match_with_diverging_guard_and_distinct_ctor_eval_in_l0() {
         let src = r#"
-@distinct
 pub type RegId = Int where self >= -1 && self <= 31
 
 pub pure fn f(name Text) Int {

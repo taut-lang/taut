@@ -138,7 +138,7 @@ impl CompilerCli {
         if syntax.pratt_next_min_bp(8) != 9 {
             return Err("pratt_next_min_bp invariant failed")
         }
-        let sample = "import std.text\n@distinct pub type Id = Int where self >= 1\npub pure fn add(a Int, b Int) Int ensures result == a + b { a + b * 2 }\n"
+        let sample = "import std.text\npub type Id = Int where self >= 1\npub pure fn add(a Int, b Int) Int ensures result == a + b { a + b * 2 }\n"
         match syntax.Parser.parse_source(sample) {
             Err(e) => { return Err(e.format("self_test.taut")) }
             Ok(out) => {

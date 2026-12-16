@@ -291,6 +291,9 @@ impl DocAnalyzer {
             }
             ai = loader.sat_inc(ai)
         }
+        if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() && d.is_distinct {
+            badges.push("distinct")
+        }
         match d.vis {
             VisPub => { b.push("pub ") }
             VisPubPkg => { b.push("pub(pkg) ") }
@@ -340,7 +343,11 @@ impl DocAnalyzer {
                 b.push(d.name)
             }
             DkTypeAlias => {
-                b.push("type ")
+                if d.is_distinct {
+                    b.push("type ")
+                } else {
+                    b.push("alias ")
+                }
                 b.push(d.name)
                 if d.ret_ty.is_some() {
                     b.push(" = ")

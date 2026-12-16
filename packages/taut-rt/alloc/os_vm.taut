@@ -12,19 +12,19 @@ import std.mem
 // Nominal Handles & Bounded Refinements (`D-54`, `D-64`)
 // =========================================================================
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type PagePtr = Int
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type SlabSize = Int where self >= 0 && self <= 1073741824
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type AllocCap = Int where self >= 0 && self <= 16
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ObjHandle = Int
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type WorkerThread = Int
 
 pub const NULL_PAGE PagePtr = PagePtr.from(0)

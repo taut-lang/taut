@@ -72,7 +72,7 @@ pub(crate) fn cmd_new(args: &[String]) -> ExitCode {
     match template {
         "lib" => {
             let lib_src = format!(
-                "// {} — Verified Taut Library\n\npub type Positive = Int where self > 0\n\npub pure fn add_pos(a Positive, b Positive) Positive {{\n    a + b\n}}\n",
+                "// {} — Verified Taut Library\n\npub alias Positive = Int where self > 0\n\npub pure fn add_pos(a Positive, b Positive) Positive {{\n    a + b\n}}\n",
                 pkg_name
             );
             let test_src = "@test fn test_add_pos() {\n    assert add_pos(2, 3) == 5\n}\n";
@@ -136,7 +136,7 @@ pub(crate) fn cmd_new(args: &[String]) -> ExitCode {
         }
         "cli" => {
             let cli_src = format!(
-                "// {} — Verified Taut CLI Application\n\npub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI\n\npub pure fn clamp_score(x Range[0, 100]) Range[0, 200] {{\n    x * 2\n}}\n\npub fn main() Int {{\n    clamp_score(21)\n}}\n",
+                "// {} — Verified Taut CLI Application\n\npub alias Range[LO Int, HI Int] = Int where self >= LO && self <= HI\n\npub pure fn clamp_score(x Range[0, 100]) Range[0, 200] {{\n    x * 2\n}}\n\npub fn main() Int {{\n    clamp_score(21)\n}}\n",
                 pkg_name
             );
             let test_src = "@test fn test_clamp_score() {\n    assert clamp_score(21) == 42\n}\n";

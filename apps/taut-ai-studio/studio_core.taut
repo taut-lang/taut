@@ -15,9 +15,9 @@ import std.os.net
 // 1. Formally Verified AI Service Refinement Types & OpenAI DTOs
 // =========================================================================
 
-pub type MaxTokensPts    = Int where self >= 1 && self <= 2048
-pub type StepCountPts    = Int where self >= 1 && self <= 12
-pub type PromptTokensPts = Int where self >= 0 && self <= 1048576
+pub alias MaxTokensPts    = Int where self >= 1 && self <= 2048
+pub alias StepCountPts    = Int where self >= 1 && self <= 12
+pub alias PromptTokensPts = Int where self >= 0 && self <= 1048576
 
 /// Formally verified token-budget conservation state (`generated_tokens <= max_tokens`).
 pub record InferenceBudget {

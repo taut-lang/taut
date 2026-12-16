@@ -10,7 +10,7 @@
 import std.ffi
 import std.mem
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ChanId = Int
 
 @ffi.repr(UInt8)

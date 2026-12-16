@@ -338,7 +338,6 @@ fn ok_generic[T](opt Option[T]) Bool {
 fn def102_rejects_bare_distinct_indices_on_builtin_sequences_read_write_and_slice() {
     // 1. Bare `@distinct` read & write on `List[Int]` -> E0205!
     let list_idx = r#"
-@distinct
 pub type UserId = Int where self >= 0
 
 fn bad_list_read(xs List[Int], uid UserId) Int {
@@ -359,7 +358,6 @@ fn bad_list_write(inout xs List[Int], uid UserId) {
 
     // 2. Bare `@distinct` read & write on fixed array `[Int; 4]` -> E0205!
     let array_idx = r#"
-@distinct
 pub type SlotIdx = Int where self >= 0 && self < 4
 
 fn bad_arr_read(arr [Int; 4], s SlotIdx) Int {
@@ -380,10 +378,8 @@ fn bad_arr_write(inout arr [Int; 4], s SlotIdx) {
 
     // 3. Bare `@distinct` on `Bytes`, `b"..."` ByteStr, `Text` slice, `List` slice, and phantom `Id[T]` -> E0205!
     let other_seqs = r#"
-@distinct
 pub type BytePos = Int where self >= 0
 
-@distinct
 pub type Id[T] = Int where self >= 0
 
 record Block { x Int }
@@ -422,10 +418,10 @@ fn def102_allows_raw_extraction_and_trait_index_typed_containers_and_rejects_wro
     // 1. `.raw()` extraction works cleanly (including L0Fast bounds-check elision!) AND custom
     //    `trait Index` keyed by `@distinct` `BlockId` works cleanly!
     let valid = r#"
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type BlockId = Int where self >= 0 && self < 4
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type VRegId = Int where self >= 0 && self < 4
 
 trait Index {
@@ -472,10 +468,10 @@ fn ok_raw_and_typed_list(
 
     // 2. Indexing `BlockTable` (`Index<Key = BlockId>`) with a `VRegId` OR bare `Int` -> E0205!
     let wrong_key = r#"
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type BlockId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type VRegId = Int where self >= 0
 
 trait Index {
@@ -561,7 +557,7 @@ import std.collections.{TypedList, ListKey}
 import std.mem as mem
 import std.ffi
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type BlockId = Int where self >= 0
 
 impl ListKey for BlockId {
@@ -608,10 +604,10 @@ import std.collections.{TypedList, ListKey}
 import std.mem as mem
 import std.ffi
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type BlockId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type VRegId = Int where self >= 0
 
 impl ListKey for BlockId {

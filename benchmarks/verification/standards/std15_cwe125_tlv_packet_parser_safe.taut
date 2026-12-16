@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of RFC Type-Length-Value network frame parser (CWE-125 / CWE-190 / CWE-191).
 // License: MIT
 
-pub type ByteVal = Int where 0 <= self && self <= 255
+pub alias ByteVal = Int where 0 <= self && self <= 255
 
 // Parses a sequence of [tag:1B, len:1B, payload:len B] TLV records without any out-of-bounds read or overflow.
 // Returns total count of valid TLV records parsed, or -1 if malformed/truncated.

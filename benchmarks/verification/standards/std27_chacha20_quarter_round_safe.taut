@@ -4,8 +4,8 @@
 
 import std.verify
 
-pub type RotAmt = Int where 1 <= self && self <= 31
-pub type WordIdx = Int where 0 <= self && self <= 15
+pub alias RotAmt = Int where 1 <= self && self <= 31
+pub alias WordIdx = Int where 0 <= self && self <= 15
 
 // Overflow-free, shift-bounds-verified 32-bit left rotation (`L0Fast` 0 runtime traps!).
 pub pure fn rotl32(x UInt32, n RotAmt) UInt32 {

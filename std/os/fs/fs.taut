@@ -102,18 +102,18 @@ pub const SEEK_START   Int = 0
 pub const SEEK_CURRENT Int = 1
 pub const SEEK_END     Int = 2
 
-pub type SeekWhence = Int where 0 <= self && self <= 2
+pub alias SeekWhence = Int where 0 <= self && self <= 2
 
 /// Valid non-negative OS file descriptor (`>= 0`), nominally distinct from bare `Int`.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type Fd = Int where self >= 0
 
 /// Unvalidated raw OS file descriptor (may hold negative sentinel values such as `-1`).
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type RawFd = Int
 
 /// Valid non-negative OS file handle (`>= 0`), nominally distinct from raw descriptors and sockets.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type FileHandle = Int where self >= 0
 
 impl Fd {

@@ -32,21 +32,21 @@ import std.ffi
 import std.mem
 import std.verify
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type UserId = Int where self > 0
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type BlockId = Int32 where self >= -1
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ValidBlockId = Int32 where self >= 0
 
 pub const NO_BLOCK BlockId = BlockId.from(-1)
 
-@distinct @derive(Eq)
+@derive(Eq)
 pub type GoMutexPtr = MutPtr[UInt8]
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type Id[T] = Int32 where self >= 0
 
 pub record ExprNode { op Int32 }
@@ -117,7 +117,7 @@ fn d54_distinct_negative_nominal_isolation_and_strict_derives() {
     // 1. UserId cannot be passed where Int is expected
     let rep = check_src(
         r#"
-@distinct pub type UserId = Int where self > 0
+pub type UserId = Int where self > 0
 pub fn takes_int(x Int) Int { x }
 pub fn bad(u UserId) Int { takes_int(u) }
 "#,
@@ -127,7 +127,7 @@ pub fn bad(u UserId) Int { takes_int(u) }
     // 2. Int cannot be passed where UserId is expected
     let rep = check_src(
         r#"
-@distinct pub type UserId = Int where self > 0
+pub type UserId = Int where self > 0
 pub fn takes_uid(u UserId) Int { u.raw() }
 pub fn bad() Int { takes_uid(1) }
 "#,
@@ -137,8 +137,8 @@ pub fn bad() Int { takes_uid(1) }
     // 3. Two distinct types over the same base are incompatible (`UserId` vs `OrderId`)
     let rep = check_src(
         r#"
-@distinct @derive(Eq) pub type UserId = Int where self > 0
-@distinct @derive(Eq) pub type OrderId = Int where self > 0
+@derive(Eq) pub type UserId = Int where self > 0
+@derive(Eq) pub type OrderId = Int where self > 0
 pub fn bad(u UserId, o OrderId) Bool { u == o }
 "#,
     );
@@ -147,7 +147,7 @@ pub fn bad(u UserId, o OrderId) Bool { u == o }
     // 4. Phantom generics `Id[Expr]` vs `Id[Stmt]` are distinct nominal types
     let rep = check_src(
         r#"
-@distinct @derive(Eq) pub type Id[T] = Int32 where self >= 0
+@derive(Eq) pub type Id[T] = Int32 where self >= 0
 pub record ExprNode { op Int32 }
 pub record StmtNode { kind Int32 }
 pub fn takes_expr(id Id[ExprNode]) Int32 { id.raw() }
@@ -159,8 +159,8 @@ pub fn bad(s Id[StmtNode]) Int32 { takes_expr(s) }
     // 5. Distinct raw pointers are isolated from each other and from base `MutPtr[UInt8]`
     let rep = check_src(
         r#"
-@distinct @derive(Eq) pub type GoMutexPtr = MutPtr[UInt8]
-@distinct @derive(Eq) pub type GoRWMutexPtr = MutPtr[UInt8]
+@derive(Eq) pub type GoMutexPtr = MutPtr[UInt8]
+@derive(Eq) pub type GoRWMutexPtr = MutPtr[UInt8]
 pub fn bad_cross(a GoMutexPtr, b GoRWMutexPtr) Bool { a == b }
 "#,
     );
@@ -168,7 +168,7 @@ pub fn bad_cross(a GoMutexPtr, b GoRWMutexPtr) Bool { a == b }
 
     let rep = check_src(
         r#"
-@distinct @derive(Eq) pub type GoMutexPtr = MutPtr[UInt8]
+@derive(Eq) pub type GoMutexPtr = MutPtr[UInt8]
 pub fn takes_raw(p MutPtr[UInt8]) Bool { p.is_null() }
 pub fn bad_raw(m GoMutexPtr) Bool { takes_raw(m) }
 "#,
@@ -178,7 +178,7 @@ pub fn bad_raw(m GoMutexPtr) Bool { takes_raw(m) }
     // 6. Arithmetic rejected without `@derive(Add)`
     let rep = check_src(
         r#"
-@distinct @derive(Eq) pub type UserId = Int where self > 0
+@derive(Eq) pub type UserId = Int where self > 0
 pub fn bad_add(a UserId, b UserId) UserId { a + b }
 "#,
     );
@@ -187,7 +187,7 @@ pub fn bad_add(a UserId, b UserId) UserId { a + b }
     // 7. Mixed `T + Base` rejected even WITH `@derive(Add)`
     let rep = check_src(
         r#"
-@distinct @derive(Add) pub type Offset = Int
+@derive(Add) pub type Offset = Int
 pub fn bad_mixed(a Offset) Offset { a + 1 }
 "#,
     );
@@ -196,7 +196,7 @@ pub fn bad_mixed(a Offset) Offset { a + 1 }
     // 8. `UserId.from(0)` violates `where self > 0` (`E0412`)
     let rep = check_src(
         r#"
-@distinct pub type UserId = Int where self > 0
+pub type UserId = Int where self > 0
 pub fn bad_ctor() UserId { UserId.from(0) }
 "#,
     );
@@ -205,7 +205,7 @@ pub fn bad_ctor() UserId { UserId.from(0) }
     // 9. Unsupported `@derive(Mul)` rejected with `E0506`
     let rep = check_src(
         r#"
-@distinct @derive(Mul) pub type Scale = Int
+@derive(Mul) pub type Scale = Int
 pub fn main() Int { 0 }
 "#,
     );
@@ -214,7 +214,7 @@ pub fn main() Int { 0 }
     // 10. Unary negation rejected on `@distinct`
     let rep = check_src(
         r#"
-@distinct @derive(Add, Sub) pub type Offset = Int
+@derive(Add, Sub) pub type Offset = Int
 pub fn bad_neg(a Offset) Offset { -a }
 "#,
     );
@@ -226,7 +226,7 @@ fn d54_distinct_derive_add_sub_refinement_closure() {
     // Positive: `Aligned8` is closed under `Add` (`a >= 0 && a % 8 == 0 && b >= 0 && b % 8 == 0 => (a+b) >= 0 && (a+b) % 8 == 0`)
     let ok_aligned = check_src(
         r#"
-@distinct @derive(Eq, Ord, Hash, Add)
+@derive(Eq, Ord, Hash, Add)
 pub type Aligned8 = Int where self >= 0 && self % 8 == 0
 
 pub pure fn bump(a Aligned8, b Aligned8) Aligned8 {
@@ -243,7 +243,7 @@ pub pure fn bump(a Aligned8, b Aligned8) Aligned8 {
     // Negative: `Odd` is NOT closed under `Add` (odd + odd is even!)
     let bad_odd = check_src(
         r#"
-@distinct @derive(Add)
+@derive(Add)
 pub type Odd = Int where self % 2 == 1
 pub fn main() Int { 0 }
 "#,
@@ -257,7 +257,7 @@ pub fn main() Int { 0 }
     // Negative: `Positive` is NOT closed under `Sub` (1 - 2 = -1 <= 0)
     let bad_pos_sub = check_src(
         r#"
-@distinct @derive(Sub)
+@derive(Sub)
 pub type Positive = Int where self > 0
 pub fn main() Int { 0 }
 "#,
@@ -365,10 +365,10 @@ fn d56_comptime_layout_lp64_win64_wasm32_and_fail_closed() {
     let src = r#"
 import std.ffi
 
-@distinct @derive(Eq)
+@derive(Eq)
 pub type PyTypePtr = MutPtr[UInt8]
 
-@distinct @derive(Eq)
+@derive(Eq)
 pub type TagId[T] = Int32 where self >= 0
 
 pub record TagMarker { dummy Int32 }
@@ -407,10 +407,10 @@ pub pure fn verify_layout_consts() Bool
     let clong_src = r#"
 import std.ffi
 
-@distinct @derive(Eq)
+@derive(Eq)
 pub type PyTypePtr = MutPtr[UInt8]
 
-@distinct @derive(Eq)
+@derive(Eq)
 pub type TagId[T] = Int32 where self >= 0
 
 pub record TagMarker { dummy Int32 }
@@ -533,20 +533,20 @@ fn d54_d56_lean4_export_zero_sorry_and_live_machine_check() {
     let src = r#"
 import std.ffi
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type BlockId = Int32 where self >= -1
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ValidBlockId = Int32 where self >= 0
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type Id[T] = Int32 where self >= 0
 
 pub record ExprNode { op Int32 }
 
 pub const NO_BLOCK BlockId = BlockId.from(-1)
 
-@distinct @derive(Eq)
+@derive(Eq)
 pub type PyTypePtr = MutPtr[UInt8]
 
 @ffi.repr(C)

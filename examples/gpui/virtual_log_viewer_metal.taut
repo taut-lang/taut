@@ -81,7 +81,7 @@ pure fn synthetic_log_line(idx Int, errors_only Bool) Text {
     }
 }
 
-pub type WinDim = Int where 320 <= self && self <= 4096
+pub alias WinDim = Int where 320 <= self && self <= 4096
 
 fn render_frame(
     vp LogViewport,

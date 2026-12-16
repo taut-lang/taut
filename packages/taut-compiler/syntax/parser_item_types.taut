@@ -502,7 +502,7 @@ impl Parser {
                 Err(e) => { return Err(e) }
             }
             if self.at(TokKind.KwType) {
-                match self.parse_type_alias(mvis, mattrs, m_start) {
+                match self.parse_type_alias(mvis, mattrs, true, m_start) {
                     Ok(td) => { methods.push(td) }
                     Err(e) => { return Err(e) }
                 }
@@ -536,6 +536,7 @@ impl Parser {
         inout self,
         vis VisKind,
         attrs List[AttrNode],
+        is_alias_kw Bool,
         start_sp Span
     ) Result[DeclId, SyntaxError] {
         discard self.bump()
@@ -569,6 +570,7 @@ impl Parser {
         }
         let nid = self.arena.alloc_node_id()
         var node = DeclNode.make(nid, DeclKind.DkTypeAlias, vis, attrs, name_tok.text, start_sp.merge(name_tok.span))
+        node.is_distinct = !is_alias_kw
         node.type_params = tparams
         node.ret_ty = base_ty
         node.clauses = clauses

@@ -15,7 +15,7 @@ pub const FLAG_BITS    UInt8  = 0b1010_0101
 pub const OCTAL_PERM   UInt16 = 0o755
 pub const CACHE_LINE   USize  = 64
 
-pub type UnitFloat = Float where 0.0 <= self && self <= 1.0
+pub alias UnitFloat = Float where 0.0 <= self && self <= 1.0
 
 // Exact C memory layout: @ffi.repr(C), @ffi.packed, @ffi.align(N)
 @ffi.repr(C)

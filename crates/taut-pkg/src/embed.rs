@@ -719,7 +719,7 @@ fn synthesize_embed_dir_items(dirs: &[EmbeddedDirSpec], span_eq_name: &str) -> V
     // 1. Zero-byte runtime nominal handle (`D-54`): `@distinct @derive(Eq) pub type EmbedDir = Int`
     //    Pass 4.4 erases `EmbedDir` completely to a raw machine `i64` register (0 heap, 0 stack).
     if let Ok(parsed) = parse_with_file_id(
-        "@distinct\n@derive(Eq)\npub type EmbedDir = Int\n",
+        "@derive(Eq)\npub type EmbedDir = Int\n",
         0,
     ) {
         items.extend(parsed.items);
