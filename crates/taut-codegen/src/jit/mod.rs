@@ -37,6 +37,7 @@ struct RtFuncs {
     rc_inc: FuncId,
     rc_dec: FuncId,
     rc_ensure_unique: FuncId,
+    rc_is_unique_abi: FuncId,
     rc_freeze_immortal: FuncId,
     rc_is_immortal: FuncId,
     rc_take_slot: FuncId,

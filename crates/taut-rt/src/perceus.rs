@@ -207,6 +207,8 @@ unsafe extern "C" {
     pub safe fn taut_rc_set_rc_mask(ptr: i64, mask: i64);
     pub safe fn taut_rc_inc(ptr: i64) -> i64;
     pub safe fn taut_rc_dec(ptr: i64);
+    pub safe fn taut_rc_mark_shared(ptr: i64);
+    pub safe fn taut_rc_is_unique_abi(ptr: i64) -> i64;
     pub safe fn taut_rc_ensure_unique(ptr: i64) -> i64;
     pub safe fn taut_rc_drop_reuse(ptr: i64, tag: i64, len: i64, rc_mask: i64) -> i64;
     pub safe fn taut_rc_get_field(ptr: i64, idx: i64) -> i64;
@@ -1009,6 +1011,169 @@ mod wave5_tests {
             h.join().expect("worker thread panicked");
         }
         assert_eq!(reg.lookup(10_001), Some((0x9001, true)));
+    }
+
+    #[test]
+    fn fpd016_mt_jit_cache_8_threads_biased_rc_cross_thread_drop_exact_stats() {
+        use std::sync::{Barrier, mpsc};
+
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_stats();
+        taut_reset_cow_count();
+
+        // Verify biased RC owner_tid is active (non-zero, non-sentinel) on freshly allocated objects
+        // and cleared to 0 across the whole RC subgraph by `taut_rc_mark_shared`.
+        let probe_child = make_text("probe-child");
+        let probe_parent = taut_rc_alloc(TAG_RECORD_BASE + 9, 1);
+        taut_rc_set_rc_mask(probe_parent, 0b1);
+        taut_rc_set_field_raw(probe_parent, 0, probe_child);
+        let parent_rc_before = unsafe { (*(probe_parent as *const ObjHeader)).rc.load(Ordering::Relaxed) };
+        let child_rc_before = unsafe { (*(probe_child as *const ObjHeader)).rc.load(Ordering::Relaxed) };
+        let parent_tid = ((parent_rc_before as u64) >> 32) as u32;
+        let child_tid = ((child_rc_before as u64) >> 32) as u32;
+        assert!(parent_tid >= 1 && parent_tid < 0x7FFF_FFFF, "expected active biased tid, got {parent_tid:#x}");
+        assert_eq!(parent_tid, child_tid);
+        assert_eq!(parent_rc_before as u32, 1);
+        taut_rc_mark_shared(probe_parent);
+        let parent_rc_after = unsafe { (*(probe_parent as *const ObjHeader)).rc.load(Ordering::Acquire) };
+        let child_rc_after = unsafe { (*(probe_child as *const ObjHeader)).rc.load(Ordering::Acquire) };
+        assert_eq!(parent_rc_after, 1, "mark_shared must clear owner_tid to 0 while keeping rc==1");
+        assert_eq!(child_rc_after, 1, "mark_shared must transitively clear RC child owner_tid to 0");
+        taut_rc_dec(probe_parent);
+        assert_eq!(snapshot_stats().live_objects, 0);
+
+        reset_stats();
+        taut_reset_cow_count();
+
+        const THREADS: usize = 8;
+        const LOCAL_ITERS: usize = 20_000;
+        const SHARED_GRAPHS: usize = 256;
+
+        let mut txs = Vec::with_capacity(THREADS);
+        let mut rxs = Vec::with_capacity(THREADS);
+        for _ in 0..THREADS {
+            let (tx, rx) = mpsc::channel::<Vec<i64>>();
+            txs.push(tx);
+            rxs.push(rx);
+        }
+
+        let start_barrier = Arc::new(Barrier::new(THREADS));
+        let cow_barrier = Arc::new(Barrier::new(THREADS));
+        let mut handles = Vec::with_capacity(THREADS);
+
+        for tid in 0..THREADS {
+            let tx = txs[(tid + 1) % THREADS].clone();
+            let rx = rxs.remove(0);
+            let b_start = Arc::clone(&start_barrier);
+            let b_cow = Arc::clone(&cow_barrier);
+            handles.push(std::thread::spawn(move || {
+                b_start.wait();
+                // 1. Thread-local hot loop: exercises TautMtCache freelist + biased inc/dec + unique reuse
+                for i in 0..LOCAL_ITERS {
+                    let obj = taut_rc_alloc(TAG_RECORD_BASE + 10, 2);
+                    taut_rc_set_field_raw(obj, 0, i as i64);
+                    taut_rc_set_field_raw(obj, 1, tid as i64);
+                    let alias = taut_rc_inc(obj);
+                    taut_rc_dec(alias);
+                    let uniq = taut_rc_ensure_unique(obj);
+                    assert_eq!(uniq, obj);
+                    taut_rc_dec(uniq);
+                }
+
+                // 2. Build shared RC graphs, mark_shared, retain rc=2 across threads,
+                //    force cross-thread CoW clone on receiver, then drop on both sides.
+                let mut sent = Vec::with_capacity(SHARED_GRAPHS);
+                for g in 0..SHARED_GRAPHS {
+                    let txt = make_text("fpd016-shared");
+                    let lst = taut_list_filled(4, (tid * 1000 + g) as i64, 0);
+                    let parent = taut_rc_alloc(TAG_RECORD_BASE + 11, 2);
+                    taut_rc_set_rc_mask(parent, 0b11);
+                    taut_rc_set_field_raw(parent, 0, txt);
+                    taut_rc_set_field_raw(parent, 1, lst);
+                    taut_rc_mark_shared(parent);
+                    taut_rc_inc(parent); // sender retains a ref while receiver clones
+                    sent.push(parent);
+                }
+                tx.send(sent.clone()).expect("send shared batch");
+
+                let received = rx.recv().expect("recv shared batch");
+                assert_eq!(received.len(), SHARED_GRAPHS);
+                let mut cloned_batch = Vec::with_capacity(SHARED_GRAPHS);
+                for p in received {
+                    // rc == 2 across two threads -> ensure_unique MUST CoW-clone cleanly
+                    let cloned = taut_rc_ensure_unique(p);
+                    assert_ne!(cloned, p);
+                    cloned_batch.push(cloned);
+                }
+                // Wait until every receiver has completed CoW before senders release their refs
+                b_cow.wait();
+                for c in cloned_batch {
+                    taut_rc_dec(c);
+                }
+                for p in sent {
+                    taut_rc_dec(p);
+                }
+            }));
+        }
+        drop(txs);
+
+        for h in handles {
+            h.join().expect("worker panicked");
+        }
+
+        let st = snapshot_stats();
+        let expected_allocs = THREADS * (LOCAL_ITERS + SHARED_GRAPHS * 3 + SHARED_GRAPHS);
+        let expected_reuse = THREADS * LOCAL_ITERS;
+        let expected_cow = THREADS * SHARED_GRAPHS;
+        assert_eq!(st.live_objects, 0, "8-thread cross-thread drop leaked objects: {st:?}");
+        assert_eq!(st.total_allocs, expected_allocs, "8-thread exact alloc count mismatch: {st:?}");
+        assert_eq!(st.reuse_hits, expected_reuse, "8-thread exact reuse count mismatch: {st:?}");
+        assert_eq!(st.cow_clones, expected_cow, "8-thread exact cow count mismatch: {st:?}");
+        assert_eq!(taut_cow_count(), expected_cow as i64);
+    }
+
+    #[test]
+    fn fpd016_mt_jit_cache_300_sequential_threads_zero_drift() {
+        let _guard = PERCEUS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_stats();
+        taut_reset_cow_count();
+
+        const SEQ_THREADS: usize = 300;
+        const ALLOCS_PER_THREAD: usize = 10;
+        let mut handed_off = Vec::with_capacity(SEQ_THREADS);
+
+        for i in 0..SEQ_THREADS {
+            let ptr = std::thread::spawn(move || {
+                for j in 0..(ALLOCS_PER_THREAD - 1) {
+                    let tmp = taut_rc_alloc(TAG_RECORD_BASE + 12, 2);
+                    taut_rc_set_field_raw(tmp, 0, j as i64);
+                    taut_rc_dec(tmp);
+                }
+                let keep = taut_rc_alloc(TAG_RECORD_BASE + 13, 1);
+                taut_rc_set_field_raw(keep, 0, i as i64);
+                taut_rc_mark_shared(keep);
+                keep
+            })
+            .join()
+            .expect("sequential thread panicked");
+            handed_off.push(ptr);
+        }
+
+        let mid = snapshot_stats();
+        assert_eq!(mid.live_objects, SEQ_THREADS, "live count drifted after {SEQ_THREADS} sequential threads: {mid:?}");
+        assert_eq!(mid.total_allocs, SEQ_THREADS * ALLOCS_PER_THREAD, "alloc count drifted: {mid:?}");
+
+        for p in handed_off {
+            taut_rc_dec(p);
+        }
+        let end = snapshot_stats();
+        assert_eq!(end.live_objects, 0, "cross-thread drop after 300 sequential threads leaked: {end:?}");
+        assert_eq!(end.total_allocs, SEQ_THREADS * ALLOCS_PER_THREAD);
+
+        // Verify reset_stats zeroes globals AND all active TLS caches cleanly
+        reset_stats();
+        let after_reset = snapshot_stats();
+        assert_eq!(after_reset, PerceusStats::default());
     }
 }
 
