@@ -294,7 +294,11 @@ pub fn rt_flat_pod_list_push(ptr Int, elem_bytes Int, val_ptr Int) Int {
         ptr_write((fresh + OFF_FIELDS).as(MutPtr[Int]), stride)
         let fdst = fresh + OFF_FIELDS + 24
         if old_len > 0 {
-            discard memcpy(fdst.as(MutPtr[UInt8]), (ptr + OFF_FIELDS + 24).as(Ptr[UInt8]), (old_len * stride).as!(USize))
+            discard memcpy(
+                fdst.as(MutPtr[UInt8]),
+                (ptr + OFF_FIELDS + 24).as(Ptr[UInt8]),
+                (old_len * stride).as!(USize)
+            )
         }
         if val_ptr != 0 {
             discard memcpy((fdst + old_len * stride).as(MutPtr[UInt8]), val_ptr.as(Ptr[UInt8]), stride.as(USize))
@@ -413,7 +417,11 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             let smask = ptr_read((src + OFF_MASK).as(Ptr[Int]))
             let fresh = taut_rc_alloc_raw_abi(TAG_LIST, slen, cap)
             ptr_write((fresh + OFF_MASK).as(MutPtr[Int]), smask)
-            discard memcpy((fresh + OFF_FIELDS).as(MutPtr[UInt8]), (src + OFF_FIELDS).as(Ptr[UInt8]), (slen * 8).as!(USize))
+            discard memcpy(
+                (fresh + OFF_FIELDS).as(MutPtr[UInt8]),
+                (src + OFF_FIELDS).as(Ptr[UInt8]),
+                (slen * 8).as!(USize)
+            )
             if smask == RC_MASK_ALL {
                 var i = 0
                 while i < slen {
@@ -440,7 +448,11 @@ pub fn rt_list_extend(dst Int, src Int) Int {
             if is_uniq && new_len <= cap_elems {
                 let dptr = dst + OFF_FIELDS + pad * 8
                 let sptr = src + OFF_FIELDS + pad * 8
-                discard memcpy((dptr + old_len * stride).as(MutPtr[UInt8]), sptr.as(Ptr[UInt8]), (slen * stride).as!(USize))
+                discard memcpy(
+                    (dptr + old_len * stride).as(MutPtr[UInt8]),
+                    sptr.as(Ptr[UInt8]),
+                    (slen * stride).as!(USize)
+                )
                 ptr_write((dst + OFF_LEN).as(MutPtr[Int]), new_len)
                 rt_rc_stat_reuse_abi()
                 return dst
@@ -458,7 +470,11 @@ pub fn rt_list_extend(dst Int, src Int) Int {
                 let src_obj = if self_extend { grown } else { src }
                 let dptr = grown + OFF_FIELDS + pad * 8
                 let sptr = src_obj + OFF_FIELDS + pad * 8
-                discard memcpy((dptr + old_len * stride).as(MutPtr[UInt8]), sptr.as(Ptr[UInt8]), (slen * stride).as!(USize))
+                discard memcpy(
+                    (dptr + old_len * stride).as(MutPtr[UInt8]),
+                    sptr.as(Ptr[UInt8]),
+                    (slen * stride).as!(USize)
+                )
                 ptr_write((grown + OFF_LEN).as(MutPtr[Int]), new_len)
                 rt_rc_stat_reuse_abi()
                 return grown

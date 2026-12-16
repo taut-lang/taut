@@ -991,7 +991,14 @@ fn darwin_reactor_add_into(ch_p MutPtr[UInt8], out_p MutPtr[UInt8], rfd Int, fd 
 pub fn pal_reactor_add(rfd Int, fd Int, mask Int, token Int) Int {
     var ch = DarwinKeventPair64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
     var out_ev = DarwinKeventPair64 { w0 = 0, w1 = 0, w2 = 0, w3 = 0, w4 = 0, w5 = 0, w6 = 0, w7 = 0 }
-    darwin_reactor_add_into(mut_ptr_of(ch).as(MutPtr[UInt8]), mut_ptr_of(out_ev).as(MutPtr[UInt8]), rfd, fd, mask, token)
+    darwin_reactor_add_into(
+        mut_ptr_of(ch).as(MutPtr[UInt8]),
+        mut_ptr_of(out_ev).as(MutPtr[UInt8]),
+        rfd,
+        fd,
+        mask,
+        token
+    )
 }
 
 @target(os = "macos")

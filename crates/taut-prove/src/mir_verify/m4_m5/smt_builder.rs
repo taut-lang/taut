@@ -177,6 +177,7 @@ pub(super) struct M5SmtBuilder {
     pub(super) uses_bv: bool,
     pub(super) uses_str: bool,
     pub(super) uses_quantifiers: bool,
+    pub(super) uses_nia: bool,
     /// Maps an `Int` SSA term produced by a BV64 op back to its underlying `(_ BitVec 64)` symbol
     /// so chained bitwise ops stay in pure BV64 without redundant `int2bv(bv2nat(...))` round-trips.
     pub(super) bv_terms: BTreeMap<String, String>,
@@ -199,6 +200,7 @@ impl M5SmtBuilder {
             uses_bv: false,
             uses_str: false,
             uses_quantifiers: false,
+            uses_nia: false,
             bv_terms: BTreeMap::new(),
             nonneg_bit_masks: BTreeMap::new(),
         }
@@ -633,8 +635,20 @@ impl M5SmtBuilder {
             match (self.uses_fp, self.uses_array) {
                 (true, true) => "ALL",
                 (true, false) => "QF_FP",
-                (false, true) => "QF_AUFLIA",
-                (false, false) => "QF_NIA",
+                (false, true) => {
+                    if self.uses_nia {
+                        "ALL"
+                    } else {
+                        "QF_AUFLIA"
+                    }
+                }
+                (false, false) => {
+                    if self.uses_nia {
+                        "QF_NIA"
+                    } else {
+                        "QF_LIA"
+                    }
+                }
             }
         };
         script.push_str(&format!("(set-logic {})\n", logic));

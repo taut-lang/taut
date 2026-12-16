@@ -91,6 +91,17 @@ pub(super) fn install_test_mir_mutator<F: FnMut(&mut taut_mir::MirProgram) + 'st
     TestMirMutatorGuard
 }
 
+#[cfg(test)]
+pub(super) fn has_test_mir_mutator() -> bool {
+    TEST_MIR_MUTATOR.with(|cell| cell.borrow().is_some())
+}
+
+#[cfg(not(test))]
+#[inline]
+pub(super) fn has_test_mir_mutator() -> bool {
+    false
+}
+
 fn emit_llvm_ir_units_inner(
     program: &Program,
     opts: &BuildOptions,

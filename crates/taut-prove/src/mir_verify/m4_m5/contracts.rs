@@ -312,7 +312,7 @@ pub(super) fn encode_m5_contract(
                         let shifted = if fl.bit_offset == 0 {
                             term
                         } else if fl.bit_offset <= 63 {
-                            let u = if !signed {
+                            let u = if !signed || b.bit_mask_of(&term).is_some() {
                                 term
                             } else {
                                 u64_norm_smt(&term, bits, signed)
@@ -328,7 +328,8 @@ pub(super) fn encode_m5_contract(
                             shifted
                         } else if (fl.mask & fl.mask.wrapping_add(1)) == 0 {
                             let modulus = (fl.mask as u128) + 1;
-                            b.bind_fresh("bfext", "Int", format!("(mod {} {})", shifted, modulus))
+                            let base_sh = strip_redundant_outer_mod(&shifted, modulus);
+                            b.bind_fresh("bfext", "Int", format!("(mod {} {})", base_sh, modulus))
                         } else {
                             b.uses_bv = true;
                             let mlit = (fl.mask as i64).to_string();
@@ -756,21 +757,36 @@ pub(super) fn encode_m5_binop_ast(
                 bits: 64,
                 signed: !is_u64,
             }),
-            BinOp::Mul => Ok(M5Sym::Int {
-                term: format!("(* {} {})", l, r),
-                bits: 64,
-                signed: !is_u64,
-            }),
-            BinOp::Div => Ok(M5Sym::Int {
-                term: encode_smt_tdiv(&l, &r),
-                bits: 64,
-                signed: !is_u64,
-            }),
-            BinOp::Mod => Ok(M5Sym::Int {
-                term: encode_smt_tmod(&l, &r),
-                bits: 64,
-                signed: !is_u64,
-            }),
+            BinOp::Mul => {
+                if parse_smt_int_literal(&l).is_none() && parse_smt_int_literal(&r).is_none() {
+                    b.uses_nia = true;
+                }
+                Ok(M5Sym::Int {
+                    term: format!("(* {} {})", l, r),
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            BinOp::Div => {
+                if parse_smt_int_literal(&r).is_none() {
+                    b.uses_nia = true;
+                }
+                Ok(M5Sym::Int {
+                    term: encode_smt_tdiv(&l, &r),
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
+            BinOp::Mod => {
+                if parse_smt_int_literal(&r).is_none() {
+                    b.uses_nia = true;
+                }
+                Ok(M5Sym::Int {
+                    term: encode_smt_tmod(&l, &r),
+                    bits: 64,
+                    signed: !is_u64,
+                })
+            }
             BinOp::Eq => Ok(M5Sym::Bool(format!("(= {} {})", l, r))),
             BinOp::Ne => Ok(M5Sym::Bool(format!("(not (= {} {}))", l, r))),
             BinOp::Lt => Ok(M5Sym::Bool(format!("(< {} {})", l, r))),

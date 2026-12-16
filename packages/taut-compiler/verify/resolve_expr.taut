@@ -113,7 +113,8 @@ impl Resolver {
                         if ln.kind.tag() == syntax.ExprKind.ExField.tag() && ln.text == "type" {
                             is_dot_type_prop = true
                             discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
-                            if en.text == "size" || en.text == "size_bytes" || en.text == "align" || en.text == "align_bytes" {
+                            if en.text == "size" || en.text == "size_bytes" || en.text == "align"
+                                || en.text == "align_bytes" {
                                 res = self.types.ty_int()
                             } else if en.text == "name" {
                                 res = self.types.ty_text()

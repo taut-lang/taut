@@ -379,6 +379,45 @@ fn encode_m5_bv64_binop(
     bvi
 }
 
+/// For any integer `x` and positive integers `k, M` with `k | M`, Euclidean modulo satisfies
+/// `(mod (mod x M) k) == (mod x k)`. Unwraps a top-level `(mod <inner> <M>)` when `<M>` is a
+/// positive numeral divisible by `modulus`.
+pub(super) fn strip_redundant_outer_mod(term: &str, modulus: u128) -> &str {
+    let mut cur = term.trim();
+    while let Some(rest) = cur.strip_prefix("(mod ").and_then(|s| s.strip_suffix(')')) {
+        let Some((inner, big_m_str)) = rest.rsplit_once(' ') else {
+            break;
+        };
+        let mut depth = 0i32;
+        let mut balanced = true;
+        for ch in inner.chars() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth < 0 {
+                        balanced = false;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if !balanced || depth != 0 {
+            break;
+        }
+        let Ok(big_m) = big_m_str.parse::<u128>() else {
+            break;
+        };
+        if modulus > 0 && big_m >= modulus && big_m % modulus == 0 {
+            cur = inner.trim();
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
 fn encode_m5_mir_binop(
     op: &str,
     lv: M5Sym,
@@ -404,6 +443,30 @@ fn encode_m5_mir_binop(
             let is_u64 = (lb == 64 && !ls) || (rb == 64 && !rs);
             match op {
             "Add" | "+" => {
+                // When both operands have provably non-negative bitmasks whose sum stays `< 2^63`,
+                // `l + r` cannot overflow either signed i64 or unsigned u64 — emit plain LIA `(+ l r)`
+                // with zero wrap-branch `ite` and propagate the resulting non-negative mask!
+                if let (Some(ml), Some(mr)) = (b.bit_mask_of(&l), b.bit_mask_of(&r))
+                    && (ml as u128) + (mr as u128) < (1u128 << 63)
+                {
+                    let sum_max = ml + mr;
+                    let term = b.bind_fresh("add", "Int", format!("(+ {} {})", l, r));
+                    let out_mask = if (ml & mr) == 0 {
+                        ml | mr
+                    } else if sum_max == 0 {
+                        0
+                    } else {
+                        u64::MAX >> sum_max.leading_zeros()
+                    };
+                    if out_mask < (1u64 << 63) {
+                        b.nonneg_bit_masks.insert(term.clone(), out_mask);
+                    }
+                    return Ok(M5Sym::Int {
+                        term,
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
                 let expr = if is_u64 {
                     format!(
                         "(let ((__us (+ {} {}))) (ite (>= __us 18446744073709551616) (- __us 18446744073709551616) __us))",
@@ -436,16 +499,51 @@ fn encode_m5_mir_binop(
                 })
             }
             "Mul" | "*" => {
+                let l_lit = parse_smt_int_literal(&l);
+                let r_lit = parse_smt_int_literal(&r);
+                if l_lit.is_none() && r_lit.is_none() {
+                    b.uses_nia = true;
+                }
+                if l_lit == Some(0) || r_lit == Some(0) {
+                    return Ok(M5Sym::Int {
+                        term: "0".into(),
+                        bits: 64,
+                        signed: !is_u64,
+                    });
+                }
                 let prod = b.bind_fresh("mul", "Int", format!("(* {} {})", l, r));
-                let bound = if is_u64 {
-                    format!("(and (<= 0 {}) (<= {} 18446744073709551615))", prod, prod)
-                } else {
-                    format!("(and (<= {} {}) (<= {} {}))", I64_MIN_SMT, prod, prod, I64_MAX_SMT)
-                };
-                mul_obligations.push((
-                    "integer multiplication overflow check".into(),
-                    implies_cond(rc, &bound),
-                ));
+                let mut statically_in_range = false;
+                if let Some((ml, c)) = b
+                    .bit_mask_of(&l)
+                    .zip(r_lit.filter(|&k| k > 0))
+                    .or_else(|| b.bit_mask_of(&r).zip(l_lit.filter(|&k| k > 0)))
+                {
+                    let max_prod = (ml as u128) * (c as u128);
+                    if max_prod < (1u128 << 63) {
+                        statically_in_range = true;
+                        let cu = c as u64;
+                        let out_mask = if cu.is_power_of_two() {
+                            ml << cu.trailing_zeros()
+                        } else {
+                            let mp = max_prod as u64;
+                            if mp == 0 { 0 } else { u64::MAX >> mp.leading_zeros() }
+                        };
+                        if out_mask < (1u64 << 63) {
+                            b.nonneg_bit_masks.insert(prod.clone(), out_mask);
+                        }
+                    }
+                }
+                if !statically_in_range {
+                    let bound = if is_u64 {
+                        format!("(and (<= 0 {}) (<= {} 18446744073709551615))", prod, prod)
+                    } else {
+                        format!("(and (<= {} {}) (<= {} {}))", I64_MIN_SMT, prod, prod, I64_MAX_SMT)
+                    };
+                    mul_obligations.push((
+                        "integer multiplication overflow check".into(),
+                        implies_cond(rc, &bound),
+                    ));
+                }
                 Ok(M5Sym::Int {
                     term: prod,
                     bits: 64,
@@ -453,6 +551,9 @@ fn encode_m5_mir_binop(
                 })
             }
             "Div" | "/" => {
+                if parse_smt_int_literal(&r).is_none() {
+                    b.uses_nia = true;
+                }
                 obligations.push((
                     "integer division safety check (rhs != 0 && !(INT_MIN / -1))".into(),
                     implies_cond(
@@ -470,6 +571,9 @@ fn encode_m5_mir_binop(
                 })
             }
             "Mod" | "%" => {
+                if parse_smt_int_literal(&r).is_none() {
+                    b.uses_nia = true;
+                }
                 obligations.push((
                     "integer modulo safety check (rhs != 0)".into(),
                     implies_cond(rc, &format!("(not (= {} 0))", r)),
@@ -481,6 +585,9 @@ fn encode_m5_mir_binop(
                 })
             }
             "UDiv" => {
+                if parse_smt_int_literal(&r).is_none() {
+                    b.uses_nia = true;
+                }
                 let lu = u64_norm_smt(&l, lb, ls);
                 let ru = u64_norm_smt(&r, rb, rs);
                 obligations.push((
@@ -495,6 +602,9 @@ fn encode_m5_mir_binop(
                 })
             }
             "UMod" => {
+                if parse_smt_int_literal(&r).is_none() {
+                    b.uses_nia = true;
+                }
                 let lu = u64_norm_smt(&l, lb, ls);
                 let ru = u64_norm_smt(&r, rb, rs);
                 obligations.push((
@@ -525,7 +635,18 @@ fn encode_m5_mir_binop(
                         });
                     }
                     if m > 0 && m <= (1i64 << 60) && (m & (m + 1)) == 0 {
-                        let term = b.bind_fresh("band", "Int", format!("(mod {} {})", l, m + 1));
+                        if let Some(ml) = b.bit_mask_of(&l)
+                            && (ml & !(m as u64)) == 0
+                        {
+                            return Ok(M5Sym::Int {
+                                term: l,
+                                bits: 64,
+                                signed: !is_u64,
+                            });
+                        }
+                        let modulus = (m as u128) + 1;
+                        let base_l = strip_redundant_outer_mod(&l, modulus);
+                        let term = b.bind_fresh("band", "Int", format!("(mod {} {})", base_l, modulus));
                         let out_mask = b
                             .bit_mask_of(&l)
                             .map(|ml| ml & (m as u64))
@@ -574,7 +695,18 @@ fn encode_m5_mir_binop(
                         });
                     }
                     if m > 0 && m <= (1i64 << 60) && (m & (m + 1)) == 0 {
-                        let term = b.bind_fresh("band", "Int", format!("(mod {} {})", r, m + 1));
+                        if let Some(mr) = b.bit_mask_of(&r)
+                            && (mr & !(m as u64)) == 0
+                        {
+                            return Ok(M5Sym::Int {
+                                term: r,
+                                bits: 64,
+                                signed: !is_u64,
+                            });
+                        }
+                        let modulus = (m as u128) + 1;
+                        let base_r = strip_redundant_outer_mod(&r, modulus);
+                        let term = b.bind_fresh("band", "Int", format!("(mod {} {})", base_r, modulus));
                         let out_mask = b
                             .bit_mask_of(&r)
                             .map(|mr| mr & (m as u64))

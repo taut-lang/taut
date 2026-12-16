@@ -299,28 +299,28 @@ pub pure fn wasm_f64_bits_to_f32_bits(bits UInt64) UInt32 {
     if exp64 == 2047 {
         if frac64 != (0.as(UInt64)) {
             let payload = (frac64 >> (29.as(UInt64))) | (4194304.as(UInt64))
-            return (sign | (2139095040.as(UInt64)) | payload).as!(UInt32)
+            return (sign | (2139095040.as(UInt64)) | payload).wrapping_as(UInt32)
         }
-        return (sign | (2139095040.as(UInt64))).as(UInt32)
+        return (sign | (2139095040.as(UInt64))).wrapping_as(UInt32)
     }
 
     let exp32 = exp64 - 1023 + 127
     // Overflow to Inf
     if exp32 >= 255 {
-        return (sign | (2139095040.as(UInt64))).as(UInt32)
+        return (sign | (2139095040.as(UInt64))).wrapping_as(UInt32)
     }
     // Zero or subnormal
     if exp32 <= 0 {
         if exp32 < -23 {
-            return sign.as(UInt32)
+            return sign.wrapping_as(UInt32)
         }
         let mant = (4503599627370496.as(UInt64)) | frac64
         let shift = (1 - exp32) + 29
         if shift <= 0 || shift >= 64 {
-            return sign.as(UInt32)
+            return sign.wrapping_as(UInt32)
         }
         let sub = mant >> (shift.as(UInt64))
-        return (sign | sub).as!(UInt32)
+        return (sign | sub).wrapping_as(UInt32)
     }
 
     // Normal binary32 with round-to-nearest-even
@@ -333,12 +333,12 @@ pub pure fn wasm_f64_bits_to_f32_bits(bits UInt64) UInt32 {
             mant32 = 0.as(UInt64)
             let next_e = exp32 + 1
             if next_e >= 255 {
-                return (sign | (2139095040.as(UInt64))).as(UInt32)
+                return (sign | (2139095040.as(UInt64))).wrapping_as(UInt32)
             }
-            return (sign | ((next_e.as(UInt64)) << (23.as(UInt64)))).as!(UInt32)
+            return (sign | ((next_e.as(UInt64)) << (23.as(UInt64)))).wrapping_as(UInt32)
         }
     }
-    (sign | ((exp32.as(UInt64)) << (23.as(UInt64))) | mant32).as!(UInt32)
+    (sign | ((exp32.as(UInt64)) << (23.as(UInt64))) | mant32).wrapping_as(UInt32)
 }
 
 // =========================================================================

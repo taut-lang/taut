@@ -120,6 +120,7 @@ jobs:
           save-if: ${{ matrix.shard == 1 }}
       - name: Install Z3 & LLVM/Clang (Linux)
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
       - name: Run sharded Cargo workspace tests (parallel nextest, shard ${{ matrix.shard }}/3)
@@ -156,6 +157,7 @@ jobs:
           key: release-ubuntu-latest
       - name: Install build deps (Linux)
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libsqlite3-dev libssl-dev libcurl4-openssl-dev
       - name: Build release taut compiler (reuses main's warm release-ubuntu-latest cache)
@@ -193,6 +195,7 @@ jobs:
           key: taut-cache-linux-gpu-${{ hashFiles('crates/**/*.rs', 'Cargo.toml', 'Cargo.lock') }}
       - name: Install Z3, LLVM, Vulkan, Wasm & QEMU (Linux)
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev mesa-vulkan-drivers glslc lld wasi-libc qemu-user qemu-system-arm qemu-system-riscv
       - uses: denoland/setup-deno@v2
@@ -308,6 +311,7 @@ jobs:
           key: taut-cache-linux-stdlib-${{ hashFiles('crates/**/*.rs', 'Cargo.toml', 'Cargo.lock') }}
       - name: Install Z3 & LLVM/Clang (Linux)
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends z3 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
       - name: Verify Taut stdlib suites (collections, r3, nn, ui, gpu, sync, net, db, web_app)
@@ -429,6 +433,7 @@ jobs:
           key: taut-cache-linux-ecosystem-${{ hashFiles('crates/**/*.rs', 'Cargo.toml', 'Cargo.lock') }}
       - name: Install Z3, LLVM, LLD & Python dev (Linux)
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends z3 clang llvm lld libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
       - name: Verify standalone ecosystem workspace packages (taut-ai, taut-web, taut-desktop, taut-game, taut-math-proofs)
@@ -1118,6 +1123,7 @@ jobs:
         run: chmod +x target/release/taut
       - name: Install Z3, cvc5 & LLVM/Clang (Linux)
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
       - name: Run Nightly 92-Task SV-COMP, 59-Task Mariposa, Corpus cvc5 Alethe, C11 Sanitizers & 540-Case Continuous Fuzzing
