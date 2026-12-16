@@ -952,4 +952,14 @@ mod tests {
             elapsed_us
         );
     }
+
+    #[test]
+    fn def181_pal_windows_verifies_and_compiles_without_cast_traps() {
+        let ir = get_or_compile_pure_rt_ir(PureRtUnit::PalWindows)
+            .expect("compile PureRtUnit::PalWindows");
+        assert!(
+            !ir.contains("cast out of range"),
+            "DEF-181: PalWindows Pure-Taut RT must emit zero checked-cast traps"
+        );
+    }
 }

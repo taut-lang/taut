@@ -281,7 +281,7 @@ pub fn emit_div(inout buf List[Int], rn Reg0_15, rm Reg0_15) Reg0_15 {
 }
 
 // Impure `match` with side effects in arms + direct argument & `var` reassignment.
-pub fn emit_match_and_block(inout buf List[Int], tag Int, rm Reg0_15) Reg0_15 {
+pub fn emit_match_and_block(inout buf List[Int], inout aux List[Int], tag Int, rm Reg0_15) Reg0_15 {
     let m_r = match tag {
         0 => {
             let tmp = 3
@@ -304,10 +304,10 @@ pub fn emit_match_and_block(inout buf List[Int], tag Int, rm Reg0_15) Reg0_15 {
     }
     side_effect(buf, r)
 
-    // Direct impure `if` passed straight as refined call argument:
+    // Direct impure `if` passed straight as refined call argument (disjoint `aux` satisfies E0820):
     side_effect(buf, if tag == 0 {
         let k = 12
-        side_effect(buf, k)
+        side_effect(aux, k)
         k
     } else {
         rm

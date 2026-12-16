@@ -90,35 +90,91 @@ fn host_taut_target_str() -> &'static str {
     }
 }
 
-fn unit_obj_cache_digest(unit: KovaPureRtUnit, kova_target: &str, kova_fp: &str) -> String {
+const KOVA_PURE_RT_CACHE_VERSION: &str = "kova-pure-rt-v11-content-hash-def179a";
+const KOVA_PURE_RT_OPT_LEVEL: &str = "O2";
+
+fn current_compiler_exe_fingerprint() -> String {
+    env::current_exe()
+        .ok()
+        .map(|p| {
+            let canon = fs::canonicalize(&p).unwrap_or(p);
+            if let Ok(m) = fs::metadata(&canon) {
+                let len = m.len();
+                let (secs, nanos) = m
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| (d.as_secs(), d.subsec_nanos()))
+                    .unwrap_or((0, 0));
+                format!("{}:{}:{}.{}", canon.display(), len, secs, nanos)
+            } else {
+                format!("{}:missing", canon.display())
+            }
+        })
+        .unwrap_or_else(|| "exe:unknown".to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compute_unit_obj_cache_digest(
+    unit_tag: &str,
+    kova_target: &str,
+    opt_level: &str,
+    kova_fp: &str,
+    exe_fp: &str,
+    sources: &[(&str, &str)],
+    required_exports: &[&str],
+    rename_exports: &[(&str, &str)],
+) -> String {
     let mut h = Sha256::new();
-    h.update(b"kova-pure-rt-v10-def173-bitops-uncond-shift-traps\0");
+    h.update(KOVA_PURE_RT_CACHE_VERSION.as_bytes());
+    h.update(b"\0");
     h.update(env!("CARGO_PKG_VERSION").as_bytes());
     h.update(b"\0");
-    h.update(unit.tag().as_bytes());
+    h.update(unit_tag.as_bytes());
     h.update(b"\0");
     h.update(kova_target.as_bytes());
     h.update(b"\0");
+    h.update(opt_level.as_bytes());
+    h.update(b"\0");
     h.update(kova_fp.as_bytes());
     h.update(b"\0");
-    for (name, body) in unit.sources() {
+    h.update(exe_fp.as_bytes());
+    h.update(b"\0");
+    h.update((sources.len() as u64).to_le_bytes());
+    for (name, body) in sources {
+        h.update((name.len() as u64).to_le_bytes());
         h.update(name.as_bytes());
-        h.update(b"\0");
+        h.update((body.len() as u64).to_le_bytes());
         h.update(body.as_bytes());
-        h.update(b"\0");
     }
-    for exp in unit.required_exports() {
+    h.update((required_exports.len() as u64).to_le_bytes());
+    for exp in required_exports {
+        h.update((exp.len() as u64).to_le_bytes());
         h.update(exp.as_bytes());
-        h.update(b"\0");
     }
-    for (old_s, new_s) in unit.rename_exports() {
+    h.update((rename_exports.len() as u64).to_le_bytes());
+    for (old_s, new_s) in rename_exports {
+        h.update((old_s.len() as u64).to_le_bytes());
         h.update(old_s.as_bytes());
-        h.update(b"->");
+        h.update((new_s.len() as u64).to_le_bytes());
         h.update(new_s.as_bytes());
-        h.update(b"\0");
     }
     let dig = h.finalize();
     dig.iter().map(|b| format!("{:02x}", b)).collect()
+}
+
+fn unit_obj_cache_digest(unit: KovaPureRtUnit, kova_target: &str, kova_fp: &str) -> String {
+    let exe_fp = current_compiler_exe_fingerprint();
+    compute_unit_obj_cache_digest(
+        unit.tag(),
+        kova_target,
+        KOVA_PURE_RT_OPT_LEVEL,
+        kova_fp,
+        &exe_fp,
+        unit.sources(),
+        unit.required_exports(),
+        unit.rename_exports(),
+    )
 }
 
 fn obj_cache_path(unit: KovaPureRtUnit, kova_target: &str, digest: &str) -> PathBuf {
@@ -212,7 +268,7 @@ fn compile_unit_to_obj(
         kova_bin,
         &wire_path,
         target,
-        "O2",
+        KOVA_PURE_RT_OPT_LEVEL,
         false,
         None,
         false,
@@ -684,6 +740,159 @@ fn sanitize_kova_pure_rt_kir(unit: KovaPureRtUnit, raw_kir: &str) -> Result<Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn def179a_pure_rt_cache_digest_tracks_source_content_target_and_opt() {
+        let srcs_a: &[(&str, &str)] = &[
+            ("packages/taut-rt/core/rt_core_abi.taut", "pub fn f() Int { 1 }"),
+            ("packages/taut-rt/core/bitops_core.taut", "pub fn g() Int { 2 }"),
+        ];
+        let srcs_b: &[(&str, &str)] = &[
+            ("packages/taut-rt/core/rt_core_abi.taut", "pub fn f() Int { 1 }"),
+            ("packages/taut-rt/core/bitops_core.taut", "pub fn g() Int { 3 }"),
+        ];
+        let d_a1 = compute_unit_obj_cache_digest(
+            "core_abi",
+            "aarch64",
+            "O2",
+            "kova_fp_1",
+            "exe_fp_1",
+            srcs_a,
+            &["taut_f"],
+            &[],
+        );
+        let d_a2 = compute_unit_obj_cache_digest(
+            "core_abi",
+            "aarch64",
+            "O2",
+            "kova_fp_1",
+            "exe_fp_1",
+            srcs_a,
+            &["taut_f"],
+            &[],
+        );
+        let d_b = compute_unit_obj_cache_digest(
+            "core_abi",
+            "aarch64",
+            "O2",
+            "kova_fp_1",
+            "exe_fp_1",
+            srcs_b,
+            &["taut_f"],
+            &[],
+        );
+        let d_opt = compute_unit_obj_cache_digest(
+            "core_abi",
+            "aarch64",
+            "O3",
+            "kova_fp_1",
+            "exe_fp_1",
+            srcs_a,
+            &["taut_f"],
+            &[],
+        );
+        let d_tgt = compute_unit_obj_cache_digest(
+            "core_abi",
+            "x86_64-linux",
+            "O2",
+            "kova_fp_1",
+            "exe_fp_1",
+            srcs_a,
+            &["taut_f"],
+            &[],
+        );
+        let d_exe = compute_unit_obj_cache_digest(
+            "core_abi",
+            "aarch64",
+            "O2",
+            "kova_fp_1",
+            "exe_fp_2",
+            srcs_a,
+            &["taut_f"],
+            &[],
+        );
+        assert_eq!(d_a1, d_a2, "identical RT inputs must produce identical digest");
+        assert_ne!(d_a1, d_b, "DEF-179a: editing embedded RT source bytes must invalidate cache key");
+        assert_ne!(d_a1, d_opt, "DEF-179a: opt_level change must invalidate cache key");
+        assert_ne!(d_a1, d_tgt, "DEF-179a: target change must invalidate cache key");
+        assert_ne!(d_a1, d_exe, "DEF-179a: compiler binary fingerprint change must invalidate cache key");
+    }
+
+    #[test]
+    fn def180_const_wrapping_cast_emits_zero_trap_kova_kir() {
+        let src = r#"
+const NEG_TAG Int = wrapping { (0xFFF8000000000000u64) as Int }
+pub fn main() Int { NEG_TAG }
+"#;
+        let mut prog = taut_syntax::parse(src).expect("parse DEF-180");
+        expand_program(&mut prog).expect("expand DEF-180");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "DEF-180 verify failed: {:?}", rep.diagnostics);
+        let (ssa_mir, meta) =
+            prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prepare Kova MIR");
+        let kir = emit_kir_from_mir(
+            &ssa_mir,
+            &KirEmitOptions {
+                module_name: "def180_const_wrap".into(),
+                checked_overflow: true,
+                rename_main_for_c_entry: true,
+                root_fns: Some(vec!["main".into()]),
+                meta: Some(meta),
+                ..KirEmitOptions::default()
+            },
+        )
+        .expect("emit DEF-180 KIR");
+        assert!(
+            !kir.kir_text.contains("trap "),
+            "DEF-180: inlined `const` with `wrapping {{ (0xFFF8000000000000u64) as Int }}` must not emit trap in Kova KIR:\n{}",
+            kir.kir_text
+        );
+    }
+
+    #[test]
+    fn def181_kova_windows_pal_has_zero_checked_cast_traps_in_exec_and_winsock() {
+        let kir = std::thread::Builder::new()
+            .stack_size(16 * 1024 * 1024)
+            .spawn(|| compile_unit_kir_inner(KovaPureRtUnit::PalHost, "windows-x86_64", "x86_64-windows"))
+            .expect("spawn windows pal thread")
+            .join()
+            .expect("join windows pal thread")
+            .expect("DEF-181: compile Windows PalHost KIR");
+        let mut checked = 0usize;
+        for sym in [
+            "pal_sys_exec_args",
+            "pal_reactor_wait_raw",
+            "win_wsa_last_error",
+            "pal_net_recv",
+            "pal_net_connect",
+            "pal_reactor_wait",
+            "pal_random_bytes",
+        ] {
+            let fn_hdr = kir
+                .lines()
+                .enumerate()
+                .find(|(_, l)| {
+                    is_kir_fn_def_line(l)
+                        && (l.contains(&format!(" @{sym}("))
+                            || l.contains(&format!("_{sym}(")))
+                });
+            let (start_ln, _) = fn_hdr.unwrap_or_else(|| {
+                panic!("DEF-181: expected Windows PalHost KIR to define `{sym}`")
+            });
+            checked += 1;
+            let body: Vec<&str> = kir
+                .lines()
+                .skip(start_ln)
+                .take_while(|l| l.trim() != "}")
+                .collect();
+            let joined = body.join("\n");
+            assert!(
+                !joined.contains("trap 3"),
+                "DEF-181: Windows PalHost `{sym}` must have zero checked-cast traps (`trap 3`):\n{joined}"
+            );
+        }
+        assert_eq!(checked, 7);
+    }
 
     #[test]
     fn kova_pure_taut_rt_units_compile_to_isolated_kir_and_kbc() {

@@ -780,7 +780,8 @@ impl DepKernel {
                     Err(e) => { return Err(e) }
                     Ok(l) => l
                 }
-                let im = self.levels.normalize(self.levels.mk_imax(u1, u2), 0)
+                let im_raw = self.levels.mk_imax(u1, u2)
+                let im = self.levels.normalize(im_raw, 0)
                 Ok(self.terms.mk_sort(im))
             }
             Let => {
