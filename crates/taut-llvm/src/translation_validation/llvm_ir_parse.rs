@@ -375,18 +375,15 @@ pub(super) fn try_match_canonical_preempt_poll(
     let mut saw_br = false;
     for raw in slow_lines {
         let l = strip_llvm_metadata(raw);
-        let l_no_tail = l
-            .strip_prefix("tail ")
-            .or_else(|| l.strip_prefix("musttail "))
-            .unwrap_or(l);
+        let void_callee = strip_llvm_void_call_callee(l);
         if l.is_empty()
             || l.starts_with(';')
-            || l_no_tail.starts_with("call void @llvm.dbg.")
-            || l_no_tail.starts_with("call void @llvm.lifetime.")
+            || void_callee
+                .is_some_and(|c| c.starts_with("llvm.dbg.") || c.starts_with("llvm.lifetime."))
         {
             continue;
         }
-        if !saw_yield && l_no_tail == "call void @taut_sched_preempt_point()" {
+        if !saw_yield && void_callee == Some("taut_sched_preempt_point()") {
             saw_yield = true;
             continue;
         }
@@ -555,6 +552,68 @@ pub(super) fn strip_llvm_metadata(s: &str) -> &str {
         i += 1;
     }
     s.trim()
+}
+
+/// Strips optional `tail` / `musttail` / `notail`, `"call "`, optional LLVM calling convention
+/// and return/call attribute tokens (e.g. `fastcc`, `ccc`, `coldcc`, `tailcc`, `swifttailcc`,
+/// `swiftcc`, `preserve_mostcc`, `preserve_allcc`, `ghccc`, `webkit_jscc`, `anyregcc`,
+/// `cxx_fast_tlscc`, `cc <n>`, `noundef`, `addrspace(<n>)`), and `"void @"`, returning the
+/// direct callee-and-args suffix (e.g. `"__tn_rc_dec(i64 0)"`).
+/// Returns `None` for non-void calls, indirect `%fp(...)` calls, or non-call statements.
+pub(super) fn strip_llvm_void_call_callee(line: &str) -> Option<&str> {
+    let mut rest = line.trim_start();
+    rest = rest
+        .strip_prefix("tail ")
+        .or_else(|| rest.strip_prefix("musttail "))
+        .or_else(|| rest.strip_prefix("notail "))
+        .unwrap_or(rest)
+        .trim_start();
+    rest = rest.strip_prefix("call ")?.trim_start();
+    loop {
+        if let Some(after) = rest.strip_prefix("void @") {
+            return Some(after);
+        }
+        let next = rest
+            .strip_prefix("fastcc ")
+            .or_else(|| rest.strip_prefix("ccc "))
+            .or_else(|| rest.strip_prefix("coldcc "))
+            .or_else(|| rest.strip_prefix("tailcc "))
+            .or_else(|| rest.strip_prefix("swifttailcc "))
+            .or_else(|| rest.strip_prefix("swiftcc "))
+            .or_else(|| rest.strip_prefix("preserve_mostcc "))
+            .or_else(|| rest.strip_prefix("preserve_allcc "))
+            .or_else(|| rest.strip_prefix("ghccc "))
+            .or_else(|| rest.strip_prefix("webkit_jscc "))
+            .or_else(|| rest.strip_prefix("anyregcc "))
+            .or_else(|| rest.strip_prefix("cxx_fast_tlscc "))
+            .or_else(|| {
+                let after_cc = rest.strip_prefix("cc ")?.trim_start();
+                let digits_end = after_cc
+                    .bytes()
+                    .take_while(|b| b.is_ascii_digit())
+                    .count();
+                if digits_end > 0 && after_cc[digits_end..].starts_with(char::is_whitespace) {
+                    Some(&after_cc[digits_end..])
+                } else {
+                    None
+                }
+            })
+            .or_else(|| rest.strip_prefix("noundef "))
+            .or_else(|| {
+                let after_as = rest.strip_prefix("addrspace(")?;
+                let close = after_as.find(')')?;
+                let after_paren = &after_as[close + 1..];
+                if after_paren.starts_with(char::is_whitespace) {
+                    Some(after_paren)
+                } else {
+                    None
+                }
+            });
+        match next {
+            Some(n) => rest = n.trim_start(),
+            None => return None,
+        }
+    }
 }
 
 pub(super) fn find_matching_paren(s: &str, open_idx: usize) -> Option<usize> {
@@ -791,6 +850,17 @@ fn parse_llvm_define_header(t: &str) -> Option<(String, usize, usize)> {
 }
 
 pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
+    parse_all_llvm_fns_inner(ir, false)
+}
+
+/// Parses all `@taut_fn_*` / `@taut_fn.*` functions PLUS module-local (`internal`/`private`)
+/// `@__tn_*` runtime helpers so post-`O2` TV can symbolically evaluate LLVM DAE/IPSCCP-specialized
+/// internal helpers (e.g. `define internal fastcc void @__tn_list_set_prim_unchecked(i64 %p)`).
+pub(super) fn parse_all_llvm_fns_with_internal_helpers(ir: &str) -> BTreeMap<String, TvLlvmFn> {
+    parse_all_llvm_fns_inner(ir, true)
+}
+
+fn parse_all_llvm_fns_inner(ir: &str, include_internal_tn_helpers: bool) -> BTreeMap<String, TvLlvmFn> {
     let mut out = BTreeMap::new();
     let mut escaped_syms: BTreeSet<String> = BTreeSet::new();
     let mut const_objs_map: BTreeMap<String, (i64, i64, i64, Vec<i64>)> = BTreeMap::new();
@@ -828,12 +898,18 @@ pub(super) fn parse_all_llvm_fns(ir: &str) -> BTreeMap<String, TvLlvmFn> {
                     for (_, _, ref_sym) in collect_taut_fn_refs(&t[rp + 1..]) {
                         escaped_syms.insert(ref_sym);
                     }
-                    if sym.starts_with("taut_fn_") || sym.starts_with("taut_fn.") {
+                    let is_local_linkage =
+                        t.starts_with("define internal ") || t.starts_with("define private ");
+                    let keep_fn = sym.starts_with("taut_fn_")
+                        || sym.starts_with("taut_fn.")
+                        || (include_internal_tn_helpers
+                            && is_local_linkage
+                            && sym.starts_with("__tn_"));
+                    if keep_fn {
                         cur_sym = Some(sym);
                         // Require positively established module-local linkage (`internal` or `private`).
                         // `define hidden` is external linkage with hidden DSO visibility — never local!
-                        cur_is_local = t.starts_with("define internal ")
-                            || t.starts_with("define private ");
+                        cur_is_local = is_local_linkage;
                         cur_params.clear();
                         cur_blocks.clear();
                         cur_lines.clear();

@@ -16,7 +16,7 @@
 //!    - Pre-Optimization LLVM IR <-> Post-Optimization LLVM IR
 //! 4. Fails closed if ANY function yields a `sat` counterexample.
 
-use super::llvm_eval::{encode_llvm_fn_full, parse_all_llvm_fns};
+use super::llvm_eval::{encode_llvm_fn_full, parse_all_llvm_fns_with_internal_helpers};
 use super::loop_cutpoint::try_validate_unbounded_loop_cutpoint;
 use super::mir_eval::{TvMirCtx, encode_mir_fn};
 use super::rc_audit::audit_llvm_ir_rc_balance;
@@ -298,8 +298,8 @@ pub fn validate_post_opt_ir_with_hints(
             .collect(),
         checked_overflow,
     };
-    let pre_llvm_fns = parse_all_llvm_fns(pre_opt_ir);
-    let post_llvm_fns = parse_all_llvm_fns(post_opt_ir);
+    let pre_llvm_fns = parse_all_llvm_fns_with_internal_helpers(pre_opt_ir);
+    let post_llvm_fns = parse_all_llvm_fns_with_internal_helpers(post_opt_ir);
     let (has_roots, reachable_fns, pre_ir_refs) =
         compute_live_pruning_sets(program, &mir_prog, pre_opt_ir);
     let post_ir_refs = collect_ir_taut_fn_refs(post_opt_ir);

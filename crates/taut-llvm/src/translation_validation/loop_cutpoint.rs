@@ -8,7 +8,8 @@ use super::llvm_eval::{
     is_llvm_overflow_trap_block, is_llvm_preempt_poll_rhs, parse_llvm_bv64_bits,
     parse_llvm_direct_call, parse_llvm_operand, record_llvm_cast_flag_definedness,
     record_llvm_div_rem_definedness, record_llvm_icmp_samesign_definedness, scan_llvm_token,
-    split_llvm_assignment, split_top_level_commas, strip_llvm_metadata, try_eval_llvm_intrinsic,
+    split_llvm_assignment, split_top_level_commas, strip_llvm_metadata,
+    strip_llvm_void_call_callee, try_eval_defined_void_call, try_eval_llvm_intrinsic,
     try_eval_llvm_overflow_op_with_flag, try_eval_llvm_runtime_call,
     try_match_canonical_preempt_poll,
 };
@@ -138,14 +139,11 @@ fn eval_llvm_segment_block(
         let raw_line = &lines[idx];
         idx += 1;
         let line = strip_llvm_metadata(raw_line);
-        let line_no_tail = line
-            .strip_prefix("tail ")
-            .or_else(|| line.strip_prefix("musttail "))
-            .unwrap_or(line);
-        if line_no_tail.starts_with("call void @llvm.assume(") {
+        let void_callee = strip_llvm_void_call_callee(line);
+        if void_callee.is_some_and(|c| c.starts_with("llvm.assume(")) {
             // NEVER ignore `@llvm.assume` in cutpoint segments! Record `(path_cond => cond != 0)`
             // as an explicit SMT proof obligation and fail closed if malformed.
-            let Some((_, cargs, _)) = parse_llvm_direct_call(line_no_tail, &regs, &mut mem)? else {
+            let Some((_, cargs, _)) = parse_llvm_direct_call(line, &regs, &mut mem)? else {
                 return Err(format!("{}malformed @llvm.assume in cutpoint: `{}`", TV_HARD_FAIL_PREFIX, line));
             };
             if cargs.len() != 1 {
@@ -168,23 +166,27 @@ fn eval_llvm_segment_block(
         }
         if line.is_empty()
             || line.starts_with(';')
-            || line_no_tail.starts_with("call void @llvm.dbg.")
-            || line_no_tail.starts_with("call void @llvm.lifetime.")
-            || line_no_tail.starts_with("call void @taut_trace_push(")
-            || line_no_tail.starts_with("call void @taut_trace_pop(")
-            || line_no_tail.starts_with("call void @__tn_rc_inc(")
-            || line_no_tail.starts_with("call void @__tn_rc_dec(")
-            || line_no_tail.starts_with("call void @taut_rc_inc(")
-            || line_no_tail.starts_with("call void @taut_rc_dec(")
-            || line_no_tail.starts_with("call void @taut_rc_free_obj(")
-            || line_no_tail.starts_with("call void @__tn_rc_set_rc_mask(")
+            || void_callee.is_some_and(|c| {
+                c.starts_with("llvm.dbg.")
+                    || c.starts_with("llvm.lifetime.")
+                    || c.starts_with("taut_trace_push(")
+                    || c.starts_with("taut_trace_pop(")
+                    || c.starts_with("__tn_rc_inc(")
+                    || c.starts_with("__tn_rc_dec(")
+                    || c.starts_with("taut_rc_inc(")
+                    || c.starts_with("taut_rc_dec(")
+                    || c.starts_with("taut_rc_free_obj(")
+                    || c.starts_with("__tn_rc_set_rc_mask(")
+                    || c.starts_with("__tn_assume_unique(")
+            })
         {
             continue;
         }
-        if line_no_tail.starts_with("call void @taut_rt_overflow_trap(")
-            || line_no_tail.starts_with("call void @taut_rt_assert_fail(")
-            || line_no_tail.starts_with("call void @llvm.trap(")
-        {
+        if void_callee.is_some_and(|c| {
+            c.starts_with("taut_rt_overflow_trap(")
+                || c.starts_with("taut_rt_assert_fail(")
+                || c.starts_with("llvm.trap(")
+        }) {
             let is_exit_seg = stop_label.is_none() && break_label.is_none();
             return Ok(LlvmSegOut {
                 did_break: BvExpr::Const(0),
@@ -219,14 +221,31 @@ fn eval_llvm_segment_block(
                 trap: cur_trap,
             });
         }
-        if line.starts_with("call void @__tn_slot_set_prim(")
-            || line.starts_with("call void @__tn_slot_set(")
-            || line.starts_with("call void @__tn_slot_set_rc(")
-            || line.starts_with("call void @__tn_list_set_prim_unchecked(")
-            || line.starts_with("call void @__tn_list_set_prim_nonnull(")
-            || line.starts_with("call void @__tn_list_set_prim(")
-        {
+        if void_callee.is_some_and(|c| {
+            c.starts_with("__tn_slot_set_prim(")
+                || c.starts_with("__tn_slot_set(")
+                || c.starts_with("__tn_slot_set_rc(")
+                || c.starts_with("__tn_list_set_prim_unchecked(")
+                || c.starts_with("__tn_list_set_prim_nonnull(")
+                || c.starts_with("__tn_list_set_prim(")
+        }) {
             if eval_llvm_slot_set_stmt(line, &regs, &mut mem)? {
+                continue;
+            }
+        }
+        if void_callee.is_some() {
+            let mut sb = 0usize;
+            if try_eval_defined_void_call(
+                line,
+                llvm_fns,
+                &regs,
+                &mut mem,
+                0,
+                &mut sb,
+                &mut cur_trap,
+                &mut path_cond,
+                assume_checks,
+            )? {
                 continue;
             }
         }

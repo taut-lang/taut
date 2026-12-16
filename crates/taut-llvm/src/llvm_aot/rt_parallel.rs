@@ -23,6 +23,45 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
 use taut_syntax::{FnDecl, Item, Program};
 
+/// Resolves the `clang` binary for a given target's compiler flags.
+///
+/// On macOS, `/usr/bin/clang` is Apple Clang, which lacks non-Apple backends such as
+/// `riscv64-unknown-none-elf`, ARM Cortex-M `thumb*`, `arm-none*`, `xtensa`, `wasm*`,
+/// and bare-metal `*-none-elf`. When `target_args` references any such non-Apple target
+/// on macOS, prefer the first installed Homebrew keg-only upstream LLVM `clang`, keeping
+/// native Apple builds untouched on `"clang"`.
+pub(super) fn resolve_clang_bin_for_target(target_args: &[String]) -> &'static str {
+    if cfg!(target_os = "macos") {
+        let needs_upstream_llvm = target_args.iter().any(|arg| {
+            let lower = arg.to_ascii_lowercase();
+            lower.contains("riscv")
+                || lower.contains("thumb")
+                || lower.contains("arm-none")
+                || lower.contains("xtensa")
+                || lower.contains("wasm")
+                || lower.contains("none-elf")
+        });
+        if needs_upstream_llvm {
+            const HOMEBREW_LLVM_CLANGS: &[&str] = &[
+                "/opt/homebrew/opt/llvm/bin/clang",
+                "/opt/homebrew/opt/llvm@22/bin/clang",
+                "/opt/homebrew/opt/llvm@21/bin/clang",
+                "/opt/homebrew/opt/llvm@20/bin/clang",
+                "/usr/local/opt/llvm/bin/clang",
+                "/usr/local/opt/llvm@22/bin/clang",
+                "/usr/local/opt/llvm@21/bin/clang",
+                "/usr/local/opt/llvm@20/bin/clang",
+            ];
+            for &cand in HOMEBREW_LLVM_CLANGS {
+                if Path::new(cand).is_file() {
+                    return cand;
+                }
+            }
+        }
+    }
+    "clang"
+}
+
 /// Bounded concurrency semaphore for `clang -c` subprocesses so cold multi-package `-O3` builds
 /// never launch dozens of simultaneous `clang -O3` workers and spike peak RSS.
 pub(super) struct ClangJobPool {
@@ -274,7 +313,7 @@ pub(super) fn compile_pure_taut_rt_chunk_obj(
         let tmp_ll_p = cd.join(format!("rtpure_{}_tmp_{}_{}.ll", rt_tag, pid, seq));
         let tmp_o_p = cd.join(format!("rtpure_{}_tmp_{}_{}.o", rt_tag, pid, seq));
         fs::write(&tmp_ll_p, rt_ir).map_err(|e| e.to_string())?;
-        let mut cu = Command::new("clang");
+        let mut cu = Command::new(resolve_clang_bin_for_target(target_args));
         cu.arg(opt_flag).arg("-c").arg("-Wno-override-module");
         if use_pic {
             cu.arg("-fPIC");
@@ -316,7 +355,7 @@ pub(super) fn compile_pure_taut_rt_chunk_obj(
         let tmp_o_p =
             std::env::temp_dir().join(format!("taut_rtpure_{}_{}_{}.o", rt_tag, pid, seq));
         fs::write(&tmp_ll_p, rt_ir).map_err(|e| e.to_string())?;
-        let mut cu = Command::new("clang");
+        let mut cu = Command::new(resolve_clang_bin_for_target(target_args));
         cu.arg(opt_flag).arg("-c").arg("-Wno-override-module");
         if use_pic {
             cu.arg("-fPIC");
@@ -1139,7 +1178,7 @@ pub(super) fn compile_all_objects_parallel(
                                 std::env::temp_dir()
                                     .join(format!("taut_rt_obj_{}_{}.o", cfg.pid, cfg.seq))
                             };
-                            let mut crt = Command::new("clang");
+                            let mut crt = Command::new(resolve_clang_bin_for_target(cfg.target_args));
                             crt.arg(rt_opt_flag).arg("-c");
                             if cfg.use_pic {
                                 crt.arg("-fPIC");
@@ -1208,7 +1247,8 @@ pub(super) fn compile_all_objects_parallel(
                                     fs::write(&tmp_ll_p, rc_ir.as_str()).map_err(|e| e.to_string())
                                 })
                                 .and_then(|()| {
-                                    let mut cu = Command::new("clang");
+                                    let mut cu =
+                                        Command::new(resolve_clang_bin_for_target(cfg.target_args));
                                     cu.arg(cfg.opt_flag)
                                         .arg("-c")
                                         .arg("-Wno-override-module")
@@ -1292,7 +1332,8 @@ pub(super) fn compile_all_objects_parallel(
                             fs::write(&tmp_u_ll, unit_ir.as_str())
                                 .map_err(|e| e.to_string())
                                 .and_then(|()| {
-                                    let mut cu = Command::new("clang");
+                                    let mut cu =
+                                        Command::new(resolve_clang_bin_for_target(cfg.target_args));
                                     cu.arg(cfg.opt_flag).arg("-c").arg("-Wno-override-module");
                                     if cfg.use_pic {
                                         cu.arg("-fPIC");
@@ -1348,7 +1389,7 @@ pub(super) fn compile_all_objects_parallel(
                                     cfg.pid, cfg.seq, idx
                                 ))
                             };
-                            let mut cc = Command::new("clang");
+                            let mut cc = Command::new(resolve_clang_bin_for_target(cfg.target_args));
                             cc.arg(cfg.opt_flag).arg("-c");
                             if cfg.use_pic {
                                 cc.arg("-fPIC");
@@ -1654,5 +1695,41 @@ pub fn taut_cgu_test_entry(x Int) Int {
         }
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn resolve_clang_bin_for_target_keeps_native_and_prefers_homebrew_llvm_for_embedded() {
+        assert_eq!(resolve_clang_bin_for_target(&[]), "clang");
+        assert_eq!(
+            resolve_clang_bin_for_target(&["--target=arm64-apple-darwin".to_string()]),
+            "clang"
+        );
+        let rv_args = vec![
+            "--target=riscv64-unknown-none-elf".to_string(),
+            "-ffreestanding".to_string(),
+        ];
+        let resolved = resolve_clang_bin_for_target(&rv_args);
+        if cfg!(target_os = "macos")
+            && [
+                "/opt/homebrew/opt/llvm/bin/clang",
+                "/opt/homebrew/opt/llvm@22/bin/clang",
+                "/opt/homebrew/opt/llvm@21/bin/clang",
+                "/opt/homebrew/opt/llvm@20/bin/clang",
+                "/usr/local/opt/llvm/bin/clang",
+                "/usr/local/opt/llvm@22/bin/clang",
+                "/usr/local/opt/llvm@21/bin/clang",
+                "/usr/local/opt/llvm@20/bin/clang",
+            ]
+            .iter()
+            .any(|p| Path::new(p).is_file())
+        {
+            assert_ne!(
+                resolved, "clang",
+                "expected Homebrew upstream LLVM clang for riscv64-unknown-none-elf on macOS"
+            );
+            assert!(Path::new(resolved).is_file());
+        } else {
+            assert_eq!(resolved, "clang");
+        }
     }
 }

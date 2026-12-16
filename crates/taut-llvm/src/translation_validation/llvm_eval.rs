@@ -40,23 +40,24 @@ pub(super) fn is_llvm_overflow_trap_block(blocks: &BTreeMap<String, Vec<String>>
     let mut saw_unreach = false;
     for raw in lines {
         let line = strip_llvm_metadata(raw);
-        let line_no_tail = line
-            .strip_prefix("tail ")
-            .or_else(|| line.strip_prefix("musttail "))
-            .unwrap_or(line);
+        let void_callee = strip_llvm_void_call_callee(line);
         if line.is_empty()
             || line.starts_with(';')
-            || line_no_tail.starts_with("call void @llvm.dbg.")
-            || line_no_tail.starts_with("call void @llvm.lifetime.")
-            || line_no_tail.starts_with("call void @taut_trace_push(")
-            || line_no_tail.starts_with("call void @taut_trace_pop(")
+            || void_callee.is_some_and(|c| {
+                c.starts_with("llvm.dbg.")
+                    || c.starts_with("llvm.lifetime.")
+                    || c.starts_with("taut_trace_push(")
+                    || c.starts_with("taut_trace_pop(")
+            })
         {
             continue;
         }
         if !saw_trap
-            && (line_no_tail.starts_with("call void @taut_rt_overflow_trap(")
-                || line_no_tail.starts_with("call void @taut_rt_assert_fail(")
-                || line_no_tail.starts_with("call void @llvm.trap("))
+            && void_callee.is_some_and(|c| {
+                c.starts_with("taut_rt_overflow_trap(")
+                    || c.starts_with("taut_rt_assert_fail(")
+                    || c.starts_with("llvm.trap(")
+            })
         {
             saw_trap = true;
             continue;
@@ -676,6 +677,78 @@ pub(super) fn eval_llvm_slot_set_stmt(
     Ok(false)
 }
 
+/// Symbolically evaluates a direct `void` call to a defined internal/local function in `llvm_fns`
+/// (e.g. an LLVM `-O2` DAE/IPSCCP-specialized `define internal fastcc void @__tn_list_set_prim_unchecked(i64 %p)`
+/// whose constant arguments were folded into the callee body). Propagates traps, assume obligations,
+/// and non-local heap side effects back into the caller. Returns `Ok(false)` (fail closed) if the
+/// callee is not defined in `llvm_fns`, arity mismatches, or `call_depth >= MAX_TV_CALL_DEPTH`.
+#[inline(never)]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_eval_defined_void_call(
+    line: &str,
+    llvm_fns: &BTreeMap<String, TvLlvmFn>,
+    regs: &BTreeMap<String, BvExpr>,
+    mem: &mut LlvmMemState,
+    call_depth: usize,
+    sym_branches: &mut usize,
+    cur_trap: &mut BvExpr,
+    path_cond: &mut BvExpr,
+    emitted_assume_checks: &mut Vec<BvExpr>,
+) -> Result<bool, String> {
+    if call_depth >= MAX_TV_CALL_DEPTH {
+        return Ok(false);
+    }
+    let Some((sym, cargs, arg_taints)) = parse_llvm_direct_call(line, regs, mem)? else {
+        return Ok(false);
+    };
+    let Some(callee_fn) = llvm_fns.get(&sym) else {
+        return Ok(false);
+    };
+    if callee_fn.params.len() != cargs.len() {
+        return Ok(false);
+    }
+    let mut cregs = BTreeMap::new();
+    let mut cmem = Box::new(mem.clone());
+    cmem.ptr_map.clear();
+    cmem.reg_taints.clear();
+    cmem.wide65_regs.clear();
+    cmem.invalidated_scalar_bases.clear();
+    cmem.invalidated_agg_bases.clear();
+    cmem.invalidated_enum_tags.clear();
+    cmem.invalidated_list_lens.clear();
+    for ((p, av), &flags) in callee_fn
+        .params
+        .iter()
+        .zip(cargs.into_iter())
+        .zip(arg_taints.iter())
+    {
+        cmem.set_reg_taint(p, flags);
+        cregs.insert(p.clone(), av);
+    }
+    let (_, callee_trap, cmem_out, _) = eval_llvm_block_with_assumes(
+        llvm_fns,
+        &callee_fn.blocks,
+        &callee_fn.entry_lbl,
+        None,
+        cregs,
+        BTreeMap::new(),
+        cmem,
+        &BTreeMap::new(),
+        0,
+        call_depth + 1,
+        sym_branches,
+        path_cond.clone(),
+        emitted_assume_checks,
+    )?;
+    *cur_trap = bv_or_bool(std::mem::replace(cur_trap, BvExpr::Const(0)), callee_trap.clone());
+    *path_cond = bv_and_bool(
+        std::mem::replace(path_cond, BvExpr::Const(1)),
+        BvExpr::BoolNot(Box::new(callee_trap)),
+    );
+    mem.apply_callee_heap_from(&cmem_out);
+    Ok(true)
+}
+
 enum SwitchStep {
     Jump(String),
     Done(BvExpr, BvExpr, Box<LlvmMemState>, u8),
@@ -866,15 +939,12 @@ pub(super) fn eval_llvm_block_with_assumes(
         idx += 1;
         // Strip trailing metadata `, !tbaa ...` / `, !dbg ...`
         let line = strip_llvm_metadata(raw_line);
-        let line_no_tail = line
-            .strip_prefix("tail ")
-            .or_else(|| line.strip_prefix("musttail "))
-            .unwrap_or(line);
-        if line_no_tail.starts_with("call void @llvm.assume(") {
+        let void_callee = strip_llvm_void_call_callee(line);
+        if void_callee.is_some_and(|c| c.starts_with("llvm.assume(")) {
             // NEVER blindly assume LLVM IR `@llvm.assume(i1 %cond)` (which would allow vacuous
             // proofs on UB assumes!). Instead, record `(path_cond => cond != 0)` as a PROOF
             // OBLIGATION verified against source `FnDecl.requires`! Fail closed if malformed.
-            let Some((_, cargs, _)) = parse_llvm_direct_call(line_no_tail, &regs, &mut mem)? else {
+            let Some((_, cargs, _)) = parse_llvm_direct_call(line, &regs, &mut mem)? else {
                 return Err(format!("{}malformed @llvm.assume call: `{}`", TV_HARD_FAIL_PREFIX, line));
             };
             if cargs.len() != 1 {
@@ -900,36 +970,54 @@ pub(super) fn eval_llvm_block_with_assumes(
             }
             continue;
         }
-        if line_no_tail.starts_with("call void @llvm.lifetime.")
-            || line_no_tail.starts_with("call void @llvm.dbg.")
-            || line_no_tail.starts_with("call void @taut_trace_push(")
-            || line_no_tail.starts_with("call void @taut_trace_pop(")
-            || line_no_tail.starts_with("call void @__tn_rc_inc(")
-            || line_no_tail.starts_with("call void @__tn_rc_dec(")
-            || line_no_tail.starts_with("call void @taut_rc_inc(")
-            || line_no_tail.starts_with("call void @taut_rc_dec(")
-            || line_no_tail.starts_with("call void @taut_rc_free_obj(")
-            || line_no_tail.starts_with("call void @__tn_rc_set_rc_mask(")
-            || line_no_tail.starts_with("call void @__tn_assume_unique(")
-        {
+        if void_callee.is_some_and(|c| {
+            c.starts_with("llvm.lifetime.")
+                || c.starts_with("llvm.dbg.")
+                || c.starts_with("taut_trace_push(")
+                || c.starts_with("taut_trace_pop(")
+                || c.starts_with("__tn_rc_inc(")
+                || c.starts_with("__tn_rc_dec(")
+                || c.starts_with("taut_rc_inc(")
+                || c.starts_with("taut_rc_dec(")
+                || c.starts_with("taut_rc_free_obj(")
+                || c.starts_with("__tn_rc_set_rc_mask(")
+                || c.starts_with("__tn_assume_unique(")
+        }) {
             continue;
         }
-        if line.starts_with("call void @__tn_slot_set_prim(")
-            || line.starts_with("call void @__tn_slot_set(")
-            || line.starts_with("call void @__tn_slot_set_rc(")
-            || line.starts_with("call void @__tn_list_set_prim_unchecked(")
-            || line.starts_with("call void @__tn_list_set_prim_nonnull(")
-            || line.starts_with("call void @__tn_list_set_prim(")
-        {
+        if void_callee.is_some_and(|c| {
+            c.starts_with("__tn_slot_set_prim(")
+                || c.starts_with("__tn_slot_set(")
+                || c.starts_with("__tn_slot_set_rc(")
+                || c.starts_with("__tn_list_set_prim_unchecked(")
+                || c.starts_with("__tn_list_set_prim_nonnull(")
+                || c.starts_with("__tn_list_set_prim(")
+        }) {
             if eval_llvm_slot_set_stmt(line, &regs, &mut mem)? {
                 continue;
             }
         }
-        if line_no_tail.starts_with("call void @taut_rt_overflow_trap(")
-            || line_no_tail.starts_with("call void @taut_rt_assert_fail(")
-            || line_no_tail.starts_with("call void @llvm.trap(")
-        {
+        if void_callee.is_some_and(|c| {
+            c.starts_with("taut_rt_overflow_trap(")
+                || c.starts_with("taut_rt_assert_fail(")
+                || c.starts_with("llvm.trap(")
+        }) {
             return Ok((BvExpr::Const(0), BvExpr::Const(1), mem, 0));
+        }
+        if void_callee.is_some()
+            && try_eval_defined_void_call(
+                line,
+                llvm_fns,
+                &regs,
+                &mut mem,
+                call_depth,
+                sym_branches,
+                &mut cur_trap,
+                &mut path_cond,
+                emitted_assume_checks,
+            )?
+        {
+            continue;
         }
         if line == "unreachable" {
             // Bare LLVM `unreachable` (not preceded by a deterministic runtime trap) is LLVM

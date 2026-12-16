@@ -975,7 +975,9 @@ pub use post_opt::{
 };
 pub use rc_audit::audit_llvm_ir_rc_balance;
 
-use llvm_eval::{encode_llvm_fn_full, parse_all_llvm_fns};
+#[cfg(test)]
+use llvm_eval::parse_all_llvm_fns;
+use llvm_eval::{encode_llvm_fn_full, parse_all_llvm_fns_with_internal_helpers};
 use loop_cutpoint::try_validate_unbounded_loop_cutpoint;
 use mir_eval::{TvMirCtx, encode_mir_fn};
 
@@ -2015,7 +2017,7 @@ pub fn validate_program_lowering_with_hints(
             .collect(),
         checked_overflow,
     };
-    let llvm_fns = parse_all_llvm_fns(llvm_ir);
+    let llvm_fns = parse_all_llvm_fns_with_internal_helpers(llvm_ir);
     let (has_roots, reachable_fns, ir_refs) = compute_live_pruning_sets(program, &mir_prog, llvm_ir);
     let fn_requires_map = extract_fn_requires_map(program);
     let mut results = Vec::new();
