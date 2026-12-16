@@ -587,34 +587,7 @@ impl LowerCtx {
                 return self.lower_cast_expr(inner, ty, *mode, var_types, ret_ty, sp, expr.id);
             }
             ExprKind::TryCast { expr: inner, ty, returns_option } => {
-                let src_ty = self.infer_expr_ty(inner, var_types);
-                let lv = self.lower_expr(inner, var_types, ret_ty, None);
-                if self.is_refinement_cast_infallible(&src_ty, ty, expr.id) {
-                    let cast_v = if self.resolve_alias(&src_ty).display_name()
-                        != self.resolve_alias(ty).display_name()
-                    {
-                        self.wrap_synth_cast(lv, ty.clone(), sp)
-                    } else {
-                        lv
-                    };
-                    let ok_ctor = if *returns_option { "Some" } else { "Ok" };
-                    return Expr {
-                        kind: ExprKind::Call {
-                            callee: Box::new(Expr {
-                                kind: ExprKind::Ident(ok_ctor.into()),
-                                span: sp,
-                             id: Default::default() }),
-                            args: vec![CallArg {
-                                name: None,
-                                value: cast_v,
-                            }],
-                        },
-                        span: sp,
-                     id: Default::default() };
-                }
-                return self.lower_fallible_refinement_check(
-                    lv, &src_ty, ty, *returns_option, var_types, ret_ty, sp,
-                );
+                return self.lower_try_cast_expr(inner, ty, *returns_option, var_types, ret_ty, sp, expr.id);
             }
             ExprKind::ArrayRepeat { value, len } => {
                 let exp_elem = match expected_ty.map(|t| self.resolve_alias(t)) {
@@ -627,196 +600,16 @@ impl LowerCtx {
                 }
             }
             ExprKind::Binary { op: BinOp::Concat, .. } => {
-                fn collect_concat_parts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
-                    if let ExprKind::Binary { op: BinOp::Concat, left, right } = &e.kind {
-                        collect_concat_parts(left, out);
-                        collect_concat_parts(right, out);
-                    } else {
-                        out.push(e);
-                    }
-                }
-                fn has_early_exit(e: &Expr) -> bool {
-                    match &e.kind {
-                        ExprKind::Try(_) => true,
-                        ExprKind::Binary { left, right, .. } => has_early_exit(left) || has_early_exit(right),
-                        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::TryCast { expr, .. } | ExprKind::Await(expr) => has_early_exit(expr),
-                        ExprKind::Call { callee, args } => has_early_exit(callee) || args.iter().any(|a| has_early_exit(&a.value)),
-                        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => has_early_exit(target),
-                        ExprKind::Index { target, index } => has_early_exit(target) || has_early_exit(index),
-                        ExprKind::If { cond, then_block, else_branch } => {
-                            has_early_exit(cond)
-                                || block_has_early_exit(then_block)
-                                || else_branch.as_deref().is_some_and(has_early_exit)
-                        }
-                        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_has_early_exit(b),
-                        ExprKind::Match { scrutinee, arms } => {
-                            has_early_exit(scrutinee) || arms.iter().any(|a| has_early_exit(&a.body))
-                        }
-                        _ => false,
-                    }
-                }
-                fn block_has_early_exit(b: &Block) -> bool {
-                    b.stmts.iter().any(|s| match s {
-                        Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
-                        Stmt::Let { value, .. }
-                        | Stmt::LetTuple { value, .. }
-                        | Stmt::LetRecord { value, .. }
-                        | Stmt::Assign { value, .. } => has_early_exit(value),
-                        Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => has_early_exit(expr),
-                        Stmt::While { cond, body, .. } => has_early_exit(cond) || block_has_early_exit(body),
-                        Stmt::For { iter, step, body, .. } => {
-                            has_early_exit(iter)
-                                || step.as_deref().is_some_and(has_early_exit)
-                                || block_has_early_exit(body)
-                        }
-                        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => block_has_early_exit(body),
-                        Stmt::Ghost { .. } => false,
-                    }) || b.tail.as_deref().is_some_and(has_early_exit)
-                }
-
-                let mut raw_parts = Vec::new();
-                collect_concat_parts(expr, &mut raw_parts);
-                // Fuse 3+ part string concatenations (including `f"..."` / `f"""..."""`) into ONE `TautBuf`!
-                if raw_parts.len() >= 3 && !raw_parts.iter().any(|p| has_early_exit(p)) {
-                    return self.lower_concat_buf_fused(raw_parts, sp, var_types, ret_ty);
-                }
-                let ExprKind::Binary { op, left, right } = &expr.kind else { unreachable!() };
-                let ll = self.lower_expr(left, var_types, ret_ty, None);
-                let lr = self.lower_expr(right, var_types, ret_ty, None);
-                if self.in_wrapping
-                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
-                    && let Some(wrapped) =
-                        self.try_lower_wrapping_binop(*op, &ll, &lr, var_types, sp, expr.id)
-                {
-                    return wrapped;
-                }
-                ExprKind::Binary {
-                    op: *op,
-                    left: Box::new(ll),
-                    right: Box::new(lr),
-                }
+                return self.lower_concat_expr(expr, var_types, ret_ty, sp);
             }
             ExprKind::Binary { op, left, right } => {
                 return self.lower_binary_expr(*op, left, right, var_types, ret_ty, expected_ty, sp, expr.id);
             }
             ExprKind::Unary { op, expr: inner } => {
-                let pre_ity = self.infer_expr_ty(inner, var_types);
-                let inner_exp = if matches!(op, UnOp::Neg | UnOp::BitNot) {
-                    expected_ty
-                } else {
-                    None
-                };
-                let li = self.lower_expr(inner, var_types, ret_ty, inner_exp);
-                if matches!(op, UnOp::Neg) {
-                    if let Some(call_expr) = self.lower_user_op_with_hint(
-                        expr.id,
-                        "neg",
-                        li.clone(),
-                        None,
-                        Some(&pre_ity),
-                        var_types,
-                        sp,
-                    ) {
-                        return call_expr;
-                    }
-                    if self.in_wrapping {
-                        let ity = self.resolve_alias(&self.infer_expr_ty(&li, var_types));
-                        if let TypeExpr::Named { ref name, .. } = ity
-                            && ScalarKind::from_name(name).is_some_and(|s| s.is_int())
-                        {
-                            let zero_expr = if name == "Int" || name == "Int64" {
-                                Expr {
-                                    kind: ExprKind::Int(0),
-                                    span: sp,
-                                    id: NodeId::DUMMY,
-                                }
-                            } else {
-                                Expr {
-                                    kind: ExprKind::Cast {
-                                        expr: Box::new(Expr {
-                                            kind: ExprKind::Int(0),
-                                            span: sp,
-                                            id: NodeId::DUMMY,
-                                        }),
-                                        ty: ity.clone(),
-                                        mode: taut_syntax::CastMode::Proved,
-                                    },
-                                    span: sp,
-                                    id: NodeId::DUMMY,
-                                }
-                            };
-                            return Expr {
-                                kind: ExprKind::Call {
-                                    callee: Box::new(Expr {
-                                        kind: ExprKind::Ident("wrapping_sub".into()),
-                                        span: sp,
-                                        id: NodeId::DUMMY,
-                                    }),
-                                    args: vec![
-                                        CallArg { name: None, value: zero_expr },
-                                        CallArg { name: None, value: li },
-                                    ],
-                                },
-                                span: sp,
-                                id: expr.id,
-                            };
-                        }
-                    }
-                }
-                ExprKind::Unary {
-                    op: *op,
-                    expr: Box::new(li),
-                }
+                return self.lower_unary_expr(op, inner, var_types, ret_ty, expected_ty, sp, expr.id);
             }
             ExprKind::Field { target, field } => {
-                let lt = self.lower_expr(target, var_types, ret_ty, None);
-                let tty = self.resolve_alias(&self.infer_expr_ty(&lt, var_types));
-                if let TypeExpr::Named { name: bname, .. } = &tty {
-                    if let Some(bl) = self.bitfields.get(bname).cloned() {
-                        if let Some(fl) = bl.fields.iter().find(|f| f.name == *field) {
-                            let bty = named_ty(bl.backing.canonical_name());
-                            let field_ty = self
-                                .bitfield_decls
-                                .get(bname)
-                                .and_then(|d| d.fields.iter().find(|f| f.name == *field))
-                                .and_then(|f| f.ty.clone());
-                            return self.extract_bitfield_value(
-                                lt,
-                                fl.bit_offset,
-                                fl.mask,
-                                &bty,
-                                fl.is_bool,
-                                field_ty.as_ref(),
-                                sp,
-                            );
-                        }
-                    }
-                    if let Some(plan) = self.mixed_bitfields.get(bname).cloned() {
-                        if let Some(slot) = plan.slots.iter().find(|s| s.field_name == *field) {
-                            let wty = named_ty(slot.storage_ty.canonical_name());
-                            let word_expr = Expr {
-                                kind: ExprKind::Field {
-                                    target: Box::new(lt),
-                                    field: slot.storage_field.clone(),
-                                },
-                                span: sp,
-                             id: Default::default() };
-                            return self.extract_bitfield_value(
-                                word_expr,
-                                slot.bit_offset,
-                                slot.mask,
-                                &wty,
-                                slot.is_bool,
-                                Some(&slot.field_ty),
-                                sp,
-                            );
-                        }
-                    }
-                }
-                ExprKind::Field {
-                    target: Box::new(lt),
-                    field: field.clone(),
-                }
+                return self.lower_field_expr(target, field, var_types, ret_ty, sp, expr.id);
             }
             ExprKind::Index { target, index } => {
                 return self.lower_index_or_slice_expr(target, index, var_types, ret_ty, sp, expr.id);
@@ -830,153 +623,7 @@ impl LowerCtx {
                 self.lower_expr(end, var_types, ret_ty, None),
             ]),
             ExprKind::Try(inner) => {
-                let li = self.lower_expr(inner, var_types, ret_ty, None);
-                let ity = self.resolve_alias(&self.infer_expr_ty(&li, var_types));
-                let is_opt = matches!(&ity, TypeExpr::Named { name, .. } if name == "Option")
-                    || (!matches!(&ity, TypeExpr::Named { name, .. } if name == "Result")
-                        && ret_ty
-                            .map(|t| self.resolve_alias(t))
-                            .is_some_and(|t| matches!(t, TypeExpr::Named { name, .. } if name == "Option")));
-                let id = self.fresh_id();
-                let vname = format!("__try_v_{}", id);
-                if is_opt {
-                    ExprKind::Match {
-                        scrutinee: Box::new(li),
-                        arms: vec![
-                            MatchArm {
-                                patterns: vec![Pattern::Variant {
-                                    name: "Some".into(),
-                                    binding: Some(vname.clone()),
-                                    span: sp,
-                                }],
-                                guard: None,
-                                body: Expr {
-                                    kind: ExprKind::Ident(vname),
-                                    span: sp,
-                                 id: Default::default() },
-                                span: sp,
-                            },
-                            MatchArm {
-                                patterns: vec![Pattern::Variant {
-                                    name: "None".into(),
-                                    binding: None,
-                                    span: sp,
-                                }],
-                                guard: None,
-                                body: Expr {
-                                    kind: ExprKind::Block(Block {
-                                        stmts: vec![Stmt::Return {
-                                            value: Some(Expr {
-                                                kind: ExprKind::Ident("None".into()),
-                                                span: sp,
-                                             id: Default::default() }),
-                                            span: sp,
-                                        }],
-                                        tail: None,
-                                        span: sp,
-                                    }),
-                                    span: sp,
-                                 id: Default::default() },
-                                span: sp,
-                            },
-                        ],
-                    }
-                } else {
-                    let ename = format!("__try_e_{}", id);
-                    let src_err_ty = match &ity {
-                        TypeExpr::Named { name, args, .. } if name == "Result" && args.len() >= 2 => {
-                            Some(self.resolve_alias(&args[1]))
-                        }
-                        _ => None,
-                    };
-                    let dst_err_ty = ret_ty.and_then(|rt| match self.resolve_alias(rt) {
-                        TypeExpr::Named { name, args, .. } if name == "Result" && args.len() >= 2 => {
-                            Some(self.resolve_alias(&args[1]))
-                        }
-                        _ => None,
-                    });
-                    let err_val_expr = match (src_err_ty, dst_err_ty) {
-                        (Some(se), Some(de)) if se.display_name() != de.display_name() => {
-                            if let Some(from_fn) = self.lookup_from_impl_fn(&de, &se) {
-                                Expr {
-                                    kind: ExprKind::Call {
-                                        callee: Box::new(Expr {
-                                            kind: ExprKind::Ident(from_fn),
-                                            span: sp,
-                                         id: Default::default() }),
-                                        args: vec![CallArg {
-                                            name: None,
-                                            value: Expr {
-                                                kind: ExprKind::Ident(ename.clone()),
-                                                span: sp,
-                                             id: Default::default() },
-                                        }],
-                                    },
-                                    span: sp,
-                                 id: Default::default() }
-                            } else {
-                                Expr {
-                                    kind: ExprKind::Ident(ename.clone()),
-                                    span: sp,
-                                 id: Default::default() }
-                            }
-                        }
-                        _ => Expr {
-                            kind: ExprKind::Ident(ename.clone()),
-                            span: sp,
-                         id: Default::default() },
-                    };
-                    ExprKind::Match {
-                        scrutinee: Box::new(li),
-                        arms: vec![
-                            MatchArm {
-                                patterns: vec![Pattern::Variant {
-                                    name: "Ok".into(),
-                                    binding: Some(vname.clone()),
-                                    span: sp,
-                                }],
-                                guard: None,
-                                body: Expr {
-                                    kind: ExprKind::Ident(vname),
-                                    span: sp,
-                                 id: Default::default() },
-                                span: sp,
-                            },
-                            MatchArm {
-                                patterns: vec![Pattern::Variant {
-                                    name: "Err".into(),
-                                    binding: Some(ename),
-                                    span: sp,
-                                }],
-                                guard: None,
-                                body: Expr {
-                                    kind: ExprKind::Block(Block {
-                                        stmts: vec![Stmt::Return {
-                                            value: Some(Expr {
-                                                kind: ExprKind::Call {
-                                                    callee: Box::new(Expr {
-                                                        kind: ExprKind::Ident("Err".into()),
-                                                        span: sp,
-                                                     id: Default::default() }),
-                                                    args: vec![CallArg {
-                                                        name: None,
-                                                        value: err_val_expr,
-                                                    }],
-                                                },
-                                                span: sp,
-                                             id: Default::default() }),
-                                            span: sp,
-                                        }],
-                                        tail: None,
-                                        span: sp,
-                                    }),
-                                    span: sp,
-                                 id: Default::default() },
-                                span: sp,
-                            },
-                        ],
-                    }
-                }
+                return self.lower_try_expr(inner, var_types, ret_ty, sp, expr.id);
             }
             ExprKind::Lambda {
                 params,
@@ -985,109 +632,8 @@ impl LowerCtx {
             } => {
                 return self.lower_lambda(params, lam_ret.as_ref(), body, var_types, expected_ty, sp);
             }
-            ExprKind::RecordLit {
-                name,
-                version,
-                fields,
-            } => {
-                if let Some((ed, vd)) = self.resolve_enum_variant_lit_decl(expr.id, name, expected_ty) {
-                    return self.lower_enum_variant_record_lit(
-                        expr.id,
-                        &ed,
-                        &vd,
-                        fields,
-                        var_types,
-                        ret_ty,
-                        expected_ty,
-                        sp,
-                    );
-                }
-                // Pure or mixed bitfield literal (extracted `#[inline(never)]` to keep debug stack frames small).
-                if let Some(bf_lit) =
-                    self.try_lower_bitfield_record_lit(name, version, fields, var_types, ret_ty, sp)
-                {
-                    return bf_lit;
-                }
-                let rec_opt = self
-                    .records
-                    .get(name)
-                    .or_else(|| self.generic_records.get(name))
-                    .cloned();
-                let mut rec_subst = BTreeMap::new();
-                if let (Some(rec), Some(TypeExpr::Named { name: en, args: ea, .. })) =
-                    (&rec_opt, expected_ty)
-                {
-                    if en == name && !rec.type_params.is_empty() {
-                        for (tp, ta) in rec.type_params.iter().zip(ea.iter()) {
-                            rec_subst.insert(tp.clone(), ta.clone());
-                        }
-                    }
-                }
-                let union_opt = self.unions.get(name).cloned();
-                let mut new_fields: Vec<(String, Expr)> = fields
-                    .iter()
-                    .filter(|(k, _)| {
-                        !rec_opt
-                            .as_ref()
-                            .is_some_and(|rec| rec.fields.iter().any(|f| f.name == *k && f.is_ghost))
-                    })
-                    .map(|(k, v)| {
-                        let f_expected = rec_opt
-                            .as_ref()
-                            .and_then(|rec| {
-                                rec.fields.iter().find(|f| f.name == *k).map(|fd| {
-                                    if rec_subst.is_empty() {
-                                        fd.ty.clone()
-                                    } else {
-                                        subst_type(&fd.ty, &rec_subst)
-                                    }
-                                })
-                            })
-                            .or_else(|| {
-                                union_opt.as_ref().and_then(|u| {
-                                    u.fields.iter().find(|f| f.name == *k).map(|fd| fd.ty.clone())
-                                })
-                            });
-                        let mut lv = self.lower_expr(v, var_types, ret_ty, f_expected.as_ref());
-                        if let Some(fty) = &f_expected {
-                            let aty = self.infer_expr_ty(&lv, var_types);
-                            lv = self.maybe_box_dyn(lv, fty, &aty);
-                        }
-                        (k.clone(), lv)
-                    })
-                    .collect();
-                if let Some(rec) = &rec_opt {
-                    let provided: BTreeSet<String> =
-                        new_fields.iter().map(|(k, _)| k.clone()).collect();
-                    let empty_vars = BTreeMap::new();
-                    for fd in &rec.fields {
-                        if fd.is_ghost || provided.contains(&fd.name) {
-                            continue;
-                        }
-                        if let Some(def_expr) = &fd.default {
-                            let f_expected = if rec_subst.is_empty() {
-                                fd.ty.clone()
-                            } else {
-                                subst_type(&fd.ty, &rec_subst)
-                            };
-                            let def_sub = if rec_subst.is_empty() {
-                                def_expr.clone()
-                            } else {
-                                subst_expr_types(def_expr, &rec_subst)
-                            };
-                            let mut lv =
-                                self.lower_expr(&def_sub, &empty_vars, None, Some(&f_expected));
-                            let aty = self.infer_expr_ty(&lv, &empty_vars);
-                            lv = self.maybe_box_dyn(lv, &f_expected, &aty);
-                            new_fields.push((fd.name.clone(), lv));
-                        }
-                    }
-                }
-                ExprKind::RecordLit {
-                    name: name.clone(),
-                    version: version.clone(),
-                    fields: new_fields,
-                }
+            ExprKind::RecordLit { name, version, fields } => {
+                return self.lower_record_lit_expr(name, version, fields, var_types, ret_ty, expected_ty, sp, expr.id);
             }
             ExprKind::Tuple(es) => {
                 let elem_exps: Vec<TypeExpr> = match expected_ty.map(|t| self.resolve_alias(t)) {
@@ -1151,48 +697,7 @@ impl LowerCtx {
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                let ls = self.lower_expr(scrutinee, var_types, ret_ty, None);
-                let st = self.infer_expr_ty(&ls, var_types);
-                let mut sibling_arm_ty: Option<TypeExpr> = None;
-                if expected_ty.is_none() {
-                    for arm in arms {
-                        if !Self::is_dot_variant_expr(&arm.body) {
-                            let mut av = var_types.clone();
-                            self.bind_arm_vars(&st, arm, &mut av);
-                            let t = self.infer_expr_ty(&arm.body, &av);
-                            if t.display_name() != "Any" {
-                                sibling_arm_ty = Some(t);
-                                break;
-                            }
-                        }
-                    }
-                }
-                let arm_exp = expected_ty.or(sibling_arm_ty.as_ref());
-                let mut new_arms = Vec::with_capacity(arms.len());
-                for arm in arms {
-                    let mut av = var_types.clone();
-                    self.bind_arm_vars(&st, arm, &mut av);
-                    let lowered_pats: Vec<Pattern> = arm
-                        .patterns
-                        .iter()
-                        .map(|p| self.lower_enum_pattern(&st, p))
-                        .collect();
-                    let lg = arm
-                        .guard
-                        .as_ref()
-                        .map(|g| self.lower_expr(g, &av, ret_ty, None));
-                    let lb = self.lower_expr(&arm.body, &av, ret_ty, arm_exp);
-                    new_arms.push(MatchArm {
-                        patterns: lowered_pats,
-                        guard: lg,
-                        body: lb,
-                        span: arm.span,
-                    });
-                }
-                ExprKind::Match {
-                    scrutinee: Box::new(ls),
-                    arms: new_arms,
-                }
+                return self.lower_match_expr(scrutinee, arms, var_types, ret_ty, expected_ty, sp, expr.id);
             }
             ExprKind::Block(b) => {
                 let mut lv = var_types.clone();
@@ -1483,118 +988,6 @@ impl LowerCtx {
     }
 
     #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
-    fn lower_cast_expr(
-        &mut self,
-        inner: &Expr,
-        ty: &TypeExpr,
-        mode: taut_syntax::CastMode,
-        var_types: &BTreeMap<String, TypeExpr>,
-        ret_ty: Option<&TypeExpr>,
-        sp: Span,
-        expr_id: NodeId,
-    ) -> Expr {
-        let src_ty = self.infer_expr_ty(inner, var_types);
-        let lv = self.lower_expr(inner, var_types, ret_ty, None);
-        if matches!(ty, TypeExpr::Dyn { .. }) {
-            return self.maybe_box_dyn(lv, ty, &src_ty);
-        }
-        if mode == taut_syntax::CastMode::CheckedTrap
-            && !self.collect_type_predicates(ty).is_empty()
-            && !self.is_refinement_cast_infallible(&src_ty, ty, expr_id)
-        {
-            let dst_base = self.resolve_alias(ty);
-            let src_base = self.resolve_alias(&src_ty);
-            let cast_val = if src_base.display_name() != dst_base.display_name() {
-                Expr {
-                    kind: ExprKind::Cast {
-                        expr: Box::new(lv),
-                        ty: dst_base.clone(),
-                        mode: taut_syntax::CastMode::CheckedTrap,
-                    },
-                    span: sp,
-                    id: expr_id,
-                }
-            } else {
-                lv
-            };
-            let tmp = format!("__chk_cast_{}", self.fresh_id());
-            let preds = self.collect_type_predicates(ty);
-            let mut combined: Option<Expr> = None;
-            for p in &preds {
-                let sub = subst_self_in_expr(p, &tmp);
-                combined = Some(match combined {
-                    None => sub,
-                    Some(acc) => Expr::new(
-                        ExprKind::Binary {
-                            op: BinOp::And,
-                            left: Box::new(acc),
-                            right: Box::new(sub),
-                        },
-                        sp,
-                    ),
-                });
-            }
-            let mut local_vt = var_types.clone();
-            local_vt.insert(tmp.clone(), dst_base.clone());
-            let cond = self.lower_expr(&combined.unwrap(), &local_vt, ret_ty, None);
-            return Expr::new(
-                ExprKind::Block(Block {
-                    stmts: vec![Stmt::Let {
-                        name: tmp.clone(),
-                        ty: Some(dst_base),
-                        value: cast_val,
-                        is_mut: false,
-                        span: sp,
-                    }],
-                    tail: Some(Box::new(Expr::new(
-                        ExprKind::If {
-                            cond: Box::new(cond),
-                            then_block: Block {
-                                stmts: vec![],
-                                tail: Some(Box::new(Expr::new(ExprKind::Ident(tmp), sp))),
-                                span: sp,
-                            },
-                            else_branch: Some(Box::new(Expr::new(
-                                ExprKind::Call {
-                                    callee: Box::new(Expr::new(
-                                        ExprKind::Ident("panic".into()),
-                                        sp,
-                                    )),
-                                    args: vec![CallArg {
-                                        name: None,
-                                        value: Expr::new(
-                                            ExprKind::Str(format!(
-                                                "checked cast `.as!({})` failed",
-                                                ty.display_name()
-                                            )),
-                                            sp,
-                                        ),
-                                    }],
-                                },
-                                sp,
-                            ))),
-                        },
-                        sp,
-                    ))),
-                    span: sp,
-                }),
-                sp,
-            );
-        }
-        Expr {
-            kind: ExprKind::Cast {
-                expr: Box::new(lv),
-                ty: ty.clone(),
-                mode,
-            },
-            span: sp,
-            id: expr_id,
-        }
-    }
-
-    #[inline(never)]
-    #[allow(clippy::too_many_arguments)]
     fn lower_comptime_if_expr(
         &mut self,
         cond: &Expr,
@@ -1724,5 +1117,411 @@ impl LowerCtx {
             span: sp,
             id: expr_id,
         })
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_concat_expr(
+        &mut self,
+        expr: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        sp: Span,
+    ) -> Expr {
+        let kind = {
+                fn collect_concat_parts<'a>(e: &'a Expr, out: &mut Vec<&'a Expr>) {
+                    if let ExprKind::Binary { op: BinOp::Concat, left, right } = &e.kind {
+                        collect_concat_parts(left, out);
+                        collect_concat_parts(right, out);
+                    } else {
+                        out.push(e);
+                    }
+                }
+                fn has_early_exit(e: &Expr) -> bool {
+                    match &e.kind {
+                        ExprKind::Try(_) => true,
+                        ExprKind::Binary { left, right, .. } => has_early_exit(left) || has_early_exit(right),
+                        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::TryCast { expr, .. } | ExprKind::Await(expr) => has_early_exit(expr),
+                        ExprKind::Call { callee, args } => has_early_exit(callee) || args.iter().any(|a| has_early_exit(&a.value)),
+                        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => has_early_exit(target),
+                        ExprKind::Index { target, index } => has_early_exit(target) || has_early_exit(index),
+                        ExprKind::If { cond, then_block, else_branch } => {
+                            has_early_exit(cond)
+                                || block_has_early_exit(then_block)
+                                || else_branch.as_deref().is_some_and(has_early_exit)
+                        }
+                        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_has_early_exit(b),
+                        ExprKind::Match { scrutinee, arms } => {
+                            has_early_exit(scrutinee) || arms.iter().any(|a| has_early_exit(&a.body))
+                        }
+                        _ => false,
+                    }
+                }
+                fn block_has_early_exit(b: &Block) -> bool {
+                    b.stmts.iter().any(|s| match s {
+                        Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+                        Stmt::Let { value, .. }
+                        | Stmt::LetTuple { value, .. }
+                        | Stmt::LetRecord { value, .. }
+                        | Stmt::Assign { value, .. } => has_early_exit(value),
+                        Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => has_early_exit(expr),
+                        Stmt::While { cond, body, .. } => has_early_exit(cond) || block_has_early_exit(body),
+                        Stmt::For { iter, step, body, .. } => {
+                            has_early_exit(iter)
+                                || step.as_deref().is_some_and(has_early_exit)
+                                || block_has_early_exit(body)
+                        }
+                        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => block_has_early_exit(body),
+                        Stmt::Ghost { .. } => false,
+                    }) || b.tail.as_deref().is_some_and(has_early_exit)
+                }
+
+                let mut raw_parts = Vec::new();
+                collect_concat_parts(expr, &mut raw_parts);
+                // Fuse 3+ part string concatenations (including `f"..."` / `f"""..."""`) into ONE `TautBuf`!
+                if raw_parts.len() >= 3 && !raw_parts.iter().any(|p| has_early_exit(p)) {
+                    return self.lower_concat_buf_fused(raw_parts, sp, var_types, ret_ty);
+                }
+                let ExprKind::Binary { op, left, right } = &expr.kind else { unreachable!() };
+                let ll = self.lower_expr(left, var_types, ret_ty, None);
+                let lr = self.lower_expr(right, var_types, ret_ty, None);
+                if self.in_wrapping
+                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                    && let Some(wrapped) =
+                        self.try_lower_wrapping_binop(*op, &ll, &lr, var_types, sp, expr.id)
+                {
+                    return wrapped;
+                }
+                ExprKind::Binary {
+                    op: *op,
+                    left: Box::new(ll),
+                    right: Box::new(lr),
+                }
+        };
+        Expr { kind, span: sp, id: expr.id }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_unary_expr(
+        &mut self,
+        op: &UnOp,
+        inner: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
+        sp: Span,
+        expr_id: NodeId,
+    ) -> Expr {
+        let kind = {
+                let pre_ity = self.infer_expr_ty(inner, var_types);
+                let inner_exp = if matches!(op, UnOp::Neg | UnOp::BitNot) {
+                    expected_ty
+                } else {
+                    None
+                };
+                let li = self.lower_expr(inner, var_types, ret_ty, inner_exp);
+                if matches!(op, UnOp::Neg) {
+                    if let Some(call_expr) = self.lower_user_op_with_hint(
+                        expr_id,
+                        "neg",
+                        li.clone(),
+                        None,
+                        Some(&pre_ity),
+                        var_types,
+                        sp,
+                    ) {
+                        return call_expr;
+                    }
+                    if self.in_wrapping {
+                        let ity = self.resolve_alias(&self.infer_expr_ty(&li, var_types));
+                        if let TypeExpr::Named { ref name, .. } = ity
+                            && ScalarKind::from_name(name).is_some_and(|s| s.is_int())
+                        {
+                            let zero_expr = if name == "Int" || name == "Int64" {
+                                Expr {
+                                    kind: ExprKind::Int(0),
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }
+                            } else {
+                                Expr {
+                                    kind: ExprKind::Cast {
+                                        expr: Box::new(Expr {
+                                            kind: ExprKind::Int(0),
+                                            span: sp,
+                                            id: NodeId::DUMMY,
+                                        }),
+                                        ty: ity.clone(),
+                                        mode: taut_syntax::CastMode::Proved,
+                                    },
+                                    span: sp,
+                                    id: NodeId::DUMMY,
+                                }
+                            };
+                            return Expr {
+                                kind: ExprKind::Call {
+                                    callee: Box::new(Expr {
+                                        kind: ExprKind::Ident("wrapping_sub".into()),
+                                        span: sp,
+                                        id: NodeId::DUMMY,
+                                    }),
+                                    args: vec![
+                                        CallArg { name: None, value: zero_expr },
+                                        CallArg { name: None, value: li },
+                                    ],
+                                },
+                                span: sp,
+                                id: expr_id,
+                            };
+                        }
+                    }
+                }
+                ExprKind::Unary {
+                    op: *op,
+                    expr: Box::new(li),
+                }
+        };
+        Expr { kind, span: sp, id: expr_id }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_field_expr(
+        &mut self,
+        target: &Expr,
+        field: &str,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        sp: Span,
+        expr_id: NodeId,
+    ) -> Expr {
+        let field = field.to_string();
+        let kind = {
+                let lt = self.lower_expr(target, var_types, ret_ty, None);
+                let tty = self.resolve_alias(&self.infer_expr_ty(&lt, var_types));
+                if let TypeExpr::Named { name: bname, .. } = &tty {
+                    if let Some(bl) = self.bitfields.get(bname).cloned() {
+                        if let Some(fl) = bl.fields.iter().find(|f| f.name == *field) {
+                            let bty = named_ty(bl.backing.canonical_name());
+                            let field_ty = self
+                                .bitfield_decls
+                                .get(bname)
+                                .and_then(|d| d.fields.iter().find(|f| f.name == *field))
+                                .and_then(|f| f.ty.clone());
+                            return self.extract_bitfield_value(
+                                lt,
+                                fl.bit_offset,
+                                fl.mask,
+                                &bty,
+                                fl.is_bool,
+                                field_ty.as_ref(),
+                                sp,
+                            );
+                        }
+                    }
+                    if let Some(plan) = self.mixed_bitfields.get(bname).cloned() {
+                        if let Some(slot) = plan.slots.iter().find(|s| s.field_name == *field) {
+                            let wty = named_ty(slot.storage_ty.canonical_name());
+                            let word_expr = Expr {
+                                kind: ExprKind::Field {
+                                    target: Box::new(lt),
+                                    field: slot.storage_field.clone(),
+                                },
+                                span: sp,
+                             id: Default::default() };
+                            return self.extract_bitfield_value(
+                                word_expr,
+                                slot.bit_offset,
+                                slot.mask,
+                                &wty,
+                                slot.is_bool,
+                                Some(&slot.field_ty),
+                                sp,
+                            );
+                        }
+                    }
+                }
+                ExprKind::Field {
+                    target: Box::new(lt),
+                    field: field.clone(),
+                }
+        };
+        Expr { kind, span: sp, id: expr_id }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_record_lit_expr(
+        &mut self,
+        name: &String,
+        version: &Option<String>,
+        fields: &[(String, Expr)],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
+        sp: Span,
+        expr_id: NodeId,
+    ) -> Expr {
+        let kind = {
+                if let Some((ed, vd)) = self.resolve_enum_variant_lit_decl(expr_id, name, expected_ty) {
+                    return self.lower_enum_variant_record_lit(
+                        expr_id,
+                        &ed,
+                        &vd,
+                        fields,
+                        var_types,
+                        ret_ty,
+                        expected_ty,
+                        sp,
+                    );
+                }
+                // Pure or mixed bitfield literal (extracted `#[inline(never)]` to keep debug stack frames small).
+                if let Some(bf_lit) =
+                    self.try_lower_bitfield_record_lit(name, version, fields, var_types, ret_ty, sp)
+                {
+                    return bf_lit;
+                }
+                let rec_opt = self
+                    .records
+                    .get(name)
+                    .or_else(|| self.generic_records.get(name))
+                    .cloned();
+                let mut rec_subst = BTreeMap::new();
+                if let (Some(rec), Some(TypeExpr::Named { name: en, args: ea, .. })) =
+                    (&rec_opt, expected_ty)
+                {
+                    if en == name && !rec.type_params.is_empty() {
+                        for (tp, ta) in rec.type_params.iter().zip(ea.iter()) {
+                            rec_subst.insert(tp.clone(), ta.clone());
+                        }
+                    }
+                }
+                let union_opt = self.unions.get(name).cloned();
+                let mut new_fields: Vec<(String, Expr)> = fields
+                    .iter()
+                    .filter(|(k, _)| {
+                        !rec_opt
+                            .as_ref()
+                            .is_some_and(|rec| rec.fields.iter().any(|f| f.name == *k && f.is_ghost))
+                    })
+                    .map(|(k, v)| {
+                        let f_expected = rec_opt
+                            .as_ref()
+                            .and_then(|rec| {
+                                rec.fields.iter().find(|f| f.name == *k).map(|fd| {
+                                    if rec_subst.is_empty() {
+                                        fd.ty.clone()
+                                    } else {
+                                        subst_type(&fd.ty, &rec_subst)
+                                    }
+                                })
+                            })
+                            .or_else(|| {
+                                union_opt.as_ref().and_then(|u| {
+                                    u.fields.iter().find(|f| f.name == *k).map(|fd| fd.ty.clone())
+                                })
+                            });
+                        let mut lv = self.lower_expr(v, var_types, ret_ty, f_expected.as_ref());
+                        if let Some(fty) = &f_expected {
+                            let aty = self.infer_expr_ty(&lv, var_types);
+                            lv = self.maybe_box_dyn(lv, fty, &aty);
+                        }
+                        (k.clone(), lv)
+                    })
+                    .collect();
+                if let Some(rec) = &rec_opt {
+                    let provided: BTreeSet<String> =
+                        new_fields.iter().map(|(k, _)| k.clone()).collect();
+                    let empty_vars = BTreeMap::new();
+                    for fd in &rec.fields {
+                        if fd.is_ghost || provided.contains(&fd.name) {
+                            continue;
+                        }
+                        if let Some(def_expr) = &fd.default {
+                            let f_expected = if rec_subst.is_empty() {
+                                fd.ty.clone()
+                            } else {
+                                subst_type(&fd.ty, &rec_subst)
+                            };
+                            let def_sub = if rec_subst.is_empty() {
+                                def_expr.clone()
+                            } else {
+                                subst_expr_types(def_expr, &rec_subst)
+                            };
+                            let mut lv =
+                                self.lower_expr(&def_sub, &empty_vars, None, Some(&f_expected));
+                            let aty = self.infer_expr_ty(&lv, &empty_vars);
+                            lv = self.maybe_box_dyn(lv, &f_expected, &aty);
+                            new_fields.push((fd.name.clone(), lv));
+                        }
+                    }
+                }
+                ExprKind::RecordLit {
+                    name: name.clone(),
+                    version: version.clone(),
+                    fields: new_fields,
+                }
+        };
+        Expr { kind, span: sp, id: expr_id }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_match_expr(
+        &mut self,
+        scrutinee: &Expr,
+        arms: &[MatchArm],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
+        sp: Span,
+        expr_id: NodeId,
+    ) -> Expr {
+        let kind = {
+                let ls = self.lower_expr(scrutinee, var_types, ret_ty, None);
+                let st = self.infer_expr_ty(&ls, var_types);
+                let mut sibling_arm_ty: Option<TypeExpr> = None;
+                if expected_ty.is_none() {
+                    for arm in arms {
+                        if !Self::is_dot_variant_expr(&arm.body) {
+                            let mut av = var_types.clone();
+                            self.bind_arm_vars(&st, arm, &mut av);
+                            let t = self.infer_expr_ty(&arm.body, &av);
+                            if t.display_name() != "Any" {
+                                sibling_arm_ty = Some(t);
+                                break;
+                            }
+                        }
+                    }
+                }
+                let arm_exp = expected_ty.or(sibling_arm_ty.as_ref());
+                let mut new_arms = Vec::with_capacity(arms.len());
+                for arm in arms {
+                    let mut av = var_types.clone();
+                    self.bind_arm_vars(&st, arm, &mut av);
+                    let lowered_pats: Vec<Pattern> = arm
+                        .patterns
+                        .iter()
+                        .map(|p| self.lower_enum_pattern(&st, p))
+                        .collect();
+                    let lg = arm
+                        .guard
+                        .as_ref()
+                        .map(|g| self.lower_expr(g, &av, ret_ty, None));
+                    let lb = self.lower_expr(&arm.body, &av, ret_ty, arm_exp);
+                    new_arms.push(MatchArm {
+                        patterns: lowered_pats,
+                        guard: lg,
+                        body: lb,
+                        span: arm.span,
+                    });
+                }
+                ExprKind::Match {
+                    scrutinee: Box::new(ls),
+                    arms: new_arms,
+                }
+        };
+        Expr { kind, span: sp, id: expr_id }
     }
 }

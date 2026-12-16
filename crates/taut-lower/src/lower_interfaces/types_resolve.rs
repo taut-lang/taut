@@ -626,6 +626,43 @@ impl LowerCtx {
             .cloned()
     }
 
+    pub(super) fn lookup_try_from_impl_fn(&self, dst: &TypeExpr, src: &TypeExpr) -> Option<String> {
+        let bd = self.resolve_alias(dst);
+        let bs = self.resolve_alias(src);
+        self.try_from_impl_fns
+            .get(&(dst.display_name(), src.display_name()))
+            .or_else(|| self.try_from_impl_fns.get(&(bd.display_name(), bs.display_name())))
+            .or_else(|| self.try_from_impl_fns.get(&(type_head_name(&bd), type_head_name(&bs))))
+            .cloned()
+    }
+
+    /// Returns `true` iff legacy infix `ExprKind::TryCast` (`returns_option == false`) produces
+    /// `Option[dst]` (monomorphic nominal `type` or user `TryFrom[src]`) rather than legacy
+    /// scalar / transparent / generic refinement `Result[dst, Text]`.
+    pub(super) fn is_option_try_cast(
+        &self,
+        expr_id: NodeId,
+        src_ty: &TypeExpr,
+        dst_ty: &TypeExpr,
+    ) -> bool {
+        if expr_id.is_valid()
+            && let Some(conv) = self.hir.cast_conversions.get(&expr_id)
+            && matches!(conv.trait_name.as_str(), "TryFrom" | "Distinct")
+        {
+            return true;
+        }
+        if let TypeExpr::Named { name, args, .. } = dst_ty
+            && args.is_empty()
+            && self
+                .type_aliases
+                .get(name)
+                .is_some_and(|ta| ta.is_distinct && ta.type_params.is_empty())
+        {
+            return true;
+        }
+        self.lookup_try_from_impl_fn(dst_ty, src_ty).is_some()
+    }
+
     pub(super) fn unique_from_impl_target(&self, src: &TypeExpr) -> Option<(TypeExpr, String)> {
         let bs = self.resolve_alias(src);
         let s1 = src.display_name();

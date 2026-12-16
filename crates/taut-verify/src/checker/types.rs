@@ -92,10 +92,16 @@ impl CheckerCtx {
                         .all(|(x, y)| self.types_compatible(x, y))
             }
             (
-                TypeExpr::Fn { params: ep, ret: er, effects: ee, .. },
-                TypeExpr::Fn { params: ap, ret: ar, effects: ae, .. },
+                TypeExpr::Fn { params: ep, ret: er, effects: ee, contract: ec, .. },
+                TypeExpr::Fn { params: ap, ret: ar, effects: ae, contract: ac, .. },
             ) => {
+                let inout_ok = (0..ep.len()).all(|i| {
+                    let eio = ec.as_deref().and_then(|c| c.param_inout.get(i).copied()).unwrap_or(false);
+                    let aio = ac.as_deref().and_then(|c| c.param_inout.get(i).copied()).unwrap_or(false);
+                    eio == aio
+                });
                 ep.len() == ap.len()
+                    && inout_ok
                     && ep
                         .iter()
                         .zip(ap.iter())
@@ -489,6 +495,28 @@ impl CheckerCtx {
                     }
                     return named_ty(&vi.enum_name);
                 }
+                if let Some(f) = self.defs.all_fns.get(s)
+                    && f.type_params.is_empty()
+                    && self.defs.fn_overloads.get(s).is_none_or(|v| v.len() <= 1)
+                {
+                    let is_pure = f.is_pure || self.defs.inferred_pure_fns.contains(s);
+                    let pnames: Vec<Option<String>> = f.params.iter().map(|p| Some(p.name.clone())).collect();
+                    let pinout: Vec<bool> = f.params.iter().map(|p| p.is_inout).collect();
+                    let fc = FnTypeContract {
+                        is_pure,
+                        param_names: pnames,
+                        param_inout: pinout,
+                        requires: f.requires.clone(),
+                        ensures: f.ensures.clone(),
+                    };
+                    return TypeExpr::Fn {
+                        params: f.params.iter().map(|p| p.ty.clone()).collect(),
+                        ret: f.ret_ty.clone().map(Box::new),
+                        effects: f.effects.clone(),
+                        contract: if fc.is_empty() { None } else { Some(Box::new(fc)) },
+                        span: expr.span,
+                    };
+                }
                 named_ty("Any")
             }
             ExprKind::Unary { op, expr: inner } => match op {
@@ -719,8 +747,9 @@ impl CheckerCtx {
                 }
             }
             ExprKind::Cast { ty, .. } => ty.clone(),
-            ExprKind::TryCast { ty, returns_option, .. } => {
-                if *returns_option {
+            ExprKind::TryCast { expr: inner, ty, returns_option } => {
+                let raw_src = self.infer_expr_type(inner, var_types);
+                if *returns_option || self.is_option_try_cast(&raw_src, ty) {
                     generic_ty("Option", vec![ty.clone()])
                 } else {
                     generic_ty("Result", vec![ty.clone(), named_ty("Text")])
@@ -804,10 +833,37 @@ impl CheckerCtx {
                         &lam_vars,
                     )))
                 };
+                let exp_c = match expected.map(|t| self.resolve_base_type(t)) {
+                    Some(TypeExpr::Fn { contract, .. }) => contract,
+                    _ => None,
+                };
+                let lam_inout: Vec<bool> = params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| {
+                        p.is_inout
+                            || exp_c
+                                .as_deref()
+                                .and_then(|c| c.param_inout.get(i).copied())
+                                .unwrap_or(false)
+                    })
+                    .collect();
+                let lam_contract = if lam_inout.iter().any(|&b| b) {
+                    Some(Box::new(FnTypeContract {
+                        is_pure: false,
+                        param_names: params.iter().map(|p| Some(p.name.clone())).collect(),
+                        param_inout: lam_inout,
+                        requires: Vec::new(),
+                        ensures: Vec::new(),
+                    }))
+                } else {
+                    None
+                };
                 TypeExpr::Fn {
                     params: resolved_params,
                     ret: inferred_ret,
                     effects: Vec::new(),
+                    contract: lam_contract,
                     span: expr.span,
                 }
             }

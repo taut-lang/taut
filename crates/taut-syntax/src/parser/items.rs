@@ -595,9 +595,12 @@ impl<'a> Parser<'a> {
         }
         let ret_ty = if matches!(
             self.peek().kind,
-            TokenKind::Ident(_) | TokenKind::LParen | TokenKind::LBracket | TokenKind::Fn
+            TokenKind::Ident(_) | TokenKind::LParen | TokenKind::LBracket | TokenKind::Fn | TokenKind::Pure
         ) {
+            let saved_ret = self.in_fn_ret_ty;
+            self.in_fn_ret_ty = true;
             let r = self.parse_type_expr()?;
+            self.in_fn_ret_ty = saved_ret;
             end = match &r {
                 TypeExpr::Named { span, .. }
                 | TypeExpr::Dyn { span, .. }
@@ -1004,7 +1007,11 @@ impl<'a> Parser<'a> {
             ) && !self.is_kw("requires")
                 && !self.is_kw("ensures")
             {
-                Some(self.parse_type_expr()?)
+                let saved_ret = self.in_fn_ret_ty;
+                self.in_fn_ret_ty = true;
+                let r = self.parse_type_expr();
+                self.in_fn_ret_ty = saved_ret;
+                Some(r?)
             } else {
                 None
             };
@@ -1570,7 +1577,11 @@ impl<'a> Parser<'a> {
             && !self.is_kw_non_nl("ensures")
             && !self.is_kw_non_nl("decreases")
         {
-            Some(self.parse_type_expr()?)
+            let saved_ret = self.in_fn_ret_ty;
+            self.in_fn_ret_ty = true;
+            let r = self.parse_type_expr();
+            self.in_fn_ret_ty = saved_ret;
+            Some(r?)
         } else {
             None
         };
@@ -1738,31 +1749,103 @@ impl<'a> Parser<'a> {
 
     fn parse_type_expr_inner(&mut self) -> Result<TypeExpr, ParseError> {
         self.skip_newlines();
-        if self.peek().kind == TokenKind::Fn {
-            let start = self.bump().span;
+        let is_pure_fn_ty = self.peek().kind == TokenKind::Pure
+            && self.peek_ahead_non_nl(1).kind == TokenKind::Fn;
+        if self.peek().kind == TokenKind::Fn || is_pure_fn_ty {
+            let start = if is_pure_fn_ty {
+                let sp = self.bump().span;
+                self.expect(TokenKind::Fn)?;
+                sp
+            } else {
+                self.bump().span
+            };
             self.expect(TokenKind::LParen)?;
             let mut params = Vec::new();
+            let mut param_names: Vec<Option<String>> = Vec::new();
+            let mut param_inout: Vec<bool> = Vec::new();
             let mut end;
-            loop {
+            let saved_in_ret = self.in_fn_ret_ty;
+            self.in_fn_ret_ty = false;
+            let params_res: Result<Span, ParseError> = (|| loop {
                 self.skip_newlines();
                 if self.peek().kind == TokenKind::RParen {
-                    end = self.bump().span;
-                    break;
+                    break Ok(self.bump().span);
                 }
+                let is_io = self.eat(&TokenKind::Inout);
+                let pname = if matches!(self.peek().kind, TokenKind::Ident(_)) {
+                    let next_k = &self.peek_ahead_non_nl(1).kind;
+                    let is_array_ty_after = if *next_k == TokenKind::LBracket {
+                        // Distinguish `buf [UInt8; 4]` (array param type) from `Ptr[UInt8]` (generic type args).
+                        let mut depth = 0usize;
+                        let mut found_semi = false;
+                        let mut k = 1usize;
+                        while k < 128 {
+                            match self.peek_ahead_non_nl(k).kind {
+                                TokenKind::LBracket => depth += 1,
+                                TokenKind::RBracket => {
+                                    depth = depth.saturating_sub(1);
+                                    if depth == 0 {
+                                        break;
+                                    }
+                                }
+                                TokenKind::Semi if depth == 1 => {
+                                    found_semi = true;
+                                    break;
+                                }
+                                TokenKind::Eof => break,
+                                _ => {}
+                            }
+                            k += 1;
+                        }
+                        found_semi
+                    } else {
+                        false
+                    };
+                    let starts_type_after = is_array_ty_after
+                        || matches!(
+                            next_k,
+                            TokenKind::Ident(_)
+                                | TokenKind::Dyn
+                                | TokenKind::LParen
+                                | TokenKind::Fn
+                        )
+                        || (*next_k == TokenKind::Pure
+                            && self.peek_ahead_non_nl(2).kind == TokenKind::Fn);
+                    if starts_type_after {
+                        let (nm, _) = self.expect_ident()?;
+                        Some(nm)
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
                 params.push(self.parse_type_expr()?);
+                param_names.push(pname);
+                param_inout.push(is_io);
                 if !self.eat(&TokenKind::Comma) {
-                    end = self.expect(TokenKind::RParen)?.span;
-                    break;
+                    break Ok(self.expect(TokenKind::RParen)?.span);
                 }
-            }
-            let ret = if matches!(
-                self.peek().kind,
-                TokenKind::Ident(_)
-                    | TokenKind::Dyn
-                    | TokenKind::LParen
-                    | TokenKind::LBracket
-                    | TokenKind::Fn
-            ) {
+            })();
+            self.in_fn_ret_ty = saved_in_ret;
+            end = params_res?;
+            let ret_starts_with_pure_fn = self.peek().kind == TokenKind::Pure
+                && self.peek_ahead_non_nl(1).kind == TokenKind::Fn;
+            let ret_is_contract_kw = matches!(
+                &self.peek().kind,
+                TokenKind::Ident(s) if s == "requires" || s == "ensures"
+            );
+            let ret = if !ret_is_contract_kw
+                && (ret_starts_with_pure_fn
+                    || matches!(
+                        self.peek().kind,
+                        TokenKind::Ident(_)
+                            | TokenKind::Dyn
+                            | TokenKind::LParen
+                            | TokenKind::LBracket
+                            | TokenKind::Fn
+                    ))
+            {
                 let r = self.parse_type_expr()?;
                 end = match &r {
                     TypeExpr::Named { span, .. }
@@ -1802,10 +1885,50 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
+            // Optional contract clauses on function types (`requires <expr>`, `ensures <expr>`)
+            // when not in bare `fn ... RetTy` return-type position (where `requires`/`ensures`
+            // belong to the enclosing `FnDecl`).
+            let mut requires = Vec::new();
+            let mut ensures = Vec::new();
+            if !self.in_fn_ret_ty {
+                loop {
+                    let saved_c = self.pos;
+                    if self.paren_depth > 0 {
+                        self.skip_newlines();
+                    }
+                    if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "requires") {
+                        self.bump();
+                        let e = self.parse_expr_no_struct_lit()?;
+                        end = e.span;
+                        requires.push(e);
+                    } else if matches!(&self.peek().kind, TokenKind::Ident(s) if s == "ensures") {
+                        self.bump();
+                        let e = self.parse_expr_no_struct_lit()?;
+                        end = e.span;
+                        ensures.push(e);
+                    } else {
+                        self.pos = saved_c;
+                        break;
+                    }
+                }
+            }
+            let fc = FnTypeContract {
+                is_pure: is_pure_fn_ty,
+                param_names,
+                param_inout,
+                requires,
+                ensures,
+            };
+            let contract = if fc.is_empty() {
+                None
+            } else {
+                Some(Box::new(fc))
+            };
             return Ok(TypeExpr::Fn {
                 params,
                 ret,
                 effects,
+                contract,
                 span: start.merge(end),
             });
         }
@@ -1864,19 +1987,28 @@ impl<'a> Parser<'a> {
         }
         if self.peek().kind == TokenKind::LParen {
             let start = self.bump().span;
+            let saved_in_ret = self.in_fn_ret_ty;
+            self.in_fn_ret_ty = false;
             let mut elems = Vec::new();
-            loop {
+            let mut had_comma = false;
+            let end_res: Result<Span, ParseError> = (|| loop {
                 self.skip_newlines();
                 if self.peek().kind == TokenKind::RParen {
-                    let end = self.bump().span;
-                    return Ok(TypeExpr::Tuple(elems, start.merge(end)));
+                    break Ok(self.bump().span);
                 }
                 elems.push(self.parse_type_expr()?);
-                if !self.eat(&TokenKind::Comma) {
-                    let end = self.expect(TokenKind::RParen)?.span;
-                    return Ok(TypeExpr::Tuple(elems, start.merge(end)));
+                if self.eat(&TokenKind::Comma) {
+                    had_comma = true;
+                } else {
+                    break Ok(self.expect(TokenKind::RParen)?.span);
                 }
+            })();
+            self.in_fn_ret_ty = saved_in_ret;
+            let end = end_res?;
+            if elems.len() == 1 && !had_comma {
+                return Ok(elems.into_iter().next().unwrap());
             }
+            return Ok(TypeExpr::Tuple(elems, start.merge(end)));
         }
         let (mut name, start) = self.expect_ident()?;
         let mut end = start;

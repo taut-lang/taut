@@ -153,11 +153,13 @@ fn subst_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExp
             params,
             ret,
             effects,
+            contract,
             span,
         } => TypeExpr::Fn {
             params: params.iter().map(|p| subst_type_expr(p, subst)).collect(),
             ret: ret.as_ref().map(|r| Box::new(subst_type_expr(r, subst))),
             effects: effects.clone(),
+            contract: contract.clone(),
             span: *span,
         },
         TypeExpr::Dyn {

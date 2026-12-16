@@ -427,17 +427,37 @@ pub(super) fn consume_linear_expr<'a>(
                     }
                     let arg_borrows = (ctx.is_param_borrowing)(expr, i, var_ty_names);
                     let live_before_a = live.clone();
-                    consume_linear_expr(
-                        &a.value,
-                        ctx,
-                        var_ty_names,
-                        live,
-                        consumed,
-                        active_defers,
-                        !arg_borrows,
-                        loop_depth,
-                        diags,
-                    );
+                    if let ExprKind::Lambda { params: lps, body: lbody, .. } = &a.value.kind {
+                        let (is_single_shot, exp_tys, exp_ios) = (ctx.lookup_callback_slot)(expr, i)
+                            .unwrap_or((false, Vec::new(), Vec::new()));
+                        check_lambda_linear(
+                            lps,
+                            lbody,
+                            is_single_shot && loop_depth == 0,
+                            &exp_tys,
+                            &exp_ios,
+                            ctx,
+                            var_ty_names,
+                            live,
+                            consumed,
+                            active_defers,
+                            loop_depth,
+                            diags,
+                            a.value.span,
+                        );
+                    } else {
+                        consume_linear_expr(
+                            &a.value,
+                            ctx,
+                            var_ty_names,
+                            live,
+                            consumed,
+                            active_defers,
+                            !arg_borrows,
+                            loop_depth,
+                            diags,
+                        );
+                    }
                     record_pending_linear_temp(
                         &a.value,
                         arg_borrows,
@@ -1132,6 +1152,319 @@ pub(super) fn consume_linear_expr<'a>(
             active_defers.pending_temps.truncate(temp_base);
             false
         }
+        ExprKind::Lambda { params: lps, body: lbody, .. } => {
+            check_lambda_linear(
+                lps,
+                lbody,
+                false,
+                &[],
+                &[],
+                ctx,
+                var_ty_names,
+                live,
+                consumed,
+                active_defers,
+                loop_depth,
+                diags,
+                expr.span,
+            );
+            false
+        }
         _ => false,
     }
+}
+
+/// Checks `@linear` parameter consumption and captured `@linear` resource ownership inside a
+/// closure/lambda body:
+///   - Any non-`inout` `@linear` lambda parameter MUST be consumed inside the lambda (`E0821`).
+///   - Capturing/consuming an outer `@linear` variable is permitted ONLY inside a statically
+///     verified **single-shot** non-escaping callback (`is_single_shot == true`), updating the
+///     caller's live/consumed sets; multi-shot or escaping captures fail closed with `E0821`.
+#[allow(clippy::too_many_arguments)]
+fn check_lambda_linear(
+    params: &[LambdaParam],
+    body: &Expr,
+    is_single_shot: bool,
+    exp_param_tys: &[TypeExpr],
+    exp_param_inout: &[bool],
+    ctx: &LinearCtx<'_>,
+    var_ty_names: &BTreeMap<String, String>,
+    outer_live: &mut BTreeMap<String, (String, Span)>,
+    outer_consumed: &mut BTreeMap<String, (String, Span)>,
+    active_defers: &mut LinearFlow,
+    loop_depth: usize,
+    diags: &mut Vec<Diagnostic>,
+    lam_span: Span,
+) {
+    let mut lam_vars = var_ty_names.clone();
+    let mut lam_param_names: BTreeSet<String> = BTreeSet::new();
+    let mut lam_own_live: BTreeMap<String, (String, Span)> = BTreeMap::new();
+    for (i, p) in params.iter().enumerate() {
+        if p.name == "_" {
+            continue;
+        }
+        lam_param_names.insert(p.name.clone());
+        let eff_ty = p.ty.as_ref().or_else(|| exp_param_tys.get(i));
+        let is_io = p.is_inout || exp_param_inout.get(i).copied().unwrap_or(false);
+        if let Some(pty) = eff_ty
+            && let Some(tn) = type_expr_to_linear_name(pty, ctx.linear_records)
+        {
+            lam_vars.insert(p.name.clone(), tn.clone());
+            if !is_io && is_linear_ty_name(&tn, ctx.linear_records) {
+                lam_own_live.insert(p.name.clone(), (tn, p.span));
+            }
+        } else {
+            lam_vars.remove(&p.name);
+        }
+    }
+
+    if is_single_shot {
+        // Single-shot non-escaping callback: outer live linear bindings may be consumed once!
+        let mut inner_live = outer_live.clone();
+        let mut inner_consumed = outer_consumed.clone();
+        // Lambda parameters shadow any outer variable of the same name inside the closure.
+        let mut shadowed_outer: BTreeMap<String, (String, Span)> = BTreeMap::new();
+        for pn in &lam_param_names {
+            if let Some(ov) = inner_live.remove(pn) {
+                shadowed_outer.insert(pn.clone(), ov);
+            }
+            inner_consumed.remove(pn);
+        }
+        for (pn, info) in &lam_own_live {
+            inner_live.insert(pn.clone(), info.clone());
+        }
+        let mut lam_flow = LinearFlow::default();
+        let body_is_linear_ret = (ctx.infer_ty_name)(body, &lam_vars)
+            .as_deref()
+            .is_some_and(|t| is_linear_ty_name(t, ctx.linear_records));
+        let _ = consume_linear_expr(
+            body,
+            ctx,
+            &mut lam_vars,
+            &mut inner_live,
+            &mut inner_consumed,
+            &mut lam_flow,
+            body_is_linear_ret,
+            loop_depth,
+            diags,
+        );
+        // Any unconsumed `@linear` lambda parameter MUST fail closed with `E0821`.
+        for (pn, (pty, psp)) in &lam_own_live {
+            if inner_live.contains_key(pn) {
+                diags.push(Diagnostic {
+                    code: "E0821".into(),
+                    message: format!(
+                        "linear callback parameter `{}` of type `{}` is not consumed in `{}`",
+                        pn, pty, ctx.fn_name
+                    ),
+                    span: *psp,
+                    notes: vec![
+                        "consume or return the `@linear` callback parameter along every path".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            }
+            inner_live.remove(pn);
+        }
+        // Propagate consumption of non-shadowed outer linear variables back to caller.
+        let outer_keys: Vec<String> = outer_live.keys().cloned().collect();
+        for ok in outer_keys {
+            if shadowed_outer.contains_key(&ok) {
+                continue;
+            }
+            if !inner_live.contains_key(&ok) {
+                if let Some((oty, _)) = outer_live.remove(&ok) {
+                    let info = inner_consumed
+                        .get(&ok)
+                        .cloned()
+                        .unwrap_or((oty, lam_span));
+                    outer_consumed.insert(ok, info);
+                }
+            }
+        }
+        let _ = active_defers;
+    } else {
+        // Multi-shot / escaping closure: outer linear variables may NOT be captured or consumed!
+        let mut inner_live = lam_own_live.clone();
+        let mut inner_consumed: BTreeMap<String, (String, Span)> = BTreeMap::new();
+        // Check if body references any live outer linear variable.
+        let outer_lin_names: Vec<(String, String)> = outer_live
+            .iter()
+            .filter(|(k, _)| !lam_param_names.contains(*k))
+            .map(|(k, (ty, _))| (k.clone(), ty.clone()))
+            .collect();
+        if !outer_lin_names.is_empty() {
+            for (ok, oty) in &outer_lin_names {
+                if expr_references_ident(body, ok, &lam_param_names) {
+                    diags.push(Diagnostic {
+                        code: "E0821".into(),
+                        message: format!(
+                            "cannot capture `@linear` resource `{}` of type `{}` in multi-shot or escaping closure in `{}`",
+                            ok, oty, ctx.fn_name
+                        ),
+                        span: lam_span,
+                        notes: vec![
+                            "only single-shot non-escaping callbacks may capture and consume an outer `@linear` resource".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+        if !lam_own_live.is_empty() {
+            let mut lam_flow = LinearFlow::default();
+            let body_is_linear_ret = (ctx.infer_ty_name)(body, &lam_vars)
+                .as_deref()
+                .is_some_and(|t| is_linear_ty_name(t, ctx.linear_records));
+            let _ = consume_linear_expr(
+                body,
+                ctx,
+                &mut lam_vars,
+                &mut inner_live,
+                &mut inner_consumed,
+                &mut lam_flow,
+                body_is_linear_ret,
+                loop_depth + 1,
+                diags,
+            );
+            for (pn, (pty, psp)) in &lam_own_live {
+                if inner_live.contains_key(pn) {
+                    diags.push(Diagnostic {
+                        code: "E0821".into(),
+                        message: format!(
+                            "linear callback parameter `{}` of type `{}` is not consumed in `{}`",
+                            pn, pty, ctx.fn_name
+                        ),
+                        span: *psp,
+                        notes: vec![
+                            "consume or return the `@linear` callback parameter along every path".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn expr_references_ident(expr: &Expr, target: &str, shadowed: &BTreeSet<String>) -> bool {
+    if shadowed.contains(target) {
+        return false;
+    }
+    match &expr.kind {
+        ExprKind::Ident(s) => s == target,
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right }
+        | ExprKind::Range { start: left, end: right } => {
+            expr_references_ident(left, target, shadowed)
+                || expr_references_ident(right, target, shadowed)
+        }
+        ExprKind::Unary { expr: e, .. }
+        | ExprKind::Try(e)
+        | ExprKind::Cast { expr: e, .. }
+        | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::Await(e)
+        | ExprKind::Field { target: e, .. }
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::ArrayRepeat { value: e, .. }
+        | ExprKind::GenericInst { expr: e, .. } => expr_references_ident(e, target, shadowed),
+        ExprKind::Call { callee, args } => {
+            expr_references_ident(callee, target, shadowed)
+                || args
+                    .iter()
+                    .any(|a| expr_references_ident(&a.value, target, shadowed))
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            es.iter().any(|e| expr_references_ident(e, target, shadowed))
+        }
+        ExprKind::RecordLit { fields, .. } => fields
+            .iter()
+            .any(|(_, v)| expr_references_ident(v, target, shadowed)),
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            expr_references_ident(base, target, shadowed)
+                || fields
+                    .iter()
+                    .any(|(_, v)| expr_references_ident(v, target, shadowed))
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_references_ident(cond, target, shadowed)
+                || block_references_ident(then_block, target, shadowed)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|eb| expr_references_ident(eb, target, shadowed))
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_references_ident(scrutinee, target, shadowed)
+                || arms.iter().any(|arm| {
+                    arm.guard
+                        .as_ref()
+                        .is_some_and(|g| expr_references_ident(g, target, shadowed))
+                        || expr_references_ident(&arm.body, target, shadowed)
+                })
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+            block_references_ident(b, target, shadowed)
+        }
+        ExprKind::Lambda { params, body, .. } => {
+            let mut inner = shadowed.clone();
+            for p in params {
+                inner.insert(p.name.clone());
+            }
+            expr_references_ident(body, target, &inner)
+        }
+        _ => false,
+    }
+}
+
+fn block_references_ident(blk: &Block, target: &str, shadowed: &BTreeSet<String>) -> bool {
+    let mut cur = shadowed.clone();
+    for s in &blk.stmts {
+        let hit = match s {
+            Stmt::Let { name, value, .. } => {
+                let h = expr_references_ident(value, target, &cur);
+                cur.insert(name.clone());
+                h
+            }
+            Stmt::LetTuple { names, value, .. } => {
+                let h = expr_references_ident(value, target, &cur);
+                for n in names {
+                    cur.insert(n.clone());
+                }
+                h
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                let h = expr_references_ident(value, target, &cur);
+                for (_, b, _) in fields {
+                    cur.insert(b.clone());
+                }
+                h
+            }
+            Stmt::Assign { target: t, value, .. } => {
+                expr_references_ident(t, target, &cur) || expr_references_ident(value, target, &cur)
+            }
+            Stmt::Return { value: Some(v), .. } | Stmt::Expr { expr: v, .. } => {
+                expr_references_ident(v, target, &cur)
+            }
+            Stmt::While { cond, body, .. } => {
+                expr_references_ident(cond, target, &cur) || block_references_ident(body, target, &cur)
+            }
+            Stmt::For { iter, body, .. } => {
+                expr_references_ident(iter, target, &cur) || block_references_ident(body, target, &cur)
+            }
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+                block_references_ident(body, target, &cur)
+            }
+            _ => false,
+        };
+        if hit {
+            return true;
+        }
+    }
+    blk.tail
+        .as_deref()
+        .is_some_and(|t| expr_references_ident(t, target, &cur))
 }

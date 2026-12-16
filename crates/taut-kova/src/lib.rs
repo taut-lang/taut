@@ -325,6 +325,10 @@ record RecB {
     shared Int
 }
 
+fn pick_fn(flag Bool, a fn(Int) Int, b fn(Int) Int) fn(Int) Int {
+    if flag { a } else { b }
+}
+
 fn apply_fn(f fn(Int) Int, v Int) Int {
     f(v)
 }
@@ -337,11 +341,13 @@ pub fn main() Int {
     bs_list.push(RecB { x = 1, y = 2, shared = 88 })
     let s_diff = as_list[0].shared + bs_list[0].shared
 
-    // 2. Non-capturing & capturing closures via OP_SYM_ADDR + OP_CALL_INDIRECT
+    // 2. Escaping non-capturing & capturing closures via OP_SYM_ADDR + OP_CALL_INDIRECT
     let f1 = |k Int| k * 3
     let bias = 5
     let f2 = |k Int| k + bias
-    let c_res = apply_fn(f1, 4) + apply_fn(f2, 6)
+    let chosen1 = pick_fn(true, f1, f2)
+    let chosen2 = pick_fn(false, f1, f2)
+    let c_res = apply_fn(chosen1, 4) + apply_fn(chosen2, 6)
 
     // 3. IEEE-754 bit reinterpretation (`Float.from_bits` / `f64_to_bits` / `f32_to_bits`)
     let f_val = Float.from_bits(4607182418800017408) // 1.0f64

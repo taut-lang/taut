@@ -3,6 +3,7 @@ mod ast_alias_subst;
 pub mod ast_helpers;
 pub mod builtins;
 pub mod cache;
+pub mod closure_mono;
 pub mod comptime;
 pub mod derive;
 pub mod desugar;
@@ -88,7 +89,8 @@ pub use gpu_ir::{
 };
 pub use hir::{
     ComptimeTypePropVal, GhostErasurePlan, IndexAssignKind, IndexTargetKind,
-    IndexWritebackStrategy, ResolvedDotVariant, ResolvedGenericCall, ResolvedIndexAssignOp,
+    IndexWritebackStrategy, ResolvedConversion, ResolvedDotVariant, ResolvedGenericCall,
+    ResolvedIndexAssignOp,
     ResolvedIndexOp, ResolvedMethodCall, ResolvedTraitImplMethod, VerifiedHir,
     expr_references_ghost_field, mangle_inherent_method_sym, mangle_interface_method_sym,
     mangle_mono_fn_name, mangle_top_fn_sym, mangle_type_for_mono,

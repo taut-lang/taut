@@ -1074,6 +1074,28 @@ impl LowerCtx {
                                         }
                                     };
                                 }
+                                // Non-escaping closure specialization for standard `Option`/`Result`/`List`
+                                // combinators takes precedence even when `std.core` is imported so they
+                                // always inline without heap `__make_closure` allocations across MIR/JIT/Kova/LLVM.
+                                if matches!(
+                                    (name.as_str(), field.as_str(), args.len()),
+                                    ("Option", "map" | "and_then" | "filter" | "unwrap_or_else" | "or_else", 1)
+                                        | ("Result", "map" | "map_err" | "and_then" | "unwrap_or_else" | "or_else", 1)
+                                        | ("List", "map" | "filter" | "any" | "all", 1)
+                                        | ("List", "fold", 2)
+                                ) && let Some(comb_expr) = self.lower_combinator_method(
+                                    &name,
+                                    &rargs,
+                                    field,
+                                    lowered_target.clone(),
+                                    args,
+                                    var_types,
+                                    ret_ty,
+                                    expected_ty,
+                                    sp,
+                                ) {
+                                    return comb_expr;
+                                }
                                 if let Some(mname) = resolved_target {
                                     return self.lower_resolved_method_call(
                                         mname,

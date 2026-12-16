@@ -461,6 +461,16 @@ fn compile_with_options_impl(
                     .as_ref()
                     .map(|m| m.hir.const_if_conds.clone())
                     .unwrap_or_default(),
+                try_error_conversions: opts
+                    .verified_mir
+                    .as_ref()
+                    .map(|m| m.hir.try_error_conversions.clone())
+                    .unwrap_or_default(),
+                cast_conversions: opts
+                    .verified_mir
+                    .as_ref()
+                    .map(|m| m.hir.cast_conversions.clone())
+                    .unwrap_or_default(),
                 comptime_type_props: opts
                     .verified_mir
                     .as_ref()

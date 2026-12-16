@@ -1,5 +1,6 @@
 mod exprs;
 mod exprs_calls;
+mod exprs_casts;
 
 use super::*;
 
@@ -44,6 +45,7 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) hints: &'a MirProofHints,
     pub(crate) aliases: &'a BTreeMap<String, TypeExpr>,
     pub(crate) refined_aliases: &'a BTreeSet<String>,
+    pub(crate) distinct_aliases: &'a BTreeSet<String>,
     pub(crate) bitfields: &'a BTreeMap<String, taut_syntax::layout::BitfieldLayout>,
     pub(crate) known_records: &'a BTreeSet<String>,
     pub(crate) c_value_records: &'a BTreeSet<String>,
@@ -71,6 +73,8 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) fn_inout_params: &'a BTreeMap<String, Vec<usize>>,
     /// `From[Src] for Dst`: `(dst_ty_name, src_ty_name) -> mir_fn_name`.
     pub(crate) from_impls: &'a BTreeMap<(String, String), String>,
+    /// `TryFrom[Src] for Dst`: `(dst_ty_name, src_ty_name) -> mir_fn_name`.
+    pub(crate) try_from_impls: &'a BTreeMap<(String, String), String>,
     /// AST return types for functions and methods (for `?` `From` conversion and `.into()`).
     pub(crate) fn_ret_ast: &'a BTreeMap<String, TypeExpr>,
     /// Program-wide AST provenance table for propagating `DesugarOrigin` into MIR metadata.
@@ -129,6 +133,7 @@ impl<'a> FnLowerer<'a> {
         hints: &'a MirProofHints,
         aliases: &'a BTreeMap<String, TypeExpr>,
         refined_aliases: &'a BTreeSet<String>,
+        distinct_aliases: &'a BTreeSet<String>,
         bitfields: &'a BTreeMap<String, taut_syntax::layout::BitfieldLayout>,
         known_records: &'a BTreeSet<String>,
         c_value_records: &'a BTreeSet<String>,
@@ -150,6 +155,7 @@ impl<'a> FnLowerer<'a> {
         inout_self_methods: &'a BTreeSet<String>,
         fn_inout_params: &'a BTreeMap<String, Vec<usize>>,
         from_impls: &'a BTreeMap<(String, String), String>,
+        try_from_impls: &'a BTreeMap<(String, String), String>,
         fn_ret_ast: &'a BTreeMap<String, TypeExpr>,
         node_provenance: &'a BTreeMap<NodeId, NodeProvenance>,
         self_type_name: Option<String>,
@@ -171,6 +177,7 @@ impl<'a> FnLowerer<'a> {
             hints,
             aliases,
             refined_aliases,
+            distinct_aliases,
             bitfields,
             known_records,
             c_value_records,
@@ -192,6 +199,7 @@ impl<'a> FnLowerer<'a> {
             inout_self_methods,
             fn_inout_params,
             from_impls,
+            try_from_impls,
             fn_ret_ast,
             node_provenance,
             self_type_name,

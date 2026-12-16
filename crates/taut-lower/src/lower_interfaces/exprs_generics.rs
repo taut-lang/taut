@@ -202,10 +202,11 @@ impl LowerCtx {
                 es.iter().map(|e| self.rewrite_generic_record_ty(e)).collect(),
                 *span,
             ),
-            TypeExpr::Fn { params, ret, effects, span } => TypeExpr::Fn {
+            TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn {
                 params: params.iter().map(|p| self.rewrite_generic_record_ty(p)).collect(),
                 ret: ret.as_ref().map(|r| Box::new(self.rewrite_generic_record_ty(r))),
                 effects: effects.clone(),
+                contract: contract.clone(),
                 span: *span,
             },
         }
