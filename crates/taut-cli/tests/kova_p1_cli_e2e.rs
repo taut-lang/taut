@@ -65,14 +65,14 @@ pub fn build_arena(n Int) Int
     var xs List[Int32] = []
     var i = 0
     while i < n {
-        xs.push(i as Int32)
+        xs.push(i.as!(Int32))
         i += 1
     }
     let t0 = time.monotonic_ns()
     var sum = 0
     var j = 0
     while j < n {
-        sum += xs[j] as Int
+        sum += xs[j].as!(Int)
         j += 1
     }
     sum + (if t0 >= 0 { 0 } else { 1 })
@@ -90,13 +90,13 @@ pub fn build_arena_b(n Int) Int
 {
     var ys List[Int32] = []
     for i in 0..n {
-        ys.push(i as Int32)
+        ys.push(i.as!(Int32))
     }
     let t1 = time.monotonic_ns()
     var acc = 0
     var k = 0
     while k < n {
-        acc += ys[k] as Int
+        acc += ys[k].as!(Int)
         k += 1
     }
     acc + (if t1 >= 0 { 0 } else { 1 })

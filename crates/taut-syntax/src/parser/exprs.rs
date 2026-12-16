@@ -289,50 +289,34 @@ impl<'a> Parser<'a> {
     }
 
     pub(super) fn parse_cast(&mut self) -> Result<Expr, ParseError> {
-        let mut left = self.parse_unary()?;
-        while self.peek().kind == TokenKind::As {
-            left = self.parse_cast_rhs(left)?;
+        let left = self.parse_unary()?;
+        if self.peek().kind == TokenKind::As {
+            let as_span = self.bump().span;
+            let is_try = self.eat(&TokenKind::Question);
+            let msg = if is_try {
+                "infix `x as? T` has been retired (`E0454`, D-76); use chained `x.as?(T)` (returns `Option[T]`)"
+            } else {
+                "infix `x as T` has been retired (`E0454`, D-76); use chained `x.as(T)`, `x.as!(T)`, `x.as?(T)`, or `x.wrapping_as(T)`"
+            };
+            return Err(ParseError {
+                message: msg.into(),
+                span: left.span.merge(as_span),
+            });
         }
         Ok(left)
     }
 
-    #[inline(never)]
-    fn parse_cast_rhs(&mut self, left: Expr) -> Result<Expr, ParseError> {
-        self.bump();
-        let is_try = self.eat(&TokenKind::Question);
-        let ty = self.parse_type_expr()?;
-        let end = match &ty {
-            TypeExpr::Named { span, .. }
-            | TypeExpr::Dyn { span, .. }
-            | TypeExpr::Tuple(_, span)
-            | TypeExpr::Fn { span, .. }
-            | TypeExpr::Array { span, .. } => *span,
-        };
-        let span = left.span.merge(end);
-        Ok(Expr {
-            kind: if is_try {
-                ExprKind::TryCast {
-                    expr: Box::new(left),
-                    ty,
-                    returns_option: false,
-                }
-            } else {
-                ExprKind::Cast {
-                    expr: Box::new(left),
-                    ty,
-                    mode: CastMode::LegacyInfix,
-                }
-            },
-            span,
-            id: Default::default(),
-        })
-    }
-
     pub(super) fn parse_unary(&mut self) -> Result<Expr, ParseError> {
         self.skip_newlines();
+        if self.peek().kind == TokenKind::Await {
+            return Err(ParseError {
+                message: "prefix `await expr` has been retired (`E0453`, D-76); use chained postfix `expr.await` instead".into(),
+                span: self.peek().span,
+            });
+        }
         if !matches!(
             self.peek().kind,
-            TokenKind::Minus | TokenKind::Bang | TokenKind::Tilde | TokenKind::Await
+            TokenKind::Minus | TokenKind::Bang | TokenKind::Tilde
         ) {
             return self.parse_postfix();
         }
@@ -345,7 +329,6 @@ impl<'a> Parser<'a> {
             Neg(Span),
             Not(Span),
             BitNot(Span),
-            Await(Span),
         }
         let mut ops: Vec<PrefixOp> = Vec::new();
         loop {
@@ -354,7 +337,12 @@ impl<'a> Parser<'a> {
                 TokenKind::Minus => PrefixOp::Neg(self.bump().span),
                 TokenKind::Bang => PrefixOp::Not(self.bump().span),
                 TokenKind::Tilde => PrefixOp::BitNot(self.bump().span),
-                TokenKind::Await => PrefixOp::Await(self.bump().span),
+                TokenKind::Await => {
+                    return Err(ParseError {
+                        message: "prefix `await expr` has been retired (`E0453`, D-76); use chained postfix `expr.await` instead".into(),
+                        span: self.peek().span,
+                    });
+                }
                 _ => break,
             };
             if self.recursion_depth + ops.len() >= MAX_PARSE_DEPTH {
@@ -437,14 +425,6 @@ impl<'a> Parser<'a> {
                             op: UnOp::BitNot,
                             expr: Box::new(expr),
                         },
-                        span,
-                        id: Default::default(),
-                    };
-                }
-                PrefixOp::Await(start) => {
-                    let span = start.merge(expr.span);
-                    expr = Expr {
-                        kind: ExprKind::Await(Box::new(expr)),
                         span,
                         id: Default::default(),
                     };

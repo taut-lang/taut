@@ -274,7 +274,7 @@ pub fn test_oop_core() Int {
     let p64 = 2.0.pow(3.0)      // 8.0
     let f64_v = 2.0.fma(3.0, 1.0) // 7.0
     let a64 = (-3.0).abs()      // 3.0
-    let f64_sum = ((s64 + e64 + l64 + sc64 + t64 + p64 + f64_v + a64) as Int) // 2+1+0+1+0+8+7+3 = 22
+    let f64_sum = ((s64 + e64 + l64 + sc64 + t64 + p64 + f64_v + a64).as!(Int)) // 2+1+0+1+0+8+7+3 = 22
     if f64_sum != 22 || !x.is_finite() || x.is_nan() { return -9 }
     let bits64 = 2.5.to_bits()
     if Float.from_bits(bits64) != 2.5 { return -10 }
@@ -286,7 +286,7 @@ pub fn test_oop_core() Int {
     let p32 = (2.0f32).pow(3.0)   // 8.0
     let fm32 = (2.0f32).fma(3.0, 1.5) // 7.5
     let a32 = (-1.0f32).abs()     // 1.0
-    let f32_sum = (((s32 + rs32 + e32 + p32 + fm32 + a32) as Float) as Int) // 20
+    let f32_sum = (((s32 + rs32 + e32 + p32 + fm32 + a32).as(Float)).as!(Int)) // 20
     if f32_sum != 20 { return -11 }
     let bits32 = (1.5f32).to_bits()
     if Float32.from_bits(bits32) != 1.5 { return -12 }
@@ -524,8 +524,8 @@ pure fn test_labeled_loops() Int {
 
 pub fn main() Int {
     // 1. Range & `@` patterns (scalars, bytes, negative, RC record)
-    if classify_byte(b'5' as Int) != 1 { return -1 }
-    if classify_byte(b'm' as Int) != 2 { return -2 }
+    if classify_byte(b'5'.as!(Int)) != 1 { return -1 }
+    if classify_byte(b'm'.as!(Int)) != 2 { return -2 }
     if classify_byte(-5) != 3 { return -3 }
     if classify_byte(205) != 15 { return -4 }
     let orig = Boxed.origin("hi").with_val(10)
@@ -839,23 +839,23 @@ pub fn bench_oop_pod_push() Int {
         var insts List[InstData] = []
         var i = 0
         while i < 1000 {
-            let op_v = (if (i & 1) == 0 { i } else { -i }) as Int32
+            let op_v = (if (i & 1) == 0 { i } else { -i }).as!(Int32)
             insts.push(InstData {
                 op = op_v,
-                dst = i as Int32,
-                a = (i + 1) as Int32,
-                b = (i - 7) as Int32,
+                dst = i.as!(Int32),
+                a = (i + 1).as!(Int32),
+                b = (i - 7).as!(Int32),
             })
             i += 1
         }
         // Mutate via index and read both direct fields (`xs[k].op`) and full record (`xs[k]`)
         if len(insts) == 1000 {
-            insts[0] = InstData { op = -13 as Int32, dst = 5 as Int32, a = 11 as Int32, b = -2 as Int32 }
+            insts[0] = InstData { op = (-13).as!(Int32), dst = 5.as(Int32), a = 11.as(Int32), b = (-2).as!(Int32) }
             let head = insts[0]
-            acc += (head.op as Int) + (head.dst as Int) + (head.a as Int) + (head.b as Int)
+            acc += (head.op.as!(Int)) + (head.dst.as!(Int)) + (head.a.as!(Int)) + (head.b.as!(Int))
             var j = 0
             while j < len(insts) {
-                acc += (insts[j].op as Int) + (insts[j].b as Int)
+                acc += (insts[j].op.as!(Int)) + (insts[j].b.as!(Int))
                 j += 1
             }
         }
@@ -866,15 +866,15 @@ pub fn bench_oop_pod_push() Int {
     var k = 0
     while k < 32 {
         mixed.push(MixedPod {
-            tag = (200 + k) as UInt8,
-            id = (-1000 + k) as Int32,
-            val = (k * 1000000) as Int64,
+            tag = (200 + k).as!(UInt8),
+            id = (-1000 + k).as!(Int32),
+            val = (k * 1000000).as!(Int64),
         })
         k += 1
     }
     var m = 0
     while m < len(mixed) {
-        acc += (mixed[m].tag as Int) + (mixed[m].id as Int) + (mixed[m].val as Int)
+        acc += (mixed[m].tag.as!(Int)) + (mixed[m].id.as!(Int)) + (mixed[m].val.as!(Int))
         m += 1
     }
     acc
@@ -979,9 +979,9 @@ fn internal_helper(xs List[Int]) Int {
 
 @ffi.export("kova_shared_sum")
 pub fn kova_shared_sum(a Int64, b Int64) Int64 {
-    var xs List[Int] = [a as Int, b as Int]
-    xs.push((a + b) as Int)
-    internal_helper(xs) as Int64
+    var xs List[Int] = [a.as!(Int), b.as!(Int)]
+    xs.push((a + b).as!(Int))
+    internal_helper(xs).as!(Int64)
 }
 
 pub fn main() Int { 0 }
@@ -1028,9 +1028,9 @@ pub fn main() Int { 0 }
 @ffi.export("kova_lib_a")
 pub fn kova_lib_a(x Int64) Int64 {
     var xs List[Int] = []
-    xs.push(x as Int)
-    xs.push((x * 2) as Int)
-    (xs[0] + xs[1]) as Int64
+    xs.push(x.as!(Int))
+    xs.push((x * 2).as!(Int))
+    (xs[0] + xs[1]).as!(Int64)
 }
 pub fn main() Int { 0 }
 "#;
@@ -1038,9 +1038,9 @@ pub fn main() Int { 0 }
 @ffi.export("kova_lib_b")
 pub fn kova_lib_b(y Int64) Int64 {
     var ys List[Int] = []
-    ys.push((y + 10) as Int)
-    ys.push((y + 20) as Int)
-    (ys[0] + ys[1]) as Int64
+    ys.push((y + 10).as!(Int))
+    ys.push((y + 20).as!(Int))
+    (ys[0] + ys[1]).as!(Int64)
 }
 pub fn main() Int { 0 }
 "#;
@@ -1204,24 +1204,24 @@ pub fn main() Int {
         unsafe { kova_sum_bytes(p, n) }
     })
 
-    var xi32 List[Int32] = [-5 as Int32, 12 as Int32, 33 as Int32]
+    var xi32 List[Int32] = [(-5).as!(Int32), 12.as(Int32), 33.as(Int32)]
     let si32 = ffi.with_list_i32_slice(xi32, |p, n| {
         unsafe { kova_sum_i32(p, n) }
     })
 
-    var xu32 List[UInt32] = [100 as UInt32, 200 as UInt32]
+    var xu32 List[UInt32] = [100.as(UInt32), 200.as(UInt32)]
     let su32 = ffi.with_list_u32_slice(xu32, |p, n| {
         unsafe { kova_sum_u32(p, n) }
     })
 
-    var xi64 List[Int64] = [1000 as Int64, -250 as Int64]
+    var xi64 List[Int64] = [1000.as(Int64), (-250).as!(Int64)]
     let si64 = ffi.with_list_i64_slice(xi64, |p, n| {
         unsafe { kova_sum_i64(p, n) }
     })
 
     var insts List[Inst4] = []
-    insts.push(Inst4 { op = 1 as Int32, dst = 2 as Int32, a = 3 as Int32, b = 4 as Int32 })
-    insts.push(Inst4 { op = 10 as Int32, dst = 20 as Int32, a = -5 as Int32, b = 5 as Int32 })
+    insts.push(Inst4 { op = 1.as(Int32), dst = 2.as(Int32), a = 3.as(Int32), b = 4.as(Int32) })
+    insts.push(Inst4 { op = 10.as(Int32), dst = 20.as(Int32), a = (-5).as!(Int32), b = 5.as(Int32) })
     let spod = ffi.with_list_raw_slice(insts, |p, count| {
         unsafe { kova_sum_pod4x32(p, count) }
     })
@@ -1286,7 +1286,7 @@ import std.ffi
 import std.collections as bytes
 pub fn leak_cap() Int {
     let b = Bytes.filled(4, 1)
-    var saved = 0 as Ptr[UInt8]
+    var saved = 0.as(Ptr[UInt8])
     ffi.with_bytes_slice(b, |p, n| {
         saved = p
         n
@@ -1319,7 +1319,7 @@ pub pure fn encode_add_aarch64(rd ArmReg, rn ArmReg, rm ArmReg) UInt32 {
     assert (op & f_rm) == 0
     assert ((op | f_rm) & f_rn) == 0
     assert (((op | f_rm) | f_rn) & rd) == 0
-    (op | f_rm | f_rn | rd) as UInt32
+    (op | f_rm | f_rn | rd).as!(UInt32)
 }
 
 @linear pub record UnsealedBlock {
@@ -1346,7 +1346,7 @@ impl UnsealedBlock {
         var acc = 0
         var i = 0
         while i < self.code.len() {
-            acc += self.code[i] as Int
+            acc += self.code[i].as!(Int)
             i += 1
         }
         SealedBlock { id = self.id, count = self.code.len(), checksum = acc }
@@ -1369,7 +1369,7 @@ pub fn build_block(n Int) SealedBlock
 pub fn main() Int {
     let s = build_block(4)
     // Verify exact AArch64 ADD encoding for i=0: 0x8b000000 | (2 << 16) | (1 << 5) | 0 = 0x8b020020 (2332164128)
-    let e0 = encode_add_aarch64(0, 1, 2) as Int
+    let e0 = encode_add_aarch64(0, 1, 2).as!(Int)
     if s.id == 7 && s.count == 4 && e0 == 2332164128 && s.checksum > 0 {
         e0 + s.count
     } else {

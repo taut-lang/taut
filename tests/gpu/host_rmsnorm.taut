@@ -10,11 +10,11 @@ pure fn near(got Float, want Float, tolerance Float) Bool {
 
 pub fn main() Int {
     if gcd(3, 4) != 7 { return 11 }
-    let x = tensor.tensor2d_from_data(4, 3, [3.0 as Float32, 4.0 as Float32, 0.0 as Float32,
-                                       -1.0 as Float32, 2.0 as Float32, -2.0 as Float32,
-                                       0.0 as Float32, 0.0 as Float32, 0.0 as Float32,
-                                       -3.0 as Float32, -4.0 as Float32, 0.0 as Float32])
-    let weights = tensor.tensor2d_from_data(1, 3, [2.0 as Float32, -0.5 as Float32, 3.0 as Float32])
+    let x = tensor.tensor2d_from_data(4, 3, [3.0.as(Float32), 4.0.as(Float32), 0.0.as(Float32),
+                                       (-1.0).as(Float32), 2.0.as(Float32), (-2.0).as(Float32),
+                                       0.0.as(Float32), 0.0.as(Float32), 0.0.as(Float32),
+                                       (-3.0).as(Float32), (-4.0).as(Float32), 0.0.as(Float32)])
+    let weights = tensor.tensor2d_from_data(1, 3, [2.0.as(Float32), (-0.5).as(Float32), 3.0.as(Float32)])
     let y = tensor.tg_rmsnorm(x, weights)
     if y.rows != 4 || y.cols != 3 || len(y.data) != 12 { return 1 }
     // Independent references use (sum of squares / 3) + 1e-5 per row.
@@ -24,34 +24,34 @@ pub fn main() Int {
                 -2.078459722007194, 0.692819907335731, 0.0]
     var i = 0
     while i < 12 {
-        if !near(y.data[i] as Float, want[i], 0.000001) { return 2 }
+        if !near(y.data[i].as(Float), want[i], 0.000001) { return 2 }
         i += 1
     }
-    if (x.data[0] as Float) != 3.0 || (weights.data[1] as Float) != -0.5 { return 3 }
+    if (x.data[0].as(Float)) != 3.0 || (weights.data[1].as(Float)) != -0.5 { return 3 }
 
-    let small = tensor.tensor2d_of(1, 1, [0.001 as Float64])
-    let two = tensor.tensor2d_of(1, 1, [2.0 as Float64])
+    let small = tensor.tensor2d_of(1, 1, [0.001.as(Float64)])
+    let two = tensor.tensor2d_of(1, 1, [2.0.as(Float64)])
     let e = tensor.tg_rmsnorm(small, two)
     if !near(e.data[0], 0.6030226891555271, 0.000000000001) { return 4 }
 
     // 300 squared overflows Float16, but its Float32 mean square is finite.
-    let half = tensor.tensor2d_of(1, 2, [300.0 as Float16, -400.0 as Float16])
-    let wh = tensor.tensor2d_of(1, 2, [2.0 as Float16, 0.5 as Float16])
+    let half = tensor.tensor2d_of(1, 2, [300.0.as!(Float16), (-400.0).as!(Float16)])
+    let wh = tensor.tensor2d_of(1, 2, [2.0.as!(Float16), 0.5.as!(Float16)])
     let h = tensor.tg_rmsnorm(half, wh)
-    if (h.data[0] as Float) != 1.697265625 || (h.data[1] as Float) != -0.56591796875 { return 5 }
-    let brain = tensor.tensor2d_of(1, 2, [300.0 as BFloat16, -400.0 as BFloat16])
-    let wb = tensor.tensor2d_of(1, 2, [2.0 as BFloat16, 0.5 as BFloat16])
+    if (h.data[0].as(Float)) != 1.697265625 || (h.data[1].as(Float)) != -0.56591796875 { return 5 }
+    let brain = tensor.tensor2d_of(1, 2, [300.0.as!(BFloat16), (-400.0).as!(BFloat16)])
+    let wb = tensor.tensor2d_of(1, 2, [2.0.as!(BFloat16), 0.5.as!(BFloat16)])
     let b = tensor.tg_rmsnorm(brain, wb)
-    if (b.data[0] as Float) != 1.6953125 || (b.data[1] as Float) != -0.56640625 { return 6 }
+    if (b.data[0].as(Float)) != 1.6953125 || (b.data[1].as(Float)) != -0.56640625 { return 6 }
 
     // The same input overflows a Float32 square but fits in Float64.
-    let big = tensor.tensor2d_of(1, 1, [1.0e20 as Float64])
+    let big = tensor.tensor2d_of(1, 1, [1.0e20.as(Float64)])
     let wide = tensor.tg_rmsnorm(big, two)
     if !near(wide.data[0], 2.0, 0.000000000001) { return 7 }
-    let narrow = tensor.tensor2d_from_data(1, 1, [1.0e20 as Float32])
-    let wf = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
+    let narrow = tensor.tensor2d_from_data(1, 1, [1.0e20.as!(Float32)])
+    let wf = tensor.tensor2d_from_data(1, 1, [2.0.as(Float32)])
     let overflow = tensor.tg_rmsnorm(narrow, wf)
-    if (overflow.data[0] as Float) != 0.0 { return 8 }
+    if (overflow.data[0].as(Float)) != 0.0 { return 8 }
 
     let nan = 0.0 / 0.0
     let nonfinite = tensor.tensor2d_of(2, 2, [nan, 1.0, 1.0 / 0.0, 1.0])

@@ -41,7 +41,7 @@ pub pure fn dot_f32(a List[Float32], b List[Float32]) Float {
     var acc = 0.0
     var i = 0
     while i < n {
-        acc += (a[i] as Float) * (b[i] as Float)
+        acc += (a[i].as(Float)) * (b[i].as(Float))
         i += 1
     }
     acc
@@ -56,6 +56,6 @@ pub record Portfolio {
 
 impl Portfolio {
     pub pure fn valuation(self, price Float) Float {
-        self.cash + (self.shares as Float) * price
+        self.cash + (self.shares.as(Float)) * price
     }
 }

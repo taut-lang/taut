@@ -484,12 +484,12 @@ record FlatPod4 {
 
 pure fn make_flat_pod4(op Int, dst Int, s0 Int, s1 Int, a0 Int, a1 Int) FlatPod4 {
     FlatPod4 {
-        op = op as Int32,
-        dst = dst as Int32,
-        src0 = s0 as Int32,
-        src1 = s1 as Int32,
-        aux0 = a0 as Int32,
-        aux1 = a1 as Int32,
+        op = op.as!(Int32),
+        dst = dst.as!(Int32),
+        src0 = s0.as!(Int32),
+        src1 = s1.as!(Int32),
+        aux0 = a0.as!(Int32),
+        aux1 = a1.as!(Int32),
     }
 }
 
@@ -504,7 +504,7 @@ fn test_def149_flat_pod_store_index_dead_move_no_double_free() {
         insts[i % 2] = tagged
         i += 1
     }
-    assert((insts[0].op as Int) == 106 && (insts[1].op as Int) == 107)
+    assert((insts[0].op.as!(Int)) == 106 && (insts[1].op.as!(Int)) == 107)
 }
 
 // 15. Channel.send / Channel.recv of heap enum Result[List[Item], Text] (`chan_send` owning sink)
@@ -539,9 +539,9 @@ fn r1_read_bytes(ok Bool) Result[Bytes, Text] {
         return Err("read_fail_" ++ 1.to_s())
     }
     var b = Bytes.new(8)
-    b.push(41 as UInt8)
-    b.push(42 as UInt8)
-    b.push(43 as UInt8)
+    b.push(41.as(UInt8))
+    b.push(42.as(UInt8))
+    b.push(43.as(UInt8))
     Ok(b)
 }
 
@@ -568,15 +568,15 @@ fn r1_try_pipeline(ok1 Bool, ok2 Bool) Result[Int, Text] {
     var i = 0
     while i < 32 {
         var nb = Bytes.new(16)
-        nb.push(99 as UInt8)
-        nb.push(88 as UInt8)
+        nb.push(99.as(UInt8))
+        nb.push(88.as(UInt8))
         noise.push(nb)
         i += 1
     }
     assert(buf.len() == 3)
-    assert((buf.get(0) as Int) == 41 && (buf.get(2) as Int) == 43)
+    assert((buf.get(0).as!(Int)) == 41 && (buf.get(2).as!(Int)) == 43)
     assert(it.name == "ok_item_7" && it.val == 77)
-    Ok((buf.get(1) as Int) + it.val + extra + noise.len())
+    Ok((buf.get(1).as!(Int)) + it.val + extra + noise.len())
 }
 
 @test
@@ -603,10 +603,10 @@ record BufHolder {
 
 fn r1_make_buf_holder(seed Int) BufHolder {
     var b = Bytes.new(8)
-    b.push((seed + 1) as UInt8)
-    b.push((seed + 2) as UInt8)
-    b.push((seed + 3) as UInt8)
-    b.push((seed + 4) as UInt8)
+    b.push((seed + 1).as!(UInt8))
+    b.push((seed + 2).as!(UInt8))
+    b.push((seed + 3).as!(UInt8))
+    b.push((seed + 4).as!(UInt8))
     BufHolder { buf = b, tag = "bh_" ++ seed.to_s() }
 }
 
@@ -615,19 +615,19 @@ fn r1_read_ptr_after_noise(p Ptr[UInt8]) Int {
     var i = 0
     while i < 32 {
         var nb = Bytes.new(16)
-        nb.push(0xAA as UInt8)
-        nb.push(0xBB as UInt8)
+        nb.push(0xAA.as(UInt8))
+        nb.push(0xBB.as(UInt8))
         noise.push(nb)
         i += 1
     }
-    let b0 = unsafe { p.read() as Int }
-    let b1 = unsafe { p.add(1).read() as Int }
+    let b0 = unsafe { p.read().as!(Int) }
+    let b1 = unsafe { p.add(1).read().as!(Int) }
     b0 + b1 + noise.len() - noise.len()
 }
 
 fn r1_consume_bytes(b Bytes) Int {
     var owned = b
-    owned.push(77 as UInt8)
+    owned.push(77.as(UInt8))
     owned.len()
 }
 
@@ -638,9 +638,9 @@ fn r1_use_ptr_and_len(p Ptr[UInt8], n Int) Int {
 
 fn r1_make_fresh_bytes(seed Int) Bytes {
     var b = Bytes.new(8)
-    b.push((seed + 1) as UInt8)
-    b.push((seed + 2) as UInt8)
-    b.push((seed + 3) as UInt8)
+    b.push((seed + 1).as!(UInt8))
+    b.push((seed + 2).as!(UInt8))
+    b.push((seed + 3).as!(UInt8))
     b
 }
 
@@ -653,13 +653,13 @@ fn test_codex_r1_2_borrowed_raw_ptr_parent_liveness() {
     let s1b = r1_read_ptr_after_noise(r1_make_fresh_bytes(50).as_ptr())
     assert(s1b == 51 + 52)
     // 2. Pointer arithmetic (`wrapping_add` / integer cast) preserving parent provenance
-    let p_arith = unsafe { ((r1_make_buf_holder(10).buf.as_ptr() as Int) + 2) as Ptr[UInt8] }
-    let b2 = unsafe { p_arith.read() as Int }
+    let p_arith = unsafe { ((r1_make_buf_holder(10).buf.as_ptr().as!(Int)) + 2).as(Ptr[UInt8]) }
+    let b2 = unsafe { p_arith.read().as!(Int) }
     assert(b2 == 13)
     // 3. Evaluating `b.as_ptr()` before a later argument consumes `b`
     var b = Bytes.new(4)
-    b.push(20 as UInt8)
-    b.push(30 as UInt8)
+    b.push(20.as(UInt8))
+    b.push(30.as(UInt8))
     let s3 = r1_use_ptr_and_len(b.as_ptr(), r1_consume_bytes(b))
     assert(s3 == 20 + 30 + 3)
 }
@@ -963,7 +963,7 @@ fn r2_wrap_bytes_ptr_nested(b Bytes) Ptr[UInt8] {
 }
 
 fn r2_wrap_bytes_addr_int(b Bytes) Int {
-    b.as_ptr() as Int
+    b.as_ptr().as!(Int)
 }
 
 fn r2_wrap_holder_ptr(h BufHolder) Ptr[UInt8] {
@@ -972,17 +972,17 @@ fn r2_wrap_holder_ptr(h BufHolder) Ptr[UInt8] {
 
 fn r2_read_via_ptr_wrapper_fresh(seed Int) Int {
     let p = r2_wrap_bytes_ptr_nested(r1_make_fresh_bytes(seed))
-    unsafe { p.read() as Int }
+    unsafe { p.read().as!(Int) }
 }
 
 fn r2_read_via_addr_wrapper_fresh(seed Int) Int {
     let a = r2_wrap_bytes_addr_int(r1_make_fresh_bytes(seed))
-    unsafe { (a as Ptr[UInt8]).read() as Int }
+    unsafe { (a.as(Ptr[UInt8])).read().as!(Int) }
 }
 
 fn r2_read_via_holder_wrapper_fresh(seed Int) Int {
     let p = r2_wrap_holder_ptr(r1_make_buf_holder(seed))
-    unsafe { p.read() as Int }
+    unsafe { p.read().as!(Int) }
 }
 
 @test
@@ -995,7 +995,7 @@ fn test_codex_r2_6_raw_pointer_wrapper_no_uaf_live_zero() {
         let b = r1_make_fresh_bytes(80 + i)
         let p = r2_wrap_bytes_ptr_nested(b)
         let consumed = r1_consume_bytes(b)
-        let first = unsafe { p.read() as Int }
+        let first = unsafe { p.read().as!(Int) }
         assert consumed == 4 && first == 81 + i
         i += 1
     }
@@ -1124,7 +1124,7 @@ fn r4_id_addr(a Int) Int {
 }
 
 fn r4_read_ptr_ro(p Ptr[UInt8]) Int {
-    unsafe { p.read() as Int }
+    unsafe { p.read().as!(Int) }
 }
 
 @test
@@ -1139,17 +1139,17 @@ fn test_codex_r3_1_raw_ptr_forwarding_wrappers_live_zero() {
         let p2 = r4_off_ptr(r4_id_ptr(r1_make_fresh_bytes(40 + i).as_ptr()), 2)
         let noise2 = r1_make_fresh_bytes(88)
         assert noise2.len() == 3
-        assert unsafe { p2.read() as Int } == 43 + i
+        assert unsafe { p2.read().as!(Int) } == 43 + i
 
-        let a3 = r4_id_addr(r1_make_fresh_bytes(50 + i).as_ptr() as Int)
+        let a3 = r4_id_addr(r1_make_fresh_bytes(50 + i).as_ptr().as!(Int))
         let noise3 = r1_make_fresh_bytes(77)
         assert noise3.len() == 3
-        assert unsafe { (a3 as Ptr[UInt8]).read() as Int } == 51 + i
+        assert unsafe { (a3.as(Ptr[UInt8])).read().as!(Int) } == 51 + i
 
         let p4 = r4_id_ptr_chain(r1_make_buf_holder(60 + i).buf.as_ptr())
         let noise4 = r1_make_buf_holder(66)
         assert noise4.tag == "bh_66"
-        assert unsafe { p4.read() as Int } == 61 + i
+        assert unsafe { p4.read().as!(Int) } == 61 + i
         i += 1
     }
 }
@@ -1161,7 +1161,7 @@ fn r4_non_dom_raw_ptr_join(take_fresh Bool, seed Int, fb Bytes) Int {
     } else {
         fb.as_ptr()
     }
-    unsafe { p.read() as Int }
+    unsafe { p.read().as!(Int) }
 }
 
 fn r4_non_dom_raw_ptr_join_skip(take_fresh Bool, use_p Bool, seed Int, fb Bytes) Int {
@@ -1171,7 +1171,7 @@ fn r4_non_dom_raw_ptr_join_skip(take_fresh Bool, use_p Bool, seed Int, fb Bytes)
         fb.as_ptr()
     }
     if use_p {
-        unsafe { p.read() as Int }
+        unsafe { p.read().as!(Int) }
     } else {
         -1
     }
@@ -1195,7 +1195,7 @@ fn test_codex_r3_3_non_dom_raw_ptr_join_reclamation_live_zero() {
         } else {
             fb.as_ptr()
         }
-        acc += unsafe { p.read() as Int }
+        acc += unsafe { p.read().as!(Int) }
         i += 1
     }
     // 6 even iterations: (21+23+25+27+29+31)=156; 6 odd iterations: 6*11=66 -> 222
@@ -1781,10 +1781,10 @@ fn def149_codex_r2_raw_ptr_non_dom_join_memstore_and_run_opt_no_uaf() {
     let src = r#"
 fn make_bytes_val(v Int) Bytes {
     var b = Bytes.new(8)
-    b.push(v as UInt8)
-    b.push((v + 1) as UInt8)
-    b.push((v + 2) as UInt8)
-    b.push((v + 3) as UInt8)
+    b.push(v.as!(UInt8))
+    b.push((v + 1).as!(UInt8))
+    b.push((v + 2).as!(UInt8))
+    b.push((v + 3).as!(UInt8))
     b
 }
 
@@ -1794,20 +1794,20 @@ fn non_dom_raw_ptr_join(take_fresh Bool, fallback Bytes) Int {
     } else {
         fallback.as_ptr()
     }
-    unsafe { p.read() as Int }
+    unsafe { p.read().as!(Int) }
 }
 
 fn memstore_raw_ptr_recover() Int {
-    var slot = Bytes.filled(8, 0 as UInt8)
+    var slot = Bytes.filled(8, 0.as(UInt8))
     let slot_p = slot.as_ptr()
     let raw_p = make_bytes_val(91).as_ptr()
-    let addr = raw_p as Int
+    let addr = raw_p.as!(Int)
     // Store derived raw pointer into raw memory via `MutPtr.write` (`MemStore`) and read back!
-    let mp = unsafe { (slot_p as Int) as MutPtr[Int] }
+    let mp = unsafe { (slot_p.as!(Int)).as(MutPtr[Int]) }
     unsafe {
         mp.write(addr)
-        let recovered = mp.read() as Ptr[UInt8]
-        recovered.read() as Int
+        let recovered = mp.read().as(Ptr[UInt8])
+        recovered.read().as!(Int)
     }
 }
 
@@ -1822,61 +1822,61 @@ fn make_rec_holder(v Int) R4RecHolder {
 
 fn store_and_ret_bytes(b Bytes, slot MutPtr[Int]) Ptr[UInt8] {
     let p = b.as_ptr()
-    unsafe { slot.write(p as Int) }
+    unsafe { slot.write(p.as!(Int)) }
     p
 }
 
 fn store_and_ret_ptr(p Ptr[UInt8], slot MutPtr[Int]) Ptr[UInt8] {
-    unsafe { slot.write(p as Int) }
+    unsafe { slot.write(p.as!(Int)) }
     p
 }
 
 // Codex R4 #1: user-defined escaping wrapper ending with `_as_ptr` / `__as_ptr` MUST obey escape mask!
 fn leak__as_ptr(p Ptr[UInt8], slot MutPtr[Int]) Ptr[UInt8] {
-    unsafe { slot.write(p as Int) }
+    unsafe { slot.write(p.as!(Int)) }
     p
 }
 
 // Codex R4 #2: owned temporary record passed directly to a wrapper escaping `h.buf.as_ptr()`!
 fn store_rec_bytes_ptr(h R4RecHolder, slot MutPtr[Int]) Ptr[UInt8] {
     let p = h.buf.as_ptr()
-    unsafe { slot.write(p as Int) }
+    unsafe { slot.write(p.as!(Int)) }
     p
 }
 
 fn escaping_raw_ptr_wrappers_no_uaf() Int {
-    var s1 = Bytes.filled(8, 0 as UInt8)
-    let mp1 = unsafe { (s1.as_ptr() as Int) as MutPtr[Int] }
+    var s1 = Bytes.filled(8, 0.as(UInt8))
+    let mp1 = unsafe { (s1.as_ptr().as!(Int)).as(MutPtr[Int]) }
     let p1 = store_and_ret_bytes(make_bytes_val(47), mp1)
-    let v1a = unsafe { p1.read() as Int }
+    let v1a = unsafe { p1.read().as!(Int) }
     let n1 = make_bytes_val(1)
     let n2 = make_bytes_val(2)
     assert n1.len() == 4 && n2.len() == 4
-    let v1b = unsafe { (mp1.read() as Ptr[UInt8]).read() as Int }
+    let v1b = unsafe { (mp1.read().as(Ptr[UInt8])).read().as!(Int) }
 
-    var s2 = Bytes.filled(8, 0 as UInt8)
-    let mp2 = unsafe { (s2.as_ptr() as Int) as MutPtr[Int] }
+    var s2 = Bytes.filled(8, 0.as(UInt8))
+    let mp2 = unsafe { (s2.as_ptr().as!(Int)).as(MutPtr[Int]) }
     let p2 = store_and_ret_ptr(make_bytes_val(83).as_ptr(), mp2)
-    let v2a = unsafe { p2.read() as Int }
+    let v2a = unsafe { p2.read().as!(Int) }
     let n3 = make_bytes_val(3)
     assert n3.len() == 4
-    let v2b = unsafe { (mp2.read() as Ptr[UInt8]).read() as Int }
+    let v2b = unsafe { (mp2.read().as(Ptr[UInt8])).read().as!(Int) }
 
-    var s3 = Bytes.filled(8, 0 as UInt8)
-    let mp3 = unsafe { (s3.as_ptr() as Int) as MutPtr[Int] }
+    var s3 = Bytes.filled(8, 0.as(UInt8))
+    let mp3 = unsafe { (s3.as_ptr().as!(Int)).as(MutPtr[Int]) }
     let p3 = leak__as_ptr(make_bytes_val(53).as_ptr(), mp3)
-    let v3a = unsafe { p3.read() as Int }
+    let v3a = unsafe { p3.read().as!(Int) }
     let n4 = make_bytes_val(4)
     assert n4.len() == 4
-    let v3b = unsafe { (mp3.read() as Ptr[UInt8]).read() as Int }
+    let v3b = unsafe { (mp3.read().as(Ptr[UInt8])).read().as!(Int) }
 
-    var s4 = Bytes.filled(8, 0 as UInt8)
-    let mp4 = unsafe { (s4.as_ptr() as Int) as MutPtr[Int] }
+    var s4 = Bytes.filled(8, 0.as(UInt8))
+    let mp4 = unsafe { (s4.as_ptr().as!(Int)).as(MutPtr[Int]) }
     let p4 = store_rec_bytes_ptr(make_rec_holder(67), mp4)
-    let v4a = unsafe { p4.read() as Int }
+    let v4a = unsafe { p4.read().as!(Int) }
     let n5 = make_rec_holder(5)
     assert n5.tag == "rh_5"
-    let v4b = unsafe { (mp4.read() as Ptr[UInt8]).read() as Int }
+    let v4b = unsafe { (mp4.read().as(Ptr[UInt8])).read().as!(Int) }
 
     assert v1a == 47 && v1b == 47 && v2a == 83 && v2b == 83
     assert v3a == 53 && v3b == 53 && v4a == 67 && v4b == 67
@@ -1894,7 +1894,7 @@ fn loop_carried_raw_ptr_no_uaf() Int {
         }
         let noise = make_bytes_val(10 + i)
         assert noise.len() == 4
-        acc += unsafe { p.read() as Int }
+        acc += unsafe { p.read().as!(Int) }
         i += 1
     }
     acc

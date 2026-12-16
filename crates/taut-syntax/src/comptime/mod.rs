@@ -1156,6 +1156,7 @@ mod expand_specialize;
 pub(crate) mod hygiene;
 
 pub use expand::{eval_comptime_in_fn, expand_comptime_and_macros, expand_local_comptime_blocks};
+pub use hygiene::{has_allow_legacy_type_info, legacy_type_info_warning_msg};
 use eval::*;
 use expand::*;
 use expand_specialize::*;

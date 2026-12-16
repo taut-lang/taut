@@ -11,7 +11,7 @@ pub pure fn verify_arena(xs List[Int32], n Int) Int
     var sum = 0
     var j = 0
     while j < n {
-        sum += xs[j] as Int
+        sum += xs[j].as!(Int)
         j += 1
     }
     sum
@@ -23,7 +23,7 @@ pub fn build_while_oop(n Int) Int
     var xs List[Int32] = []
     var i = 0
     while i < n {
-        xs.push(i as Int32)
+        xs.push(i.as!(Int32))
         i += 1
     }
     verify_arena(xs, n)
@@ -34,7 +34,7 @@ pub fn build_for_oop(n Int) Int
 {
     var ys List[Int32] = []
     for i in 0..n {
-        ys.push(i as Int32)
+        ys.push(i.as!(Int32))
     }
     verify_arena(ys, n)
 }
@@ -114,13 +114,13 @@ pub pure fn encode_add_aarch64(rd ArmReg, rn ArmReg, rm ArmReg) UInt32
     let s1 = bitor_disjoint(op, f_rm)
     let s2 = bitor_disjoint(s1, f_rn)
     let inst = bitor_disjoint(s2, rd)
-    inst as UInt32
+    inst.as!(UInt32)
 }
 
 pub pure fn encode_add_inline(rd ArmReg, rn ArmReg, rm ArmReg) UInt32
     ensures ((0x8b000000 | (rm << 16)) & (rn << 5)) == 0
 {
-    (0x8b000000 | (rm << 16) | (rn << 5) | rd) as UInt32
+    (0x8b000000 | (rm << 16) | (rn << 5) | rd).as!(UInt32)
 }
 
 pub pure fn encode_add_int(rd ArmReg, rn ArmReg, rm ArmReg) Int
@@ -243,13 +243,13 @@ pub fn build_pipeline(n Int) SealedBlock
     requires n >= 0 && n <= 100
 {
     var b = UnsealedBlock.new(1)
-    b.emit_inst(10 as Int32)
-    helper_emit(b, 20 as Int32)
+    b.emit_inst(10.as(Int32))
+    helper_emit(b, 20.as(Int32))
     for i in 0..n {
-        b.emit_inst(i as Int32)
+        b.emit_inst(i.as!(Int32))
     }
     if n > 5 {
-        b.emit_inst(99 as Int32)
+        b.emit_inst(99.as(Int32))
     }
     b.seal()
 }
@@ -269,7 +269,7 @@ pub fn build_pipeline(n Int) SealedBlock
             r#"
 pub fn bad_unsealed() Int {
     var b = UnsealedBlock { id = 1, insts = [] }
-    b.emit_inst(10 as Int32)
+    b.emit_inst(10.as(Int32))
     1
 }
 "#
@@ -289,7 +289,7 @@ pub fn bad_unsealed() Int {
 pub fn bad_emit_after_seal() SealedBlock {
     var b = UnsealedBlock { id = 1, insts = [] }
     let s = b.seal()
-    b.emit_inst(30 as Int32)
+    b.emit_inst(30.as(Int32))
     s
 }
 "#
@@ -438,7 +438,7 @@ pub pure fn encode_aarch64_add_roundtrip(rd Reg5, rn Reg5, rm Reg5) UInt32
     ensures (result & 31) == rd
     ensures (result >> 24) == 0x8b
 {
-    (0x8b000000 | (rm << 16) | (rn << 5) | rd) as UInt32
+    (0x8b000000 | (rm << 16) | (rn << 5) | rd).as!(UInt32)
 }
 
 // Item 3d: Nested pack preserves BOTH outer sub-pack equality and inner sub-field extraction
@@ -767,19 +767,19 @@ alias Cond4 = Int where self >= 0 && self <= 15
 
 // Item 6a-1: Expression-level `let base = if is_f64 { C1 } else { C2 }` branch join (`m1 & m2`, `p1 | p2`)
 pub pure fn enc_fp_add(is_f64 Bool, rd Reg5, rn Reg5, rm Reg5) UInt32
-    ensures (((result as Int) >> 16) & 31) == rm
-    ensures (((result as Int) >> 5) & 31) == rn
-    ensures ((result as Int) & 31) == rd
+    ensures (((result.as!(Int)) >> 16) & 31) == rm
+    ensures (((result.as!(Int)) >> 5) & 31) == rn
+    ensures ((result.as!(Int)) & 31) == rd
 {
     let base = if is_f64 { 0x1e602800 } else { 0x1e202800 }
-    (base | (rm << 16) | (rn << 5) | rd) as UInt32
+    (base | (rm << 16) | (rn << 5) | rd).as!(UInt32)
 }
 
 // Item 6a-2: Statement-level `var base = 0; if is_f64 { base = C1 } else { base = C2 }`
 pub fn enc_fp_sub_stmt(is_f64 Bool, rd Reg5, rn Reg5, rm Reg5) UInt32
-    ensures (((result as Int) >> 16) & 31) == rm
-    ensures (((result as Int) >> 5) & 31) == rn
-    ensures ((result as Int) & 31) == rd
+    ensures (((result.as!(Int)) >> 16) & 31) == rm
+    ensures (((result.as!(Int)) >> 5) & 31) == rn
+    ensures ((result.as!(Int)) & 31) == rd
 {
     var base = 0
     if is_f64 {
@@ -787,26 +787,26 @@ pub fn enc_fp_sub_stmt(is_f64 Bool, rd Reg5, rn Reg5, rm Reg5) UInt32
     } else {
         base = 0x1e203800
     }
-    (base | (rm << 16) | (rn << 5) | rd) as UInt32
+    (base | (rm << 16) | (rn << 5) | rd).as!(UInt32)
 }
 
 // Item 6b-1: Direct masked compound expression on ensures RHS (including negative signed `rel_insts`)
 pub pure fn enc_b_cond_direct(cond Cond4, rel_insts Int) UInt32
     requires rel_insts >= -262144 && rel_insts <= 262143
-    ensures (((result as Int) >> 5) & 524287) == (rel_insts & 524287)
-    ensures ((result as Int) & 15) == cond
+    ensures (((result.as!(Int)) >> 5) & 524287) == (rel_insts & 524287)
+    ensures ((result.as!(Int)) & 15) == cond
 {
-    (0x54000000 | ((rel_insts & 524287) << 5) | cond) as UInt32
+    (0x54000000 | ((rel_insts & 524287) << 5) | cond).as!(UInt32)
 }
 
 // Item 6b-2: Intermediate `let imm19 = rel_insts & 524287` alias unpacked against `(rel_insts & 524287)`
 pub pure fn enc_b_cond_let(cond Cond4, rel_insts Int) UInt32
     requires rel_insts >= -262144 && rel_insts <= 262143
-    ensures (((result as Int) >> 5) & 524287) == (rel_insts & 524287)
-    ensures ((result as Int) & 15) == cond
+    ensures (((result.as!(Int)) >> 5) & 524287) == (rel_insts & 524287)
+    ensures ((result.as!(Int)) & 15) == cond
 {
     let imm19 = rel_insts & 524287
-    (0x54000000 | (imm19 << 5) | cond) as UInt32
+    (0x54000000 | (imm19 << 5) | cond).as!(UInt32)
 }
 "#;
         let prog = parse(pos_src).expect("parse item 6 positive bitpack suite");
@@ -831,10 +831,10 @@ pub pure fn enc_b_cond_let(cond Cond4, rel_insts Int) UInt32
         let neg_overlap = r#"
 alias Reg5 = Int where self >= 0 && self <= 31
 pub pure fn bad_overlap(is_f64 Bool, rd Reg5, rn Reg5) UInt32
-    ensures ((result as Int) & 31) == rd
+    ensures ((result.as!(Int)) & 31) == rd
 {
     let base = if is_f64 { 0x1e602800 } else { 0x1e202801 }
-    (base | (rn << 5) | rd) as UInt32
+    (base | (rn << 5) | rd).as!(UInt32)
 }
 "#;
         let rep_neg1 = taut_verify::checker::check_program_with_options(
@@ -852,10 +852,10 @@ pub pure fn bad_overlap(is_f64 Bool, rd Reg5, rn Reg5) UInt32
 alias Cond4 = Int where self >= 0 && self <= 15
 pub pure fn bad_b_cond_shift(cond Cond4, rel_insts Int) UInt32
     requires rel_insts >= -262144 && rel_insts <= 262143
-    ensures (((result as Int) >> 6) & 524287) == (rel_insts & 524287)
+    ensures (((result.as!(Int)) >> 6) & 524287) == (rel_insts & 524287)
 {
     let imm19 = rel_insts & 524287
-    (0x54000000 | (imm19 << 5) | cond) as UInt32
+    (0x54000000 | (imm19 << 5) | cond).as!(UInt32)
 }
 "#;
         let rep_neg2 = taut_verify::checker::check_program_with_options(
@@ -880,7 +880,7 @@ macro a64_fp3_multi(is_f64, c64, c32, rd, rn, rm) {
         let base = if is_f64 { c64 } else { c32 }
         let hi = rm << 16
         let mid = rn << 5
-        (base | hi | mid | rd) as UInt32
+        (base | hi | mid | rd).as!(UInt32)
     }
 }
 
@@ -888,22 +888,22 @@ macro a64_bcond_multi(cond, rel) {
     quote expr {
         let imm19 = rel & 524287
         let shifted = imm19 << 5
-        (0x54000000 | shifted | cond) as UInt32
+        (0x54000000 | shifted | cond).as!(UInt32)
     }
 }
 
 pub pure fn enc_fp_add_macro(is_f64 Bool, rd Reg5, rn Reg5, rm Reg5) UInt32
-    ensures (((result as Int) >> 16) & 31) == rm
-    ensures (((result as Int) >> 5) & 31) == rn
-    ensures ((result as Int) & 31) == rd
+    ensures (((result.as!(Int)) >> 16) & 31) == rm
+    ensures (((result.as!(Int)) >> 5) & 31) == rn
+    ensures ((result.as!(Int)) & 31) == rd
 {
     a64_fp3_multi!(is_f64, 0x1e602800, 0x1e202800, rd, rn, rm)
 }
 
 pub pure fn enc_b_cond_macro(cond Cond4, rel_insts Int) UInt32
     requires rel_insts >= -262144 && rel_insts <= 262143
-    ensures (((result as Int) >> 5) & 524287) == (rel_insts & 524287)
-    ensures ((result as Int) & 15) == cond
+    ensures (((result.as!(Int)) >> 5) & 524287) == (rel_insts & 524287)
+    ensures ((result.as!(Int)) & 15) == cond
 {
     a64_bcond_multi!(cond, rel_insts)
 }
@@ -932,11 +932,11 @@ alias Reg5 = Int where self >= 0 && self <= 31
 macro bad_macro(is_f64, rd, rn) {
     quote expr {
         let base = if is_f64 { 0x1e602800 } else { 0x1e202801 }
-        (base | (rn << 5) | rd) as UInt32
+        (base | (rn << 5) | rd).as!(UInt32)
     }
 }
 pub pure fn enc_bad(is_f64 Bool, rd Reg5, rn Reg5) UInt32
-    ensures ((result as Int) & 31) == rd
+    ensures ((result.as!(Int)) & 31) == rd
 {
     bad_macro!(is_f64, rd, rn)
 }
@@ -1252,7 +1252,7 @@ pub fn f(inout stats Stats, d Int) { stats.folded_consts /= d }
             ("unknown_enum_payload_ty", "pub enum E { A(NoSuchType) }\n"),
             ("unknown_type_alias_base", "pub type Alias = NoSuchType\n"),
             ("unknown_let_ty", "pub fn f() Int { let x NoSuchType = 1; 0 }\n"),
-            ("unknown_cast_ty", "pub fn f(x Int) Int { x as NoSuchType; 0 }\n"),
+            ("unknown_cast_ty", "pub fn f(x Int) Int { x.as(NoSuchType); 0 }\n"),
             ("unknown_record_lit", "pub fn f() Int { let _r = NoSuchRec { a = 1 }; 0 }\n"),
         ];
         for (label, src) in unknown_types {

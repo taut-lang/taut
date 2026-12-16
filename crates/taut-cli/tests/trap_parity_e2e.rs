@@ -192,40 +192,40 @@ pub fn add_u8(a UInt8, b UInt8) UInt8 { a + b }
 pub fn mul_u8(a UInt8, b UInt8) UInt8 { a * b }
 
 pub fn main() Int {
-    let msb64 UInt64 = (1 as UInt64) << (63 as UInt64)
-    let max_i64_u UInt64 = 9223372036854775807 as UInt64
-    let half_msb64 UInt64 = (1 as UInt64) << (62 as UInt64)
-    let max_u64 UInt64 = wrapping { (0 as UInt64) - (1 as UInt64) }
+    let msb64 UInt64 = (1.as(UInt64)) << (63.as(UInt64))
+    let max_i64_u UInt64 = 9223372036854775807.as(UInt64)
+    let half_msb64 UInt64 = (1.as(UInt64)) << (62.as(UInt64))
+    let max_u64 UInt64 = wrapping { (0.as(UInt64)) - (1.as(UInt64)) }
 
     // Checked UInt64 crossings across signed MSB boundary (0x7fff... <-> 0x8000...)
-    assert sub_u64(msb64, 1 as UInt64) == max_i64_u
-    assert add_u64(max_i64_u, 1 as UInt64) == msb64
-    assert mul_u64(half_msb64, 2 as UInt64) == msb64
+    assert sub_u64(msb64, 1.as(UInt64)) == max_i64_u
+    assert add_u64(max_i64_u, 1.as(UInt64)) == msb64
+    assert mul_u64(half_msb64, 2.as(UInt64)) == msb64
     assert sub_u64(max_u64, msb64) == max_i64_u
     assert add_u64(msb64, max_i64_u) == max_u64
     // Literal MSB crossing directly in expression
-    let lit_sub = msb64 - (1 as UInt64)
+    let lit_sub = msb64 - (1.as(UInt64))
     assert lit_sub == max_i64_u
 
     // Checked UInt32 crossings across 0x7fffffff <-> 0x80000000
-    let msb32 UInt32 = 2147483648 as UInt32
-    let max_i32_u UInt32 = 2147483647 as UInt32
-    assert sub_u32(msb32, 1 as UInt32) == max_i32_u
-    assert add_u32(max_i32_u, 1 as UInt32) == msb32
-    assert mul_u32(1073741824 as UInt32, 2 as UInt32) == msb32
+    let msb32 UInt32 = 2147483648.as(UInt32)
+    let max_i32_u UInt32 = 2147483647.as(UInt32)
+    assert sub_u32(msb32, 1.as(UInt32)) == max_i32_u
+    assert add_u32(max_i32_u, 1.as(UInt32)) == msb32
+    assert mul_u32(1073741824.as(UInt32), 2.as(UInt32)) == msb32
 
     // Checked UInt8 crossings across 127 <-> 128
-    assert sub_u8(128 as UInt8, 1 as UInt8) == (127 as UInt8)
-    assert add_u8(127 as UInt8, 1 as UInt8) == (128 as UInt8)
-    assert mul_u8(64 as UInt8, 2 as UInt8) == (128 as UInt8)
+    assert sub_u8(128.as(UInt8), 1.as(UInt8)) == (127.as(UInt8))
+    assert add_u8(127.as(UInt8), 1.as(UInt8)) == (128.as(UInt8))
+    assert mul_u8(64.as(UInt8), 2.as(UInt8)) == (128.as(UInt8))
 
     // Explicit wrapping block still wraps cleanly for UInt64 and UInt8
-    let wrap_u64 = wrapping { max_u64 + (1 as UInt64) }
-    assert wrap_u64 == (0 as UInt64)
-    let wrap_u8 = wrapping { (255 as UInt8) + (1 as UInt8) }
-    assert wrap_u8 == (0 as UInt8)
-    let wrap_u8_sub = wrapping { (0 as UInt8) - (1 as UInt8) }
-    assert wrap_u8_sub == (255 as UInt8)
+    let wrap_u64 = wrapping { max_u64 + (1.as(UInt64)) }
+    assert wrap_u64 == (0.as(UInt64))
+    let wrap_u8 = wrapping { (255.as(UInt8)) + (1.as(UInt8)) }
+    assert wrap_u8 == (0.as(UInt8))
+    let wrap_u8_sub = wrapping { (0.as(UInt8)) - (1.as(UInt8)) }
+    assert wrap_u8_sub == (255.as(UInt8))
 
     print("DEF80_OK")
     0
@@ -261,7 +261,7 @@ pub fn main() Int {
 pub fn sub_u64(a UInt64, b UInt64) UInt64 { a - b }
 pub fn main() Int {
     print("BEFORE_TRAP")
-    let _x = sub_u64(0 as UInt64, 1 as UInt64)
+    let _x = sub_u64(0.as(UInt64), 1.as(UInt64))
     print("AFTER_TRAP_UNREACHABLE")
     0
 }
@@ -272,9 +272,9 @@ pub fn main() Int {
             r#"
 pub fn add_u64(a UInt64, b UInt64) UInt64 { a + b }
 pub fn main() Int {
-    let max_u64 UInt64 = wrapping { (0 as UInt64) - (1 as UInt64) }
+    let max_u64 UInt64 = wrapping { (0.as(UInt64)) - (1.as(UInt64)) }
     print("BEFORE_TRAP")
-    let _x = add_u64(max_u64, 1 as UInt64)
+    let _x = add_u64(max_u64, 1.as(UInt64))
     print("AFTER_TRAP_UNREACHABLE")
     0
 }
@@ -285,9 +285,9 @@ pub fn main() Int {
             r#"
 pub fn mul_u64(a UInt64, b UInt64) UInt64 { a * b }
 pub fn main() Int {
-    let msb64 UInt64 = (1 as UInt64) << (63 as UInt64)
+    let msb64 UInt64 = (1.as(UInt64)) << (63.as(UInt64))
     print("BEFORE_TRAP")
-    let _x = mul_u64(msb64, 2 as UInt64)
+    let _x = mul_u64(msb64, 2.as(UInt64))
     print("AFTER_TRAP_UNREACHABLE")
     0
 }
@@ -299,7 +299,7 @@ pub fn main() Int {
 pub fn add_u8(a UInt8, b UInt8) UInt8 { a + b }
 pub fn main() Int {
     print("BEFORE_TRAP")
-    let _x = add_u8(255 as UInt8, 1 as UInt8)
+    let _x = add_u8(255.as(UInt8), 1.as(UInt8))
     print("AFTER_TRAP_UNREACHABLE")
     0
 }
@@ -311,7 +311,7 @@ pub fn main() Int {
 pub fn sub_u8(a UInt8, b UInt8) UInt8 { a - b }
 pub fn main() Int {
     print("BEFORE_TRAP")
-    let _x = sub_u8(0 as UInt8, 1 as UInt8)
+    let _x = sub_u8(0.as(UInt8), 1.as(UInt8))
     print("AFTER_TRAP_UNREACHABLE")
     0
 }
@@ -323,7 +323,7 @@ pub fn main() Int {
 pub fn add_i8(a Int8, b Int8) Int8 { a + b }
 pub fn main() Int {
     print("BEFORE_TRAP")
-    let _x = add_i8(127 as Int8, 1 as Int8)
+    let _x = add_i8(127.as(Int8), 1.as(Int8))
     print("AFTER_TRAP_UNREACHABLE")
     0
 }

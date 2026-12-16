@@ -304,12 +304,12 @@ fn part_c_arm64_encoder_baseline_and_mutations_refuted_with_concrete_qfbv_counte
 pub alias Reg = Int where 0 <= self && self <= 31
 
 pub pure fn a64_sub_reg(is64 Bool, set_flags Bool, rd Reg, rn Reg, rm Reg) UInt32
-    ensures (((result as Int) >> 31) & 1) == (is64 as Int)
-    ensures (((result as Int) >> 29) & 1) == (set_flags as Int)
-    ensures (((result as Int) >> 16) & 31) == rm
-    ensures (((result as Int) >> 5) & 31) == rn
-    ensures ((result as Int) & 31) == rd
-    ensures ((result as Int) & 0x5FE0FC00) == 0x4B000000
+    ensures (((result.as!(Int)) >> 31) & 1) == (is64.as!(Int))
+    ensures (((result.as!(Int)) >> 29) & 1) == (set_flags.as!(Int))
+    ensures (((result.as!(Int)) >> 16) & 31) == rm
+    ensures (((result.as!(Int)) >> 5) & 31) == rn
+    ensures ((result.as!(Int)) & 31) == rd
+    ensures ((result.as!(Int)) & 0x5FE0FC00) == 0x4B000000
 {
     pack_bits[UInt32](
         31: is64,
@@ -382,11 +382,11 @@ fn part_c_pure_boolean_predicate_helper_verifies_and_refutes_identically_to_inli
 pub alias Reg = Int where 0 <= self && self <= 31
 
 pure fn reg_form(w UInt32, wide Bool, flags Bool, rd Reg, rn Reg, rm Reg) Bool {
-    (((w as Int) >> 31) & 1) == (wide as Int) &&
-    (((w as Int) >> 29) & 1) == (flags as Int) &&
-    (((w as Int) >> 16) & 31) == rm &&
-    (((w as Int) >> 5) & 31) == rn &&
-    ((w as Int) & 31) == rd
+    (((w.as!(Int)) >> 31) & 1) == (wide.as!(Int)) &&
+    (((w.as!(Int)) >> 29) & 1) == (flags.as!(Int)) &&
+    (((w.as!(Int)) >> 16) & 31) == rm &&
+    (((w.as!(Int)) >> 5) & 31) == rn &&
+    ((w.as!(Int)) & 31) == rd
 }
 
 pub pure fn a64_add_reg(is64 Bool, set_flags Bool, rd Reg, rn Reg, rm Reg) UInt32

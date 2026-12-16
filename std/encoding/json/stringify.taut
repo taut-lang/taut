@@ -1,0 +1,141 @@
+// Taut Standard Library — Layer 2: std/encoding/json/stringify.taut
+// SIMD-accelerated O(n) `TextBuilder` JSON serializer and string escaping.
+
+import std.core as types
+import std.text
+import std.text as builder
+
+// =========================================================================
+// 4. O(n) Buffered JSON Serializer (`TextBuilder`)
+// =========================================================================
+
+pure fn json_write_escaped(b builder.TextBuilder, s Text) {
+    let n = s.len()
+    var run_start = 0
+    var i = 0
+    while i >= 0 && i < n {
+        if n >= 16 {
+            let lim16 = n - 16
+            while i >= 0 && i <= lim16 {
+                let m = simd_bytes_cmpeq_mask16(
+                    s,
+                    i,
+                    34
+                ) | simd_bytes_cmpeq_mask16(s, i, 92) | simd_bytes_cmplt_mask16(s, i, 32)
+                if m != 0 {
+                    let off = ctz(m)
+                    if off >= 0 && off < 16 {
+                        i += off
+                    }
+                    break
+                }
+                i += 16
+            }
+        }
+        if i >= n {
+            break
+        }
+        let ch = byte_at(s, i)
+        if ch == b'"' || ch == b'\\' || (ch >= 0 && ch < 32) {
+            if i > run_start {
+                b.push_slice(s, run_start, i)
+            }
+            if ch == b'"' {
+                b.push("\\\"")
+            } else if ch == b'\\' {
+                b.push("\\\\")
+            } else if ch == b'\n' {
+                b.push("\\n")
+            } else if ch == b'\r' {
+                b.push("\\r")
+            } else if ch == b'\t' {
+                b.push("\\t")
+            } else {
+                let hi = (ch / 16) % 16
+                let lo = ch % 16
+                if hi >= 0 && hi <= 15 && lo >= 0 && lo <= 15 {
+                    b.push("\\u00" ++ types.hex_nibble(hi) ++ types.hex_nibble(lo))
+                }
+            }
+            run_start = i + 1
+        }
+        i += 1
+    }
+    if run_start == 0 {
+        if n > 0 {
+            b.push(s)
+        }
+    } else if n > run_start {
+        b.push_slice(s, run_start, n)
+    }
+}
+
+pure fn json_write_value(b builder.TextBuilder, v JsonValue) {
+    match v {
+        JNull => {
+            b.push("null")
+        }
+        JBool(flag) => {
+            if flag {
+                b.push("true")
+            } else {
+                b.push("false")
+            }
+        }
+        JInt(n) => {
+            b.push_int(n)
+        }
+        JFloat(f) => {
+            let s = Text.from_float(f)
+            b.push(s)
+            if !s.contains(".") && !s.contains("e") && !s.contains("E") {
+                b.push(".0")
+            }
+        }
+        JStr(s) => {
+            b.push_byte(34)
+            json_write_escaped(b, s)
+            b.push_byte(34)
+        }
+        JArr(items) => {
+            b.push_byte(91)
+            var i = 0
+            while i < items.len() {
+                if i > 0 {
+                    b.push_byte(44)
+                }
+                json_write_value(b, items[i])
+                i += 1
+            }
+            b.push_byte(93)
+        }
+        JObj(entries) => {
+            b.push_byte(123)
+            let n = entries.len()
+            var i = 0
+            while i < n {
+                if i > 0 {
+                    b.push_byte(44)
+                }
+                b.push_byte(34)
+                json_write_escaped(b, entries[i].key)
+                b.push("\":")
+                json_write_value(b, entries[i].val)
+                i += 1
+            }
+            b.push_byte(125)
+        }
+    }
+}
+
+/// Escapes a raw string for JSON string content (without surrounding quotes).
+pub pure fn escape_string(s Text) Text {
+    var b = builder.TextBuilder.new()
+    json_write_escaped(b, s)
+    b.finish()
+}
+
+/// Appends JSON-escaped string content (without surrounding quotes) directly into a `TextBuilder`.
+pub pure fn push_escaped(inout b builder.TextBuilder, s Text) {
+    json_write_escaped(b, s)
+}

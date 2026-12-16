@@ -656,7 +656,7 @@ mod tests {
         for expr in [
             "out[i % 2] = 1.0",
             "out[i] = 1.0; out[i + 1] = 2.0",
-            "out[((i as UInt32) * (1073741824 as UInt32)) as Int] = 0.0",
+            "out[(i.as!(UInt32) * 1073741824u32).as(Int)] = 0.0",
         ] {
             let pair = check(line, expr).unwrap_err().counterexample;
             assert_ne!(pair["x1"], pair["x2"]);
@@ -673,7 +673,7 @@ mod tests {
             (line, "out[gpu_local_id_x()] = 0.0"),
             ("grid_x=1", assign),
             (line, "out[i + 2147483647] = 1.0"),
-            (line, "out[(i as Float32) as Int] = 2.0"),
+            (line, "out[i.as!(Float32).as!(Int)] = 2.0"),
         ] {
             let d = check(dims, expr).unwrap_err();
             assert!(

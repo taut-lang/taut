@@ -109,7 +109,7 @@ impl CheckerCtx {
                     c.name
                 ),
                 span: c.value.span,
-                notes: vec!["use an integer/float/bool literal, `0 as MutPtr[T]`, or `null_ptr()`".into()],
+                notes: vec!["use an integer/float/bool literal, `0.as(MutPtr[T])`, or `null_ptr()`".into()],
                 counterexample: BTreeMap::new(),
             });
         }

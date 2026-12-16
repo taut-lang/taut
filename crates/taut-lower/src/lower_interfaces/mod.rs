@@ -393,10 +393,9 @@ fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
             ty: subst_type(ty, subst),
             mode: *mode,
         },
-        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
             expr: Box::new(subst_expr_types(inner, subst)),
             ty: subst_type(ty, subst),
-            returns_option: *returns_option,
         },
         ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
             scrutinee: Box::new(subst_expr_types(scrutinee, subst)),

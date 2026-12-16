@@ -204,23 +204,23 @@ pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) Bool {
     }
 
     // 2. Upload uncached token IDs, positions, paged slot map, and block table
-    var tok_i32 List[Int32] = List.filled(n_new, 0 as Int32)
-    var pos_i32 List[Int32] = List.filled(n_new, 0 as Int32)
-    var slot_i32 List[Int32] = List.filled(n_new, 0 as Int32)
+    var tok_i32 List[Int32] = List.filled(n_new, 0.as!(Int32))
+    var pos_i32 List[Int32] = List.filled(n_new, 0.as(Int32))
+    var slot_i32 List[Int32] = List.filled(n_new, 0.as(Int32))
     var i = 0
     while i < n_new {
         let pos = cached_len + i
         let bi = pos / vllm_scheduler.KV_BLOCK_SIZE
         let off = pos - bi * vllm_scheduler.KV_BLOCK_SIZE
-        tok_i32[i] = req.prompt_tokens[pos] as Int32
-        pos_i32[i] = pos as Int32
-        slot_i32[i] = (bt[bi] * vllm_scheduler.KV_BLOCK_SIZE + off) as Int32
+        tok_i32[i] = req.prompt_tokens[pos].as!(Int32)
+        pos_i32[i] = pos.as!(Int32)
+        slot_i32[i] = (bt[bi] * vllm_scheduler.KV_BLOCK_SIZE + off).as!(Int32)
         i += 1
     }
-    var bt_i32 List[Int32] = List.filled(len(bt), 0 as Int32)
+    var bt_i32 List[Int32] = List.filled(len(bt), 0.as(Int32))
     var bi = 0
     while bi < len(bt) {
-        bt_i32[bi] = bt[bi] as Int32
+        bt_i32[bi] = bt[bi].as!(Int32)
         bi += 1
     }
 
@@ -244,7 +244,7 @@ pub fn vllm_prefill_seq(inout eng PureVllmEngine, inout req VllmReq) Bool {
     gpu_cmd_commit_wait()
 
     let tok_out = gpu_buf_read_i32(eng.ctx.b_tok, 0, 1)
-    let first_tok = tok_out[0] as Int
+    let first_tok = tok_out[0].as(Int)
     let t1 = gpu_now_ms()
 
     // 4. Seal every newly populated full 16-token prompt block into the Radix Prefix Cache!
@@ -275,11 +275,11 @@ pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) L
     let b = len(active)
     if b <= 0 { return [] }
 
-    var tok_i32 List[Int32] = List.filled(b, 0 as Int32)
-    var pos_i32 List[Int32] = List.filled(b, 0 as Int32)
-    var slot_i32 List[Int32] = List.filled(b, 0 as Int32)
-    var slen_i32 List[Int32] = List.filled(b, 0 as Int32)
-    var bt_i32 List[Int32] = List.filled(b * VLLM_MAX_BLKS_PER_SEQ, 0 as Int32)
+    var tok_i32 List[Int32] = List.filled(b, 0.as(Int32))
+    var pos_i32 List[Int32] = List.filled(b, 0.as(Int32))
+    var slot_i32 List[Int32] = List.filled(b, 0.as(Int32))
+    var slen_i32 List[Int32] = List.filled(b, 0.as(Int32))
+    var bt_i32 List[Int32] = List.filled(b * VLLM_MAX_BLKS_PER_SEQ, 0.as(Int32))
 
     var si = 0
     while si < b {
@@ -296,14 +296,14 @@ pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) L
             }
         }
         let phys_blk = if bi < len(bt) { bt[bi] } else { bt[len(bt) - 1] }
-        tok_i32[si] = r.last_tok as Int32
-        pos_i32[si] = pos as Int32
-        slot_i32[si] = (phys_blk * vllm_scheduler.KV_BLOCK_SIZE + off) as Int32
+        tok_i32[si] = r.last_tok.as!(Int32)
+        pos_i32[si] = pos.as!(Int32)
+        slot_i32[si] = (phys_blk * vllm_scheduler.KV_BLOCK_SIZE + off).as!(Int32)
         r.seq_len = pos + 1
-        slen_i32[si] = r.seq_len as Int32
+        slen_i32[si] = r.seq_len.as!(Int32)
         var j = 0
         while j < len(bt) && j < VLLM_MAX_BLKS_PER_SEQ {
-            bt_i32[si * VLLM_MAX_BLKS_PER_SEQ + j] = bt[j] as Int32
+            bt_i32[si * VLLM_MAX_BLKS_PER_SEQ + j] = bt[j].as!(Int32)
             j += 1
         }
         active[si] = r
@@ -325,7 +325,7 @@ pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) L
 
     gpu_cmd_begin()
     let x = if b == 1 {
-        eng.model.embed.forward_single(eng.ctx, tok_i32[0] as Int, x_dst)
+        eng.model.embed.forward_single(eng.ctx, tok_i32[0].as(Int), x_dst)
     } else {
         eng.model.embed.forward_batch(eng.ctx, eng.b_pids, b, x_dst)
     }
@@ -339,7 +339,7 @@ pub fn vllm_decode_batch(inout eng PureVllmEngine, inout active List[VllmReq]) L
     var out List[Int] = []
     var k = 0
     while k < b {
-        out = push(out, toks_i32[k] as Int)
+        out = push(out, toks_i32[k].as(Int))
         k += 1
     }
     out
@@ -1122,16 +1122,16 @@ fn run_batch_level(
     let e2e_ms = t_end - t_start
     let dec_gen = total_gen - batch_size
     let dec_tps = if dec_ms > 0.1 && dec_gen > 0 {
-        ((dec_gen as Float) * 1000.0) / dec_ms
+        ((dec_gen.as(Float)) * 1000.0) / dec_ms
     } else {
         0.0
     }
     let e2e_tps = if e2e_ms > 0.1 {
-        ((total_gen as Float) * 1000.0) / e2e_ms
+        ((total_gen.as(Float)) * 1000.0) / e2e_ms
     } else {
         0.0
     }
-    (prefill_total_ms / (batch_size as Float), dec_tps, e2e_tps, total_gen, total_cached, first_reply)
+    (prefill_total_ms / (batch_size.as(Float)), dec_tps, e2e_tps, total_gen, total_cached, first_reply)
 }
 
 pub fn run_pure_vllm_bench() Int {

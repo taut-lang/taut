@@ -51,7 +51,7 @@ pub fn k_rmsnorm_impl[OutT](x List[Float32], w List[Float32], inout out List[Out
     let d = p.p0.as(Int)
     let rbase = row * d
 
-    let is_f32 = comptime if type_name[OutT]() == "Float32" { true } else { false }
+    let is_f32 = comptime if OutT.type.name == "Float32" { true } else { false }
     if is_f32 && d == 2048 {
         let b0 = rbase + tid
         let v0 = x[b0]

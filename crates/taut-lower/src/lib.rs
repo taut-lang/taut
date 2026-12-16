@@ -171,9 +171,9 @@ pub alias Id[T] = T
 pub alias Positive = Int where self > 0
 
 pub fn check_cast(x Int) Int {
-    match x as? Id[Positive] {
-        Ok(v) => v,
-        Err(_) => -999,
+    match x.as?(Id[Positive]) {
+        Some(v) => v,
+        None => -999,
     }
 }
 

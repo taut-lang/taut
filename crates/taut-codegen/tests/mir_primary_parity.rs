@@ -71,13 +71,13 @@ pub fn defer_nested_inout(inout acc Int) Int {
 }
 
 pub fn narrow_widths_and_casts(a Int8, b UInt16, c Int32, d UInt64) Int {
-    let x Int8 = a + (2 as Int8)
-    let y UInt16 = b + (4 as UInt16)
-    let z Int32 = c * (3 as Int32)
-    let u UInt64 = d + (5 as UInt64)
-    let flag = (z as Bool)
+    let x Int8 = a + (2.as(Int8))
+    let y UInt16 = b + (4.as(UInt16))
+    let z Int32 = c * (3.as(Int32))
+    let u UInt64 = d + (5.as(UInt64))
+    let flag = (z.as(Bool))
     let bonus = if flag { 1 } else { 0 }
-    (x as Int) + (y as Int) + (z as Int) + (u as Int) + bonus
+    (x.as!(Int)) + (y.as!(Int)) + (z.as!(Int)) + (u.as!(Int)) + bonus
 }
 
 pub fn mutate_pair_and_tuple(x Int, y Int) Int {
@@ -129,7 +129,7 @@ pub fn main() Int {
     let r1 = dir_score(2)
     var c = 10
     let r2 = defer_nested_inout(c)
-    let r3 = narrow_widths_and_casts(5 as Int8, 6 as UInt16, 4 as Int32, 8 as UInt64)
+    let r3 = narrow_widths_and_casts(5.as(Int8), 6.as(UInt16), 4.as(Int32), 8.as(UInt64))
     let r4 = mutate_pair_and_tuple(4, 6)
     let r5 = list_push_and_for_sum(3)
     let r6 = scalar_option_result(true, 7)
@@ -295,11 +295,11 @@ pub fn trigger_u8_ov(a UInt8, b UInt8) Int {
     var xs List[Int] = [1, 2, 3]
     let tag = "ov-" ++ "test"
     let sum UInt8 = a + b
-    (sum as Int) + len(xs) + len(tag)
+    (sum.as!(Int)) + len(xs) + len(tag)
 }
 
 pub fn main() Int {
-    trigger_u8_ov(200 as UInt8, 100 as UInt8)
+    trigger_u8_ov(200.as(UInt8), 100.as(UInt8))
 }
 "#;
     let prog = parse(ov_src).expect("parse overflow trap");
@@ -499,22 +499,22 @@ pub fn write_i32(p MutPtr[Int32], v Int32) Unit {
 }
 
 pub fn ptr_kernel(seed Int) Int {
-    var a Int8 = 10 as Int8
+    var a Int8 = 10.as(Int8)
     let pa = MutPtr.of(a)
-    unsafe { pa.write((-5) as Int8) }
+    unsafe { pa.write((-5).as!(Int8)) }
 
-    var b UInt16 = 100 as UInt16
+    var b UInt16 = 100.as(UInt16)
     let pb = MutPtr.of(b)
-    unsafe { pb.write_volatile(60000 as UInt16) }
-    let bv = unsafe { pb.read_volatile() } as Int
+    unsafe { pb.write_volatile(60000.as(UInt16)) }
+    let bv = unsafe { pb.read_volatile() }.as!(Int)
 
-    var c Int32 = 1 as Int32
-    write_i32(MutPtr.of(c), (-12345) as Int32)
+    var c Int32 = 1.as(Int32)
+    write_i32(MutPtr.of(c), (-12345).as!(Int32))
 
     var d Int64 = 0x11223344
-    let pd = MutPtr.of(d) as MutPtr[UInt8]
-    unsafe { pd.write(0xFF as UInt8) }
-    let byte1 = unsafe { pd.add(1).read() } as Int
+    let pd = MutPtr.of(d).as(MutPtr[UInt8])
+    unsafe { pd.write(0xFF.as(UInt8)) }
+    let byte1 = unsafe { pd.add(1).read() }.as!(Int)
 
     var fl Bool = false
     let pfl = MutPtr.of(fl)
@@ -524,12 +524,12 @@ pub fn ptr_kernel(seed Int) Int {
     var fv Float = 1.5
     let pfv = MutPtr.of(fv)
     unsafe { pfv.write(4.5) }
-    let fv_i = (fv * 2.0) as Int
+    let fv_i = (fv * 2.0).as!(Int)
 
     let np = Ptr.null[Int64]()
     let null_n = if np.is_null() { 1 } else { 0 }
 
-    (a as Int) + bv + (c as Int) + (d as Int) + byte1 + fl_n + fv_i + null_n + seed
+    (a.as!(Int)) + bv + (c.as!(Int)) + (d.as!(Int)) + byte1 + fl_n + fv_i + null_n + seed
 }
 
 pub fn main() Int {

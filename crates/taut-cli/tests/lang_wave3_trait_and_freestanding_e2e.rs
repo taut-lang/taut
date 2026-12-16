@@ -430,19 +430,19 @@ pub record Pte {
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub pure fn arch_magic() Int64 {
-    243 as Int64
+    243.as(Int64)
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub pure fn arch_magic() Int64 {
-    183 as Int64
+    183.as(Int64)
 }
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
 pub pure fn arch_magic() Int64 {
-    62 as Int64
+    62.as(Int64)
 }
 
 @ffi.export
@@ -454,34 +454,34 @@ pub fn keel_boot_init(mmio_addr UInt64, frame_ppn UInt64) Int64 {
     let banner = c"keel-boot"
     let sig = b"KEEL\x00\x01"
     let pte = Pte {
-        valid = 1 as UInt64,
-        read = 1 as UInt64,
-        write = 1 as UInt64,
-        exec = 0 as UInt64,
-        ppn = frame_ppn & (0xFFFFFFFFFFF as UInt64),
-        rsv = 0 as UInt64,
+        valid = 1.as(UInt64),
+        read = 1.as(UInt64),
+        write = 1.as(UInt64),
+        exec = 0.as(UInt64),
+        ppn = frame_ppn & (0xFFFFFFFFFFF.as(UInt64)),
+        rsv = 0.as(UInt64),
     }
     let pte_bits = pte.raw()
-    var acc UInt64 = 0 as UInt64
+    var acc UInt64 = 0.as(UInt64)
     unsafe {
-        if mmio_addr != (0 as UInt64) {
-            let reg = pa.raw() as MutPtr[UInt64]
+        if mmio_addr != (0.as(UInt64)) {
+            let reg = pa.raw().as(MutPtr[UInt64])
             reg.write_volatile(pte_bits)
             atomic_fence(4)
             acc = reg.read_volatile()
         }
-        let b0 = banner.read() as UInt64
+        let b0 = banner.read().as!(UInt64)
         acc = wrapping { acc + b0 }
     }
-    let sig_len = sig.len() as Int64
-    let sig0 = sig[0] as Int64
+    let sig_len = sig.len().as!(Int64)
+    let sig0 = sig[0].as!(Int64)
     // DEF-77: 512-byte zero-initialized stack array must NEVER cause LLVM `-O2`
     // `LoopIdiomRecognize` to synthesize an undefined external `call @memset`!
-    var scratch [UInt8; 512] = [0 as UInt8; 512]
-    scratch[0] = (mmio_addr & (255 as UInt64)) as UInt8
-    let scratch_chk = (scratch[0] as Int64) + (scratch[511] as Int64)
+    var scratch [UInt8; 512] = [0.as(UInt8); 512]
+    scratch[0] = (mmio_addr & (255.as(UInt64))).as!(UInt8)
+    let scratch_chk = (scratch[0].as!(Int64)) + (scratch[511].as!(Int64))
     let arch = arch_magic()
-    wrapping { (acc as Int64) + sig_len + sig0 + scratch_chk + arch }
+    wrapping { (acc.as!(Int64)) + sig_len + sig0 + scratch_chk + arch }
 }
 "#;
     let dir = unique_tmp("freestanding_64");

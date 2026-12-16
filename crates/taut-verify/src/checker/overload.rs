@@ -523,17 +523,9 @@ impl CheckerCtx {
         None
     }
 
-    /// Returns `true` iff legacy infix `TryCast(raw_src, dst_ty)` (`returns_option == false`)
-    /// produces `Option[dst_ty]` (monomorphic nominal `type` with synthesized `T.try_from` or
-    /// user `TryFrom[S]`) rather than legacy scalar / transparent / generic refinement `Result[dst_ty, Text]`.
-    pub(super) fn is_option_try_cast(&self, raw_src: &TypeExpr, dst_ty: &TypeExpr) -> bool {
-        if self.lookup_try_from_impl_decl(dst_ty, raw_src).is_some() {
-            return true;
-        }
-        if let Some((ta, _)) = self.distinct_type_info(dst_ty) {
-            return ta.type_params.is_empty()
-                && matches!(dst_ty, TypeExpr::Named { args, .. } if args.is_empty());
-        }
+    /// Returns `true` iff `dst_ty` is a non-primitive target requiring `impl TryFrom[S] for dst_ty`
+    /// for `.as?(dst_ty)` (scalars, Bool/Ptr/CStr/bitfields, refinements, and nominal `type`s are built-in).
+    pub(super) fn is_non_prim_try_cast_target(&self, dst_ty: &TypeExpr) -> bool {
         let db = self.resolve_base_type(dst_ty);
         let is_prim_or_ref = self.scalar_kind_of_ty(&db).is_some()
             || matches!(

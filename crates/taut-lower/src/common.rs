@@ -1111,10 +1111,9 @@ pub fn rewrite_self_fields_to_idents(expr: &Expr, field_names: &BTreeSet<String>
             ty: ty.clone(),
             mode: *mode,
         },
-        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
             expr: Box::new(rewrite_self_fields_to_idents(inner, field_names)),
             ty: ty.clone(),
-            returns_option: *returns_option,
         },
         ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
             scrutinee: Box::new(rewrite_self_fields_to_idents(scrutinee, field_names)),

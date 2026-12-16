@@ -122,7 +122,7 @@ pub record Boxed {
 impl Boxed {
     @must_use
     pub pure fn check_narrow(self, x Int) Pos {
-        x as Pos
+        x.as!(Pos)
     }
 }
 

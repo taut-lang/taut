@@ -34,7 +34,7 @@ fn wave8b_kova_dwarf_v5_obj_and_exe_dwarfdump_verify() {
     let src = r#"
 pub fn typed_debug_kernel(count Int, scale Float, bias Int32) Int {
     var acc Int = count * 3
-    let scaled Int = (scale as Int) + (bias as Int)
+    let scaled Int = (scale.as!(Int)) + (bias.as!(Int))
     var i Int = 0
     while i < count {
         acc = acc + scaled + i
@@ -44,7 +44,7 @@ pub fn typed_debug_kernel(count Int, scale Float, bias Int32) Int {
 }
 
 pub fn main() Int {
-    let res = typed_debug_kernel(5, 2.0, 4 as Int32)
+    let res = typed_debug_kernel(5, 2.0, 4.as(Int32))
     if res == 55 {
         0
     } else {
@@ -390,7 +390,7 @@ fn next_tok(i Int) ParseTok {
 
 pub fn main() Int {
     let h = unsafe { w8_oh_new(42) }
-    let hv = unsafe { w8_oh_get(h as Ptr[OpaqueHandle]) }
+    let hv = unsafe { w8_oh_get(h.as(Ptr[OpaqueHandle])) }
     unsafe { w8_oh_free(h) }
 
     var total Int = hv
@@ -463,26 +463,26 @@ import std.mem as mem
 pub fn main() Int {
     // 1. 64-byte stack array written through `MutPtr.of(buf)` + `MutSpan[UInt8]` (> 8 bytes)
     var guard_a Int = 1122334455
-    var buf [UInt8; 64] = [0 as UInt8; 64]
+    var buf [UInt8; 64] = [0.as(UInt8); 64]
     var guard_b Int = 6677889900
-    let p = unsafe { MutPtr.of(buf) as MutPtr[UInt8] }
+    let p = unsafe { MutPtr.of(buf).as(MutPtr[UInt8]) }
     var sp = unsafe { mem.MutSpan[UInt8].from_raw(p, 64) }
     var i Int = 0
     while i < 64 {
-        let ep = (sp.as_mut_ptr() as Int + i) as MutPtr[UInt8]
-        unsafe { ep.write(((i * 7 + 13) & 255) as UInt8) }
+        let ep = (sp.as_mut_ptr().as!(Int) + i).as(MutPtr[UInt8])
+        unsafe { ep.write(((i * 7 + 13) & 255).as!(UInt8)) }
         i = i + 1
     }
     if guard_a != 1122334455 || guard_b != 6677889900 {
         return 10
     }
-    let ro = unsafe { mem.Span[UInt8].from_raw(Ptr.of(buf) as Ptr[UInt8], 64) }
+    let ro = unsafe { mem.Span[UInt8].from_raw(Ptr.of(buf).as(Ptr[UInt8]), 64) }
     if ro.len != 64 || sp.len != 64 {
         return 11
     }
     var j Int = 0
     while j < 64 {
-        let want = ((j * 7 + 13) & 255) as UInt8
+        let want = ((j * 7 + 13) & 255).as!(UInt8)
         if buf[j] != want || ro.get_byte(j) != want || sp.get_byte(j) != want {
             return 12
         }
@@ -493,10 +493,10 @@ pub fn main() Int {
     var guard_c Int = 99887766
     var ints [Int; 16] = [0; 16]
     var guard_d Int = 55443322
-    let ip = unsafe { MutPtr.of(ints) as MutPtr[Int] }
+    let ip = unsafe { MutPtr.of(ints).as(MutPtr[Int]) }
     var k Int = 0
     while k < 16 {
-        let ep = (ip as Int + k * 8) as MutPtr[Int]
+        let ep = (ip.as!(Int) + k * 8).as(MutPtr[Int])
         unsafe { ep.write(k * 1000 + 7) }
         k = k + 1
     }
@@ -512,14 +512,14 @@ pub fn main() Int {
     }
 
     // 3. 4 KiB stack I/O buffer `[UInt8; 4096]` written at head, middle, and tail via `MutPtr.of`
-    var big [UInt8; 4096] = [0 as UInt8; 4096]
-    let bp = unsafe { MutPtr.of(big) as MutPtr[UInt8] }
+    var big [UInt8; 4096] = [0.as(UInt8); 4096]
+    let bp = unsafe { MutPtr.of(big).as(MutPtr[UInt8]) }
     unsafe {
-        bp.write(0xAA as UInt8)
-        ((bp as Int + 2048) as MutPtr[UInt8]).write(0xBB as UInt8)
-        ((bp as Int + 4095) as MutPtr[UInt8]).write(0xCC as UInt8)
+        bp.write(0xAA.as(UInt8))
+        ((bp.as!(Int) + 2048).as(MutPtr[UInt8])).write(0xBB.as(UInt8))
+        ((bp.as!(Int) + 4095).as(MutPtr[UInt8])).write(0xCC.as(UInt8))
     }
-    if big[0] != 0xAA as UInt8 || big[2048] != 0xBB as UInt8 || big[4095] != 0xCC as UInt8 {
+    if big[0] != 0xAA.as(UInt8) || big[2048] != 0xBB.as(UInt8) || big[4095] != 0xCC.as(UInt8) {
         return 30
     }
     0
@@ -610,7 +610,7 @@ impl Wallet {
         let p = dst.as_mut_ptr()
         var i Int = 0
         while i < n {
-            unsafe { ((p as Int + i) as MutPtr[UInt8]).write(byte) }
+            unsafe { ((p.as!(Int) + i).as(MutPtr[UInt8])).write(byte) }
             i = i + 1
         }
         n
@@ -694,10 +694,10 @@ pub fn main() Int {
     }
 
     // 3. Concrete impl method taking `(inout self, inout dst MutSpan[UInt8])` backed by stack array
-    var raw [UInt8; 32] = [0 as UInt8; 32]
-    var sp = unsafe { mem.MutSpan[UInt8].from_raw(MutPtr.of(raw) as MutPtr[UInt8], 32) }
-    let wrote = a.fill_span(sp, 0x5A as UInt8)
-    if wrote != 32 || sp.len != 32 || a.bal != 62 || raw[0] != 0x5A as UInt8 || raw[31] != 0x5A as UInt8 {
+    var raw [UInt8; 32] = [0.as(UInt8); 32]
+    var sp = unsafe { mem.MutSpan[UInt8].from_raw(MutPtr.of(raw).as(MutPtr[UInt8]), 32) }
+    let wrote = a.fill_span(sp, 0x5A.as(UInt8))
+    if wrote != 32 || sp.len != 32 || a.bal != 62 || raw[0] != 0x5A.as(UInt8) || raw[31] != 0x5A.as(UInt8) {
         return 5
     }
 
@@ -708,8 +708,8 @@ pub fn main() Int {
     if d1 != 65 || target.bal != 65 || target.id != 77 {
         return 6
     }
-    let d2 = dt.fill_into(sp, 0xA5 as UInt8)
-    if d2 != 32 || sp.len != 32 || raw[0] != 0xA5 as UInt8 {
+    let d2 = dt.fill_into(sp, 0xA5.as(UInt8))
+    if d2 != 32 || sp.len != 32 || raw[0] != 0xA5.as(UInt8) {
         return 7
     }
     // dt.bal is now 200 - 25 + 10 = 185; add_to adds 5 -> 190
@@ -838,7 +838,7 @@ pub fn main() Int {
         ShiftKind.Lsl => 200
         ShiftKind.Lsr => 300
     }
-    if sk_code != 100 || (ShiftKind.Lsl as Int) != 1 {
+    if sk_code != 100 || (ShiftKind.Lsl.as!(Int)) != 1 {
         return 4
     }
 

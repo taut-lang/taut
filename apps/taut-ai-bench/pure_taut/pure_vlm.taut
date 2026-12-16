@@ -368,7 +368,7 @@ pub fn pure_vlm_load(model_dir Text, use_mha Bool) Result[PureVlmModel, Text] {
         return Err("Failed to mmap FP16 safetensors: " ++ st_path)
     }
     let hdr_prefix = gpu_mmap_read_bytes(mmap_buf, 0, 8)
-    let hlen = hdr_prefix.read_u64_le(0) as Int
+    let hlen = hdr_prefix.read_u64_le(0).as(Int)
     let hdr_all = gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     let st_idx = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
@@ -541,11 +541,11 @@ pub fn pure_vlm_generate(
         return Err("Prompt + max_new_tokens exceeds VLM_MAX_CTX")
     }
     var img_start = -1
-    var pids_i32 List[Int32] = List.filled(n_prompt, 0 as Int32)
+    var pids_i32 List[Int32] = List.filled(n_prompt, 0.as(Int32))
     var pi = 0
     while pi < n_prompt {
         let tid = prompt_tokens[pi]
-        pids_i32[pi] = tid as Int32
+        pids_i32[pi] = tid.as!(Int32)
         if tid == vlm_io.VLM_IMAGE_TOK_ID && img_start < 0 {
             img_start = pi
         }
@@ -645,7 +645,7 @@ pub fn pure_vlm_generate(
     }
 
     let tok0_v = gpu_buf_read_i32(m.ctx.b_tok, 0, 1)
-    var next_tok = tok0_v[0] as Int
+    var next_tok = tok0_v[0].as(Int)
     var gen_tokens List[Int] = [next_tok]
 
     // 5. Stage 3: Greedy Autoregressive Decode Loop (GPU-pipelined 8-step mini-batch CommandBuffers!)
@@ -685,7 +685,7 @@ pub fn pure_vlm_generate(
         let last_v = gpu_buf_read_i32(m.ctx.b_tok, 0, 1)
         var ci = 0
         while ci < chunk {
-            let tid = if ci + 1 < chunk { hist_v[ci + 1] as Int } else { last_v[0] as Int }
+            let tid = if ci + 1 < chunk { hist_v[ci + 1].as(Int) } else { last_v[0].as(Int) }
             gen_tokens = push(gen_tokens, tid)
             next_tok = tid
             pos += 1
@@ -706,7 +706,7 @@ pub fn pure_vlm_generate(
     let decode_ms = t_end - t_pre1
     let n_dec_steps = len(gen_tokens) - 1
     let decode_tps = if decode_ms > 0.05 && n_dec_steps > 0 {
-        ((n_dec_steps as Float) * 1000.0) / decode_ms
+        ((n_dec_steps.as(Float)) * 1000.0) / decode_ms
     } else {
         0.0
     }

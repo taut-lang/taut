@@ -6,28 +6,9 @@
 //!   - Explicit extraction (`x.raw()`) preserving `where` refinement facts into L0/L1
 //!   - Explicit `@derive(Eq, Ord, Hash, Display, Json, Add, Sub)` authorization with automatic
 //!     L0/L1 refinement-closure verification for closed value-producing arithmetic (`Add` / `Sub`)
-//!   - Transitional `@distinct` compatibility: `W0452` on redundant `@distinct type`, fail-closed
-//!     `E0216` on contradictory `@distinct alias`.
+//!   - Retired `@distinct` attribute fails closed with `E0452` (`type` is nominal distinct by default).
 
 use super::*;
-
-/// Returns `true` if `attrs` carries an `@allow(...)` attribute suppressing `W0452`
-/// (`redundant_distinct`, `W0452`, `all`, or `warnings`).
-fn has_allow_redundant_distinct(attrs: &[Attr]) -> bool {
-    attrs.iter().any(|a| {
-        a.name == "allow"
-            && a.args.iter().any(|arg| {
-                let name = match &arg.value.kind {
-                    ExprKind::Ident(s) | ExprKind::Str(s) => Some(s.as_str()),
-                    _ => None,
-                };
-                matches!(
-                    name,
-                    Some("redundant_distinct" | "W0452" | "w0452" | "all" | "warnings")
-                )
-            })
-    })
-}
 
 const DISTINCT_ALLOWED_DERIVES: &[&str] = &[
     "Eq",
@@ -301,43 +282,26 @@ impl CheckerCtx {
     }
 
     /// Validates nominal `type` vs transparent `alias` declaration rules:
-    /// - Rejects contradictory `@distinct alias` with `E0216`;
-    /// - Emits non-fatal transitional warning `W0452` for redundant `@distinct type` (suppressible via `@allow(redundant_distinct)`);
+    /// - Rejects retired `@distinct` with fail-closed `E0452`;
     /// - Checks `@derive(...)` allow-list & L0/L1 closure proofs for `@derive(Add)` / `@derive(Sub)` when a `where` refinement is present.
     pub(super) fn check_distinct_type_alias_decl(&mut self, ta: &TypeAliasDecl) {
-        if !ta.is_distinct {
-            if let Some(da) = ta.attrs.iter().find(|a| a.name == "distinct") {
-                self.acc.diagnostics.push(Diagnostic {
-                    code: "E0216".into(),
-                    message: format!(
-                        "cannot apply `@distinct` to transparent `alias {}`: `alias` declares a transparent alias; use `type` for a nominal distinct type",
-                        ta.name
-                    ),
-                    span: da.span,
-                    notes: vec![format!(
-                        "write `type {} = ...` for a nominal distinct type, or remove `@distinct` to keep a transparent `alias`",
-                        ta.name
-                    )],
-                    counterexample: BTreeMap::new(),
-                });
-            }
-            return;
-        }
-        if let Some(da) = ta.attrs.iter().find(|a| a.name == "distinct")
-            && !has_allow_redundant_distinct(&ta.attrs)
-        {
-            self.acc.warnings.push(Diagnostic {
-                code: "W0452".into(),
+        if let Some(da) = ta.attrs.iter().find(|a| a.name == "distinct") {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0452".into(),
                 message: format!(
-                    "redundant `@distinct` on `type {}`: `type` declarations are nominal distinct by default; remove `@distinct` or use `alias` for a transparent alias",
+                    "`@distinct` on `{}` has been retired (`D-54`): `type` declarations are nominal distinct by default; remove `@distinct` or use `alias` for a transparent alias",
                     ta.name
                 ),
                 span: da.span,
-                notes: vec![
-                    "remove `@distinct` (nominal distinct is now the default for `type`), use `alias` for a transparent alias, or silence with `@allow(redundant_distinct)`".into(),
-                ],
+                notes: vec![format!(
+                    "write `type {} = ...` for a nominal distinct type or `alias {} = ...` for a transparent alias",
+                    ta.name, ta.name
+                )],
                 counterexample: BTreeMap::new(),
             });
+        }
+        if !ta.is_distinct {
+            return;
         }
         let repr_base = self.resolve_repr_type(&ta.base);
         let repr_scalar = match &repr_base {

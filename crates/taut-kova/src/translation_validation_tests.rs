@@ -31,11 +31,11 @@ fn float_ne_nan(x Float, y Float) Bool {
     x != y
 }
 fn float_to_u64(x Float) UInt64 {
-    x as UInt64
+    x.as!(UInt64)
 }
 fn narrow_casts(x Int) Int {
-    let a = (x as Int8) as Int
-    let b = (x as UInt16) as Int
+    let a = (x.as!(Int8)).as!(Int)
+    let b = (x.as!(UInt16)).as!(Int)
     a + b
 }
 fn sum_unbounded(n Int) Int {
@@ -105,23 +105,23 @@ fn sum_unbounded(n Int) Int {
 fn kova_kir_tv_narrow_integer_ops_and_casts_positive_and_fault_injection() {
     let src = r#"
 fn narrow_i8_u8(a Int8, b UInt8) Int {
-    let w1 = a.wrapping_add(10i8) as Int
-    let w2 = b.wrapping_add(200u8) as Int
-    let n1 = (~b) as Int
+    let w1 = a.wrapping_add(10i8).as!(Int)
+    let w2 = b.wrapping_add(200u8).as!(Int)
+    let n1 = (~b).as!(Int)
     w1 + w2 + n1
 }
 fn narrow_i16_u16_widen_narrow(x Int, y Int16, z UInt16) Int {
-    let s16 = (x as Int16) as Int
-    let u16v = (x as UInt16) as Int
-    let sh = (z << 3u16) as Int
-    let w = y.wrapping_sub(5i16) as Int
+    let s16 = (x.as!(Int16)).as!(Int)
+    let u16v = (x.as!(UInt16)).as!(Int)
+    let sh = (z << 3u16).as!(Int)
+    let w = y.wrapping_sub(5i16).as!(Int)
     s16 + u16v + sh + w
 }
 fn narrow_i32_u32_ops(a Int32, b UInt32) Int {
-    let m = a.wrapping_mul(3i32) as Int
-    let s = (b >> 4u32) as Int
-    let n = (b.wrapping_add(7u32)) as Int
-    let c = ((m + n) as Int32) as Int
+    let m = a.wrapping_mul(3i32).as!(Int)
+    let s = (b >> 4u32).as!(Int)
+    let n = (b.wrapping_add(7u32)).as!(Int)
+    let c = ((m + n).as!(Int32)).as!(Int)
     c + s
 }
 "#;
@@ -195,10 +195,10 @@ fn f64_bitcast_roundtrip(x Float) Float {
     f64_from_bits(flipped)
 }
 fn f32_bitcast_to_u32(x Float) Int {
-    f32_to_bits(x as Float32) as Int
+    f32_to_bits(x.as!(Float32)).as!(Int)
 }
 fn f32_from_bits_and_scale(b Int) Float {
-    let v = f32_from_bits(b as UInt32) as Float
+    let v = f32_from_bits(b.as!(UInt32)).as(Float)
     (v + 1.5) * 2.0
 }
 "#;
@@ -262,9 +262,9 @@ fn f32_from_bits_and_scale(b Int) Float {
 fn kova_kir_tv_bytes_read_le_align1_microkernels_positive_and_fault_injection() {
     let src = r#"
 fn read_all_le(b Bytes, off Int) Int {
-    let a = b.read_u16_le(off) as Int
-    let c = b.read_u32_le(off) as Int
-    let d = b.read_u64_le(off) as Int
+    let a = b.read_u16_le(off).as!(Int)
+    let c = b.read_u32_le(off).as!(Int)
+    let d = b.read_u64_le(off).as!(Int)
     a + c + d
 }
 "#;
@@ -523,18 +523,18 @@ fn sat_u64_sub_only(a UInt64, b UInt64) UInt64 {
     a.saturating_sub(b)
 }
 fn sat_i8_u8(a Int8, b Int8, x UInt8, y UInt8) Int {
-    let s1 = a.saturating_add(b).saturating_sub(b).saturating_mul(a) as Int
-    let s2 = x.saturating_add(y).saturating_sub(y).saturating_mul(x) as Int
+    let s1 = a.saturating_add(b).saturating_sub(b).saturating_mul(a).as!(Int)
+    let s2 = x.saturating_add(y).saturating_sub(y).saturating_mul(x).as!(Int)
     s1.wrapping_add(s2)
 }
 fn sat_i16_u16(a Int16, b Int16, x UInt16, y UInt16) Int {
-    let s1 = a.saturating_add(b).saturating_sub(b).saturating_mul(a) as Int
-    let s2 = x.saturating_add(y).saturating_sub(y).saturating_mul(x) as Int
+    let s1 = a.saturating_add(b).saturating_sub(b).saturating_mul(a).as!(Int)
+    let s2 = x.saturating_add(y).saturating_sub(y).saturating_mul(x).as!(Int)
     s1.wrapping_add(s2)
 }
 fn sat_i32_u32(a Int32, b Int32, x UInt32, y UInt32) Int {
-    let s1 = a.saturating_add(b).saturating_sub(b).saturating_mul(a) as Int
-    let s2 = x.saturating_add(y).saturating_sub(y).saturating_mul(x) as Int
+    let s1 = a.saturating_add(b).saturating_sub(b).saturating_mul(a).as!(Int)
+    let s2 = x.saturating_add(y).saturating_sub(y).saturating_mul(x).as!(Int)
     s1.wrapping_add(s2)
 }
 "#;
@@ -681,7 +681,7 @@ fn rotr_u64(x UInt64, k Int) UInt64 { x.rotr(k) }
 fn kova_kir_tv_checked_narrowing_cast_trap_positive_and_dropped_trap_fault_injection() {
     let src = r#"
 pub pure fn checked_to_u16(x Int) Int {
-    (x as UInt16) as Int
+    (x.as!(UInt16)).as!(Int)
 }
 "#;
     let (mir, kir_text) = emit_sample_kir(src);

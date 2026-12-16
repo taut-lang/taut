@@ -89,8 +89,8 @@ fn run_nested_zero_cow(inout inst Inst, inout p Pair) Int {
     inst.memories[0].data.write_u32_le(4, 0x55667788u32)
     bump_first(inst.memories[0].data)
     let taken = mem.take(inst.memories[0].data, Bytes.new(0))
-    let w0 = taken.read_u32_le(0) as Int
-    let w1 = taken.read_u32_le(4) as Int
+    let w0 = taken.read_u32_le(0).as!(Int)
+    let w1 = taken.read_u32_le(4).as!(Int)
     inst.memories[0].data = taken
     mem.swap(p.left, p.right)
     let cows = mem.cow_count()

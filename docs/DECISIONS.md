@@ -76,7 +76,7 @@
   - `x.as(T)` MUST be statically proved lossless/in-range (`infallible_casts` `ProofSet`) or inside `wrapping { ... }` (for two's-complement integer casts), failing closed with `E0413` otherwise (0 runtime traps);
   - `x.as!(T)` traps deterministically at runtime unless statically proved safe (failing closed with `E0622` inside `@verify.checkfree`), never performing silent two's-complement bit truncation;
   - `x.as?(T) -> Option[T]` performs zero-allocation fallible conversion across fixed-width integer/float targets, transparent `alias ... where` refinements, and nominal `type` declarations;
-  - `x.wrapping_as(T)` performs explicit two's-complement integer bit-truncation/sign-reinterpretation with zero traps (strictly integer-to-integer only; float source/target rejected with `E0413`); legacy infix `x as T` / `x as? T` remain temporarily accepted with `W0454`.
+  - `x.wrapping_as(T)` performs explicit two's-complement integer bit-truncation/sign-reinterpretation with zero traps (strictly integer-to-integer only; float source/target rejected with `E0413`); legacy infix `x as T` / `x as? T` are retired and fail closed at parse time with `E0454`.
 - Redundant runtime `if` conditions implied (always `true`) or contradicted (always `false`) purely by a variable's nominal `type ... where` or transparent `alias ... where` refinement invariant fold away at MIR/codegen with zero runtime cost by default; opt-in Warning **`W0451`** is enabled via `taut check --warn-redundant-checks` (non-fatal, exit `0`, default OFF, suppressible via `@allow(redundant_check)`), while remaining silent for conditions implied only by `requires`, generics, `comptime`, `unsafe`, `@ffi.export`, `extern "C"`, `ghost`/`assert`, `@verify.model_check`, and `@test`.
 - `UInt64` division (`/`), modulo (`%`), and right shift (`>>`) execute with native unsigned 64-bit semantics across all backends including `taut-mir::eval`.
 - Specification and `ghost` contexts reason over exact unbounded mathematical integers ($\mathbb{Z}$); runtime fixed-width integer bounds are enforced independently at runtime boundaries.
@@ -656,7 +656,7 @@
 - **Zero-Keyword Syntax & Phantom Generics (`crates/taut-syntax/src/{ast,parser/items,fmt,comptime}.rs`)**:
   - `type Name[T...] = Base [where ...]` declares a **nominal distinct type by default** (`TypeAliasDecl { is_distinct: true, .. }`), adding zero new lexer keywords (`D-01`) and supporting both concrete types (`pub type UserId = Int where self > 0`, `pub type GoMutexPtr = MutPtr[UInt8]`) and phantom generics (`pub type Id[T] = Int32 where self >= 0`).
   - Contextual `alias Name[T...] = Target [where ...]` (parsed strictly at item position before `<Ident>` + `=`/`[`, remaining a legal ordinary identifier everywhere else) declares a **transparent type or refinement alias** (`TypeAliasDecl { is_distinct: false, .. }`, e.g., `pub alias NonNegative = Int where self >= 0`).
-  - Transitional `@distinct` compatibility: `@distinct type Name = ...` remains accepted as nominal distinct with non-fatal warning **`W0452`** (suppressible via `@allow(redundant_distinct)`); `@distinct alias Name = ...` fails closed with **`E0216`**.
+  - Retired `@distinct` attribute: `@distinct` on `type` or `alias` fails closed at parse time with **`E0452`** (`type` is nominal distinct by default; `alias` declares transparent aliases).
   - `pub const` sentinels (`pub const NO_BLOCK BlockId = BlockId.from(-1)`) evaluate at compile time and participate directly in `match` patterns.
 - **Default Zero Implicit Inheritance & Explicit Sound Boundary (`crates/taut-verify/src/checker/distinct.rs`)**:
   - A nominal `type` is strictly isolated: it NEVER implicitly converts to or from `Base`, another nominal `type`, or a different phantom instantiation (`Id[Expr]` vs `Id[Stmt]`).
@@ -844,14 +844,14 @@
   - Aggregated inherent methods enforce full signature parity (`E0502`), effect parity (`E0503`), `D-61` Liskov contract subsumption (`E0504`), and `@verify.requires_gate` Liskov contravariance (`E0504`).
   - `VerifiedHir.trait_impl_method_targets` records the canonical inherent symbol and definition span so generics, `dyn XTrait` vtables, `Drop`, `From`, MIR/LLVM/Kova/JIT backends, and LSP resolve directly to the inherent symbol with zero duplicate symbol emissions. `taut fmt` formats empty `impl XTrait for Type {}` on one line.
 - **Chained Postfix `expr.await`**:
-  - Postfix `.await` (`ExprKind::Await`) is the canonical await syntax (`fetch(id).await?.as?(UInt16).match { ... }`).
-  - Legacy prefix `await expr` remains temporarily accepted with non-fatal warning **`W0453`** (suppressible via `@allow(legacy_await)` / `@allow(W0453)`). `taut fmt` normalizes prefix `await expr` to `expr.await`.
+  - Postfix `.await` (`ExprKind::Await`) is the sole canonical await syntax (`fetch(id).await?.as?(UInt16).match { ... }`).
+  - Legacy prefix `await expr` is retired and fails closed at parse time with **`E0453`**.
 - **Chained Cast Quartet (`x.as(T)` / `x.as?(T)` / `x.as!(T)` / `x.wrapping_as(T)`)**:
   - `x.as(T)` (`CastMode::Proved`): statically proved lossless/in-range conversion (lossless widening, total `Int -> Float`, L0/L1-SMT range proof, constant exact literal, pointer/`dyn Trait`/FFI/bitfield cast, or inside `wrapping { ... }`); unproved narrowing, sign-changing, or lossy numeric casts fail at compile time with **`E0413`**; 0 runtime traps.
-  - `x.as?(T)` (`ExprKind::TryCast { returns_option: true }`): zero-heap-allocation fallible cast returning `Option[T]` (`Some`/`None`), trap-free and permitted under `@verify.checkfree`.
+  - `x.as?(T)` (`ExprKind::TryCast`): zero-heap-allocation fallible cast returning `Option[T]` (`Some`/`None`), trap-free and permitted under `@verify.checkfree`.
   - `x.as!(T)` (`CastMode::CheckedTrap`): explicit runtime-checked cast returning `T`; trap elided when statically proved safe; rejected under `@verify.checkfree` (**`E0622`**) unless proved trap-free.
   - `x.wrapping_as(T)` (`CastMode::Wrapping`): strictly two's-complement integer-to-integer bit-truncation / sign-reinterpretation (equivalent to `wrapping { x.as(T) }` on integers); 0 runtime traps; permitted under `@verify.checkfree`; rejects floating-point source or target types (`E0413`) and refined-alias targets (`E0205`).
-  - Legacy infix `x as T` (`CastMode::LegacyInfix`) and `x as? T` (`Result[T, Text]`) remain temporarily accepted with non-fatal warning **`W0454`** (suppressible via `@allow(legacy_cast)` / `@allow(W0454)`).
+  - Legacy infix `x as T` and `x as? T` are retired and fail closed at parse time with **`E0454`** (`CastMode::LegacyInfix` and `Result`-returning `TryCast` are removed; `VERIFY_CACHE_VERSION = v77`, `FN_VERIFY_CACHE_VERSION = v67`).
 - **Postfix `match` Dual Forms (`x.match(Pat)` & `x.match { ... }`)**:
   - `x.match(Pat)` (`ExprKind::MatchPred`): pure `Bool` pattern predicate supporting OR-patterns, ranges/`ConstRange`, wildcards `_`, literals, unit enum variants, named immutable `const`s, nested enum/record/tuple patterns (`status: 200..=299` or `status = 200..=299`). Fresh variable bindings inside `.match(...)` fail closed with **`E0306`**. Inspects local `@linear` values without moving them and desugars 1:1 to `match x { Pat => true, _ => false }` across L0/L1-SMT, MIR, and all backends.
   - `x.match { arms... }`: chained multi-arm match producing `ExprKind::Match` (works inside `no_struct_lit`). Prefix `match x { ... }` remains first-class and non-deprecated.
@@ -859,4 +859,21 @@
   - Works on both syntactic type expressions (`PyObjectHdr.type.size`, `List[Int].type.name`, `T.type.align`, `PyObjectHdr.type.offset_of(ob_type)`) and value/place expressions (`hdr.type.size`, `buf[0].type.align`, `x.type.name`, `hdr.type.offset_of(ob_type)`).
   - Evaluates strictly at compile time (0 runtime bytes, 0 RTTI, operand never executed at runtime, never moves/consumes `@linear` operands) and rejects impure / side-effecting calls inside `expr.type.*` with **`E0610`**.
   - Runtime, `const`, `requires`/`ensures`, and `--export-lean4` expose `.size` (alias `.size_bytes`), `.align` (alias `.align_bytes`), `.name`, and `.offset_of(field)` (bare ident or string; unknown field fails closed with **`E0206`**); bare runtime `T.type` fails closed with **`E0206`**.
-  - `comptime` / `comptime if` / `@derive_impl` / `@comptime.check` expose full `TypeInfo` fields plus compile-time canonical type equality (`T.type == Float32`, `x.type == Float32`, `T.type != U.type`). Existing `comptime size_of[T]()` / `align_of[T]()` / `offset_of[T, field]()` / `type_name[T]()` / `type_info[T]()` remain backwards-compatible.
+  - `comptime` / `comptime if` / `@derive_impl` / `@comptime.check` expose full `TypeInfo` fields plus compile-time canonical type equality (`T.type == Float32`, `x.type == Float32`, `T.type != U.type`). Procedural `size_of[T]()`, `align_of[T]()`, `offset_of[T, field]()` / `offset_of(T, "field")`, and `type_name[T]()` remain temporarily accepted with non-fatal deprecation warning **`W0455`** (suppressible via `@allow(legacy_type_info)` / `@allow(W0455)`).
+
+### D-77 · Ecosystem Idiomatic Style Governance (`S001`–`S041`) & Legacy Syntax Retirement
+- **Fail-Closed Legacy Syntax Retirement (`E0452`–`E0454`) & Transitional `W0455`**:
+  - `@distinct` (`E0452`), prefix `await expr` (`E0453`), and infix `x as T` / `x as? T` (`E0454`) are retired hard parse errors; dual transitional parser, formatter, verifier, and lowering code paths are deleted.
+  - Procedural `size_of`, `align_of`, `offset_of`, and `type_name` emit transitional warning **`W0455`** directing callers to `T.type.{size, align, name, offset_of(field)}` (suppressible via `@allow(legacy_type_info)`).
+- **Normative Style Catalog (`S001`–`S041`, Enforced by Pure-Taut `taut-kit/tools/lint_style`)**:
+  - **`S001` (`literal-cast`)**: Prefer suffixed numeric literals (`8u64`, `0xFFu8`, `1.5f32`) over `<lit>.as(T)` [auto-fix].
+  - **`S003` (`prefer-wrapping-as`)**: Prefer `<expr>.wrapping_as(T)` over single-expression `wrapping { <expr>.as(T) }` [auto-fix].
+  - **`S004` (`no-legacy-syntax`)**: Disallow retired `@distinct`, infix `as`/`as?`, prefix `await`, and deprecated procedural `size_of`/`align_of`/`offset_of`/`type_name` [partial auto-fix].
+  - **`S010` (`prefer-coalesce`)**: Prefer `<e> ?? <default>` over simple 2-arm `match <e> { Some(v) => v, None => <default> }` [auto-fix].
+  - **`S011` (`prefer-postfix-match`)**: Prefer `x.match(A | B | C)` over `>= 3` chained `==` comparisons on the same receiver.
+  - **`S012` (`prefer-try-propagate`)**: Prefer `<e>?` over simple `match <e> { Ok(v) => v, Err(e) => return Err(e) }`.
+  - **`S020` (`no-oop-procedural-mirror`, Error)**: Disallow procedural constructors/methods duplicating package `impl Type` blocks (`D-02` / `H13`).
+  - **`S040` (`no-redundant-invariant-check`)**: Compiler-delegated via `taut check --warn-redundant-checks` (`W0451`).
+  - **`S041` (`no-legacy-strict-overflow-flag`, Error)**: Disallow retired `--strict-overflow`, retired `mutate x { ... }` (`D-65`), and deprecated `@verify.induct`.
+- **Standard Library File Modularity (`std/encoding/json/`)**:
+  - Cohesive `std/` packages split across sibling Go-style directory files (`<= 1,000` LOC per file, e.g. `std/encoding/json/{value,stringify,parser,derive_helpers,derive,codec}.taut`) while preserving 100% exact `D-70` `api/taut*.txt` symbol and Liskov contract parity.

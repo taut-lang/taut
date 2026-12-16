@@ -10,6 +10,6 @@ pub pure fn safe_shift_u32(val UInt32, sh UInt32) UInt32
 }
 
 pub fn main() Int {
-    assert (safe_shift_u32(13 as UInt32, 4 as UInt32) as Int) == 13
+    assert (safe_shift_u32(13.as(UInt32), 4.as(UInt32)).as(Int)) == 13
     0
 }

@@ -113,7 +113,7 @@ pub pure fn f() Int8 {
     let a Int8 = 3
     1 + ((1 + 1) + a)
 }
-pub pure fn compute() Int { f() as Int }
+pub pure fn compute() Int { f().as!(Int) }
 "#,
             6,
             0,
@@ -226,7 +226,7 @@ fn evolve_round14_jit_aot_verifier_parity_for_u64_pat_result_any_bitwise_arm_and
             "u64_match_neg1",
             r#"
 pub pure fn compute() Int {
-    let a = wrapping { (-1) as UInt64 }
+    let a = wrapping { (-1).as!(UInt64) }
     match a { -1 => 7  _ => 0 }
 }
 "#,
@@ -238,7 +238,7 @@ pub pure fn compute() Int {
             "u8_match_neg1_no_match",
             r#"
 pub pure fn compute() Int {
-    let a = wrapping { (-1) as UInt8 }
+    let a = wrapping { (-1).as!(UInt8) }
     match a { -1 => 7  _ => 0 }
 }
 "#,
@@ -497,7 +497,7 @@ pub pure fn pick(t Result[Int, Int64], p Option[Int]) Int {
     if y.eq(y) { 7 } else { 0 }
 }
 pub pure fn compute() Int {
-    let t Result[Int, Int64] = Err(5 as Int64)
+    let t Result[Int, Int64] = Err(5.as(Int64))
     pick(t, None)
 }
 "#,
@@ -619,7 +619,7 @@ pub pure fn pick(t Result[Int, (Int64, Int)], p Option[Int]) Int {
     if y.0.eq(y.0) { 7 } else { 0 }
 }
 pub pure fn compute() Int {
-    let t Result[Int, (Int64, Int)] = Err((5 as Int64, 6))
+    let t Result[Int, (Int64, Int)] = Err((5.as(Int64), 6))
     pick(t, None)
 }
 "#,
@@ -633,7 +633,7 @@ trait Eq { fn eq(self, other Self) Bool }
 impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn pick(t Result[Int, Int64], p Option[Int]) Int {
-    let b Int64 = 3 as Int64
+    let b Int64 = 3.as(Int64)
     let c Int = 1
     let q = if false { Ok(1) } else { t }
     let z = match q {
@@ -649,7 +649,7 @@ pub pure fn pick(t Result[Int, Int64], p Option[Int]) Int {
     if z.eq(z) { 7 } else { 0 }
 }
 pub pure fn compute() Int {
-    let t Result[Int, Int64] = Err(5 as Int64)
+    let t Result[Int, Int64] = Err(5.as(Int64))
     pick(t, None)
 }
 "#,
@@ -664,7 +664,7 @@ impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn Some(x Int) Option[Int64] { None }
 pub pure fn compute() Int {
-    let b Int64 = 1 as Int64
+    let b Int64 = 1.as(Int64)
     let p = Some(7)
     let y = match p {
         Some(v) => v
@@ -684,7 +684,7 @@ impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn Ok(x Int) Result[Int64, Int] { Err(0) }
 pub pure fn compute() Int {
-    let b Int64 = 1 as Int64
+    let b Int64 = 1.as(Int64)
     let p = Ok(7)
     let y = match p {
         Ok(v) => v
@@ -704,7 +704,7 @@ impl Eq for Int { pure fn eq(self, other Int) Bool { false } }
 impl Eq for Int64 { pure fn eq(self, other Int64) Bool { true } }
 pub pure fn Err(x Int) Result[Int, Int64] { Ok(0) }
 pub pure fn compute() Int {
-    let b Int64 = 1 as Int64
+    let b Int64 = 1.as(Int64)
     let p = Err(7)
     let y = match p {
         Err(v) => v
@@ -763,9 +763,9 @@ pub pure fn compute() Int {
         assert_verifier_and_mir_parity(shared_defs, *expected, *wrong, label);
     }
 
-    // Negative parity: dead arm `None() as Int` (E0201) and annotated `let` with `Option.None()` (E0207).
+    // Negative parity: dead arm `None().as(Int)` (E0201) and annotated `let` with `Option.None()` (E0207).
     for (label, expected_code, dead_arm) in [
-        ("dead_arm_cast_none_call", "E0201", "None() as Int"),
+        ("dead_arm_cast_none_call", "E0201", "None().as(Int)"),
         (
             "dead_arm_annotated_let_option_none",
             "E0207",
@@ -828,7 +828,10 @@ record RetryPolicy {
 }
 
 pure fn retry_policy(raw Int) Result[RetryPolicy, Text] {
-    let n = (raw as? NonNegative[Int])?
+    let n = match raw.as?(NonNegative[Int]) {
+        Some(v) => v
+        None => return Err("negative retries")
+    }
     Ok(RetryPolicy { retries = n })
 }
 
@@ -1365,7 +1368,7 @@ pub fn main() Int {
     let arena_score = embedded_arena_and_q16_test()
     var raw = Bytes.filled(8, 0)
     let p = raw.as_ptr()
-    let mp = p as MutPtr[UInt8]
+    let mp = p.as(MutPtr[UInt8])
     var rhead types.NonNegative = 0
     var rtail types.NonNegative = 0
     let p1 = freestanding.ring_push_u8(mp, 8, rhead, rtail, 65)
@@ -1482,14 +1485,14 @@ pub fn main() Int {
 
     // 2^24 cancellation test: [2^24, 1, -2^24] · [1, 1, 1]
     // StrictFloat32 => 0.0, WideFloat64 => 1.0!
-    let va List[Float32] = [16777216.0 as Float32, 1.0 as Float32, -16777216.0 as Float32]
-    let vb List[Float32] = [1.0 as Float32, 1.0 as Float32, 1.0 as Float32]
+    let va List[Float32] = [16777216.0.as(Float32), 1.0.as(Float32), (-16777216.0).as!(Float32)]
+    let vb List[Float32] = [1.0.as(Float32), 1.0.as(Float32), 1.0.as(Float32)]
     let m32 = match numerics.matmul_f32_contract(va, vb, 1, 3, 1, StrictFloat32) {
-        Ok(v) => v[0] as Float
+        Ok(v) => v[0].as(Float)
         Err(_) => -99.0
     }
     let m64 = match numerics.matmul_f32_contract(va, vb, 1, 3, 1, WideFloat64) {
-        Ok(v) => v[0] as Float
+        Ok(v) => v[0].as(Float)
         Err(_) => -99.0
     }
     let empty_mean_err = match numerics.reduce_mean_f64([]) {
@@ -1676,11 +1679,11 @@ pub fn main() Int {
         match interop.dlpack_validate_zero_copy(unsync_dl, false, false) { Ok(_) => false, Err(_) => true } &&
         c_rem1 == 1 && !free1 && c_rem2 == 0 && free2
 
-    let st_raw = safetensors.safetensors_encode_f16(["w"], [[2]], [[1.5 as Float16, -2.5 as Float16]])
+    let st_raw = safetensors.safetensors_encode_f16(["w"], [[2]], [[1.5.as!(Float16), (-2.5).as!(Float16)]])
     let st_ok = match safetensors.safetensors_parse(st_raw) {
         Ok(sf) => len(sf.entries) == 1 && sf.entries[0].dtype == "F16" && len(sf.entries[0].shape) == 1 && sf.entries[0].shape[0] == 2 &&
             match safetensors.safetensors_get_f16(sf, "w") {
-                Ok(xs) => len(xs) == 2 && numerics.approx_eq_tol(xs[0] as Float, 1.5, 0.001, 0.0) && numerics.approx_eq_tol(xs[1] as Float, -2.5, 0.001, 0.0)
+                Ok(xs) => len(xs) == 2 && numerics.approx_eq_tol(xs[0].as(Float), 1.5, 0.001, 0.0) && numerics.approx_eq_tol(xs[1].as(Float), -2.5, 0.001, 0.0)
                 Err(_) => false
             }
         Err(_) => false

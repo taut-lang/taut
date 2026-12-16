@@ -586,8 +586,8 @@ impl LowerCtx {
             ExprKind::Cast { expr: inner, ty, mode } => {
                 return self.lower_cast_expr(inner, ty, *mode, var_types, ret_ty, sp, expr.id);
             }
-            ExprKind::TryCast { expr: inner, ty, returns_option } => {
-                return self.lower_try_cast_expr(inner, ty, *returns_option, var_types, ret_ty, sp, expr.id);
+            ExprKind::TryCast { expr: inner, ty } => {
+                return self.lower_try_cast_expr(inner, ty, var_types, ret_ty, sp, expr.id);
             }
             ExprKind::ArrayRepeat { value, len } => {
                 let exp_elem = match expected_ty.map(|t| self.resolve_alias(t)) {

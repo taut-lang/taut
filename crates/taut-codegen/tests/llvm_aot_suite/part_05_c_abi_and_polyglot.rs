@@ -65,17 +65,17 @@ pub fn main() Int {
 
     // 3. Compile-time shape-verified `@` operator on `Matrix[2, 3] @ Matrix[3, 2] -> Matrix[2, 2]`
     let a tensor.Matrix[2, 3] = tensor.tensor2d_from_data(2, 3, [
-        1.0 as Float32, 2.0 as Float32, 3.0 as Float32,
-        4.0 as Float32, 5.0 as Float32, 6.0 as Float32,
+        1.0.as(Float32), 2.0.as(Float32), 3.0.as(Float32),
+        4.0.as(Float32), 5.0.as(Float32), 6.0.as(Float32),
     ])
     let b tensor.Matrix[3, 2] = tensor.tensor2d_from_data(3, 2, [
-        7.0 as Float32, 8.0 as Float32,
-        9.0 as Float32, 10.0 as Float32,
-        11.0 as Float32, 12.0 as Float32,
+        7.0.as(Float32), 8.0.as(Float32),
+        9.0.as(Float32), 10.0.as(Float32),
+        11.0.as(Float32), 12.0.as(Float32),
     ])
     let c tensor.Matrix[2, 2] = verified_matmul(a, b)
-    assert ((c.data[0] as Float) as Int) == 58
-    assert ((c.data[3] as Float) as Int) == 154
+    assert ((c.data[0].as(Float)).as!(Int)) == 58
+    assert ((c.data[3].as(Float)).as!(Int)) == 154
 
     // 4. Pythonic OOP Transformer training (`nn.TransformerEncoderLayer`, `nn.Linear`, `nn.AdamW`, `loss.backward()`, `opt.step()`)
     let seq = nn.tensor(3, 4, [
@@ -883,10 +883,10 @@ pub fn run_pkt(n Int) Int {
     var acc = 0
     var i = 0
     while i < n {
-        h.ctrl = ((i & 255) as UInt16)
-        h.seq = ((i * 3) as UInt32)
-        h.len = (((i + 7) & 65535) as UInt16)
-        acc = acc + (h.ctrl as Int) + (h.seq as Int) + (h.len as Int)
+        h.ctrl = ((i & 255).as!(UInt16))
+        h.seq = ((i * 3).as!(UInt32))
+        h.len = (((i + 7) & 65535).as!(UInt16))
+        acc = acc + (h.ctrl.as!(Int)) + (h.seq.as!(Int)) + (h.len.as!(Int))
         i += 1
     }
     acc
@@ -1022,7 +1022,7 @@ pub fn simd_dot_check() Int {
     let a = simd_f64x4_new(1.5, 2.5, 3.5, 4.5)
     let b = simd_f64x4_new(2.0, 4.0, 6.0, 8.0)
     let d = simd_f64x4_dot(a, b)
-    (d * 10.0) as Int
+    (d * 10.0).as!(Int)
 }
 
 pub fn main() Int {
@@ -1795,14 +1795,14 @@ pub fn main() Int {
     pkt.push_u64_le(0x0102030405060708)
     pkt.push_u64_be(0x1112131415161718)
     assert pkt.len() == 28
-    assert (pkt.read_u16_le(0) as Int) == 0x1234
-    assert (pkt.read_u16_be(2) as Int) == 0x1234
-    assert (pkt.read_u32_le(4) as Int) == 0x11223344
-    assert (pkt.read_u32_be(8) as Int) == 0x55667788
-    assert (pkt.read_u64_le(12) as Int) == 0x0102030405060708
-    assert (pkt.read_u64_be(20) as Int) == 0x1112131415161718
+    assert (pkt.read_u16_le(0).as!(Int)) == 0x1234
+    assert (pkt.read_u16_be(2).as!(Int)) == 0x1234
+    assert (pkt.read_u32_le(4).as!(Int)) == 0x11223344
+    assert (pkt.read_u32_be(8).as!(Int)) == 0x55667788
+    assert (pkt.read_u64_le(12).as!(Int)) == 0x0102030405060708
+    assert (pkt.read_u64_be(20).as!(Int)) == 0x1112131415161718
     pkt.write_u32_be(8, 0xAABBCCDD)
-    assert (pkt.read_u32_be(8) as Int) == 0xAABBCCDD
+    assert (pkt.read_u32_be(8).as!(Int)) == 0xAABBCCDD
 
     // 3. Open-ended range slicing on Text, Bytes, List & non-pure call targets
     let s = "Hello, Taut!"
@@ -2199,30 +2199,30 @@ pub fn main() Int {
     var s16 = Align16 { a0 = 1.5, a1 = 2.5 }
     var s32 = Align32 { x = 7i64, y = 3.5 }
     var s64 = Align64 { tag = 11i64, val = 4.5 }
-    assert ((unsafe { MutPtr.of(s16) as Int }) & 15) == 0
-    assert ((unsafe { MutPtr.of(s32) as Int }) & 31) == 0
-    assert ((unsafe { MutPtr.of(s64) as Int }) & 63) == 0
+    assert ((unsafe { MutPtr.of(s16).as!(Int) }) & 15) == 0
+    assert ((unsafe { MutPtr.of(s32).as!(Int) }) & 31) == 0
+    assert ((unsafe { MutPtr.of(s64).as!(Int) }) & 63) == 0
     var h16 = mk16(10.0, 20.0)
     var h32 = mk32(30i64, 40.0)
     var h64 = mk64(50i64, 60.0)
-    assert ((unsafe { MutPtr.of(h16) as Int }) & 15) == 0
-    assert ((unsafe { MutPtr.of(h32) as Int }) & 31) == 0
-    assert ((unsafe { MutPtr.of(h64) as Int }) & 63) == 0
+    assert ((unsafe { MutPtr.of(h16).as!(Int) }) & 15) == 0
+    assert ((unsafe { MutPtr.of(h32).as!(Int) }) & 31) == 0
+    assert ((unsafe { MutPtr.of(h64).as!(Int) }) & 63) == 0
     let keep16 = h16
     let keep32 = h32
     let keep64 = h64
     h16.a0 = 99.0
     h32.x = 77i64
     h64.val = 88.0
-    assert ((unsafe { Ptr.of(keep16) as Int }) & 15) == 0 && keep16.a0 == 10.0 && h16.a0 == 99.0
-    assert ((unsafe { MutPtr.of(h16) as Int }) & 15) == 0
-    assert ((unsafe { Ptr.of(keep32) as Int }) & 31) == 0 && keep32.x == 30i64 && h32.x == 77i64
-    assert ((unsafe { MutPtr.of(h32) as Int }) & 31) == 0
-    assert ((unsafe { Ptr.of(keep64) as Int }) & 63) == 0 && keep64.val == 60.0 && h64.val == 88.0
-    assert ((unsafe { MutPtr.of(h64) as Int }) & 63) == 0
+    assert ((unsafe { Ptr.of(keep16).as!(Int) }) & 15) == 0 && keep16.a0 == 10.0 && h16.a0 == 99.0
+    assert ((unsafe { MutPtr.of(h16).as!(Int) }) & 15) == 0
+    assert ((unsafe { Ptr.of(keep32).as!(Int) }) & 31) == 0 && keep32.x == 30i64 && h32.x == 77i64
+    assert ((unsafe { MutPtr.of(h32).as!(Int) }) & 31) == 0
+    assert ((unsafe { Ptr.of(keep64).as!(Int) }) & 63) == 0 && keep64.val == 60.0 && h64.val == 88.0
+    assert ((unsafe { MutPtr.of(h64).as!(Int) }) & 63) == 0
     var arr [Align16; 2] = [Align16 { a0 = 1.0, a1 = 2.0 }, Align16 { a0 = 3.0, a1 = 4.0 }]
-    assert ((unsafe { MutPtr.of(arr) as Int }) & 15) == 0 && arr[1].a1 == 4.0
-    (h16.a0 + h64.val) as Int + (h32.x as Int)
+    assert ((unsafe { MutPtr.of(arr).as!(Int) }) & 15) == 0 && arr[1].a1 == 4.0
+    (h16.a0 + h64.val).as!(Int) + (h32.x.as!(Int))
 }
 "#;
     let prog = parse(src).expect("parse def59");

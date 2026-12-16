@@ -1845,8 +1845,8 @@ import std.verify
 pub pure fn bad_ext_u64_wrap_neg(x Int) Int
     ensures true
 {
-    let u = wrapping { x as UInt64 }
-    let y = wrapping { u as Int }
+    let u = wrapping { x.as!(UInt64) }
+    let y = wrapping { u.as!(Int) }
     -y
 }
 "#,

@@ -34,7 +34,7 @@ pub pure fn safe_i8(a Int8, b Int8) Int
     acc *= 2
     acc /= b
     let sh = (acc << 1) >> 1
-    sh as Int
+    sh.as!(Int)
 }
 
 pub pure fn safe_i16(a Int16, b Int16) Int
@@ -44,7 +44,7 @@ pub pure fn safe_i16(a Int16, b Int16) Int
     acc -= 2
     acc *= 3
     let sh = (acc << 2) >> 1
-    sh as Int
+    sh.as!(Int)
 }
 
 pub pure fn safe_i32(a Int32, b Int32) Int
@@ -53,7 +53,7 @@ pub pure fn safe_i32(a Int32, b Int32) Int
     var acc = a + b
     acc *= 4
     let sh = (acc << 2) >> 2
-    sh as Int
+    sh.as!(Int)
 }
 
 pub pure fn safe_i64(a Int, b Int) Int
@@ -72,7 +72,7 @@ pub pure fn safe_u8(a UInt8, b UInt8) Int
     acc += 5
     let hi UInt8 = 240
     let shr = hi >> 4
-    ((acc + shr) as Int)
+    ((acc + shr).as!(Int))
 }
 
 pub pure fn safe_u16(a UInt16, b UInt16) Int
@@ -82,7 +82,7 @@ pub pure fn safe_u16(a UInt16, b UInt16) Int
     acc *= 2
     let hi UInt16 = 60000
     let shr = hi >> 4
-    ((acc + shr) as Int)
+    ((acc + shr).as!(Int))
 }
 
 pub pure fn safe_u32(a UInt32, b UInt32) Int
@@ -92,7 +92,7 @@ pub pure fn safe_u32(a UInt32, b UInt32) Int
     acc *= 3
     let hi UInt32 = 4000000000
     let shr = hi >> 8
-    ((acc + shr) as Int)
+    ((acc + shr).as!(Int))
 }
 
 pub pure fn safe_u64(a UInt64, b UInt64) Int
@@ -101,22 +101,22 @@ pub pure fn safe_u64(a UInt64, b UInt64) Int
     var acc = a + b
     acc *= 3
     acc >>= 1
-    acc as Int
+    acc.as!(Int)
 }
 
 pub fn main_mir7() Int {
-    let r1 = safe_i8(-20 as Int8, 2 as Int8)
-    let r2 = safe_i16(-500 as Int16, 3 as Int16)
-    let r3 = safe_i32(-3000 as Int32, 2 as Int32)
+    let r1 = safe_i8((-20).as!(Int8), 2.as(Int8))
+    let r2 = safe_i16((-500).as!(Int16), 3.as(Int16))
+    let r3 = safe_i32((-3000).as!(Int32), 2.as(Int32))
     let r4 = safe_i64(-101, 2)
-    let r5 = safe_u8(20 as UInt8, 2 as UInt8)
-    let r6 = safe_u16(1000 as UInt16, 2 as UInt16)
-    let r7 = safe_u32(50000 as UInt32, 2 as UInt32)
+    let r5 = safe_u8(20.as(UInt8), 2.as(UInt8))
+    let r6 = safe_u16(1000.as(UInt16), 2.as(UInt16))
+    let r7 = safe_u32(50000.as(UInt32), 2.as(UInt32))
     r1 + r2 + r3 + r4 + r5 + r6 + r7
 }
 
 pub fn main() Int {
-    main_mir7() + safe_u64(40000 as UInt64, 2 as UInt64)
+    main_mir7() + safe_u64(40000.as(UInt64), 2.as(UInt64))
 }
 "#;
     let prog = parse(src).expect("parse");
@@ -211,9 +211,9 @@ fn narrow_and_unsigned_and_compound_overflow_traps_emit_real_source_lines() {
             r#"
 pub fn add_u8(a UInt8, b UInt8) Int {
     let z = a + b
-    z as Int
+    z.as!(Int)
 }
-pub fn main() Int { add_u8(200 as UInt8, 100 as UInt8) }
+pub fn main() Int { add_u8(200.as(UInt8), 100.as(UInt8)) }
 "#,
             3,
         ),
@@ -223,9 +223,9 @@ pub fn main() Int { add_u8(200 as UInt8, 100 as UInt8) }
 pub fn cadd_u8(a UInt8, b UInt8) Int {
     var x = a
     x += b
-    x as Int
+    x.as!(Int)
 }
-pub fn main() Int { cadd_u8(200 as UInt8, 100 as UInt8) }
+pub fn main() Int { cadd_u8(200.as(UInt8), 100.as(UInt8)) }
 "#,
             4,
         ),
@@ -234,9 +234,9 @@ pub fn main() Int { cadd_u8(200 as UInt8, 100 as UInt8) }
             r#"
 pub fn sh_i8(a Int8, s Int8) Int {
     let z = a << s
-    z as Int
+    z.as!(Int)
 }
-pub fn main() Int { sh_i8(1 as Int8, 8 as Int8) }
+pub fn main() Int { sh_i8(1.as(Int8), 8.as(Int8)) }
 "#,
             3,
         ),
@@ -246,9 +246,9 @@ pub fn main() Int { sh_i8(1 as Int8, 8 as Int8) }
 pub fn div_i8(a Int8, b Int8) Int {
     if b == 0 { return 0 }
     let z = a / b
-    z as Int
+    z.as!(Int)
 }
-pub fn main() Int { div_i8(-128 as Int8, -1 as Int8) }
+pub fn main() Int { div_i8((-128).as!(Int8), (-1).as!(Int8)) }
 "#,
             4,
         ),
@@ -257,9 +257,9 @@ pub fn main() Int { div_i8(-128 as Int8, -1 as Int8) }
             r#"
 pub fn sub_u64(a UInt64, b UInt64) Int {
     let z = a - b
-    z as Int
+    z.as!(Int)
 }
-pub fn main() Int { sub_u64(0 as UInt64, 1 as UInt64) }
+pub fn main() Int { sub_u64(0.as(UInt64), 1.as(UInt64)) }
 "#,
             3,
         ),

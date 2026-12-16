@@ -1285,7 +1285,7 @@ fn read_u64_ptr(p Ptr[Int]) Int {
 }
 
 fn read_mut_u64_ptr(p MutPtr[Int]) Int {
-    unsafe { ptr_read(p as Ptr[Int]) }
+    unsafe { ptr_read(p.as(Ptr[Int])) }
 }
 
 fn sum_pair(p Pair) Int {

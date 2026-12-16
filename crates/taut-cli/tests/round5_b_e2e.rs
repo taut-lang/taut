@@ -46,10 +46,10 @@ pub fn main() Int {
     var i = 0
     while i < len(ops) {
         let o = ops[i]
-        total = total + weight(o) * 100 + (o as Int)
+        total = total + weight(o) * 100 + (o.as!(Int))
         i += 1
     }
-    total + (size_of[Op]() as Int)
+    total + (size_of[Op]().as!(Int))
 }
 "#,
     )

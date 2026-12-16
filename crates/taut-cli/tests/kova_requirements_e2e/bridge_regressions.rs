@@ -32,7 +32,7 @@ fn kova_loop_mutable_closure_cell_parity() {
     snap[0] = 99
     let kept = reader()
 
-    let total = acc * 1000 + (fsum as Int) * 100 + kept
+    let total = acc * 1000 + (fsum.as!(Int)) * 100 + kept
     print(total)
     total
 }
@@ -290,8 +290,8 @@ fn kova_wasmvm_3_bridge_fixes_nan_ne_multipkg_bytes_ro_and_swap_loop_reclaim() {
     let nan = 0.0 / 0.0
     let zero = 0.0
     let nz = -0.0
-    let f32_nan = (0.0 as Float32) / (0.0 as Float32)
-    let f32_z = 0.0 as Float32
+    let f32_nan = (0.0.as(Float32)) / (0.0.as(Float32))
+    let f32_z = 0.0.as(Float32)
     var r = 0
     if nan != nan { r = r * 10 + 1 } else { r = r * 10 + 9 }
     if nan != zero { r = r * 10 + 1 } else { r = r * 10 + 9 }
@@ -323,8 +323,8 @@ fn rw_loop(inout mem Bytes, n Int) Int {
     var i = 0
     while i < n {
         let off = (i & 16383) * 4
-        mem.write_u32_le(off, (i as UInt32))
-        let v = mem.read_u32_le(off) as Int
+        mem.write_u32_le(off, (i.as!(UInt32)))
+        let v = mem.read_u32_le(off).as!(Int)
         acc = acc + (v & 7)
         i += 1
     }
@@ -346,9 +346,9 @@ pub fn main() Int {
     fs::write(
         &p3,
         r#"record Inst { stack_lo List[UInt64] }
-fn helper(inout inst Inst, i Int) { inst.stack_lo[i & 4095] = i as UInt64 }
+fn helper(inout inst Inst, i Int) { inst.stack_lo[i & 4095] = i.as!(UInt64) }
 fn helper_fallible(inout inst Inst, i Int) Result[Int, Int] {
-    inst.stack_lo[i & 4095] = i as UInt64
+    inst.stack_lo[i & 4095] = i.as!(UInt64)
     Ok(i)
 }
 fn run_loop(inout inst Inst, n Int) Int {
@@ -363,7 +363,7 @@ fn run_loop(inout inst Inst, n Int) Int {
         i += 1
     }
     inst.stack_lo = slo
-    inst.stack_lo[16] as Int
+    inst.stack_lo[16].as!(Int)
 }
 fn run_fallible(inout inst Inst, inout slo List[UInt64], n Int) Result[Int, Int] {
     var i = 0
@@ -374,7 +374,7 @@ fn run_fallible(inout inst Inst, inout slo List[UInt64], n Int) Result[Int, Int]
         inst.stack_lo = []
         i += 1
     }
-    Ok(slo[16] as Int)
+    Ok(slo[16].as!(Int))
 }
 pub fn main() Int {
     var inst = Inst { stack_lo = List.filled(4096, 0u64) }
@@ -507,10 +507,10 @@ pub fn main() Int {
     var m = Mem { data = Bytes.zeroed(65536), cap = 65536 }
     var i = 0
     while i < 20000 {
-        discard m.store_u8(i & 65535, (i & 255) as UInt8)
+        discard m.store_u8(i & 65535, (i & 255).as!(UInt8))
         i += 1
     }
-    let ans = ok_w * 1000 + (m.data.get(123) as Int)
+    let ans = ok_w * 1000 + (m.data.get(123).as!(Int))
     print(ans)
     ans
 }
@@ -755,7 +755,7 @@ record LinearMem {
 
 impl LinearMem {
     fn read_byte_sync(self, off Int) Int {
-        run_sync_ro(|| self.data.get(off) as Int)
+        run_sync_ro(|| self.data.get(off).as!(Int))
     }
     fn write_byte(inout self, off Int, v UInt8) {
         self.data.set(off, v)
@@ -775,8 +775,8 @@ fn validate_req(x Int) Result[Int, Text] {
 fn handle_echo(x Int) Result[HttpResp, Text] {
     let v = validate_req(x)?
     var b = Bytes.zeroed(4096)
-    b.set(0, (v & 255) as UInt8)
-    b.set(4095, ((v * 3) & 255) as UInt8)
+    b.set(0, (v & 255).as!(UInt8))
+    b.set(4095, ((v * 3) & 255).as!(UInt8))
     Ok(HttpResp { body = b, status = 200 })
 }
 
@@ -807,7 +807,7 @@ fn exercise_tracked_borrow(inout vm VmInst, rounds Int) Int {
         // 1. Tracked borrow + sync closure RO read + in-place mutation + write-back
         var m = vm.mems[0]
         sum += m.read_byte_sync(r & 63)
-        m.write_byte(r & 63, ((r + 7) & 255) as UInt8)
+        m.write_byte(r & 63, ((r + 7) & 255).as!(UInt8))
         vm.mems[0] = m
         r += 1
     }
@@ -924,7 +924,7 @@ fn internal_calc(bs Bytes) Int {
     var acc = 0
     var i = 0
     while i < len(bs) {
-        acc += bs[i] as Int
+        acc += bs[i].as!(Int)
         i += 1
     }
     acc
@@ -935,10 +935,10 @@ pub fn taut_lib_sum_a(a Int64, b Int64) Int64 {
     assert a >= 0 && a <= 200
     assert b >= 0 && b <= 200
     var bs = Bytes.new()
-    bs.push(a as UInt8)
-    bs.push(b as UInt8)
+    bs.push(a.as!(UInt8))
+    bs.push(b.as!(UInt8))
     bs.push(31u8)
-    internal_calc(bs) as Int64
+    internal_calc(bs).as!(Int64)
 }
 
 pub fn main() Int { 0 }
@@ -955,9 +955,9 @@ fn internal_helper_b(x Int) Int { x * 3 }
 @ffi.export("taut_lib_sum_b")
 pub fn taut_lib_sum_b(v Int64) Int64 {
     assert v >= -1000000 && v <= 1000000
-    var ys List[Int] = [v as Int, internal_helper_b(v as Int)]
+    var ys List[Int] = [v.as!(Int), internal_helper_b(v.as!(Int))]
     ys.push(10)
-    (ys[0] + ys[1] + ys[2]) as Int64
+    (ys[0] + ys[1] + ys[2]).as!(Int64)
 }
 
 pub fn main() Int { 0 }

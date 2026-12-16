@@ -58,10 +58,10 @@ pub record Mat4f {
 
 /// Compile-time GPU Uniform/Vertex ABI alignment proofs (verified before codegen!).
 comptime {
-    comptime_assert(size_of[Vec2f]() == 8 && align_of[Vec2f]() == 4, "Vec2f must match 8B WGSL vec2<f32>")
-    comptime_assert(size_of[Vec4f]() == 16 && align_of[Vec4f]() == 4 && offset_of(Vec4f, "w") == 12, "Vec4f must match 16B WGSL vec4<f32>")
-    comptime_assert(size_of[Quatf]() == 16 && offset_of(Quatf, "w") == 12, "Quatf must match 16B float4")
-    comptime_assert(size_of[Mat4f]() == 64 && offset_of(Mat4f, "m33") == 60, "Mat4f must match 64B GPU UBO mat4x4<f32>")
+    comptime_assert(Vec2f.type.size == 8 && Vec2f.type.align == 4, "Vec2f must match 8B WGSL vec2<f32>")
+    comptime_assert(Vec4f.type.size == 16 && Vec4f.type.align == 4 && Vec4f.type.offset_of(w) == 12, "Vec4f must match 16B WGSL vec4<f32>")
+    comptime_assert(Quatf.type.size == 16 && Quatf.type.offset_of(w) == 12, "Quatf must match 16B float4")
+    comptime_assert(Mat4f.type.size == 64 && Mat4f.type.offset_of(m33) == 60, "Mat4f must match 64B GPU UBO mat4x4<f32>")
     ""
 }
 

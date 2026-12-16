@@ -591,8 +591,8 @@ fn check_u64(xs List[UInt64], lim Limits, flag Bool) UInt64 {
     if hi < lim.max { hi } else { lim.max }
 }
 fn check_f32(x Int, u UInt64) Float32 {
-    let a = x as Float32
-    let b = u as Float32
+    let a = x.as(Float32)
+    let b = u.as(Float32)
     a + b
 }
 "#;

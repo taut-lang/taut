@@ -54,8 +54,8 @@ pub pure fn neg_unconstrained(x Int) Int {
         "adv_02_i8_div_min_neg1",
         r#"
 pub pure fn div_i8_min() Int8 {
-    let a Int8 = -128 as Int8
-    let b Int8 = -1 as Int8
+    let a Int8 = (-128).as!(Int8)
+    let b Int8 = (-1).as!(Int8)
     a / b
 }
 "#,
@@ -96,7 +96,7 @@ pub pure fn shift_neg(x Int, s Int) Int
         "adv_05_shift_ge_width",
         r#"
 pub pure fn shift_oob_u32(x UInt32) UInt32 {
-    x >> (32 as UInt32)
+    x >> (32.as(UInt32))
 }
 "#,
     );
@@ -536,7 +536,7 @@ pub fn bad_for_shadow(x UInt8) Int {
         &parse(
             r#"
 pub record R { x Int where self >= 0 }
-pub pure fn make_ok(x UInt8) R { R { x = (x as Int) + 1 } }
+pub pure fn make_ok(x UInt8) R { R { x = (x.as!(Int)) + 1 } }
 "#,
         )
         .expect("parse r5"),
@@ -646,9 +646,9 @@ pub pure fn make(x UInt8, y Int) R { R { x = y } }
             name: "narrow_unsigned_bitnot",
             vars: vec![("x", ScalarKind::U8, Some(0))],
             premises: vec!["x == 0"],
-            goal: "((~x) as Int) < 0",
+            goal: "(~x).as(Int) < 0",
             e2e_src: r#"
-pub pure fn bad_not() Int ensures ((~(0 as UInt8)) as Int) < 0 { 0 }
+pub pure fn bad_not() Int ensures ((~(0.as(UInt8))).as!(Int)) < 0 { 0 }
 "#,
         },
         CrossCase {

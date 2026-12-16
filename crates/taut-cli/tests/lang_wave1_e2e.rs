@@ -77,7 +77,7 @@ impl UserId {
 pub pure fn classify_block(b BlockId) Int {
     match b {
         NO_BLOCK => 100,
-        _ => b.raw() as Int,
+        _ => b.raw().as!(Int),
     }
 }
 
@@ -127,7 +127,7 @@ pub fn run_all() Int {
     // Phantom generics
     let eid = Id[ExprNode].from(3)
     let sid = Id[StmtNode].from(4)
-    let phantom_sum = (eid.raw() as Int) + (sid.raw() as Int)
+    let phantom_sum = (eid.raw().as!(Int)) + (sid.raw().as!(Int))
 
     // Comptime layout constants (`OFF_OB_REFCNT=0, OFF_OB_TYPE=8, SIZE=16, ALIGN=8`)
     let layout_ok = if OFF_OB_REFCNT == 0 && OFF_OB_TYPE == 8 && SIZE_PY_HDR == 16 && ALIGN_PY_HDR == 8 { 1 } else { 0 }
@@ -236,7 +236,7 @@ pub pure fn ping_checksum() Int
 {
     let hdr = b"PING"
     // 'P'(80) + 'I'(73) + 'N'(78) + 'G'(71) = 302
-    (hdr[0] as Int) + (hdr[1] as Int) + (hdr[2] as Int) + (hdr[3] as Int)
+    (hdr[0].as!(Int)) + (hdr[1].as!(Int)) + (hdr[2].as!(Int)) + (hdr[3].as!(Int))
 }
 
 @mem.no_heap
@@ -244,9 +244,9 @@ pub fn rodata_cstr_read() Int {
     let p Ptr[UInt8] = c"GOROOT"
     unsafe {
         // 'G'(71) + 'T'(84) + '\0'(0) = 155
-        let b0 = p.read() as Int
-        let b5 = p.add(5).read() as Int
-        let b6 = p.add(6).read() as Int
+        let b0 = p.read().as!(Int)
+        let b5 = p.add(5).read().as!(Int)
+        let b6 = p.add(6).read().as!(Int)
         b0 + b5 + b6
     }
 }
@@ -299,7 +299,7 @@ extern "C" fn strlen(s Ptr[UInt8]) USize
 pub fn rodata_len() Int {
     let hdr = b"PING"
     unsafe {
-        let n1 = strlen(c"GOROOT") as Int
+        let n1 = strlen(c"GOROOT").as!(Int)
         n1 + hdr.len()
     }
 }
@@ -352,8 +352,8 @@ var g_key Ptr[UInt8] = c"GOROOT"
 pub fn static_rodata_len() Int {
     let hdr = b"PING"
     unsafe {
-        let n1 = strlen(c"GOROOT") as Int
-        let n2 = strlen(g_key) as Int
+        let n1 = strlen(c"GOROOT").as!(Int)
+        let n2 = strlen(g_key).as!(Int)
         n1 + n2 + hdr.len()
     }
 }

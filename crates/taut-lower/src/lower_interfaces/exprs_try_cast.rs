@@ -314,7 +314,6 @@ impl LowerCtx {
         &mut self,
         inner: &Expr,
         ty: &TypeExpr,
-        returns_option: bool,
         var_types: &BTreeMap<String, TypeExpr>,
         ret_ty: Option<&TypeExpr>,
         sp: Span,
@@ -412,12 +411,11 @@ impl LowerCtx {
                         id: expr_id,
                     };
                 }
-                if let TypeExpr::Named { name: tname, args, .. } = ty
-                    && (returns_option || args.is_empty())
+                if let TypeExpr::Named { name: tname, .. } = ty
                     && self
                         .type_aliases
                         .get(tname)
-                        .is_some_and(|ta| ta.is_distinct && (returns_option || ta.type_params.is_empty()))
+                        .is_some_and(|ta| ta.is_distinct)
                 {
                     if let Some(sym) = self
                         .inherent_methods
@@ -477,11 +475,10 @@ impl LowerCtx {
                     } else {
                         lv
                     };
-                    let ok_ctor = if returns_option { "Some" } else { "Ok" };
                     return Expr {
                         kind: ExprKind::Call {
                             callee: Box::new(Expr {
-                                kind: ExprKind::Ident(ok_ctor.into()),
+                                kind: ExprKind::Ident("Some".into()),
                                 span: sp,
                              id: Default::default() }),
                             args: vec![CallArg {
@@ -493,7 +490,7 @@ impl LowerCtx {
                      id: Default::default() };
                 }
                 return self.lower_fallible_refinement_check(
-                    lv, &src_ty, ty, returns_option, var_types, ret_ty, sp,
+                    lv, &src_ty, ty, true, var_types, ret_ty, sp,
                 );
     }
 

@@ -12,7 +12,7 @@ record RegOp5 {
 }
 
 fn make_heap_op(i Int) RegOp5 {
-    RegOp5 { op = 1u16, dst = 0u16, a = 1u16, b = 2u16, imm = (i as Int64) }
+    RegOp5 { op = 1u16, dst = 0u16, a = 1u16, b = 2u16, imm = (i.as!(Int64)) }
 }
 
 // Hot register-interpreter-style loop: mutates `inout regs` while reading multi-block
@@ -30,13 +30,13 @@ fn run_pod_loop(inout regs List[Int], ops List[RegOp5], iters Int) Int {
             pc = 0
         }
         if op == 0u16 {
-            return regs[tmp.a as Int]
+            return regs[tmp.a.as!(Int)]
         } else if op == 1u16 {
-            regs[ins.dst as Int] = regs[ins.a as Int] + (ins.imm as Int)
+            regs[ins.dst.as!(Int)] = regs[ins.a.as!(Int)] + (ins.imm.as!(Int))
         } else if op == 2u16 {
-            regs[ins.dst as Int] = regs[ins.a as Int] + regs[ins.b as Int]
+            regs[ins.dst.as!(Int)] = regs[ins.a.as!(Int)] + regs[ins.b.as!(Int)]
         } else {
-            regs[ins.dst as Int] = regs[ins.a as Int] ^ (tmp.imm as Int)
+            regs[ins.dst.as!(Int)] = regs[ins.a.as!(Int)] ^ (tmp.imm.as!(Int))
         }
         step += 1
     }
@@ -50,7 +50,7 @@ fn run_heap_shell_loop(n Int) Int {
     var i = 0
     while i < n {
         let h = make_heap_op(i)
-        acc += (h.imm as Int) + (h.op as Int)
+        acc += (h.imm.as!(Int)) + (h.op.as!(Int))
         i += 1
     }
     acc
@@ -929,12 +929,12 @@ pub fn apply_len(f fn(Int) Text, x Int) Int {
 
 pub fn read_via_fn(f fn(Bytes) Ptr[UInt8]) Int {
     let p = f(bytes_filled(8, 77))
-    unsafe { ptr_read(p) as Int }
+    unsafe { ptr_read(p).as!(Int) }
 }
 
 pub fn stash_via_fn(f fn(MutPtr[Int], Bytes) Int, slot MutPtr[Int]) Int {
     discard f(slot, bytes_filled(8, 66))
-    unsafe { ptr_read(ptr_read(slot as Ptr[Int]) as Ptr[UInt8]) as Int }
+    unsafe { ptr_read(ptr_read(slot.as(Ptr[Int])).as(Ptr[UInt8])).as!(Int) }
 }
 
 pub fn with_bytes_slice(b Bytes, f fn(Ptr[UInt8], Int) Ptr[UInt8]) Ptr[UInt8] {
@@ -1054,7 +1054,7 @@ pub fn caller_placeholder() Int {
     var owner = bytes_filled(8, 77)
     let alias = bytes_filled(8, 55)
     let p = get_ptr_and_replace(alias, owner)
-    unsafe { ptr_read(p) as Int }
+    unsafe { ptr_read(p).as!(Int) }
 }
 "#;
     let p02_prog = taut_syntax::parse(p02_src).expect("parse P0-2 test");
@@ -1130,7 +1130,7 @@ pub fn test_safe_and_raw(n Int) Int {
     var bs List[Bytes] = [bytes_filled(8, 77)]
     var other_bs List[Bytes] = [bytes_filled(8, 88)]
     let p = get_ptr_and_clear(other_bs[0], bs)
-    a + (unsafe { ptr_read(p) as Int })
+    a + (unsafe { ptr_read(p).as!(Int) })
 }
 "#;
     let prog = taut_syntax::parse(src).expect("parse R3 P0-3 test");

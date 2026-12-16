@@ -9,10 +9,10 @@ pub pure fn bounded_multi_width(a Int8, b Int8, u UInt16, v UInt16) Int
 {
     let s8 Int8 = a + b
     let s16 UInt16 = u + v
-    (s8 as Int) + (s16 as Int)
+    (s8.as(Int)) + (s16.as(Int))
 }
 
 pub fn main() Int {
-    assert bounded_multi_width(40 as Int8, -10 as Int8, 100 as UInt16, 200 as UInt16) == 330
+    assert bounded_multi_width(40.as(Int8), (-10).as(Int8), 100.as(UInt16), 200.as(UInt16)) == 330
     0
 }

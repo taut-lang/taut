@@ -62,7 +62,7 @@ impl UserId {
 var g_default_block BlockId = BlockId.from(0)
 
 @static_global
-var g_mutex GoMutexPtr = GoMutexPtr.from(0 as MutPtr[UInt8])
+var g_mutex GoMutexPtr = GoMutexPtr.from(0.as(MutPtr[UInt8]))
 
 @ffi.export("taut_wave1_inc_block")
 pub fn inc_block(b ValidBlockId) Int32
@@ -92,7 +92,7 @@ pub pure fn distinct_non_rc_ok(u UserId, m GoMutexPtr, e Id[ExprNode], s Id[Stmt
     discard u.is_admin()
     discard e == Id[ExprNode].from(0)
     discard s == Id[StmtNode].from(0)
-    discard m == GoMutexPtr.from(0 as MutPtr[UInt8])
+    discard m == GoMutexPtr.from(0.as(MutPtr[UInt8]))
     u == u2 || u < u2
 }
 
@@ -567,7 +567,7 @@ pub pure fn next_valid_block(bb ValidBlockId) ValidBlockId
 pub pure fn next_expr_id(id Id[ExprNode]) Int
     ensures result >= 0
 {
-    (id.raw() as Int) + OFF_OB_TYPE
+    (id.raw().as!(Int)) + OFF_OB_TYPE
 }
 
 pub pure fn is_sentinel(b BlockId) Bool

@@ -186,7 +186,7 @@ pub fn run_pure_moe_layer(
     var exp_bufs List[Int] = []
     var k = 0
     while k < desc.top_k {
-        let eid = ids[k] as Int
+        let eid = ids[k].as(Int)
         let foff = desc.expert_base + eid * desc.expert_stride
         let (ebuf, _) = moe_lru_acquire(cache, fd, eid, foff, desc.expert_stride)
         exp_bufs = push(exp_bufs, ebuf)
@@ -288,7 +288,7 @@ pub fn run_pure_moe_bench() Int {
             let dst_off = e * exp_stride + part * mat_bytes
             var bi = 0
             while bi < mlen {
-                slab[dst_off + bi] = mbytes[bi] as Int
+                slab[dst_off + bi] = mbytes[bi].as(Int)
                 bi += 1
             }
             part += 1
@@ -375,25 +375,25 @@ pub fn run_pure_moe_bench() Int {
             b_gate, b_up, b_swi, b_exp_out, b_y,
         )
         let y_gpu = gpu_buf_read_f32(b_y, 0, d)
-        if (ids[0] as Int) != ta || (ids[1] as Int) != tb {
+        if (ids[0].as(Int)) != ta || (ids[1].as(Int)) != tb {
             io.println("MOE ROUTER MISMATCH at step " ++ text.from_int(step) ++
-                ": got (" ++ text.from_int(ids[0] as Int) ++ "," ++ text.from_int(ids[1] as Int) ++
+                ": got (" ++ text.from_int(ids[0].as(Int)) ++ "," ++ text.from_int(ids[1].as(Int)) ++
                 ") expected (" ++ text.from_int(ta) ++ "," ++ text.from_int(tb) ++ ")")
             return 1
         }
         // Verify exact weight renormalization (`w0 + w1 == 1.0`) and positive uniform GPU output
-        let w0 = wts[0] as Float
-        let w1 = wts[1] as Float
+        let w0 = wts[0].as(Float)
+        let w1 = wts[1].as(Float)
         let wsum_err = moe_abs((w0 + w1) - 1.0)
         if wsum_err > max_err { max_err = wsum_err }
-        let y0 = y_gpu[0] as Float
+        let y0 = y_gpu[0].as(Float)
         if y0 <= 0.0 {
             io.println("MOE OUTPUT ERROR: expected positive output, got non-positive")
             return 1
         }
         var c = 1
         while c < d {
-            let diff = moe_abs((y_gpu[c] as Float) - y0)
+            let diff = moe_abs((y_gpu[c].as(Float)) - y0)
             if diff > max_err { max_err = diff }
             c += 1
         }

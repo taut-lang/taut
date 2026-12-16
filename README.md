@@ -404,7 +404,7 @@ fn main() {
 | **Speech Recognition (ASR)** | `Whisper-Tiny` | **28/28 & 91/91 exact tokens (0% WER)** | 275 ms | **102.4× RT** *(3.2× faster than whisper.cpp)* | 147.6 MiB |
 
 ### Standard Library, Tooling & Polyglot Interop
-<!-- BEGIN AUTO-GENERATED:README_STDLIB -->- **24 Pure-Taut `std/` Namespaces (92 modules)**: `core`, `freestanding`, `collections`, `text`, `math`, `encoding`, `regex`, `time`, `io`, `random`, `testing`, `verify`, `proof`, `lock`, `mem`, `ffi`, `codegen`, `simd`, `os`, `net`, `sync`, `context`, `crypto`, `log`.<!-- END AUTO-GENERATED:README_STDLIB -->
+<!-- BEGIN AUTO-GENERATED:README_STDLIB -->- **24 Pure-Taut `std/` Namespaces (97 modules)**: `core`, `freestanding`, `collections`, `text`, `math`, `encoding`, `regex`, `time`, `io`, `random`, `testing`, `verify`, `proof`, `lock`, `mem`, `ffi`, `codegen`, `simd`, `os`, `net`, `sync`, `context`, `crypto`, `log`.<!-- END AUTO-GENERATED:README_STDLIB -->
 - **Polyglot Exports & Tooling**: Export C headers (`--emit-header`), ABI JSON (`--emit-abi-json`), self-contained **PEP 517 Python 3.14t No-GIL wheels** + zero-copy N-D DLPack, Node N-API, Swift, Java/Kotlin, C++17, Safe Rust, Zig, and Go via `taut build --export <lang>`; import C headers into Taut via `taut bindgen <header.h>`; first-class **Literate Markdown** (`.md` / `.taut.md`) & `taut doctest`; per-function proof-hover/inlay/codelens LSP (`taut lsp`), canonical formatter (`taut fmt`), and VS Code extension (`editors/vscode/`).
 
 ---

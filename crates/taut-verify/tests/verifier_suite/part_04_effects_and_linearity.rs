@@ -10,7 +10,7 @@ import taut_nn.gpu
 @gpu.kernel("elementwise")
 pub pure fn ok_1d(x List[Float32], inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
-    if i < (n as Int) {
+    if i < (n.as!(Int)) {
         out[i] = x[i]
     }
 }
@@ -22,16 +22,16 @@ pub fn ok_2d_and_tiled(a List[Float32], inout c List[Float32], m UInt32, n UInt3
     let ly = gpu_local_id_y()
     let row = gpu_group_id_y() * 4 + ly
     let col = gpu_group_id_x() * 4 + lx
-    tile[ly * 4 + lx] = a[row * (n as Int) + col]
+    tile[ly * 4 + lx] = a[row * (n.as!(Int)) + col]
     discard gpu_barrier()
-    if row < (m as Int) && col < (n as Int) {
-        c[row * (n as Int) + col] = tile[ly * 4 + lx]
+    if row < (m.as!(Int)) && col < (n.as!(Int)) {
+        c[row * (n.as!(Int)) + col] = tile[ly * 4 + lx]
     }
 }
 
 @gpu.kernel
 pub fn ok_uniform_return_and_group_barrier(inout out List[Float32], n UInt32) {
-    if (n as Int) == 0 {
+    if (n.as!(Int)) == 0 {
         return
     }
     if gpu_group_id_x() == 0 {
@@ -42,8 +42,8 @@ pub fn ok_uniform_return_and_group_barrier(inout out List[Float32], n UInt32) {
     if x == 0 {
         discard gpu_barrier()
     }
-    var lane = gpu_local_id_x() as Int
-    if (n as Int) == 0 {
+    var lane = gpu_local_id_x().as!(Int)
+    if (n.as!(Int)) == 0 {
         lane = 0
     } else {
         lane = 0
@@ -56,7 +56,7 @@ pub fn ok_uniform_return_and_group_barrier(inout out List[Float32], n UInt32) {
         let i = 0
         discard i
     }
-    out[i] = 1.0 as Float32
+    out[i] = 1.0.as(Float32)
 }
 "#;
         let ok_rep = check_program(&parse(ok_src).expect("parse ok gpu kernels"));
@@ -229,12 +229,12 @@ pub fn bad_nested_block_write(inout out List[Float32]) {
     let idx Int = {
         let x = 0
         discard {
-            let unused = gpu_global_id_x() as Int
+            let unused = gpu_global_id_x().as!(Int)
             unused
         }
         x
     }
-    out[idx] = 1.0 as Float32
+    out[idx] = 1.0.as(Float32)
 }
 "#,
             ),
@@ -247,12 +247,12 @@ pub fn bad_nested_block_write_direct(inout out List[Float32]) {
     let idx Int = {
         let x = 0
         {
-            let unused = gpu_global_id_x() as Int
+            let unused = gpu_global_id_x().as!(Int)
             discard unused
         }
         x
     }
-    out[idx] = 1.0 as Float32
+    out[idx] = 1.0.as(Float32)
 }
 "#,
             ),
@@ -264,8 +264,8 @@ import taut_nn.gpu
 pub fn bad_assign_eval_order(inout out List[Float32]) {
     var i = 0
     out[i] = {
-        i = gpu_global_id_x() as Int
-        1.0 as Float32
+        i = gpu_global_id_x().as!(Int)
+        1.0.as(Float32)
     }
 }
 "#,
@@ -291,11 +291,11 @@ import taut_nn.gpu
 @gpu.kernel
 pub fn bad_else_if(inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
-    if (n as Int) == 0 {
-        out[i] = 0.0 as Float32
-    } else if i < (n as Int) {
+    if (n.as!(Int)) == 0 {
+        out[i] = 0.0.as(Float32)
+    } else if i < (n.as!(Int)) {
         discard gpu_barrier()
-        out[i] = 1.0 as Float32
+        out[i] = 1.0.as(Float32)
     }
 }
 "#,
@@ -313,7 +313,7 @@ pub fn bad_match(inout out List[Float32]) {
         }
         _ => {}
     }
-    out[i] = 1.0 as Float32
+    out[i] = 1.0.as(Float32)
 }
 "#,
             ),
@@ -324,11 +324,11 @@ import taut_nn.gpu
 @gpu.kernel
 pub fn bad_nested(inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
-    let v Float32 = if i < (n as Int) {
+    let v Float32 = if i < (n.as!(Int)) {
         discard gpu_barrier()
-        1.0 as Float32
+        1.0.as(Float32)
     } else {
-        0.0 as Float32
+        0.0.as(Float32)
     }
     out[i] = v
 }
@@ -341,11 +341,11 @@ import taut_nn.gpu
 @gpu.kernel
 pub fn bad_early_ret(inout out List[Float32], n UInt32) {
     let i = gpu_global_id_x()
-    if i >= (n as Int) {
+    if i >= (n.as!(Int)) {
         return
     }
     discard gpu_barrier()
-    out[i] = 1.0 as Float32
+    out[i] = 1.0.as(Float32)
 }
 "#,
             ),
@@ -364,7 +364,7 @@ pub fn bad_loop_break(inout out List[Float32]) {
         }
         k += 1
     }
-    out[i] = 1.0 as Float32
+    out[i] = 1.0.as(Float32)
 }
 "#,
             ),
@@ -383,7 +383,7 @@ pub fn bad_loop_ret(inout out List[Float32]) {
         }
         k += 1
     }
-    out[i] = 1.0 as Float32
+    out[i] = 1.0.as(Float32)
 }
 "#,
             ),
@@ -403,7 +403,7 @@ pub fn bad_two_backedge_loop(inout out List[Float32]) {
         next_limit = lane + 1
         i += 1
     }
-    out[gpu_global_id_x()] = 1.0 as Float32
+    out[gpu_global_id_x()] = 1.0.as(Float32)
 }
 "#,
             ),
@@ -429,7 +429,7 @@ pub fn bad_four_hop_loop(inout out List[Float32]) {
         d = lane
         k += 1
     }
-    out[gpu_global_id_x()] = 1.0 as Float32
+    out[gpu_global_id_x()] = 1.0.as(Float32)
 }
 "#,
             ),
@@ -454,7 +454,7 @@ pub fn bad_continue_backedge(inout out List[Float32]) {
         x = 0
         k += 1
     }
-    out[gpu_global_id_x()] = 1.0 as Float32
+    out[gpu_global_id_x()] = 1.0.as(Float32)
 }
 "#,
             ),
@@ -466,8 +466,8 @@ import taut_nn.gpu
 pub fn bad_shared_mem_taint(inout out List[Float32]) {
     var tile = gpu_shared_f32(16)
     let lane = gpu_local_id_x()
-    tile[0] = lane as Float32
-    if tile[0] > (0.0 as Float32) {
+    tile[0] = lane.as!(Float32)
+    if tile[0] > (0.0.as(Float32)) {
         discard gpu_barrier()
     }
     out[gpu_global_id_x()] = tile[0]
@@ -485,7 +485,7 @@ pub fn bad_helper_cond_barrier(inout out List[Float32]) {
     if mystery(0) > 0 {
         discard gpu_barrier()
     }
-    out[gpu_global_id_x()] = 1.0 as Float32
+    out[gpu_global_id_x()] = 1.0.as(Float32)
 }
 "#,
             ),
@@ -495,8 +495,8 @@ pub fn bad_helper_cond_barrier(inout out List[Float32]) {
 import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_scope(flag UInt32) {
-    let lane = gpu_local_id_x() as Int
-    if flag == (0 as UInt32) {
+    let lane = gpu_local_id_x().as!(Int)
+    if flag == (0.as(UInt32)) {
         let lane = 0
     } else {
         let lane = 0
@@ -513,7 +513,7 @@ pub fn shadow_scope(flag UInt32) {
 import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_block_scope() {
-    let lane = gpu_local_id_x() as Int
+    let lane = gpu_local_id_x().as!(Int)
     {
         let lane = 0
         discard lane
@@ -530,8 +530,8 @@ pub fn shadow_block_scope() {
 import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_then_assign_else(flag UInt32) {
-    var lane = gpu_local_id_x() as Int
-    if flag == (0 as UInt32) {
+    var lane = gpu_local_id_x().as!(Int)
+    if flag == (0.as(UInt32)) {
         let lane = 0
         discard lane
     } else {
@@ -549,7 +549,7 @@ pub fn shadow_then_assign_else(flag UInt32) {
 import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_for_scope() {
-    let lane = gpu_local_id_x() as Int
+    let lane = gpu_local_id_x().as!(Int)
     for lane in 0..4 {
         discard lane
     }
@@ -565,8 +565,8 @@ pub fn shadow_for_scope() {
 import taut_nn.gpu
 @gpu.kernel
 pub fn shadow_match_scope(flag UInt32) {
-    let lane = gpu_local_id_x() as Int
-    match flag as Int {
+    let lane = gpu_local_id_x().as!(Int)
+    match flag.as!(Int) {
         lane => { discard lane }
     }
     if lane == 0 {
@@ -581,7 +581,7 @@ pub fn shadow_match_scope(flag UInt32) {
 import taut_nn.gpu
 @gpu.kernel
 pub fn divergent_const_assign() {
-    let lane = gpu_local_id_x() as Int
+    let lane = gpu_local_id_x().as!(Int)
     var x = 0
     if lane == 0 {
         x = 1
@@ -600,7 +600,7 @@ pub fn divergent_const_assign() {
 import taut_nn.gpu
 @gpu.kernel
 pub fn block_expr_reads_outer_lane() {
-    let lane = gpu_local_id_x() as Int
+    let lane = gpu_local_id_x().as!(Int)
     let v = {
         let x = lane
         x
@@ -618,7 +618,7 @@ import taut_nn.gpu
 @gpu.kernel
 pub fn bad_nested_block_barrier() {
     let v Int = {
-        let x = gpu_local_id_x() as Int
+        let x = gpu_local_id_x().as!(Int)
         {
             let unused = 0
             discard unused
@@ -638,7 +638,7 @@ import taut_nn.gpu
 @gpu.kernel
 pub fn bad_nested_block_let_barrier() {
     let v Int = {
-        let x = gpu_local_id_x() as Int
+        let x = gpu_local_id_x().as!(Int)
         discard {
             let unused = 0
             unused
@@ -657,9 +657,9 @@ pub fn bad_nested_block_let_barrier() {
 import taut_nn.gpu
 @gpu.kernel
 pub fn bad_opaque_sub_barrier(a List[Float32]) {
-    let lane = gpu_local_id_x() as Int
+    let lane = gpu_local_id_x().as!(Int)
     let d = a[lane] - a[lane + 1]
-    if d == (0.0 as Float32) {
+    if d == (0.0.as(Float32)) {
         discard gpu_barrier()
     }
 }
@@ -671,7 +671,7 @@ pub fn bad_opaque_sub_barrier(a List[Float32]) {
 import taut_nn.gpu
 @gpu.kernel
 pub fn bad_short_circuit_barrier() {
-    let lane = gpu_local_id_x() as Int
+    let lane = gpu_local_id_x().as!(Int)
     discard (lane == 0) && {
         discard gpu_barrier()
         true
@@ -685,7 +685,7 @@ pub fn bad_short_circuit_barrier() {
 import taut_nn.gpu
 @gpu.kernel
 pub fn bad_short_circuit_mutation() {
-    let lane = gpu_local_id_x() as Int
+    let lane = gpu_local_id_x().as!(Int)
     var x = 0
     discard (lane == 0) && {
         x = 1
@@ -719,7 +719,7 @@ pub fn bad_short_circuit_mutation() {
 import taut_nn.gpu
 @gpu.kernel
 pub fn ok_shadow_block_expr(inout out List[Float32]) {
-    let lane = gpu_local_id_x() as Int
+    let lane = gpu_local_id_x().as!(Int)
     let v Int = {
         let lane = 0
         lane
@@ -727,7 +727,7 @@ pub fn ok_shadow_block_expr(inout out List[Float32]) {
     if v == 0 {
         discard gpu_barrier()
     }
-    out[gpu_global_id_x()] = lane as Float32
+    out[gpu_global_id_x()] = lane.as!(Float32)
 }
 "#;
         let ok_sb = check_program(&parse(uniform_shadow_block).expect("parse ok_shadow_block_expr"));
@@ -741,7 +741,7 @@ pub fn ok_shadow_block_expr(inout out List[Float32]) {
         // 4. Unanalyzed callee inside `@gpu.kernel`: MUST NOT falsely claim `workgroup-uniform barriers`.
         let unproved_src = r#"
 import taut_nn.gpu
-pure fn helper_scale(x Float32) Float32 { x * (2.0 as Float32) }
+pure fn helper_scale(x Float32) Float32 { x * (2.0.as(Float32)) }
 
 @gpu.kernel
 pub fn unproved_helper_kernel(x List[Float32], inout out List[Float32]) {

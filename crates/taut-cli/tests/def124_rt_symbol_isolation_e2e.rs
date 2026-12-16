@@ -88,7 +88,7 @@ fn exercise_all() Int {
 
     // Touch Core ABI (`Bytes`), Sync ABI (`Mutex`), and OS PAL (`Env.get`) so all 3 runtime units link!
     var b = Bytes.with_capacity(16)
-    b.push(42 as UInt8)
+    b.push(42.as(UInt8))
     let m = Mutex.new(10)
     m.set(m.get() + b.len())
     let _env_probe = env.Env.get("TAUT_DEF124_UNSET_ENV_PROBE")

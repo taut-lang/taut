@@ -268,7 +268,7 @@ pub fn main() Int {
     inc(acc, 5)
     let p = Pt { x = 4, y = 6 }
     let t = (1, 2)
-    acc + p.x + p.y + t.0 + t.1 + eval_k(Kind.A(5)) + (f as Int)
+    acc + p.x + p.y + t.0 + t.1 + eval_k(Kind.A(5)) + (f.as!(Int))
 }
 "#,
     )
@@ -1474,13 +1474,13 @@ pub fn main() Int {
     assert envs2[0][0].v == 20 && base2[0].v == 22
 
     // 3. FieldLoad -> StoreLocal -> inout mutation (List[Box] + 4B List[Int32])
-    var h = Holder { items = [Box { v = 30 }], tags = [300 as Int32, 301 as Int32] }
+    var h = Holder { items = [Box { v = 30 }], tags = [300.as(Int32), 301.as(Int32)] }
     var hi = h.items
     bump(hi, 33)
     assert h.items[0].v == 30 && hi[0].v == 33
     var ht = h.tags
-    bump_i32(ht, 999 as Int32)
-    assert (h.tags[0] as Int) == 300 && (ht[0] as Int) == 999
+    bump_i32(ht, 999.as(Int32))
+    assert (h.tags[0].as!(Int)) == 300 && (ht[0].as!(Int)) == 999
 
     // 4. TupleLoad & EnumFieldLoad extraction + mutation
     let tup = (h.items, 7)
@@ -1515,20 +1515,20 @@ pub fn main() Int {
     assert envs[0][0].v == 10 && h.items[0].v == 30
 
     // 7. 4B List[Int32] push / StoreIndex / discard-pop inline shrink (both local & field)
-    var i32s = List.filled(4, -5 as Int32)
-    i32s.push(42 as Int32)
-    i32s[1] = -12345 as Int32
-    assert len(i32s) == 5 && (i32s[0] as Int) == -5 && (i32s[1] as Int) == -12345 && (i32s[4] as Int) == 42
+    var i32s = List.filled(4, (-5).as!(Int32))
+    i32s.push(42.as(Int32))
+    i32s[1] = (-12345).as!(Int32)
+    assert len(i32s) == 5 && (i32s[0].as!(Int)) == -5 && (i32s[1].as!(Int)) == -12345 && (i32s[4].as!(Int)) == 42
     discard i32s.pop()
-    assert len(i32s) == 4 && (i32s[3] as Int) == -5
+    assert len(i32s) == 4 && (i32s[3].as!(Int)) == -5
 
-    var h2 = Holder { items = [Box { v = 30 }], tags = [300 as Int32, 301 as Int32] }
+    var h2 = Holder { items = [Box { v = 30 }], tags = [300.as(Int32), 301.as(Int32)] }
     // 8. Read-only snapshot `saved_ro = h2.items` MUST survive subsequent in-place `bump(h2.items, 99)`!
     let saved_ro = h2.items
     bump(h2.items, 99)
     assert saved_ro[0].v == 30 && h2.items[0].v == 99
     discard h2.tags.pop()
-    assert len(h2.tags) == 1 && (h2.tags[0] as Int) == 300
+    assert len(h2.tags) == 1 && (h2.tags[0].as!(Int)) == 300
 
     // 9. Kova Stage-1 repro: nested `if` / loop `BlockParam` (Phi) merging live local & `LoadIndex` (rc == 1)!
     var base_env List[Box] = [Box { v = 99 }]
@@ -1559,7 +1559,7 @@ pub fn main() Int {
     bump(picked, 888)
     assert picked[0].v == 888 && base_env[0].v == 99
 
-    let ans = e2[0].v + h.items[0].v + (h.tags[0] as Int)
+    let ans = e2[0].v + h.items[0].v + (h.tags[0].as!(Int))
     print(ans)
     ans
 }
@@ -1713,8 +1713,8 @@ pub fn sum_to(n Int) Int {
 
 @ffi.export("narrow_mix")
 pub fn narrow_mix(a UInt8, b Int8) Int {
-    let u = a.wrapping_add(100u8) as Int
-    let s = b.wrapping_sub(5i8) as Int
+    let u = a.wrapping_add(100u8).as!(Int)
+    let s = b.wrapping_sub(5i8).as!(Int)
     u + s
 }
 

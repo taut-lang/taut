@@ -511,7 +511,7 @@ pure fn _tg_gqa_attention_impl[DType](q Tensor2D[DType], k Tensor2D[DType], v Te
     let dk = k.cols
     let count = s * dq
     var out List[DType] = list_filled(count, q.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(k.data) != s * dk || len(v.data) != s * dk {
             tg_host_unsupported("tg_gqa_attention: invalid input length")
             return q
@@ -580,7 +580,7 @@ pub pure fn tg_rmsnorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[DT
 {
     let count = x.rows * x.cols
     var out List[DType] = list_filled(count, x.data[0])
-    comptime if (type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float32" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float32" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(nw.data) != x.cols {
             tg_host_unsupported("tg_rmsnorm: invalid weight length")
             return x
@@ -590,7 +590,7 @@ pub pure fn tg_rmsnorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[DT
             let start = row * x.cols
             var c = 0
             var inv Float = 0.0
-            comptime if (type_name[DType]() == "Float" || type_name[DType]() == "Float64") {
+            comptime if (DType.type.name == "Float" || DType.type.name == "Float64") {
                 var sum Float = 0.0
                 while c < x.cols {
                     let v = x.data[start + c].as(Float)
@@ -612,7 +612,7 @@ pub pure fn tg_rmsnorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[DT
             }
             c = 0
             while c < x.cols invariant len(out) == count {
-                comptime if (type_name[DType]() == "Float" || type_name[DType]() == "Float64") {
+                comptime if (DType.type.name == "Float" || DType.type.name == "Float64") {
                     out[start + c] = ((x.data[start + c].as(Float)) * inv * (nw.data[c].as(Float))).as(DType)
                 } else {
                     out[start + c] = ((x.data[start + c].as(Float32)) * (inv.as(Float32)) * (nw.data[c].as(Float32))).as(DType)
@@ -636,7 +636,7 @@ pub pure fn tg_matmul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DTyp
     let n = b.cols
     let total = m * n
     var out List[DType] = list_filled(total, a.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         var i = 0
         while i < m invariant len(out) == total {
             var j = 0
@@ -673,8 +673,8 @@ pub pure fn tg_qmatmul[ActDType, WeightDType](a Tensor2D[ActDType], b Tensor2D[W
     let total = m * n
     var out List[ActDType] = list_filled(total, a.data[0])
     comptime if (
-        (type_name[ActDType]() == "Float32" || type_name[ActDType]() == "Float" || type_name[ActDType]() == "Float64" || type_name[ActDType]() == "Float16" || type_name[ActDType]() == "BFloat16") &&
-        (type_name[WeightDType]() == "Float32" || type_name[WeightDType]() == "Float" || type_name[WeightDType]() == "Float64" || type_name[WeightDType]() == "Float16" || type_name[WeightDType]() == "BFloat16" || type_name[WeightDType]() == "Int8" || type_name[WeightDType]() == "Int")
+        (ActDType.type.name == "Float32" || ActDType.type.name == "Float" || ActDType.type.name == "Float64" || ActDType.type.name == "Float16" || ActDType.type.name == "BFloat16") &&
+        (WeightDType.type.name == "Float32" || WeightDType.type.name == "Float" || WeightDType.type.name == "Float64" || WeightDType.type.name == "Float16" || WeightDType.type.name == "BFloat16" || WeightDType.type.name == "Int8" || WeightDType.type.name == "Int")
     ) {
         var i = 0
         while i < m invariant len(out) == total {
@@ -706,7 +706,7 @@ pub pure fn tg_rope[DType](x Tensor2D[DType]) Tensor2D[DType]
     let cols = x.cols
     let count = rows * cols
     var out List[DType] = list_filled(count, x.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         let width = if cols >= 64 && cols % 64 == 0 { 64 } else { cols }
         let ln_10000 = 9.210340371976184
         var row = 0
@@ -754,7 +754,7 @@ pub pure fn tg_swiglu[DType](gate Tensor2D[DType], up Tensor2D[DType]) Tensor2D[
 {
     let count = gate.rows * gate.cols
     var out List[DType] = list_filled(count, gate.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(up.data) != count {
             tg_host_unsupported("tg_swiglu: invalid input length")
             return gate
@@ -777,7 +777,7 @@ pub pure fn tg_add[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 {
     let count = a.rows * a.cols
     var data List[DType] = list_filled(count, a.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(b.data) != b.rows*b.cols {
             tg_host_unsupported("tg_add: invalid input length")
             return a
@@ -799,7 +799,7 @@ pub pure fn tg_mul[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 {
     let count = a.rows * a.cols
     var data List[DType] = list_filled(count, a.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(b.data) != count {
             tg_host_unsupported("tg_mul: invalid input length")
             return a
@@ -820,7 +820,7 @@ pub pure fn tg_silu[DType](x Tensor2D[DType]) Tensor2D[DType]
 {
     let count = x.rows * x.cols
     var data List[DType] = list_filled(count, x.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         var i = 0
         while i < count invariant len(data) == count {
             let v = x.data[i].as(Float)
@@ -838,7 +838,7 @@ pub pure fn tg_relu[DType](x Tensor2D[DType]) Tensor2D[DType]
 {
     let count = x.rows * x.cols
     var data List[DType] = list_filled(count, x.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         var i = 0
         while i < count invariant len(data) == count {
             let v = x.data[i].as(Float)
@@ -856,7 +856,7 @@ pub pure fn tg_gelu[DType](x Tensor2D[DType]) Tensor2D[DType]
 {
     let count = x.rows * x.cols
     var data List[DType] = list_filled(count, x.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         var i = 0
         while i < count invariant len(data) == count {
             let v = x.data[i].as(Float)
@@ -877,7 +877,7 @@ pub pure fn tg_sub[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 {
     let count = a.rows * a.cols
     var data List[DType] = list_filled(count, a.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(b.data) != count {
             tg_host_unsupported("tg_sub: invalid input length")
             return a
@@ -899,14 +899,14 @@ pub pure fn tg_scale[DType](x Tensor2D[DType], factor Float) Tensor2D[DType]
 {
     let count = x.rows * x.cols
     var data List[DType] = list_filled(count, x.data[0])
-    comptime if (type_name[DType]() == "Float" || type_name[DType]() == "Float64") {
+    comptime if (DType.type.name == "Float" || DType.type.name == "Float64") {
         var i = 0
         while i < count invariant len(data) == count {
             data[i] = ((x.data[i].as(Float)) * factor).as(DType)
             i += 1
         }
     } else {
-        comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+        comptime if (DType.type.name == "Float32" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
             let scale = factor.as(Float32)
             var i = 0
             while i < count invariant len(data) == count {
@@ -925,7 +925,7 @@ pub pure fn tg_layernorm[DType](x Tensor2D[DType], nw Tensor2D[DType]) Tensor2D[
 {
     let count = x.rows * x.cols
     var out List[DType] = list_filled(count, x.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(nw.data) != x.cols {
             tg_host_unsupported("tg_layernorm: invalid weight length")
             return x
@@ -967,7 +967,7 @@ pub pure fn tg_softmax[DType](x Tensor2D[DType]) Tensor2D[DType]
 {
     let count = x.rows * x.cols
     var out List[DType] = list_filled(count, x.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         var row = 0
         while row < x.rows invariant len(out) == count {
             let start = row * x.cols
@@ -1075,7 +1075,7 @@ pub pure fn tg_qkv_proj[DType](
     let out_cols = d * 3
     let total = m * out_cols
     var out List[DType] = list_filled(total, x.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(wq.data) != k * d || len(wk.data) != k * d || len(wv.data) != k * d {
             tg_host_unsupported("tg_qkv_proj: invalid weight length")
             return Tensor2D { rows = m, cols = out_cols, data = out }
@@ -1121,7 +1121,7 @@ pub pure fn tg_adamw_step[DType](
 {
     let count = param.rows * param.cols
     var out List[DType] = list_filled(count, param.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(grad.data) != count || len(m.data) != count || len(v.data) != count {
             tg_host_unsupported("tg_adamw_step: invalid input length")
             return param
@@ -1151,7 +1151,7 @@ pub pure fn tg_cross_entropy[DType](
     let probs = tg_softmax(logits)
     let count = logits.rows * logits.cols
     var out List[DType] = list_filled(count, probs.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(targets.data) != logits.rows {
             tg_host_unsupported("tg_cross_entropy: invalid target length")
             return logits
@@ -1210,7 +1210,7 @@ pub pure fn tg_conv2d_3x3[DType](
     let cout = w.cols
     let total = x.rows * cout
     var out List[DType] = list_filled(total, x.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(w.data) != w.rows * cout || in_h <= 0 || in_w <= 0 {
             tg_host_unsupported("tg_conv2d_3x3: invalid dimensions")
             return Tensor2D { rows = x.rows, cols = cout, data = out }
@@ -1263,7 +1263,7 @@ pub pure fn tg_scan[DType](a Tensor2D[DType], b Tensor2D[DType]) Tensor2D[DType]
 {
     let count = a.rows * a.cols
     var out List[DType] = list_filled(count, a.data[0])
-    comptime if (type_name[DType]() == "Float32" || type_name[DType]() == "Float" || type_name[DType]() == "Float64" || type_name[DType]() == "Float16" || type_name[DType]() == "BFloat16") {
+    comptime if (DType.type.name == "Float32" || DType.type.name == "Float" || DType.type.name == "Float64" || DType.type.name == "Float16" || DType.type.name == "BFloat16") {
         if len(b.data) != count {
             tg_host_unsupported("tg_scan: invalid input length")
             return a

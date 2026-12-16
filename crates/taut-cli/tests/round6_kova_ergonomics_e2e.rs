@@ -160,12 +160,12 @@ pub alias RvFunct7 = Int where 0 <= self && self <= 127
 pub alias ArmImm19 = Int where -262144 <= self && self <= 262143
 
 pub pure fn enc_rv32_r(funct7 RvFunct7, rs2 RvReg, rs1 RvReg, funct3 RvFunct3, rd RvReg) UInt32
-    ensures ((result as Int) & 127) == 51
-    ensures (((result as Int) >> 7) & 31) == rd
-    ensures (((result as Int) >> 12) & 7) == funct3
-    ensures (((result as Int) >> 15) & 31) == rs1
-    ensures (((result as Int) >> 20) & 31) == rs2
-    ensures (((result as Int) >> 25) & 127) == funct7
+    ensures ((result.as!(Int)) & 127) == 51
+    ensures (((result.as!(Int)) >> 7) & 31) == rd
+    ensures (((result.as!(Int)) >> 12) & 7) == funct3
+    ensures (((result.as!(Int)) >> 15) & 31) == rs1
+    ensures (((result.as!(Int)) >> 20) & 31) == rs2
+    ensures (((result.as!(Int)) >> 25) & 127) == funct7
 {
     pack_bits[UInt32](
         31..25: funct7,
@@ -178,8 +178,8 @@ pub pure fn enc_rv32_r(funct7 RvFunct7, rs2 RvReg, rs1 RvReg, funct3 RvFunct3, r
 }
 
 pub pure fn enc_rv32_enum(op ir.RvOpcode, rd RvReg) UInt32
-    ensures ((result as Int) & 127) == (op as Int)
-    ensures (((result as Int) >> 7) & 31) == rd
+    ensures ((result.as!(Int)) & 127) == (op.as!(Int))
+    ensures (((result.as!(Int)) >> 7) & 31) == rd
 {
     pack_bits[UInt32](
         11..7: rd,
@@ -188,10 +188,10 @@ pub pure fn enc_rv32_enum(op ir.RvOpcode, rd RvReg) UInt32
 }
 
 pub pure fn enc_a64_cbz(is_64 Bool, rel_insts ArmImm19, rt RvReg) UInt32
-    ensures (((result as Int) >> 31) & 1) == (is_64 as Int)
-    ensures (((result as Int) >> 24) & 127) == 52
-    ensures (((result as Int) >> 5) & 524287) == (rel_insts & 524287)
-    ensures ((result as Int) & 31) == rt
+    ensures (((result.as!(Int)) >> 31) & 1) == (is_64.as!(Int))
+    ensures (((result.as!(Int)) >> 24) & 127) == 52
+    ensures (((result.as!(Int)) >> 5) & 524287) == (rel_insts & 524287)
+    ensures ((result.as!(Int)) & 31) == rt
 {
     pack_bits[UInt32](
         31: is_64,
@@ -279,15 +279,15 @@ pub fn main() Int {
     // RV32 SUB x3, x1, x2: funct7=0x20, rs2=2, rs1=1, funct3=0, rd=3, op=0x33
     // = (0x20 << 25) | (2 << 20) | (1 << 15) | (3 << 7) | 0x33 = 0x402081b3 = 1075872179
     let rv_sub = enc_rv32_r(0x20, 2, 1, 0, 3)
-    assert (rv_sub as Int) == 1075872179
+    assert (rv_sub.as!(Int)) == 1075872179
     let rv_en = enc_rv32_enum(ir.RvOpcode.Op, 3)
-    assert ((rv_en as Int) & 127) == 51
-    assert (((rv_en as Int) >> 7) & 31) == 3
+    assert ((rv_en.as!(Int)) & 127) == 51
+    assert (((rv_en.as!(Int)) >> 7) & 31) == 3
     let cbz = enc_a64_cbz(true, -4, 5)
-    assert (((cbz as Int) >> 31) & 1) == 1
-    assert (((cbz as Int) >> 24) & 127) == 52
-    assert (((cbz as Int) >> 5) & 524287) == ((-4) & 524287)
-    assert ((cbz as Int) & 31) == 5
+    assert (((cbz.as!(Int)) >> 31) & 1) == 1
+    assert (((cbz.as!(Int)) >> 24) & 127) == 52
+    assert (((cbz.as!(Int)) >> 5) & 524287) == ((-4) & 524287)
+    assert ((cbz.as!(Int)) & 31) == 5
 
     // 4. if let / let ... else / ? + formal branch narrowing
     let p_ok = Pair { tag = 7, val = 26 }
@@ -572,7 +572,7 @@ pub pure fn bad() UInt32 {
             "neg_pack_unrefined_ensures.taut",
             r#"
 pub pure fn bad(rd Int) UInt32
-    ensures (((result as Int) >> 7) & 31) == rd
+    ensures (((result.as!(Int)) >> 7) & 31) == rd
 {
     pack_bits[UInt32](11..7: rd, 6..0: 0x33)
 }
@@ -589,7 +589,7 @@ pub enum BigOp {
     High = 250
 }
 pub pure fn bad(op BigOp) UInt32
-    ensures ((result as Int) & 127) == (op as Int)
+    ensures ((result.as!(Int)) & 127) == (op.as!(Int))
 {
     pack_bits[UInt32](6..0: op)
 }

@@ -512,7 +512,6 @@ impl<'a> Parser<'a> {
             ExprKind::TryCast {
                 expr: Box::new(expr),
                 ty,
-                returns_option: true,
             }
         } else if is_bang {
             ExprKind::Cast {

@@ -58,7 +58,7 @@ pub fn main() Int {
         Ok(r) => extract_http_body(r)
         Err(e) => { io.println("LLM IPC ERROR: " ++ e); return 1 }
     }
-    let llm_e2e_ms = ((time.monotonic_ns() - t0) as Float) / 1000000.0
+    let llm_e2e_ms = ((time.monotonic_ns() - t0).as(Float)) / 1000000.0
     io.println(f"LLM E2E (Taut -> Python MPS -> Taut): {llm_e2e_ms:.1f} ms")
     io.println("LLM_JSON=" ++ llm_res)
 
@@ -69,7 +69,7 @@ pub fn main() Int {
         Ok(r) => extract_http_body(r)
         Err(e) => { io.println("SD1 IPC ERROR: " ++ e); return 1 }
     }
-    let sd1_e2e_ms = ((time.monotonic_ns() - t1) as Float) / 1000000.0
+    let sd1_e2e_ms = ((time.monotonic_ns() - t1).as(Float)) / 1000000.0
     io.println(f"SD-Turbo 1-step E2E (Taut -> Python MPS -> Taut): {sd1_e2e_ms:.1f} ms")
     io.println("SD1_JSON=" ++ sd1_res)
 
@@ -80,7 +80,7 @@ pub fn main() Int {
         Ok(r) => extract_http_body(r)
         Err(e) => { io.println("SD4 IPC ERROR: " ++ e); return 1 }
     }
-    let sd4_e2e_ms = ((time.monotonic_ns() - t2) as Float) / 1000000.0
+    let sd4_e2e_ms = ((time.monotonic_ns() - t2).as(Float)) / 1000000.0
     io.println(f"SD-Turbo 4-step E2E (Taut -> Python MPS -> Taut): {sd4_e2e_ms:.1f} ms")
     io.println("SD4_JSON=" ++ sd4_res)
     0

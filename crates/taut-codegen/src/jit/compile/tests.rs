@@ -394,7 +394,7 @@ pub fn shared_nested_inout_preserves_cow_isolation() Int {
     bump(inst.memories[0].data)
     assert copy.memories[0].data.read_u32_le(0) == 77
     assert inst.memories[0].data.read_u32_le(0) == 0x01020304
-    copy.memories[0].data.read_u32_le(0) as Int
+    copy.memories[0].data.read_u32_le(0).as!(Int)
 }
 
 pub fn frozen_and_scalar_freeze_safety() Int {

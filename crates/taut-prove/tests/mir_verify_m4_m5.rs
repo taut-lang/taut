@@ -394,7 +394,7 @@ pub pure fn u64_cast_ok(x Int) UInt64
     requires x >= 0 && x <= 1000
     ensures result == x
 {
-    x as UInt64
+    x.as!(UInt64)
 }
 
 pub pure fn u64_buggy_refuted(a UInt64, b UInt64) UInt64

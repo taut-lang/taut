@@ -91,6 +91,12 @@ impl<'a> Parser<'a> {
 
     pub(super) fn parse_items(&mut self) -> Result<Vec<Item>, ParseError> {
         let attrs = self.parse_attrs()?;
+        if let Some(da) = attrs.iter().find(|a| a.name == "distinct") {
+            return Err(ParseError {
+                message: "`@distinct` has been retired (`E0452`, D-54): `type Name = Base` is nominal distinct by default; remove `@distinct` or use `alias Name = Base` for a transparent alias".into(),
+                span: da.span,
+            });
+        }
         self.skip_newlines();
         if self.peek().kind == TokenKind::Import
             || (self.peek().kind == TokenKind::Pub

@@ -80,6 +80,7 @@ pub fn expand_local_comptime_blocks(file_items: &mut Vec<Item>, sibling_items: &
 /// Generic `comptime if` / `comptime for` depending on unresolved type parameters are safely
 /// preserved for expansion during generic monomorphization (`eval_comptime_in_fn`).
 pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
+    collect_legacy_type_info_warnings(program);
     let mut prov_out = std::mem::take(&mut program.node_provenance);
     let mut next_prov_id: u32 = 1_000_000;
     // Pass 1: expand top-level `comptime { ... }` and top-level `name!(...)` (up to 4 rounds for generated items)

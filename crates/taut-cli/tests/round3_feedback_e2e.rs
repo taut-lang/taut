@@ -28,9 +28,9 @@ pub fn conformance_while(seed Int where self >= 0 && self <= 1000) Int {
     var acc = 0
     while step < 12 {
         let idx = rng % len(pool)
-        acc += pool[idx] as Int
+        acc += pool[idx].as!(Int)
         if step % 2 == 0 {
-            pool.push((step + 3) as Int32)
+            pool.push((step + 3).as!(Int32))
         }
         rng = (rng + 7) % 997
         step += 1
@@ -43,8 +43,8 @@ pub fn conformance_for(seed Int where self >= 0 && self <= 1000) Int {
     var acc = 0
     for step in 0..8 {
         let idx = (seed + step) % len(pool)
-        acc += pool[idx] as Int
-        pool.push(step as Int32)
+        acc += pool[idx].as!(Int)
+        pool.push(step.as!(Int32))
     }
     acc + (seed % len(pool))
 }

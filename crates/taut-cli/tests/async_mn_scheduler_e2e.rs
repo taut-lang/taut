@@ -62,34 +62,34 @@ import std.os.net as net
 import std.os.io
 
 async fn dns_and_timer_worker(id Int) Int {
-    let ips = await anet.async_dns_lookup("localhost")
+    let ips = anet.async_dns_lookup("localhost").await
     let n_ips = len(ips)
-    let blk = await sched.spawn_blocking(|| {
+    let blk = sched.spawn_blocking(|| {
         id * 3 + 1
-    })
-    discard await anet.async_sleep_ms(3)
+    }).await
+    discard anet.async_sleep_ms(3).await
     if n_ips > 0 { blk } else { -1000 }
 }
 
 async fn tcp_echo_server(lfd Int) Int {
-    let cfd = await anet.async_accept_nb(lfd, 3000)
+    let cfd = anet.async_accept_nb(lfd, 3000).await
     if cfd < 0 {
         return -1
     }
-    let req = await anet.async_tcp_read(cfd, 64, 3000)
-    let wrote = await anet.async_tcp_write(cfd, req, 3000)
+    let req = anet.async_tcp_read(cfd, 64, 3000).await
+    let wrote = anet.async_tcp_write(cfd, req, 3000).await
     net.raw_close(cfd)
     wrote
 }
 
 async fn tcp_echo_client(port Int) Int {
-    let fd = await anet.async_tcp_connect("localhost", port, 3000)
+    let fd = anet.async_tcp_connect("localhost", port, 3000).await
     if fd < 0 {
         return -2
     }
     let payload = "TAUT_MN_OK".to_bytes()
-    discard await anet.async_tcp_write(fd, payload, 3000)
-    let resp = await anet.async_tcp_read(fd, 64, 3000)
+    discard anet.async_tcp_write(fd, payload, 3000).await
+    let resp = anet.async_tcp_read(fd, 64, 3000).await
     net.raw_close(fd)
     resp.len()
 }
@@ -278,7 +278,7 @@ async fn cpu_hog_inner(id Int, iters Int, started AtomicInt) Int {
 // Nested `async fn`: verifies preemption unwinds the full parent->child AsyncFrame chain cleanly!
 async fn cpu_hog_nested(id Int, iters Int, started AtomicInt) Int {
     let prefix = f"outer_{id}"
-    let inner_res = await cpu_hog_inner(id, iters, started)
+    let inner_res = cpu_hog_inner(id, iters, started).await
     inner_res + prefix.len()
 }
 
@@ -296,7 +296,7 @@ async fn ready_poll_storm(n Int) Int {
     var acc = 0
     var i = 0
     while i < n {
-        acc = await ready_step(acc)
+        acc = ready_step(acc).await
         i += 1
     }
     acc
@@ -514,13 +514,13 @@ import std.net.async_net as anet
 import std.os.io
 
 async fn async_greeting(tag Text) Text {
-    let ips = await anet.async_dns_lookup("localhost")
-    discard await anet.async_sleep_ms(10)
+    let ips = anet.async_dns_lookup("localhost").await
+    discard anet.async_sleep_ms(10).await
     if len(ips) > 0 { f"hello_{tag}" } else { "err" }
 }
 
 async fn async_sleep_val(ms Int, v Int) Int {
-    discard await anet.async_sleep_ms(ms)
+    discard anet.async_sleep_ms(ms).await
     v
 }
 
@@ -689,9 +689,9 @@ async fn hot_c_ffi_async(n Int) Int {
 
 // Heavy blocking C/OS work offloaded via `sched.spawn_blocking` onto `AsyncBlockingPool`.
 async fn offloaded_c_ffi_async(x Int) Int {
-    await sched.spawn_blocking(|| {
+    sched.spawn_blocking(|| {
         unsafe { llabs(0 - x) }
-    })
+    }).await
 }
 
 pub fn main() Int {

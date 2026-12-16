@@ -59,7 +59,7 @@ extern "C" {
 fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
     // Top-left Glassmorphism Telemetry Panel
     let title = "PRISM TEMPO · 棱镜节拍   [" ++ core.arena_title(w.arena) ++ "]"
-    let ts_pct = ((w.time_scale * 100.0 + 0.5) as Int)
+    let ts_pct = ((w.time_scale * 100.0 + 0.5).as!(Int))
     let stats = "SCORE " ++ text.from_int(w.player.score) ++ "   COMBO x" ++ text.from_int(w.player.combo) ++
         "   HOSTILES " ++ text.from_int(core.prism_alive_enemies(w.enemies)) ++
         "   TIME " ++ text.from_int(ts_pct) ++ "%"
@@ -74,7 +74,7 @@ fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
     }
 
     // Time-Scale Live Gauge Bar (top-center)
-    let bar_w = ((w.time_scale * 228.0) as Int)
+    let bar_w = ((w.time_scale * 228.0).as!(Int))
     let fill_w = if bar_w < 8 { 8 } else if bar_w > 228 { 228 } else { bar_w }
     let tr = if w.time_scale < 0.25 { 56 } else { 244 }
     let tg = if w.time_scale < 0.25 { 212 } else { 72 }
@@ -85,7 +85,7 @@ fn draw_hud(w core.PrismWorld, bot_on Bool, gpu_name Text) {
     }
 
     // Dynamic Center Crosshair
-    let gap = 6 + ((w.player.recoil * 16.0) as Int)
+    let gap = 6 + ((w.player.recoil * 16.0).as!(Int))
     unsafe {
         p3d_hud_rect(640 - gap - 10, 359, 10, 2, 248, 42, 66, 235, 1, 0)
         p3d_hud_rect(640 + gap, 359, 10, 2, 248, 42, 66, 235, 1, 0)
@@ -202,10 +202,10 @@ pub fn main() Int {
             } else {
                 core.FrameInput {
                     dt = 0.016,
-                    move_x = ((unsafe { p3d_input_move_x_pct() }) as Float) / 100.0,
-                    move_z = ((unsafe { p3d_input_move_z_pct() }) as Float) / 100.0,
-                    dyaw = ((unsafe { p3d_consume_dyaw_mrad() }) as Float) / 1000.0,
-                    dpitch = ((unsafe { p3d_consume_dpitch_mrad() }) as Float) / 1000.0,
+                    move_x = ((unsafe { p3d_input_move_x_pct() }).as(Float)) / 100.0,
+                    move_z = ((unsafe { p3d_input_move_z_pct() }).as(Float)) / 100.0,
+                    dyaw = ((unsafe { p3d_consume_dyaw_mrad() }).as(Float)) / 1000.0,
+                    dpitch = ((unsafe { p3d_consume_dpitch_mrad() }).as(Float)) / 1000.0,
                     buttons = unsafe { p3d_consume_buttons() },
                 }
             }

@@ -28,22 +28,22 @@ fn test_ppm_p6_decode_and_siglip_norm() {
     assert(img.width == 2)
     assert(img.height == 2)
     assert(img.rgb.len() == 12)
-    assert((img.rgb[0] as Int) == 0)
-    assert((img.rgb[1] as Int) == 128)
-    assert((img.rgb[2] as Int) == 255)
+    assert((img.rgb[0].as(Int)) == 0)
+    assert((img.rgb[1].as(Int)) == 128)
+    assert((img.rgb[2].as(Int)) == 255)
 
     // Exact identity fast path on resize to same dims
     let same = resize_rgb_bilinear(img, 2, 2)
     assert(same.width == 2 && same.height == 2)
-    assert((same.rgb[3] as Int) == 255)
+    assert((same.rgb[3].as(Int)) == 255)
 
     // SigLIP normalization: 0 -> -1.0, 255 -> +1.0, 128 -> +0.0039215688
     let chw = normalize_siglip_chw(img)
     assert(len(chw) == 12)
-    assert(vi_approx_eq(chw[0] as Float, -1.0, 1.0e-5))           // R(0,0) = 0
-    assert(vi_approx_eq(chw[1] as Float, 1.0, 1.0e-5))            // R(0,1) = 255
-    assert(vi_approx_eq(chw[4] as Float, 0.0039215688, 1.0e-5))   // G(0,0) = 128
-    assert(vi_approx_eq(chw[8] as Float, 1.0, 1.0e-5))            // B(0,0) = 255
+    assert(vi_approx_eq(chw[0].as(Float), -1.0, 1.0e-5))           // R(0,0) = 0
+    assert(vi_approx_eq(chw[1].as(Float), 1.0, 1.0e-5))            // R(0,1) = 255
+    assert(vi_approx_eq(chw[4].as(Float), 0.0039215688, 1.0e-5))   // G(0,0) = 128
+    assert(vi_approx_eq(chw[8].as(Float), 1.0, 1.0e-5))            // B(0,0) = 255
 }
 
 @test
@@ -81,21 +81,21 @@ fn test_bmp_24bit_bottom_up_decode_and_resize() {
     }
     assert(img.width == 2 && img.height == 2)
     // Top-left (y=0, x=0) must be (200, 100, 50)
-    assert((img.rgb[0] as Int) == 200)
-    assert((img.rgb[1] as Int) == 100)
-    assert((img.rgb[2] as Int) == 50)
+    assert((img.rgb[0].as(Int)) == 200)
+    assert((img.rgb[1].as(Int)) == 100)
+    assert((img.rgb[2].as(Int)) == 50)
     // Bottom-left (y=1, x=0) must be (10, 20, 30)
-    assert((img.rgb[6] as Int) == 10)
-    assert((img.rgb[7] as Int) == 20)
-    assert((img.rgb[8] as Int) == 30)
+    assert((img.rgb[6].as(Int)) == 10)
+    assert((img.rgb[7].as(Int)) == 20)
+    assert((img.rgb[8].as(Int)) == 30)
 
     // Resize 2x2 -> 4x4 should preserve corners smoothly
     let up = resize_rgb_bilinear(img, 4, 4)
     assert(up.width == 4 && up.height == 4)
     assert(up.rgb.len() == 48)
-    assert((up.rgb[0] as Int) == 200)
-    assert((up.rgb[1] as Int) == 100)
-    assert((up.rgb[2] as Int) == 50)
+    assert((up.rgb[0].as(Int)) == 200)
+    assert((up.rgb[1].as(Int)) == 100)
+    assert((up.rgb[2].as(Int)) == 50)
 }
 
 @test

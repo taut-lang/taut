@@ -793,14 +793,7 @@ impl LowerCtx {
                 }
             }
             ExprKind::Cast { ty, .. } => ty.clone(),
-            ExprKind::TryCast { expr: inner, ty, returns_option } => {
-                let src_ty = self.infer_expr_ty(inner, var_types);
-                if *returns_option || self.is_option_try_cast(expr.id, &src_ty, ty) {
-                    generic_ty("Option", vec![ty.clone()])
-                } else {
-                    generic_ty("Result", vec![ty.clone(), named_ty("Text")])
-                }
-            }
+            ExprKind::TryCast { ty, .. } => generic_ty("Option", vec![ty.clone()]),
             ExprKind::MatchPred { .. } => named_ty("Bool"),
             ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 let mut local = var_types.clone();

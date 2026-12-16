@@ -34,8 +34,8 @@ pub record DirLightUbo {
 }
 
 comptime {
-    comptime_assert(size_of[PbrMaterialUbo]() == 32, "PbrMaterialUbo must be 32 bytes (2 x float4 std140)")
-    comptime_assert(size_of[DirLightUbo]() == 32, "DirLightUbo must be 32 bytes (2 x float4 std140)")
+    comptime_assert(PbrMaterialUbo.type.size == 32, "PbrMaterialUbo must be 32 bytes (2 x float4 std140)")
+    comptime_assert(DirLightUbo.type.size == 32, "DirLightUbo must be 32 bytes (2 x float4 std140)")
     ""
 }
 

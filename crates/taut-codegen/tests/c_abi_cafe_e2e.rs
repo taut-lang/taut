@@ -80,16 +80,16 @@ pub record Hfa3 {
 fn leaf_cb(a Int, b Int) Int { a * 7 + b }
 
 pub fn main() Int {
-    assert (size_of[PackedMix]() as Int) == 15
-    assert (align_of[PackedMix]() as Int) == 1
-    assert (offset_of(PackedMix, "b") as Int) == 1
-    assert (offset_of(PackedMix, "c") as Int) == 5
-    assert (offset_of(PackedMix, "d") as Int) == 7
-    assert (align_of[AlignedMix]() as Int) == 16
-    assert (size_of[AlignedMix]() as Int) == 32
-    assert (offset_of(AlignedMix, "v") as Int) == 8
-    assert (offset_of(AlignedMix, "f") as Int) == 16
-    assert (size_of[Hfa3]() as Int) == 24
+    assert (size_of[PackedMix]().as!(Int)) == 15
+    assert (align_of[PackedMix]().as!(Int)) == 1
+    assert (offset_of(PackedMix, "b").as!(Int)) == 1
+    assert (offset_of(PackedMix, "c").as!(Int)) == 5
+    assert (offset_of(PackedMix, "d").as!(Int)) == 7
+    assert (align_of[AlignedMix]().as!(Int)) == 16
+    assert (size_of[AlignedMix]().as!(Int)) == 32
+    assert (offset_of(AlignedMix, "v").as!(Int)) == 8
+    assert (offset_of(AlignedMix, "f").as!(Int)) == 16
+    assert (size_of[Hfa3]().as!(Int)) == 24
     let fp = c_fn_ptr(leaf_cb)
     unsafe { c_call_ptr(fp, 5, 7) }
 }

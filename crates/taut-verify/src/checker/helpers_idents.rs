@@ -2176,10 +2176,9 @@ fn substitute_expr_idents_inner(expr: &Expr, env: &SubstEnv<'_>) -> Expr {
             start: Box::new(substitute_expr_idents_inner(start, env)),
             end: Box::new(substitute_expr_idents_inner(end, env)),
         },
-        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
             expr: Box::new(substitute_expr_idents_inner(inner, env)),
             ty: ty.clone(),
-            returns_option: *returns_option,
         },
         ExprKind::Try(inner) => ExprKind::Try(Box::new(substitute_expr_idents_inner(inner, env))),
         ExprKind::Await(inner) => {

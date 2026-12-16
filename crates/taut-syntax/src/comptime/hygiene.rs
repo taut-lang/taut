@@ -900,23 +900,12 @@ pub(super) fn quick_infer_expr_ty(
         }
         ExprKind::RecordLit { name, .. } => mk(name),
         ExprKind::Cast { ty, .. } => ty.clone(),
-        ExprKind::TryCast { ty, returns_option, .. } => {
-            if *returns_option {
-                TypeExpr::Named {
-                    name: "Option".into(),
-                    version: None,
-                    args: vec![ty.clone()],
-                    span: expr.span,
-                }
-            } else {
-                TypeExpr::Named {
-                    name: "Result".into(),
-                    version: None,
-                    args: vec![ty.clone(), mk("Text")],
-                    span: expr.span,
-                }
-            }
-        }
+        ExprKind::TryCast { ty, .. } => TypeExpr::Named {
+            name: "Option".into(),
+            version: None,
+            args: vec![ty.clone()],
+            span: expr.span,
+        },
         ExprKind::MatchPred { .. } => mk("Bool"),
         ExprKind::List(es) => {
             let et = es
@@ -1067,14 +1056,9 @@ pub(crate) fn format_expr_src(expr: &Expr) -> String {
             CastMode::Proved => format!("{}.as({})", format_expr_src(inner), ty.display_name()),
             CastMode::CheckedTrap => format!("{}.as!({})", format_expr_src(inner), ty.display_name()),
             CastMode::Wrapping => format!("{}.wrapping_as({})", format_expr_src(inner), ty.display_name()),
-            CastMode::LegacyInfix => format!("({} as {})", format_expr_src(inner), ty.display_name()),
         },
-        ExprKind::TryCast { expr: inner, ty, returns_option } => {
-            if *returns_option {
-                format!("{}.as?({})", format_expr_src(inner), ty.display_name())
-            } else {
-                format!("({} as? {})", format_expr_src(inner), ty.display_name())
-            }
+        ExprKind::TryCast { expr: inner, ty } => {
+            format!("{}.as?({})", format_expr_src(inner), ty.display_name())
         }
         ExprKind::RecordLit { name, fields, .. } => {
             let fs: Vec<String> = fields
@@ -1276,6 +1260,308 @@ pub(super) fn collect_callees_expr(expr: &Expr, out: &mut Vec<String>, seen: &mu
             collect_callees_block(blk, out, seen);
         }
         ExprKind::Lambda { body, .. } => collect_callees_expr(body, out, seen),
+        _ => {}
+    }
+}
+
+/// Returns `true` if `attrs` carries `@allow(legacy_type_info)` (or `W0455`/`all`/`warnings`).
+pub fn has_allow_legacy_type_info(attrs: &[Attr]) -> bool {
+    attrs.iter().any(|a| {
+        a.name == "allow"
+            && a.args.iter().any(|arg| {
+                let name = match &arg.value.kind {
+                    ExprKind::Ident(s) | ExprKind::Str(s) => Some(s.as_str()),
+                    _ => None,
+                };
+                matches!(
+                    name,
+                    Some("legacy_type_info" | "W0455" | "w0455" | "all" | "warnings")
+                )
+            })
+    })
+}
+
+/// Builds a canonical `W0455` deprecation warning message for procedural layout/type-name calls.
+pub fn legacy_type_info_warning_msg(fname: &str) -> Option<(&'static str, &'static str)> {
+    match fname {
+        "size_of" | "size_of_c" => Some((
+            "procedural `size_of[T]()` is deprecated; prefer `T.type.size`",
+            "migrate to `T.type.size` (D-76) or suppress with `@allow(legacy_type_info)`",
+        )),
+        "align_of" | "align_of_c" => Some((
+            "procedural `align_of[T]()` is deprecated; prefer `T.type.align`",
+            "migrate to `T.type.align` (D-76) or suppress with `@allow(legacy_type_info)`",
+        )),
+        "offset_of" | "offset_of_c" => Some((
+            "procedural `offset_of` is deprecated; prefer `T.type.offset_of(field)`",
+            "migrate to `T.type.offset_of(field)` (D-76) or suppress with `@allow(legacy_type_info)`",
+        )),
+        "type_name" => Some((
+            "procedural `type_name[T]()` is deprecated; prefer `T.type.name`",
+            "migrate to `T.type.name` (D-76) or suppress with `@allow(legacy_type_info)`",
+        )),
+        _ => None,
+    }
+}
+
+/// Scans `program` before comptime folding and records non-fatal `W0455` warnings for deprecated
+/// procedural `size_of`, `align_of`, `offset_of`, and `type_name` calls unless suppressed via
+/// `@allow(legacy_type_info)` on the enclosing declaration.
+pub(super) fn collect_legacy_type_info_warnings(program: &mut Program) {
+    let mut user_fns: BTreeSet<String> = BTreeSet::new();
+    for item in &program.items {
+        if let Item::Fn(f) = item {
+            user_fns.insert(f.name.clone());
+        }
+    }
+    let mut seen: BTreeSet<(u32, usize, usize)> = program
+        .comptime_diagnostics
+        .iter()
+        .filter(|d| d.code == "W0455")
+        .map(|d| (d.span.file_id, d.span.start, d.span.end))
+        .collect();
+    let mut out: Vec<ComptimeDiagnostic> = Vec::new();
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => {
+                if !has_allow_legacy_type_info(&f.attrs) {
+                    for r in &f.requires {
+                        scan_legacy_type_info_expr(r, &user_fns, &mut seen, &mut out);
+                    }
+                    for e in &f.ensures {
+                        scan_legacy_type_info_expr(e, &user_fns, &mut seen, &mut out);
+                    }
+                    scan_legacy_type_info_block(&f.body, &user_fns, &mut seen, &mut out);
+                }
+            }
+            Item::Const(c) => {
+                if !has_allow_legacy_type_info(&c.attrs) {
+                    scan_legacy_type_info_expr(&c.value, &user_fns, &mut seen, &mut out);
+                }
+            }
+            Item::Impl(imp) => {
+                let imp_allow = has_allow_legacy_type_info(&imp.attrs);
+                if !imp_allow {
+                    for m in &imp.methods {
+                        if !has_allow_legacy_type_info(&m.attrs) {
+                            for r in &m.requires {
+                                scan_legacy_type_info_expr(r, &user_fns, &mut seen, &mut out);
+                            }
+                            for e in &m.ensures {
+                                scan_legacy_type_info_expr(e, &user_fns, &mut seen, &mut out);
+                            }
+                            scan_legacy_type_info_block(&m.body, &user_fns, &mut seen, &mut out);
+                        }
+                    }
+                }
+            }
+            Item::ComptimeBlock(blk) => {
+                scan_legacy_type_info_block(blk, &user_fns, &mut seen, &mut out);
+            }
+            Item::Record(r) => {
+                if !has_allow_legacy_type_info(&r.attrs) {
+                    for p in &r.where_clauses {
+                        scan_legacy_type_info_expr(p, &user_fns, &mut seen, &mut out);
+                    }
+                    for f in &r.fields {
+                        if let Some(d) = &f.default {
+                            scan_legacy_type_info_expr(d, &user_fns, &mut seen, &mut out);
+                        }
+                    }
+                }
+            }
+            Item::TypeAlias(ta) => {
+                if !has_allow_legacy_type_info(&ta.attrs)
+                    && let Some(p) = &ta.predicate
+                {
+                    scan_legacy_type_info_expr(p, &user_fns, &mut seen, &mut out);
+                }
+            }
+            _ => {}
+        }
+    }
+    program.comptime_diagnostics.extend(out);
+}
+
+fn scan_legacy_type_info_block(
+    blk: &Block,
+    user_fns: &BTreeSet<String>,
+    seen: &mut BTreeSet<(u32, usize, usize)>,
+    out: &mut Vec<ComptimeDiagnostic>,
+) {
+    for st in &blk.stmts {
+        match st {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. } => {
+                scan_legacy_type_info_expr(value, user_fns, seen, out);
+            }
+            Stmt::Assign { target, value, .. } => {
+                scan_legacy_type_info_expr(target, user_fns, seen, out);
+                scan_legacy_type_info_expr(value, user_fns, seen, out);
+            }
+            Stmt::Return { value: Some(v), .. } => {
+                scan_legacy_type_info_expr(v, user_fns, seen, out);
+            }
+            Stmt::Assert { cond, proof, .. } => {
+                scan_legacy_type_info_expr(cond, user_fns, seen, out);
+                if let Some(bb) = proof {
+                    scan_legacy_type_info_block(bb, user_fns, seen, out);
+                }
+            }
+            Stmt::While { cond, invariants, decreases, body, .. } => {
+                scan_legacy_type_info_expr(cond, user_fns, seen, out);
+                for inv in invariants {
+                    scan_legacy_type_info_expr(inv, user_fns, seen, out);
+                }
+                if let Some(dec) = decreases {
+                    scan_legacy_type_info_expr(dec, user_fns, seen, out);
+                }
+                scan_legacy_type_info_block(body, user_fns, seen, out);
+            }
+            Stmt::For { iter, step, invariants, decreases, body, .. } => {
+                scan_legacy_type_info_expr(iter, user_fns, seen, out);
+                if let Some(s) = step {
+                    scan_legacy_type_info_expr(s, user_fns, seen, out);
+                }
+                for inv in invariants {
+                    scan_legacy_type_info_expr(inv, user_fns, seen, out);
+                }
+                if let Some(dec) = decreases {
+                    scan_legacy_type_info_expr(dec, user_fns, seen, out);
+                }
+                scan_legacy_type_info_block(body, user_fns, seen, out);
+            }
+            Stmt::Expr { expr, .. } => {
+                scan_legacy_type_info_expr(expr, user_fns, seen, out);
+            }
+            Stmt::Defer { body, .. }
+            | Stmt::Ghost { body, .. }
+            | Stmt::Phase { body, .. } => {
+                scan_legacy_type_info_block(body, user_fns, seen, out);
+            }
+            Stmt::Break { value: Some(v), .. } => {
+                scan_legacy_type_info_expr(v, user_fns, seen, out);
+            }
+            Stmt::Return { value: None, .. }
+            | Stmt::Break { value: None, .. }
+            | Stmt::Continue { .. } => {}
+        }
+    }
+    if let Some(tail) = &blk.tail {
+        scan_legacy_type_info_expr(tail, user_fns, seen, out);
+    }
+}
+
+fn scan_legacy_type_info_expr(
+    expr: &Expr,
+    user_fns: &BTreeSet<String>,
+    seen: &mut BTreeSet<(u32, usize, usize)>,
+    out: &mut Vec<ComptimeDiagnostic>,
+) {
+    match &expr.kind {
+        ExprKind::Call { callee, args } => {
+            let called_name = match &callee.kind {
+                ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                    ExprKind::Ident(n) => Some(n.as_str()),
+                    _ => None,
+                },
+                ExprKind::Ident(n) => Some(n.as_str()),
+                _ => None,
+            };
+            if let Some(fname) = called_name
+                && !user_fns.contains(fname)
+                && let Some((msg, note)) = legacy_type_info_warning_msg(fname)
+            {
+                let key = (expr.span.file_id, expr.span.start, expr.span.end);
+                if seen.insert(key) {
+                    out.push(ComptimeDiagnostic {
+                        code: "W0455".into(),
+                        message: msg.into(),
+                        span: expr.span,
+                        notes: vec![note.into()],
+                        is_warning: true,
+                    });
+                }
+            }
+            scan_legacy_type_info_expr(callee, user_fns, seen, out);
+            for a in args {
+                scan_legacy_type_info_expr(&a.value, user_fns, seen, out);
+            }
+        }
+        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
+            scan_legacy_type_info_expr(left, user_fns, seen, out);
+            scan_legacy_type_info_expr(right, user_fns, seen, out);
+        }
+        ExprKind::Unary { expr: inner, .. }
+        | ExprKind::Try(inner)
+        | ExprKind::Await(inner)
+        | ExprKind::Old(inner)
+        | ExprKind::Field { target: inner, .. }
+        | ExprKind::TupleIndex { target: inner, .. }
+        | ExprKind::Cast { expr: inner, .. }
+        | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::GenericInst { expr: inner, .. }
+        | ExprKind::ArrayRepeat { value: inner, .. }
+        | ExprKind::MatchPred { scrutinee: inner, .. } => {
+            scan_legacy_type_info_expr(inner, user_fns, seen, out);
+        }
+        ExprKind::Index { target, index } => {
+            scan_legacy_type_info_expr(target, user_fns, seen, out);
+            scan_legacy_type_info_expr(index, user_fns, seen, out);
+        }
+        ExprKind::If { cond, then_block, else_branch }
+        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
+            scan_legacy_type_info_expr(cond, user_fns, seen, out);
+            scan_legacy_type_info_block(then_block, user_fns, seen, out);
+            if let Some(eb) = else_branch {
+                scan_legacy_type_info_expr(eb, user_fns, seen, out);
+            }
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            scan_legacy_type_info_expr(scrutinee, user_fns, seen, out);
+            for arm in arms {
+                if let Some(g) = &arm.guard {
+                    scan_legacy_type_info_expr(g, user_fns, seen, out);
+                }
+                scan_legacy_type_info_expr(&arm.body, user_fns, seen, out);
+            }
+        }
+        ExprKind::Block(b)
+        | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
+        | ExprKind::Comptime(b)
+        | ExprKind::QuoteExpr(b) => {
+            scan_legacy_type_info_block(b, user_fns, seen, out);
+        }
+        ExprKind::ComptimeFor { iter, body, .. } => {
+            scan_legacy_type_info_expr(iter, user_fns, seen, out);
+            scan_legacy_type_info_block(body, user_fns, seen, out);
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            for e in es {
+                scan_legacy_type_info_expr(e, user_fns, seen, out);
+            }
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            for (_, v) in fields {
+                scan_legacy_type_info_expr(v, user_fns, seen, out);
+            }
+        }
+        ExprKind::RecordUpdate { base, fields, .. } => {
+            scan_legacy_type_info_expr(base, user_fns, seen, out);
+            for (_, v) in fields {
+                scan_legacy_type_info_expr(v, user_fns, seen, out);
+            }
+        }
+        ExprKind::Lambda { body, .. } => {
+            scan_legacy_type_info_expr(body, user_fns, seen, out);
+        }
+        ExprKind::MacroCall { args, .. } => {
+            for a in args {
+                scan_legacy_type_info_expr(a, user_fns, seen, out);
+            }
+        }
         _ => {}
     }
 }

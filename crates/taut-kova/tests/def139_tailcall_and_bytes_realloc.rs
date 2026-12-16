@@ -137,7 +137,7 @@ fn clobber_stack_and_read_mut(p MutPtr[Int], depth Int) Int {
         let sub = clobber_stack_and_read_mut(p, depth - 1)
         if a + b == -999999999 { sub + 1 } else { sub }
     } else {
-        unsafe { (p as Ptr[Int]).read() }
+        unsafe { (p.as(Ptr[Int])).read() }
     }
 }
 
@@ -179,7 +179,7 @@ fn check_def139_repro() Int {
     var bad = 0
     var j = 0
     while j < 260 {
-        if (out[j] as Int) != 0 { bad += 1 }
+        if (out[j].as!(Int)) != 0 { bad += 1 }
         j += 1
     }
     bad
@@ -195,13 +195,13 @@ fn check_push_realloc(init_cap Int) Int
     var b1 = Bytes.with_capacity(init_cap)
     var i = 0
     while i < 300 {
-        b1.push(((i * 7 + 13) & 255) as UInt8)
+        b1.push(((i * 7 + 13) & 255).as!(UInt8))
         i += 1
     }
     if b1.len() != 300 { errs += 1 }
     i = 0
     while i < 300 {
-        if (b1[i] as Int) != ((i * 7 + 13) & 255) { errs += 1 }
+        if (b1[i].as!(Int)) != ((i * 7 + 13) & 255) { errs += 1 }
         i += 1
     }
 
@@ -221,8 +221,8 @@ fn check_push_realloc(init_cap Int) Int
         let v = (i * 257 + 0x1234) & 65535
         let lo = v & 255
         let hi = (v >> 8) & 255
-        if (b16l[i * 2] as Int) != lo || (b16l[i * 2 + 1] as Int) != hi { errs += 1 }
-        if (b16b[i * 2] as Int) != hi || (b16b[i * 2 + 1] as Int) != lo { errs += 1 }
+        if (b16l[i * 2].as!(Int)) != lo || (b16l[i * 2 + 1].as!(Int)) != hi { errs += 1 }
+        if (b16b[i * 2].as!(Int)) != hi || (b16b[i * 2 + 1].as!(Int)) != lo { errs += 1 }
         i += 1
     }
 
@@ -245,10 +245,10 @@ fn check_push_realloc(init_cap Int) Int
         let c2 = (v >> 16) & 255
         let c3 = (v >> 24) & 255
         let base = i * 4
-        if (b32l[base] as Int) != c0 || (b32l[base + 1] as Int) != c1 || (b32l[base + 2] as Int) != c2 || (b32l[base + 3] as Int) != c3 {
+        if (b32l[base].as!(Int)) != c0 || (b32l[base + 1].as!(Int)) != c1 || (b32l[base + 2].as!(Int)) != c2 || (b32l[base + 3].as!(Int)) != c3 {
             errs += 1
         }
-        if (b32b[base] as Int) != c3 || (b32b[base + 1] as Int) != c2 || (b32b[base + 2] as Int) != c1 || (b32b[base + 3] as Int) != c0 {
+        if (b32b[base].as!(Int)) != c3 || (b32b[base + 1].as!(Int)) != c2 || (b32b[base + 2].as!(Int)) != c1 || (b32b[base + 3].as!(Int)) != c0 {
             errs += 1
         }
         i += 1
@@ -271,8 +271,8 @@ fn check_push_realloc(init_cap Int) Int
         var k = 0
         while k < 8 {
             let expected = (v >> (k * 8)) & 255
-            if (b64l[i * 8 + k] as Int) != expected { errs += 1 }
-            if (b64b[i * 8 + (7 - k)] as Int) != expected { errs += 1 }
+            if (b64l[i * 8 + k].as!(Int)) != expected { errs += 1 }
+            if (b64b[i * 8 + (7 - k)].as!(Int)) != expected { errs += 1 }
             k += 1
         }
         i += 1
@@ -282,7 +282,7 @@ fn check_push_realloc(init_cap Int) Int
     var chunk = Bytes.with_capacity(16)
     i = 0
     while i < 20 {
-        chunk.push((i + 1) as UInt8)
+        chunk.push((i + 1).as!(UInt8))
         i += 1
     }
     var app = Bytes.with_capacity(init_cap)
@@ -294,7 +294,7 @@ fn check_push_realloc(init_cap Int) Int
     if app.len() != 320 { errs += 1 }
     i = 0
     while i < 320 {
-        if (app[i] as Int) != ((i % 20) + 1) { errs += 1 }
+        if (app[i].as!(Int)) != ((i % 20) + 1) { errs += 1 }
         i += 1
     }
 
@@ -393,10 +393,10 @@ fn pod_cow_set_with_tailcall(flag Bool, xs_in List[SmallPod], idx Int) Int {
         return finish_pod(idx)
     }
     var xs = xs_in
-    let p = SmallPod { a = (idx + 1) as Int32, b = (idx + 2) as Int32 }
+    let p = SmallPod { a = (idx + 1).as!(Int32), b = (idx + 2).as!(Int32) }
     if idx >= 0 && idx < len(xs) {
         xs[idx] = p
-        return (xs[idx].a as Int) + (xs[idx].b as Int)
+        return (xs[idx].a.as!(Int)) + (xs[idx].b.as!(Int))
     }
     0
 }
@@ -426,7 +426,7 @@ pub fn main() Int {
     let p1 = pod_cow_set_with_tailcall(true, pods_alias, 1)
     // Shared CoW flat-POD StoreIndex branch (`__kova_cold_flat_pod_set`): (1+1)+(1+2) = 5
     let p2 = pod_cow_set_with_tailcall(false, pods_alias, 1)
-    let p3 = (pods[1].a as Int) + (pods[1].b as Int) // original untouched = 7
+    let p3 = (pods[1].a.as!(Int)) + (pods[1].b.as!(Int)) // original untouched = 7
     // Expected: 982 + 36 + 10 + 5 + 7 = 1040
     r1 + r2 + p1 + p2 + p3
 }

@@ -72,7 +72,7 @@ fn fmt_temp_text(x Int) Text {
 
 fn borrowed_bytes_view(b Bytes) Int {
     ffi.with_bytes_slice(b, |p, n| {
-        let first = if n > 0 { unsafe { p.read() as Int } } else { 0 }
+        let first = if n > 0 { unsafe { p.read().as!(Int) } } else { 0 }
         n * 100 + first
     })
 }
@@ -89,7 +89,7 @@ fn apply_text_fn(f fn(Text) Int, s Text) Int {
 
 fn store_and_ret_bytes(b Bytes, slot MutPtr[Int]) Ptr[UInt8] {
     let p = b.as_ptr()
-    unsafe { slot.write(p as Int) }
+    unsafe { slot.write(p.as!(Int)) }
     p
 }
 
@@ -100,7 +100,7 @@ fn test_def175_ffi_views_and_captured_heap_closures() {
     b1.push(42u8)
     b1.push(9u8)
     let r1 = ffi.with_bytes_slice(b1, |p, n| {
-        let v0 = unsafe { p.read() as Int }
+        let v0 = unsafe { p.read().as!(Int) }
         n * 10 + v0
     })
     assert(r1 == 62)
@@ -116,7 +116,7 @@ fn test_def175_ffi_views_and_captured_heap_closures() {
     let cap_strs List[Text] = ["aa_" ++ r1.to_s(), "bbb_" ++ r1.to_s()]
     // Capture both still-live (`cap_txt`, `cap_nums`) and last-use (`cap_bytes`, `cap_strs`) values.
     let r2 = ffi.with_bytes_slice(b2, |p, n| {
-        let v0 = unsafe { p.read() as Int }
+        let v0 = unsafe { p.read().as!(Int) }
         v0 + n + cap_txt.len() + cap_bytes.len() + len(cap_nums) + len(cap_strs) + cap_strs[0].len()
     })
     assert(r2 == 7 + 1 + 8 + 2 + 3 + 2 + 5)
@@ -134,7 +134,7 @@ fn test_def175_ffi_views_and_captured_heap_closures() {
 
     let s = "pivot_" ++ r1.to_s()
     let r4 = ffi.with_text_cstr(s, |p, n| {
-        let c0 = unsafe { p.read() as Int }
+        let c0 = unsafe { p.read().as!(Int) }
         n * 1000 + c0
     })
     assert(r4 == 8 * 1000 + 112)
@@ -142,7 +142,7 @@ fn test_def175_ffi_views_and_captured_heap_closures() {
 
     let xs List[Int64] = [11i64, 22i64, 33i64]
     let r5 = ffi.with_list_i64_slice(xs, |p, n| {
-        let x0 = unsafe { p.read() as Int }
+        let x0 = unsafe { p.read().as!(Int) }
         n * 100 + x0
     })
     assert(r5 == 311)
@@ -230,10 +230,10 @@ fn test_def175_extern_c_wrappers_and_raw_ptr_escape_live_zero() {
     var local_b = Bytes.with_capacity(8)
     local_b.push(77u8)
     var slot_buf = Bytes.filled(8, 0u8)
-    let mp = unsafe { (slot_buf.as_ptr() as Int) as MutPtr[Int] }
+    let mp = unsafe { (slot_buf.as_ptr().as!(Int)).as(MutPtr[Int]) }
     let p = store_and_ret_bytes(local_b, mp)
-    let read_back = unsafe { (mp.read() as Ptr[UInt8]).read() as Int }
-    let direct = unsafe { p.read() as Int }
+    let read_back = unsafe { (mp.read().as(Ptr[UInt8])).read().as!(Int) }
+    let direct = unsafe { p.read().as!(Int) }
     assert(read_back == 77 && direct == 77)
 }
 "#;
@@ -395,14 +395,14 @@ fn test_def175_r3_known_closure_raw_ptr_live_zero() {{
     let get_p = |b Bytes| {{ b.as_ptr() }}
     let p = get_p(Bytes.filled(8, 77u8))
     discard churn_live_heap()
-    assert(unsafe {{ p.read() as Int }} == 77)
+    assert(unsafe {{ p.read().as!(Int) }} == 77)
 
     // R4 P0: Fresh inline closure returning captured `b.as_ptr()` (`ai == 0`) MUST stay alive
     // across heap churn AND drop cleanly right after `p2.read()` (`live=0`!).
     let b_cap = Bytes.filled(8, 78u8)
     let p2 = (|| {{ b_cap.as_ptr() }})()
     discard churn_live_heap()
-    assert(unsafe {{ p2.read() as Int }} == 78)
+    assert(unsafe {{ p2.read().as!(Int) }} == 78)
 }}
 
 @test
@@ -597,14 +597,14 @@ fn churn_heap() Int {
 fn read_via_fn(f fn(Bytes) Ptr[UInt8]) Int {
     let p = f(Bytes.filled(8, 77u8))
     discard churn_heap()
-    unsafe { p.read() as Int }
+    unsafe { p.read().as!(Int) }
 }
 
 fn read_via_fn_opt(f fn(Bytes) Option[Ptr[UInt8]]) Int {
     let po = f(Bytes.filled(8, 88u8))
     discard churn_heap()
     match po {
-        Some(p) => unsafe { p.read() as Int }
+        Some(p) => unsafe { p.read().as!(Int) }
         None => -1
     }
 }
@@ -612,13 +612,13 @@ fn read_via_fn_opt(f fn(Bytes) Option[Ptr[UInt8]]) Int {
 fn read_via_fn_wrap(f fn(Bytes) PtrWrap) Int {
     let w = f(Bytes.filled(8, 99u8))
     discard churn_heap()
-    unsafe { w.p.read() as Int }
+    unsafe { w.p.read().as!(Int) }
 }
 
 fn stash_via_fn(f fn(MutPtr[Int], Bytes) Int, slot MutPtr[Int]) Int {
     discard f(slot, Bytes.filled(8, 66u8))
     discard churn_heap()
-    unsafe { (slot.read() as Ptr[UInt8]).read() as Int }
+    unsafe { (slot.read().as(Ptr[UInt8])).read().as!(Int) }
 }
 
 fn get_ptr_and_replace_bytes(b Bytes, inout owner Bytes) Ptr[UInt8] {
@@ -663,7 +663,7 @@ fn make_ptr_fn() fn() Ptr[UInt8] {
 
 fn make_int_addr_fn() fn() Int {
     let b = Bytes.filled(8, 82u8)
-    let f fn() Int = || { b.as_ptr() as Int }
+    let f fn() Int = || { b.as_ptr().as!(Int) }
     f
 }
 
@@ -679,9 +679,9 @@ pub fn main() Int {
     assert(read_via_fn_wrap(f3) == 99)
 
     var slot_buf = Bytes.filled(8, 0u8)
-    let slot = unsafe { (slot_buf.as_ptr() as Int) as MutPtr[Int] }
+    let slot = unsafe { (slot_buf.as_ptr().as!(Int)).as(MutPtr[Int]) }
     let f4 fn(MutPtr[Int], Bytes) Int = |s MutPtr[Int], b Bytes| {
-        unsafe { s.write(b.as_ptr() as Int) }
+        unsafe { s.write(b.as_ptr().as!(Int)) }
         1
     }
     assert(stash_via_fn(f4, slot) == 66)
@@ -690,68 +690,68 @@ pub fn main() Int {
     let get_p = |b Bytes| { b.as_ptr() }
     let p_known = get_p(Bytes.filled(8, 71u8))
     discard churn_heap()
-    assert(unsafe { p_known.read() as Int } == 71)
+    assert(unsafe { p_known.read().as!(Int) } == 71)
 
     // R3 P0-2: Opaque `fn(Bytes) Int` closures returning `b.as_ptr() as Int` OR stashing into
     // captured `MutPtr[Int]`!
-    let f_int_addr fn(Bytes) Int = |b Bytes| { b.as_ptr() as Int }
+    let f_int_addr fn(Bytes) Int = |b Bytes| { b.as_ptr().as!(Int) }
     let raw_addr = call_bytes_to_int(f_int_addr)
     discard churn_heap()
-    assert(unsafe { (raw_addr as Ptr[UInt8]).read() as Int } == 73)
+    assert(unsafe { (raw_addr.as(Ptr[UInt8])).read().as!(Int) } == 73)
 
     var cap_slot_buf = Bytes.filled(8, 0u8)
-    let cap_slot = unsafe { (cap_slot_buf.as_ptr() as Int) as MutPtr[Int] }
+    let cap_slot = unsafe { (cap_slot_buf.as_ptr().as!(Int)).as(MutPtr[Int]) }
     let f_cap_stash fn(Bytes) Int = |b Bytes| {
-        unsafe { cap_slot.write(b.as_ptr() as Int) }
+        unsafe { cap_slot.write(b.as_ptr().as!(Int)) }
         1
     }
     discard call_bytes_to_int(f_cap_stash)
     discard churn_heap()
-    assert(unsafe { (cap_slot.read() as Ptr[UInt8]).read() as Int } == 73)
+    assert(unsafe { (cap_slot.read().as(Ptr[UInt8])).read().as!(Int) } == 73)
 
     // P0-2 & R3 P0-3: `inout`-aliasing raw-ptr-returning calls (direct, method, & LoadIndex)
     var owner = Bytes.filled(8, 77u8)
     let fallback = Bytes.filled(8, 99u8)
     let p = get_ptr_and_replace_bytes(pick_bytes(true, owner, fallback), owner)
     discard churn_heap()
-    assert(unsafe { p.read() as Int } == 77)
+    assert(unsafe { p.read().as!(Int) } == 77)
     assert(owner.get(0) == 11)
 
     let bx = BufListBox { tag = 1 }
     var owner2 = Bytes.filled(8, 55u8)
     let pm = bx.get_ptr_and_replace_m(pick_bytes(true, owner2, fallback), owner2)
     discard churn_heap()
-    assert(unsafe { pm.read() as Int } == 55)
+    assert(unsafe { pm.read().as!(Int) } == 55)
     assert(owner2.get(0) == 12)
 
     var bs_list List[Bytes] = [Bytes.filled(8, 79u8)]
     let p_clr = get_ptr_and_clear(if true { bs_list[0] } else { fallback }, bs_list)
     discard churn_heap()
-    assert(unsafe { p_clr.read() as Int } == 79)
+    assert(unsafe { p_clr.read().as!(Int) } == 79)
     assert(len(bs_list) == 0)
 
     // R4 P0: Fresh closure `ai == 0` returning raw ptr (or ptr-as-Int) from captured env!
     let p_env = (make_ptr_fn())()
     discard churn_heap()
-    assert(unsafe { p_env.read() as Int } == 81)
+    assert(unsafe { p_env.read().as!(Int) } == 81)
 
     let p_env_int = (make_int_addr_fn())()
     discard churn_heap()
-    assert(unsafe { (p_env_int as Ptr[UInt8]).read() as Int } == 82)
+    assert(unsafe { (p_env_int.as(Ptr[UInt8])).read().as!(Int) } == 82)
 
     let b_inl = Bytes.filled(8, 83u8)
     let p_inl = (|| { b_inl.as_ptr() })()
     discard churn_heap()
-    assert(unsafe { p_inl.read() as Int } == 83)
+    assert(unsafe { p_inl.read().as!(Int) } == 83)
 
     // P0-3: user-defined `with_bytes_slice` outside `std/ffi/ffi.taut` returning `Ptr[UInt8]`
     let p_u = with_bytes_slice(Bytes.filled(8, 42u8), |ptr, _n| { ptr })
     discard churn_heap()
-    assert(unsafe { p_u.read() as Int } == 42)
+    assert(unsafe { p_u.read().as!(Int) } == 42)
     let local_u = Bytes.filled(8, 43u8)
     let p_ul = with_bytes_slice(local_u, |ptr, _n| { ptr })
     discard churn_heap()
-    assert(unsafe { p_ul.read() as Int } == 43)
+    assert(unsafe { p_ul.read().as!(Int) } == 43)
 
     77 + 88 + 99 + 66 + 77 + 55 + 42 + 43
 }

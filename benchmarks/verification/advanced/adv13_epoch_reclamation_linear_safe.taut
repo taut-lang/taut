@@ -11,8 +11,8 @@ pub alias AbaTag = Int where 0 <= self && self <= 65535
 }
 
 pub pure fn pack_aba_ptr(tag AbaTag, idx NodeIdx) UInt32
-    ensures ((result as Int) & 65535) == idx
-    ensures (((result as Int) >> 16) & 65535) == tag
+    ensures ((result.as(Int)) & 65535) == idx
+    ensures (((result.as(Int)) >> 16) & 65535) == tag
 {
     pack_bits[UInt32](31..16: tag, 15..0: idx)
 }
@@ -47,8 +47,8 @@ pub fn run_epoch_read(epoch Int, tag AbaTag, idx NodeIdx, retry Bool) Int
 
 pub fn main() Int {
     let w = pack_aba_ptr(42, 7)
-    assert ((w as Int) & 65535) == 7
-    assert (((w as Int) >> 16) & 65535) == 42
+    assert ((w.as(Int)) & 65535) == 7
+    assert (((w.as(Int)) >> 16) & 65535) == 42
     assert run_epoch_read(10, 42, 7, false) == 11
     assert run_epoch_read(10, 42, 7, true) == 11
     0

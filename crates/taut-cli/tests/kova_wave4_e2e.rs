@@ -233,7 +233,7 @@ pure fn eval_tok(t Token) Int {
         Token.Eof => 0
         Token.Num(v) => v
         Token.Pair(a, b) => a * 10 + b
-        Token.Flag(ok, code) => if ok { code as Int } else { -(code as Int) }
+        Token.Flag(ok, code) => if ok { code.as!(Int) } else { -(code.as!(Int)) }
     }
 }
 
@@ -399,7 +399,7 @@ pure fn check_borrowed_and_boxed(code List[CompactInstr]) Int64 {
     while i < code.len() {
         // Borrowed zero-copy narrow FieldLoad
         let ins = code[i]
-        acc = acc + (ins.op as Int64) + (ins.aux as Int64) + (ins.off as Int64) + ins.imm_a + ins.imm_b
+        acc = acc + (ins.op.as!(Int64)) + (ins.aux.as!(Int64)) + (ins.off.as!(Int64)) + ins.imm_a + ins.imm_b
         i = i + 1
     }
     acc
@@ -428,12 +428,12 @@ pub fn main() Int {
     let exp_snap = exp0 + (10i64 + 20i64 - 100i64 + 1000i64 + 2000i64)
     let exp_cur = exp0 + 15i64
 
-    let ok = (b0.op as Int) == 50000
-        && (b0.aux as Int) == 65535
-        && (b0.off as Int) == -42
+    let ok = (b0.op.as!(Int)) == 50000
+        && (b0.aux.as!(Int)) == 65535
+        && (b0.off.as!(Int)) == -42
         && b0.imm_a == 100i64
         && b0.imm_b == -50i64
-        && (b1.op as Int) == 1
+        && (b1.op.as!(Int)) == 1
         && b1.imm_b == 5i64
         && s_snap == exp_snap
         && s_cur == exp_cur
@@ -568,15 +568,15 @@ pub pure fn run_eval(ops List[OpKind], vals List[ValItem], code List[ByteOp]) In
     while j < vals.len() {
         acc = acc + match vals[j] {
             ValItem.Zero => 1i64
-            ValItem.One(v) => v as Int64
-            ValItem.Two(a, b) => (a + b) as Int64
+            ValItem.One(v) => v.as!(Int64)
+            ValItem.Two(a, b) => (a + b).as!(Int64)
         }
         j = j + 1
     }
     var k = 0
     while k < code.len() {
         let c = code[k]
-        acc = acc + (c.op as Int64) + (c.flags as Int64) + (c.delta as Int64) + c.arg
+        acc = acc + (c.op.as!(Int64)) + (c.flags.as!(Int64)) + (c.delta.as!(Int64)) + c.arg
         k = k + 1
     }
     acc

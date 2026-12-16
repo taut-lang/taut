@@ -228,7 +228,7 @@ pub pure fn bad_add_{ty}(x {ty}, y {ty}) Int
     requires x >= {oa} && y >= {ob}
 {{
     let z = {ov_expr}
-    z as Int
+    z.as!(Int)
 }}
 "#,
             ty = w.ty,
@@ -393,7 +393,7 @@ pub pure fn bitwise_and_closure(a UInt64, b UInt64) UInt64
     requires b >= 1
 {
     let q = (a / b) >> 1
-    let f = |z UInt64| (z & (255 as UInt64)) | (1 as UInt64)
+    let f = |z UInt64| (z & (255.as(UInt64))) | (1.as(UInt64))
     f(q)
 }
 "#,
@@ -479,7 +479,7 @@ pub pure fn encode_add(rd Int where self >= 0 && self <= 31, rn Int where self >
     ensures (((0x8b000000 | (rm << 16)) | (rn << 5)) & rd) == 0
 {
     let w = 0x8b000000 | (rm << 16) | (rn << 5) | rd
-    w as UInt32
+    w.as!(UInt32)
 }
 "#;
     let bv_ok = check_program(&parse(bv_ok_src).expect("parse bv_ok"));
@@ -559,13 +559,13 @@ pub fn fill_and_sum(n Int where self >= 0 && self <= 100) Int {
     var xs List[Int32] = []
     var i = 0
     while i < n {
-        xs.push(i as Int32)
+        xs.push(i.as!(Int32))
         i += 1
     }
     var sum = 0
     var j = 0
     while j < n {
-        sum += xs[j] as Int
+        sum += xs[j].as!(Int)
         j += 1
     }
     sum
@@ -675,7 +675,7 @@ pub pure fn m5_f32_f64_finite(a Float32, b Float64) Float64
     requires is_finite(b) && b >= 0.0 && b <= 10.0
     ensures is_finite(result) && result >= 0.0
 {
-    (a as Float64) + b
+    (a.as(Float64)) + b
 }
 
 pub pure fn m5_for_and_method(c Counter) Int
@@ -806,7 +806,7 @@ pub pure fn m5_bad_f32(a Float32) Float64
     requires is_finite(a) && a >= 0.0f32 && a <= 5.0f32
     ensures is_finite(result) && result >= 100.0
 {
-    a as Float64
+    a.as(Float64)
 }
 "#,
         ),
@@ -1029,10 +1029,10 @@ pub alias Reg5 = Int where 0 <= self && self <= 31
 pub alias Imm19 = Int where -262144 <= self && self <= 262143
 
 pub pure fn enc_with_enum_and_bool(is_64 Bool, imm Imm19, rd Reg5, op RvOpcode) UInt32
-    ensures (((result as Int) >> 31) & 1) == (is_64 as Int)
-    ensures (((result as Int) >> 12) & 524287) == (imm & 524287)
-    ensures (((result as Int) >> 7) & 31) == rd
-    ensures ((result as Int) & 127) == (op as Int)
+    ensures (((result.as!(Int)) >> 31) & 1) == (is_64.as!(Int))
+    ensures (((result.as!(Int)) >> 12) & 524287) == (imm & 524287)
+    ensures (((result.as!(Int)) >> 7) & 31) == rd
+    ensures ((result.as!(Int)) & 127) == (op.as!(Int))
 {
     pack_bits[UInt32](
         31: is_64,
@@ -1147,7 +1147,7 @@ pub enum BigOp {
     Big = 250
 }
 pub pure fn bad_pack(op BigOp) UInt32
-    ensures ((result as Int) & 127) == (op as Int)
+    ensures ((result.as!(Int)) & 127) == (op.as!(Int))
 {
     pack_bits[UInt32](6..0: op)
 }

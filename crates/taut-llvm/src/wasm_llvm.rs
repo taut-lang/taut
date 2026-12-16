@@ -695,14 +695,14 @@ const bytes = fs.readFileSync({});
         }
         let src = r#"
 pub fn simd_wasm_eval() Int {
-    let a = simd_f32x4_new(1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32)
-    let b = simd_f32x4_new(5.0 as Float32, 6.0 as Float32, 7.0 as Float32, 8.0 as Float32)
-    let c = (a + b) * simd_f32x4_splat(2.0 as Float32) - a
-    let s4 = simd_f32x4_reduce_sum(c) as Int
+    let a = simd_f32x4_new(1.0.as(Float32), 2.0.as(Float32), 3.0.as(Float32), 4.0.as(Float32))
+    let b = simd_f32x4_new(5.0.as(Float32), 6.0.as(Float32), 7.0.as(Float32), 8.0.as(Float32))
+    let c = (a + b) * simd_f32x4_splat(2.0.as(Float32)) - a
+    let s4 = simd_f32x4_reduce_sum(c).as!(Int)
 
     let v8 = simd_f32x8_from_halves(a, b)
-    let w8 = simd_f32x8_splat(2.0 as Float32)
-    let d8 = simd_f32x8_dot(v8, w8) as Int
+    let w8 = simd_f32x8_splat(2.0.as(Float32))
+    let d8 = simd_f32x8_dot(v8, w8).as!(Int)
 
     let txt = "012345\"789\\bcdef"
     let mq = simd_bytes_cmpeq_mask16(txt, 0, 34)
@@ -785,11 +785,11 @@ pub pure fn eval_ergonomics(n Int) Int {
     let picked = if n > 2 { 1.0 } else { s1 }
     let silu_den = 1.0 + gpu_exp(-0.0f32)
     let mask = 0xFFFFu32
-    let sh = (mask >> 8u32) as Int
+    let sh = (mask >> 8u32).as!(Int)
     // n=4 => xs=[2.5, 1.5, 1.5, 1.5] => acc=7.0; s1=4.0; neg=-0.5; picked=1.0; silu_den=2.0
     // (7.0 + 4.0 + (-0.5) + 1.0 + 2.0) * 2.0 = 27.0; sh = 255 => 282
     let total = (acc + s1 + neg + picked + silu_den) * 2.0f32
-    (total as Int) + sh
+    (total.as!(Int)) + sh
 }
 
 pub fn main() Int {
@@ -1072,7 +1072,7 @@ pub pure fn test_p1() Text {
     let pf32 = Float32.parse_lossy("2.25")
     let pf32_ok = pf32.to_bits() == 0x40100000
     let bad_nan = Float.parse_lossy("not-a-float").is_nan()
-    let bs32 = (0x12345678 as UInt32).bswap()
+    let bs32 = (0x12345678.as(UInt32)).bswap()
     var bb = Bytes.filled(4, 0)
     bb.write_u32_le(0, 0x04030201)
     let sl = bb[1..3]
@@ -1187,7 +1187,7 @@ console.log(JSON.stringify({{ txt, r, out, live }}));
 pub pure fn double_i32s(xs List[Int32]) List[Int32] {
     var out List[Int32] = []
     for x in xs {
-        out.push(x * (2 as Int32))
+        out.push(x * (2.as(Int32)))
     }
     out
 }
@@ -1195,7 +1195,7 @@ pub pure fn double_i32s(xs List[Int32]) List[Int32] {
 pub pure fn bump_u32s(xs List[UInt32]) List[UInt32] {
     var out List[UInt32] = []
     for x in xs {
-        out.push(x + (1 as UInt32))
+        out.push(x + (1.as(UInt32)))
     }
     out
 }

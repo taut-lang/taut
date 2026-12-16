@@ -1,0 +1,489 @@
+// Taut Standard Library — Layer 2: std/encoding/json/value.taut
+// Core `JsonValue` ADT, OOP constructors/methods, `ToJson`/`FromJson`/`JsonSchema`
+// traits, built-in primitive/container impls, and top-level `parse`/`encode`/`decode`.
+
+import std.core as types
+import std.core as ops
+import std.text
+import std.text as builder
+
+pub record JsonEntry {
+    key Text
+    val JsonValue
+}
+
+pub record JsonError {
+    pub pos     types.NonNegative
+    pub message Text
+}
+
+pub enum JsonValue {
+    JNull
+    JBool(Bool)
+    JInt(Int)
+    JFloat(Float)
+    JStr(Text)
+    JArr(List[JsonValue])
+    JObj(List[JsonEntry])
+}
+
+pub record JsonParsed {
+    value JsonValue
+    next  types.NonNegative
+}
+
+// =========================================================================
+// 1. Serialization / Deserialization / Schema Interfaces (for `@derive`)
+// =========================================================================
+
+pub trait ToJson {
+    pure fn to_json(self) JsonValue
+}
+
+pub trait FromJson {
+    pure fn from_json(v JsonValue) Result[Self, JsonError]
+}
+
+pub trait JsonSchema {
+    pure fn json_schema() JsonValue
+}
+
+pub pure fn parse(src Text) Result[JsonValue, JsonError] {
+    JsonValue.parse(src)
+}
+
+pub pure fn encode[T ToJson](val T) Text {
+    val.to_json().stringify()
+}
+
+pub pure fn decode[T FromJson](src Text) Result[T, JsonError] {
+    match JsonValue.parse(src) {
+        Err(e) => Err(e)
+        Ok(v) => T.from_json(v)
+    }
+}
+
+// =========================================================================
+// 2. Canonical OOP `impl JsonValue` (Static Constructors + Fluent Methods)
+// =========================================================================
+
+impl JsonValue {
+    pub pure fn null() JsonValue { JNull }
+
+    pub pure fn object() JsonValue {
+        let empty List[JsonEntry] = []
+        JObj(empty)
+    }
+
+    pub pure fn array() JsonValue {
+        let empty List[JsonValue] = []
+        JArr(empty)
+    }
+
+    pub pure fn parse(src Text) Result[JsonValue, JsonError] {
+        let n = src.len()
+        var pos = 0
+        var err_pos = -1
+        var err_msg = ""
+        let val = json_parse_value_cursor(src, n, pos, err_pos, err_msg)
+        if err_pos >= 0 {
+            return Err(JsonError { pos = types.clamp_non_neg(err_pos), message = err_msg })
+        }
+        json_skip_ws_cursor(src, n, pos)
+        if pos < n {
+            return Err(JsonError { pos = types.clamp_non_neg(pos), message = "trailing characters after JSON value" })
+        }
+        Ok(val)
+    }
+
+    pub pure fn get(self, key Text) Option[JsonValue] {
+        match self {
+            JObj(entries) => {
+                let n = entries.len()
+                var i = 0
+                while i < n {
+                    if entries[i].key == key {
+                        return Some(entries[i].val)
+                    }
+                    i += 1
+                }
+                None
+            }
+            JNull => None
+            JBool(_) => None
+            JInt(_) => None
+            JFloat(_) => None
+            JStr(_) => None
+            JArr(_) => None
+        }
+    }
+
+    pub pure fn at(self, idx types.NonNegative) Option[JsonValue] {
+        match self {
+            JArr(items) => items.get(idx)
+            JNull => None
+            JBool(_) => None
+            JInt(_) => None
+            JFloat(_) => None
+            JStr(_) => None
+            JObj(_) => None
+        }
+    }
+
+    pub pure fn len(self) types.NonNegative {
+        match self {
+            JArr(items) => items.len()
+            JObj(entries) => entries.len()
+            JStr(s) => s.len()
+            JNull => 0
+            JBool(_) => 0
+            JInt(_) => 0
+            JFloat(_) => 0
+        }
+    }
+
+    pub pure fn is_empty(self) Bool { self.len() == 0 }
+
+    pub pure fn as_str(self) Option[Text] {
+        match self {
+            JStr(s) => Some(s)
+            JNull => None
+            JBool(_) => None
+            JInt(_) => None
+            JFloat(_) => None
+            JArr(_) => None
+            JObj(_) => None
+        }
+    }
+
+    pub pure fn as_int(self) Option[Int] {
+        match self {
+            JInt(n) => Some(n)
+            JNull => None
+            JBool(_) => None
+            JFloat(_) => None
+            JStr(_) => None
+            JArr(_) => None
+            JObj(_) => None
+        }
+    }
+
+    pub pure fn as_float(self) Option[Float] {
+        match self {
+            JFloat(f) => Some(f)
+            JInt(n) => Some((n.as(Float)))
+            JNull => None
+            JBool(_) => None
+            JStr(_) => None
+            JArr(_) => None
+            JObj(_) => None
+        }
+    }
+
+    pub pure fn as_bool(self) Option[Bool] {
+        match self {
+            JBool(b) => Some(b)
+            JNull => None
+            JInt(_) => None
+            JFloat(_) => None
+            JStr(_) => None
+            JArr(_) => None
+            JObj(_) => None
+        }
+    }
+
+    pub pure fn get_str(self, key Text) Option[Text] {
+        match self.get(key) {
+            Some(inner) => inner.as_str()
+            None => None
+        }
+    }
+
+    pub pure fn get_int(self, key Text) Option[Int] {
+        match self.get(key) {
+            Some(inner) => inner.as_int()
+            None => None
+        }
+    }
+
+    pub pure fn get_float(self, key Text) Option[Float] {
+        match self.get(key) {
+            Some(inner) => inner.as_float()
+            None => None
+        }
+    }
+
+    pub pure fn get_bool(self, key Text) Option[Bool] {
+        match self.get(key) {
+            Some(inner) => inner.as_bool()
+            None => None
+        }
+    }
+
+    pub pure fn set(self, key Text, val JsonValue) JsonValue {
+        match self {
+            JObj(entries) => {
+                var next List[JsonEntry] = entries
+                var i = 0
+                while i < next.len() {
+                    if next[i].key == key {
+                        next[i] = JsonEntry { key, val }
+                        return JObj(next)
+                    }
+                    i += 1
+                }
+                next.push(JsonEntry { key, val })
+                JObj(next)
+            }
+            JNull => {
+                var next List[JsonEntry] = []
+                next.push(JsonEntry { key, val })
+                JObj(next)
+            }
+            JBool(_) => self
+            JInt(_) => self
+            JFloat(_) => self
+            JStr(_) => self
+            JArr(_) => self
+        }
+    }
+
+    pub pure fn put(inout self, key Text, val JsonValue) {
+        match self {
+            JObj(entries) => {
+                var next List[JsonEntry] = entries
+                self = JNull
+                let n = next.len()
+                var i = 0
+                while i < n {
+                    if next[i].key == key {
+                        next[i] = JsonEntry { key, val }
+                        self = JObj(next)
+                        return
+                    }
+                    i += 1
+                }
+                next.push(JsonEntry { key, val })
+                self = JObj(next)
+            }
+            JNull => {
+                var next List[JsonEntry] = []
+                next.push(JsonEntry { key, val })
+                self = JObj(next)
+            }
+            JBool(_) => {}
+            JInt(_) => {}
+            JFloat(_) => {}
+            JStr(_) => {}
+            JArr(_) => {}
+        }
+    }
+
+    pub pure fn push(self, item JsonValue) JsonValue {
+        match self {
+            JArr(items) => {
+                var next List[JsonValue] = items
+                next.push(item)
+                JArr(next)
+            }
+            JNull => {
+                var next List[JsonValue] = []
+                next.push(item)
+                JArr(next)
+            }
+            JBool(_) => self
+            JInt(_) => self
+            JFloat(_) => self
+            JStr(_) => self
+            JObj(_) => self
+        }
+    }
+
+    pub pure fn append(inout self, item JsonValue) {
+        match self {
+            JArr(items) => {
+                var next List[JsonValue] = items
+                self = JNull
+                next.push(item)
+                self = JArr(next)
+            }
+            JNull => {
+                var next List[JsonValue] = []
+                next.push(item)
+                self = JArr(next)
+            }
+            JBool(_) => {}
+            JInt(_) => {}
+            JFloat(_) => {}
+            JStr(_) => {}
+            JObj(_) => {}
+        }
+    }
+
+    pub pure fn stringify(self) Text {
+        let b = builder.TextBuilder.new()
+        json_write_value(b, self)
+        b.finish()
+    }
+}
+
+impl ToJson for JsonValue {
+    pub pure fn to_json(self) JsonValue { self }
+}
+
+impl FromJson for JsonValue {
+    pub pure fn from_json(v JsonValue) Result[JsonValue, JsonError] { Ok(v) }
+}
+
+impl JsonSchema for JsonValue {
+    pub pure fn json_schema() JsonValue { JsonValue.object() }
+}
+
+impl ToJson for Int {
+    pub pure fn to_json(self) JsonValue { JInt(self) }
+}
+
+impl FromJson for Int {
+    pub pure fn from_json(v JsonValue) Result[Int, JsonError] {
+        match v.as_int() {
+            Some(n) => Ok(n)
+            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected integer" })
+        }
+    }
+}
+
+impl JsonSchema for Int {
+    pub pure fn json_schema() JsonValue {
+        JsonValue.object().set("type", JStr("integer"))
+    }
+}
+
+impl ToJson for Float {
+    pub pure fn to_json(self) JsonValue { JFloat(self) }
+}
+
+impl FromJson for Float {
+    pub pure fn from_json(v JsonValue) Result[Float, JsonError] {
+        match v.as_float() {
+            Some(x) => Ok(x)
+            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected number" })
+        }
+    }
+}
+
+impl JsonSchema for Float {
+    pub pure fn json_schema() JsonValue {
+        JsonValue.object().set("type", JStr("number"))
+    }
+}
+
+impl ToJson for Bool {
+    pub pure fn to_json(self) JsonValue { JBool(self) }
+}
+
+impl FromJson for Bool {
+    pub pure fn from_json(v JsonValue) Result[Bool, JsonError] {
+        match v.as_bool() {
+            Some(b) => Ok(b)
+            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected boolean" })
+        }
+    }
+}
+
+impl JsonSchema for Bool {
+    pub pure fn json_schema() JsonValue {
+        JsonValue.object().set("type", JStr("boolean"))
+    }
+}
+
+impl ToJson for Text {
+    pub pure fn to_json(self) JsonValue { JStr(self) }
+}
+
+impl FromJson for Text {
+    pub pure fn from_json(v JsonValue) Result[Text, JsonError] {
+        match v.as_str() {
+            Some(s) => Ok(s)
+            None => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected string" })
+        }
+    }
+}
+
+impl JsonSchema for Text {
+    pub pure fn json_schema() JsonValue {
+        JsonValue.object().set("type", JStr("string"))
+    }
+}
+
+impl[T ToJson] ToJson for Option[T] {
+    pub pure fn to_json(self) JsonValue {
+        match self {
+            Some(v) => v.to_json()
+            None => JNull
+        }
+    }
+}
+
+impl[T FromJson] FromJson for Option[T] {
+    pub pure fn from_json(v JsonValue) Result[Option[T], JsonError] {
+        match v {
+            JNull => Ok(None)
+            _ => match T.from_json(v) {
+                Ok(x) => Ok(Some(x))
+                Err(e) => Err(e)
+            }
+        }
+    }
+}
+
+impl[T JsonSchema] JsonSchema for Option[T] {
+    pub pure fn json_schema() JsonValue {
+        let null_sch = JsonValue.object().set("type", JStr("null"))
+        let any_of = JsonValue.array().push(T.json_schema()).push(null_sch)
+        JsonValue.object().set("anyOf", any_of)
+    }
+}
+
+impl[T ToJson] ToJson for List[T] {
+    pub pure fn to_json(self) JsonValue {
+        var out = JsonValue.array()
+        var i = 0
+        let n = len(self)
+        while i < n {
+            out = out.push(self[i].to_json())
+            i += 1
+        }
+        out
+    }
+}
+
+impl[T FromJson] FromJson for List[T] {
+    pub pure fn from_json(v JsonValue) Result[List[T], JsonError] {
+        match v {
+            JArr(items) => {
+                var out List[T] = []
+                var i = 0
+                let n = len(items)
+                while i < n {
+                    match T.from_json(items[i]) {
+                        Ok(elem) => { out = push(out, elem) }
+                        Err(e) => { return Err(e) }
+                    }
+                    i += 1
+                }
+                Ok(out)
+            }
+            _ => Err(JsonError { pos = types.clamp_non_neg(0), message = "expected array" })
+        }
+    }
+}
+
+impl[T JsonSchema] JsonSchema for List[T] {
+    pub pure fn json_schema() JsonValue {
+        JsonValue.object().set("type", JStr("array")).set("items", T.json_schema())
+    }
+}
+
+impl ops.Display for JsonValue {
+    pub pure fn display(self) Text { self.stringify() }
+}

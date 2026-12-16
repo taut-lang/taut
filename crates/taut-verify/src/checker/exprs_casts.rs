@@ -1,5 +1,5 @@
-//! Type & contract verification for `ExprKind::Cast` (`.as`, `.as!`, `.wrapping_as`, legacy `as`)
-//! and `ExprKind::TryCast` (`.as?`, legacy `as?`), including single-hop `From`/`TryFrom` and nominal `type` conversions.
+//! Type & contract verification for `ExprKind::Cast` (`.as`, `.as!`, `.wrapping_as`)
+//! and `ExprKind::TryCast` (`.as?`), including single-hop `From`/`TryFrom` and nominal `type` conversions.
 
 use super::*;
 
@@ -22,9 +22,6 @@ impl CheckerCtx {
         saw_return: &mut bool,
     ) {
                 use taut_syntax::CastMode;
-                if *mode == CastMode::LegacyInfix {
-                    self.maybe_warn_legacy_cast(expr, false, cur_fn);
-                }
                 self.check_expr(
                     inner,
                     cur_fn,
@@ -631,7 +628,6 @@ impl CheckerCtx {
         expr: &Expr,
         inner: &Expr,
         ty: &TypeExpr,
-        returns_option: &bool,
         cur_fn: &FnDecl,
         env: &mut L0Env,
         smt_int_vars: &mut BTreeSet<String>,
@@ -641,9 +637,6 @@ impl CheckerCtx {
         active_mutate: &Option<String>,
         saw_return: &mut bool,
     ) {
-                if !*returns_option {
-                    self.maybe_warn_legacy_cast(expr, true, cur_fn);
-                }
                 self.check_type_bounds(ty, expr.span);
                 self.check_expr(
                     inner,
@@ -690,11 +683,7 @@ impl CheckerCtx {
                         var_types,
                         expr.span,
                     );
-                } else if let Some((ta, base_ty)) = self.distinct_type_info(&dst_ty)
-                    && (*returns_option
-                        || (ta.type_params.is_empty()
-                            && matches!(ty, TypeExpr::Named { args, .. } if args.is_empty())))
-                {
+                } else if let Some((ta, base_ty)) = self.distinct_type_info(&dst_ty) {
                     let base_ok = self.types_compatible(&base_ty, &src_ty)
                         || (matches!(inner.kind, ExprKind::Int(_)) && self.is_int_ty(&base_ty));
                     if !base_ok {
@@ -751,7 +740,7 @@ impl CheckerCtx {
                             },
                         );
                     }
-                } else if self.is_option_try_cast(&raw_src_ty, ty) {
+                } else if self.is_non_prim_try_cast_target(ty) {
                     let mut notes = vec![format!(
                         "implement `impl TryFrom[{}] for {}` to enable fallible `.as?({})` conversion",
                         src_ty.display_name(),

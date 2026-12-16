@@ -175,7 +175,7 @@ pub record VecParams {
 pub fn k_vec_scale_shared(inp List[Float32], inout out List[Float32], p VecParams) {
     let tid = gpu_local_id_x()
     let gid = gpu_global_id_x()
-    let n = p.n as Int
+    let n = p.n.as!(Int)
     var smem = gpu_shared_f32(64)
     if tid >= 0 && tid < 64 && gid >= 0 && gid < n {
         smem[tid] = inp[gid]

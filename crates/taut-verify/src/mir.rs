@@ -1176,7 +1176,7 @@ pub fn verify_checkfree_function(
                 ),
                 span: *sp,
                 notes: vec![
-                    "bound or mask the source expression (e.g. `(v & 0xFF) as UInt8`), use `as?` for fallible conversion, or wrap in `wrapping { ... }` for explicit bit truncation".into(),
+                    "bound or mask the source expression (e.g. `(v & 0xFF).as(UInt8)`), use `.as?(T)` for fallible conversion, or `.wrapping_as(T)` for explicit bit truncation".into(),
                 ],
                 counterexample: BTreeMap::new(),
             });
@@ -1379,19 +1379,7 @@ fn check_checkfree_expr(
             check_checkfree_expr(left, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             check_checkfree_expr(right, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
         }
-        ExprKind::TryCast { expr: inner, returns_option, .. } => {
-            if !*returns_option && !infallible.contains_for(expr.id, Some(fn_name)) {
-                diags.push(Diagnostic {
-                    code: "E0622".into(),
-                    message: format!(
-                        "`@verify.checkfree` contract violated in `{}`: fallible runtime refinement cast `as?` cannot be eliminated",
-                        fn_name
-                    ),
-                    span: expr.span,
-                    notes: vec!["narrow the source refinement so `src <: dst` is statically proved infallible (or use zero-trap `.as?(T)` returning `Option[T]`)".into()],
-                    counterexample: BTreeMap::new(),
-                });
-            }
+        ExprKind::TryCast { expr: inner, .. } => {
             check_checkfree_expr(inner, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
         }
         ExprKind::Unary { op, expr: e } => {
@@ -1485,7 +1473,7 @@ mod def80_u64_l0_tests {
         let bad_src = r#"
 pub fn add_u64(a UInt64, b UInt64) UInt64 { a + b }
 pub fn add_u64_ge(a UInt64, b UInt64) UInt64
-    requires a >= (10 as UInt64)
+    requires a >= 10u64
 {
     a + b
 }
@@ -1501,7 +1489,7 @@ pub fn add_u64_ge(a UInt64, b UInt64) UInt64
 
         let safe_src = r#"
 pub fn add_u64_bounded(a UInt64, b UInt64) UInt64
-    requires a <= (100 as UInt64) && b <= (100 as UInt64)
+    requires a <= 100u64 && b <= 100u64
 {
     a + b
 }

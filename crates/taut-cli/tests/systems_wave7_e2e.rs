@@ -50,36 +50,36 @@ pub record PackedHdr {
 @mem.no_heap
 pub fn fill_buf(inout buf [UInt8; 64], base UInt8) {
     buf[0] = base
-    buf[1] = (base as Int + 1) as UInt8
-    buf[63] = (base as Int + 7) as UInt8
+    buf[1] = (base.as!(Int) + 1).as!(UInt8)
+    buf[63] = (base.as!(Int) + 7).as!(UInt8)
 }
 
 @mem.no_heap
 pub fn stack_array_kernel(x Int) Int
     requires x >= 0 && x <= 100
 {
-    var buf [UInt8; 64] = [0 as UInt8; 64]
-    fill_buf(buf, (x + 10) as UInt8)
+    var buf [UInt8; 64] = [0.as(UInt8); 64]
+    fill_buf(buf, (x + 10).as!(UInt8))
     // Value copy must preserve independent MVS semantics on the stack (zero heap alloc!)
     var copy [UInt8; 64] = buf
-    copy[0] = 99 as UInt8
+    copy[0] = 99.as(UInt8)
 
-    var nums [Int32; 8] = [1 as Int32, 2 as Int32, 3 as Int32, 4 as Int32, 5 as Int32, 6 as Int32, 7 as Int32, 8 as Int32]
-    nums[3] = 40 as Int32
+    var nums [Int32; 8] = [1.as(Int32), 2.as(Int32), 3.as(Int32), 4.as(Int32), 5.as(Int32), 6.as(Int32), 7.as(Int32), 8.as(Int32)]
+    nums[3] = 40.as(Int32)
 
-    var cl = CacheLine { tag = 7 as UInt64, payload = [3 as UInt8; 56] }
-    cl.payload[55] = 12 as UInt8
+    var cl = CacheLine { tag = 7.as(UInt64), payload = [3.as(UInt8); 56] }
+    cl.payload[55] = 12.as(UInt8)
 
-    let sz_cl = size_of[CacheLine]() as Int
-    let al_cl = align_of[CacheLine]() as Int
-    let sz_pk = size_of[PackedHdr]() as Int
-    let al_pk = align_of[PackedHdr]() as Int
+    let sz_cl = size_of[CacheLine]().as!(Int)
+    let al_cl = align_of[CacheLine]().as!(Int)
+    let sz_pk = size_of[PackedHdr]().as!(Int)
+    let al_pk = align_of[PackedHdr]().as!(Int)
 
     // Expected when x = 5:
     // buf[0]=15, buf[63]=22, copy[0]=99, nums[3]=40, nums[7]=8,
     // cl.payload[0]=3, cl.payload[55]=12, sz_cl=64, al_cl=64, sz_pk=6, al_pk=1
-    (buf[0] as Int) + (buf[63] as Int) + (copy[0] as Int) + (nums[3] as Int) + (nums[7] as Int)
-        + (cl.payload[0] as Int) + (cl.payload[55] as Int) + sz_cl + al_cl + sz_pk + al_pk
+    (buf[0].as!(Int)) + (buf[63].as!(Int)) + (copy[0].as!(Int)) + (nums[3].as!(Int)) + (nums[7].as!(Int))
+        + (cl.payload[0].as!(Int)) + (cl.payload[55].as!(Int)) + sz_cl + al_cl + sz_pk + al_pk
 }
 
 pub fn main() Int {
@@ -195,14 +195,14 @@ import std.mem
 pub fn kova_stack_kernel(x Int) Int
     requires x >= 0 && x <= 50
 {
-    var buf [UInt8; 64] = [0 as UInt8; 64]
-    buf[0] = (x + 10) as UInt8
-    buf[63] = (x + 20) as UInt8
+    var buf [UInt8; 64] = [0.as(UInt8); 64]
+    buf[0] = (x + 10).as!(UInt8)
+    buf[63] = (x + 20).as!(UInt8)
     var copy [UInt8; 64] = buf
-    copy[0] = 99 as UInt8
-    var nums [Int32; 8] = [1 as Int32, 2 as Int32, 3 as Int32, 4 as Int32, 5 as Int32, 6 as Int32, 7 as Int32, 8 as Int32]
-    nums[3] = 40 as Int32
-    (buf[0] as Int) + (buf[63] as Int) + (copy[0] as Int) + (nums[3] as Int) + (nums[7] as Int)
+    copy[0] = 99.as(UInt8)
+    var nums [Int32; 8] = [1.as(Int32), 2.as(Int32), 3.as(Int32), 4.as(Int32), 5.as(Int32), 6.as(Int32), 7.as(Int32), 8.as(Int32)]
+    nums[3] = 40.as(Int32)
+    (buf[0].as!(Int)) + (buf[63].as!(Int)) + (copy[0].as!(Int)) + (nums[3].as!(Int)) + (nums[7].as!(Int))
 }
 
 pub fn main() Int {

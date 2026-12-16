@@ -227,19 +227,19 @@ alias Small = Int where self >= 0 && self <= 10
 alias Big = Int where self >= 0 && self <= 100
 alias Tiny = Int where self >= 0 && self <= 5
 
-pub fn narrow[T](x Small) Result[T, Text] {
-    x as? T
+pub fn narrow[T](x Small) Option[T] {
+    x.as?(T)
 }
 
 pub fn run_all() Int {
     let s Small = 8
     let a = match narrow[Big](s) {
-        Ok(v) => v as Int
-        Err(_) => -100
+        Some(v) => v.as(Int)
+        None => -100
     }
     let b = match narrow[Tiny](s) {
-        Ok(v) => v as Int
-        Err(_) => 77
+        Some(v) => v.as(Int)
+        None => 77
     }
     a * 100 + b
 }
@@ -868,7 +868,7 @@ pub fn safe_div(x Int, d Int) Int
 }
 
 pub fn safe_udiv(x UInt64, d UInt64) UInt64
-    requires d > (0 as UInt64)
+    requires d > (0.as(UInt64))
 {
     x / d
 }
@@ -881,7 +881,7 @@ pub fn nz_div_maybe_neg1(x Int, d Int) Int
 
 pub fn run_safe() Int {
     let a = safe_div(42, 6)
-    let b = safe_udiv(84 as UInt64, 6 as UInt64) as Int
+    let b = safe_udiv(84.as(UInt64), 6.as(UInt64)).as!(Int)
     let c = nz_div_maybe_neg1(-20, -4)
     a + b + c
 }

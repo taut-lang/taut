@@ -77,19 +77,19 @@ extern "C" fn c_ret_alias_u32() AliasedU32
 extern "C" fn c_ret_bool() Bool
 extern "C" fn c_ret_i64() Int64
 
-pub fn call_i8() Int { unsafe { c_ret_i8() as Int } }
-pub fn call_u8() Int { unsafe { c_ret_u8() as Int } }
-pub fn call_cchar() Int { unsafe { c_ret_cchar() as Int } }
-pub fn call_i16() Int { unsafe { c_ret_i16() as Int } }
-pub fn call_u16() Int { unsafe { c_ret_u16() as Int } }
-pub fn call_i32() Int { unsafe { c_ret_i32() as Int } }
-pub fn call_u32() Int { unsafe { c_ret_u32() as Int } }
-pub fn call_cint() Int { unsafe { c_ret_cint() as Int } }
-pub fn call_cuint() Int { unsafe { c_ret_cuint() as Int } }
-pub fn call_alias_i16() Int { unsafe { c_ret_alias_i16() as Int } }
-pub fn call_alias_u32() Int { unsafe { c_ret_alias_u32() as Int } }
+pub fn call_i8() Int { unsafe { c_ret_i8().as!(Int) } }
+pub fn call_u8() Int { unsafe { c_ret_u8().as!(Int) } }
+pub fn call_cchar() Int { unsafe { c_ret_cchar().as!(Int) } }
+pub fn call_i16() Int { unsafe { c_ret_i16().as!(Int) } }
+pub fn call_u16() Int { unsafe { c_ret_u16().as!(Int) } }
+pub fn call_i32() Int { unsafe { c_ret_i32().as!(Int) } }
+pub fn call_u32() Int { unsafe { c_ret_u32().as!(Int) } }
+pub fn call_cint() Int { unsafe { c_ret_cint().as!(Int) } }
+pub fn call_cuint() Int { unsafe { c_ret_cuint().as!(Int) } }
+pub fn call_alias_i16() Int { unsafe { c_ret_alias_i16().as!(Int) } }
+pub fn call_alias_u32() Int { unsafe { c_ret_alias_u32().as!(Int) } }
 pub fn call_bool() Bool { unsafe { c_ret_bool() } }
-pub fn call_i64() Int { unsafe { c_ret_i64() as Int } }
+pub fn call_i64() Int { unsafe { c_ret_i64().as!(Int) } }
 "#;
     let kir = emit_kir_with_meta(src);
 

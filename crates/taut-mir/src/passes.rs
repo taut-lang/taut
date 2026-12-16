@@ -869,7 +869,7 @@ pub fn shadowed_rc_with_unlowered_await(flag Int) Int {
     {
         let b = Box { v = 20 }
         let y = b
-        let z = await flag
+        let z = flag.await
         b.v + y.v + z
     }
 }
@@ -1038,8 +1038,8 @@ pub fn defer_loop_break() Int {
 
 pub fn casts_and_range() Int {
     let r = 3..9
-    let b1 = (true as Int) + (false as Int)
-    let b2 = if (42 as Bool) && !(0 as Bool) { 10 } else { 0 }
+    let b1 = (true.as(Int)) + (false.as(Int))
+    let b2 = if (42.as(Bool)) && !(0.as(Bool)) { 10 } else { 0 }
     r.start + r.end + b1 + b2
 }
 
@@ -1217,22 +1217,22 @@ pub record Point {
 }
 
 pub fn cast_wrap_cases(v Int) Int {
-    let u8v = (wrapping { v as UInt8 }) as Int
-    let i8v = (wrapping { v as Int8 }) as Int
-    let i16v = (wrapping { v as Int16 }) as Int
+    let u8v = (wrapping { v.as(UInt8) }).as(Int)
+    let i8v = (wrapping { v.as(Int8) }).as(Int)
+    let i16v = (wrapping { v.as(Int16) }).as(Int)
     u8v * 100000 + i8v * 1000 + i16v
 }
 
 pub fn narrow_u8_add(a Int, b Int) Int {
-    let x = a as UInt8
-    let y = b as UInt8
-    (x + y) as Int
+    let x = a.as(UInt8)
+    let y = b.as(UInt8)
+    (x + y).as(Int)
 }
 
 pub fn narrow_u8_wrap_add(a Int, b Int) Int {
-    let x = a as UInt8
-    let y = b as UInt8
-    (wrapping { wrapping_add(x, y) as UInt8 }) as Int
+    let x = a.as(UInt8)
+    let y = b.as(UInt8)
+    (wrapping { wrapping_add(x, y).as(UInt8) }).as(Int)
 }
 
 pub fn record_value_semantics(x Int) Int {
@@ -1300,33 +1300,33 @@ pub fn write_i32_via_ptr(p MutPtr[Int32], v Int32) Unit {
 }
 
 pub fn ptr_roundtrip() Int {
-    var a Int8 = 10 as Int8
+    var a Int8 = 10.as(Int8)
     let pa = mut_ptr_of(a)
-    unsafe { ptr_write(pa, (-5) as Int8) }
+    unsafe { ptr_write(pa, (-5).as(Int8)) }
 
-    var b UInt16 = 100 as UInt16
+    var b UInt16 = 100.as(UInt16)
     let pb = mut_ptr_of(b)
-    unsafe { volatile_write(pb, 60000 as UInt16) }
-    let bv = unsafe { volatile_read(pb) } as Int
+    unsafe { volatile_write(pb, 60000.as(UInt16)) }
+    let bv = unsafe { volatile_read(pb) }.as(Int)
 
-    var c Int32 = 1 as Int32
-    write_i32_via_ptr(mut_ptr_of(c), (-12345) as Int32)
+    var c Int32 = 1.as(Int32)
+    write_i32_via_ptr(mut_ptr_of(c), (-12345).as(Int32))
 
     var d Int64 = 0x11223344
-    let pd = mut_ptr_of(d) as MutPtr[UInt8]
-    unsafe { ptr_write(pd, 0xFF as UInt8) }
+    let pd = mut_ptr_of(d).as(MutPtr[UInt8])
+    unsafe { ptr_write(pd, 0xFF.as(UInt8)) }
     let p1 = __ptr_add(pd, 1, 1)
-    let byte1 = unsafe { ptr_read(p1) } as Int
+    let byte1 = unsafe { ptr_read(p1) }.as(Int)
 
     var fl Bool = false
     let pfl = mut_ptr_of(fl)
     unsafe { ptr_write(pfl, true) }
     let fl_n = if fl { 1 } else { 0 }
 
-    let null_p = 0 as Ptr[Int64]
+    let null_p = 0.as(Ptr[Int64])
     let null_n = if ptr_is_null(null_p) { 1 } else { 0 }
 
-    (a as Int) + bv + (c as Int) + (d as Int) + byte1 + fl_n + null_n
+    (a.as(Int)) + bv + (c.as(Int)) + (d.as(Int)) + byte1 + fl_n + null_n
 }
 
 pub fn oob_ptr_deref() Int {
@@ -1506,11 +1506,11 @@ pub record CtrlFlags {
 }
 
 pub pure fn bitfield_roundtrip(m Int) Int {
-    var f = CtrlFlags { mode = m as UInt8, level = 5 as UInt8, enabled = true }
-    let a = if f.enabled { (f.mode as Int) * 10 + (f.level as Int) } else { 0 }
-    f.mode = 9 as UInt8
+    var f = CtrlFlags { mode = m.as(UInt8), level = 5.as(UInt8), enabled = true }
+    let a = if f.enabled { (f.mode.as(Int)) * 10 + (f.level.as(Int)) } else { 0 }
+    f.mode = 9.as(UInt8)
     f.enabled = false
-    let b = if f.enabled { 1000 } else { f.mode as Int }
+    let b = if f.enabled { 1000 } else { f.mode.as(Int) }
     a * 100 + b
 }
 
@@ -1570,20 +1570,20 @@ pub fn simd_all_7(
     fn def80_unsigned_and_narrow_const_fold_preserves_msb_and_traps() {
         let src = r#"
 pub fn u64_msb_sub() UInt64 {
-    let hi UInt64 = (1 as UInt64) << (63 as UInt64)
-    hi - (1 as UInt64)
+    let hi UInt64 = (1.as(UInt64)) << (63.as(UInt64))
+    hi - (1.as(UInt64))
 }
 pub fn u64_msb_add() UInt64 {
-    let lo UInt64 = 9223372036854775807 as UInt64
-    lo + (1 as UInt64)
+    let lo UInt64 = 9223372036854775807.as(UInt64)
+    lo + (1.as(UInt64))
 }
 pub fn u8_overflow_trap() UInt8 {
-    let a UInt8 = 255 as UInt8
-    a + (1 as UInt8)
+    let a UInt8 = 255.as(UInt8)
+    a + (1.as(UInt8))
 }
 pub fn u64_underflow_trap() UInt64 {
-    let z UInt64 = 0 as UInt64
-    z - (1 as UInt64)
+    let z UInt64 = 0.as(UInt64)
+    z - (1.as(UInt64))
 }
 "#;
         let prog = taut_syntax::parse(src).unwrap();

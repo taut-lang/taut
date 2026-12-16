@@ -79,7 +79,7 @@ decreases n
 simple
 }
 
-pub pure fn enc_add_w(rd Int, rn Int, rm Int) UInt32  { let hi = 0x0b000000 | (rm << 16); let lo = (rn << 5) | rd; (hi | lo) as UInt32 }
+pub pure fn enc_add_w(rd Int, rn Int, rm Int) UInt32  { let hi = 0x0b000000 | (rm << 16); let lo = (rn << 5) | rd; (hi | lo).wrapping_as(UInt32) }
 
 pub record Deque {
 cap Int
@@ -105,7 +105,7 @@ where cap >= 0
         once
     );
     assert!(
-        once.contains("pub pure fn enc_add_w(rd Int, rn Int, rm Int) UInt32 {\n    let hi = 0x0b000000 | (rm << 16)\n    let lo = (rn << 5) | rd\n    (hi | lo) as UInt32\n}\n"),
+        once.contains("pub pure fn enc_add_w(rd Int, rn Int, rm Int) UInt32 {\n    let hi = 0x0b000000 | (rm << 16)\n    let lo = (rn << 5) | rd\n    (hi | lo).wrapping_as(UInt32)\n}\n"),
         "multi-statement semicolon block must expand cleanly with single space before `{{`:\n{}",
         once
     );
@@ -379,7 +379,7 @@ Ping,
 Pong,
 }
 
-@distinct @derive(Eq, Hash) pub type TokenId = Int where self > 0
+@doc("token") @derive(Eq, Hash) pub type TokenId = Int where self > 0
 
 @verify.gate pub pure fn check_tok(t TokenId) Bool {
 t.raw() > 0
@@ -395,7 +395,7 @@ t.raw() > 0
 }
 }
 
-@distinct @derive(Eq)
+@doc("already") @derive(Eq)
 pub type AlreadyHoisted = Int
 "#;
     let once = format_taut_source(src);
@@ -404,7 +404,7 @@ pub type AlreadyHoisted = Int
     assert!(once.contains("@linear\npub record LinearTok {\n"), "got:\n{}", once);
     assert!(once.contains("@ffi.repr(UInt8)\npub enum WireKind {\n"), "got:\n{}", once);
     assert!(
-        once.contains("@distinct\n@derive(Eq, Hash)\npub type TokenId = Int where self > 0\n"),
+        once.contains("@doc(\"token\")\n@derive(Eq, Hash)\npub type TokenId = Int where self > 0\n"),
         "got:\n{}",
         once
     );
@@ -424,7 +424,7 @@ pub type AlreadyHoisted = Int
         once
     );
     assert!(
-        once.contains("@distinct @derive(Eq)\npub type AlreadyHoisted = Int\n"),
+        once.contains("@doc(\"already\") @derive(Eq)\npub type AlreadyHoisted = Int\n"),
         "already-hoisted attr line must stay untouched:\n{}",
         once
     );

@@ -298,7 +298,7 @@ pub pure fn format_sse_done_chunk(
                 prompt_tokens = prompt_toks,
                 completion_tokens = gen_toks,
                 ttft_ms,
-                tok_per_sec = (tps_x10 as Float) / 10.0,
+                tok_per_sec = (tps_x10.as(Float)) / 10.0,
             },
     })
     f"data: {payload}\n\ndata: [DONE]\n\n"
@@ -329,7 +329,7 @@ pub pure fn format_chat_completion_json(
             },
             telemetry = StudioChatTelemetry {
                 ttft_ms,
-                tok_per_sec = (tps_x10 as Float) / 10.0,
+                tok_per_sec = (tps_x10.as(Float)) / 10.0,
             },
     })
 }

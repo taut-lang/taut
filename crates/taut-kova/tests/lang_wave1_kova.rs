@@ -45,9 +45,9 @@ pub fn build_and_sum(n Int) Int
     blocks.push(BlockId.from(10))
     blocks.push(BlockId.from(20))
     blocks.push(BlockId.from(12))
-    let a = blocks[0].raw() as Int
-    let b = blocks[1].raw() as Int
-    let c = blocks[2].raw() as Int
+    let a = blocks[0].raw().as!(Int)
+    let b = blocks[1].raw().as!(Int)
+    let c = blocks[2].raw().as!(Int)
     a + b + c
 }
 
@@ -82,8 +82,8 @@ pub fn ping_sum() Int {
     let hdr = b"PING"
     let p1 = c"GOROOT"
     let p2 = c"GOROOT"
-    let same = if (p1 as Int) == (p2 as Int) { 1 } else { 0 }
-    (hdr[0] as Int) + (hdr[1] as Int) + (hdr[2] as Int) + (hdr[3] as Int) + same
+    let same = if (p1.as!(Int)) == (p2.as!(Int)) { 1 } else { 0 }
+    (hdr[0].as!(Int)) + (hdr[1].as!(Int)) + (hdr[2].as!(Int)) + (hdr[3].as!(Int)) + same
 }
 
 pub fn main() Int {
