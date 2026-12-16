@@ -12,7 +12,7 @@ pub(crate) use super::validate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use taut_mir::{MirFunction, MirInst, MirTerminator, MirVal};
+use taut_mir::{BlockId, MirFunction, MirInst, MirTerminator, MirVal};
 
 /// Compute `FnSig::is_pure_readonly` via a fail-closed fixpoint over reachable MIR functions.
 ///
@@ -1117,6 +1117,8 @@ pub(crate) fn compute_unique_local_lists(
     f: &MirFunction,
     local_ty_names: &BTreeMap<String, String>,
     val_local_origin: &BTreeMap<MirVal, String>,
+    val_live_local_copy: &BTreeSet<MirVal>,
+    val_borrowed_extract: &BTreeSet<MirVal>,
     flat_pod_enabled: &BTreeSet<String>,
     escaping_locals: &BTreeSet<String>,
     meta: Option<&KovaProgramMeta>,
@@ -1191,7 +1193,17 @@ pub(crate) fn compute_unique_local_lists(
     let mut fresh_stores_in_entry: BTreeMap<String, usize> = BTreeMap::new();
     let mut total_fresh_stores: BTreeMap<String, usize> = BTreeMap::new();
     let mut push_dst_stored_to_self: BTreeSet<MirVal> = BTreeSet::new();
+    let mut val_def_loc: BTreeMap<MirVal, (BlockId, usize)> = BTreeMap::new();
+    let mut val_use_counts: BTreeMap<MirVal, usize> = BTreeMap::new();
+    let mut live_copy_push_sites: Vec<(String, MirVal, MirVal, BlockId, usize, bool)> = Vec::new();
     let entry_bb_id = f.blocks.first().map(|b| b.id);
+    let entry_targeted = entry_bb_id.is_some_and(|eid| {
+        f.blocks.iter().any(|b| match &b.term {
+            MirTerminator::Jump { target, .. } => *target == eid,
+            MirTerminator::Branch { then_bb, else_bb, .. } => *then_bb == eid || *else_bb == eid,
+            _ => false,
+        })
+    });
 
     for pairs in f.call_inout_writebacks.values() {
         for (_, ln) in pairs {
@@ -1209,9 +1221,15 @@ pub(crate) fn compute_unique_local_lists(
     };
 
     for bb in &f.blocks {
-        for inst in &bb.insts {
+        for (ii, inst) in bb.insts.iter().enumerate() {
             match inst {
+                MirInst::LoadLocal { dst, name, .. } => {
+                    if candidates.contains(name) {
+                        val_def_loc.insert(*dst, (bb.id, ii));
+                    }
+                }
                 MirInst::StoreLocal { name, val } => {
+                    *val_use_counts.entry(*val).or_insert(0) += 1;
                     if candidates.contains(name) {
                         match val_list_src.get(val) {
                             Some(ListSrc::FreshAlloc) => {
@@ -1232,7 +1250,8 @@ pub(crate) fn compute_unique_local_lists(
                         check_disqualify_val(val, &mut disqualified);
                     }
                 }
-                MirInst::LoadIndex { target: _, index, .. } => {
+                MirInst::LoadIndex { target, index, .. } => {
+                    *val_use_counts.entry(*target).or_insert(0) += 1;
                     check_disqualify_val(index, &mut disqualified);
                 }
                 MirInst::StoreIndex { target: _, index, val, .. } => {
@@ -1278,12 +1297,28 @@ pub(crate) fn compute_unique_local_lists(
                     check_disqualify_val(lhs, &mut disqualified);
                     check_disqualify_val(rhs, &mut disqualified);
                 }
-                MirInst::Call { callee, args, .. } => {
+                MirInst::Call { dst, callee, args, .. } => {
                     if matches!(callee.as_str(), "len" | "is_empty") && args.len() == 1 {
                         // Read-only length query does not alias or share the list!
+                        *val_use_counts.entry(args[0]).or_insert(0) += 1;
                     } else if callee == "push" && args.len() == 2 {
                         // `args[0]` allowed only if its result is stored back into the SAME local;
                         // checked after the loop via `push_dst_stored_to_self`!
+                        *val_use_counts.entry(args[0]).or_insert(0) += 1;
+                        if let Some(ln) = val_local_origin.get(&args[0]) {
+                            if val_borrowed_extract.contains(&args[0]) {
+                                disqualified.insert(ln.clone());
+                            } else if val_live_local_copy.contains(&args[0]) {
+                                live_copy_push_sites.push((
+                                    ln.clone(),
+                                    args[0],
+                                    *dst,
+                                    bb.id,
+                                    ii,
+                                    false,
+                                ));
+                            }
+                        }
                         check_disqualify_val(&args[1], &mut disqualified);
                     } else {
                         for a in args {
@@ -1292,6 +1327,7 @@ pub(crate) fn compute_unique_local_lists(
                     }
                 }
                 MirInst::MethodCall {
+                    dst,
                     receiver,
                     method,
                     args,
@@ -1305,7 +1341,23 @@ pub(crate) fn compute_unique_local_lists(
                     }
                     if matches!(method.as_str(), "len" | "is_empty") && args.is_empty() {
                         // Read-only length query!
+                        *val_use_counts.entry(*receiver).or_insert(0) += 1;
                     } else if method == "push" && args.len() == 1 {
+                        *val_use_counts.entry(*receiver).or_insert(0) += 1;
+                        if let Some(ln) = val_local_origin.get(receiver) {
+                            if val_borrowed_extract.contains(receiver) {
+                                disqualified.insert(ln.clone());
+                            } else if val_live_local_copy.contains(receiver) {
+                                live_copy_push_sites.push((
+                                    ln.clone(),
+                                    *receiver,
+                                    *dst,
+                                    bb.id,
+                                    ii,
+                                    true,
+                                ));
+                            }
+                        }
                         check_disqualify_val(&args[0], &mut disqualified);
                     } else {
                         check_disqualify_val(receiver, &mut disqualified);
@@ -1346,6 +1398,165 @@ pub(crate) fn compute_unique_local_lists(
         }
     }
 
+    // Cross-block `push` soundness: if a candidate local's `push` receiver is in
+    // `val_live_local_copy` (e.g. `xs.push(if cond { a } else { b })`), omitting `rc_inc` +
+    // emitting `*_uniq` is ONLY sound when (a) `ln` qualifies for `exit_free_lists` (excluded
+    // from `overwrite_drop_locals` so `StoreLocal` never double-frees a `realloc`'d buffer),
+    // (b) `recv` is single-use, (c) for `Call("push")`, `push_dst` is single-use and stored
+    // back into `ln` in the same block with no intervening touch of `ln`, and (d) NO path from
+    // `def_site(recv)` to `push` mutates `ln` (e.g. rejects `xs.push({ xs.push(1); 2 })`).
+    if !live_copy_push_sites.is_empty() {
+        let mut blk_by_id: BTreeMap<BlockId, &taut_mir::BasicBlock> = BTreeMap::new();
+        let mut preds: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+        for bb in &f.blocks {
+            blk_by_id.insert(bb.id, bb);
+            match &bb.term {
+                MirTerminator::Jump { target, .. } => {
+                    preds.entry(*target).or_default().push(bb.id);
+                }
+                MirTerminator::Branch { then_bb, else_bb, .. } => {
+                    preds.entry(*then_bb).or_default().push(bb.id);
+                    if *else_bb != *then_bb {
+                        preds.entry(*else_bb).or_default().push(bb.id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let inst_mutates_local = |inst: &MirInst, ln: &str| -> bool {
+            match inst {
+                MirInst::StoreLocal { name, .. } => name == ln,
+                MirInst::StoreIndex { target, .. } => target == ln,
+                MirInst::Call { callee, args, .. } => {
+                    callee == "push"
+                        && args
+                            .first()
+                            .and_then(|v| val_local_origin.get(v))
+                            .is_some_and(|l| l == ln)
+                }
+                MirInst::MethodCall {
+                    inout_slot,
+                    receiver,
+                    method,
+                    ..
+                } => {
+                    inout_slot.as_deref() == Some(ln)
+                        || (method == "push"
+                            && val_local_origin.get(receiver).is_some_and(|l| l == ln))
+                }
+                _ => false,
+            }
+        };
+        for (recv_ln, recv_val, push_dst, use_bb, use_idx, is_method_call) in &live_copy_push_sites {
+            if disqualified.contains(recv_ln) {
+                continue;
+            }
+            let will_be_exit_free = !entry_targeted
+                && total_fresh_stores.get(recv_ln).copied().unwrap_or(0) == 1
+                && fresh_stores_in_entry.get(recv_ln).copied().unwrap_or(0) == 1;
+            if !will_be_exit_free || val_use_counts.get(recv_val).copied().unwrap_or(0) != 1 {
+                disqualified.insert(recv_ln.clone());
+                continue;
+            }
+            let Some(&(def_bb, def_idx)) = val_def_loc.get(recv_val) else {
+                disqualified.insert(recv_ln.clone());
+                continue;
+            };
+            let Some(ubb) = blk_by_id.get(use_bb) else {
+                disqualified.insert(recv_ln.clone());
+                continue;
+            };
+            if !is_method_call {
+                if val_use_counts.get(push_dst).copied().unwrap_or(0) != 1 {
+                    disqualified.insert(recv_ln.clone());
+                    continue;
+                }
+                let mut found_store = false;
+                for post in &ubb.insts[(*use_idx + 1)..] {
+                    match post {
+                        MirInst::StoreLocal { name, val } if name == recv_ln && val == push_dst => {
+                            found_store = true;
+                            break;
+                        }
+                        MirInst::LoadLocal { name, .. } if name == recv_ln => break,
+                        MirInst::Call { .. }
+                        | MirInst::MethodCall { .. }
+                        | MirInst::Trap { .. }
+                        | MirInst::Unsupported { .. } => break,
+                        other if inst_mutates_local(other, recv_ln) => break,
+                        _ => {}
+                    }
+                }
+                if !found_store {
+                    disqualified.insert(recv_ln.clone());
+                    continue;
+                }
+            }
+            let mut safe_between = true;
+            if def_bb == *use_bb {
+                if def_idx >= *use_idx
+                    || ubb.insts[(def_idx + 1)..*use_idx]
+                        .iter()
+                        .any(|i| inst_mutates_local(i, recv_ln))
+                {
+                    safe_between = false;
+                }
+            } else {
+                if ubb.insts[..*use_idx]
+                    .iter()
+                    .any(|i| inst_mutates_local(i, recv_ln))
+                {
+                    safe_between = false;
+                }
+                if safe_between
+                    && blk_by_id
+                        .get(&def_bb)
+                        .is_none_or(|dbb| {
+                            dbb.insts[(def_idx + 1)..]
+                                .iter()
+                                .any(|i| inst_mutates_local(i, recv_ln))
+                        })
+                {
+                    safe_between = false;
+                }
+                if safe_between {
+                    let mut visited: BTreeSet<BlockId> = BTreeSet::new();
+                    let mut stack: Vec<BlockId> =
+                        preds.get(use_bb).cloned().unwrap_or_default();
+                    if stack.is_empty() {
+                        safe_between = false;
+                    }
+                    while safe_between && let Some(cur) = stack.pop() {
+                        if cur == def_bb {
+                            continue;
+                        }
+                        if cur == *use_bb || Some(cur) == entry_bb_id {
+                            safe_between = false;
+                            break;
+                        }
+                        if !visited.insert(cur) {
+                            continue;
+                        }
+                        if blk_by_id
+                            .get(&cur)
+                            .is_none_or(|mbb| mbb.insts.iter().any(|i| inst_mutates_local(i, recv_ln)))
+                        {
+                            safe_between = false;
+                            break;
+                        }
+                        match preds.get(&cur) {
+                            Some(ps) if !ps.is_empty() => stack.extend(ps.iter().copied()),
+                            _ => safe_between = false,
+                        }
+                    }
+                }
+            }
+            if !safe_between {
+                disqualified.insert(recv_ln.clone());
+            }
+        }
+    }
+
     for ln in candidates {
         if disqualified.contains(&ln) {
             continue;
@@ -1357,7 +1568,7 @@ pub(crate) fn compute_unique_local_lists(
         unique.insert(ln.clone());
         // Safe to free at every `Return` iff initialized ONCE in `bb0` (dominates all returns)
         // and never overwritten by a second fresh allocation.
-        if n_fresh == 1 && fresh_stores_in_entry.get(&ln).copied().unwrap_or(0) == 1 {
+        if !entry_targeted && n_fresh == 1 && fresh_stores_in_entry.get(&ln).copied().unwrap_or(0) == 1 {
             exit_free.insert(ln);
         }
     }

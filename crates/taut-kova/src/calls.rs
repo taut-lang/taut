@@ -392,9 +392,14 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 break;
                             }
                             let p0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                            let is_uniq_push = val_local_origin
+                                .get(&args[0])
+                                .is_some_and(|ln| unique_local_lists.contains(ln));
                             // MVS CoW soundness: if pushing onto a live/borrowed list NOT written back
-                            // in-place to the same record field, bump refcount so push COW-clones!
+                            // in-place to the same record field (and NOT proved uniquely owned), bump
+                            // refcount so push COW-clones! Never pair `rc_inc` with `*_uniq`!
                             if uses_taut_rt
+                                && !is_uniq_push
                                 && !mvs_cow.field_rmw_call_dsts.contains(dst)
                                 && (val_live_local_copy.contains(&args[0])
                                     || mvs_cow.val_borrowed_extract.contains(&args[0]))
@@ -410,9 +415,6 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                     emit_cow_rc_inc(&mut body_out, &mut extern_decls, &p0, list_tn, flat_pod_enabled, opts.meta.as_ref());
                                 }
                             }
-                            let is_uniq_push = val_local_origin
-                                .get(&args[0])
-                                .is_some_and(|ln| unique_local_lists.contains(ln));
                             if let Some(nw) = flat_w {
                                 let packed_opt = packed_pod_for_list(list_tn, ctx.packed_pod_layouts);
                                 let stride_words = flat_pod_stride_words(list_tn, nw, ctx.packed_pod_layouts);

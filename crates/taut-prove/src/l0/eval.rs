@@ -674,6 +674,28 @@ impl L0Env {
                                 }
                             }
                         }
+                        if l.interval.min >= 0
+                            && r.interval.min >= 0
+                            && l.interval.min <= l.interval.max
+                            && r.interval.min <= r.interval.max
+                            && l.interval.max <= u64::MAX as i128
+                            && r.interval.max <= u64::MAX as i128
+                        {
+                            let combined = (l.interval.max as u64) | (r.interval.max as u64);
+                            let hi = if combined == 0 {
+                                0u64
+                            } else {
+                                u64::MAX >> combined.leading_zeros()
+                            } as i128;
+                            let lo = l.interval.min.max(r.interval.min);
+                            if lo <= hi {
+                                return AbsInt {
+                                    interval: Interval { min: lo, max: hi },
+                                    cong: Congruence::TOP,
+                                    non_zero: lo > 0,
+                                };
+                            }
+                        }
                         self.fallback_abs_int(expr, self_var)
                     }
                     BinOp::BitXor => {
@@ -693,6 +715,25 @@ impl L0Env {
                                     non_zero: must > 0,
                                 };
                             }
+                        }
+                        if l.interval.min >= 0
+                            && r.interval.min >= 0
+                            && l.interval.min <= l.interval.max
+                            && r.interval.min <= r.interval.max
+                            && l.interval.max <= u64::MAX as i128
+                            && r.interval.max <= u64::MAX as i128
+                        {
+                            let combined = (l.interval.max as u64) | (r.interval.max as u64);
+                            let hi = if combined == 0 {
+                                0u64
+                            } else {
+                                u64::MAX >> combined.leading_zeros()
+                            } as i128;
+                            return AbsInt {
+                                interval: Interval { min: 0, max: hi },
+                                cong: Congruence::TOP,
+                                non_zero: false,
+                            };
                         }
                         self.fallback_abs_int(expr, self_var)
                     }

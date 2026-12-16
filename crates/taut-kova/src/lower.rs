@@ -417,13 +417,9 @@ pub fn emit_kir_from_mir(
             uses_taut_rt,
         );
         let (mut unique_local_lists, mut exit_free_lists) = compute_unique_local_lists(
-            f,
-            &local_ty_names,
-            &val_local_origin,
-            &flat_pod_enabled,
-            &escaping_locals,
-            opts.meta.as_ref(),
-            uses_taut_rt,
+            f, &local_ty_names, &val_local_origin, &val_live_local_copy,
+            &mvs_cow.val_borrowed_extract, &flat_pod_enabled, &escaping_locals,
+            opts.meta.as_ref(), uses_taut_rt,
         );
         let entry_unique_inout_lists = compute_entry_unique_inout_lists(
             f,
@@ -2152,7 +2148,7 @@ pub fn emit_kir_from_mir(
             &val_local_origin,
             &val_live_local_copy,
             &mvs_cow,
-            &unique_local_records,
+            &unique_local_lists, &unique_local_records,
             &unboxed_scalar_records,
             &flat_pod_enabled,
             &dead_return_enum_allocs,

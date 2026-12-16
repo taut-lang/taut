@@ -160,6 +160,7 @@ fn validator_rejects_missing_rc_inc_after_block_param_merge() {
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeSet::new(),
+        &BTreeSet::new(),
         &BTreeMap::new(),
         &BTreeSet::new(),
         None,
@@ -187,6 +188,7 @@ fn validator_rejects_missing_rc_inc_after_block_param_merge() {
         &val_local_origin,
         &live_copies,
         &mvs_cow,
+        &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeSet::new(),
@@ -223,6 +225,7 @@ fn validator_rejects_load_invariant_aliased_with_mutable_call_arg() {
         &BTreeMap::new(),
         &BTreeSet::new(),
         &MvsCowInfo::default(),
+        &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeSet::new(),
@@ -310,6 +313,7 @@ fn validator_rejects_uncloned_aliased_field_store() {
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeSet::new(),
+        &BTreeSet::new(),
         &BTreeMap::new(),
         &BTreeSet::new(),
         None,
@@ -341,6 +345,7 @@ fn validator_rejects_uncloned_aliased_field_store() {
         &BTreeSet::new(),
         &BTreeSet::new(),
         &BTreeSet::new(),
+        &BTreeSet::new(),
         &BTreeMap::new(),
         &BTreeSet::new(),
         None,
@@ -361,8 +366,8 @@ fn validator_rejects_fcmp_one_and_spurious_rc_inc_before_readonly() {
     let err4 = validate_fn_kir_soundness(
         bad_fcmp, &f, &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(),
         &BTreeMap::new(), &BTreeSet::new(), &MvsCowInfo::default(), &BTreeSet::new(),
-        &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeMap::new(),
-        &BTreeSet::new(), None, false, false,
+        &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(),
+        &BTreeMap::new(), &BTreeSet::new(), None, false, false,
     )
     .expect_err("Check 4 MUST reject bare fcmp.one");
     assert!(err4.contains("IEEE-754 validation failed"), "unexpected: {}", err4);
@@ -376,8 +381,8 @@ fn validator_rejects_fcmp_one_and_spurious_rc_inc_before_readonly() {
     let err5 = validate_fn_kir_soundness(
         bad_rc, &f, &[], &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new(),
         &BTreeMap::new(), &BTreeSet::new(), &MvsCowInfo::default(), &BTreeSet::new(),
-        &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeMap::new(),
-        &BTreeSet::new(), None, true, false,
+        &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(),
+        &BTreeMap::new(), &BTreeSet::new(), None, true, false,
     )
     .expect_err("Check 5 MUST reject spurious rc_inc before scalar call.readonly");
     assert!(err5.contains("RC-conservation validation failed"), "unexpected: {}", err5);
@@ -397,6 +402,7 @@ fn validator_enforces_tracked_borrow_state_machine_balance_and_clone_release() {
             &BTreeMap::new(),
             &BTreeSet::new(),
             &MvsCowInfo::default(),
+            &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeSet::new(),
             &BTreeSet::new(),
@@ -602,6 +608,7 @@ fn validator_enforces_nested_field_store_non_poisoning() {
             &val_local_origin,
             &BTreeSet::new(),
             &MvsCowInfo::default(),
+            &BTreeSet::new(),
             &unique_recs,
             &BTreeSet::new(),
             &BTreeSet::new(),
@@ -754,6 +761,7 @@ fn validator_enforces_rmw_store_index_shared_parent_cow_guard() {
             &empty_s,
             &empty_s,
             &empty_s,
+            &empty_s,
             &empty_v,
             &empty_m,
             &empty_s,
@@ -865,6 +873,7 @@ fn validator_enforces_cabi_narrow_int_and_bool_return_extension_def28() {
             &val_local_origin,
             &empty_v,
             &mvs_cow,
+            &empty_s,
             &empty_s,
             &empty_s,
             &empty_s,
@@ -2103,4 +2112,65 @@ fn codex_r2_fresh_cow_plan_preserves_pre_trap_uses_and_memstore_and_non_dom_raw_
         "escaping `leak__as_ptr` MUST suppress premature drop of MirVal(50): {:?}",
         plan_named
     );
+}
+
+#[test]
+fn validator_rejects_rc_inc_paired_with_unique_local_list_push() {
+    let f = test_mir_fn(
+        "test_uniq_push_rc_inc",
+        vec![],
+        vec![BasicBlock {
+            id: BlockId(0),
+            label: "entry".into(),
+            params: vec![],
+            insts: vec![
+                MirInst::LoadLocal {
+                    dst: MirVal(1),
+                    name: "xs".into(),
+                    ty: MirType::Any,
+                    is_last_use_move: false,
+                    node_id: taut_syntax::NodeId::DUMMY,
+                },
+                MirInst::ConstInt { dst: MirVal(2), val: 7 },
+                MirInst::Call {
+                    dst: MirVal(3),
+                    callee: "push".into(),
+                    args: vec![MirVal(1), MirVal(2)],
+                    ty: MirType::Any,
+                },
+            ],
+            term: MirTerminator::Return(None),
+        }],
+    );
+    let emitted = vec![&f.blocks[0]];
+    let mut val_ty_names = BTreeMap::new();
+    val_ty_names.insert(MirVal(1), "List[Int]".into());
+    let mut val_local_origin = BTreeMap::new();
+    val_local_origin.insert(MirVal(1), "xs".into());
+    let mut live_copies = BTreeSet::new();
+    live_copies.insert(MirVal(1));
+    let mut uniq_lists = BTreeSet::new();
+    uniq_lists.insert("xs".into());
+    let run = |kir: &str| {
+        validate_fn_kir_soundness(
+            kir, &f, &emitted, &BTreeMap::new(), &val_ty_names, &BTreeMap::new(),
+            &val_local_origin, &live_copies, &MvsCowInfo::default(), &uniq_lists,
+            &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(), &BTreeSet::new(),
+            &BTreeMap::new(), &BTreeSet::new(), None, true, false,
+        )
+    };
+    let good_kir = "fn @test_uniq_push_rc_inc() -> () cc(c) {\n\
+        entry():\n\
+            %m3 = call.ptr<as0> @__kova_mk_list_push_i64_uniq(%m1, %m2)\n\
+            ret\n\
+        }\n";
+    run(good_kir).expect("unique_local_lists `*_uniq` push without rc_inc MUST pass");
+    let bad_kir = "fn @test_uniq_push_rc_inc() -> () cc(c) {\n\
+        entry():\n\
+            call.void @kova_taut_rc_inc(%m1)\n\
+            %m3 = call.ptr<as0> @__kova_mk_list_push_i64_uniq(%m1, %m2)\n\
+            ret\n\
+        }\n";
+    let err = run(bad_kir).expect_err("pairing rc_inc with unique_local_lists push MUST fail closed");
+    assert!(err.contains("unique_local_lists"), "unexpected err: {err}");
 }

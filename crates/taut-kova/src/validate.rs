@@ -1295,7 +1295,7 @@ pub(crate) fn validate_fn_kir_soundness(
     val_local_origin: &BTreeMap<MirVal, String>,
     val_live_local_copy: &BTreeSet<MirVal>,
     mvs_cow: &MvsCowInfo,
-    unique_local_records: &BTreeSet<String>,
+    unique_local_lists: &BTreeSet<String>, unique_local_records: &BTreeSet<String>,
     unboxed_scalar_records: &BTreeSet<String>,
     flat_pod_enabled: &BTreeSet<String>,
     dead_return_enum_allocs: &BTreeSet<MirVal>,
@@ -2114,31 +2114,26 @@ pub(crate) fn validate_fn_kir_soundness(
                         }
                     } else if matches!(
                         callee.as_str(),
-                        "push"
-                            | "bytes_set"
-                            | "bytes_push"
-                            | "bytes_append"
-                            | "bytes_append_range"
-                            | "bytes_clear"
-                            | "bytes_write_u16_le"
-                            | "bytes_write_u32_le"
-                            | "bytes_write_u64_le"
-                            | "list_pop_shrink"
-                            | "list_clear"
-                            | "list_extend"
+                        "push" | "bytes_set" | "bytes_push" | "bytes_append" | "bytes_append_range"
+                            | "bytes_clear" | "bytes_write_u16_le" | "bytes_write_u32_le"
+                            | "bytes_write_u64_le" | "list_pop_shrink" | "list_clear" | "list_extend"
                     ) && !args.is_empty()
                         && !mvs_cow.field_rmw_call_dsts.contains(dst)
                         && is_aliased(&args[0])
-                        && is_cow_val(
-                            &args[0],
-                            if callee.starts_with("bytes_") {
-                                Some("Bytes")
-                            } else {
-                                None
-                            },
-                        )
+                        && is_cow_val(&args[0], callee.starts_with("bytes_").then_some("Bytes"))
                     {
-                        require_inc(args[0], &format!("Call(`{}`)", callee))?;
+                        let is_uniq_push = callee == "push"
+                            && val_local_origin.get(&args[0]).is_some_and(|ln| unique_local_lists.contains(ln));
+                        if is_uniq_push {
+                            if inced_regs.contains(&reg_name(args[0])) {
+                                return Err(format!(
+                                    "Kova KIR MVS/RC validation failed in `{}`: unique_local_lists `push` receiver `{}` must not pair `@kova_taut_rc_inc` with `*_uniq`",
+                                    f.name, reg_name(args[0])
+                                ));
+                            }
+                        } else {
+                            require_inc(args[0], &format!("Call(`{}`)", callee))?;
+                        }
                     }
                 }
                 _ => {}
