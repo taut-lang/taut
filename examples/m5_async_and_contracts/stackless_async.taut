@@ -10,14 +10,14 @@ pub pure fn combine_fenced_scores(a Int, b Int) Int {
 }
 
 pub async fn fetch_branch_step(seed Int) Int {
-    let first = await yield_val(seed + 10)
-    let second = await yield_val(first + 5)
+    let first = yield_val(seed + 10).await
+    let second = yield_val(first + 5).await
     second
 }
 
 pub async fn run_async_pipeline(base Int) Int {
-    let x = await fetch_branch_step(base)
-    let y = await yield_val(base * 3)
+    let x = fetch_branch_step(base).await
+    let y = yield_val(base * 3).await
     combine_fenced_scores(x, y)
 }
 

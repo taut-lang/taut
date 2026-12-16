@@ -151,6 +151,7 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
         ExprKind::Unary { expr: inner, .. }
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::Try(inner)
         | ExprKind::Await(inner)
         | ExprKind::TupleIndex { target: inner, .. }
@@ -413,6 +414,7 @@ pub(super) fn rewrite_old_to_prev_in_expr(expr: &mut Expr, old_map: &BTreeMap<St
         ExprKind::Unary { expr: inner, .. }
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::Try(inner)
         | ExprKind::Await(inner)
         | ExprKind::Field { target: inner, .. }
@@ -504,6 +506,7 @@ pub(super) fn expr_contains_old(expr: &Expr) -> bool {
         ExprKind::Unary { expr: inner, .. }
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::Try(inner)
         | ExprKind::Await(inner)
         | ExprKind::Field { target: inner, .. }
@@ -865,9 +868,14 @@ pub(super) fn substitute_self_fields(expr: &Expr) -> Expr {
             op: *op,
             expr: Box::new(substitute_self_fields(inner)),
         },
-        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
             expr: Box::new(substitute_self_fields(inner)),
             ty: ty.clone(),
+            mode: *mode,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+            scrutinee: Box::new(substitute_self_fields(scrutinee)),
+            patterns: patterns.clone(),
         },
         ExprKind::Index { target, index } => ExprKind::Index {
             target: Box::new(substitute_self_fields(target)),
@@ -1201,10 +1209,13 @@ pub(super) fn eval_const_int(
     consts: &BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)>,
     layout: &LayoutEngine,
 ) -> Option<i64> {
+    if let Some(v) = super::comptime_type::eval_const_comptime_type_int(expr, layout) {
+        return Some(v);
+    }
     match &expr.kind {
         ExprKind::Int(n) => Some(*n),
         ExprKind::Ident(s) => consts.get(s).and_then(|(_, iv, _)| *iv),
-        ExprKind::Cast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } => {
             let v = eval_const_int(inner, consts, layout)?;
             if let TypeExpr::Named { name, .. } = layout.resolve_alias(ty) {
                 if let Some(sk) = ScalarKind::from_name(&name)
@@ -1320,8 +1331,30 @@ pub(super) fn eval_const_int(
             ExprKind::Field { target, field } if field == "raw" && args.is_empty() => {
                 eval_const_int(target, consts, layout)
             }
+            ExprKind::Field { target, field } if field == "offset_of" && args.len() == 1 => {
+                if let ExprKind::Field { target: operand, field: tf } = &target.kind
+                    && tf == "type"
+                    && let Some(ty) = taut_syntax::comptime::expr_as_type_expr(operand)
+                    && let ExprKind::Ident(fname) | ExprKind::Str(fname) = &args[0].value.kind
+                {
+                    return layout.offset_of(&ty.display_name(), fname).map(|o| o as i64);
+                }
+                None
+            }
             _ => None,
         },
+        ExprKind::Field { target, field }
+            if matches!(field.as_str(), "size" | "size_bytes" | "align" | "align_bytes") =>
+        {
+            if let ExprKind::Field { target: operand, field: tf } = &target.kind
+                && tf == "type"
+                && let Some(ty) = taut_syntax::comptime::expr_as_type_expr(operand)
+            {
+                let (sz, al) = layout.size_and_align(&ty);
+                return Some(if field.starts_with("size") { sz as i64 } else { al as i64 });
+            }
+            None
+        }
         _ => None,
     }
 }

@@ -10,11 +10,11 @@ pub record Point {
 }
 
 pub async fn step_async(v Int) Int {
-    await yield_val(v + 1)
+    yield_val(v + 1).await
 }
 
 pub fn illegal_sync_await(v Int) Int {
-    await step_async(v)
+    step_async(v).await
 }
 
 @mem.no_heap

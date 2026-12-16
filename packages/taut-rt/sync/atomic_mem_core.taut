@@ -46,7 +46,7 @@ pub fn rt_atomic_mem_load(addr_raw Int, width Int) Int {
     if addr_raw == 0 { return 0 }
     let w = sync_atomic_width_norm(width)
     if w == 8 {
-        unsafe { atomic_load_raw(addr_raw as MutPtr[Int], 4) }
+        unsafe { atomic_load_raw(addr_raw.as(MutPtr[Int]), 4) }
     } else {
         unsafe { taut_os_atomic_sub_load_abi(addr_raw, w) }
     }
@@ -58,7 +58,7 @@ pub fn rt_atomic_mem_store(addr_raw Int, width Int, val Int) Int {
     if addr_raw == 0 { return 0 }
     let w = sync_atomic_width_norm(width)
     if w == 8 {
-        unsafe { atomic_store_raw(addr_raw as MutPtr[Int], val, 4) }
+        unsafe { atomic_store_raw(addr_raw.as(MutPtr[Int]), val, 4) }
     } else {
         unsafe { taut_os_atomic_sub_store_abi(addr_raw, w, val) }
     }
@@ -71,7 +71,7 @@ pub fn rt_atomic_mem_rmw(addr_raw Int, width Int, op Int, rhs Int) Int {
     if addr_raw == 0 { return 0 }
     let w = sync_atomic_width_norm(width)
     if w == 8 {
-        let p = addr_raw as MutPtr[Int]
+        let p = addr_raw.as(MutPtr[Int])
         if op == 0 {
             return unsafe { atomic_fetch_add_raw(p, rhs, 4) }
         }
@@ -107,7 +107,7 @@ pub fn rt_atomic_mem_cas(addr_raw Int, width Int, expected Int, desired Int) Int
     if addr_raw == 0 { return 0 }
     let w = sync_atomic_width_norm(width)
     if w == 8 {
-        unsafe { atomic_cas_val_raw(addr_raw as MutPtr[Int], expected, desired, 4, 4) }
+        unsafe { atomic_cas_val_raw(addr_raw.as(MutPtr[Int]), expected, desired, 4, 4) }
     } else {
         unsafe { taut_os_atomic_sub_cas_abi(addr_raw, w, expected, desired) }
     }

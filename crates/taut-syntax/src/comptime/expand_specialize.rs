@@ -253,9 +253,12 @@ fn subst_spec_in_expr(
         | ExprKind::ArrayRepeat { value: inner, .. }
         | ExprKind::Field { target: inner, .. }
         | ExprKind::TupleIndex { target: inner, .. } => subst_spec_in_expr(inner, subst, csubst),
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             subst_spec_in_expr(inner, subst, csubst);
             subst_type_in_type_expr(ty, subst);
+        }
+        ExprKind::MatchPred { scrutinee, .. } => {
+            subst_spec_in_expr(scrutinee, subst, csubst);
         }
         ExprKind::GenericInst { expr: inner, type_args } => {
             subst_spec_in_expr(inner, subst, csubst);

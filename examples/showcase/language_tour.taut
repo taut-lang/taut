@@ -119,7 +119,7 @@ pub fn run_safe_transaction() Int {
 @gpu.kernel("elementwise")
 pub fn tour_scale_kernel(src List[Float32], inout dst List[Float32], n UInt32) {
     let i = gpu_global_id_x()
-    if i < (n as Int) {
+    if i < (n.as(Int)) {
         dst[i] = src[i] * 2.0
     }
 }
@@ -133,7 +133,7 @@ pub fn run_verified_tensor_pipeline() Int {
     // let bad tensor.Matrix[4, 2] = tensor.tensor2d_zeros(4, 2)
     // discard a @ bad
 
-    (c.data[0] as Int)
+    (c.data[0].wrapping_as(Int))
 }
 
 // =========================================================================

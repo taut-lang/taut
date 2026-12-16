@@ -220,6 +220,18 @@ pub(super) fn eval_layout_expr(expr: &Expr, layout: Option<&LayoutEngine>) -> Op
             }
             None
         }
+        ExprKind::Field { target, field }
+            if matches!(field.as_str(), "size" | "size_bytes" | "align" | "align_bytes") =>
+        {
+            if let ExprKind::Field { target: ty_e, field: f } = &target.kind
+                && f == "type"
+                && let Some(ty) = taut_syntax::comptime::expr_as_type_expr(ty_e)
+            {
+                let (sz, al) = layout.size_and_align(&ty);
+                return Some(if field.starts_with("size") { sz as i64 } else { al as i64 });
+            }
+            None
+        }
         ExprKind::Cast { expr: inner, .. } => eval_layout_expr(inner, Some(layout)),
         _ => None,
     }
@@ -838,6 +850,10 @@ pub(super) fn render_lean_expr_with_ctx(
                 .unwrap_or_else(|| if prop_mode { "True".into() } else { "()".into() });
             format!("(if {} then {} else {})", c, t, e)
         }
+        ExprKind::MatchPred { scrutinee, patterns } => {
+            let d = taut_syntax::desugar_match_pred(scrutinee, patterns, expr.span, expr.id);
+            render_lean_expr_with_ctx(&d, prop_mode, ctx)
+        }
         ExprKind::Match { scrutinee, arms } => {
             let sc = render_lean_expr_with_ctx(scrutinee, false, ctx);
             let scrutinee_enum = resolve_match_scrutinee_enum(scrutinee, arms, ctx);
@@ -1428,6 +1444,7 @@ pub(super) fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
                     .as_deref()
                     .is_some_and(|e| expr_mentions_ident(e, target))
         }
+        ExprKind::MatchPred { scrutinee, .. } => expr_mentions_ident(scrutinee, target),
         ExprKind::Match { scrutinee, arms } => {
             expr_mentions_ident(scrutinee, target)
                 || arms.iter().any(|a| expr_mentions_ident(&a.body, target))
@@ -1635,6 +1652,7 @@ fn collect_expr_call_deps(
                     .as_deref()
                     .is_none_or(|e| collect_expr_call_deps(e, dctx, locals, deps))
         }
+        ExprKind::MatchPred { scrutinee, .. } => collect_expr_call_deps(scrutinee, dctx, locals, deps),
         ExprKind::Match { scrutinee, arms } => {
             if !collect_expr_call_deps(scrutinee, dctx, locals, deps) {
                 return false;
@@ -2146,6 +2164,7 @@ pub(super) fn expr_has_unsafe_or_raw_ptr(expr: &Expr) -> bool {
                     .as_deref()
                     .is_some_and(expr_has_unsafe_or_raw_ptr)
         }
+        ExprKind::MatchPred { scrutinee, .. } => expr_has_unsafe_or_raw_ptr(scrutinee),
         ExprKind::Match { scrutinee, arms } => {
             expr_has_unsafe_or_raw_ptr(scrutinee)
                 || arms.iter().any(|a| {

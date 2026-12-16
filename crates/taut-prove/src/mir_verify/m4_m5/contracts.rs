@@ -503,7 +503,7 @@ pub(super) fn encode_m5_contract(
             }
             Err("unsupported call in M5 contract expression".into())
         }
-        ExprKind::Cast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } => {
             let iv = encode_m5_contract(inner, env, old_env, self_val, ctx, b)?;
             let tname = ty.display_name();
             match tname.as_str() {

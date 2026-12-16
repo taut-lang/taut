@@ -534,6 +534,7 @@ impl L0Env {
             | ExprKind::TupleIndex { target: e, .. }
             | ExprKind::Cast { expr: e, .. }
             | ExprKind::TryCast { expr: e, .. }
+            | ExprKind::MatchPred { scrutinee: e, .. }
             | ExprKind::Old(e) => Self::expr_mentions_var_matching(e, name),
             ExprKind::Call { callee, args } => {
                 Self::expr_mentions_var_matching(callee, name)
@@ -628,7 +629,7 @@ impl L0Env {
                     | BinOp::Or,
                 ..
             } => Some((0, 1)),
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, ty, .. } => {
                 let inner_mask = self.eval_bit_mask_inner(inner, self_var, depth + 1);
                 if let TypeExpr::Named { name, .. } = ty {
                     if let Some(sk) = ScalarKind::from_name(name) {
@@ -1551,6 +1552,40 @@ impl L0Env {
             ExprKind::Ident(name) => {
                 let key = resolve_self(name, self_var);
                 self.bools.insert(key, true);
+            }
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                let mut hull_lo: Option<i128> = None;
+                let mut hull_hi: Option<i128> = None;
+                let mut all_int = !patterns.is_empty();
+                for p in patterns {
+                    match p {
+                        Pattern::Int(v, _) => {
+                            let vi = *v as i128;
+                            hull_lo = Some(hull_lo.map_or(vi, |c| c.min(vi)));
+                            hull_hi = Some(hull_hi.map_or(vi, |c| c.max(vi)));
+                        }
+                        Pattern::Range { start, end, inclusive, .. } => {
+                            let lo = *start as i128;
+                            let hi = if *inclusive { *end as i128 } else { (*end as i128) - 1 };
+                            if lo <= hi {
+                                hull_lo = Some(hull_lo.map_or(lo, |c| c.min(lo)));
+                                hull_hi = Some(hull_hi.map_or(hi, |c| c.max(hi)));
+                            }
+                        }
+                        _ => {
+                            all_int = false;
+                            break;
+                        }
+                    }
+                }
+                if all_int
+                    && let (Some(lo), Some(hi)) = (hull_lo, hull_hi)
+                    && let (Ok(lo64), Ok(hi64)) = (i64::try_from(lo), i64::try_from(hi))
+                {
+                    let sp = scrutinee.span;
+                    self.assume_cmp(BinOp::Ge, scrutinee, &Expr::new(ExprKind::Int(lo64), sp), self_var);
+                    self.assume_cmp(BinOp::Le, scrutinee, &Expr::new(ExprKind::Int(hi64), sp), self_var);
+                }
             }
             ExprKind::Call { callee, args } => {
                 if matches!(&callee.kind, ExprKind::Ident(f) if f == "is_finite") && args.len() == 1 {

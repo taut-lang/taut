@@ -85,7 +85,7 @@ pub fn tpu_pjrt_minor() Int {
 }
 
 pub fn f32_list_to_bf16(xs List[Float32]) List[BFloat16] {
-    var out List[BFloat16] = list_filled(len(xs), 0.0 as BFloat16)
+    var out List[BFloat16] = list_filled(len(xs), 0.0.wrapping_as(BFloat16))
     unsafe { tn_tpu_f32_to_bf16(list_data_ptr(xs), list_data_ptr(out), len(xs)) }
     out
 }

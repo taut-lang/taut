@@ -53,47 +53,47 @@ const DQ_OFF_BUF Int = 16
 @mem.no_heap
 fn dq_push_bottom_raw(dq_p Int, item Int) Bool {
     if dq_p == 0 || item == 0 { return false }
-    let b = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], 0) }
-    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], 1) }
+    let b = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), 0) }
+    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), 1) }
     if wrapping { b - t } >= DEQUE_CAP { return false }
     let slot = deque_slot(b)
     sync_wr64(sync_ptr_add(dq_p, DQ_OFF_BUF + slot * 8), item)
-    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], wrapping { b + 1 }, 2) }
+    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), wrapping { b + 1 }, 2) }
     true
 }
 
 @mem.no_heap
 fn dq_pop_bottom_raw(dq_p Int) Int {
     if dq_p == 0 { return 0 }
-    let b_cur = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], 0) }
-    let t_pre = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], 4) }
+    let b_cur = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), 0) }
+    let t_pre = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), 4) }
     if wrapping { b_cur - t_pre } <= 0 { return 0 }
     let b_new = wrapping { b_cur - 1 }
-    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], b_new, 4) }
-    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], 4) }
+    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), b_new, 4) }
+    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), 4) }
     let diff = wrapping { b_new - t }
     if diff < 0 {
-        unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], t, 2) }
+        unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), t, 2) }
         return 0
     }
     let item = sync_rd64(sync_ptr_add(dq_p, DQ_OFF_BUF + deque_slot(b_new) * 8))
     if diff > 0 { return item }
     let won = unsafe {
-        atomic_cas_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], t, wrapping { t + 1 }, 4, 4)
+        atomic_cas_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), t, wrapping { t + 1 }, 4, 4)
     }
-    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], wrapping { t + 1 }, 2) }
+    unsafe { atomic_store_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), wrapping { t + 1 }, 2) }
     if won { item } else { 0 }
 }
 
 @mem.no_heap
 fn dq_steal_top_raw(dq_p Int) Int {
     if dq_p == 0 { return 0 }
-    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], 4) }
-    let b = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT) as MutPtr[Int], 1) }
+    let t = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), 4) }
+    let b = unsafe { atomic_load_raw(sync_ptr_add(dq_p, DQ_OFF_BOT).as(MutPtr[Int]), 1) }
     if wrapping { b - t } <= 0 { return 0 }
     let item = sync_rd64(sync_ptr_add(dq_p, DQ_OFF_BUF + deque_slot(t) * 8))
     if unsafe {
-        atomic_cas_raw(sync_ptr_add(dq_p, DQ_OFF_TOP) as MutPtr[Int], t, wrapping { t + 1 }, 4, 4)
+        atomic_cas_raw(sync_ptr_add(dq_p, DQ_OFF_TOP).as(MutPtr[Int]), t, wrapping { t + 1 }, 4, 4)
     } {
         item
     } else {
@@ -155,7 +155,7 @@ fn task_alloc(fn_ptr Int, arg Int) TaskId {
     }
     sync_wr64(sync_ptr_add(p, TK_OFF_FN), fn_ptr)
     sync_wr64(sync_ptr_add(p, TK_OFF_ARG), arg)
-    sync_wr64(sync_ptr_add(p, TK_OFF_STATE), TaskState.Queued.tag() as Int)
+    sync_wr64(sync_ptr_add(p, TK_OFF_STATE), TaskState.Queued.tag().as(Int))
     sync_wr64(sync_ptr_add(p, TK_OFF_MU), mu)
     sync_wr64(sync_ptr_add(p, TK_OFF_CV), cv)
     TaskId.from(p)
@@ -164,19 +164,19 @@ fn task_alloc(fn_ptr Int, arg Int) TaskId {
 fn task_execute_once(task_p Int) {
     if task_p == 0 { return }
     // Exactly-once atomic CAS claim (`0 -> 1`)
-    if !unsafe { atomic_cas_raw(sync_ptr_add(task_p, TK_OFF_CLAIMED) as MutPtr[Int], 0, 1, 4, 4) } {
+    if !unsafe { atomic_cas_raw(sync_ptr_add(task_p, TK_OFF_CLAIMED).as(MutPtr[Int]), 0, 1, 4, 4) } {
         return
     }
     let mu = sync_rd64(sync_ptr_add(task_p, TK_OFF_MU))
     let cv = sync_rd64(sync_ptr_add(task_p, TK_OFF_CV))
     os_mu_lock(mu)
-    sync_wr64(sync_ptr_add(task_p, TK_OFF_STATE), TaskState.Running.tag() as Int)
+    sync_wr64(sync_ptr_add(task_p, TK_OFF_STATE), TaskState.Running.tag().as(Int))
     os_mu_unlock(mu)
 
     let fn_ptr = sync_rd64(sync_ptr_add(task_p, TK_OFF_FN))
     let arg = sync_rd64(sync_ptr_add(task_p, TK_OFF_ARG))
     let res = if fn_ptr != 0 {
-        unsafe { c_call_ptr(fn_ptr as Ptr[CVoid], arg) }
+        unsafe { c_call_ptr(fn_ptr.as(Ptr[CVoid]), arg) }
     } else {
         arg
     }
@@ -187,7 +187,7 @@ fn task_execute_once(task_p Int) {
         sync_wr64(sync_ptr_add(task_p, TK_OFF_EXEC), cur_exec + 1)
     }
     sync_wr64(sync_ptr_add(task_p, TK_OFF_RES), res)
-    sync_wr64(sync_ptr_add(task_p, TK_OFF_STATE), TaskState.Done.tag() as Int)
+    sync_wr64(sync_ptr_add(task_p, TK_OFF_STATE), TaskState.Done.tag().as(Int))
     os_cv_broadcast(cv)
     os_mu_unlock(mu)
 }
@@ -195,14 +195,14 @@ fn task_execute_once(task_p Int) {
 pub fn rt_task_abort(tid TaskId) Bool {
     let p = tid.raw()
     if p == 0 { return false }
-    if !unsafe { atomic_cas_raw(sync_ptr_add(p, TK_OFF_CLAIMED) as MutPtr[Int], 0, 1, 4, 4) } {
+    if !unsafe { atomic_cas_raw(sync_ptr_add(p, TK_OFF_CLAIMED).as(MutPtr[Int]), 0, 1, 4, 4) } {
         return false
     }
     let mu = sync_rd64(sync_ptr_add(p, TK_OFF_MU))
     let cv = sync_rd64(sync_ptr_add(p, TK_OFF_CV))
     os_mu_lock(mu)
     sync_wr64(sync_ptr_add(p, TK_OFF_RES), 0)
-    sync_wr64(sync_ptr_add(p, TK_OFF_STATE), TaskState.Aborted.tag() as Int)
+    sync_wr64(sync_ptr_add(p, TK_OFF_STATE), TaskState.Aborted.tag().as(Int))
     os_cv_broadcast(cv)
     os_mu_unlock(mu)
     true
@@ -220,7 +220,7 @@ pub fn rt_task_join_and_free(tid TaskId) Int {
     let mu = sync_rd64(sync_ptr_add(p, TK_OFF_MU))
     let cv = sync_rd64(sync_ptr_add(p, TK_OFF_CV))
     os_mu_lock(mu)
-    while sync_rd64(sync_ptr_add(p, TK_OFF_STATE)) < TaskState.Done.tag() as Int {
+    while sync_rd64(sync_ptr_add(p, TK_OFF_STATE)) < TaskState.Done.tag().as(Int) {
         os_cv_wait(cv, mu)
     }
     let res = sync_rd64(sync_ptr_add(p, TK_OFF_RES))
@@ -291,7 +291,7 @@ fn sched_worker_loop(arg_ptr Int) Int {
         if task_p != 0 {
             task_execute_once(task_p)
         } else {
-            let stopping = unsafe { atomic_load_raw(sync_ptr_add(sched_p, SC_OFF_STOP) as MutPtr[Int], 4) }
+            let stopping = unsafe { atomic_load_raw(sync_ptr_add(sched_p, SC_OFF_STOP).as(MutPtr[Int]), 4) }
             if stopping != 0 {
                 // Final drain check before exit
                 let last = sched_try_pop_any(sched_p, my_idx)
@@ -302,7 +302,7 @@ fn sched_worker_loop(arg_ptr Int) Int {
                 }
             } else {
                 os_mu_lock(mu)
-                if unsafe { atomic_load_raw(sync_ptr_add(sched_p, SC_OFF_STOP) as MutPtr[Int], 4) } == 0 {
+                if unsafe { atomic_load_raw(sync_ptr_add(sched_p, SC_OFF_STOP).as(MutPtr[Int]), 4) } == 0 {
                     discard os_cv_timedwait_ms(cv, mu, 10)
                 }
                 os_mu_unlock(mu)
@@ -379,7 +379,7 @@ pub fn rt_sched_new(req_workers Int) SchedId {
         i = i + 1
     }
 
-    let entry = unsafe { c_fn_ptr(sched_worker_loop) as Int }
+    let entry = unsafe { c_fn_ptr(sched_worker_loop).as(Int) }
     var w = 0
     while w < n
         invariant 0 <= w && w <= n
@@ -420,7 +420,7 @@ pub fn rt_sched_shutdown(id SchedId) {
     let gch = ChanId.from(sync_rd64(sync_ptr_add(p, SC_OFF_GCHAN)))
 
     os_mu_lock(mu)
-    unsafe { atomic_store_raw(sync_ptr_add(p, SC_OFF_STOP) as MutPtr[Int], 1, 4) }
+    unsafe { atomic_store_raw(sync_ptr_add(p, SC_OFF_STOP).as(MutPtr[Int]), 1, 4) }
     os_cv_broadcast(cv)
     os_mu_unlock(mu)
     rt_chan_close(gch)

@@ -150,8 +150,9 @@ fn bump(inout x Int) { x += 1 }</code></pre>
           <h3><a href="#interfaces">Interfaces, supertraits, <code>Self</code> and dynamic dispatch</a></h3>
           <pre><code>trait Ord: Eq { pure fn cmp(self, other Self) Int }
 trait IndexMut: Index { fn index_set(inout self, key Self.Key, val Self.Output) }
-impl From[IoError] for AppError { pure fn from(e IoError) Self { AppError.Io(e.code) } }</code></pre>
-          <p>Traits may declare supertrait bounds (<code>trait Ord: Eq</code>, <code>trait IndexMut: Index</code>; missing supertrait implementations fail with <code>E0501</code>), associated types, generic methods, contracts and default method bodies. Implementations can use <code>Self</code> in signatures and bodies (<code>Self { ... }</code>, <code>Self.from(...)</code>, <code>Self { ..self, ... }</code>), supply associated types (inherited automatically by sub-traits), or add inherent methods. Implementing <code>From[Src] for Dst</code> automatically enables <code>?</code> error conversion across <code>Result[T, Src]</code> &rarr; <code>Result[U, Dst]</code> and target-inferred <code>val.into()</code>. Receiver forms include <code>self</code> and <code>inout self</code>. Generic bounds select implementations statically (including supertrait methods). A <code>dyn</code> trait type (<code>dyn Trait</code>) permits dynamic calls. Duplicate implementations of the same trait for the same target type are rejected statically (<code>E0507</code>).</p>
+impl From[IoError] for AppError { pure fn from(e IoError) Self { AppError.Io(e.code) } }
+impl Ord for MyKey {} // aggregates same-package inherent `impl MyKey` methods across files</code></pre>
+          <p>Traits may declare supertrait bounds (<code>trait Ord: Eq</code>, <code>trait IndexMut: Index</code>; missing supertrait implementations fail with <code>E0501</code>), associated types, generic methods, contracts and default method bodies. A package defining <code>Type</code> may declare an empty or partial <code>impl XTrait for Type {}</code> aggregating matching same-package inherent <code>impl Type</code> methods from any file(s) with full signature (<code>E0502</code>), effect (<code>E0503</code>), and Liskov contract (<code>E0504</code>) verification and zero duplicate symbols (<code>D-76</code>). Implementations can use <code>Self</code> in signatures and bodies (<code>Self { ... }</code>, <code>Self.from(...)</code>, <code>Self { ..self, ... }</code>), supply associated types (inherited automatically by sub-traits), or add inherent methods. Implementing <code>From[Src] for Dst</code> automatically enables <code>?</code> error conversion across <code>Result[T, Src]</code> &rarr; <code>Result[U, Dst]</code> and target-inferred <code>val.into()</code>. Receiver forms include <code>self</code> and <code>inout self</code>. Generic bounds select implementations statically (including supertrait methods). A <code>dyn</code> trait type (<code>dyn Trait</code>) permits dynamic calls. Duplicate implementations of the same trait for the same target type are rejected statically (<code>E0507</code>).</p>
         </div>
         <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser/items.rs">Item &amp; Type grammar</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/modules_demo/app/main.taut">Package example</a></p>
       </section>
@@ -193,16 +194,18 @@ buf.push_u32_be(n)    buf.read_u32_be(0)    buf.append_range(src, 0, n)    txt.b
           <p>Calls accept positional or named arguments. A dot selects a field or method and can continue on a new line. Core container, combinator, and protocol methods (<code>List.{len, is_empty, push, pop, clear, extend, map, filter, fold, any, all}</code>, <code>Bytes.{len, is_empty, push, append, append_range, push_text, clear, to_text, push_u{16,32,64}_{le,be}, read_u{16,32,64}_{le,be}, write_u{16,32,64}_{le,be}}</code>, <code>Text.{len, is_empty, byte_at, to_bytes}</code>, <code>Option.{is_some, is_none, unwrap_or, unwrap_or_else, ok_or, map, and_then, filter, or_else}</code>, <code>Result.{is_ok, is_err, unwrap_or, unwrap_or_else, ok, err, map, map_err, and_then, or_else}</code>) are built in with zero imports, Perceus O(1) <code>clear</code>/<code>pop</code>, single-grow bulk <code>extend</code>/<code>append_range</code>, and zero-allocation inline lambda beta-reduction across Cranelift JIT, LLVM AOT, and Shared-MIR. Closures can have typed or inferred parameters. A postfix question mark propagates a failure from a supported result or option context.</p>
         </div>
         <div class="syntax-entry" id="casts">
-          <h3><a href="#casts">Conversions</a></h3>
-          <pre><code>x as Int32    x as? Percent    refine_cast[Percent](x)</code></pre>
-          <p>as and as? are operators. The fallible refinement cast produces a Result. refine_cast is a compiler-recognized call whose result type depends on the source and target refinement relationship.</p>
+          <h3><a href="#casts">Chained conversions (<code>.as</code> / <code>.as?</code> / <code>.as!</code> / <code>.wrapping_as</code>)</a></h3>
+          <pre><code>x.as(Int64)    x.as?(UInt16) ?? 0    x.as!(Int32)    x.wrapping_as(UInt8)    refine_cast[Percent](x)</code></pre>
+          <p><code>x.as(T)</code> requires a statically proved lossless/in-range conversion (failing closed with <code>E0413</code> otherwise, 0 runtime traps). <code>x.as?(T)</code> performs a zero-allocation fallible cast returning <code>Option[T]</code>. <code>x.as!(T)</code> performs an explicit runtime-checked cast (elided when proved safe; rejected under <code>@verify.checkfree</code> with <code>E0622</code> if unproved). <code>x.wrapping_as(T)</code> performs explicit bit-truncating / truncating float conversion with 0 traps (equivalent to <code>wrapping { x.as(T) }</code>). Legacy infix <code>x as T</code> / <code>x as? T</code> remain temporarily accepted with warning <code>W0454</code>.</p>
         </div>
         <div class="syntax-entry" id="branches">
-          <h3><a href="#branches">Branches, blocks and patterns</a></h3>
+          <h3><a href="#branches">Branches, blocks, patterns &amp; postfix <code>.match</code></a></h3>
           <pre><code>if p { a } else if q { b } else { c }
 match byte { b'0'..=b'9' =&gt; 1, n @ 100..=200 =&gt; n, _ =&gt; 0 }
-match value { whole @ Some(Point { x, y = py, .. }) if x &gt; 0 =&gt; x + py, _ =&gt; 0 }</code></pre>
-          <p>Blocks have local scope and can yield a value. Match arms accept alternatives with <code>|</code> and guards with <code>if</code>. Patterns include wildcard, binding, signed integer, byte and integer ranges (<code>a..=b</code>, <code>a..b</code>, <code>b'0'..=b'9'</code>, with L0/Z3 interval narrowing and bounded-integer exhaustiveness checking), whole-value <code>@</code> bindings (<code>name @ pat</code>), boolean, string, tuple, record destructuring (<code>[mod.]Record { field, other = pat, .. }</code>, including <code>@ffi.repr(C)</code> records), and qualified or unqualified enum constructors with nested payload patterns.</p>
+match value { whole @ Some(Point { x, y = py, .. }) if x &gt; 0 =&gt; x + py, _ =&gt; 0 }
+if tok.match(Plus | Minus | Star) &amp;&amp; resp.match(Ok(HttpResp { status: 200..=299, .. })) { ... }
+fetch(id).await?.as?(UInt16).match { Some(p) =&gt; p, None =&gt; 0 }</code></pre>
+          <p>Blocks have local scope and can yield a value. Match arms accept alternatives with <code>|</code> and guards with <code>if</code>. Postfix <code>x.match(Pat)</code> evaluates a pure <code>Bool</code> pattern predicate (rejecting fresh variable bindings with <code>E0306</code>, inspecting local <code>@linear</code> values without moving them, and feeding L0/L1 path refinement), and <code>x.match { arms... }</code> chains multi-arm matches left-to-right alongside first-class prefix <code>match x { ... }</code>. Patterns include wildcard, binding, signed integer, byte and integer ranges (<code>a..=b</code>, <code>a..b</code>, <code>b'0'..=b'9'</code>, with L0/Z3 interval narrowing and bounded-integer exhaustiveness checking), whole-value <code>@</code> bindings (<code>name @ pat</code>), boolean, string, tuple, record destructuring (<code>[mod.]Record { field, other = pat, .. }</code>, including <code>@ffi.repr(C)</code> records), and qualified or unqualified enum constructors with nested payload patterns.</p>
         </div>
         <div class="syntax-entry" id="loops">
           <h3><a href="#loops">Iteration, labels and exits</a></h3>
@@ -214,11 +217,11 @@ for (i, item) in xs.enumerate() { … }</code></pre>
         </div>
         <div class="syntax-entry" id="async">
           <h3><a href="#async">Async, capability effects &amp; lexical <code>phase</code></a></h3>
-          <pre><code>async fn fetch(seed Int) Int { await yield_val(seed) }
-await task    task.await
+          <pre><code>async fn fetch(seed Int) Int { yield_val(seed).await }
+fetch(id).await?.as?(UInt16).match { Some(v) =&gt; v, None =&gt; 0 }
 fn read_cfg(p Text) Result[Text, Text] / io[Fs] { … }
 phase(store) { … }</code></pre>
-          <p>Both <code>await</code> forms produce the same AST node; N-way <code>select</code> and <code>AsyncIterator</code> coordinate concurrent tasks on the OS reactor. Fine-grained capability effects (<code>/ io[Fs, Net, ...]</code>) enforce least-privilege I/O, and lexical <code>phase(store)</code> blocks bound arena/generational-handle mutations without lifetime annotations.</p>
+          <p>Postfix <code>expr.await</code> is the canonical await syntax (legacy prefix <code>await expr</code> emits transitional warning <code>W0453</code>); N-way <code>select</code> and <code>AsyncIterator</code> coordinate concurrent tasks on the OS reactor. Fine-grained capability effects (<code>/ io[Fs, Net, ...]</code>) enforce least-privilege I/O, and lexical <code>phase(store)</code> blocks bound arena/generational-handle mutations without lifetime annotations.</p>
         </div>
         <p class="reference-sources"><a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser/stmts.rs">Statements</a> · <a href="https://github.com/taut-lang/taut/blob/main/crates/taut-syntax/src/parser/exprs.rs">Expressions &amp; Patterns</a> · <a href="https://github.com/taut-lang/taut/blob/main/examples/systems_test.taut">Executable examples</a></p>
       </section>
@@ -260,11 +263,14 @@ forall x Int where x &gt; 0 =&gt; q(x)</code></pre>
       <section class="guide-section" aria-labelledby="metaprogramming">
         <h2 id="metaprogramming">Metaprogramming today</h2>
         <div class="syntax-entry" id="comptime">
-          <h3><a href="#comptime">Compile-time evaluation and reflection</a></h3>
-          <pre><code>comptime { ct_fib(8) }
-comptime if T implements Display { … } else { … }
+          <h3><a href="#comptime">Compile-time evaluation and <code>.type</code> reflection (zero RTTI)</a></h3>
+          <pre><code>const HDR_SZ Int = PyObjectHdr.type.size
+const OFF_TY Int = PyObjectHdr.type.offset_of(ob_type)
+let sz = hdr.type.size    let nm = List[Int].type.name
+comptime { ct_fib(8) }
+comptime if T.type == Float32 { … } else if T implements Display { … }
 comptime for f in fields_of[Point]() { … }</code></pre>
-          <p>Use comptime fn, blocks, conditionals and iteration. A comptime if may also compare types and select a branch during specialization. Reflection is exposed through calls such as type_name, type_kind, fields_of, field_names, field_count and is_subtype. These calls inspect compiler-defined metadata.</p>
+          <p><code>T.type</code> and <code>x.type</code> evaluate 100% at compile time to <code>TypeInfo</code> with zero runtime bytes and zero RTTI (never evaluating or moving <code>@linear</code> operands; impure calls inside <code>expr.type.*</code> fail with <code>E0610</code>). <code>.size</code>, <code>.align</code>, <code>.name</code>, and <code>.offset_of(field)</code> work in runtime code, <code>const</code>, contracts, and <code>--export-lean4</code>; <code>comptime</code> / <code>comptime if</code> additionally expose full <code>TypeInfo</code> metadata and canonical type equality (<code>T.type == Float32</code>, <code>x.type != U.type</code>). Legacy <code>comptime size_of[T]()</code> / <code>align_of[T]()</code> / <code>offset_of[T, field]()</code> / <code>type_name[T]()</code> / <code>type_info[T]()</code> remain backwards-compatible.</p>
         </div>
         <div class="syntax-entry" id="macro">
           <h3><a href="#macro">Expression macros and name capture</a></h3>

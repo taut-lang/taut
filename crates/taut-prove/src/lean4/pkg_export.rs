@@ -133,7 +133,7 @@ fn collect_expr_type_refs(expr: &Expr, out: &mut BTreeSet<String>) {
                 collect_expr_type_refs(v, out);
             }
         }
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             collect_type_named_refs(ty, out);
             collect_expr_type_refs(inner, out);
         }
@@ -932,7 +932,7 @@ pub(super) fn resolve_expr_type_name(
     repr_tag_fns: &BTreeMap<String, String>,
 ) -> Option<String> {
     match &expr.kind {
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             if let Some(t) = short_named_type(ty)
                 && super::is_unsigned_scalar_name(&t)
             {

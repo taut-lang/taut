@@ -1218,7 +1218,7 @@ impl<'a> Parser<'a> {
                 break self.expect(TokenKind::RBrace)?.span;
             }
             let (fname, fspan) = self.expect_ident()?;
-            let subpat = if self.eat(&TokenKind::Eq) {
+            let subpat = if self.eat(&TokenKind::Eq) || self.eat(&TokenKind::Colon) {
                 self.parse_pattern()?
             } else {
                 Pattern::Ident(fname.clone(), fspan)

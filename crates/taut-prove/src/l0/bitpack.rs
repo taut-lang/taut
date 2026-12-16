@@ -212,10 +212,11 @@ impl L0Env {
                 },
                 expr.span,
             ),
-            ExprKind::Cast { expr: inner, ty } => Expr::new(
+            ExprKind::Cast { expr: inner, ty, mode } => Expr::new(
                 ExprKind::Cast {
                     expr: Box::new(Self::substitute_block_locals(inner, locals, depth + 1)),
                     ty: ty.clone(),
+                    mode: *mode,
                 },
                 expr.span,
             ),
@@ -290,7 +291,7 @@ impl L0Env {
         {
             return Some(spec.clone());
         }
-        if let ExprKind::Cast { expr: inner, ty } = &expr.kind {
+        if let ExprKind::Cast { expr: inner, ty, .. } = &expr.kind {
             let spec = self.extract_bit_pack_with_inline(inner, self_var, inline_var)?;
             if self.cast_preserves_nonneg_mask(ty, spec.total_mask) {
                 return Some(spec);
@@ -436,7 +437,7 @@ impl L0Env {
         }
 
         // 2. Lossless integer cast around an inner pack or shifted segment.
-        if let ExprKind::Cast { expr: inner, ty } = &expr.kind {
+        if let ExprKind::Cast { expr: inner, ty, .. } = &expr.kind {
             let mut inner_spec = BitPackSpec::default();
             if self.collect_bit_pack_segments(
                 inner,
@@ -912,7 +913,7 @@ impl L0Env {
     fn strip_redundant_bit_wrappers<'a>(&self, mut e: &'a Expr, self_var: Option<&str>) -> &'a Expr {
         loop {
             e = Self::unwrap_transparent_block(e);
-            if let ExprKind::Cast { expr: inner, ty } = &e.kind {
+            if let ExprKind::Cast { expr: inner, ty, .. } = &e.kind {
                 if let Some((_, inner_poss)) = self.eval_bit_mask(inner, self_var)
                     && self.cast_preserves_nonneg_mask(ty, inner_poss)
                 {
@@ -1070,8 +1071,8 @@ impl L0Env {
                 false
             }
             (
-                ExprKind::Cast { expr: e1, ty: t1 },
-                ExprKind::Cast { expr: e2, ty: t2 },
+                ExprKind::Cast { expr: e1, ty: t1, .. },
+                ExprKind::Cast { expr: e2, ty: t2, .. },
             ) => {
                 self.resolve_base_scalar(t1) == self.resolve_base_scalar(t2)
                     && self.bit_exprs_equiv_depth(e1, e2, self_var, depth + 1)

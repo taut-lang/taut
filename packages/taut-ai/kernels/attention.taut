@@ -15,17 +15,17 @@ pub fn k_rope_kv_write(
 ) {
     let i = gpu_global_id_x()
     let h = gpu_global_id_y()
-    let hd = p.p3 as Int
+    let hd = p.p3.as(Int)
     let half_d = hd / 2
-    let n_heads = p.p1 as Int
-    let n_kv = p.p2 as Int
+    let n_heads = p.p1.as(Int)
+    let n_kv = p.p2.as(Int)
     if hd > 0 && i < half_d && h < n_heads {
-        let exp_p = ((2 * i) as Float32) / (hd as Float32)
+        let exp_p = ((2 * i).as(Float32)) / (hd.as(Float32))
         var inv_f = 1.0 / gpu_pow(p.f0, exp_p)
-        if (p.p4 as Int) != 0 {
+        if (p.p4.as(Int)) != 0 {
             inv_f = inv_f / freqs[i]
         }
-        let ang = ((p.p0 as Int) as Float32) * inv_f
+        let ang = ((p.p0.as(Int)).as(Float32)) * inv_f
         let cs = gpu_cos(ang)
         let sn = gpu_sin(ang)
         let idx0 = 2 * i
@@ -45,11 +45,11 @@ pub fn k_rope_kv_write(
             let rk1 = k0 * sn + k1 * cs
             k[koff + idx0] = rk0
             k[koff + idx1] = rk1
-            let cbase = (p.p0 as Int) * (n_kv * hd) + koff
-            kc[cbase + idx0] = rk0 as Float16
-            kc[cbase + idx1] = rk1 as Float16
-            vc[cbase + idx0] = v[koff + idx0] as Float16
-            vc[cbase + idx1] = v[koff + idx1] as Float16
+            let cbase = (p.p0.as(Int)) * (n_kv * hd) + koff
+            kc[cbase + idx0] = rk0.wrapping_as(Float16)
+            kc[cbase + idx1] = rk1.wrapping_as(Float16)
+            vc[cbase + idx0] = v[koff + idx0].wrapping_as(Float16)
+            vc[cbase + idx1] = v[koff + idx1].wrapping_as(Float16)
         }
     }
 }
@@ -68,19 +68,19 @@ pub fn k_rope_kv_batch(
     let i = gpu_global_id_x()
     let h = gpu_global_id_y()
     let s = gpu_global_id_z()
-    let hd = p.p3 as Int
+    let hd = p.p3.as(Int)
     let half_d = hd / 2
-    let n_heads = p.p1 as Int
-    let n_kv = p.p2 as Int
-    let seq_len = p.p5 as Int
+    let n_heads = p.p1.as(Int)
+    let n_kv = p.p2.as(Int)
+    let seq_len = p.p5.as(Int)
     if hd > 0 && i < half_d && h < n_heads && s < seq_len {
-        let pos = (p.p0 as Int) + s
-        let exp_p = ((2 * i) as Float32) / (hd as Float32)
+        let pos = (p.p0.as(Int)) + s
+        let exp_p = ((2 * i).as(Float32)) / (hd.as(Float32))
         var inv_f = 1.0 / gpu_pow(p.f0, exp_p)
-        if (p.p4 as Int) != 0 {
+        if (p.p4.as(Int)) != 0 {
             inv_f = inv_f / freqs[i]
         }
-        let ang = (pos as Float32) * inv_f
+        let ang = (pos.as(Float32)) * inv_f
         let cs = gpu_cos(ang)
         let sn = gpu_sin(ang)
         let idx0 = 2 * i
@@ -102,10 +102,10 @@ pub fn k_rope_kv_batch(
             k[koff + idx0] = rk0
             k[koff + idx1] = rk1
             let cbase = pos * kv_dim + h * hd
-            kc[cbase + idx0] = rk0 as Float16
-            kc[cbase + idx1] = rk1 as Float16
-            vc[cbase + idx0] = v[koff + idx0] as Float16
-            vc[cbase + idx1] = v[koff + idx1] as Float16
+            kc[cbase + idx0] = rk0.wrapping_as(Float16)
+            kc[cbase + idx1] = rk1.wrapping_as(Float16)
+            vc[cbase + idx0] = v[koff + idx0].wrapping_as(Float16)
+            vc[cbase + idx1] = v[koff + idx1].wrapping_as(Float16)
         }
     }
 }
@@ -121,9 +121,9 @@ pub fn k_gqa_attn(
 ) {
     let h = gpu_group_id_x() * 4 + gpu_simdgroup_id()
     let lane = gpu_lane_id()
-    let n_heads = p.p1 as Int
-    let n_kv = p.p2 as Int
-    let seq_len = p.p0 as Int
+    let n_heads = p.p1.as(Int)
+    let n_kv = p.p2.as(Int)
+    let seq_len = p.p0.as(Int)
 
     if h < n_heads && n_kv > 0 && n_heads >= n_kv {
         let group_ratio = n_heads / n_kv
@@ -143,14 +143,14 @@ pub fn k_gqa_attn(
             var t = 0
             while t < seq_len {
                 let kbase = t * kv_stride + kvh_off
-                let prod = gpu_fma(q0, kc[kbase + lane] as Float32, q1 * (kc[kbase + lane + 32] as Float32))
+                let prod = gpu_fma(q0, kc[kbase + lane].as(Float32), q1 * (kc[kbase + lane + 32].as(Float32)))
                 let score = gpu_simd_sum(prod) * p.f0
                 let m_new = if score > m_val { score } else { m_val }
                 let alpha = gpu_exp(m_val - m_new)
                 let prob = gpu_exp(score - m_new)
                 l_val = l_val * alpha + prob
-                acc0 = gpu_fma(prob, vc[kbase + lane] as Float32, acc0 * alpha)
-                acc1 = gpu_fma(prob, vc[kbase + lane + 32] as Float32, acc1 * alpha)
+                acc0 = gpu_fma(prob, vc[kbase + lane].as(Float32), acc0 * alpha)
+                acc1 = gpu_fma(prob, vc[kbase + lane + 32].as(Float32), acc1 * alpha)
                 m_val = m_new
                 t += 1
             }
@@ -173,9 +173,9 @@ pub fn k_gqa_prefill_attn(
     let qi = gpu_group_id_x() * 4 + gpu_simdgroup_id()
     let h = gpu_group_id_y()
     let lane = gpu_lane_id()
-    let n_heads = p.p1 as Int
-    let n_kv = p.p2 as Int
-    let seq_len = p.p4 as Int
+    let n_heads = p.p1.as(Int)
+    let n_kv = p.p2.as(Int)
+    let seq_len = p.p4.as(Int)
 
     if qi < seq_len && h < n_heads && n_kv > 0 && n_heads >= n_kv {
         let group_ratio = n_heads / n_kv
@@ -187,7 +187,7 @@ pub fn k_gqa_prefill_attn(
             let q0 = q[qbase + lane]
             let q1 = q[qbase + lane + 32]
             let kvh_off = kvh * 64
-            let lim = (p.p0 as Int) + qi + 1
+            let lim = (p.p0.as(Int)) + qi + 1
 
             var m_val Float32 = -1000000000.0
             var l_val Float32 = 0.0
@@ -197,20 +197,20 @@ pub fn k_gqa_prefill_attn(
             var t = 0
             while t < lim {
                 let kbase = t * kv_stride + kvh_off
-                let prod = gpu_fma(q0, kc[kbase + lane] as Float32, q1 * (kc[kbase + lane + 32] as Float32))
+                let prod = gpu_fma(q0, kc[kbase + lane].as(Float32), q1 * (kc[kbase + lane + 32].as(Float32)))
                 let score = gpu_simd_sum(prod) * p.f0
                 let m_new = if score > m_val { score } else { m_val }
                 let alpha = gpu_exp(m_val - m_new)
                 let prob = gpu_exp(score - m_new)
                 l_val = l_val * alpha + prob
-                acc0 = gpu_fma(prob, vc[kbase + lane] as Float32, acc0 * alpha)
-                acc1 = gpu_fma(prob, vc[kbase + lane + 32] as Float32, acc1 * alpha)
+                acc0 = gpu_fma(prob, vc[kbase + lane].as(Float32), acc0 * alpha)
+                acc1 = gpu_fma(prob, vc[kbase + lane + 32].as(Float32), acc1 * alpha)
                 m_val = m_new
                 t += 1
             }
             let inv_l = 1.0 / l_val
-            out[qbase + lane] = (acc0 * inv_l) as Float16
-            out[qbase + lane + 32] = (acc1 * inv_l) as Float16
+            out[qbase + lane] = (acc0 * inv_l).wrapping_as(Float16)
+            out[qbase + lane + 32] = (acc1 * inv_l).wrapping_as(Float16)
         }
     }
 }
@@ -229,19 +229,19 @@ pub fn k_rope_pos_batch(
     let i = gpu_global_id_x()
     let h = gpu_global_id_y()
     let s = gpu_global_id_z()
-    let n_tok = p.p0 as Int
-    let n_heads = p.p1 as Int
-    let n_kv = p.p2 as Int
-    let hd = p.p3 as Int
+    let n_tok = p.p0.as(Int)
+    let n_heads = p.p1.as(Int)
+    let n_kv = p.p2.as(Int)
+    let hd = p.p3.as(Int)
     let half_d = hd / 2
     if hd > 0 && i < half_d && h < n_heads && s < n_tok {
-        let pos = pos_ids[s] as Int
-        let exp_p = ((2 * i) as Float32) / (hd as Float32)
+        let pos = pos_ids[s].as(Int)
+        let exp_p = ((2 * i).as(Float32)) / (hd.as(Float32))
         var inv_f = 1.0 / gpu_pow(p.f0, exp_p)
-        if (p.p4 as Int) != 0 {
+        if (p.p4.as(Int)) != 0 {
             inv_f = inv_f / freqs[i]
         }
-        let ang = (pos as Float32) * inv_f
+        let ang = (pos.as(Float32)) * inv_f
         let cs = gpu_cos(ang)
         let sn = gpu_sin(ang)
         let idx0 = 2 * i
@@ -275,22 +275,22 @@ pub fn k_paged_kv_scatter(
     p GpuParams,
 ) {
     let idx = gpu_global_id_x()
-    let n_tok = p.p0 as Int
-    let n_kv = p.p1 as Int
-    let hd = p.p2 as Int
+    let n_tok = p.p0.as(Int)
+    let n_kv = p.p1.as(Int)
+    let hd = p.p2.as(Int)
     let kv_dim = n_kv * hd
     if kv_dim > 0 && hd > 0 && idx < n_tok * kv_dim {
         let s = idx / kv_dim
         let rem = idx - s * kv_dim
         let kvh = rem / hd
         let d = rem - kvh * hd
-        let slot = slot_map[s] as Int
+        let slot = slot_map[s].as(Int)
         if slot >= 0 {
             let phys_blk = slot >> 4
             let blk_off = slot & 15
             let dst = ((phys_blk * n_kv + kvh) * 16 + blk_off) * hd + d
-            kc[dst] = k[idx] as Float16
-            vc[dst] = v[idx] as Float16
+            kc[dst] = k[idx].wrapping_as(Float16)
+            vc[dst] = v[idx].wrapping_as(Float16)
         }
     }
 }
@@ -314,16 +314,16 @@ pub fn k_paged_gqa_decode_impl[OutT](
     let h = gpu_group_id_x() * 4 + gpu_simdgroup_id()
     let b = gpu_group_id_y()
     let lane = gpu_lane_id()
-    let batch = p.p0 as Int
-    let n_heads = p.p1 as Int
-    let n_kv = p.p2 as Int
-    let max_blks = p.p3 as Int
+    let batch = p.p0.as(Int)
+    let n_heads = p.p1.as(Int)
+    let n_kv = p.p2.as(Int)
+    let max_blks = p.p3.as(Int)
 
     if b < batch && h < n_heads && n_kv > 0 && n_heads >= n_kv {
         let group_ratio = n_heads / n_kv
         if group_ratio > 0 {
             let kvh = h / group_ratio
-            let slen = seq_lens[b] as Int
+            let slen = seq_lens[b].as(Int)
             let bt_base = b * max_blks
             let qbase = (b * n_heads + h) * 64
             let q0 = q[qbase + lane]
@@ -337,29 +337,29 @@ pub fn k_paged_gqa_decode_impl[OutT](
             let n_blks = (slen + 15) >> 4
             var bi = 0
             while bi < n_blks {
-                let phys_blk = block_tables[bt_base + bi] as Int
+                let phys_blk = block_tables[bt_base + bi].as(Int)
                 let blk_base = (phys_blk * n_kv + kvh) * 1024
                 let rem = slen - (bi << 4)
                 let t_end = if rem < 16 { rem } else { 16 }
                 var off = 0
                 while off < t_end {
                     let kbase = blk_base + (off << 6)
-                    let prod = gpu_fma(q0, kc[kbase + lane] as Float32, q1 * (kc[kbase + lane + 32] as Float32))
+                    let prod = gpu_fma(q0, kc[kbase + lane].as(Float32), q1 * (kc[kbase + lane + 32].as(Float32)))
                     let score = gpu_simd_sum(prod) * p.f0
                     let m_new = if score > m_val { score } else { m_val }
                     let alpha = gpu_exp(m_val - m_new)
                     let prob = gpu_exp(score - m_new)
                     l_val = l_val * alpha + prob
-                    acc0 = gpu_fma(prob, vc[kbase + lane] as Float32, acc0 * alpha)
-                    acc1 = gpu_fma(prob, vc[kbase + lane + 32] as Float32, acc1 * alpha)
+                    acc0 = gpu_fma(prob, vc[kbase + lane].as(Float32), acc0 * alpha)
+                    acc1 = gpu_fma(prob, vc[kbase + lane + 32].as(Float32), acc1 * alpha)
                     m_val = m_new
                     off += 1
                 }
                 bi += 1
             }
             let inv_l = 1.0 / l_val
-            out[qbase + lane] = (acc0 * inv_l) as OutT
-            out[qbase + lane + 32] = (acc1 * inv_l) as OutT
+            out[qbase + lane] = (acc0 * inv_l).wrapping_as(OutT)
+            out[qbase + lane + 32] = (acc1 * inv_l).wrapping_as(OutT)
         }
     }
 }
@@ -381,10 +381,10 @@ pub fn k_paged_gqa_prefill(
     let qi = gpu_group_id_x() * 4 + gpu_simdgroup_id()
     let h = gpu_group_id_y()
     let lane = gpu_lane_id()
-    let start_pos = p.p0 as Int
-    let n_heads = p.p1 as Int
-    let n_kv = p.p2 as Int
-    let n_new = p.p4 as Int
+    let start_pos = p.p0.as(Int)
+    let n_heads = p.p1.as(Int)
+    let n_kv = p.p2.as(Int)
+    let n_new = p.p4.as(Int)
 
     if qi < n_new && h < n_heads && n_kv > 0 && n_heads >= n_kv {
         let group_ratio = n_heads / n_kv
@@ -403,29 +403,29 @@ pub fn k_paged_gqa_prefill(
 
             var bi = 0
             while bi < n_blks {
-                let phys_blk = block_table[bi] as Int
+                let phys_blk = block_table[bi].as(Int)
                 let blk_base = (phys_blk * n_kv + kvh) * 1024
                 let rem = lim - (bi << 4)
                 let t_end = if rem < 16 { rem } else { 16 }
                 var off = 0
                 while off < t_end {
                     let kbase = blk_base + (off << 6)
-                    let prod = gpu_fma(q0, kc[kbase + lane] as Float32, q1 * (kc[kbase + lane + 32] as Float32))
+                    let prod = gpu_fma(q0, kc[kbase + lane].as(Float32), q1 * (kc[kbase + lane + 32].as(Float32)))
                     let score = gpu_simd_sum(prod) * p.f0
                     let m_new = if score > m_val { score } else { m_val }
                     let alpha = gpu_exp(m_val - m_new)
                     let prob = gpu_exp(score - m_new)
                     l_val = l_val * alpha + prob
-                    acc0 = gpu_fma(prob, vc[kbase + lane] as Float32, acc0 * alpha)
-                    acc1 = gpu_fma(prob, vc[kbase + lane + 32] as Float32, acc1 * alpha)
+                    acc0 = gpu_fma(prob, vc[kbase + lane].as(Float32), acc0 * alpha)
+                    acc1 = gpu_fma(prob, vc[kbase + lane + 32].as(Float32), acc1 * alpha)
                     m_val = m_new
                     off += 1
                 }
                 bi += 1
             }
             let inv_l = 1.0 / l_val
-            out[qbase + lane] = (acc0 * inv_l) as Float16
-            out[qbase + lane + 32] = (acc1 * inv_l) as Float16
+            out[qbase + lane] = (acc0 * inv_l).wrapping_as(Float16)
+            out[qbase + lane + 32] = (acc1 * inv_l).wrapping_as(Float16)
         }
     }
 }
@@ -434,12 +434,12 @@ pub fn k_paged_gqa_prefill(
 @gpu.kernel(workgroup_size = (64, 1, 1))
 pub fn k_precompute_rope_inv(freqs List[Float32], inout inv_out List[Float32], p GpuParams) {
     let i = gpu_global_id_x()
-    let hd = p.p0 as Int
+    let hd = p.p0.as(Int)
     let half_d = hd >> 1
     if hd > 0 && i < half_d {
-        let exp_p = ((2 * i) as Float32) / (hd as Float32)
+        let exp_p = ((2 * i).as(Float32)) / (hd.as(Float32))
         var inv_f = 1.0 / gpu_pow(p.f0, exp_p)
-        if (p.p1 as Int) != 0 {
+        if (p.p1.as(Int)) != 0 {
             inv_f = inv_f / freqs[i]
         }
         inv_out[i] = inv_f
@@ -464,16 +464,16 @@ pub fn k_rope_gqa_decode(
     let kvh = gpu_group_id_x()
     let sg = gpu_simdgroup_id()
     let lane = gpu_lane_id()
-    let pos = p.p0 as Int
-    let n_heads = p.p1 as Int
-    let n_kv = p.p2 as Int
+    let pos = p.p0.as(Int)
+    let n_heads = p.p1.as(Int)
+    let n_kv = p.p2.as(Int)
     if kvh < n_kv && n_kv > 0 && n_heads >= n_kv {
         let group_ratio = n_heads / n_kv
         let d_model = n_heads * 64
         let kv_dim = n_kv * 64
         let idx0 = lane << 1
         let idx1 = idx0 + 1
-        let ang = (pos as Float32) * inv_freqs[lane]
+        let ang = (pos.as(Float32)) * inv_freqs[lane]
         let cs = gpu_cos(ang)
         let sn = gpu_sin(ang)
         let kvh_off = kvh * 64
@@ -481,10 +481,10 @@ pub fn k_rope_gqa_decode(
         if sg == 0 {
             let kr0 = qkv[d_model + kvh_off + idx0]
             let kr1 = qkv[d_model + kvh_off + idx1]
-            let rk0 = (kr0 * cs - kr1 * sn) as Float16
-            let rk1 = (kr0 * sn + kr1 * cs) as Float16
-            let v0 = qkv[d_model + kv_dim + kvh_off + idx0] as Float16
-            let v1 = qkv[d_model + kv_dim + kvh_off + idx1] as Float16
+            let rk0 = (kr0 * cs - kr1 * sn).wrapping_as(Float16)
+            let rk1 = (kr0 * sn + kr1 * cs).wrapping_as(Float16)
+            let v0 = qkv[d_model + kv_dim + kvh_off + idx0].wrapping_as(Float16)
+            let v1 = qkv[d_model + kv_dim + kvh_off + idx1].wrapping_as(Float16)
             sh_k[idx0] = rk0
             sh_k[idx1] = rk1
             sh_v[idx0] = v0
@@ -513,26 +513,26 @@ pub fn k_rope_gqa_decode(
             var t = 0
             while t < pos {
                 let kbase = t * kv_dim + kvh_off
-                let prod = gpu_fma(q0, kc[kbase + idx0] as Float32, q1 * (kc[kbase + idx1] as Float32))
+                let prod = gpu_fma(q0, kc[kbase + idx0].as(Float32), q1 * (kc[kbase + idx1].as(Float32)))
                 let score = gpu_simd_sum(prod) * p.f0
                 let m_new = if score > m_val { score } else { m_val }
                 let alpha = gpu_exp(m_val - m_new)
                 let prob = gpu_exp(score - m_new)
                 l_val = l_val * alpha + prob
-                acc0 = gpu_fma(prob, vc[kbase + idx0] as Float32, acc0 * alpha)
-                acc1 = gpu_fma(prob, vc[kbase + idx1] as Float32, acc1 * alpha)
+                acc0 = gpu_fma(prob, vc[kbase + idx0].as(Float32), acc0 * alpha)
+                acc1 = gpu_fma(prob, vc[kbase + idx1].as(Float32), acc1 * alpha)
                 m_val = m_new
                 t += 1
             }
 
-            let prod_c = gpu_fma(q0, sh_k[idx0] as Float32, q1 * (sh_k[idx1] as Float32))
+            let prod_c = gpu_fma(q0, sh_k[idx0].as(Float32), q1 * (sh_k[idx1].as(Float32)))
             let score_c = gpu_simd_sum(prod_c) * p.f0
             let m_c = if score_c > m_val { score_c } else { m_val }
             let alpha_c = gpu_exp(m_val - m_c)
             let prob_c = gpu_exp(score_c - m_c)
             l_val = l_val * alpha_c + prob_c
-            acc0 = gpu_fma(prob_c, sh_v[idx0] as Float32, acc0 * alpha_c)
-            acc1 = gpu_fma(prob_c, sh_v[idx1] as Float32, acc1 * alpha_c)
+            acc0 = gpu_fma(prob_c, sh_v[idx0].as(Float32), acc0 * alpha_c)
+            acc1 = gpu_fma(prob_c, sh_v[idx1].as(Float32), acc1 * alpha_c)
 
             let inv_l = 1.0 / l_val
             out[qbase + idx0] = acc0 * inv_l

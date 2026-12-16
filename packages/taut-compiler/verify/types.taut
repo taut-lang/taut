@@ -91,7 +91,7 @@ pub pure fn parse_int_lit(raw Text) Option[Int] {
         if ch < b'0' || ch > b'9' {
             return None
         }
-        let d = (ch as Int) - (b'0' as Int)
+        let d = (ch.as(Int)) - (b'0'.as(Int))
         if acc < 0 || d < 0 || d > 9 {
             return None
         }

@@ -1083,6 +1083,25 @@ impl<'a> Evaluator<'a> {
         args: &[CallArg],
         env: &mut BTreeMap<String, CtVal>,
     ) -> Result<Option<CtVal>, Flow> {
+        if field == "offset_of" && args.len() == 1 {
+            if let Ok(CtVal::Record { name, fields }) = self.eval_expr_env(target, env)
+                && name == "TypeInfo"
+                && let Some(CtVal::Text(tname)) = fields.get("name")
+            {
+                let field_name = match &args[0].value.kind {
+                    ExprKind::Ident(s) => s.clone(),
+                    ExprKind::Str(s) => s.clone(),
+                    _ => expect_text(&self.eval_expr_env(&args[0].value, env)?)?,
+                };
+                return match self.ctx.layout.offset_of(tname, &field_name) {
+                    Some(off) => Ok(Some(CtVal::Int(off as i64))),
+                    None => Err(Flow::Err(format!(
+                        "unknown field `{}` on type `{}` in `.type.offset_of`",
+                        field_name, tname
+                    ))),
+                };
+            }
+        }
         if field == "raw" && args.is_empty() {
             return Ok(Some(self.eval_expr_env(target, env)?));
         }

@@ -25,9 +25,9 @@ pub fn nn_matmul_kernel(
     dims NnLinearDims,
 ) {
     let tid = gpu_global_id_x()
-    let b = dims.batch as Int
-    let in_d = dims.in_dim as Int
-    let out_d = dims.out_dim as Int
+    let b = dims.batch.as(Int)
+    let in_d = dims.in_dim.as(Int)
+    let out_d = dims.out_dim.as(Int)
     let total = b * out_d
     if tid < total && out_d > 0 {
         let row = tid / out_d
@@ -50,7 +50,7 @@ pub fn nn_bias_add(
     total UInt32,
 ) {
     let tid = gpu_global_id_x()
-    if tid < (total as Int) {
+    if tid < (total.as(Int)) {
         out[tid] = x[tid] + bias_exp[tid]
     }
 }
@@ -62,7 +62,7 @@ pub fn nn_relu_act(
     total UInt32,
 ) {
     let tid = gpu_global_id_x()
-    if tid < (total as Int) {
+    if tid < (total.as(Int)) {
         let v = x[tid]
         out[tid] = if v > 0.0f32 { v } else { 0.0 }
     }
@@ -100,7 +100,7 @@ pure fn to_f32_list(xs List[Float]) List[Float32] {
     var out List[Float32] = []
     var i = 0
     while i < len(xs) {
-        out = push(out, xs[i] as Float32)
+        out = push(out, xs[i].wrapping_as(Float32))
         i += 1
     }
     out
@@ -113,7 +113,7 @@ pure fn expand_bias_f32(bias List[Float], batch Int, out_dim Int) List[Float32] 
         var c = 0
         while c < out_dim {
             let bv = if c < len(bias) { bias[c] } else { 0.0 }
-            out = push(out, bv as Float32)
+            out = push(out, bv.wrapping_as(Float32))
             c += 1
         }
         r += 1
@@ -173,7 +173,7 @@ pub fn metal_linear_forward(
     var res List[Float] = []
     var i = 0
     while i < len(out_f32) {
-        res = push(res, out_f32[i] as Float)
+        res = push(res, out_f32[i].as(Float))
         i += 1
     }
     Ok(res)
@@ -246,7 +246,7 @@ pub fn metal_mlp2_forward_timed(
     var res List[Float] = []
     var i = 0
     while i < len(out_f32) {
-        res = push(res, out_f32[i] as Float)
+        res = push(res, out_f32[i].as(Float))
         i += 1
     }
     Ok((res, elapsed_us))

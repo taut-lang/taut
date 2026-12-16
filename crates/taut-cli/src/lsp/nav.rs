@@ -1244,6 +1244,24 @@ impl LspServer {
                                 }
                             }
                         }
+                        if receiver_ident == "type"
+                            && before_dot.trim_end().ends_with(".type")
+                        {
+                            for (lbl, kind_num, det) in [
+                                ("size", 5, "comptime Int — byte size of type"),
+                                ("align", 5, "comptime Int — alignment in bytes"),
+                                ("name", 5, "comptime Text — canonical type name"),
+                                ("offset_of", 2, "comptime fn offset_of(field) Int"),
+                            ] {
+                                if seen.insert(lbl.into()) {
+                                    items.push(json!({
+                                        "label": lbl,
+                                        "kind": kind_num,
+                                        "detail": det,
+                                    }));
+                                }
+                            }
+                        }
                     }
                     return json!(items);
                 }

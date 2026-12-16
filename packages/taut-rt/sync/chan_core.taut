@@ -198,20 +198,20 @@ pub fn rt_drop_channel_handle(raw Int, is_rc Int32) {
             let v = s_rd(n + CN_OFF_VAL)
             if v != 0 { unsafe { taut_rc_dec(v) } }
         }
-        unsafe { free(n as MutPtr[UInt8]) }
+        unsafe { free(n.as(MutPtr[UInt8])) }
         n = nxt
     }
     unsafe {
         taut_os_cv_free(s_rd(raw + CH_OFF_CV_NE))
         taut_os_cv_free(s_rd(raw + CH_OFF_CV_NF))
         taut_os_mu_free(s_rd(raw + CH_OFF_MU))
-        free(raw as MutPtr[UInt8])
+        free(raw.as(MutPtr[UInt8]))
     }
 }
 
 @mem.no_heap
 fn rt_chan_alloc_inner(cap Int, elem_is_rc Int) Int {
-    let ch = unsafe { calloc(1 as USize, CH_SIZE as USize) as Int }
+    let ch = unsafe { calloc(1.as(USize), CH_SIZE.as(USize)).as(Int) }
     if ch == 0 { return 0 }
     s_wr(ch + CH_OFF_MU, unsafe { taut_os_mu_alloc() })
     s_wr(ch + CH_OFF_CV_NE, unsafe { taut_os_cv_alloc() })
@@ -273,7 +273,7 @@ pub fn rt_chan_send(ch_ptr Int, val Int) Int {
             discard taut_rc_inc(val)
         }
     }
-    let node = unsafe { malloc(CN_SIZE as USize) as Int }
+    let node = unsafe { malloc(CN_SIZE.as(USize)).as(Int) }
     s_wr(node + CN_OFF_VAL, val)
     s_wr(node + CN_OFF_NEXT, 0)
     let tail = s_rd(ch + CH_OFF_TAIL)
@@ -309,7 +309,7 @@ pub fn rt_chan_try_send(ch_ptr Int, val Int) Int {
             discard taut_rc_inc(val)
         }
     }
-    let node = unsafe { malloc(CN_SIZE as USize) as Int }
+    let node = unsafe { malloc(CN_SIZE.as(USize)).as(Int) }
     s_wr(node + CN_OFF_VAL, val)
     s_wr(node + CN_OFF_NEXT, 0)
     let tail = s_rd(ch + CH_OFF_TAIL)
@@ -349,7 +349,7 @@ pub fn rt_chan_recv(ch_ptr Int) Int {
         if nxt == 0 { s_wr(ch + CH_OFF_TAIL, 0) }
         s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) - 1)
         let v = s_rd(head + CN_OFF_VAL)
-        unsafe { free(head as MutPtr[UInt8]) }
+        unsafe { free(head.as(MutPtr[UInt8])) }
         if s_rd(ch + CH_OFF_CAP) > 0 {
             unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NF)) }
         }
@@ -375,7 +375,7 @@ pub fn rt_chan_try_recv(ch_ptr Int) Int {
         if nxt == 0 { s_wr(ch + CH_OFF_TAIL, 0) }
         s_wr(ch + CH_OFF_LEN, s_rd(ch + CH_OFF_LEN) - 1)
         let v = s_rd(head + CN_OFF_VAL)
-        unsafe { free(head as MutPtr[UInt8]) }
+        unsafe { free(head.as(MutPtr[UInt8])) }
         if s_rd(ch + CH_OFF_CAP) > 0 {
             unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NF)) }
         }
@@ -417,7 +417,7 @@ fn rt_chan_pop_status(ch Int, out_val MutPtr[Int]) Int {
         let v = s_rd(head + CN_OFF_VAL)
         unsafe {
             ptr_write(out_val, v)
-            free(head as MutPtr[UInt8])
+            free(head.as(MutPtr[UInt8]))
         }
         if s_rd(ch + CH_OFF_CAP) > 0 {
             unsafe { taut_os_cv_signal(s_rd(ch + CH_OFF_CV_NF)) }
@@ -433,7 +433,7 @@ fn rt_chan_pop_status(ch Int, out_val MutPtr[Int]) Int {
 @mem.no_heap
 @ffi.export("taut_chan_select2_timeout")
 pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_val MutPtr[Int]) Int {
-    if (out_val as Int) != 0 { unsafe { ptr_write(out_val, 0) } }
+    if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, 0) } }
     if ch_a_ptr == 0 || ch_b_ptr == 0 { return -1 }
     let ca = s_rd(ch_a_ptr + SYNC_OFF_FIELDS)
     let cb = s_rd(ch_b_ptr + SYNC_OFF_FIELDS)
@@ -446,12 +446,12 @@ pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_v
 
     let sa = rt_chan_pop_status(c1, mut_ptr_of(v))
     if sa == 1 {
-        if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+        if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
         return r1_code
     }
     let sb = rt_chan_pop_status(c2, mut_ptr_of(v))
     if sb == 1 {
-        if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+        if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
         return r2_code
     }
     if sa == -1 && sb == -1 { return -1 }
@@ -459,9 +459,9 @@ pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_v
 
     let sel_mu = unsafe { taut_os_mu_alloc() }
     let sel_cv = unsafe { taut_os_cv_alloc() }
-    let sig_box = unsafe { calloc(1 as USize, 8 as USize) as Int }
-    let wa = unsafe { calloc(1 as USize, CW_SIZE as USize) as Int }
-    let wb = unsafe { calloc(1 as USize, CW_SIZE as USize) as Int }
+    let sig_box = unsafe { calloc(1.as(USize), 8.as(USize)).as(Int) }
+    let wa = unsafe { calloc(1.as(USize), CW_SIZE.as(USize)).as(Int) }
+    let wb = unsafe { calloc(1.as(USize), CW_SIZE.as(USize)).as(Int) }
     s_wr(wa + CW_OFF_MU, sel_mu)
     s_wr(wa + CW_OFF_CV, sel_cv)
     s_wr(wa + CW_OFF_SIG, sig_box)
@@ -477,13 +477,13 @@ pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_v
     while true {
         let s1 = rt_chan_pop_status(c1, mut_ptr_of(v))
         if s1 == 1 {
-            if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+            if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
             ret = r1_code
             break
         }
         let s2 = rt_chan_pop_status(c2, mut_ptr_of(v))
         if s2 == 1 {
-            if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+            if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
             ret = r2_code
             break
         }
@@ -515,9 +515,9 @@ pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_v
     rt_chan_remove_waiter(ca, wa)
     if cb != ca { rt_chan_remove_waiter(cb, wb) }
     unsafe {
-        free(wa as MutPtr[UInt8])
-        free(wb as MutPtr[UInt8])
-        free(sig_box as MutPtr[UInt8])
+        free(wa.as(MutPtr[UInt8]))
+        free(wb.as(MutPtr[UInt8]))
+        free(sig_box.as(MutPtr[UInt8]))
         taut_os_cv_free(sel_cv)
         taut_os_mu_free(sel_mu)
     }
@@ -527,12 +527,12 @@ pub fn rt_chan_select2_timeout(ch_a_ptr Int, ch_b_ptr Int, timeout_ms Int, out_v
 @mem.no_heap
 @ffi.export("taut_chan_select_n_timeout")
 pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val MutPtr[Int]) Int {
-    if (out_val as Int) != 0 { unsafe { ptr_write(out_val, 0) } }
-    if (chans as Int) == 0 || n <= 0 || n > 65536 { return -1 }
+    if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, 0) } }
+    if (chans.as(Int)) == 0 || n <= 0 || n > 65536 { return -1 }
     let rr = unsafe { atomic_fetch_add_raw(static_addr(g_chan_select_rr), 1, 0) }
-    let raw_start = ((rr as UInt64) % (n as UInt64)) as Int
+    let raw_start = ((rr.as!(UInt64)) % (n.as(UInt64))).as(Int)
     let start = if raw_start < 0 || raw_start >= n { 0 } else { raw_start }
-    let chans_base = chans as Int
+    let chans_base = chans.as(Int)
     var v = 0
     var all_closed = true
     var k = 0
@@ -543,7 +543,7 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
             let ch = s_rd(cp + SYNC_OFF_FIELDS)
             let st = rt_chan_pop_status(ch, mut_ptr_of(v))
             if st == 1 {
-                if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+                if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
                 return idx
             }
             if st == 0 { all_closed = false }
@@ -555,9 +555,9 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
 
     let sel_mu = unsafe { taut_os_mu_alloc() }
     let sel_cv = unsafe { taut_os_cv_alloc() }
-    let sig_box = unsafe { calloc(1 as USize, 8 as USize) as Int }
-    let waiters = unsafe { calloc(n as USize, CW_SIZE as USize) as Int }
-    let inners = unsafe { calloc(n as USize, 8 as USize) as Int }
+    let sig_box = unsafe { calloc(1.as(USize), 8.as(USize)).as(Int) }
+    let waiters = unsafe { calloc(n.as(USize), CW_SIZE.as(USize)).as(Int) }
+    let inners = unsafe { calloc(n.as(USize), 8.as(USize)).as(Int) }
     var n_unique = 0
     var i = 0
     while i < n {
@@ -599,7 +599,7 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
                 let ch = s_rd(cp + SYNC_OFF_FIELDS)
                 let st = rt_chan_pop_status(ch, mut_ptr_of(v))
                 if st == 1 {
-                    if (out_val as Int) != 0 { unsafe { ptr_write(out_val, v) } }
+                    if (out_val.as(Int)) != 0 { unsafe { ptr_write(out_val, v) } }
                     ret = idx
                     found = true
                     break
@@ -640,9 +640,9 @@ pub fn rt_chan_select_n_timeout(chans Ptr[Int], n Int, timeout_ms Int, out_val M
         j += 1
     }
     unsafe {
-        free(waiters as MutPtr[UInt8])
-        free(inners as MutPtr[UInt8])
-        free(sig_box as MutPtr[UInt8])
+        free(waiters.as(MutPtr[UInt8]))
+        free(inners.as(MutPtr[UInt8]))
+        free(sig_box.as(MutPtr[UInt8]))
         taut_os_cv_free(sel_cv)
         taut_os_mu_free(sel_mu)
     }

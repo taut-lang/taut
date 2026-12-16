@@ -23,7 +23,7 @@ impl ScratchArena {
         if cap <= 0 || cap > 1073741824 {
             return Err(AllocErr.InvalidLayout)
         }
-        let p = unsafe { raw_alloc(cap) as Int }
+        let p = unsafe { raw_alloc(cap).as(Int) }
         if p == 0 {
             return Err(AllocErr.OutOfMemory)
         }
@@ -68,7 +68,7 @@ impl ScratchArena {
         let sl = self.try_alloc(n)?
         if sl.len > 0 && self.buf != 0 {
             unsafe {
-                discard raw_memset(self.buf.wrapping_add(sl.off) as MutPtr[UInt8], 0, sl.len)
+                discard raw_memset(self.buf.wrapping_add(sl.off).as(MutPtr[UInt8]), 0, sl.len)
             }
         }
         Ok(sl)

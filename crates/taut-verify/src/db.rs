@@ -567,13 +567,13 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v66";
+pub const VERIFY_CACHE_VERSION: &str = "v67";
 /// Cache format/semantics version for compact CLI summary sidecar `.taut-cache/verify_cli_summary_<ver>/<hash>.json`.
 pub const CLI_SUMMARY_CACHE_VERSION: &str = "v2";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v2";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v56";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v57";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;
@@ -1055,9 +1055,15 @@ pub(crate) fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
         | ExprKind::Await(inner)
         | ExprKind::Try(inner)
         | ExprKind::ArrayRepeat { value: inner, .. } => collect_refs_expr(inner, out),
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             collect_refs_expr(inner, out);
             collect_refs_type(ty, out);
+        }
+        ExprKind::MatchPred { scrutinee, patterns } => {
+            collect_refs_expr(scrutinee, out);
+            for p in patterns {
+                collect_refs_pat(p, out);
+            }
         }
         ExprKind::GenericInst { expr: inner, type_args } => {
             collect_refs_expr(inner, out);

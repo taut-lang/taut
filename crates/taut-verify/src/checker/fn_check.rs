@@ -667,9 +667,10 @@ impl CheckerCtx {
 
         // 2. Assume function `requires` (spec identifier resolution already enforced by `resolve::resolve_program`)
         for req in &f_canon.requires {
-            env.assume_expr(req, None);
-            env.assume_float_expr(req, None);
-            smt_premises.push((req.clone(), BTreeMap::new()));
+            let folded = self.fold_comptime_type_exprs_for_proof(req, &var_types);
+            env.assume_expr(&folded, None);
+            env.assume_float_expr(&folded, None);
+            smt_premises.push((folded, BTreeMap::new()));
         }
 
         // 2b. Verify explicit recursive `decreases` measures are non-negative on entry and

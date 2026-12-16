@@ -208,7 +208,7 @@ impl ScratchArena {
     /// Allocates a scratch arena backed by at least `cap` bytes (clamped to >= 64).
     pub fn with_capacity(cap Int) ScratchArena {
         let c = if cap < 64 { 64 } else { cap }
-        let p = unsafe { raw_alloc(c) as Int }
+        let p = unsafe { raw_alloc(c).as(Int) }
         ScratchArena { buf = p, cap = c, used = 0 }
     }
 
@@ -239,15 +239,15 @@ impl ScratchArena {
                     new_cap = new_cap * 2
                 }
             }
-            let new_buf = unsafe { raw_alloc(new_cap) as Int }
+            let new_buf = unsafe { raw_alloc(new_cap).as(Int) }
             if self.buf != 0 && cur_used > 0 {
                 unsafe {
-                    discard raw_memcpy(new_buf as MutPtr[UInt8], self.buf as Ptr[UInt8], cur_used)
+                    discard raw_memcpy(new_buf.as(MutPtr[UInt8]), self.buf.as(Ptr[UInt8]), cur_used)
                 }
             }
             if self.buf != 0 && self.cap > 0 {
                 unsafe {
-                    discard raw_free(self.buf as MutPtr[UInt8], self.cap)
+                    discard raw_free(self.buf.as(MutPtr[UInt8]), self.cap)
                 }
             }
             self.buf = new_buf
@@ -262,7 +262,7 @@ impl ScratchArena {
         let sl = self.alloc(n)
         if sl.len > 0 && self.buf != 0 {
             unsafe {
-                discard raw_memset(self.buf.wrapping_add(sl.off) as MutPtr[UInt8], 0, sl.len)
+                discard raw_memset(self.buf.wrapping_add(sl.off).as(MutPtr[UInt8]), 0, sl.len)
             }
         }
         sl
@@ -293,7 +293,7 @@ impl ScratchArena {
         if self.buf == 0 || off < 0 || off >= self.used {
             return -1
         }
-        unsafe { (ptr_read(self.buf.wrapping_add(off) as Ptr[UInt8]) as Int) & 255 }
+        unsafe { (ptr_read(self.buf.wrapping_add(off).as(Ptr[UInt8])).as(Int)) & 255 }
     }
 
     /// Bounds-checked byte write. Returns `false` if out of bounds.
@@ -302,7 +302,7 @@ impl ScratchArena {
             return false
         }
         unsafe {
-            ptr_write(self.buf.wrapping_add(off) as MutPtr[UInt8], (val & 255) as UInt8)
+            ptr_write(self.buf.wrapping_add(off).as(MutPtr[UInt8]), (val & 255).as(UInt8))
         }
         true
     }
@@ -314,11 +314,11 @@ impl ScratchArena {
             return -1
         }
         unsafe {
-            let p = self.buf.wrapping_add(off) as Ptr[UInt8]
-            let b0 = ptr_read(p) as Int
-            let b1 = ptr_read(ptr_add(p, 1)) as Int
-            let b2 = ptr_read(ptr_add(p, 2)) as Int
-            let b3 = ptr_read(ptr_add(p, 3)) as Int
+            let p = self.buf.wrapping_add(off).as(Ptr[UInt8])
+            let b0 = ptr_read(p).as(Int)
+            let b1 = ptr_read(ptr_add(p, 1)).as(Int)
+            let b2 = ptr_read(ptr_add(p, 2)).as(Int)
+            let b3 = ptr_read(ptr_add(p, 3)).as(Int)
             b0 | (b1 << 8) | (b2 << 16) | (b3 << 24)
         }
     }
@@ -329,11 +329,11 @@ impl ScratchArena {
             return false
         }
         unsafe {
-            let p = self.buf.wrapping_add(off) as MutPtr[UInt8]
-            ptr_write(p, (val & 255) as UInt8)
-            ptr_write(ptr_add(p, 1), ((val >> 8) & 255) as UInt8)
-            ptr_write(ptr_add(p, 2), ((val >> 16) & 255) as UInt8)
-            ptr_write(ptr_add(p, 3), ((val >> 24) & 255) as UInt8)
+            let p = self.buf.wrapping_add(off).as(MutPtr[UInt8])
+            ptr_write(p, (val & 255).as(UInt8))
+            ptr_write(ptr_add(p, 1), ((val >> 8) & 255).as(UInt8))
+            ptr_write(ptr_add(p, 2), ((val >> 16) & 255).as(UInt8))
+            ptr_write(ptr_add(p, 3), ((val >> 24) & 255).as(UInt8))
         }
         true
     }
@@ -345,11 +345,11 @@ impl ScratchArena {
             return 0
         }
         unsafe {
-            let p = self.buf.wrapping_add(off) as Ptr[UInt8]
+            let p = self.buf.wrapping_add(off).as(Ptr[UInt8])
             var v = 0
             var i = 0
             while i < 8 {
-                let bi = ptr_read(ptr_add(p, i)) as Int
+                let bi = ptr_read(ptr_add(p, i)).as(Int)
                 v = v | (bi << (i * 8))
                 i += 1
             }
@@ -363,10 +363,10 @@ impl ScratchArena {
             return false
         }
         unsafe {
-            let p = self.buf.wrapping_add(off) as MutPtr[UInt8]
+            let p = self.buf.wrapping_add(off).as(MutPtr[UInt8])
             var i = 0
             while i < 8 {
-                ptr_write(ptr_add(p, i), ((val >> (i * 8)) & 255) as UInt8)
+                ptr_write(ptr_add(p, i), ((val >> (i * 8)) & 255).as(UInt8))
                 i += 1
             }
         }
@@ -385,7 +385,7 @@ impl ScratchArena {
         if n <= 0 { return 0 }
         let sp = unsafe { bytes_ptr(src) }
         unsafe {
-            discard raw_memcpy(self.buf.wrapping_add(s.off) as MutPtr[UInt8], sp, n)
+            discard raw_memcpy(self.buf.wrapping_add(s.off).as(MutPtr[UInt8]), sp, n)
         }
         n
     }
@@ -400,9 +400,9 @@ impl ScratchArena {
         let n = if s.len < avail { s.len } else { avail }
         if n <= 0 { return bytes_new(0) }
         let out = bytes_filled(n, 0)
-        let dp = unsafe { bytes_ptr(out) as MutPtr[UInt8] }
+        let dp = unsafe { bytes_ptr(out).as(MutPtr[UInt8]) }
         unsafe {
-            discard raw_memcpy(dp, self.buf.wrapping_add(s.off) as Ptr[UInt8], n)
+            discard raw_memcpy(dp, self.buf.wrapping_add(s.off).as(Ptr[UInt8]), n)
         }
         out
     }
@@ -411,7 +411,7 @@ impl ScratchArena {
     pub fn release(self) {
         if self.buf != 0 && self.cap > 0 {
             unsafe {
-                discard raw_free(self.buf as MutPtr[UInt8], self.cap)
+                discard raw_free(self.buf.as(MutPtr[UInt8]), self.cap)
             }
         }
     }

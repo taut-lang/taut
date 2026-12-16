@@ -255,6 +255,31 @@ pub(crate) fn check_trait_impl_gate_liskov(
     reg: &mut ProgramRegistry,
     diags: &mut Vec<Diagnostic>,
 ) {
+    let pkg_of = |fid: u32| -> u32 {
+        program.file_packages.get(fid as usize).copied().unwrap_or(0)
+    };
+    let mut iface_methods: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut inherent_pkg_methods: BTreeMap<(u32, String), BTreeSet<String>> = BTreeMap::new();
+    for item in &program.items {
+        match item {
+            Item::Interface(idecl) => {
+                let mnames: Vec<String> = idecl.methods.iter().map(|m| m.name.clone()).collect();
+                iface_methods.insert(idecl.name.clone(), mnames.clone());
+                iface_methods
+                    .entry(short_type_stem(&idecl.name).to_string())
+                    .or_insert(mnames);
+            }
+            Item::Impl(imp) if imp.interface.is_none() => {
+                let tn = impl_target_name(&imp.target_ty);
+                let pid = pkg_of(imp.span.file_id);
+                let entry = inherent_pkg_methods.entry((pid, tn)).or_default();
+                for m in &imp.methods {
+                    entry.insert(m.name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
     let mut type_short_counts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for item in &program.items {
         if let Item::Impl(imp) = item
@@ -295,8 +320,23 @@ pub(crate) fn check_trait_impl_gate_liskov(
         }
 
         let trait_chain = expand_trait_hierarchy(reg, &[iface_name.clone()]);
-        for m in &imp.methods {
-            let canon = format!("__m__{}__{}", target_name, m.name);
+        let mut check_mnames: BTreeSet<String> =
+            imp.methods.iter().map(|m| m.name.clone()).collect();
+        let imp_pkg = pkg_of(imp.span.file_id);
+        if let Some(inh_set) = inherent_pkg_methods.get(&(imp_pkg, target_name.clone())) {
+            for t in &trait_chain {
+                let ts = short_type_stem(t).to_string();
+                if let Some(mnames) = iface_methods.get(t).or_else(|| iface_methods.get(&ts)) {
+                    for mn in mnames {
+                        if inh_set.contains(mn) {
+                            check_mnames.insert(mn.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for mname in &check_mnames {
+            let canon = format!("__m__{}__{}", target_name, mname);
             let Some(impl_reqs) = reg.required_gates.get(&canon) else {
                 continue;
             };
@@ -305,8 +345,8 @@ pub(crate) fn check_trait_impl_gate_liskov(
                 let ts = short_type_stem(t).to_string();
                 if let Some(treqs) = reg
                     .trait_method_gates
-                    .get(&(t.clone(), m.name.clone()))
-                    .or_else(|| reg.trait_method_gates.get(&(ts, m.name.clone())))
+                    .get(&(t.clone(), mname.clone()))
+                    .or_else(|| reg.trait_method_gates.get(&(ts, mname.clone())))
                 {
                     for (g, _) in treqs {
                         trait_gates.insert(g.clone());
@@ -321,7 +361,7 @@ pub(crate) fn check_trait_impl_gate_liskov(
                             "Liskov violation: `impl {} for {}` method `{}` strengthens `@verify.requires_gate({})`, which is not declared on `trait {}`",
                             iface_short,
                             target_short,
-                            m.name,
+                            mname,
                             pretty_fn_name(gate_canon),
                             iface_short
                         ),
@@ -333,10 +373,10 @@ pub(crate) fn check_trait_impl_gate_liskov(
                             iface_short,
                             pretty_fn_name(gate_canon),
                             iface_short,
-                            m.name,
+                            mname,
                             pretty_fn_name(gate_canon),
                             target_short,
-                            m.name
+                            mname
                         )],
                         counterexample: BTreeMap::new(),
                     });

@@ -100,6 +100,7 @@ impl VerifiedMir {
             infallible_casts: self.infallible_casts.clone(),
             wrapping_arith_nodes: self.hir.wrapping_arith_nodes.clone(),
             const_if_conds: self.hir.const_if_conds.clone(),
+            comptime_type_props: self.hir.comptime_type_props.clone(),
             unchecked_overflow: false,
         }
     }
@@ -1349,8 +1350,8 @@ fn check_checkfree_expr(
             check_checkfree_expr(left, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
             check_checkfree_expr(right, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
         }
-        ExprKind::TryCast { expr: inner, .. } => {
-            if !infallible.contains_for(expr.id, Some(fn_name)) {
+        ExprKind::TryCast { expr: inner, returns_option, .. } => {
+            if !*returns_option && !infallible.contains_for(expr.id, Some(fn_name)) {
                 diags.push(Diagnostic {
                     code: "E0622".into(),
                     message: format!(
@@ -1358,7 +1359,7 @@ fn check_checkfree_expr(
                         fn_name
                     ),
                     span: expr.span,
-                    notes: vec!["narrow the source refinement so `src <: dst` is statically proved infallible".into()],
+                    notes: vec!["narrow the source refinement so `src <: dst` is statically proved infallible (or use zero-trap `.as?(T)` returning `Option[T]`)".into()],
                     counterexample: BTreeMap::new(),
                 });
             }
@@ -1388,6 +1389,7 @@ fn check_checkfree_expr(
         | ExprKind::Try(e)
         | ExprKind::Await(e)
         | ExprKind::Cast { expr: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. }
         | ExprKind::GenericInst { expr: e, .. } => {
             check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);

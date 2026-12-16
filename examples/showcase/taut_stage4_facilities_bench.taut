@@ -131,13 +131,13 @@ pure fn abs_f(x Float) Float {
 }
 
 fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
-    var out List[Float16] = List.filled(n, 0.0 as Float16)
+    var out List[Float16] = List.filled(n, 0.0.wrapping_as(Float16))
     var s = seed
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = (((s % 2001) - 1000) as Float) / 1000.0
-        out[i] = (u * scale) as Float16
+        let u = (((s % 2001) - 1000).as(Float)) / 1000.0
+        out[i] = (u * scale).wrapping_as(Float16)
         i += 1
     }
     out
@@ -149,8 +149,8 @@ fn synth_f32(n Int, seed Int, scale Float) List[Float32] {
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = (((s % 2001) - 1000) as Float) / 1000.0
-        out[i] = (u * scale) as Float32
+        let u = (((s % 2001) - 1000).as(Float)) / 1000.0
+        out[i] = (u * scale).wrapping_as(Float32)
         i += 1
     }
     out
@@ -162,8 +162,8 @@ fn synth_pos_f32(n Int, seed Int, lo Float, span Float) List[Float32] {
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = ((s % 1000) as Float) / 1000.0
-        out[i] = (lo + u * span) as Float32
+        let u = ((s % 1000).as(Float)) / 1000.0
+        out[i] = (lo + u * span).wrapping_as(Float32)
         i += 1
     }
     out
@@ -178,10 +178,10 @@ fn verify_matmul_sample(a List[Float16], b List[Float16], c List[Float16], m Int
             var acc = 0.0
             var kk = 0
             while kk < k {
-                acc += (a[r * k + kk] as Float) * (b[kk * n + col] as Float)
+                acc += (a[r * k + kk].as(Float)) * (b[kk * n + col].as(Float))
                 kk += 1
             }
-            let d = abs_f((c[r * n + col] as Float) - acc)
+            let d = abs_f((c[r * n + col].as(Float)) - acc)
             if d > mx { mx = d }
             col += 1
         }
@@ -194,7 +194,7 @@ fn max_diff_f16(a List[Float16], b List[Float16], n Int) Float {
     var mx = 0.0
     var i = 0
     while i < n {
-        let d = abs_f((a[i] as Float) - (b[i] as Float))
+        let d = abs_f((a[i].as(Float)) - (b[i].as(Float)))
         if d > mx { mx = d }
         i += 1
     }
@@ -205,7 +205,7 @@ fn max_diff_f32(a List[Float32], b List[Float32], n Int) Float {
     var mx = 0.0
     var i = 0
     while i < n {
-        let d = abs_f((a[i] as Float) - (b[i] as Float))
+        let d = abs_f((a[i].as(Float)) - (b[i].as(Float)))
         if d > mx { mx = d }
         i += 1
     }
@@ -218,14 +218,14 @@ fn cosine_sim_f16(a List[Float16], b List[Float16], n Int) Float {
     var nb = 0.0
     var i = 0
     while i < n {
-        let xa = a[i] as Float
-        let xb = b[i] as Float
+        let xa = a[i].as(Float)
+        let xb = b[i].as(Float)
         dot += xa * xb
         na += xa * xa
         nb += xb * xb
         i += 1
     }
-    let denom = gpu_sqrt((na * nb) as Float32) as Float
+    let denom = gpu_sqrt((na * nb).wrapping_as(Float32)).as(Float)
     if denom < 1.0e-12 { 0.0 } else { dot / denom }
 }
 
@@ -270,7 +270,7 @@ fn main() Int {
     p_swz0.bind_input(1, bb4k)
     p_swz0.bind_output(0, o4k0)
     let swz_ms0 = p_swz0.bench_ms(2, 8)
-    var h4k0 List[Float16] = List.filled(4096 * 4096, 0.0 as Float16)
+    var h4k0 List[Float16] = List.filled(4096 * 4096, 0.0.wrapping_as(Float16))
     o4k0.read_into_f16(h4k0)
 
     var p_swz1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "gemm_4096")
@@ -278,7 +278,7 @@ fn main() Int {
     p_swz1.bind_input(1, bb4k)
     p_swz1.bind_output(0, o4k1)
     let swz_ms1 = p_swz1.bench_ms(2, 8)
-    var h4k1 List[Float16] = List.filled(4096 * 4096, 0.0 as Float16)
+    var h4k1 List[Float16] = List.filled(4096 * 4096, 0.0.wrapping_as(Float16))
     o4k1.read_into_f16(h4k1)
     let swz_err = verify_matmul_sample(a4k, b4k, h4k1, 4096, 4096, 4096, 2, 16)
     let swz_diff = max_diff_f16(h4k0, h4k1, 4096 * 16)
@@ -312,14 +312,14 @@ fn main() Int {
     p_hp0.bind_input(0, bqx); p_hp0.bind_input(1, bqwq); p_hp0.bind_input(2, bqwk); p_hp0.bind_input(3, bqwv)
     p_hp0.bind_output(0, qo0)
     let hp_ms0 = p_hp0.bench_ms(4, 25)
-    var qh0 List[Float16] = List.filled(512 * 6144, 0.0 as Float16)
+    var qh0 List[Float16] = List.filled(512 * 6144, 0.0.wrapping_as(Float16))
     qo0.read_into_f16(qh0)
 
     var p_hp1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "qkv_proj_512")
     p_hp1.bind_input(0, bqx); p_hp1.bind_input(1, bqwq); p_hp1.bind_input(2, bqwk); p_hp1.bind_input(3, bqwv)
     p_hp1.bind_output(0, qo1)
     let hp_ms1 = p_hp1.bench_ms(4, 25)
-    var qh1 List[Float16] = List.filled(512 * 6144, 0.0 as Float16)
+    var qh1 List[Float16] = List.filled(512 * 6144, 0.0.wrapping_as(Float16))
     qo1.read_into_f16(qh1)
     let hp_diff = max_diff_f16(qh0, qh1, 512 * 6144)
     assert(hp_diff < 0.02)
@@ -371,14 +371,14 @@ fn main() Int {
     var ad_cpu_err = 0.0
     var ai = 0
     while ai < 256 {
-        let pf = ap[ai] as Float
-        let gf = ag[ai] as Float
-        let mf = 0.9 * (am[ai] as Float) + 0.1 * gf
-        let vf = 0.999 * (av[ai] as Float) + 0.001 * gf * gf
+        let pf = ap[ai].as(Float)
+        let gf = ag[ai].as(Float)
+        let mf = 0.9 * (am[ai].as(Float)) + 0.1 * gf
+        let vf = 0.999 * (av[ai].as(Float)) + 0.001 * gf * gf
         let mh = mf * 10.0
         let vh = vf * 1000.0
-        let p_ref = pf * (1.0 - 1.0e-5) - 1.0e-3 * mh / ((gpu_sqrt(vh as Float32) as Float) + 1.0e-8)
-        let d = abs_f((ah1[ai] as Float) - p_ref)
+        let p_ref = pf * (1.0 - 1.0e-5) - 1.0e-3 * mh / ((gpu_sqrt(vh.wrapping_as(Float32)).as(Float)) + 1.0e-8)
+        let d = abs_f((ah1[ai].as(Float)) - p_ref)
         if d > ad_cpu_err { ad_cpu_err = d }
         ai += 1
     }
@@ -410,13 +410,13 @@ fn main() Int {
     var p_rep0 = gpu.GpuGraphPlan.compile(msl_no_rep, pln_no_rep, "step_micro_gemm")
     p_rep0.bind_input(0, bra); p_rep0.bind_input(1, brb); p_rep0.bind_output(0, ro0)
     let rep_ms0 = p_rep0.bench_replay_ms(128, 20)
-    var rh0 List[Float16] = List.filled(16 * 256, 0.0 as Float16)
+    var rh0 List[Float16] = List.filled(16 * 256, 0.0.wrapping_as(Float16))
     ro0.read_into_f16(rh0)
 
     var p_rep1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "step_micro_gemm")
     p_rep1.bind_input(0, bra); p_rep1.bind_input(1, brb); p_rep1.bind_output(0, ro1)
     let rep_ms1 = p_rep1.bench_replay_ms(128, 20)
-    var rh1 List[Float16] = List.filled(16 * 256, 0.0 as Float16)
+    var rh1 List[Float16] = List.filled(16 * 256, 0.0.wrapping_as(Float16))
     ro1.read_into_f16(rh1)
     let rep_err = verify_matmul_sample(ra, rb, rh1, 16, 256, 256, 4, 16)
     let rep_diff = max_diff_f16(rh0, rh1, 16 * 256)
@@ -438,7 +438,7 @@ fn main() Int {
     var ce_tgts List[Float32] = List.filled(ce_rows, 0.0)
     var cr = 0
     while cr < ce_rows {
-        ce_tgts[cr] = (((cr * 137 + 19) % ce_vocab) as Float) as Float32
+        ce_tgts[cr] = (((cr * 137 + 19) % ce_vocab).as(Float)).wrapping_as(Float32)
         cr += 1
     }
     var bcel0 = gpu.GpuBuffer.from_f32_list(ce_logits)
@@ -477,7 +477,7 @@ fn main() Int {
     // =========================================================================
     io.println("\n--- [6/9] Facility #6: AMP + Dynamic Per-Row INT8 AMX (`amp_int8_32` 32x8192x8192: 128MB -> 64MB wt) ---")
     let amx  = synth_f16(32 * 8192, 79, 0.25)
-    let amnw = List.filled(8192, 1.0 as Float16)
+    let amnw = List.filled(8192, 1.0.wrapping_as(Float16))
     let amw  = synth_f16(8192 * 8192, 83, 0.05)
     var bamx = gpu.GpuBuffer.from_f16_list(amx)
     var bamnw = gpu.GpuBuffer.from_f16_list(amnw)
@@ -488,13 +488,13 @@ fn main() Int {
     var p_amp0 = gpu.GpuGraphPlan.compile(msl_no_amp, pln_no_amp, "amp_int8_32")
     p_amp0.bind_input(0, bamx); p_amp0.bind_input(1, bamnw); p_amp0.bind_input(2, bamw); p_amp0.bind_output(0, bamo0)
     let amp_ms0 = p_amp0.bench_ms(4, 20)
-    var amh0 List[Float16] = List.filled(32 * 8192, 0.0 as Float16)
+    var amh0 List[Float16] = List.filled(32 * 8192, 0.0.wrapping_as(Float16))
     bamo0.read_into_f16(amh0)
 
     var p_amp1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "amp_int8_32")
     p_amp1.bind_input(0, bamx); p_amp1.bind_input(1, bamnw); p_amp1.bind_input(2, bamw); p_amp1.bind_output(0, bamo1)
     let amp_ms1 = p_amp1.bench_ms(4, 20)
-    var amh1 List[Float16] = List.filled(32 * 8192, 0.0 as Float16)
+    var amh1 List[Float16] = List.filled(32 * 8192, 0.0.wrapping_as(Float16))
     bamo1.read_into_f16(amh1)
     let amp_cos = cosine_sim_f16(amh0, amh1, 32 * 8192)
     assert(amp_cos > 0.999)
@@ -530,7 +530,7 @@ fn main() Int {
         let mv = test_ms[ti]
         assert(p_dyn1.set_dyn_m(mv))
         let dms = p_dyn1.bench_ms(4, 30)
-        var dh List[Float16] = List.filled(512 * 2048, 0.0 as Float16)
+        var dh List[Float16] = List.filled(512 * 2048, 0.0.wrapping_as(Float16))
         bdyno1.read_into_f16(dh)
         let derr = verify_matmul_sample(dyna, dynb, dh, mv, 2048, 2048, if mv < 4 { mv } else { 4 }, 16)
         assert(derr < 0.15)
@@ -558,13 +558,13 @@ fn main() Int {
     var p_cv0 = gpu.GpuGraphPlan.compile(msl_no_nontf, pln_no_nontf, "conv3x3_32x32")
     p_cv0.bind_input(0, bcvx); p_cv0.bind_input(1, bcvw); p_cv0.bind_output(0, bcvo0)
     let cv_ms0 = p_cv0.bench_ms(5, 40)
-    var cvh0 List[Float16] = List.filled(1024 * 128, 0.0 as Float16)
+    var cvh0 List[Float16] = List.filled(1024 * 128, 0.0.wrapping_as(Float16))
     bcvo0.read_into_f16(cvh0)
 
     var p_cv1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "conv3x3_32x32")
     p_cv1.bind_input(0, bcvx); p_cv1.bind_input(1, bcvw); p_cv1.bind_output(0, bcvo1)
     let cv_ms1 = p_cv1.bench_ms(5, 40)
-    var cvh1 List[Float16] = List.filled(1024 * 128, 0.0 as Float16)
+    var cvh1 List[Float16] = List.filled(1024 * 128, 0.0.wrapping_as(Float16))
     bcvo1.read_into_f16(cvh1)
     let cv_diff = max_diff_f16(cvh0, cvh1, 1024 * 128)
     assert(cv_diff < 0.02)
@@ -602,8 +602,8 @@ fn main() Int {
         var t = 0
         while t < 1024 {
             let idx = br * 1024 + t
-            h = (sca[idx] as Float) * h + (scb[idx] as Float)
-            let d = abs_f((sch1[idx] as Float) - h)
+            h = (sca[idx].as(Float)) * h + (scb[idx].as(Float))
+            let d = abs_f((sch1[idx].as(Float)) - h)
             if d > sc_cpu_err { sc_cpu_err = d }
             t += 1
         }
@@ -632,7 +632,7 @@ fn main() Int {
     p_st.bind_input(0, bsta); p_st.bind_input(1, bstw); p_st.bind_output(0, bsto)
     let st_ms0 = p_st.bench_stream_ms(1, 8, false, 8)
     let st_ms1 = p_st.bench_stream_ms(1, 8, true, 8)
-    var sth List[Float16] = List.filled(256 * 4096, 0.0 as Float16)
+    var sth List[Float16] = List.filled(256 * 4096, 0.0.wrapping_as(Float16))
     bsto.read_into_f16(sth)
     let st_err = verify_matmul_sample(sta, stw, sth, 256, 4096, 4096, 4, 16)
     assert(st_err < 0.2)

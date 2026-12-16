@@ -1486,7 +1486,11 @@ impl GhostPredEnv {
                 }
                 Err("non-exhaustive match in ghost predicate".into())
             }
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                let d = taut_syntax::desugar_match_pred(scrutinee, patterns, expr.span, expr.id);
+                self.eval_expr(&d, env, depth, steps)
+            }
+            ExprKind::Cast { expr: inner, ty, .. } => {
                 let v = eval_val!(self.eval_expr(inner, env, depth, steps));
                 let res = match ty.display_name().as_str() {
                     "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "UInt64" | "UInt32"

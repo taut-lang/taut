@@ -62,6 +62,186 @@ pub(super) fn block_mentions_type_params(blk: &Block, tps: &BTreeSet<String>) ->
         .is_some_and(|t| expr_mentions_type_params(t, tps))
 }
 
+pub(super) fn program_has_const_range(program: &Program) -> bool {
+    fn pat_has(p: &Pattern) -> bool {
+        match p {
+            Pattern::ConstRange { .. } => true,
+            Pattern::Tuple(ps, _) | Pattern::VariantMulti { patterns: ps, .. } => {
+                ps.iter().any(pat_has)
+            }
+            Pattern::Record { fields, .. } => fields.iter().any(|(_, p)| pat_has(p)),
+            Pattern::Bind { pat, .. } => pat_has(pat),
+            _ => false,
+        }
+    }
+    fn expr_has(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Match { scrutinee, arms } => {
+                expr_has(scrutinee)
+                    || arms.iter().any(|a| {
+                        a.patterns.iter().any(pat_has)
+                            || a.guard.as_ref().is_some_and(expr_has)
+                            || expr_has(&a.body)
+                    })
+            }
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                expr_has(scrutinee) || patterns.iter().any(pat_has)
+            }
+            ExprKind::Binary { left, right, .. }
+            | ExprKind::Range { start: left, end: right }
+            | ExprKind::Index { target: left, index: right } => expr_has(left) || expr_has(right),
+            ExprKind::Unary { expr: inner, .. }
+            | ExprKind::Cast { expr: inner, .. }
+            | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::Await(inner)
+            | ExprKind::Old(inner)
+            | ExprKind::Try(inner)
+            | ExprKind::Field { target: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. }
+            | ExprKind::ArrayRepeat { value: inner, .. } => expr_has(inner),
+            ExprKind::Call { callee, args } => {
+                expr_has(callee) || args.iter().any(|a| expr_has(&a.value))
+            }
+            ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().any(expr_has),
+            ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_has(v)),
+            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_has(b),
+            ExprKind::If { cond, then_block, else_branch } => {
+                expr_has(cond)
+                    || block_has(then_block)
+                    || else_branch.as_deref().is_some_and(expr_has)
+            }
+            ExprKind::Lambda { body, .. } => expr_has(body),
+            _ => false,
+        }
+    }
+    fn block_has(b: &Block) -> bool {
+        b.stmts.iter().any(|s| match s {
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
+            | Stmt::Assign { value, .. }
+            | Stmt::Expr { expr: value, .. } => expr_has(value),
+            Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has),
+            Stmt::Break { value, .. } => value.as_deref().is_some_and(expr_has),
+            Stmt::While { cond, body, .. } => expr_has(cond) || block_has(body),
+            Stmt::For { iter, body, .. } => expr_has(iter) || block_has(body),
+            Stmt::Defer { body, .. } => block_has(body),
+            _ => false,
+        }) || b.tail.as_deref().is_some_and(expr_has)
+    }
+    program.items.iter().any(|it| match it {
+        Item::Fn(f) => {
+            f.requires.iter().any(expr_has)
+                || f.ensures.iter().any(expr_has)
+                || block_has(&f.body)
+        }
+        Item::Impl(imp) => imp.methods.iter().any(|m| {
+            m.requires.iter().any(expr_has)
+                || m.ensures.iter().any(expr_has)
+                || block_has(&m.body)
+        }),
+        _ => false,
+    })
+}
+
+pub(super) fn expr_mentions_type_params_with_vars(
+    expr: &Expr,
+    tps: &BTreeSet<String>,
+    var_types: &BTreeMap<String, TypeExpr>,
+) -> bool {
+    if tps.is_empty() {
+        return false;
+    }
+    if expr_mentions_type_params(expr, tps) {
+        return true;
+    }
+    match &expr.kind {
+        ExprKind::Ident(s) => var_types
+            .get(s)
+            .is_some_and(|ty| type_mentions_type_params(ty, tps)),
+        ExprKind::Field { target, .. }
+        | ExprKind::TupleIndex { target, .. }
+        | ExprKind::Unary { expr: target, .. }
+        | ExprKind::Await(target)
+        | ExprKind::Try(target)
+        | ExprKind::Old(target)
+        | ExprKind::Cast { expr: target, .. }
+        | ExprKind::TryCast { expr: target, .. }
+        | ExprKind::GenericInst { expr: target, .. }
+        | ExprKind::ArrayRepeat { value: target, .. }
+        | ExprKind::MatchPred { scrutinee: target, .. } => {
+            expr_mentions_type_params_with_vars(target, tps, var_types)
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Index { target: left, index: right }
+        | ExprKind::Range { start: left, end: right } => {
+            expr_mentions_type_params_with_vars(left, tps, var_types)
+                || expr_mentions_type_params_with_vars(right, tps, var_types)
+        }
+        ExprKind::Call { callee, args } => {
+            expr_mentions_type_params_with_vars(callee, tps, var_types)
+                || args
+                    .iter()
+                    .any(|a| expr_mentions_type_params_with_vars(&a.value, tps, var_types))
+        }
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+            block_mentions_type_params_with_vars(b, tps, var_types)
+        }
+        ExprKind::If { cond, then_block, else_branch }
+        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
+            expr_mentions_type_params_with_vars(cond, tps, var_types)
+                || block_mentions_type_params_with_vars(then_block, tps, var_types)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(|e| expr_mentions_type_params_with_vars(e, tps, var_types))
+        }
+        _ => false,
+    }
+}
+
+pub(super) fn block_mentions_type_params_with_vars(
+    blk: &Block,
+    tps: &BTreeSet<String>,
+    var_types: &BTreeMap<String, TypeExpr>,
+) -> bool {
+    if tps.is_empty() {
+        return false;
+    }
+    if block_mentions_type_params(blk, tps) {
+        return true;
+    }
+    blk.stmts.iter().any(|s| match s {
+        Stmt::Let { value, .. }
+        | Stmt::LetTuple { value, .. }
+        | Stmt::LetRecord { value, .. }
+        | Stmt::Expr { expr: value, .. } => {
+            expr_mentions_type_params_with_vars(value, tps, var_types)
+        }
+        Stmt::Assign { target, value, .. } => {
+            expr_mentions_type_params_with_vars(target, tps, var_types)
+                || expr_mentions_type_params_with_vars(value, tps, var_types)
+        }
+        Stmt::Return { value: Some(v), .. } => {
+            expr_mentions_type_params_with_vars(v, tps, var_types)
+        }
+        Stmt::Break { value: Some(v), .. } => {
+            expr_mentions_type_params_with_vars(v.as_ref(), tps, var_types)
+        }
+        Stmt::While { cond, body, .. } => {
+            expr_mentions_type_params_with_vars(cond, tps, var_types)
+                || block_mentions_type_params_with_vars(body, tps, var_types)
+        }
+        Stmt::For { iter, body, .. } => {
+            expr_mentions_type_params_with_vars(iter, tps, var_types)
+                || block_mentions_type_params_with_vars(body, tps, var_types)
+        }
+        _ => false,
+    }) || blk
+        .tail
+        .as_deref()
+        .is_some_and(|t| expr_mentions_type_params_with_vars(t, tps, var_types))
+}
+
 pub(super) fn expr_mentions_type_params(expr: &Expr, tps: &BTreeSet<String>) -> bool {
     if tps.is_empty() {
         return false;
@@ -93,9 +273,10 @@ pub(super) fn expr_mentions_type_params(expr: &Expr, tps: &BTreeSet<String>) -> 
         | ExprKind::Await(inner)
         | ExprKind::Try(inner)
         | ExprKind::Old(inner) => expr_mentions_type_params(inner, tps),
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             expr_mentions_type_params(inner, tps) || type_mentions_type_params(ty, tps)
         }
+        ExprKind::MatchPred { scrutinee, .. } => expr_mentions_type_params(scrutinee, tps),
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
             block_mentions_type_params(b, tps)
         }
@@ -719,12 +900,24 @@ pub(super) fn quick_infer_expr_ty(
         }
         ExprKind::RecordLit { name, .. } => mk(name),
         ExprKind::Cast { ty, .. } => ty.clone(),
-        ExprKind::TryCast { ty, .. } => TypeExpr::Named {
-            name: "Result".into(),
-            version: None,
-            args: vec![ty.clone(), mk("Text")],
-            span: expr.span,
-        },
+        ExprKind::TryCast { ty, returns_option, .. } => {
+            if *returns_option {
+                TypeExpr::Named {
+                    name: "Option".into(),
+                    version: None,
+                    args: vec![ty.clone()],
+                    span: expr.span,
+                }
+            } else {
+                TypeExpr::Named {
+                    name: "Result".into(),
+                    version: None,
+                    args: vec![ty.clone(), mk("Text")],
+                    span: expr.span,
+                }
+            }
+        }
+        ExprKind::MatchPred { .. } => mk("Bool"),
         ExprKind::List(es) => {
             let et = es
                 .first()
@@ -870,11 +1063,18 @@ pub(crate) fn format_expr_src(expr: &Expr) -> String {
             let parts: Vec<String> = es.iter().map(format_expr_src).collect();
             format!("({})", parts.join(", "))
         }
-        ExprKind::Cast { expr: inner, ty } => {
-            format!("({} as {})", format_expr_src(inner), ty.display_name())
-        }
-        ExprKind::TryCast { expr: inner, ty } => {
-            format!("({} as? {})", format_expr_src(inner), ty.display_name())
+        ExprKind::Cast { expr: inner, ty, mode } => match mode {
+            CastMode::Proved => format!("{}.as({})", format_expr_src(inner), ty.display_name()),
+            CastMode::CheckedTrap => format!("{}.as!({})", format_expr_src(inner), ty.display_name()),
+            CastMode::Wrapping => format!("{}.wrapping_as({})", format_expr_src(inner), ty.display_name()),
+            CastMode::LegacyInfix => format!("({} as {})", format_expr_src(inner), ty.display_name()),
+        },
+        ExprKind::TryCast { expr: inner, ty, returns_option } => {
+            if *returns_option {
+                format!("{}.as?({})", format_expr_src(inner), ty.display_name())
+            } else {
+                format!("({} as? {})", format_expr_src(inner), ty.display_name())
+            }
         }
         ExprKind::RecordLit { name, fields, .. } => {
             let fs: Vec<String> = fields

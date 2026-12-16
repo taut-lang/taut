@@ -35,14 +35,14 @@ fn rt_buf_grow(b BufHandle, need Int) {
         let nc = rt_next_bytes_cap(old_cap, min_need)
         let inline_addr = b.inline_addr()
         if old_data == inline_addr {
-            let heap = malloc(nc as USize)
+            let heap = malloc(nc.as(USize))
             if old_len > 0 {
-                discard memcpy(heap, inline_addr.as_ptr_u8(), old_len as USize)
+                discard memcpy(heap, inline_addr.as_ptr_u8(), old_len.as(USize))
             }
-            b.write_data(RawAddr.from(heap as Int))
+            b.write_data(RawAddr.from(heap.as(Int)))
         } else {
-            let grown = realloc(old_data.as_mut_u8(), nc as USize)
-            b.write_data(RawAddr.from(grown as Int))
+            let grown = realloc(old_data.as_mut_u8(), nc.as(USize))
+            b.write_data(RawAddr.from(grown.as(Int)))
         }
         b.write_cap(nc)
     }
@@ -56,7 +56,7 @@ pub fn rt_buf_new() Int {
         if !b.is_null() {
             g_buf_cache = 0
         } else {
-            b = BufHandle.from(malloc(BUF_STRUCT_SIZE as USize) as Int)
+            b = BufHandle.from(malloc(BUF_STRUCT_SIZE.as(USize)).as(Int))
         }
         if b.is_null() { return 0 }
         b.write_data(b.inline_addr())
@@ -81,7 +81,7 @@ pub fn rt_buf_finish(h_raw Int) Int {
         if g_buf_cache == 0 {
             g_buf_cache = h.raw()
         } else {
-            free(h.raw() as MutPtr[UInt8])
+            free(h.raw().as(MutPtr[UInt8]))
         }
         res
     }
@@ -103,7 +103,7 @@ pub fn rt_buf_push_str(h_raw Int, s_raw Int) Int {
                 rt_buf_grow(h, need)
             }
             let data = h.read_data()
-            discard memcpy(data.offset(cur_len).as_mut_u8(), s.payload().as_ptr(), n as USize)
+            discard memcpy(data.offset(cur_len).as_mut_u8(), s.payload().as_ptr(), n.as(USize))
             h.write_len(need)
             return need
         }
@@ -130,7 +130,7 @@ pub fn rt_buf_push_slice(h_raw Int, s_raw Int, start Int, end Int) Int {
                 rt_buf_grow(h, need)
             }
             let data = h.read_data()
-            discard memcpy(data.offset(cur_len).as_mut_u8(), s.payload().byte_addr(st).as_ptr_u8(), n as USize)
+            discard memcpy(data.offset(cur_len).as_mut_u8(), s.payload().byte_addr(st).as_ptr_u8(), n.as(USize))
             h.write_len(need)
             return need
         }
@@ -157,7 +157,7 @@ pub fn rt_buf_push_byte(h_raw Int, byte_val Int) Int {
             rt_buf_grow(h, need)
         }
         let data = h.read_data()
-        data.offset(cur_len).wr_u8((byte_val & 255) as UInt8)
+        data.offset(cur_len).wr_u8((byte_val & 255).as(UInt8))
         h.write_len(need)
         need
     }
@@ -175,8 +175,8 @@ fn rt_buf_push_int_into(scratch MutPtr[UInt8], h BufHandle, v Int) Int {
             rt_buf_grow(h, need)
         }
         let data = h.read_data()
-        let src = RawAddr.from(scratch as Int).offset(start)
-        discard memcpy(data.offset(cur_len).as_mut_u8(), src.as_ptr_u8(), n as USize)
+        let src = RawAddr.from(scratch.as(Int)).offset(start)
+        discard memcpy(data.offset(cur_len).as_mut_u8(), src.as_ptr_u8(), n.as!(USize))
         h.write_len(need)
         need
     }
@@ -187,5 +187,5 @@ pub fn rt_buf_push_int(h_raw Int, v Int) Int {
     let h = BufHandle.from(h_raw)
     if h.is_null() { return 0 }
     var scratch = FmtScratch32 { w0 = 0, w1 = 0, w2 = 0, w3 = 0 }
-    rt_buf_push_int_into(mut_ptr_of(scratch) as MutPtr[UInt8], h, v)
+    rt_buf_push_int_into(mut_ptr_of(scratch).as(MutPtr[UInt8]), h, v)
 }

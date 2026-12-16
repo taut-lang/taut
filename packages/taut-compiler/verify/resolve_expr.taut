@@ -91,46 +91,82 @@ impl Resolver {
                 res = lt
             }
         } else if en.kind.tag() == syntax.ExprKind.ExField.tag() {
-            let rty_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
-            let rty = self.types.get(rty_id)
-            if rty.kind.tag() == TyKind.TyRecord.tag() {
-                match self.types.find_record(rty.name) {
-                    Some(rec) => {
-                        var found = false
-                        var fi = 0
-                        while fi < len(rec.fields) {
-                            let fld = rec.fields[fi]
-                            if fld.name == en.text {
-                                found = true
-                                res = fld.ty
-                                // D-63 E0235: enforce package-private field visibility when external record accessed outside impl
-                                if rec.is_external && fld.vis.tag() != syntax.VisKind.VisPub.tag()
-                                    && owner != rec.name {
-                                    self.add_diag(
-                                        DiagCode.E0235,
-                                        "field `" ++ en.text ++ "` of record `" ++ rec.name ++ "` is package-private",
-                                        "mark the field `pub` or expose a public accessor method",
-                                        en.span
-                                    )
-                                }
-                                break
-                            }
-                            fi = v_inc(fi)
+            // Comptime `.type` and `.type.{size, align, name, size_bytes, align_bytes}` (`D-76`)
+            if en.text == "type" {
+                match arena_get_expr(arena, en.lhs) {
+                    Some(rn) => {
+                        if rn.kind.tag() == syntax.ExprKind.ExIdent.tag()
+                            && self.syms.lookup(rn.text).is_none()
+                            && self.types.is_known_type_name(rn.text) {
+                            res = self.types.ty_unknown()
+                        } else {
+                            discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
+                            res = self.types.ty_unknown()
                         }
-                        if !found {
-                            self.add_diag(
-                                DiagCode.E0206,
-                                "unknown field `" ++ en.text ++ "` on record `" ++ rec.name ++ "`",
-                                "",
-                                en.span
-                            )
-                            res = self.types.ty_error()
+                    }
+                    None => { res = self.types.ty_unknown() }
+                }
+            } else {
+                var is_dot_type_prop = false
+                match arena_get_expr(arena, en.lhs) {
+                    Some(ln) => {
+                        if ln.kind.tag() == syntax.ExprKind.ExField.tag() && ln.text == "type" {
+                            is_dot_type_prop = true
+                            discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
+                            if en.text == "size" || en.text == "size_bytes" || en.text == "align" || en.text == "align_bytes" {
+                                res = self.types.ty_int()
+                            } else if en.text == "name" {
+                                res = self.types.ty_text()
+                            } else {
+                                res = self.types.ty_unknown()
+                            }
                         }
                     }
                     None => {}
                 }
-            } else if rty.kind.tag() == TyKind.TyEnum.tag() {
-                res = rty_id
+                if !is_dot_type_prop {
+                    let rty_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
+                    let rty = self.types.get(rty_id)
+                    if rty.kind.tag() == TyKind.TyRecord.tag() {
+                        match self.types.find_record(rty.name) {
+                            Some(rec) => {
+                                var found = false
+                                var fi = 0
+                                while fi < len(rec.fields) {
+                                    let fld = rec.fields[fi]
+                                    if fld.name == en.text {
+                                        found = true
+                                        res = fld.ty
+                                        // D-63 E0235: enforce package-private field visibility when external record accessed outside impl
+                                        if rec.is_external && fld.vis.tag() != syntax.VisKind.VisPub.tag()
+                                            && owner != rec.name {
+                                            self.add_diag(
+                                                DiagCode.E0235,
+                                                "field `" ++ en.text ++ "` of record `" ++ rec.name ++ "` is package-private",
+                                                "mark the field `pub` or expose a public accessor method",
+                                                en.span
+                                            )
+                                        }
+                                        break
+                                    }
+                                    fi = v_inc(fi)
+                                }
+                                if !found {
+                                    self.add_diag(
+                                        DiagCode.E0206,
+                                        "unknown field `" ++ en.text ++ "` on record `" ++ rec.name ++ "`",
+                                        "",
+                                        en.span
+                                    )
+                                    res = self.types.ty_error()
+                                }
+                            }
+                            None => {}
+                        }
+                    } else if rty.kind.tag() == TyKind.TyEnum.tag() {
+                        res = rty_id
+                    }
+                }
             }
         } else if en.kind.tag() == syntax.ExprKind.ExIndex.tag() {
             let tgt_id = self.check_expr(arena, owner, en.lhs, v_inc(depth))
@@ -208,7 +244,14 @@ impl Resolver {
                 || it.kind.tag() == TyKind.TyOption.tag() { it.elem } else { inner }
         } else if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
             discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
-            res = self.types.resolve_ast_type(arena, en.ty)
+            let target_ty = self.types.resolve_ast_type(arena, en.ty)
+            res = if en.text == ".as?" {
+                self.types.intern_compound(TyKind.TyOption, "Option", target_ty, self.types.ty_unknown())
+            } else if en.text == "as?" {
+                self.types.intern_compound(TyKind.TyResult, "Result", target_ty, self.types.ty_text())
+            } else {
+                target_ty
+            }
         } else if en.kind.tag() == syntax.ExprKind.ExCoalesce.tag() {
             let lt = self.check_expr(arena, owner, en.lhs, v_inc(depth))
             let rt = self.check_expr(arena, owner, en.rhs, v_inc(depth))
@@ -245,6 +288,17 @@ impl Resolver {
     }
 
     pure fn check_method_call(inout self, arena syntax.AstArena, owner Text, en syntax.ExprNode, depth Int) TypeId {
+        if en.text == "offset_of" {
+            match arena_get_expr(arena, en.lhs) {
+                Some(rn) => {
+                    if rn.kind.tag() == syntax.ExprKind.ExField.tag() && rn.text == "type" {
+                        discard self.check_expr(arena, owner, en.lhs, v_inc(depth))
+                        return self.types.ty_int()
+                    }
+                }
+                None => {}
+            }
+        }
         var arg_tys List[TypeId] = []
         var ai = 0
         while ai < len(en.args) {

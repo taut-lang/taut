@@ -192,7 +192,7 @@ impl CheckResult {
         requires checks >= 0
     {
         CheckResult {
-            verdict = CertVerdict.from(1 as UInt8),
+            verdict = CertVerdict.from(1.as(UInt8)),
             checks,
             error = None,
         }
@@ -200,7 +200,7 @@ impl CheckResult {
 
     pub pure fn rejected(code KernelErrCode, detail Text) CheckResult {
         CheckResult {
-            verdict = CertVerdict.from(0 as UInt8),
+            verdict = CertVerdict.from(0.as(UInt8)),
             checks = 0,
             error = Some(KernelErr.new(code, detail)),
         }
@@ -208,18 +208,18 @@ impl CheckResult {
 
     pub pure fn tampered(detail Text) CheckResult {
         CheckResult {
-            verdict = CertVerdict.from(2 as UInt8),
+            verdict = CertVerdict.from(2.as(UInt8)),
             checks = 0,
             error = Some(KernelErr.new(DigestMismatch, detail)),
         }
     }
 
     pub pure fn is_verified(self) Bool {
-        self.verdict.raw() == (1 as UInt8)
+        self.verdict.raw() == (1.as(UInt8))
     }
 
     pub pure fn is_tampered(self) Bool {
-        self.verdict.raw() == (2 as UInt8)
+        self.verdict.raw() == (2.as(UInt8))
     }
 
     pub pure fn err_message(self) Text {

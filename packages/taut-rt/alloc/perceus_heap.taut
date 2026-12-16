@@ -200,7 +200,7 @@ pub fn obj_set_field(obj ObjHandle, idx Int, val Int)
 pub fn obj_rc_value(obj ObjHandle) Int {
     let p = obj.raw()
     if p == 0 { return 0 }
-    unsafe { atomic_load_raw(vm_ptr_add(p, OBJ_OFF_RC) as MutPtr[Int], 1) }
+    unsafe { atomic_load_raw(vm_ptr_add(p, OBJ_OFF_RC).as(MutPtr[Int]), 1) }
 }
 
 @mem.no_heap
@@ -294,13 +294,13 @@ pub fn heap_new(freelist_max_cap AllocCap) HeapId {
 pub fn heap_live_objects(id HeapId) Int {
     let hp = id.raw()
     if hp == 0 { return 0 }
-    unsafe { atomic_load_raw(vm_ptr_add(hp, HP_OFF_LIVE) as MutPtr[Int], 1) }
+    unsafe { atomic_load_raw(vm_ptr_add(hp, HP_OFF_LIVE).as(MutPtr[Int]), 1) }
 }
 
 pub fn heap_immortal_objects(id HeapId) Int {
     let hp = id.raw()
     if hp == 0 { return 0 }
-    unsafe { atomic_load_raw(vm_ptr_add(hp, HP_OFF_IMM) as MutPtr[Int], 1) }
+    unsafe { atomic_load_raw(vm_ptr_add(hp, HP_OFF_IMM).as(MutPtr[Int]), 1) }
 }
 
 pub fn heap_reuse_hits(id HeapId) Int {
@@ -346,12 +346,12 @@ pub fn heap_alloc(id HeapId, tag Int, len Int, req_cap Int, rc_mask Int) ObjHand
         if obj_p == 0 { return NULL_OBJ }
     }
 
-    unsafe { atomic_store_raw(vm_ptr_add(obj_p, OBJ_OFF_RC) as MutPtr[Int], 1, 2) }
+    unsafe { atomic_store_raw(vm_ptr_add(obj_p, OBJ_OFF_RC).as(MutPtr[Int]), 1, 2) }
     vm_wr64(vm_ptr_add(obj_p, OBJ_OFF_TAG), tag)
     vm_wr64(vm_ptr_add(obj_p, OBJ_OFF_LEN), len)
     vm_wr64(vm_ptr_add(obj_p, OBJ_OFF_CAP), cap)
     vm_wr64(vm_ptr_add(obj_p, OBJ_OFF_MASK), rc_mask)
-    discard unsafe { atomic_fetch_add_raw(vm_ptr_add(hp, HP_OFF_LIVE) as MutPtr[Int], 1, 0) }
+    discard unsafe { atomic_fetch_add_raw(vm_ptr_add(hp, HP_OFF_LIVE).as(MutPtr[Int]), 1, 0) }
     ObjHandle.from(obj_p)
 }
 
@@ -377,7 +377,7 @@ pub fn heap_alloc_cstruct_aligned(id HeapId, byte_size Int, req_align Int) ObjHa
 pub fn heap_rc_inc(obj ObjHandle) ObjHandle {
     let p = obj.raw()
     if p == 0 { return obj }
-    let rc_ptr = vm_ptr_add(p, OBJ_OFF_RC) as MutPtr[Int]
+    let rc_ptr = vm_ptr_add(p, OBJ_OFF_RC).as(MutPtr[Int])
     let r = unsafe { atomic_load_raw(rc_ptr, 0) }
     // Immortal (-3), Arena (-2), Static (-1), Freed (0): zero-contention no-op!
     if r <= 0 { return obj }
@@ -422,12 +422,12 @@ fn heap_free_slow_iterative(hp Int, root_p Int) {
                     if obj_slot_is_rc(tag, mask, i) {
                         let child = vm_rd64(vm_ptr_add(cur, OBJ_OFF_FIELDS + i * 8))
                         if child != 0 {
-                            let c_rc_ptr = vm_ptr_add(child, OBJ_OFF_RC) as MutPtr[Int]
+                            let c_rc_ptr = vm_ptr_add(child, OBJ_OFF_RC).as(MutPtr[Int])
                             let cr = unsafe { atomic_load_raw(c_rc_ptr, 1) }
                             if cr > 0 {
                                 let prev = unsafe { atomic_fetch_sub_raw(c_rc_ptr, 1, 4) }
                                 if prev == 1 {
-                                    discard unsafe { atomic_fetch_sub_raw(vm_ptr_add(hp, HP_OFF_LIVE) as MutPtr[Int], 1, 0) }
+                                    discard unsafe { atomic_fetch_sub_raw(vm_ptr_add(hp, HP_OFF_LIVE).as(MutPtr[Int]), 1, 0) }
                                     wl_push(hp, child)
                                 }
                             }
@@ -446,13 +446,13 @@ pub fn heap_rc_dec(id HeapId, obj ObjHandle) {
     let hp = id.raw()
     let p = obj.raw()
     if hp == 0 || p == 0 { return }
-    let rc_ptr = vm_ptr_add(p, OBJ_OFF_RC) as MutPtr[Int]
+    let rc_ptr = vm_ptr_add(p, OBJ_OFF_RC).as(MutPtr[Int])
     let r = unsafe { atomic_load_raw(rc_ptr, 1) }
     // Immortal (-3), Arena (-2), Static (-1), Freed (0): zero-contention no-op!
     if r <= 0 { return }
     let prev = unsafe { atomic_fetch_sub_raw(rc_ptr, 1, 4) }
     if prev == 1 {
-        discard unsafe { atomic_fetch_sub_raw(vm_ptr_add(hp, HP_OFF_LIVE) as MutPtr[Int], 1, 0) }
+        discard unsafe { atomic_fetch_sub_raw(vm_ptr_add(hp, HP_OFF_LIVE).as(MutPtr[Int]), 1, 0) }
         heap_free_slow_iterative(hp, p)
     }
 }
@@ -467,12 +467,12 @@ pub fn heap_freeze_immortal(id HeapId, root ObjHandle) ObjHandle {
     while vm_rd64(vm_ptr_add(hp, HP_OFF_WL_LEN)) > 0 {
         let cur = wl_pop(hp)
         if cur != 0 {
-            let rc_ptr = vm_ptr_add(cur, OBJ_OFF_RC) as MutPtr[Int]
+            let rc_ptr = vm_ptr_add(cur, OBJ_OFF_RC).as(MutPtr[Int])
             let r = unsafe { atomic_load_raw(rc_ptr, 1) }
             if r > 0 {
                 if unsafe { atomic_cas_raw(rc_ptr, r, RC_IMMORTAL, 4, 1) } {
-                    discard unsafe { atomic_fetch_sub_raw(vm_ptr_add(hp, HP_OFF_LIVE) as MutPtr[Int], 1, 0) }
-                    discard unsafe { atomic_fetch_add_raw(vm_ptr_add(hp, HP_OFF_IMM) as MutPtr[Int], 1, 0) }
+                    discard unsafe { atomic_fetch_sub_raw(vm_ptr_add(hp, HP_OFF_LIVE).as(MutPtr[Int]), 1, 0) }
+                    discard unsafe { atomic_fetch_add_raw(vm_ptr_add(hp, HP_OFF_IMM).as(MutPtr[Int]), 1, 0) }
                     imm_roots_record(hp, cur)
                     let tag = vm_rd64(vm_ptr_add(cur, OBJ_OFF_TAG))
                     let len_raw = vm_rd64(vm_ptr_add(cur, OBJ_OFF_LEN))

@@ -100,6 +100,10 @@ impl CheckerCtx {
         smt_premises: &[(Expr, BTreeMap<String, String>)],
         var_types: &BTreeMap<String, TypeExpr>,
     ) {
+        let ens_folded = self.fold_comptime_type_exprs_for_proof(ens, var_types);
+        let ens = &ens_folded;
+        let tail_folded = tail_expr.map(|te| self.fold_comptime_type_exprs_for_proof(te, var_types));
+        let tail_expr = tail_folded.as_ref();
         // Isolate postcondition return symbol `result` from any user parameter/const named `result`!
         let result_collides = var_types.contains_key("result") || self.defs.consts.contains_key("result");
         let ret_sym = if result_collides {

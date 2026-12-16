@@ -943,6 +943,23 @@ impl Expr {
     }
 }
 
+/// Explicit cast mode distinguishing legacy infix `as` from the chained cast quartet (`D-08`/`D-76`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum CastMode {
+    /// Legacy infix `x as T` (D-08 checked-trap semantics with transitional `W0454`).
+    #[default]
+    LegacyInfix,
+    /// Chained `x.as(T)`: MUST be statically proved lossless/in-range (or inside `wrapping { ... }`);
+    /// unproved narrowing/sign-changing/lossy numeric casts fail at compile time with `E0413`.
+    Proved,
+    /// Chained `x.as!(T)`: explicit runtime-checked cast (elides trap when proved safe;
+    /// rejected under `@verify.checkfree` with `E0622` unless proved trap-free).
+    CheckedTrap,
+    /// Chained `x.wrapping_as(T)`: two's-complement bit-truncation / sign-reinterpretation
+    /// (100% equivalent to `wrapping { x.as(T) }`, 0 traps, allowed in `@verify.checkfree`).
+    Wrapping,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum ExprKind {
     Int(i64),
@@ -1013,10 +1030,16 @@ pub enum ExprKind {
     Cast {
         expr: Box<Expr>,
         ty: TypeExpr,
+        #[serde(default)]
+        mode: CastMode,
     },
     TryCast {
         expr: Box<Expr>,
         ty: TypeExpr,
+        /// `true` for chained `x.as?(T)` returning `Option[T]` (0 heap alloc);
+        /// `false` for legacy infix `x as? T` returning `Result[T, Text]` (`W0454`).
+        #[serde(default)]
+        returns_option: bool,
     },
     Unsafe(Block),
     /// Block-scoped two's-complement wrapping integer arithmetic (`wrapping { ... }`).
@@ -1050,6 +1073,12 @@ pub enum ExprKind {
     Match {
         scrutinee: Box<Expr>,
         arms: Vec<MatchArm>,
+    },
+    /// Chained pure `Bool` pattern predicate `x.match(Pat1 | Pat2)` (`D-76`).
+    /// Forbids fresh variable bindings (`E0306`) and desugars 1:1 to `match x { Pat => true, _ => false }`.
+    MatchPred {
+        scrutinee: Box<Expr>,
+        patterns: Vec<Pattern>,
     },
     Block(Block),
     Await(Box<Expr>),

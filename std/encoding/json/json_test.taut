@@ -673,7 +673,7 @@ fn test_json_derive_distinct_and_ffi_repr_compatibility() {
         raw_body = UntrustedPayload.from("payload-xyz"),
         wire_status = WireStatus.Ready,
         repr_code = TaggedReprCode.RetryCode,
-        priority = 7 as UInt8,
+        priority = 7.as(UInt8),
         outcome = TaskOutcome.CompletedOk(AttemptSeq.from(2), MicroUSD.from(125000)),
         bonus_usd = Some(MicroUSD.from(1000)),
     }
@@ -910,7 +910,7 @@ fn test_json_streaming_serde_parity_skip_and_empty_rename() {
         Err(_) => false
     }
 
-    let e1 = DualMultiEvent.PingCode(42 as UInt8)
+    let e1 = DualMultiEvent.PingCode(42.as(UInt8))
     assert encode(e1) == to_json_string(e1)
     assert to_json_string(e1) == "{\"kind\":\"ping_code\",\"value\":42}"
     assert match from_json_string[DualMultiEvent]("{\"kind\":\"ping_code\",\"value\":42}") {
@@ -926,7 +926,7 @@ fn test_json_streaming_serde_parity_skip_and_empty_rename() {
         Err(_) => false
     }
 
-    let e3 = DualMultiEvent.AuditTuple(7 as UInt8, None, [1, 2, 3])
+    let e3 = DualMultiEvent.AuditTuple(7.as(UInt8), None, [1, 2, 3])
     assert encode(e3) == to_json_string(e3)
     assert to_json_string(e3) == "{\"kind\":\"audit_tuple\",\"values\":[7,null,[1,2,3]]}"
     assert match from_json_string[DualMultiEvent]("{\"kind\":\"audit_tuple\",\"values\":[7,null,[1,2,3]]}") {
@@ -1045,12 +1045,12 @@ fn test_json_streaming_payload_before_tag_and_container_refinements() {
         Ok(v) => v == p_pair
         Err(_) => false
     }
-    let p_ping = DualMultiEvent.PingCode(42 as UInt8)
+    let p_ping = DualMultiEvent.PingCode(42.as(UInt8))
     assert match from_json_string[DualMultiEvent]("{\"value\":42,\"kind\":\"ping_code\"}") {
         Ok(v) => v == p_ping
         Err(_) => false
     }
-    let p_audit = DualMultiEvent.AuditTuple(7 as UInt8, None, [1, 2, 3])
+    let p_audit = DualMultiEvent.AuditTuple(7.as(UInt8), None, [1, 2, 3])
     assert match from_json_string[DualMultiEvent]("{\"values\":[7,null,[1,2,3]],\"kind\":\"audit_tuple\"}") {
         Ok(v) => v == p_audit
         Err(_) => false

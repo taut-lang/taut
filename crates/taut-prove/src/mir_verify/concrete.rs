@@ -303,7 +303,7 @@ pub(super) fn eval_contract_expr_concrete_typed(
                 false,
             ))
         }
-        ExprKind::Cast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } => {
             let (bits, signed) = resolve_unrefined_int_cast(ty, ctx.type_aliases)
                 .map_err(|_| ConcreteEvalErr::Unsupported)?;
             let (iv, _, _) = eval_contract_expr_concrete_typed(inner, scope, ctx)?;

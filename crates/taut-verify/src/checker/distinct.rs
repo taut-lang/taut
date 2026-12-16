@@ -69,9 +69,14 @@ fn subst_expr_for_self(expr: &Expr, replacement: &Expr) -> Expr {
             target: Box::new(subst_expr_for_self(target, replacement)),
             field: field.clone(),
         },
-        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
             expr: Box::new(subst_expr_for_self(inner, replacement)),
             ty: ty.clone(),
+            mode: *mode,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+            scrutinee: Box::new(subst_expr_for_self(scrutinee, replacement)),
+            patterns: patterns.clone(),
         },
         ExprKind::If {
             cond,

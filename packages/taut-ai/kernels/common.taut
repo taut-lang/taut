@@ -48,7 +48,7 @@ pub fn k_rmsnorm_impl[OutT](x List[Float32], w List[Float32], inout out List[Out
     var sh = gpu_shared_f32(8)
     let row = gpu_group_id_x()
     let tid = gpu_local_id_x()
-    let d = p.p0 as Int
+    let d = p.p0.as(Int)
     let rbase = row * d
 
     let is_f32 = comptime if type_name[OutT]() == "Float32" { true } else { false }
@@ -72,14 +72,14 @@ pub fn k_rmsnorm_impl[OutT](x List[Float32], w List[Float32], inout out List[Out
             )
         )
         let inv = gpu_rsqrt(wg_simd_sum_256(sh, ss) * 0.00048828125f32 + p.f0)
-        out[b0] = (v0 * inv * w[tid]) as OutT
-        out[b0 + 256] = (v1 * inv * w[tid + 256]) as OutT
-        out[b0 + 512] = (v2 * inv * w[tid + 512]) as OutT
-        out[b0 + 768] = (v3 * inv * w[tid + 768]) as OutT
-        out[b0 + 1024] = (v4 * inv * w[tid + 1024]) as OutT
-        out[b0 + 1280] = (v5 * inv * w[tid + 1280]) as OutT
-        out[b0 + 1536] = (v6 * inv * w[tid + 1536]) as OutT
-        out[b0 + 1792] = (v7 * inv * w[tid + 1792]) as OutT
+        out[b0] = (v0 * inv * w[tid]).wrapping_as(OutT)
+        out[b0 + 256] = (v1 * inv * w[tid + 256]).wrapping_as(OutT)
+        out[b0 + 512] = (v2 * inv * w[tid + 512]).wrapping_as(OutT)
+        out[b0 + 768] = (v3 * inv * w[tid + 768]).wrapping_as(OutT)
+        out[b0 + 1024] = (v4 * inv * w[tid + 1024]).wrapping_as(OutT)
+        out[b0 + 1280] = (v5 * inv * w[tid + 1280]).wrapping_as(OutT)
+        out[b0 + 1536] = (v6 * inv * w[tid + 1536]).wrapping_as(OutT)
+        out[b0 + 1792] = (v7 * inv * w[tid + 1792]).wrapping_as(OutT)
     } else {
         var ss Float32 = 0.0f32
         for i in tid..d step 256 {
@@ -87,10 +87,10 @@ pub fn k_rmsnorm_impl[OutT](x List[Float32], w List[Float32], inout out List[Out
             ss = gpu_fma(v, v, ss)
         }
         let total = wg_simd_sum_256(sh, ss)
-        let inv = if d > 0 { gpu_rsqrt(total / (d as Float32) + p.f0) } else { 1.0f32 }
+        let inv = if d > 0 { gpu_rsqrt(total / (d.as(Float32)) + p.f0) } else { 1.0f32 }
 
         for k in tid..d step 256 {
-            out[rbase + k] = (x[rbase + k] * inv * w[k]) as OutT
+            out[rbase + k] = (x[rbase + k] * inv * w[k]).wrapping_as(OutT)
         }
     }
 }
@@ -117,16 +117,16 @@ fn sg_store_4rows(
 @gpu.kernel
 pub fn k_splitk_reduce(partial List[Float32], inout out List[Float32], p GpuParams) {
     let i = gpu_global_id_x()
-    let total = p.p0 as Int
+    let total = p.p0.as(Int)
     if i < total {
-        let k_splits = p.p1 as Int
+        let k_splits = p.p1.as(Int)
         var acc Float32 = 0.0
         var k = 0
         while k < k_splits {
             acc += partial[k * total + i]
             k += 1
         }
-        out[i] = if (p.p2 as Int) != 0 { out[i] + acc } else { acc }
+        out[i] = if (p.p2.as(Int)) != 0 { out[i] + acc } else { acc }
     }
 }
 
@@ -135,11 +135,11 @@ pub fn k_splitk_reduce(partial List[Float32], inout out List[Float32], p GpuPara
 @gpu.specialize(k_swiglu_mul = Float32, k_swiglu_mul_f16 = Float16)
 pub fn k_swiglu_mul_impl[OutT](gate List[Float32], up List[Float32], inout out List[OutT], p GpuParams) {
     let i = gpu_global_id_x()
-    if i < (p.p0 as Int) {
+    if i < (p.p0.as(Int)) {
         let g = gate[i]
         let neg = if -g > 40.0f32 { 40.0f32 } else if -g < -40.0f32 { -40.0f32 } else { -g }
         let sig = 1.0f32 / (1.0f32 + gpu_exp(neg))
-        out[i] = (g * sig * up[i]) as OutT
+        out[i] = (g * sig * up[i]).wrapping_as(OutT)
     }
 }
 
@@ -148,8 +148,8 @@ pub fn k_swiglu_mul_impl[OutT](gate List[Float32], up List[Float32], inout out L
 @gpu.specialize(k_add_vec = Float32, k_add_vec_f16 = Float16)
 pub fn k_add_vec_impl[T](a List[T], b List[T], inout out List[T], p GpuParams) {
     let i = gpu_global_id_x()
-    if i < (p.p0 as Int) {
-        out[i] = ((a[i] as Float32) + (b[i] as Float32)) as T
+    if i < (p.p0.as(Int)) {
+        out[i] = ((a[i].as(Float32)) + (b[i].as(Float32))).wrapping_as(T)
     }
 }
 
@@ -166,18 +166,18 @@ pub fn k_argmax_stage1(
     let tid = gpu_local_id_x()
     let tg = gpu_group_id_x()
     let row = gpu_group_id_y()
-    let n = p.p0 as Int
+    let n = p.p0.as(Int)
     let row_base = row * n
     let stride = 256 * 256
 
     var best_v Float32 = -1000000000.0
-    var best_i Int32 = 0 as Int32
+    var best_i Int32 = 0.as(Int32)
     var idx = tg * 256 + tid
     while idx < n {
         let v = logits[row_base + idx]
         if v > best_v {
             best_v = v
-            best_i = idx as Int32
+            best_i = idx.as!(Int32)
         }
         idx += stride
     }
@@ -214,14 +214,14 @@ pub fn k_argmax_stage2(
     var sh_i = gpu_shared_i32(256)
     let tid = gpu_local_id_x()
     let row = gpu_group_id_y()
-    let n = p.p0 as Int
+    let n = p.p0.as(Int)
     let pbase = row * 256
     if tid < n {
         sh_v[tid] = part_val[pbase + tid]
         sh_i[tid] = part_idx[pbase + tid]
     } else {
         sh_v[tid] = -1000000000.0
-        sh_i[tid] = 0 as Int32
+        sh_i[tid] = 0.as(Int32)
     }
     gpu_barrier()
     var s = 128
@@ -258,11 +258,11 @@ pub fn k_moe_topk_router(
     var sh_wts  = gpu_shared_f32(16)
     let row = gpu_group_id_x()
     let tid = gpu_local_id_x()
-    let n_exp = p.p0 as Int
-    let top_k = p.p1 as Int
-    let mode = p.p2 as Int
-    let renorm = (p.p3 as Int) != 0
-    let has_bias = (p.p4 as Int) != 0
+    let n_exp = p.p0.as(Int)
+    let top_k = p.p1.as(Int)
+    let mode = p.p2.as(Int)
+    let renorm = (p.p3.as(Int)) != 0
+    let has_bias = (p.p4.as(Int)) != 0
     let lbase = row * n_exp
 
     if tid < n_exp {
@@ -326,7 +326,7 @@ pub fn k_moe_topk_router(
                 e += 1
             }
             let wv = sh_prob[best_e]
-            sh_ids[k] = best_e as Float32
+            sh_ids[k] = best_e.as(Float32)
             sh_wts[k] = wv
             wsum = wsum + wv
             sh_sel[best_e] = -1000000000.0
@@ -344,7 +344,7 @@ pub fn k_moe_topk_router(
 
     if tid < top_k && tid < 16 {
         let obase = row * top_k + tid
-        out_ids[obase] = sh_ids[tid] as Int32
+        out_ids[obase] = sh_ids[tid].wrapping_as(Int32)
         out_wts[obase] = sh_wts[tid]
     }
 }
@@ -360,11 +360,11 @@ pub fn k_moe_expert_accum(
     p GpuParams,
 ) {
     let i = gpu_global_id_x()
-    let d = p.p0 as Int
+    let d = p.p0.as(Int)
     if i < d {
-        let slot = p.p1 as Int
+        let slot = p.p1.as(Int)
         let w = if slot >= 0 { wts[slot] } else { p.f0 }
-        if (p.p2 as Int) != 0 {
+        if (p.p2.as(Int)) != 0 {
             y[i] = w * expert_out[i]
         } else {
             y[i] = y[i] + w * expert_out[i]

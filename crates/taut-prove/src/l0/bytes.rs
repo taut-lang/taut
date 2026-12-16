@@ -116,7 +116,7 @@ fn strip_lossless_int_casts(expr: &Expr) -> &Expr {
     let mut cur = expr;
     loop {
         match &cur.kind {
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, ty, .. } => {
                 let is_int_cast = matches!(
                     ty,
                     TypeExpr::Named { name, args, .. }
@@ -142,7 +142,7 @@ fn strip_lossless_int_casts(expr: &Expr) -> &Expr {
 fn extract_unsigned_mask_u64(expr: &Expr) -> Option<u64> {
     match &expr.kind {
         ExprKind::Int(m) if *m >= 0 => Some(*m as u64),
-        ExprKind::Cast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } => {
             if let ExprKind::Int(m) = inner.kind
                 && let TypeExpr::Named { name, args, .. } = ty
                 && args.is_empty()
@@ -703,7 +703,7 @@ impl L0Env {
             return true;
         }
         // Also handle explicit `w_val as UInt{16,32,64}` matching the exact width!
-        if let ExprKind::Cast { expr: inner, ty } = &rhs.kind
+        if let ExprKind::Cast { expr: inner, ty, .. } = &rhs.kind
             && let TypeExpr::Named { name, args, .. } = ty
             && args.is_empty()
         {

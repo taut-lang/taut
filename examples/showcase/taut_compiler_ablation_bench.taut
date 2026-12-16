@@ -130,25 +130,25 @@ pure fn abs_f(x Float) Float {
 }
 
 fn synth_f16(n Int, seed Int, scale Float) List[Float16] {
-    var out List[Float16] = List.filled(n, 0.0 as Float16)
+    var out List[Float16] = List.filled(n, 0.0.wrapping_as(Float16))
     var s = seed
     var i = 0
     while i < n {
         s = (s * 1103515245 + 12345) % 2147483647
-        let u = (((s % 2001) - 1000) as Float) / 1000.0
-        out[i] = (u * scale) as Float16
+        let u = (((s % 2001) - 1000).as(Float)) / 1000.0
+        out[i] = (u * scale).wrapping_as(Float16)
         i += 1
     }
     out
 }
 
 fn synth_ones_f16(n Int) List[Float16] {
-    List.filled(n, 1.0 as Float16)
+    List.filled(n, 1.0.wrapping_as(Float16))
 }
 
 /// Builds a 75% structured block-sparse `[K, N]` matrix matching `(kb + tn) % 4 == 0` non-zero `32x32` blocks!
 fn synth_block_sparse_f16(k Int, n Int, seed Int, scale Float) List[Float16] {
-    var out List[Float16] = List.filled(k * n, 0.0 as Float16)
+    var out List[Float16] = List.filled(k * n, 0.0.wrapping_as(Float16))
     var s = seed
     var r = 0
     while r < k {
@@ -158,8 +158,8 @@ fn synth_block_sparse_f16(k Int, n Int, seed Int, scale Float) List[Float16] {
             s = (s * 1103515245 + 12345) % 2147483647
             let tn = c / 32
             if ((kb + tn) % 4) == 0 {
-                let u = (((s % 2001) - 1000) as Float) / 1000.0
-                out[r * n + c] = (u * scale) as Float16
+                let u = (((s % 2001) - 1000).as(Float)) / 1000.0
+                out[r * n + c] = (u * scale).wrapping_as(Float16)
             }
             c += 1
         }
@@ -178,10 +178,10 @@ fn verify_matmul_sample(a List[Float16], b List[Float16], c List[Float16], m Int
             var acc = 0.0
             var kk = 0
             while kk < k {
-                acc += (a[r * k + kk] as Float) * (b[kk * n + col] as Float)
+                acc += (a[r * k + kk].as(Float)) * (b[kk * n + col].as(Float))
                 kk += 1
             }
-            let diff = abs_f((c[r * n + col] as Float) - acc)
+            let diff = abs_f((c[r * n + col].as(Float)) - acc)
             if diff > max_err { max_err = diff }
             col += 1
         }
@@ -194,7 +194,7 @@ fn max_diff_f16(a List[Float16], b List[Float16], n Int) Float {
     var mx = 0.0
     var i = 0
     while i < n {
-        let d = abs_f((a[i] as Float) - (b[i] as Float))
+        let d = abs_f((a[i].as(Float)) - (b[i].as(Float)))
         if d > mx { mx = d }
         i += 1
     }
@@ -207,14 +207,14 @@ fn cosine_sim_f16(a List[Float16], b List[Float16], n Int) Float {
     var nb = 0.0
     var i = 0
     while i < n {
-        let xa = a[i] as Float
-        let xb = b[i] as Float
+        let xa = a[i].as(Float)
+        let xb = b[i].as(Float)
         dot += xa * xb
         na += xa * xa
         nb += xb * xb
         i += 1
     }
-    let denom = (gpu_sqrt((na * nb) as Float32) as Float)
+    let denom = (gpu_sqrt((na * nb).wrapping_as(Float32)).as(Float))
     if denom < 1.0e-12 { 0.0 } else { dot / denom }
 }
 
@@ -236,7 +236,7 @@ fn run_gemm_cfg(
     plan.bind_input(1, bb)
     plan.bind_output(0, bout)
     let ms = plan.bench_ms(warmup, iters)
-    var out_h List[Float16] = List.filled(2048 * 2048, 0.0 as Float16)
+    var out_h List[Float16] = List.filled(2048 * 2048, 0.0.wrapping_as(Float16))
     bout.read_into_f16(out_h)
     let err = verify_matmul_sample(a_host, b_host, out_h, 2048, 2048, 2048, 4, 16)
     assert(err < 0.15)
@@ -281,7 +281,7 @@ fn run_mlp_cfg(
     plan.bind_input(4, bwd)
     plan.bind_output(0, bout)
     let ms = plan.bench_ms(warmup, iters)
-    var out_h List[Float16] = List.filled(512 * 2048, 0.0 as Float16)
+    var out_h List[Float16] = List.filled(512 * 2048, 0.0.wrapping_as(Float16))
     bout.read_into_f16(out_h)
     var err = 0.0
     if check_ref {
@@ -384,7 +384,7 @@ fn main() Int {
     sf_p0.bind_input(1, bsfb)
     sf_p0.bind_output(0, sf_o0)
     let sf_ms0 = sf_p0.bench_ms(5, 40)
-    var sf_h0 List[Float16] = List.filled(32 * 512, 0.0 as Float16)
+    var sf_h0 List[Float16] = List.filled(32 * 512, 0.0.wrapping_as(Float16))
     sf_o0.read_into_f16(sf_h0)
     let sf_err0 = verify_matmul_sample(sfa, sfb, sf_h0, 32, 4096, 512, 4, 16)
     assert(sf_err0 < 0.1)
@@ -395,7 +395,7 @@ fn main() Int {
     sf_p1.bind_input(1, bsfb)
     sf_p1.bind_output(0, sf_o1)
     let sf_ms1 = sf_p1.bench_ms(5, 40)
-    var sf_h1 List[Float16] = List.filled(32 * 512, 0.0 as Float16)
+    var sf_h1 List[Float16] = List.filled(32 * 512, 0.0.wrapping_as(Float16))
     sf_o1.read_into_f16(sf_h1)
     let sf_err1 = max_diff_f16(sf_h0, sf_h1, 32 * 512)
     assert(sf_err1 < 0.05)
@@ -428,7 +428,7 @@ fn main() Int {
     eg_p0.bind_input(2, begw2)
     eg_p0.bind_output(0, eg_o0)
     let eg_ms0 = eg_p0.bench_ms(5, 30)
-    var eg_h0 List[Float16] = List.filled(512 * 128, 0.0 as Float16)
+    var eg_h0 List[Float16] = List.filled(512 * 128, 0.0.wrapping_as(Float16))
     eg_o0.read_into_f16(eg_h0)
 
     var eg_p1 = gpu.GpuGraphPlan.compile(msl_eg, pln_eg, "bottleneck_chain")
@@ -438,7 +438,7 @@ fn main() Int {
     eg_p1.bind_input(2, begw2)
     eg_p1.bind_output(0, eg_o1)
     let eg_ms1 = eg_p1.bench_ms(5, 30)
-    var eg_h1 List[Float16] = List.filled(512 * 128, 0.0 as Float16)
+    var eg_h1 List[Float16] = List.filled(512 * 128, 0.0.wrapping_as(Float16))
     eg_o1.read_into_f16(eg_h1)
     let eg_diff = max_diff_f16(eg_h0, eg_h1, 512 * 128)
     assert(eg_diff < 0.08)
@@ -474,7 +474,7 @@ fn main() Int {
     fa_p0.bind_input(2, bav)
     fa_p0.bind_output(0, fa_o0)
     let fa_ms0 = fa_p0.bench_ms(2, 10)
-    var fa_h0 List[Float16] = List.filled(1024 * 512, 0.0 as Float16)
+    var fa_h0 List[Float16] = List.filled(1024 * 512, 0.0.wrapping_as(Float16))
     fa_o0.read_into_f16(fa_h0)
 
     var fa_p1 = gpu.GpuGraphPlan.compile(msl_s1, pln_s1, "long_flash_attn")
@@ -484,7 +484,7 @@ fn main() Int {
     fa_p1.bind_input(2, bav)
     fa_p1.bind_output(0, fa_o1)
     let fa_ms1 = fa_p1.bench_ms(4, 25)
-    var fa_h1 List[Float16] = List.filled(1024 * 512, 0.0 as Float16)
+    var fa_h1 List[Float16] = List.filled(1024 * 512, 0.0.wrapping_as(Float16))
     fa_o1.read_into_f16(fa_h1)
     let fa_diff = max_diff_f16(fa_h0, fa_h1, 1024 * 512)
     assert(fa_diff < 0.02)
@@ -550,7 +550,7 @@ fn main() Int {
     d_p0.bind_input(1, bdw)
     d_p0.bind_output(0, d_o0)
     let d_ms0 = d_p0.bench_ms(2, 5)
-    var d_ref List[Float16] = List.filled(8192, 0.0 as Float16)
+    var d_ref List[Float16] = List.filled(8192, 0.0.wrapping_as(Float16))
     d_o0.read_into_f16(d_ref)
 
     // 6B: SIMD GEMV without Layout NK (strided!)
@@ -568,7 +568,7 @@ fn main() Int {
     d_p2.bind_input(1, bdw)
     d_p2.bind_output(0, d_o2)
     let d_ms2 = d_p2.bench_ms(5, 30)
-    var d_h2 List[Float16] = List.filled(8192, 0.0 as Float16)
+    var d_h2 List[Float16] = List.filled(8192, 0.0.wrapping_as(Float16))
     d_o2.read_into_f16(d_h2)
     let d_err2 = max_diff_f16(d_ref, d_h2, 8192)
     assert(d_err2 < 0.05)
@@ -580,7 +580,7 @@ fn main() Int {
     d_p3.bind_input(1, bdw)
     d_p3.bind_output(0, d_o3)
     let d_ms3 = d_p3.bench_ms(5, 30)
-    var d_h3 List[Float16] = List.filled(8192, 0.0 as Float16)
+    var d_h3 List[Float16] = List.filled(8192, 0.0.wrapping_as(Float16))
     d_o3.read_into_f16(d_h3)
     let d_cos3 = cosine_sim_f16(d_ref, d_h3, 8192)
     assert(d_cos3 > 0.98)
@@ -633,8 +633,8 @@ fn main() Int {
     ad_p.bind_output(3, out_dw2)
     let ad_ms = ad_p.bench_ms(4, 20)
     // Exact CPU FP64 verification of BOTH Forward `y` AND Backward `dX` (exercises fused `SiluBwd` VJP epilogue!)
-    var y_h List[Float16] = List.filled(512 * 1024, 0.0 as Float16)
-    var dx_h List[Float16] = List.filled(512 * 1024, 0.0 as Float16)
+    var y_h List[Float16] = List.filled(512 * 1024, 0.0.wrapping_as(Float16))
+    var dx_h List[Float16] = List.filled(512 * 1024, 0.0.wrapping_as(Float16))
     out_y.read_into_f16(y_h)
     out_dx.read_into_f16(dx_h)
     var h_row0 List[Float] = List.filled(2048, 0.0)
@@ -645,17 +645,17 @@ fn main() Int {
         var acc = 0.0
         var kk = 0
         while kk < 1024 {
-            acc += (tx[kk] as Float) * (tw1[kk * 2048 + c] as Float)
+            acc += (tx[kk].as(Float)) * (tw1[kk * 2048 + c].as(Float))
             kk += 1
         }
         h_row0[c] = acc
-        let sig = 1.0 / (1.0 + (gpu_exp((-acc) as Float32) as Float))
+        let sig = 1.0 / (1.0 + (gpu_exp((-acc).wrapping_as(Float32)).as(Float)))
         a_row0[c] = acc * sig
         // Exact backward `dA[0, c] = sum_j dOut[0, j] * W2[c, j]`, `dH[0, c] = dA[0, c] * silu'(h[0, c])`
         var da_c = 0.0
         var j = 0
         while j < 1024 {
-            da_c += (tdout[j] as Float) * (tw2[c * 1024 + j] as Float)
+            da_c += (tdout[j].as(Float)) * (tw2[c * 1024 + j].as(Float))
             j += 1
         }
         dh_row0[c] = da_c * sig * (1.0 + acc * (1.0 - sig))
@@ -669,13 +669,13 @@ fn main() Int {
         var bdx_v = 0.0
         var kk = 0
         while kk < 2048 {
-            fy += a_row0[kk] * (tw2[kk * 1024 + oc] as Float)
-            bdx_v += dh_row0[kk] * (tw1[oc * 2048 + kk] as Float)
+            fy += a_row0[kk] * (tw2[kk * 1024 + oc].as(Float))
+            bdx_v += dh_row0[kk] * (tw1[oc * 2048 + kk].as(Float))
             kk += 1
         }
-        let df = abs_f((y_h[oc] as Float) - fy)
+        let df = abs_f((y_h[oc].as(Float)) - fy)
         if df > ad_fwd_err { ad_fwd_err = df }
-        let db = abs_f((dx_h[oc] as Float) - bdx_v)
+        let db = abs_f((dx_h[oc].as(Float)) - bdx_v)
         if db > ad_bwd_err { ad_bwd_err = db }
         oc += 1
     }
@@ -717,7 +717,7 @@ fn main() Int {
     rg_p0.bind_input(1, brb)
     rg_p0.bind_output(0, rg_o0)
     let rg_ms0 = rg_p0.bench_ms(5, 30)
-    var rg_h0 List[Float16] = List.filled(512 * 1024, 0.0 as Float16)
+    var rg_h0 List[Float16] = List.filled(512 * 1024, 0.0.wrapping_as(Float16))
     rg_o0.read_into_f16(rg_h0)
 
     var rg_p1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "ragged_batch_50")
@@ -726,7 +726,7 @@ fn main() Int {
     rg_p1.bind_input(1, brb)
     rg_p1.bind_output(0, rg_o1)
     let rg_ms1 = rg_p1.bench_ms(5, 30)
-    var rg_h1 List[Float16] = List.filled(512 * 1024, 0.0 as Float16)
+    var rg_h1 List[Float16] = List.filled(512 * 1024, 0.0.wrapping_as(Float16))
     rg_o1.read_into_f16(rg_h1)
     let rg_diff = max_diff_f16(rg_h0, rg_h1, 256 * 1024)
     assert(rg_diff < 0.02)
@@ -748,7 +748,7 @@ fn main() Int {
     sp_p0.bind_input(1, bsb)
     sp_p0.bind_output(0, sp_o0)
     let sp_ms0 = sp_p0.bench_ms(4, 20)
-    var sp_h0 List[Float16] = List.filled(1024 * 2048, 0.0 as Float16)
+    var sp_h0 List[Float16] = List.filled(1024 * 2048, 0.0.wrapping_as(Float16))
     sp_o0.read_into_f16(sp_h0)
 
     var sp_p1 = gpu.GpuGraphPlan.compile(msl_all, pln_all, "block_sparse_25")
@@ -757,7 +757,7 @@ fn main() Int {
     sp_p1.bind_input(1, bsb)
     sp_p1.bind_output(0, sp_o1)
     let sp_ms1 = sp_p1.bench_ms(4, 20)
-    var sp_h1 List[Float16] = List.filled(1024 * 2048, 0.0 as Float16)
+    var sp_h1 List[Float16] = List.filled(1024 * 2048, 0.0.wrapping_as(Float16))
     sp_o1.read_into_f16(sp_h1)
     let sp_diff = max_diff_f16(sp_h0, sp_h1, 1024 * 2048)
     assert(sp_diff < 0.02)

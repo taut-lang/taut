@@ -75,7 +75,7 @@ impl SafetyChecker {
         var i = start_idx
         while i < len(env.linears) {
             let slot = env.linears[i]
-            if !lin_must_be_consumed(slot.state.tag() as Int) {
+            if !lin_must_be_consumed(slot.state.tag().as(Int)) {
                 self.add_diag(
                     DiagCode.E0821,
                     "unconsumed `@linear` binding `" ++ slot.name ++ "` of type `" ++ slot.ty_name ++ "`",
@@ -352,7 +352,7 @@ impl SafetyChecker {
                         self.consume_linear_slot(env, lidx, loop_depth, is_gate_fn, is_test_fn, true, en.span)
                     } else if lidx >= 0 {
                         // Reading a consumed linear variable is illegal (E0821)
-                        if !lin_can_consume(env.linears[lidx].state.tag() as Int) {
+                        if !lin_can_consume(env.linears[lidx].state.tag().as(Int)) {
                             self.add_diag(
                                 DiagCode.E0821,
                                 "use of already-consumed `@linear` binding `" ++ en.text ++ "`",
@@ -620,7 +620,7 @@ impl SafetyChecker {
                         while gi < len(sm.req_gates) {
                             let req_g = sm.req_gates[gi]
                             let pol = env.get_gate(req_g)
-                            if !gate_allows_sink(pol.tag() as Int) {
+                            if !gate_allows_sink(pol.tag().as(Int)) {
                                 self.add_diag(
                                     DiagCode.E0763,
                                     "call to `" ++ callee_name ++ "` is not dominated by positive outcome of `@verify.gate` `" ++ req_g ++ "`",
@@ -778,7 +778,7 @@ impl SafetyChecker {
             return
         }
         let slot = env.linears[lidx]
-        if !lin_can_consume(slot.state.tag() as Int) {
+        if !lin_can_consume(slot.state.tag().as(Int)) {
             self.add_diag(
                 DiagCode.E0821,
                 "double consumption of `@linear` binding `" ++ slot.name ++ "`",
@@ -804,7 +804,7 @@ impl SafetyChecker {
                 sp
             )
         }
-        let next_tag = lin_consume_next(slot.state.tag() as Int)
+        let next_tag = lin_consume_next(slot.state.tag().as(Int))
         let next_st = if next_tag == 2 { LinearState.LinConsumed } else { slot.state }
         env.linears[lidx] = LinearSlot {
             name = slot.name

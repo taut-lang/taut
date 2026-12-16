@@ -13,7 +13,7 @@
 import std.core as types
 
 pure fn init_xavier_weights(in_features Dim, out_features Dim, seed Int) List[Float] {
-    let scale = nn_sqrt(2.0 / ((in_features + out_features) as Float))
+    let scale = nn_sqrt(2.0 / ((in_features + out_features).as(Float)))
     var w List[Float] = []
     let total = in_features * out_features
     var i = 0
@@ -113,7 +113,7 @@ impl SelfAttention {
     {
         let q = self.wq(x)
         let k = self.wk(x)
-        let inv_sqrt = 1.0 / nn_sqrt((self.d_model as Float))
+        let inv_sqrt = 1.0 / nn_sqrt((self.d_model.as(Float)))
         (q @ k.transpose()).scale(inv_sqrt).softmax()
     }
 
@@ -124,7 +124,7 @@ impl SelfAttention {
         let q = self.wq(x)
         let k = self.wk(x)
         let v = self.wv(x)
-        let inv_sqrt = 1.0 / nn_sqrt((self.d_model as Float))
+        let inv_sqrt = 1.0 / nn_sqrt((self.d_model.as(Float)))
         let scores = (q @ k.transpose()).scale(inv_sqrt)
         let attn = scores.softmax()
         self.wo(attn @ v)
@@ -209,13 +209,13 @@ impl MixedPrecisionLinear {
         var wf16 List[Float16] = []
         var i = 0
         while i < len(w) {
-            wf16 = push(wf16, w[i] as Float16)
+            wf16 = push(wf16, w[i].wrapping_as(Float16))
             i += 1
         }
         var bf16 List[Float16] = []
         var j = 0
         while j < len(b) {
-            bf16 = push(bf16, b[j] as Float16)
+            bf16 = push(bf16, b[j].wrapping_as(Float16))
             j += 1
         }
         MixedPrecisionLinear {
@@ -234,7 +234,7 @@ impl MixedPrecisionLinear {
         var wf16 List[Float16] = []
         var i = 0
         while i < len(mw) {
-            wf16 = push(wf16, mw[i] as Float16)
+            wf16 = push(wf16, mw[i].wrapping_as(Float16))
             i += 1
         }
         mutex_set(self.weight_f16, wf16)
@@ -243,7 +243,7 @@ impl MixedPrecisionLinear {
         var bf16 List[Float16] = []
         var j = 0
         while j < len(mb) {
-            bf16 = push(bf16, mb[j] as Float16)
+            bf16 = push(bf16, mb[j].wrapping_as(Float16))
             j += 1
         }
         mutex_set(self.bias_f16, bf16)
@@ -262,14 +262,14 @@ impl MixedPrecisionLinear {
         var w_up List[Float] = []
         var i = 0
         while i < len(wf16) {
-            w_up = push(w_up, wf16[i] as Float)
+            w_up = push(w_up, wf16[i].as(Float))
             i += 1
         }
         let bf16 = mutex_get(self.bias_f16)
         var b_up List[Float] = []
         var j = 0
         while j < len(bf16) {
-            b_up = push(b_up, bf16[j] as Float)
+            b_up = push(b_up, bf16[j].as(Float))
             j += 1
         }
         x @ self.weight.tensor_with_values(w_up) + self.bias.tensor_with_values(b_up)

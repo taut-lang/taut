@@ -147,8 +147,8 @@ fn test_taut_zero_copy_py_buffer_view() {
             while i < n
                 invariant 0 <= i && i <= n
             {
-                let cur = view.get_u8(i) as Int
-                view.set_u8(i, ((cur * 10) & 255) as UInt8)
+                let cur = view.get_u8(i).as(Int)
+                view.set_u8(i, ((cur * 10) & 255).as(UInt8))
                 i += 1
             }
         }
@@ -188,8 +188,8 @@ fn test_taut_zero_copy_py_buffer_view() {
             while i < n
                 invariant 0 <= i && i <= n
             {
-                let v = iview.get_i64(i) as Int
-                iview.set_i64(i, (v + 7) as Int64)
+                let v = iview.get_i64(i).as(Int)
+                iview.set_i64(i, (v + 7).as(Int64))
                 i += 1
             }
         }

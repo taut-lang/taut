@@ -66,7 +66,7 @@ fn graph_transport(xs List[Float32]) List[Float] {
     var data List[Float] = list_filled(len(xs), 0.0)
     var i = 0
     while i < len(xs) invariant len(data) == len(xs) {
-        data[i] = xs[i] as Float
+        data[i] = xs[i].as(Float)
         i += 1
     }
     data
@@ -108,7 +108,7 @@ fn graph_try(
     var data List[Float32] = list_filled(count, 0.0)
     var i = 0
     while i < count invariant len(data) == count {
-        data[i] = host[i] as Float32
+        data[i] = host[i].wrapping_as(Float32)
         i += 1
     }
     let completed = if second { status + 2 } else { status }

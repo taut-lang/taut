@@ -525,9 +525,15 @@ fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
         | ExprKind::Await(inner)
         | ExprKind::Try(inner)
         | ExprKind::ArrayRepeat { value: inner, .. } => collect_refs_expr(inner, out),
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             collect_refs_expr(inner, out);
             collect_refs_type(ty, out);
+        }
+        ExprKind::MatchPred { scrutinee, patterns } => {
+            collect_refs_expr(scrutinee, out);
+            for p in patterns {
+                collect_refs_pat(p, out);
+            }
         }
         ExprKind::GenericInst { expr: inner, type_args } => {
             collect_refs_expr(inner, out);

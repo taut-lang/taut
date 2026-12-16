@@ -15,7 +15,7 @@ pub record PyArgs {
 impl PyArgs {
     /// Wraps the raw `PyObject* args` tuple received by a `METH_VARARGS` CPython callback.
     pub fn from_raw(raw_args Ptr[UInt8]) PyArgs {
-        let addr = raw_args as Int
+        let addr = raw_args.as(Int)
         if addr == 0 {
             return PyArgs { raw_tuple = 0, count = 0 }
         }
@@ -35,7 +35,7 @@ impl PyArgs {
         if idx < 0 || idx >= self.count {
             return Err("argument index " ++ idx.to_text() ++ " out of bounds (len=" ++ self.count.to_text() ++ ")")
         }
-        let p = unsafe { tpy_tuple_get_borrowed(self.raw_tuple as Ptr[UInt8], idx) }
+        let p = unsafe { tpy_tuple_get_borrowed(self.raw_tuple.as(Ptr[UInt8]), idx) }
         if p.is_null() {
             return Err("null argument at index " ++ idx.to_text())
         }
@@ -130,7 +130,7 @@ impl PyModuleBuilder {
         var next = self.methods
         next.push(PyMethodEntry {
                 name,
-                fn_addr = fn_ptr as Int,
+                fn_addr = fn_ptr.as(Int),
                 flags,
                 doc,
         })
@@ -199,9 +199,9 @@ impl PyModuleBuilder {
         let mod_doc = self.doc
         let mod_addr = ffi.with_text_cstr(mod_name, |np Ptr[UInt8], _n1 Int| {
                 ffi.with_text_cstr(mod_doc, |dp Ptr[UInt8], _n2 Int| {
-                        unsafe { tpy_module_create_from_table(np, dp, tbl) as Int }
+                        unsafe { tpy_module_create_from_table(np, dp, tbl).as(Int) }
                 })
         })
-        mod_addr as Ptr[UInt8]
+        mod_addr.as(Ptr[UInt8])
     }
 }

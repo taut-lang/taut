@@ -158,14 +158,14 @@ pure fn sample_algos_wasm_ir_json() Text {
 
 fn assert_wasm_magic(bs Bytes, label Text) {
     testing.assert_true(bs.len() >= 8, label ++ " len >= 8")
-    testing.assert_eq_int(bs.get(0) as Int, 0, label ++ " magic[0]")
-    testing.assert_eq_int(bs.get(1) as Int, 97, label ++ " magic[1] 'a'")
-    testing.assert_eq_int(bs.get(2) as Int, 115, label ++ " magic[2] 's'")
-    testing.assert_eq_int(bs.get(3) as Int, 109, label ++ " magic[3] 'm'")
-    testing.assert_eq_int(bs.get(4) as Int, 1, label ++ " version 1")
-    testing.assert_eq_int(bs.get(5) as Int, 0, label ++ " version[1]")
-    testing.assert_eq_int(bs.get(6) as Int, 0, label ++ " version[2]")
-    testing.assert_eq_int(bs.get(7) as Int, 0, label ++ " version[3]")
+    testing.assert_eq_int(bs.get(0).as(Int), 0, label ++ " magic[0]")
+    testing.assert_eq_int(bs.get(1).as(Int), 97, label ++ " magic[1] 'a'")
+    testing.assert_eq_int(bs.get(2).as(Int), 115, label ++ " magic[2] 's'")
+    testing.assert_eq_int(bs.get(3).as(Int), 109, label ++ " magic[3] 'm'")
+    testing.assert_eq_int(bs.get(4).as(Int), 1, label ++ " version 1")
+    testing.assert_eq_int(bs.get(5).as(Int), 0, label ++ " version[1]")
+    testing.assert_eq_int(bs.get(6).as(Int), 0, label ++ " version[2]")
+    testing.assert_eq_int(bs.get(7).as(Int), 0, label ++ " version[3]")
 }
 
 @test
@@ -191,9 +191,9 @@ fn test_leb128_and_ieee754_edge_values() {
     b624.push_u32_leb(624485)
     let r624 = b624.finish()
     testing.assert_eq_int(r624.len(), 3, "624485 ULEB len")
-    testing.assert_eq_int(r624.get(0) as Int, 229, "624485 byte 0")
-    testing.assert_eq_int(r624.get(1) as Int, 142, "624485 byte 1")
-    testing.assert_eq_int(r624.get(2) as Int, 38, "624485 byte 2")
+    testing.assert_eq_int(r624.get(0).as(Int), 229, "624485 byte 0")
+    testing.assert_eq_int(r624.get(1).as(Int), 142, "624485 byte 1")
+    testing.assert_eq_int(r624.get(2).as(Int), 38, "624485 byte 2")
 
     // 2. Signed LEB128 edge values including I32_MIN, I32_MAX, I64_MIN, I64_MAX
     let i64_min = wrapping { (-9223372036854775807) - 1 }
@@ -217,9 +217,9 @@ fn test_leb128_and_ieee754_edge_values() {
     bneg.push_s64_leb(-123456)
     let rneg = bneg.finish()
     testing.assert_eq_int(rneg.len(), 3, "-123456 SLEB len")
-    testing.assert_eq_int(rneg.get(0) as Int, 192, "-123456 byte 0")
-    testing.assert_eq_int(rneg.get(1) as Int, 187, "-123456 byte 1")
-    testing.assert_eq_int(rneg.get(2) as Int, 120, "-123456 byte 2")
+    testing.assert_eq_int(rneg.get(0).as(Int), 192, "-123456 byte 0")
+    testing.assert_eq_int(rneg.get(1).as(Int), 187, "-123456 byte 1")
+    testing.assert_eq_int(rneg.get(2).as(Int), 120, "-123456 byte 2")
 
     // 3. IEEE-754 f64 & f32 little-endian encoding
     // f32(1.0) = 0x3F800000 -> LE [0x00, 0x00, 0x80, 0x3F]
@@ -228,19 +228,19 @@ fn test_leb128_and_ieee754_edge_values() {
     bf32.push_f32_le(-2.5)
     let rf32 = bf32.finish()
     testing.assert_eq_int(rf32.len(), 8, "2x f32 len")
-    testing.assert_eq_int(rf32.get(2) as Int, 128, "f32(1.0) byte 2 == 0x80")
-    testing.assert_eq_int(rf32.get(3) as Int, 63, "f32(1.0) byte 3 == 0x3F")
+    testing.assert_eq_int(rf32.get(2).as(Int), 128, "f32(1.0) byte 2 == 0x80")
+    testing.assert_eq_int(rf32.get(3).as(Int), 63, "f32(1.0) byte 3 == 0x3F")
     // f32(-2.5) = 0xC0200000 -> LE [0x00, 0x00, 0x20, 0xC0]
-    testing.assert_eq_int(rf32.get(6) as Int, 32, "f32(-2.5) byte 2 == 0x20")
-    testing.assert_eq_int(rf32.get(7) as Int, 192, "f32(-2.5) byte 3 == 0xC0")
+    testing.assert_eq_int(rf32.get(6).as(Int), 32, "f32(-2.5) byte 2 == 0x20")
+    testing.assert_eq_int(rf32.get(7).as(Int), 192, "f32(-2.5) byte 3 == 0xC0")
 
     // f64(1.0) = 0x3FF0000000000000 -> byte 6 = 0xF0, byte 7 = 0x3F
     var bf64 = WasmBuf.new()
     bf64.push_f64_le(1.0)
     let rf64 = bf64.finish()
     testing.assert_eq_int(rf64.len(), 8, "f64 len")
-    testing.assert_eq_int(rf64.get(6) as Int, 240, "f64(1.0) byte 6 == 0xF0")
-    testing.assert_eq_int(rf64.get(7) as Int, 63, "f64(1.0) byte 7 == 0x3F")
+    testing.assert_eq_int(rf64.get(6).as(Int), 240, "f64(1.0) byte 6 == 0xF0")
+    testing.assert_eq_int(rf64.get(7).as(Int), 63, "f64(1.0) byte 7 == 0x3F")
 }
 
 @test

@@ -313,7 +313,7 @@ pub fn serve_main() Int {
                         }
                         let dec_ms = ai.now_ms() - t1
                         if dec_ms > 0.0 && g > 1 {
-                            last_tps = ((g - 1) as Float) * 1000.0 / dec_ms
+                            last_tps = ((g - 1).as(Float)) * 1000.0 / dec_ms
                         }
                         write_all(cfd, "data: [DONE]\n\n")
                         t0

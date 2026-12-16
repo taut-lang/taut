@@ -522,7 +522,8 @@ impl CheckerCtx {
                     && self.expr_smt_encodable(body)
             }
             ExprKind::Unary { expr: inner, .. } => self.expr_smt_encodable(inner),
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::MatchPred { scrutinee, .. } => self.expr_smt_encodable(scrutinee),
+            ExprKind::Cast { expr: inner, ty, .. } => {
                 let base = self.resolve_base_type(ty);
                 let supported = matches!(
                     &base,

@@ -53,6 +53,7 @@ impl LowerCtx {
                         span,
                      id: Default::default() }),
                     ty: named_ty("Int"),
+                    mode: taut_syntax::CastMode::Proved,
                 },
                 span,
              id: Default::default() };
@@ -60,6 +61,7 @@ impl LowerCtx {
                 kind: ExprKind::Cast {
                     expr: Box::new(lv),
                     ty: named_ty("Int"),
+                    mode: taut_syntax::CastMode::Proved,
                 },
                 span,
              id: Default::default() };
@@ -182,6 +184,7 @@ impl LowerCtx {
                     kind: ExprKind::Cast {
                         expr: Box::new(val_expr),
                         ty: dst_ty,
+                        mode: taut_syntax::CastMode::Proved,
                     },
                     span,
                     id: Default::default(),

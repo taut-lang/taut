@@ -12,7 +12,8 @@ pub(super) fn expr_contains_await(expr: &Expr) -> Option<Span> {
         | ExprKind::Field { target: e, .. }
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => expr_contains_await(e),
+        | ExprKind::GenericInst { expr: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. } => expr_contains_await(e),
         ExprKind::Binary { left, right, .. }
         | ExprKind::Index { target: left, index: right }
         | ExprKind::Range { start: left, end: right } => {
@@ -194,7 +195,13 @@ pub(super) fn consume_linear_expr<'a>(
             }
             false
         }
-        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+        ExprKind::Field { target, field } => {
+            // Comptime `.type` / `.type.*` does NOT evaluate or consume its operand at runtime (`D-76`).
+            if field == "type"
+                || matches!(&target.kind, ExprKind::Field { field: tf, .. } if tf == "type")
+            {
+                return false;
+            }
             if in_move_pos {
                 let lin_ty = (ctx.infer_ty_name)(expr, var_ty_names).or_else(|| {
                     lookup_let_record_rhs_ty(expr)
@@ -212,6 +219,42 @@ pub(super) fn consume_linear_expr<'a>(
                         span: expr.span,
                         notes: vec![
                             "destructure the enclosing record instead of moving a linear subfield via projection".into(),
+                        ],
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+            consume_linear_expr(
+                target,
+                ctx,
+                var_ty_names,
+                live,
+                consumed,
+                active_defers,
+                false,
+                loop_depth,
+                diags,
+            );
+            false
+        }
+        ExprKind::TupleIndex { target, .. } => {
+            if in_move_pos {
+                let lin_ty = (ctx.infer_ty_name)(expr, var_ty_names).or_else(|| {
+                    lookup_let_record_rhs_ty(expr)
+                        .and_then(|t| type_expr_to_linear_name(&t, ctx.linear_records))
+                });
+                if let Some(ty) = lin_ty
+                    && is_linear_ty_name(&ty, ctx.linear_records)
+                {
+                    diags.push(Diagnostic {
+                        code: "E0821".into(),
+                        message: format!(
+                            "cannot move/consume linear value of type `{}` out of a projected tuple field in `{}`",
+                            ty, ctx.fn_name
+                        ),
+                        span: expr.span,
+                        notes: vec![
+                            "destructure the enclosing tuple instead of moving a linear subfield via projection".into(),
                         ],
                         counterexample: BTreeMap::new(),
                     });
@@ -278,6 +321,13 @@ pub(super) fn consume_linear_expr<'a>(
             false
         }
         ExprKind::Call { callee, args } => {
+            // `x.type.offset_of(f)` evaluates at compile time and does NOT consume `x` (`D-76`).
+            if let ExprKind::Field { target, field } = &callee.kind
+                && field == "offset_of"
+                && matches!(&target.kind, ExprKind::Field { field: tf, .. } if tf == "type")
+            {
+                return false;
+            }
             let temp_base = active_defers.pending_temps.len();
             if let ExprKind::Field { target, .. } = &callee.kind {
                 let recv_borrows = (ctx.is_param_borrowing)(expr, 0, var_ty_names);
@@ -492,6 +542,46 @@ pub(super) fn consume_linear_expr<'a>(
                 );
             }
             active_defers.pending_temps.truncate(temp_base);
+            false
+        }
+        ExprKind::MatchPred { scrutinee, .. } => {
+            // `.match(Pat)` forbids bindings (`E0306`) and inspects tags/fields without consuming
+            // a local `@linear` place (while still rejecting leaked temporary `@linear` rvalues).
+            let is_place = matches!(
+                &scrutinee.kind,
+                ExprKind::Ident(_)
+                    | ExprKind::Field { .. }
+                    | ExprKind::TupleIndex { .. }
+                    | ExprKind::Index { .. }
+            );
+            consume_linear_expr(
+                scrutinee,
+                ctx,
+                var_ty_names,
+                live,
+                consumed,
+                active_defers,
+                false,
+                loop_depth,
+                diags,
+            );
+            if !is_place
+                && let Some(ty) = (ctx.infer_ty_name)(scrutinee, var_ty_names)
+                && is_linear_ty_name(&ty, ctx.linear_records)
+            {
+                diags.push(Diagnostic {
+                    code: "E0821".into(),
+                    message: format!(
+                        "temporary linear value of type `{}` in `.match(...)` in `{}` is dropped without being consumed",
+                        ty, ctx.fn_name
+                    ),
+                    span: scrutinee.span,
+                    notes: vec![
+                        "bind the `@linear` value to a local variable before inspecting it with `.match(...)`, then consume it".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            }
             false
         }
         ExprKind::Match { scrutinee, arms } => {

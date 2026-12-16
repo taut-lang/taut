@@ -461,6 +461,11 @@ fn compile_with_options_impl(
                     .as_ref()
                     .map(|m| m.hir.const_if_conds.clone())
                     .unwrap_or_default(),
+                comptime_type_props: opts
+                    .verified_mir
+                    .as_ref()
+                    .map(|m| m.hir.comptime_type_props.clone())
+                    .unwrap_or_default(),
                 unchecked_overflow: !opts.checked_overflow,
                 stack_promotable_vars: opts.stack_promotable_vars.clone(),
                 arena_verified_fns: std::collections::BTreeSet::new(),

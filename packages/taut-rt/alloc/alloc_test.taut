@@ -202,7 +202,7 @@ fn test_freeze_immortal_monotonic_and_def59_cstruct() {
 @test
 fn test_multithreaded_concurrent_slab_and_rc_stress() {
     let res_buf = os_aligned_alloc_zero(32, 64)
-    let entry = unsafe { c_fn_ptr(mt_alloc_stress_worker) as Int }
+    let entry = unsafe { c_fn_ptr(mt_alloc_stress_worker).as(Int) }
     let t0 = os_worker_spawn(entry, res_buf)
     let t1 = os_worker_spawn(entry, vm_ptr_add(res_buf, 8))
     let t2 = os_worker_spawn(entry, vm_ptr_add(res_buf, 16))
