@@ -1281,7 +1281,7 @@ impl CheckerCtx {
                 smt_premises,
                 var_types,
             );
-            let actual_ty = self.infer_expr_type_expected(&a.value, Some(&expected), var_types);
+            let actual_ty = self.infer_enum_payload_arg_type(&a.value, &expected, var_types);
             if !self.is_reported_dot_variant_expr(&a.value)
                 && !self.types_compatible(&expected, &actual_ty)
             {

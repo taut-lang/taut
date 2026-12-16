@@ -126,6 +126,22 @@ impl CheckerCtx {
     // 1. Target-Typed Enum Variant Shorthand (`.Variant`)
     // -------------------------------------------------------------------------
 
+    /// Infers an enum variant payload argument's type without implicitly coercing untyped
+    /// numeric literals (`Payload.Value(7)` for `Int8` MUST still fail with `E0205`), while
+    /// preserving expected-type resolution for `.Variant` shorthands.
+    pub(super) fn infer_enum_payload_arg_type(
+        &self,
+        expr: &Expr,
+        expected: &TypeExpr,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> TypeExpr {
+        if Self::is_dot_variant_expr(expr) {
+            self.infer_expr_type_expected(expr, Some(expected), var_types)
+        } else {
+            self.infer_expr_type(expr, var_types)
+        }
+    }
+
     pub(super) fn is_dot_variant_expr(expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Ident(s) => s.starts_with('.'),
@@ -569,7 +585,7 @@ impl CheckerCtx {
                                 s_vt,
                             );
                             let actual =
-                                self.infer_expr_type_expected(&a.value, Some(pty), s_vt);
+                                self.infer_enum_payload_arg_type(&a.value, pty, s_vt);
                             if !self.is_reported_dot_variant_expr(&a.value)
                                 && !self.types_compatible(pty, &actual)
                             {
@@ -1098,7 +1114,7 @@ impl CheckerCtx {
                     var_types,
                 );
                 let actual_ty =
-                    self.infer_expr_type_expected(fval, Some(&expected_fty), var_types);
+                    self.infer_enum_payload_arg_type(fval, &expected_fty, var_types);
                 if !self.is_reported_dot_variant_expr(fval)
                     && !self.types_compatible(&expected_fty, &actual_ty)
                 {
