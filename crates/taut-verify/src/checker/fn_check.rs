@@ -1191,7 +1191,7 @@ impl CheckerCtx {
             let summary_target: Option<(Expr, bool)> = if !saw_return {
                 alpha_body.tail.as_deref().map(|t| (t.clone(), false))
             } else {
-                normalize_guard_returns_to_expr(&f_canon).map(|e| (e, true))
+                normalize_guard_returns_to_expr(&f_canon, &alpha_body).map(|e| (e, true))
             };
             if let Some((sum_expr, use_pre_body)) = summary_target {
                 let (sum_env, sum_vars, sum_prems) = if use_pre_body {
@@ -1256,15 +1256,22 @@ impl CheckerCtx {
                     }
                 }
 
-                let rel_ens = self.infer_pure_relational_and_length_ensures(
-                    f,
-                    &f_canon,
-                    &sum_expr,
-                    sum_env,
-                    sum_vars,
-                    sum_prems,
-                    inferred_interval.map(|(lo, _)| lo),
-                );
+                // Skip parameter-referencing relational/length summary inference when `canon_map`
+                // renamed colliding parameter identifiers (e.g. `__len__xs` -> `__up_0`), preventing
+                // un-canonicalized parameter names from aliasing internal verifier symbols.
+                let rel_ens = if canon_map.is_empty() {
+                    self.infer_pure_relational_and_length_ensures(
+                        f,
+                        &f_canon,
+                        &sum_expr,
+                        sum_env,
+                        sum_vars,
+                        sum_prems,
+                        inferred_interval.map(|(lo, _)| lo),
+                    )
+                } else {
+                    Vec::new()
+                };
                 inferred_ens.extend(rel_ens);
 
                 if !inferred_ens.is_empty() {

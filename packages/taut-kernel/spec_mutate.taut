@@ -367,6 +367,32 @@ record FnBodySpan {
     where body_start >= 0 && body_end >= body_start && body_start_line >= 1
 }
 
+/// Returns `true` if the token immediately following a balanced `{ ... }` block inside a
+/// function header continues a contract clause (e.g., `else`, `requires`, `ensures`, infix op,
+/// or another `{` opening the actual function body).
+pure fn is_contract_brace_continuation(src Text, after_blk Int) Bool {
+    let n = src.len()
+    let (q, _) = skip_ws_and_comments(src, after_blk)
+    if q < 0 || q >= n {
+        return false
+    }
+    let b = src.byte_at(q)
+    // Next `{` (actual function body) or infix/postfix operator continuing a contract expr
+    if b == 123 || b == 38 || b == 124 || b == 61 || b == 33 || b == 60 || b == 62
+        || b == 43 || b == 45 || b == 42 || b == 47 || b == 37 || b == 46 || b == 41
+        || b == 93 || b == 44
+    {
+        return true
+    }
+    if is_ident_start(b) {
+        let we = read_word_end(src, q)
+        let w = safe_slice(src, q, we)
+        return w == "else" || w == "requires" || w == "ensures" || w == "decreases"
+            || w == "where" || w == "modifies" || w == "as" || w == "in"
+    }
+    false
+}
+
 pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
     var out List[FnBodySpan] = []
     let n = src.len()
@@ -449,9 +475,13 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                 let (after_params, pnl) = skip_balanced(src, q, 40, 41)
                 cur_line = sum2_capped(cur_line, pnl)
 
-                // Scan header between `)` and `{` for return type & `ensures`
+                // Scan header between `)` and the top-level function body `{` for return type & `ensures`.
+                // Skips balanced `{ ... }` belonging to contract expressions (`if c { a } else { b }`,
+                // `match x { ... }`, `forall i Int { ... }`, `exists`, record literals).
                 var h = after_params
                 var has_ensures = false
+                var in_clause = false
+                var prev_hdr_word = ""
                 var ret_is_int = false
                 var ret_is_bool = false
                 var saw_ret_word = false
@@ -468,23 +498,40 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                         cur_line = step_inc(cur_line)
                         h = step_inc(h)
                     } else if hc == 123 {
+                        let (after_blk, blk_nls) = skip_balanced(src, h, 123, 125)
+                        if in_clause
+                            && (is_contract_brace_continuation(src, after_blk)
+                                || prev_hdr_word == "else"
+                                || prev_hdr_word == "match")
+                        {
+                            cur_line = sum2_capped(cur_line, blk_nls)
+                            h = after_blk
+                            prev_hdr_word = ""
+                            continue
+                        }
                         found_brace = h
                         break
                     } else if hc == 40 {
                         let (nh2, bnl) = skip_balanced(src, h, 40, 41)
                         cur_line = sum2_capped(cur_line, bnl)
                         h = nh2
+                        prev_hdr_word = ""
                     } else if hc == 91 {
                         let (nh2, bnl) = skip_balanced(src, h, 91, 93)
                         cur_line = sum2_capped(cur_line, bnl)
                         h = nh2
+                        prev_hdr_word = ""
                     } else if is_ident_start(hc) {
                         let hw_end = read_word_end(src, h)
                         let hw = safe_slice(src, h, hw_end)
                         if hw == "ensures" {
                             has_ensures = true
+                            in_clause = true
                             saw_ret_word = true
-                        } else if hw == "requires" || hw == "decreases" || hw == "where" || hw == "modifies" || hw == "io" {
+                        } else if hw == "requires" || hw == "decreases" || hw == "where" || hw == "modifies" {
+                            in_clause = true
+                            saw_ret_word = true
+                        } else if hw == "io" {
                             saw_ret_word = true
                         } else if hw == "fn" || hw == "pub" || hw == "record" || hw == "enum" || hw == "interface" {
                             // Body-less signature (interface method) — abort header scan
@@ -497,8 +544,12 @@ pure fn find_ensures_fn_bodies(src Text) List[FnBodySpan] {
                                 ret_is_bool = true
                             }
                         }
+                        prev_hdr_word = hw
                         h = hw_end
                     } else {
+                        if !is_ws(hc) {
+                            prev_hdr_word = ""
+                        }
                         h = step_inc(h)
                     }
                 }

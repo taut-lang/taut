@@ -288,8 +288,100 @@ pub(super) fn group_phase1_pure_fns_into_waves<'a>(
     (waves, cyclic_seq)
 }
 
+fn block_has_escaping_control_flow(blk: &Block) -> bool {
+    for s in &blk.stmts {
+        let escapes = match s {
+            Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
+            Stmt::Let { value, .. }
+            | Stmt::LetTuple { value, .. }
+            | Stmt::LetRecord { value, .. }
+            | Stmt::Expr { expr: value, .. } => expr_has_escaping_control_flow(value),
+            Stmt::Assign { target, value, .. } => {
+                expr_has_escaping_control_flow(target) || expr_has_escaping_control_flow(value)
+            }
+            Stmt::While { cond, body, .. } => {
+                expr_has_escaping_control_flow(cond) || block_has_escaping_control_flow(body)
+            }
+            Stmt::For { iter, body, .. } => {
+                expr_has_escaping_control_flow(iter) || block_has_escaping_control_flow(body)
+            }
+            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
+                block_has_escaping_control_flow(body)
+            }
+            _ => false,
+        };
+        if escapes {
+            return true;
+        }
+    }
+    blk.tail
+        .as_deref()
+        .is_some_and(expr_has_escaping_control_flow)
+}
+
+fn expr_has_escaping_control_flow(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Try(_) => true,
+        ExprKind::Block(b)
+        | ExprKind::Unsafe(b)
+        | ExprKind::Wrapping(b)
+        | ExprKind::Comptime(b) => block_has_escaping_control_flow(b),
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            expr_has_escaping_control_flow(cond)
+                || block_has_escaping_control_flow(then_block)
+                || else_branch
+                    .as_deref()
+                    .is_some_and(expr_has_escaping_control_flow)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            expr_has_escaping_control_flow(scrutinee)
+                || arms.iter().any(|a| {
+                    a.guard
+                        .as_ref()
+                        .is_some_and(expr_has_escaping_control_flow)
+                        || expr_has_escaping_control_flow(&a.body)
+                })
+        }
+        ExprKind::Binary { left, right, .. }
+        | ExprKind::Range {
+            start: left,
+            end: right,
+        }
+        | ExprKind::Index {
+            target: left,
+            index: right,
+        } => expr_has_escaping_control_flow(left) || expr_has_escaping_control_flow(right),
+        ExprKind::Unary { expr: i, .. }
+        | ExprKind::Cast { expr: i, .. }
+        | ExprKind::TryCast { expr: i, .. }
+        | ExprKind::Await(i)
+        | ExprKind::Field { target: i, .. }
+        | ExprKind::TupleIndex { target: i, .. }
+        | ExprKind::GenericInst { expr: i, .. } => expr_has_escaping_control_flow(i),
+        ExprKind::Call { callee, args } => {
+            expr_has_escaping_control_flow(callee)
+                || args.iter().any(|a| expr_has_escaping_control_flow(&a.value))
+        }
+        ExprKind::Tuple(es) | ExprKind::List(es) => {
+            es.iter().any(expr_has_escaping_control_flow)
+        }
+        ExprKind::RecordLit { fields, .. } => {
+            fields.iter().any(|(_, v)| expr_has_escaping_control_flow(v))
+        }
+        ExprKind::Lambda { .. } => false,
+        _ => false,
+    }
+}
+
 pub(super) fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
     let tail = f.body.tail.as_ref()?;
+    if expr_has_escaping_control_flow(tail) {
+        return None;
+    }
     let param_names: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     let mut param_nc = non_callable_idents_from_fn_decl(f);
     let mut env_map: BTreeMap<String, Expr> = BTreeMap::new();
@@ -302,7 +394,10 @@ pub(super) fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
                 value,
                 ..
             } => {
-                if param_names.contains(name.as_str()) || env_map.contains_key(name) {
+                if param_names.contains(name.as_str())
+                    || env_map.contains_key(name)
+                    || expr_has_escaping_control_flow(value)
+                {
                     return None;
                 }
                 let inlined_val = if env_map.is_empty() {
@@ -330,12 +425,13 @@ pub(super) fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
     }
 }
 
-/// Normalizes a pure helper body containing simple immutable `let` bindings and early-`return`
-/// guards (`if cond { return a } ... tail`) into a pure nested `ExprKind::If` expression so
-/// Phase-1 pure post-summary inference handles early-return helpers soundly against entry state.
-pub(super) fn normalize_guard_returns_to_expr(f: &FnDecl) -> Option<Expr> {
-    let param_names: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
-    let param_nc = non_callable_idents_from_fn_decl(f);
+/// Normalizes an alpha-renamed pure helper body containing simple immutable `let` bindings
+/// (free of nested escaping control flow) and early-`return` guards (`if cond { return a } ... tail`)
+/// into a pure nested `ExprKind::If` expression so Phase-1 pure post-summary inference handles
+/// early-return helpers soundly against canonicalized entry state.
+pub(super) fn normalize_guard_returns_to_expr(f_canon: &FnDecl, alpha_body: &Block) -> Option<Expr> {
+    let param_names: BTreeSet<&str> = f_canon.params.iter().map(|p| p.name.as_str()).collect();
+    let param_nc = non_callable_idents_from_fn_decl(f_canon);
 
     fn subst_if_needed(
         e: &Expr,
@@ -366,6 +462,9 @@ pub(super) fn normalize_guard_returns_to_expr(f: &FnDecl) -> Option<Expr> {
         else {
             return None;
         };
+        if expr_has_escaping_control_flow(rv) {
+            return None;
+        }
         norm_slice(init, Some(rv), param_names, env_map, nc, depth + 1)
     }
 
@@ -381,12 +480,21 @@ pub(super) fn normalize_guard_returns_to_expr(f: &FnDecl) -> Option<Expr> {
             return None;
         }
         let Some((first, rest)) = stmts.split_first() else {
-            return tail.map(|t| subst_if_needed(t, env_map, nc));
+            let t = tail?;
+            if expr_has_escaping_control_flow(t) {
+                return None;
+            }
+            return Some(subst_if_needed(t, env_map, nc));
         };
         match first {
             Stmt::Return {
                 value: Some(v), ..
-            } => Some(subst_if_needed(v, env_map, nc)),
+            } => {
+                if expr_has_escaping_control_flow(v) {
+                    return None;
+                }
+                Some(subst_if_needed(v, env_map, nc))
+            }
             Stmt::Let {
                 name,
                 ty,
@@ -394,7 +502,12 @@ pub(super) fn normalize_guard_returns_to_expr(f: &FnDecl) -> Option<Expr> {
                 value,
                 ..
             } => {
-                if param_names.contains(name.as_str()) || env_map.contains_key(name) {
+                // Fail closed if the `let` initializer contains nested escaping control flow
+                // (`return`/`break`/`continue`/`?`), e.g. `let y = if flag { return 0 } else { 1 }`.
+                if param_names.contains(name.as_str())
+                    || env_map.contains_key(name)
+                    || expr_has_escaping_control_flow(value)
+                {
                     return None;
                 }
                 let inlined_val = subst_if_needed(value, env_map, nc);
@@ -425,6 +538,9 @@ pub(super) fn normalize_guard_returns_to_expr(f: &FnDecl) -> Option<Expr> {
                     },
                 ..
             } => {
+                if expr_has_escaping_control_flow(cond) {
+                    return None;
+                }
                 let then_val =
                     norm_returning_branch(then_block, param_names, env_map, nc, depth + 1)?;
                 let else_val = norm_slice(rest, tail, param_names, env_map, nc, depth + 1)?;
@@ -447,8 +563,8 @@ pub(super) fn normalize_guard_returns_to_expr(f: &FnDecl) -> Option<Expr> {
     }
 
     norm_slice(
-        &f.body.stmts,
-        f.body.tail.as_deref(),
+        &alpha_body.stmts,
+        alpha_body.tail.as_deref(),
         &param_names,
         &BTreeMap::new(),
         &param_nc,
@@ -575,6 +691,35 @@ fn mk_len_call_expr(target: Expr, sp: Span) -> Expr {
 }
 
 impl CheckerCtx {
+    /// Strictly verifies that `target` resolves to the built-in `List` or `Bytes` type constructor
+    /// (and is NOT a user record/enum/alias/const/param/local of the same or different name).
+    fn is_builtin_seq_ctor_receiver(&self, target: &Expr, expected: &str, f: &FnDecl) -> bool {
+        let base_expr = match &target.kind {
+            ExprKind::GenericInst { expr, .. } if expected == "List" => expr.as_ref(),
+            _ => target,
+        };
+        let ExprKind::Ident(tname) = &base_expr.kind else {
+            return false;
+        };
+        if tname != expected {
+            return false;
+        }
+        if f.params.iter().any(|p| p.name == expected)
+            || self.defs.records.contains_key(expected)
+            || self.defs.enums.contains_key(expected)
+            || self.defs.type_aliases.contains_key(expected)
+            || self.defs.consts.contains_key(expected)
+        {
+            return false;
+        }
+        !f.body.stmts.iter().any(|s| match s {
+            Stmt::Let { name, .. } => name == expected,
+            Stmt::LetTuple { names, .. } => names.iter().any(|n| n == expected),
+            Stmt::LetRecord { fields, .. } => fields.iter().any(|(_, b, _)| b == expected),
+            _ => false,
+        })
+    }
+
     /// Silently verifies a candidate `ensures` predicate via L0 + Z3 SMT without emitting
     /// any diagnostics or inflating proof records (100% sound-by-construction filter).
     pub(super) fn verify_candidate_ensures_silent(
@@ -928,12 +1073,21 @@ impl CheckerCtx {
                     });
                 }
                 ExprKind::Call { callee, args } => {
-                    // `List.filled(n, v)` / `list_filled(n, v)` where `n` is an affine param expr
-                    let is_filled = (matches!(&callee.kind, ExprKind::Ident(c) if c == "list_filled")
-                        && args.len() == 2)
-                        || (matches!(&callee.kind, ExprKind::Field { field, .. } if field == "filled")
-                            && args.len() == 2);
-                    if is_filled && is_pure_param_affine_expr(&args[0].value, &int_params, &seq_params, 0) {
+                    // Strictly built-in `List.filled(n, v)` / `List[T].filled(n, v)` / `list_filled(n, v)`
+                    let is_builtin_list_filled = args.len() == 2
+                        && args.iter().all(|a| a.name.is_none())
+                        && match &callee.kind {
+                            ExprKind::Ident(c) if c == "list_filled" => {
+                                !self.defs.all_fns.contains_key("list_filled")
+                            }
+                            ExprKind::Field { target, field } if field == "filled" => {
+                                self.is_builtin_seq_ctor_receiver(target, "List", f)
+                            }
+                            _ => false,
+                        };
+                    if is_builtin_list_filled
+                        && is_pure_param_affine_expr(&args[0].value, &int_params, &seq_params, 0)
+                    {
                         out.push(Expr {
                             kind: ExprKind::Binary {
                                 op: BinOp::Eq,
@@ -1034,11 +1188,25 @@ impl CheckerCtx {
                     });
                 }
                 ExprKind::Call { callee, args } if ret_name == "Bytes" => {
-                    let is_filled = (matches!(&callee.kind, ExprKind::Ident(c) if c == "bytes_filled" || c == "bytes_zeroed")
-                        && !args.is_empty())
-                        || (matches!(&callee.kind, ExprKind::Field { field, .. } if field == "filled" || field == "zeroed")
-                            && !args.is_empty());
-                    if is_filled && is_pure_param_affine_expr(&args[0].value, &int_params, &seq_params, 0) {
+                    let is_builtin_bytes_sized = args.iter().all(|a| a.name.is_none())
+                        && match &callee.kind {
+                            ExprKind::Ident(c) if c == "bytes_filled" && args.len() == 2 => {
+                                !self.defs.all_fns.contains_key("bytes_filled")
+                            }
+                            ExprKind::Ident(c) if c == "bytes_zeroed" && args.len() == 1 => {
+                                !self.defs.all_fns.contains_key("bytes_zeroed")
+                            }
+                            ExprKind::Field { target, field }
+                                if (field == "filled" && args.len() == 2)
+                                    || (field == "zeroed" && args.len() == 1) =>
+                            {
+                                self.is_builtin_seq_ctor_receiver(target, "Bytes", f)
+                            }
+                            _ => false,
+                        };
+                    if is_builtin_bytes_sized
+                        && is_pure_param_affine_expr(&args[0].value, &int_params, &seq_params, 0)
+                    {
                         out.push(Expr {
                             kind: ExprKind::Binary {
                                 op: BinOp::Eq,

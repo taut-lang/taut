@@ -596,3 +596,120 @@ pub pure fn unguarded_div(a Int, b Int) Int {
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let _ = BTreeMap::<String, String>::new();
 }
+
+// =========================================================================
+// 7. R1 Review Soundness Regression Guards (P0 + P1 Fail-Closed Negative Tests)
+// =========================================================================
+
+#[test]
+fn r1_soundness_guards_early_return_escaping_let_receiver_and_param_collision() {
+    // 1. P0: `let` initializer containing nested early `return 0` MUST NOT normalize to `[1, 1]`!
+    let esc_let_src = r#"
+fn escaping_let(flag Bool) Int {
+    let y = if flag { return 0 } else { 1 }
+    return y
+}
+
+pub fn div_by_escaping_let(flag Bool) Int {
+    100 / escaping_let(flag)
+}
+"#;
+    let esc_rep = check_src(esc_let_src);
+    assert!(
+        !esc_rep.ok && esc_rep.diagnostics.iter().any(|d| d.code == "E0430"),
+        "escaping `return 0` inside `let` initializer must not falsely prove NonZero: {:?}",
+        esc_rep.diagnostics
+    );
+
+    // 2. P0: user `Factory.filled(n, 0)` returning `[]` MUST NOT infer `len(result) == n`!
+    let factory_src = r#"
+pub record Factory {
+    pub tag Int
+}
+
+impl Factory {
+    pub pure fn filled(n Int, v Int) List[Int] {
+        let empty List[Int] = []
+        empty
+    }
+}
+
+fn make_via_factory(n Int) List[Int] {
+    Factory.filled(n, 0)
+}
+
+pub fn check_factory_len(n Int) Int
+    requires n > 0
+    ensures result == n
+{
+    let xs = make_via_factory(n)
+    len(xs)
+}
+"#;
+    let fac_rep = check_src(factory_src);
+    assert!(
+        !fac_rep.ok && fac_rep.diagnostics.iter().any(|d| d.code == "V1004"),
+        "user `Factory.filled(n, 0)` must NOT falsely infer `len(result) == n`: {:?}",
+        fac_rep.diagnostics
+    );
+
+    // 3. P0: parameter named `__len__xs` colliding with `xs List[Int]` internal length symbol
+    //    MUST NOT infer `result >= 0` from `len(xs) >= 0`!
+    let collide_src = r#"
+fn collide_param(xs List[Int], __len__xs Int) Int {
+    if __len__xs > 10 {
+        return __len__xs
+    }
+    __len__xs
+}
+
+pub fn call_collide(xs List[Int], k Int) Int
+    ensures result >= 0
+{
+    collide_param(xs, k)
+}
+"#;
+    let col_rep = check_src(collide_src);
+    assert!(
+        !col_rep.ok && col_rep.diagnostics.iter().any(|d| d.code == "V1004"),
+        "colliding `__len__xs` integer param must NOT alias `len(xs) >= 0`: {:?}",
+        col_rep.diagnostics
+    );
+}
+
+#[test]
+fn r1_autoharness_fails_closed_when_private_helper_contract_fails() {
+    // 4. P1: public caller relying on a broken private helper MUST NOT be marked `[PROVED_CLEAN]`!
+    let src = r#"
+fn broken_helper() Int
+    ensures result > 0
+{
+    0
+}
+
+pub fn pub_caller() Int {
+    let d = broken_helper()
+    100 / d
+}
+"#;
+    let prog = parse(src).expect("parse");
+    let ah = run_autoharness(
+        &prog,
+        &AutoharnessOptions {
+            target: "broken_dep.taut".into(),
+            include_std: false,
+            include_tests: false,
+        },
+    );
+    assert!(!ah.program_verified_ok, "program verification must fail on broken_helper");
+    assert_eq!(ah.proved_clean, 0, "pub_caller must NOT be certified proved_clean");
+    assert_eq!(ah.with_unverified_deps, 1, "pub_caller should be flagged unverified_dep");
+    let caller = ah.functions.iter().find(|f| f.fn_name == "pub_caller").unwrap();
+    assert!(!caller.proved_clean && caller.unverified_dep);
+    let table = ah.render_table();
+    assert!(
+        table.contains("[UNVERIFIED_DEP]") && !table.contains("[PROVED_CLEAN]"),
+        "table must fail closed with [UNVERIFIED_DEP]:\n{}",
+        table
+    );
+}

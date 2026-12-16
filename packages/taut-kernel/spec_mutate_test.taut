@@ -181,3 +181,32 @@ fn test_trust_report_aggregator_gold_vs_warning_and_d53_separation() {
         Err(e) => testing.assert_true(e.code == InvalidFormat, "expected InvalidFormat")
     }
 }
+
+@test
+fn test_spec_mutator_skips_braces_inside_ensures_if_else_contract() {
+    // Line 1: pub pure fn clamp_pos(x Int) Int
+    // Line 2:     ensures if x > 0 { result > 0 } else { result == 0 }
+    // Line 3: {
+    // Line 4:     if x > 0 { x } else { 0 }
+    // Line 5: }
+    let src = "pub pure fn clamp_pos(x Int) Int\n"
+        ++ "    ensures if x > 0 { result > 0 } else { result == 0 }\n"
+        ++ "{\n"
+        ++ "    if x > 0 { x } else { 0 }\n"
+        ++ "}\n"
+
+    let muts = SpecMutator.new().generate("braced_spec.taut", src)
+    testing.assert_true(muts.len() >= 3, "should mutate body of clamp_pos")
+    var i = 0
+    while i < muts.len() {
+        let m = muts[i]
+        testing.assert_true(m.fn_name == "clamp_pos", "expected clamp_pos")
+        // Line 2 is the `ensures if ... { ... } else { ... }` contract — MUST NEVER be mutated!
+        testing.assert_true(m.line.raw() >= 4, "mutants must target body line >= 4, never ensures line 2")
+        testing.assert_true(
+            m.mutated_source.contains("ensures if x > 0 { result > 0 } else { result == 0 }"),
+            "ensures contract must remain completely untouched"
+        )
+        i = step_inc(i)
+    }
+}

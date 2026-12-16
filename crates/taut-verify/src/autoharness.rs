@@ -42,6 +42,8 @@ pub struct AutoharnessFnResult {
     pub file: String,
     pub line: usize,
     pub proved_clean: bool,
+    #[serde(default)]
+    pub unverified_dep: bool,
     pub residual_traps: Vec<AutoharnessTrapFinding>,
     pub errors: Vec<String>,
 }
@@ -51,9 +53,13 @@ pub struct AutoharnessReport {
     pub format: String,
     pub schema_version: u32,
     pub target: String,
+    #[serde(default)]
+    pub program_verified_ok: bool,
     pub total_harnesses: usize,
     pub proved_clean: usize,
     pub with_residual_traps: usize,
+    #[serde(default)]
+    pub with_unverified_deps: usize,
     pub functions: Vec<AutoharnessFnResult>,
 }
 
@@ -469,6 +475,11 @@ pub fn run_autoharness(prog: &Program, opts: &AutoharnessOptions) -> Autoharness
     let mut fn_results = Vec::with_capacity(targets.len());
     let mut proved_clean_count = 0usize;
     let mut with_residual_count = 0usize;
+    let mut with_unverified_deps_count = 0usize;
+    let program_has_errors = !report.ok;
+    let first_program_error = report.diagnostics.iter().find(|d| d.code != "E0622").map(|d| {
+        format!("[{}] line {}: {}", d.code, d.span.line, d.message)
+    });
 
     for (fn_name, file, line, fid, f_start, f_end, fdecl) in targets {
         let mut findings = Vec::new();
@@ -522,9 +533,24 @@ pub fn run_autoharness(prog: &Program, opts: &AutoharnessOptions) -> Autoharness
             }
         }
 
-        let clean = findings.is_empty() && errs.is_empty();
+        // Fail-Closed Soundness: NEVER certify `[PROVED_CLEAN]` if overall program verification
+        // failed (e.g. a private helper's `ensures` failed, making callers' assumptions unsound!).
+        let unverified_dep = findings.is_empty() && errs.is_empty() && program_has_errors;
+        if unverified_dep {
+            let detail = first_program_error
+                .as_deref()
+                .unwrap_or("program verification failed");
+            errs.push(format!(
+                "unverified dependency/program error prevents certifying `proved_clean` (fail-closed): {}",
+                detail
+            ));
+        }
+
+        let clean = findings.is_empty() && errs.is_empty() && !program_has_errors;
         if clean {
             proved_clean_count += 1;
+        } else if unverified_dep {
+            with_unverified_deps_count += 1;
         } else {
             with_residual_count += 1;
         }
@@ -533,6 +559,7 @@ pub fn run_autoharness(prog: &Program, opts: &AutoharnessOptions) -> Autoharness
             file,
             line,
             proved_clean: clean,
+            unverified_dep,
             residual_traps: findings,
             errors: errs,
         });
@@ -542,9 +569,11 @@ pub fn run_autoharness(prog: &Program, opts: &AutoharnessOptions) -> Autoharness
         format: AUTOHARNESS_FORMAT.to_string(),
         schema_version: 1,
         target: opts.target.clone(),
+        program_verified_ok: report.ok,
         total_harnesses: fn_results.len(),
         proved_clean: proved_clean_count,
         with_residual_traps: with_residual_count,
+        with_unverified_deps: with_unverified_deps_count,
         functions: fn_results,
     }
 }
@@ -556,10 +585,20 @@ impl AutoharnessReport {
             "=== S5 Autoharness Verification Summary (`--autoharness`) — {} ===\n",
             self.target
         ));
-        out.push_str(&format!(
-            "Harnesses: {} total | proved_clean: {} | residual_traps: {}\n",
-            self.total_harnesses, self.proved_clean, self.with_residual_traps
-        ));
+        if self.with_unverified_deps > 0 {
+            out.push_str(&format!(
+                "Harnesses: {} total | proved_clean: {} | residual_traps: {} | unverified_dep: {}\n",
+                self.total_harnesses,
+                self.proved_clean,
+                self.with_residual_traps,
+                self.with_unverified_deps
+            ));
+        } else {
+            out.push_str(&format!(
+                "Harnesses: {} total | proved_clean: {} | residual_traps: {}\n",
+                self.total_harnesses, self.proved_clean, self.with_residual_traps
+            ));
+        }
         if self.functions.is_empty() {
             out.push_str("  (no concrete `pub fn` harnesses found)\n");
             return out;
@@ -570,6 +609,14 @@ impl AutoharnessReport {
                     "  [PROVED_CLEAN]    {:<32} ({}:{})  0 residual traps\n",
                     f.fn_name, f.file, f.line
                 ));
+            } else if f.unverified_dep {
+                out.push_str(&format!(
+                    "  [UNVERIFIED_DEP]  {:<32} ({}:{})  blocked by unverified program/callee error(s)\n",
+                    f.fn_name, f.file, f.line
+                ));
+                for e in &f.errors {
+                    out.push_str(&format!("      {}\n", e));
+                }
             } else {
                 out.push_str(&format!(
                     "  [RESIDUAL_TRAPS]  {:<32} ({}:{})  {} trap(s), {} error(s)\n",
