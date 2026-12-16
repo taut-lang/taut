@@ -775,11 +775,11 @@ impl ReceiptAuditor {
         }
         let c = acc.cmp(rhs)
         let ok = if cmp == "le" { c <= 0 }
-            else if cmp == "lt" { c < 0 }
-            else if cmp == "eq" { c == 0 }
-            else if cmp == "ge" { c >= 0 }
-            else if cmp == "gt" { c > 0 }
-            else { false }
+        else if cmp == "lt" { c < 0 }
+        else if cmp == "eq" { c == 0 }
+        else if cmp == "ge" { c >= 0 }
+        else if cmp == "gt" { c > 0 }
+        else { false }
         if !ok {
             return CheckResult.rejected(RhsNonNegative, "LinearCombination failed comparison")
         }

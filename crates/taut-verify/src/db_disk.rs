@@ -423,7 +423,7 @@ fn prune_stale_cache_versions(cache_dir: &std::path::Path, prefix: &str, keep_di
         let path = ent.path();
         if path.is_dir() {
             let _ = std::fs::remove_dir_all(&path);
-        } else if s.ends_with(".json") {
+        } else if s.ends_with(".json") || s.ends_with(".bin") {
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -435,7 +435,7 @@ fn trim_shard_dir(shard_dir: &std::path::Path, max_entries: usize) {
         .flatten()
         .filter_map(|e| {
             let p = e.path();
-            if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            if !matches!(p.extension().and_then(|x| x.to_str()), Some("bin" | "json")) {
                 return None;
             }
             let mtime = e

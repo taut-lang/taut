@@ -36,7 +36,7 @@ fn iter1_cache_warmup_std_and_profile_compile_e2e() {
         );
     }
 
-    // 2. `taut cache warmup-std time ffi --dir <iso_cache>` pre-populates `std_*.json` proof cache
+    // 2. `taut cache warmup-std time ffi --dir <iso_cache>` pre-populates `std_*.{bin,json}` proof cache
     let warm = Command::new(taut_bin)
         .current_dir(repo_root)
         .args([
@@ -60,7 +60,7 @@ fn iter1_cache_warmup_std_and_profile_compile_e2e() {
     let std_cached_count = walk_std_json_count(&fn_cache_dir);
     assert!(
         std_cached_count > 0,
-        "expected warmed std_*.json entries under `{}`, got 0 (stdout={})",
+        "expected warmed std_*.{{bin,json}} entries under `{}`, got 0 (stdout={})",
         fn_cache_dir.display(),
         warm_out
     );
@@ -157,11 +157,9 @@ fn walk_std_json_count(dir: &std::path::Path) -> usize {
             let p = ent.path();
             if p.is_dir() {
                 n += walk_std_json_count(&p);
-            } else if p
-                .file_name()
-                .and_then(|s| s.to_str())
-                .is_some_and(|s| s.starts_with("std_") && s.ends_with(".json"))
-            {
+            } else if p.file_name().and_then(|s| s.to_str()).is_some_and(|s| {
+                s.starts_with("std_") && (s.ends_with(".bin") || s.ends_with(".json"))
+            }) {
                 n += 1;
             }
         }

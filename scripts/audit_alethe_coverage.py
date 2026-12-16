@@ -443,9 +443,19 @@ def main() -> int:
                     file=sys.stderr,
                 )
                 return 1
-            if empty_cl < min_required:
+            if refuted_cl < min_required:
                 print(
-                    f"FAIL: cvc5 corpus Alethe empty-clause `(cl)` derivation fell below 85% threshold ({empty_cl}/{exported})",
+                    f"FAIL: cvc5 corpus Alethe refutation derivation fell below 85% threshold ({refuted_cl}/{len(corpus_smt_files)})",
+                    file=sys.stderr,
+                )
+                return 1
+            # As L0Fast/S3 discharges more easy QF_LIA VCs directly via zero-solver kernel rules
+            # (`corpus_l0_kernel_steps`), remaining L1 `.smt2` VCs contain a higher share of Alethe 2.0
+            # `(cl false)` refutations; keep a strict >=75% `(cl)` floor over exported Alethe proofs.
+            min_empty_cl = max(1, int(exported * 0.75))
+            if empty_cl < min_empty_cl:
+                print(
+                    f"FAIL: cvc5 corpus Alethe empty-clause `(cl)` derivation fell below 75% threshold ({empty_cl}/{exported})",
                     file=sys.stderr,
                 )
                 return 1
