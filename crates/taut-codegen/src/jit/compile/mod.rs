@@ -187,6 +187,9 @@ impl JitProgram {
         jit_builder.symbol("taut_sys_args", syscalls::taut_sys_args as *const u8);
         jit_builder.symbol("taut_sys_random_bytes", syscalls::taut_sys_random_bytes as *const u8);
         jit_builder.symbol("taut_ct_barrier_int", syscalls::taut_ct_barrier_int as *const u8);
+        jit_builder.symbol("taut_sys_install_shutdown_signals", syscalls::taut_sys_install_shutdown_signals as *const u8);
+        jit_builder.symbol("taut_sys_shutdown_requested", syscalls::taut_sys_shutdown_requested as *const u8);
+        jit_builder.symbol("taut_sys_reset_shutdown_flag", syscalls::taut_sys_reset_shutdown_flag as *const u8);
         jit_builder.symbol("taut_sys_read_file", syscalls::taut_sys_read_file as *const u8);
         jit_builder.symbol("taut_sys_file_ok", syscalls::taut_sys_file_ok as *const u8);
         jit_builder.symbol("taut_sys_write_file", syscalls::taut_sys_write_file as *const u8);
@@ -554,6 +557,9 @@ impl JitProgram {
                     "taut_net_write_ptr" => Some(systems::taut_net_write_ptr as *const u8),
                     "taut_sys_fs_read_ptr" => Some(syscalls::taut_sys_fs_read_ptr as *const u8),
                     "taut_sys_fs_write_ptr" => Some(syscalls::taut_sys_fs_write_ptr as *const u8),
+                    "taut_sys_install_shutdown_signals" => Some(syscalls::taut_sys_install_shutdown_signals as *const u8),
+                    "taut_sys_shutdown_requested" => Some(syscalls::taut_sys_shutdown_requested as *const u8),
+                    "taut_sys_reset_shutdown_flag" => Some(syscalls::taut_sys_reset_shutdown_flag as *const u8),
                     "taut_rc_freeze_immortal" => Some(perceus::taut_rc_freeze_immortal as *const u8),
                     "taut_rc_is_immortal" => Some(perceus::taut_rc_is_immortal as *const u8),
                     "taut_rc_immortal_count" => Some(perceus::taut_rc_immortal_count as *const u8),

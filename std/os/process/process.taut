@@ -62,3 +62,45 @@ impl Process {
         }
     }
 }
+
+/// Cross-platform graceful-shutdown OS signal controller (`SIGINT`/`SIGTERM` on POSIX,
+/// `SetConsoleCtrlHandler` on Windows, no-op stub returning `false` on Wasm32).
+pub record ShutdownSignals {
+    installed Bool
+}
+
+impl ShutdownSignals {
+    /// Installs async-signal-safe OS handlers for `SIGINT` and `SIGTERM` (POSIX) or
+    /// console control events (Windows).
+    pub fn install() Result[ShutdownSignals, Text] {
+        if sys_install_shutdown_signals() {
+            Ok(ShutdownSignals { installed = true })
+        } else {
+            Err("failed to install OS shutdown signal handlers")
+        }
+    }
+
+    pub pure fn is_installed(self) Bool {
+        self.installed
+    }
+
+    /// Returns `true` once a shutdown signal has been delivered to this process.
+    pub fn is_requested(self) Bool {
+        sys_shutdown_requested()
+    }
+
+    /// Clears the process-wide shutdown flag.
+    pub fn reset(self) {
+        discard sys_reset_shutdown_flag()
+    }
+
+    /// Queries the process-wide shutdown signal flag directly.
+    pub fn requested() Bool {
+        sys_shutdown_requested()
+    }
+
+    /// Clears the process-wide shutdown signal flag directly.
+    pub fn clear() {
+        discard sys_reset_shutdown_flag()
+    }
+}

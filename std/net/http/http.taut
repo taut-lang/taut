@@ -8,6 +8,8 @@ import std.text
 import std.text as builder
 import std.sync
 import std.net.reactor
+import std.os.net as os_net
+import std.os.process as process
 
 pub record HttpHeader {
     pub name  Text
@@ -22,6 +24,7 @@ pub record HttpRequest {
     pub headers    List[HttpHeader]
     pub body       Text
     pub keep_alive Bool
+    pub body_bytes Option[Bytes] = None
 }
 
 pub record HttpResponse {
@@ -30,6 +33,7 @@ pub record HttpResponse {
     pub headers    List[HttpHeader]
     pub body       Text
     pub keep_alive Bool
+    pub body_bytes Option[Bytes] = None
 }
 
 pub pure fn http_status_reason(code Int) Text {
@@ -153,9 +157,56 @@ impl HttpRequest {
         }
         None
     }
+
+    /// Returns the binary-safe request body `Bytes` (lossless for arbitrary binary including NUL bytes).
+    pub pure fn body_as_bytes(self) Bytes {
+        match self.body_bytes {
+            Some(b) => b
+            None => text_to_bytes(self.body)
+        }
+    }
+
+    pub pure fn body_len(self) Int {
+        self.body_as_bytes().len()
+    }
 }
 
 impl HttpResponse {
+    /// Builds a binary-safe HTTP response carrying arbitrary raw `Bytes` (lossless for NUL/non-UTF8 bytes).
+    pub pure fn bytes(status Int, content_type Text, data Bytes) HttpResponse {
+        HttpResponse {
+            status
+            reason = http_status_reason(status)
+            headers = [HttpHeader { name = "Content-Type", value = content_type }]
+            body = ""
+            keep_alive = true
+            body_bytes = Some(data)
+        }
+    }
+
+    pub pure fn with_body_bytes(self, data Bytes) HttpResponse {
+        HttpResponse {
+            status = self.status
+            reason = self.reason
+            headers = self.headers
+            body = ""
+            keep_alive = self.keep_alive
+            body_bytes = Some(data)
+        }
+    }
+
+    /// Returns the binary-safe response body `Bytes`.
+    pub pure fn body_as_bytes(self) Bytes {
+        match self.body_bytes {
+            Some(b) => b
+            None => text_to_bytes(self.body)
+        }
+    }
+
+    pub pure fn body_len(self) Int {
+        self.body_as_bytes().len()
+    }
+
     pub pure fn with_header(self, name Text, value Text) HttpResponse {
         var hs = self.headers
         hs = push(hs, HttpHeader { name, value })
@@ -165,6 +216,7 @@ impl HttpResponse {
             headers = hs
             body = self.body
             keep_alive = self.keep_alive
+            body_bytes = self.body_bytes
         }
     }
 
@@ -364,6 +416,215 @@ pub pure fn encode_http_response(res HttpResponse) Text {
         tb.push_str(res.body)
     }
     tb.finish()
+}
+
+/// Binary-safe HTTP/1.1 response wire encoder returning raw `Bytes` (preserves NUL & non-UTF8 payloads).
+pub pure fn encode_http_response_bytes(res HttpResponse) Bytes {
+    let payload = res.body_as_bytes()
+    let plen = payload.len()
+    var out = bytes_new(plen + 160)
+    out = bytes_push_text(out, "HTTP/1.1 ")
+    out = bytes_push_text(out, text.from_int(res.status))
+    out = bytes_push_text(out, " ")
+    out = bytes_push_text(out, res.reason)
+    out = bytes_push_text(out, "\r\n")
+    var has_cl = false
+    var has_conn = false
+    var i = 0
+    while i < len(res.headers) {
+        let h = res.headers[i]
+        if ascii_eq_ignore_case(h.name, "content-length") {
+            has_cl = true
+        } else if ascii_eq_ignore_case(h.name, "connection") {
+            has_conn = true
+        }
+        out = bytes_push_text(out, h.name)
+        out = bytes_push_text(out, ": ")
+        out = bytes_push_text(out, h.value)
+        out = bytes_push_text(out, "\r\n")
+        i += 1
+    }
+    if !has_cl {
+        out = bytes_push_text(out, "Content-Length: ")
+        out = bytes_push_text(out, text.from_int(plen))
+        out = bytes_push_text(out, "\r\n")
+    }
+    if !has_conn {
+        if res.keep_alive {
+            out = bytes_push_text(out, "Connection: keep-alive\r\n")
+        } else {
+            out = bytes_push_text(out, "Connection: close\r\n")
+        }
+    }
+    out = bytes_push_text(out, "\r\n")
+    if plen > 0 {
+        out = bytes_append(out, payload)
+    }
+    out
+}
+
+/// Binary-safe HTTP/1.1 request wire encoder returning raw `Bytes`.
+pub pure fn encode_http_request_bytes(
+    method Text,
+    host Text,
+    target Text,
+    headers List[HttpHeader],
+    body Bytes,
+    keep_alive Bool
+) Bytes {
+    let blen = body.len()
+    var out = bytes_new(blen + 160)
+    out = bytes_push_text(out, method)
+    out = bytes_push_text(out, " ")
+    out = bytes_push_text(out, target)
+    out = bytes_push_text(out, " HTTP/1.1\r\nHost: ")
+    out = bytes_push_text(out, host)
+    out = bytes_push_text(out, "\r\n")
+    var has_cl = false
+    var i = 0
+    while i < len(headers) {
+        let h = headers[i]
+        if ascii_eq_ignore_case(h.name, "content-length") {
+            has_cl = true
+        }
+        out = bytes_push_text(out, h.name)
+        out = bytes_push_text(out, ": ")
+        out = bytes_push_text(out, h.value)
+        out = bytes_push_text(out, "\r\n")
+        i += 1
+    }
+    if blen > 0 && !has_cl {
+        out = bytes_push_text(out, "Content-Length: ")
+        out = bytes_push_text(out, text.from_int(blen))
+        out = bytes_push_text(out, "\r\n")
+    }
+    if keep_alive {
+        out = bytes_push_text(out, "Connection: keep-alive\r\n\r\n")
+    } else {
+        out = bytes_push_text(out, "Connection: close\r\n\r\n")
+    }
+    if blen > 0 {
+        out = bytes_append(out, body)
+    }
+    out
+}
+
+/// Binary-safe HTTP/1.1 response parser over raw `Bytes`.
+/// Preserves arbitrary binary payloads (including NUL `0x00`) in `HttpResponse.body_bytes`.
+pub pure fn parse_http_response_bytes(raw Bytes) Option[(HttpResponse, Int)] {
+    let raw_len = raw.len()
+    let hend = find_header_end_bytes(raw)
+    if hend < 0 || raw_len - hend < 4 {
+        return None
+    }
+    let body_start = hend + 4
+    let hdr_text = bytes_slice_to_text(raw, 0, body_start)
+    let line0_end = find_crlf(hdr_text, 0)
+    if line0_end < 0 || line0_end > hend {
+        return None
+    }
+    var sp1 = 0
+    while sp1 < line0_end && byte_at(hdr_text, sp1) != b' ' {
+        sp1 += 1
+    }
+    if sp1 >= line0_end {
+        return None
+    }
+    var sp2 = sp1 + 1
+    while sp2 < line0_end && byte_at(hdr_text, sp2) != b' ' {
+        sp2 += 1
+    }
+    let status = parse_decimal_int(hdr_text[sp1 + 1..sp2])
+    let reason = if line0_end - sp2 > 1 {
+        hdr_text[sp2 + 1..line0_end]
+    } else {
+        http_status_reason(status)
+    }
+
+    var headers List[HttpHeader] = []
+    var content_len = 0
+    var has_cl = false
+    var is_chunked = false
+    var keep_alive = true
+    var pos = line0_end + 2
+    while pos >= 0 && pos < hend {
+        let nl = find_crlf(hdr_text, pos)
+        let lend = if nl < 0 || nl > hend { hend } else { nl }
+        var colon = pos
+        while colon < lend && byte_at(hdr_text, colon) != b':' {
+            colon += 1
+        }
+        if colon < lend {
+            let hname = trim_ascii(hdr_text[pos..colon])
+            let hval = trim_ascii(hdr_text[colon + 1..lend])
+            if ascii_eq_ignore_case(hname, "content-length") {
+                content_len = parse_decimal_int(hval)
+                has_cl = true
+            } else if ascii_eq_ignore_case(hname, "transfer-encoding") {
+                if ascii_eq_ignore_case(hval, "chunked") {
+                    is_chunked = true
+                }
+            } else if ascii_eq_ignore_case(hname, "connection") {
+                if ascii_eq_ignore_case(hval, "close") {
+                    keep_alive = false
+                }
+            }
+            headers = push(headers, HttpHeader { name = hname, value = hval })
+        }
+        pos = lend + 2
+    }
+
+    if is_chunked {
+        return match decode_chunked_bytes_strict(raw, body_start) {
+            ChunkBytesComplete(body_raw, consumed) => {
+                Some((HttpResponse {
+                    status
+                    reason
+                    headers
+                    body = bytes_to_text(body_raw)
+                    keep_alive
+                    body_bytes = Some(body_raw)
+                }, consumed))
+            }
+            ChunkBytesIncomplete => None
+            ChunkBytesBad(_) => None
+        }
+    }
+    if has_cl {
+        if content_len < 0 || raw_len - body_start < content_len {
+            return None
+        }
+        let total = body_start + content_len
+        let body_raw = if content_len > 0 {
+            raw[body_start..total]
+        } else {
+            Bytes.new(0)
+        }
+        let body_txt = if content_len > 0 { bytes_to_text(body_raw) } else { "" }
+        return Some((HttpResponse {
+            status
+            reason
+            headers
+            body = body_txt
+            keep_alive
+            body_bytes = Some(body_raw)
+        }, total))
+    }
+    let rem = raw_len - body_start
+    let body_raw = if rem > 0 {
+        raw[body_start..raw_len]
+    } else {
+        Bytes.new(0)
+    }
+    let body_txt = if rem > 0 { bytes_to_text(body_raw) } else { "" }
+    Some((HttpResponse {
+        status
+        reason
+        headers
+        body = body_txt
+        keep_alive
+        body_bytes = Some(body_raw)
+    }, raw_len))
 }
 
 pub pure fn encode_http_request(
@@ -585,6 +846,39 @@ pub pure fn http_message_ready(b Bytes) Bool {
     true
 }
 
+fn http_write_all_bytes(fd Int, wire Bytes) Int {
+    let total = wire.len()
+    if total == 0 {
+        return 0
+    }
+    var sent = 0
+    while sent < total {
+        let slice = if sent == 0 { wire } else { wire[sent..total] }
+        let n = net_write(fd, slice)
+        if n > 0 {
+            sent += n
+        } else if n == 0 {
+            return -1
+        } else {
+            if net_last_would_block() {
+                thread_sleep_ms(1)
+            } else {
+                return -1
+            }
+        }
+    }
+    sent
+}
+
+fn http_bytes_tail(rbuf Bytes, consumed Int) Bytes {
+    let cur_len = rbuf.len()
+    if consumed >= 0 && consumed < cur_len {
+        rbuf[consumed..cur_len]
+    } else {
+        Bytes.new(0)
+    }
+}
+
 pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_requests Int) Int {
     net_set_nodelay(fd, true)
     var rbuf = bytes_new(8192)
@@ -593,7 +887,7 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
     while alive && (max_requests <= 0 || served < max_requests) {
         var parsed HttpParseResult = Incomplete
         if rbuf.len() > 0 {
-            parsed = parse_http_request_strict(bytes_to_text(rbuf))
+            parsed = parse_http_request_bytes_strict(rbuf)
         }
         match parsed {
             Complete(req, consumed) => {
@@ -602,39 +896,248 @@ pub fn http_serve_conn(fd Int, handler fn(HttpRequest) HttpResponse, max_request
                 if !req_ka {
                     res = HttpResponse { ..res, keep_alive = false }
                 }
-                let wire = encode_http_response(res)
-                let wn = net_write_text(fd, wire)
+                let wire = encode_http_response_bytes(res)
+                let wn = http_write_all_bytes(fd, wire)
                 served = wrapping_add(served, 1)
                 if wn < 0 || !res.keep_alive {
                     alive = false
                 } else {
-                    let cur_len = rbuf.len()
-                    if consumed >= 0 && consumed < cur_len {
-                        let rem = cur_len - consumed
-                        var next_b = bytes_filled(rem, 0)
-                        next_b = bytes_copy_range(next_b, 0, rbuf, consumed, rem)
-                        rbuf = next_b
-                    } else {
-                        rbuf = bytes_new(8192)
-                    }
+                    rbuf = http_bytes_tail(rbuf, consumed)
                 }
             }
             BadRequest(reason) => {
-                discard net_write_text(fd, http_bad_request_wire(reason))
+                discard http_write_all_bytes(fd, text_to_bytes(http_bad_request_wire(reason)))
                 alive = false
             }
             Incomplete => {
-                let chunk = net_read_text(fd, 16384)
-                if len(chunk) == 0 {
+                let chunk = net_read(fd, 16384)
+                if chunk.len() == 0 {
                     alive = false
                 } else {
-                    rbuf = bytes_push_text(rbuf, chunk)
+                    rbuf = bytes_append(rbuf, chunk)
                 }
             }
         }
     }
     net_close(fd)
     served
+}
+
+/// Bounded graceful-shutdown drain window in milliseconds (`0..=600000`, up to 10 minutes).
+@derive(Eq, Ord, Hash, Display)
+pub type DrainTimeoutMs = Int where self >= 0 && self <= 600000
+
+/// Configuration for production HTTP/1.1 servers with OS signal handling (`SIGTERM`/`SIGINT`)
+/// and bounded in-flight connection drain.
+pub record GracefulShutdownConfig {
+    pub drain_timeout_ms   DrainTimeoutMs
+    pub listen_for_signals Bool
+    pub ignore_sigpipe     Bool
+}
+
+impl GracefulShutdownConfig {
+    pub pure fn default() GracefulShutdownConfig {
+        GracefulShutdownConfig {
+            drain_timeout_ms = DrainTimeoutMs.from(5000),
+            listen_for_signals = true,
+            ignore_sigpipe = true,
+        }
+    }
+
+    pub pure fn with_drain_timeout(drain_timeout_ms DrainTimeoutMs, listen_for_signals Bool) GracefulShutdownConfig {
+        GracefulShutdownConfig {
+            drain_timeout_ms,
+            listen_for_signals,
+            ignore_sigpipe = true,
+        }
+    }
+}
+
+/// Summary returned by `http_serve_graceful` once listener shutdown and in-flight drain complete.
+pub record GracefulServeStats {
+    pub served            Int
+    pub drained_inflight  Int
+    pub stopped_by_signal Bool
+    pub bind_failed       Bool
+}
+
+fn http_serve_conn_draining(
+    fd Int,
+    handler fn(HttpRequest) HttpResponse,
+    draining AtomicInt,
+    in_flight AtomicInt
+) Int {
+    net_set_nodelay(fd, true)
+    var rbuf = bytes_new(8192)
+    var served = 0
+    var alive = true
+    while alive {
+        var parsed HttpParseResult = Incomplete
+        if rbuf.len() > 0 {
+            parsed = parse_http_request_bytes_strict(rbuf)
+        }
+        match parsed {
+            Complete(req, consumed) => {
+                let req_ka = req.keep_alive
+                let is_draining = draining.load(sync.ORDER_ACQUIRE) != 0
+                discard in_flight.fetch_add(1, sync.ORDER_SEQ_CST)
+                var res = handler(req)
+                if !req_ka || is_draining {
+                    res = HttpResponse { ..res, keep_alive = false }
+                }
+                let wire = encode_http_response_bytes(res)
+                let wn = http_write_all_bytes(fd, wire)
+                discard in_flight.fetch_sub(1, sync.ORDER_SEQ_CST)
+                served = wrapping_add(served, 1)
+                if wn < 0 || !res.keep_alive || draining.load(sync.ORDER_ACQUIRE) != 0 {
+                    alive = false
+                } else {
+                    rbuf = http_bytes_tail(rbuf, consumed)
+                }
+            }
+            BadRequest(reason) => {
+                discard http_write_all_bytes(fd, text_to_bytes(http_bad_request_wire(reason)))
+                alive = false
+            }
+            Incomplete => {
+                // While draining, stop waiting on idle keep-alive sockets if no partial request is in flight.
+                if draining.load(sync.ORDER_ACQUIRE) != 0 && rbuf.len() == 0 {
+                    alive = false
+                } else {
+                    let poll_rc = os_net.poll_readable(fd, 25)
+                    if poll_rc < 0 {
+                        alive = false
+                    } else if poll_rc > 0 {
+                        let chunk = net_read(fd, 16384)
+                        if chunk.len() == 0 {
+                            alive = false
+                        } else {
+                            rbuf = bytes_append(rbuf, chunk)
+                        }
+                    }
+                }
+            }
+        }
+    }
+    net_close(fd)
+    served
+}
+
+/// Production HTTP/1.1 reactor server with cross-platform `SIGINT`/`SIGTERM` graceful shutdown,
+/// `SIGPIPE` suppression, immediate listener close, and bounded in-flight request drain.
+pub fn http_serve_graceful(
+    addr Text,
+    workers Int,
+    port_out AtomicInt,
+    stop AtomicInt,
+    cfg GracefulShutdownConfig,
+    handler fn(HttpRequest) HttpResponse
+) GracefulServeStats {
+    if cfg.ignore_sigpipe {
+        discard os_net.ignore_sigpipe()
+    }
+    if cfg.listen_for_signals {
+        discard process.ShutdownSignals.install()
+    }
+    let lfd = net_tcp_listen(addr)
+    if lfd < 0 {
+        port_out.store(-1, sync.ORDER_SEQ_CST)
+        return GracefulServeStats {
+            served = 0,
+            drained_inflight = 0,
+            stopped_by_signal = false,
+            bind_failed = true,
+        }
+    }
+    let port = net_tcp_local_port(lfd)
+    net_set_nonblocking(lfd, true)
+    let rfd = reactor_new()
+    reactor_add(rfd, lfd, reactor.EVENT_READ, 1)
+
+    let conn_ch Channel[Int] = chan_new()
+    let total_reqs = atomic_new(0)
+    let draining = atomic_new(0)
+    let in_flight = atomic_new(0)
+    let nworkers = if workers < 1 { 1 } else { workers }
+    var threads List[sync.Thread] = []
+    var wi = 0
+    while wi < nworkers {
+        let th = sync.thread_start(|| {
+            var count = 0
+            var running = true
+            while running {
+                match conn_ch.recv() {
+                    Some(cfd) => {
+                        let n = http_serve_conn_draining(cfd, handler, draining, in_flight)
+                        count = wrapping_add(count, n)
+                    }
+                    None => {
+                        running = false
+                    }
+                }
+            }
+            discard total_reqs.fetch_add(count, sync.ORDER_SEQ_CST)
+            count
+        })
+        threads = push(threads, th)
+        wi += 1
+    }
+
+    port_out.store(port, sync.ORDER_SEQ_CST)
+
+    var by_signal = false
+    while true {
+        if stop.load(sync.ORDER_SEQ_CST) != 0 {
+            break
+        }
+        if cfg.listen_for_signals && process.ShutdownSignals.requested() {
+            by_signal = true
+            break
+        }
+        let evs = reactor_wait(rfd, 15, 64)
+        var ei = 0
+        while ei < len(evs) {
+            var accepting = true
+            while accepting {
+                let cfd = net_tcp_accept(lfd)
+                if cfd >= 0 {
+                    net_set_nonblocking(cfd, false)
+                    discard conn_ch.send(cfd)
+                } else {
+                    accepting = false
+                }
+            }
+            ei += 1
+        }
+    }
+
+    // 1. Stop accepting new connections immediately.
+    reactor_del(rfd, lfd)
+    reactor_close(rfd)
+    net_close(lfd)
+
+    // 2. Enter drain phase and close worker dispatch channel.
+    let inflight_at_stop = in_flight.load(sync.ORDER_SEQ_CST)
+    draining.store(1, sync.ORDER_SEQ_CST)
+    conn_ch.close()
+
+    // 3. Wait up to `drain_timeout_ms` for in-flight requests to finish cleanly.
+    let dl = time_now_ms() + cfg.drain_timeout_ms.raw()
+    while in_flight.load(sync.ORDER_SEQ_CST) > 0 && time_now_ms() < dl {
+        thread_sleep_ms(2)
+    }
+
+    var ti = 0
+    while ti < len(threads) {
+        discard threads[ti].join()
+        ti += 1
+    }
+    GracefulServeStats {
+        served = total_reqs.load(sync.ORDER_SEQ_CST),
+        drained_inflight = inflight_at_stop,
+        stopped_by_signal = by_signal,
+        bind_failed = false,
+    }
 }
 
 /// Bind an HTTP/1.1 server on `addr` (e.g. `"127.0.0.1:0"`), write bound port into `port_out`,
@@ -740,7 +1243,7 @@ pub fn http_serve_multiplexed(
     reactor_add(rfd, lfd, reactor.EVENT_READ, 0)
 
     var conn_fds List[Int] = []
-    var conn_bufs List[Text] = []
+    var conn_bufs List[Bytes] = []
     var fd_slot List[Int] = List.filled(256, -1)
     var served = 0
 
@@ -760,7 +1263,7 @@ pub fn http_serve_multiplexed(
                         reactor_add(rfd, cfd, reactor.EVENT_READ, cfd)
                         let slot_idx = len(conn_fds)
                         conn_fds = push(conn_fds, cfd)
-                        conn_bufs = push(conn_bufs, "")
+                        conn_bufs = push(conn_bufs, bytes_new(0))
                         while len(fd_slot) <= cfd {
                             fd_slot = push(fd_slot, -1)
                         }
@@ -776,13 +1279,13 @@ pub fn http_serve_multiplexed(
                     var should_close = false
                     var reading = true
                     while reading {
-                        let chunk = net_read_text(tok, 8192)
-                        let clen = len(chunk)
+                        let chunk = net_read(tok, 8192)
+                        let clen = chunk.len()
                         if clen > 0 {
-                            if len(conn_bufs[slot]) == 0 {
+                            if conn_bufs[slot].len() == 0 {
                                 conn_bufs[slot] = chunk
                             } else {
-                                conn_bufs[slot] = conn_bufs[slot] ++ chunk
+                                conn_bufs[slot] = bytes_append(conn_bufs[slot], chunk)
                             }
                             if clen < 8192 {
                                 reading = false
@@ -797,29 +1300,24 @@ pub fn http_serve_multiplexed(
                     // Process all complete pipelined / Keep-Alive HTTP/1.1 requests buffered for this fd
                     var draining = true
                     while draining && !should_close {
-                        match parse_http_request_strict(conn_bufs[slot]) {
+                        match parse_http_request_bytes_strict(conn_bufs[slot]) {
                             Complete(req, consumed) => {
                                 let req_ka = req.keep_alive
                                 var res = handler(req)
                                 if !req_ka {
                                     res = HttpResponse { ..res, keep_alive = false }
                                 }
-                                let wire = encode_http_response(res)
-                                let wn = net_write_text(tok, wire)
+                                let wire = encode_http_response_bytes(res)
+                                let wn = http_write_all_bytes(tok, wire)
                                 served = wrapping_add(served, 1)
                                 if wn < 0 || !res.keep_alive {
                                     should_close = true
                                 } else {
-                                    let cur = conn_bufs[slot]
-                                    if consumed < len(cur) {
-                                        conn_bufs[slot] = cur[consumed..]
-                                    } else {
-                                        conn_bufs[slot] = ""
-                                    }
+                                    conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
                                 }
                             }
                             BadRequest(reason) => {
-                                discard net_write_text(tok, http_bad_request_wire(reason))
+                                discard http_write_all_bytes(tok, text_to_bytes(http_bad_request_wire(reason)))
                                 should_close = true
                             }
                             Incomplete => {
@@ -884,7 +1382,7 @@ fn http_reuseport_worker(
     // Token -1 identifies this worker's listener fd; client fds use token = cfd (>= 0).
     reactor_add(wrfd, my_lfd, reactor.EVENT_READ, -1)
     var conn_fds List[Int] = []
-    var conn_bufs List[Text] = []
+    var conn_bufs List[Bytes] = []
     var fd_slot List[Int] = List.filled(256, -1)
     var local_served = 0
     while stop.load(sync.ORDER_RELAXED) == 0 {
@@ -901,7 +1399,7 @@ fn http_reuseport_worker(
                         reactor_add(wrfd, cfd, reactor.EVENT_READ, cfd)
                         let slot_idx = len(conn_fds)
                         conn_fds = push(conn_fds, cfd)
-                        conn_bufs = push(conn_bufs, "")
+                        conn_bufs = push(conn_bufs, bytes_new(0))
                         while len(fd_slot) <= cfd {
                             fd_slot = push(fd_slot, -1)
                         }
@@ -916,13 +1414,13 @@ fn http_reuseport_worker(
                     var should_close = false
                     var reading = true
                     while reading {
-                        let chunk = net_read_text(tok, 8192)
-                        let clen = len(chunk)
+                        let chunk = net_read(tok, 8192)
+                        let clen = chunk.len()
                         if clen > 0 {
-                            if len(conn_bufs[slot]) == 0 {
+                            if conn_bufs[slot].len() == 0 {
                                 conn_bufs[slot] = chunk
                             } else {
-                                conn_bufs[slot] = conn_bufs[slot] ++ chunk
+                                conn_bufs[slot] = bytes_append(conn_bufs[slot], chunk)
                             }
                             if clen < 8192 {
                                 reading = false
@@ -936,29 +1434,24 @@ fn http_reuseport_worker(
                     }
                     var draining = true
                     while draining && !should_close {
-                        match parse_http_request_strict(conn_bufs[slot]) {
+                        match parse_http_request_bytes_strict(conn_bufs[slot]) {
                             Complete(req, consumed) => {
                                 let req_ka = req.keep_alive
                                 var res = handler(req)
                                 if !req_ka {
                                     res = HttpResponse { ..res, keep_alive = false }
                                 }
-                                let wire = encode_http_response(res)
-                                let wn = net_write_text(tok, wire)
+                                let wire = encode_http_response_bytes(res)
+                                let wn = http_write_all_bytes(tok, wire)
                                 local_served = wrapping_add(local_served, 1)
                                 if wn < 0 || !res.keep_alive {
                                     should_close = true
                                 } else {
-                                    let cur = conn_bufs[slot]
-                                    if consumed < len(cur) {
-                                        conn_bufs[slot] = cur[consumed..]
-                                    } else {
-                                        conn_bufs[slot] = ""
-                                    }
+                                    conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
                                 }
                             }
                             BadRequest(reason) => {
-                                discard net_write_text(tok, http_bad_request_wire(reason))
+                                discard http_write_all_bytes(tok, text_to_bytes(http_bad_request_wire(reason)))
                                 should_close = true
                             }
                             Incomplete => {
@@ -1076,7 +1569,7 @@ pub fn http_serve_sharded(
         worker_rfds = push(worker_rfds, wrfd)
         let t = sync.thread_start(|| {
                 var conn_fds List[Int] = []
-                var conn_bufs List[Text] = []
+                var conn_bufs List[Bytes] = []
                 var fd_slot List[Int] = List.filled(256, -1)
                 var local_served = 0
                 while stop.load(sync.ORDER_RELAXED) == 0 {
@@ -1092,19 +1585,19 @@ pub fn http_serve_sharded(
                             if slot < 0 {
                                 slot = len(conn_fds)
                                 conn_fds = push(conn_fds, tok)
-                                conn_bufs = push(conn_bufs, "")
+                                conn_bufs = push(conn_bufs, bytes_new(0))
                                 fd_slot[tok] = slot
                             }
                             var should_close = false
                             var reading = true
                             while reading {
-                                let chunk = net_read_text(tok, 8192)
-                                let clen = len(chunk)
+                                let chunk = net_read(tok, 8192)
+                                let clen = chunk.len()
                                 if clen > 0 {
-                                    if len(conn_bufs[slot]) == 0 {
+                                    if conn_bufs[slot].len() == 0 {
                                         conn_bufs[slot] = chunk
                                     } else {
-                                        conn_bufs[slot] = conn_bufs[slot] ++ chunk
+                                        conn_bufs[slot] = bytes_append(conn_bufs[slot], chunk)
                                     }
                                     if clen < 8192 {
                                         reading = false
@@ -1118,29 +1611,24 @@ pub fn http_serve_sharded(
                             }
                             var draining = true
                             while draining && !should_close {
-                                match parse_http_request_strict(conn_bufs[slot]) {
+                                match parse_http_request_bytes_strict(conn_bufs[slot]) {
                                     Complete(req, consumed) => {
                                         let req_ka = req.keep_alive
                                         var res = handler(req)
                                         if !req_ka {
                                             res = HttpResponse { ..res, keep_alive = false }
                                         }
-                                        let wire = encode_http_response(res)
-                                        let wn = net_write_text(tok, wire)
+                                        let wire = encode_http_response_bytes(res)
+                                        let wn = http_write_all_bytes(tok, wire)
                                         local_served = wrapping_add(local_served, 1)
                                         if wn < 0 || !res.keep_alive {
                                             should_close = true
                                         } else {
-                                            let cur = conn_bufs[slot]
-                                            if consumed < len(cur) {
-                                                conn_bufs[slot] = cur[consumed..]
-                                            } else {
-                                                conn_bufs[slot] = ""
-                                            }
+                                            conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
                                         }
                                     }
                                     BadRequest(reason) => {
-                                        discard net_write_text(tok, http_bad_request_wire(reason))
+                                        discard http_write_all_bytes(tok, text_to_bytes(http_bad_request_wire(reason)))
                                         should_close = true
                                     }
                                     Incomplete => {
@@ -1257,7 +1745,7 @@ pub fn http_serve_multiplexed_hardened(
     reactor_add(rfd, lfd, reactor.EVENT_READ, 0)
 
     var conn_fds List[Int] = []
-    var conn_bufs List[Text] = []
+    var conn_bufs List[Bytes] = []
     var conn_last_ms List[Int] = []
     var served = 0
 
@@ -1275,7 +1763,7 @@ pub fn http_serve_multiplexed_hardened(
                     let cfd = net_tcp_accept(lfd)
                     if cfd >= 0 {
                         if len(conn_fds) >= limits.max_connections {
-                            discard net_write_text(cfd, "HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy")
+                            discard http_write_all_bytes(cfd, text_to_bytes("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"))
                             net_close(cfd)
                             evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                         } else {
@@ -1283,7 +1771,7 @@ pub fn http_serve_multiplexed_hardened(
                             net_set_nodelay(cfd, true)
                             reactor_add(rfd, cfd, reactor.EVENT_READ, cfd)
                             conn_fds = push(conn_fds, cfd)
-                            conn_bufs = push(conn_bufs, "")
+                            conn_bufs = push(conn_bufs, bytes_new(0))
                             conn_last_ms = push(conn_last_ms, now_ms)
                         }
                     } else {
@@ -1304,17 +1792,17 @@ pub fn http_serve_multiplexed_hardened(
                     var should_close = false
                     var reading = true
                     while reading && !should_close {
-                        let chunk = net_read_text(tok, 8192)
-                        if len(chunk) > 0 {
-                            conn_bufs[slot] = conn_bufs[slot] ++ chunk
+                        let chunk = net_read(tok, 8192)
+                        if chunk.len() > 0 {
+                            conn_bufs[slot] = bytes_append(conn_bufs[slot], chunk)
                             conn_last_ms[slot] = now_ms
-                            let blen = len(conn_bufs[slot])
+                            let blen = conn_bufs[slot].len()
                             if blen > limits.max_buf_bytes {
-                                discard net_write_text(tok, "HTTP/1.1 413 Content Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large")
+                                discard http_write_all_bytes(tok, text_to_bytes("HTTP/1.1 413 Content Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large"))
                                 evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                                 should_close = true
-                            } else if find_header_end(conn_bufs[slot]) < 0 && blen > limits.max_header_bytes {
-                                discard net_write_text(tok, "HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhdr limit!")
+                            } else if find_header_end_bytes(conn_bufs[slot]) < 0 && blen > limits.max_header_bytes {
+                                discard http_write_all_bytes(tok, text_to_bytes("HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhdr limit!"))
                                 evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                                 should_close = true
                             }
@@ -1327,31 +1815,25 @@ pub fn http_serve_multiplexed_hardened(
                     }
                     var draining = true
                     while draining && !should_close {
-                        match parse_http_request_strict(conn_bufs[slot]) {
+                        match parse_http_request_bytes_strict(conn_bufs[slot]) {
                             Complete(req, consumed) => {
                                 let req_ka = req.keep_alive
                                 var res = handler(req)
                                 if !req_ka {
                                     res = HttpResponse { ..res, keep_alive = false }
                                 }
-                                let wire = encode_http_response(res)
-                                let wn = net_write_text(tok, wire)
+                                let wire = encode_http_response_bytes(res)
+                                let wn = http_write_all_bytes(tok, wire)
                                 served = wrapping_add(served, 1)
                                 conn_last_ms[slot] = now_ms
                                 if wn < 0 || !res.keep_alive {
                                     should_close = true
                                 } else {
-                                    let cur = conn_bufs[slot]
-                                    if consumed < len(cur) {
-                                        conn_bufs[slot] = cur[consumed..]
-                                    } else {
-                                        // Release idle buffer immediately so stalled keep-alive sockets retain 0 heap buffer
-                                        conn_bufs[slot] = ""
-                                    }
+                                    conn_bufs[slot] = http_bytes_tail(conn_bufs[slot], consumed)
                                 }
                             }
                             BadRequest(reason) => {
-                                discard net_write_text(tok, http_bad_request_wire(reason))
+                                discard http_write_all_bytes(tok, text_to_bytes(http_bad_request_wire(reason)))
                                 should_close = true
                             }
                             Incomplete => {
@@ -1421,9 +1903,10 @@ pub fn http_serve_multiplexed_hardened(
 // =========================================================================
 
 pub record HttpConn {
-    pub fd   Int
-    pub host Text
-    pub buf  Text
+    pub fd       Int
+    pub host     Text
+    pub buf      Text
+    pub rx_bytes Option[Bytes] = None
 }
 
 pub fn http_connect(host_port Text) Result[HttpConn, Text] {
@@ -1432,11 +1915,62 @@ pub fn http_connect(host_port Text) Result[HttpConn, Text] {
         Err("failed to connect to " ++ host_port)
     } else {
         net_set_nodelay(fd, true)
-        Ok(HttpConn { fd, host = host_port, buf = "" })
+        Ok(HttpConn { fd, host = host_port, buf = "", rx_bytes = None })
     }
 }
 
 impl HttpConn {
+    /// Binary-safe HTTP/1.1 request/response exchange preserving arbitrary `Bytes` (including NUL bytes).
+    pub fn send_request_bytes(
+        inout self,
+        method Text,
+        target Text,
+        headers List[HttpHeader],
+        body Bytes,
+        keep_alive Bool
+    ) Result[HttpResponse, Text] {
+        let wire = encode_http_request_bytes(method, self.host, target, headers, body, keep_alive)
+        let wn = http_write_all_bytes(self.fd, wire)
+        if wn < 0 {
+            return Err("write failed")
+        }
+        var rbuf = match self.rx_bytes {
+            Some(prev) => {
+                self.rx_bytes = None
+                prev
+            }
+            None => bytes_new(8192)
+        }
+        if len(self.buf) > 0 {
+            rbuf = bytes_push_text(rbuf, self.buf)
+            self.buf = ""
+        }
+        while true {
+            if http_message_ready(rbuf) {
+                match parse_http_response_bytes(rbuf) {
+                    Some((res, consumed)) => {
+                        let tail = http_bytes_tail(rbuf, consumed)
+                        if tail.len() > 0 {
+                            self.rx_bytes = Some(tail)
+                            self.buf = bytes_to_text(tail)
+                        } else {
+                            self.rx_bytes = None
+                            self.buf = ""
+                        }
+                        return Ok(res)
+                    }
+                    None => {}
+                }
+            }
+            let chunk = net_read(self.fd, 16384)
+            if chunk.len() == 0 {
+                return Err("unexpected EOF while reading HTTP response")
+            }
+            rbuf = bytes_append(rbuf, chunk)
+        }
+        Err("unreachable")
+    }
+
     pub fn send_request(
         inout self,
         method Text,
@@ -1445,40 +1979,7 @@ impl HttpConn {
         body Text,
         keep_alive Bool
     ) Result[HttpResponse, Text] {
-        let wire = encode_http_request(method, self.host, target, headers, body, keep_alive)
-        let wn = net_write_text(self.fd, wire)
-        if wn < 0 {
-            return Err("write failed")
-        }
-        var rbuf = bytes_new(8192)
-        if len(self.buf) > 0 {
-            rbuf = bytes_push_text(rbuf, self.buf)
-            self.buf = ""
-        }
-        while true {
-            var parsed Option[(HttpResponse, Int)] = None
-            if http_message_ready(rbuf) {
-                let raw = bytes_to_text(rbuf)
-                parsed = parse_http_response(raw)
-                match parsed {
-                    Some((res, consumed)) => {
-                        if consumed < len(raw) {
-                            self.buf = raw[consumed..]
-                        } else {
-                            self.buf = ""
-                        }
-                        return Ok(res)
-                    }
-                    None => {}
-                }
-            }
-            let chunk = net_read_text(self.fd, 16384)
-            if len(chunk) == 0 {
-                return Err("unexpected EOF while reading HTTP response")
-            }
-            rbuf = bytes_push_text(rbuf, chunk)
-        }
-        Err("unreachable")
+        self.send_request_bytes(method, target, headers, text_to_bytes(body), keep_alive)
     }
 
     pub fn get(inout self, target Text) Result[HttpResponse, Text] {
@@ -1488,6 +1989,11 @@ impl HttpConn {
     pub fn post(inout self, target Text, content_type Text, body Text) Result[HttpResponse, Text] {
         let hs = [HttpHeader { name = "Content-Type", value = content_type }]
         self.send_request("POST", target, hs, body, true)
+    }
+
+    pub fn post_bytes(inout self, target Text, content_type Text, body Bytes) Result[HttpResponse, Text] {
+        let hs = [HttpHeader { name = "Content-Type", value = content_type }]
+        self.send_request_bytes("POST", target, hs, body, true)
     }
 
     pub fn close(self) {
@@ -1506,6 +2012,14 @@ pub fn http_post(host_port Text, target Text, content_type Text, body Text) Resu
     var conn = http_connect(host_port)?
     let hs = [HttpHeader { name = "Content-Type", value = content_type }]
     let res = conn.send_request("POST", target, hs, body, false)
+    conn.close()
+    res
+}
+
+pub fn http_post_bytes(host_port Text, target Text, content_type Text, body Bytes) Result[HttpResponse, Text] {
+    var conn = http_connect(host_port)?
+    let hs = [HttpHeader { name = "Content-Type", value = content_type }]
+    let res = conn.send_request_bytes("POST", target, hs, body, false)
     conn.close()
     res
 }

@@ -10,18 +10,38 @@ import std.text
 import std.text as builder
 import std.crypto
 import std.encoding.base64
+import std.os.net as os_net
+import std.time
 
 pub record PgFrame {
-    tag      Int
-    length   Int
-    payload  Bytes
-    consumed Int
+    pub tag      Int
+    pub length   Int
+    pub payload  Bytes
+    pub consumed Int
 }
 
 pub record PgClient {
-    fd         Int
-    rxbuf      Bytes
-    open_state AtomicInt
+    fd               Int
+    rxbuf            Bytes
+    open_state       AtomicInt
+    tx_status        PgTxStatus = PgTxStatus.Idle
+    read_timeout_ms  Int = 0
+    write_timeout_ms Int = 0
+}
+
+/// Result of computing a SCRAM-SHA-256 `client-final-message`, pairing the wire message
+/// with the expected 32-byte `ServerSignature` for constant-time `AuthenticationSASLFinal` validation.
+pub record ScramClientFinal {
+    pub message             Text
+    pub expected_server_sig Bytes
+}
+
+/// Compile-time must-consume (`@linear`, `E0821`) PostgreSQL transaction handle.
+/// Dropping `PgTx` without calling `.commit(cli)` or `.rollback(cli)` is a compile-time error,
+/// preventing leaked open transactions and dirty `'T'`/`'E'` connections returning to `DbPool`.
+@linear
+pub record PgTx {
+    conn_fd Int
 }
 
 // =========================================================================
@@ -98,8 +118,44 @@ pure fn parse_pos_int(s Text) Int {
     acc
 }
 
-/// Computes SCRAM-SHA-256 `client-final-message` with cryptographic `ClientProof`.
-pub pure fn pg_scram_client_final(password Text, client_first_bare Text, server_first Text) Result[Text, Text] {
+/// Generates a 24-byte OS CSPRNG SCRAM-SHA-256 client nonce encoded as 32-character Base64.
+/// Fails closed if the OS CSPRNG fails or returns fewer than 24 bytes.
+pub fn pg_scram_generate_nonce() Result[Text, PgError] {
+    match crypto.random_bytes(24) {
+        Ok(raw) => {
+            if raw.len() != 24 {
+                return Err(PgError.AuthFailed("OS CSPRNG returned short SCRAM nonce"))
+            }
+            let nonce = base64.base64_encode(raw)
+            if len(nonce) < 24 {
+                return Err(PgError.AuthFailed("failed to encode SCRAM nonce"))
+            }
+            Ok(nonce)
+        }
+        Err(_) => Err(PgError.AuthFailed("OS CSPRNG failed to generate SCRAM nonce"))
+    }
+}
+
+/// Computes the 32-byte RFC 5802 SCRAM-SHA-256 `ServerSignature = HMAC(ServerKey, AuthMessage)`.
+pub pure fn pg_scram_compute_server_sig(
+    password Text,
+    salt Bytes,
+    iterations Int,
+    auth_msg Text
+) Bytes {
+    let salted = pbkdf2_hmac_sha256(password, salt, iterations)
+    let server_key = hmac_sha256(salted, text_to_bytes("Server Key"))
+    hmac_sha256(server_key, text_to_bytes(auth_msg))
+}
+
+/// Computes SCRAM-SHA-256 `client-final-message` AND expected `ServerSignature`,
+/// strictly validating that the server nonce begins with `client_nonce`.
+pub pure fn pg_scram_client_final_checked(
+    password Text,
+    client_nonce Text,
+    client_first_bare Text,
+    server_first Text
+) Result[ScramClientFinal, Text] {
     let r_nonce = scram_find_attr(server_first, 114) // 'r'
     let salt_b64 = scram_find_attr(server_first, 115) // 's'
     let iter_s = scram_find_attr(server_first, 105) // 'i'
@@ -107,13 +163,19 @@ pub pure fn pg_scram_client_final(password Text, client_first_bare Text, server_
     if len(r_nonce) == 0 || len(salt_b64) == 0 || iters < 1 {
         return Err("invalid SCRAM server-first-message")
     }
+    if len(client_nonce) > 0 && !r_nonce.starts_with(client_nonce) {
+        return Err("SCRAM server nonce does not extend client nonce")
+    }
     let salt = pg_base64_decode(salt_b64)
     let salted = pbkdf2_hmac_sha256(password, salt, iters)
     let client_key = hmac_sha256(salted, text_to_bytes("Client Key"))
     let stored_key = sha256_bytes(client_key)
+    let server_key = hmac_sha256(salted, text_to_bytes("Server Key"))
     let cf_no_proof = "c=biws,r=" ++ r_nonce
     let auth_msg = client_first_bare ++ "," ++ server_first ++ "," ++ cf_no_proof
-    let client_sig = hmac_sha256(stored_key, text_to_bytes(auth_msg))
+    let auth_bytes = text_to_bytes(auth_msg)
+    let client_sig = hmac_sha256(stored_key, auth_bytes)
+    let expected_server_sig = hmac_sha256(server_key, auth_bytes)
     var proof = bytes_new(32)
     var k = 0
     while k < 32 {
@@ -122,7 +184,38 @@ pub pure fn pg_scram_client_final(password Text, client_first_bare Text, server_
         proof = bytes_push(proof, a ^ b)
         k += 1
     }
-    Ok(cf_no_proof ++ ",p=" ++ pg_base64_encode(proof))
+    Ok(ScramClientFinal {
+        message = cf_no_proof ++ ",p=" ++ pg_base64_encode(proof),
+        expected_server_sig,
+    })
+}
+
+/// Verifies RFC 5802 `AuthenticationSASLFinal` (`v=<base64(ServerSignature)>`) in constant time
+/// via `std.crypto.ct_eq_bytes`. Fails closed on missing/malformed `v=` or signature mismatch.
+pub pure fn pg_scram_verify_server_final(server_final Text, expected_server_sig Bytes) Result[Bool, Text] {
+    if expected_server_sig.len() != 32 {
+        return Err("invalid expected SCRAM server signature length")
+    }
+    let v_b64 = scram_find_attr(server_final, 118) // 'v'
+    if len(v_b64) == 0 {
+        return Err("SCRAM server-final-message missing v= verifier")
+    }
+    let got_sig = pg_base64_decode(v_b64)
+    if got_sig.len() != 32 {
+        return Err("SCRAM server signature length mismatch")
+    }
+    if !crypto.ct_eq_bytes(got_sig, expected_server_sig) {
+        return Err("SCRAM ServerSignature verification failed")
+    }
+    Ok(true)
+}
+
+/// Computes SCRAM-SHA-256 `client-final-message` with cryptographic `ClientProof`.
+pub pure fn pg_scram_client_final(password Text, client_first_bare Text, server_first Text) Result[Text, Text] {
+    match pg_scram_client_final_checked(password, "", client_first_bare, server_first) {
+        Ok(res) => Ok(res.message)
+        Err(e) => Err(e)
+    }
 }
 
 // =========================================================================
@@ -332,6 +425,60 @@ pub pure fn pg_encode_ready_for_query(status_byte Int) Bytes {
     wrap_tagged_frame(90, b)
 }
 
+/// Encodes a PostgreSQL Backend `AuthenticationSASLFinal` (`'R'`, code=12) frame with `v=<base64(sig)>`.
+pub pure fn pg_encode_sasl_final(server_sig Bytes) Bytes {
+    let vf = "v=" ++ pg_base64_encode(server_sig)
+    var body = bytes_new(4 + len(vf))
+    body = push_u32_be(body, 12)
+    body = bytes_push_text(body, vf)
+    wrap_tagged_frame(82, body)
+}
+
+/// Encodes a PostgreSQL Backend `ErrorResponse` (`'E'` = 69) with SQLSTATE (`'C'`) and Message (`'M'`).
+pub pure fn pg_encode_error_response(sqlstate Text, message Text) Bytes {
+    var body = bytes_new(len(sqlstate) + len(message) + 16)
+    body = bytes_push(body, b'S')
+    body = push_cstr(body, "ERROR")
+    body = bytes_push(body, b'C')
+    body = push_cstr(body, sqlstate)
+    body = bytes_push(body, b'M')
+    body = push_cstr(body, message)
+    body = bytes_push(body, 0)
+    wrap_tagged_frame(69, body)
+}
+
+/// Parses a PostgreSQL Backend `ErrorResponse` (`'E'`) payload into `(sqlstate, message)`.
+pub pure fn pg_parse_error_fields(payload Bytes) (Text, Text) {
+    let n = payload.len()
+    var sqlstate = ""
+    var msg = ""
+    var pos = 0
+    while pos < n {
+        let ftype = bytes_get(payload, pos).as(Int)
+        pos += 1
+        if ftype == 0 {
+            break
+        }
+        let start = pos
+        while pos < n && payload[pos] != 0u8 {
+            pos += 1
+        }
+        let val = bytes_slice_to_text(payload, start, pos)
+        if pos < n {
+            pos += 1
+        }
+        if ftype == b'C' {
+            sqlstate = val
+        } else if ftype == b'M' {
+            msg = val
+        }
+    }
+    if len(msg) == 0 && len(sqlstate) == 0 && n > 0 {
+        msg = bytes_to_text(payload)
+    }
+    (sqlstate, msg)
+}
+
 /// Encodes a PostgreSQL Backend `DataRow` (`'D'` = 68) frame from text columns.
 pub pure fn pg_encode_data_row(cols List[Option[Text]]) Bytes {
     var body = bytes_new(64)
@@ -399,19 +546,53 @@ pub pure fn pg_decode_data_row(payload Bytes) List[Option[Text]] {
 }
 
 // =========================================================================
-// 4. Live TCP `PgClient` (SCRAM-SHA-256 Auth, Extended Query, Transactions)
+// 4. Live TCP `PgClient` (CSPRNG SCRAM-SHA-256, Deadlines, `'E'->'Z'` Recovery, `@linear PgTx`)
 // =========================================================================
 
-fn pg_send_bytes(fd Int, data Bytes) Result[Int, Text] {
-    let n = net_write(fd, data)
-    if n < 0 { Err("postgres socket write failed") } else { Ok(n) }
+fn pg_send_bytes_deadline(fd Int, data Bytes, timeout_ms Int) Result[Int, PgError] {
+    let total = data.len()
+    if total == 0 {
+        return Ok(0)
+    }
+    if timeout_ms > 0 {
+        discard os_net.raw_set_timeout(fd, -1, timeout_ms)
+    }
+    let dl = if timeout_ms > 0 { time.monotonic_ms() + timeout_ms } else { 0 }
+    var sent = 0
+    while sent < total {
+        if timeout_ms > 0 && time.monotonic_ms() >= dl {
+            return Err(PgError.Timeout("postgres write deadline exceeded"))
+        }
+        let slice = if sent == 0 { data } else { data[sent..total] }
+        let n = net_write(fd, slice)
+        if n > 0 {
+            sent += n
+        } else if n == 0 {
+            return Err(PgError.IoClosed("postgres peer closed socket during write"))
+        } else {
+            if net_last_would_block() {
+                if timeout_ms > 0 && time.monotonic_ms() >= dl {
+                    return Err(PgError.Timeout("postgres write deadline exceeded"))
+                }
+                thread_sleep_ms(1)
+            } else {
+                if timeout_ms > 0 && time.monotonic_ms() >= dl {
+                    return Err(PgError.Timeout("postgres write deadline exceeded"))
+                }
+                return Err(PgError.IoClosed("postgres socket write failed"))
+            }
+        }
+    }
+    Ok(sent)
 }
 
 fn pg_slice_from(buf Bytes, start Int) Bytes {
     buf[start..len(buf)]
 }
 
-fn pg_read_next_frame(inout cli PgClient) Result[PgFrame, Text] {
+fn pg_read_next_frame_deadline(inout cli PgClient) Result[PgFrame, PgError] {
+    let timeout_ms = cli.read_timeout_ms
+    let dl = if timeout_ms > 0 { time.monotonic_ms() + timeout_ms } else { 0 }
     while true {
         match pg_decode_frame(cli.rxbuf, 0) {
             Ok(f) => {
@@ -419,27 +600,77 @@ fn pg_read_next_frame(inout cli PgClient) Result[PgFrame, Text] {
                 return Ok(f)
             }
             Err(_) => {
+                if timeout_ms > 0 {
+                    let now = time.monotonic_ms()
+                    let rem = dl - now
+                    if rem <= 0 {
+                        return Err(PgError.Timeout("postgres read deadline exceeded"))
+                    }
+                    let rc = os_net.poll_readable(cli.fd, rem)
+                    if rc == 0 {
+                        return Err(PgError.Timeout("postgres read deadline exceeded"))
+                    }
+                    if rc < 0 {
+                        return Err(PgError.IoClosed("postgres socket poll failed"))
+                    }
+                }
                 let chunk = net_read(cli.fd, 8192)
                 if chunk.len() == 0 {
-                    return Err("postgres server closed connection")
+                    if net_last_would_block() {
+                        if timeout_ms > 0 && time.monotonic_ms() >= dl {
+                            return Err(PgError.Timeout("postgres read deadline exceeded"))
+                        }
+                        thread_sleep_ms(1)
+                    } else {
+                        return Err(PgError.IoClosed("postgres server closed connection"))
+                    }
+                } else {
+                    cli.rxbuf = push_bytes_all(cli.rxbuf, chunk)
                 }
-                cli.rxbuf = push_bytes_all(cli.rxbuf, chunk)
             }
         }
     }
-    Err("unreachable")
+    Err(PgError.ProtocolError("unreachable"))
 }
 
-/// Connects to a PostgreSQL v3.0 server over TCP and completes Startup + Auth (Ok / Cleartext / SCRAM-SHA-256).
-pub fn pg_connect(host_port Text, user Text, password Text, database Text) Result[PgClient, Text] {
+pure fn pg_parse_tx_status(payload Bytes) PgTxStatus {
+    if payload.len() >= 1 {
+        let b = bytes_get(payload, 0)
+        match PgTxStatus.from_tag(b) {
+            Some(st) => st
+            None => PgTxStatus.Idle
+        }
+    } else {
+        PgTxStatus.Idle
+    }
+}
+
+fn pg_connect_impl(
+    host_port Text,
+    user Text,
+    password Text,
+    database Text,
+    read_timeout_ms Int,
+    write_timeout_ms Int
+) Result[PgClient, PgError] {
     let fd = net_tcp_connect(host_port)
     if fd < 0 {
-        return Err("failed to connect to postgres at " ++ host_port)
+        return Err(PgError.ConnectFailed("failed to connect to postgres at " ++ host_port))
     }
     net_set_nodelay(fd, true)
-    var cli = PgClient { fd, rxbuf = bytes_new(0), open_state = atomic_new(1) }
+    if write_timeout_ms > 0 {
+        discard os_net.raw_set_timeout(fd, -1, write_timeout_ms)
+    }
+    var cli = PgClient {
+        fd,
+        rxbuf = bytes_new(0),
+        open_state = atomic_new(1),
+        tx_status = PgTxStatus.Idle,
+        read_timeout_ms,
+        write_timeout_ms,
+    }
     let startup = pg_encode_startup(user, database)
-    match pg_send_bytes(cli.fd, startup) {
+    match pg_send_bytes_deadline(cli.fd, startup, cli.write_timeout_ms) {
         Ok(_) => {}
         Err(e) => {
             if atomic_swap(cli.open_state, 0, 3) != 0 {
@@ -448,10 +679,21 @@ pub fn pg_connect(host_port Text, user Text, password Text, database Text) Resul
             return Err(e)
         }
     }
-    let nonce = "taut_scram_nonce_2026"
+    let nonce = match pg_scram_generate_nonce() {
+        Ok(n) => n
+        Err(e) => {
+            if atomic_swap(cli.open_state, 0, 3) != 0 {
+                net_close(cli.fd)
+            }
+            return Err(e)
+        }
+    }
     let cf_bare = "n=" ++ user ++ ",r=" ++ nonce
+    var scram_started = false
+    var scram_verified = false
+    var expected_server_sig = bytes_new(0)
     while true {
-        let frame = match pg_read_next_frame(cli) {
+        let frame = match pg_read_next_frame_deadline(cli) {
             Ok(f) => f
             Err(e) => {
                 if atomic_swap(cli.open_state, 0, 3) != 0 {
@@ -465,19 +707,17 @@ pub fn pg_connect(host_port Text, user Text, password Text, database Text) Resul
                 bytes_read_u32_be(frame.payload, 0).as(Int)
             } else { -1 }
             if auth_code == 0 {
-                // AuthenticationOk
+                // AuthenticationOk: if SCRAM was negotiated, ServerSignature MUST have been verified!
+                if scram_started && !scram_verified {
+                    if atomic_swap(cli.open_state, 0, 3) != 0 {
+                        net_close(cli.fd)
+                    }
+                    return Err(PgError.AuthFailed("SCRAM server skipped AuthenticationSASLFinal verification"))
+                }
             } else if auth_code == 3 {
                 // CleartextPassword
-                discard pg_send_bytes(cli.fd, pg_encode_password(password))
-            } else if auth_code == 10 {
-                // AuthenticationSASL (SCRAM-SHA-256)
-                let cf = pg_scram_client_first(user, nonce)
-                discard pg_send_bytes(cli.fd, pg_encode_sasl_initial("SCRAM-SHA-256", cf))
-            } else if auth_code == 11 {
-                // AuthenticationSASLContinue (server-first)
-                let sf = bytes_to_text(pg_slice_from(frame.payload, 4))
-                let cf_final = match pg_scram_client_final(password, cf_bare, sf) {
-                    Ok(m) => m
+                match pg_send_bytes_deadline(cli.fd, pg_encode_password(password), cli.write_timeout_ms) {
+                    Ok(_) => {}
                     Err(e) => {
                         if atomic_swap(cli.open_state, 0, 3) != 0 {
                             net_close(cli.fd)
@@ -485,98 +725,335 @@ pub fn pg_connect(host_port Text, user Text, password Text, database Text) Resul
                         return Err(e)
                     }
                 }
-                discard pg_send_bytes(cli.fd, pg_encode_sasl_response(cf_final))
+            } else if auth_code == 10 {
+                // AuthenticationSASL (SCRAM-SHA-256)
+                scram_started = true
+                let cf = pg_scram_client_first(user, nonce)
+                match pg_send_bytes_deadline(cli.fd, pg_encode_sasl_initial("SCRAM-SHA-256", cf), cli.write_timeout_ms) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        if atomic_swap(cli.open_state, 0, 3) != 0 {
+                            net_close(cli.fd)
+                        }
+                        return Err(e)
+                    }
+                }
+            } else if auth_code == 11 {
+                // AuthenticationSASLContinue (server-first)
+                if !scram_started {
+                    if atomic_swap(cli.open_state, 0, 3) != 0 {
+                        net_close(cli.fd)
+                    }
+                    return Err(PgError.ProtocolError("unexpected AuthenticationSASLContinue before SASL offer"))
+                }
+                let sf = bytes_to_text(pg_slice_from(frame.payload, 4))
+                let scram_fin = match pg_scram_client_final_checked(password, nonce, cf_bare, sf) {
+                    Ok(m) => m
+                    Err(e) => {
+                        if atomic_swap(cli.open_state, 0, 3) != 0 {
+                            net_close(cli.fd)
+                        }
+                        return Err(PgError.AuthFailed(e))
+                    }
+                }
+                expected_server_sig = scram_fin.expected_server_sig
+                match pg_send_bytes_deadline(cli.fd, pg_encode_sasl_response(scram_fin.message), cli.write_timeout_ms) {
+                    Ok(_) => {}
+                    Err(e) => {
+                        if atomic_swap(cli.open_state, 0, 3) != 0 {
+                            net_close(cli.fd)
+                        }
+                        return Err(e)
+                    }
+                }
             } else if auth_code == 12 {
-                // AuthenticationSASLFinal
+                // AuthenticationSASLFinal: MUST verify `v=<ServerSignature>` in constant time!
+                let sfinal = bytes_to_text(pg_slice_from(frame.payload, 4))
+                match pg_scram_verify_server_final(sfinal, expected_server_sig) {
+                    Ok(_) => {
+                        scram_verified = true
+                    }
+                    Err(e) => {
+                        if atomic_swap(cli.open_state, 0, 3) != 0 {
+                            net_close(cli.fd)
+                        }
+                        return Err(PgError.AuthFailed(e))
+                    }
+                }
+            } else {
+                if atomic_swap(cli.open_state, 0, 3) != 0 {
+                    net_close(cli.fd)
+                }
+                return Err(PgError.AuthFailed("unsupported PostgreSQL auth method"))
             }
         } else if frame.tag == 90 { // 'Z' ReadyForQuery
+            if scram_started && !scram_verified {
+                if atomic_swap(cli.open_state, 0, 3) != 0 {
+                    net_close(cli.fd)
+                }
+                return Err(PgError.AuthFailed("SCRAM ReadyForQuery received without verified ServerSignature"))
+            }
+            cli.tx_status = pg_parse_tx_status(frame.payload)
             return Ok(cli)
         } else if frame.tag == 69 { // 'E' ErrorResponse
+            let (code, msg) = pg_parse_error_fields(frame.payload)
             if atomic_swap(cli.open_state, 0, 3) != 0 {
                 net_close(cli.fd)
             }
-            return Err("postgres authentication error: " ++ bytes_to_text(frame.payload))
+            return Err(PgError.ServerError(code, msg))
         }
     }
-    Err("unreachable")
+    Err(PgError.ProtocolError("unreachable"))
+}
+
+/// Connects to a PostgreSQL v3.0 server over TCP and completes Startup + Auth (Ok / Cleartext / CSPRNG SCRAM-SHA-256).
+pub fn pg_connect(host_port Text, user Text, password Text, database Text) Result[PgClient, Text] {
+    match pg_connect_impl(host_port, user, password, database, 0, 0) {
+        Ok(c) => Ok(c)
+        Err(e) => Err(e.message())
+    }
 }
 
 impl PgClient {
-    fn drain_until_ready(inout self) Result[List[List[Option[Text]]], Text] {
+    /// Canonical OOP constructor with explicit read/write operation deadlines.
+    pub fn connect(host_port Text, user Text, password Text, database Text) Result[PgClient, PgError] {
+        pg_connect_impl(host_port, user, password, database, 0, 0)
+    }
+
+    /// Connects with bounded per-operation read/write deadlines (milliseconds).
+    pub fn connect_with_timeouts(
+        host_port Text,
+        user Text,
+        password Text,
+        database Text,
+        read_timeout_ms PgTimeoutMs,
+        write_timeout_ms PgTimeoutMs
+    ) Result[PgClient, PgError] {
+        pg_connect_impl(host_port, user, password, database, read_timeout_ms.raw(), write_timeout_ms.raw())
+    }
+
+    pub fn set_timeouts(inout self, read_timeout_ms PgTimeoutMs, write_timeout_ms PgTimeoutMs) {
+        self.read_timeout_ms = read_timeout_ms.raw()
+        self.write_timeout_ms = write_timeout_ms.raw()
+        if self.is_open() && write_timeout_ms.raw() > 0 {
+            discard os_net.raw_set_timeout(self.fd, -1, write_timeout_ms.raw())
+        }
+    }
+
+    /// Returns the exact PostgreSQL transaction status recorded from the most recent `'Z'` (`ReadyForQuery`).
+    pub pure fn tx_status(self) PgTxStatus {
+        self.tx_status
+    }
+
+    /// Returns `true` iff the socket is open AND the server reported `'I'` (`Idle`, not inside a dirty/failed tx).
+    pub fn is_idle_healthy(self) Bool {
+        self.is_open() && self.tx_status == PgTxStatus.Idle
+    }
+
+    fn drain_until_ready_pg(inout self) Result[List[List[Option[Text]]], PgError] {
         var rows List[List[Option[Text]]] = []
+        var saw_err = false
+        var err_code = ""
+        var err_msg = ""
         while true {
-            let f = pg_read_next_frame(self)?
+            let f = pg_read_next_frame_deadline(self)?
             if f.tag == 68 { // 'D' DataRow
-                rows = push(rows, pg_decode_data_row(f.payload))
+                if !saw_err {
+                    rows = push(rows, pg_decode_data_row(f.payload))
+                }
             } else if f.tag == 90 { // 'Z' ReadyForQuery
+                self.tx_status = pg_parse_tx_status(f.payload)
+                if saw_err {
+                    return Err(PgError.ServerError(err_code, err_msg))
+                }
                 return Ok(rows)
-            } else if f.tag == 69 { // 'E' ErrorResponse
-                return Err("postgres query error: " ++ bytes_to_text(f.payload))
+            } else if f.tag == 69 { // 'E' ErrorResponse: MUST keep draining until 'Z' so TCP never desyncs!
+                let (c, m) = pg_parse_error_fields(f.payload)
+                if !saw_err {
+                    saw_err = true
+                    err_code = c
+                    err_msg = m
+                }
             }
         }
         Ok(rows)
     }
 
-    /// Executes a simple query (`'Q'`) and returns decoded rows.
+    /// Executes a simple query (`'Q'`) and returns decoded rows (drains `'E'->'Z'` cleanly on error).
     pub fn query(inout self, sql Text) Result[List[List[Option[Text]]], Text] {
-        pg_send_bytes(self.fd, pg_encode_query(sql))?
-        self.drain_until_ready()
+        match self.query_pg(sql) {
+            Ok(rs) => Ok(rs)
+            Err(e) => Err(e.message())
+        }
+    }
+
+    /// Executes a simple query (`'Q'`) returning structured `PgError` with `'E'->'Z'` recovery.
+    pub fn query_pg(inout self, sql Text) Result[List[List[Option[Text]]], PgError] {
+        if !self.is_open() {
+            return Err(PgError.IoClosed("postgres client is closed"))
+        }
+        pg_send_bytes_deadline(self.fd, pg_encode_query(sql), self.write_timeout_ms)?
+        self.drain_until_ready_pg()
     }
 
     /// Executes a parameterized Extended Query (`Parse` + `Bind` + `Execute` + `Sync`).
     pub fn query_params(inout self, sql Text, params List[Text]) Result[List[List[Option[Text]]], Text] {
+        match self.query_params_pg(sql, params) {
+            Ok(rs) => Ok(rs)
+            Err(e) => Err(e.message())
+        }
+    }
+
+    /// Executes a parameterized Extended Query returning structured `PgError` with `'E'->'Z'` recovery.
+    pub fn query_params_pg(inout self, sql Text, params List[Text]) Result[List[List[Option[Text]]], PgError] {
+        if !self.is_open() {
+            return Err(PgError.IoClosed("postgres client is closed"))
+        }
         var batch = bytes_new(128)
         batch = push_bytes_all(batch, pg_encode_parse("", sql))
         batch = push_bytes_all(batch, pg_encode_bind("", "", params))
         batch = push_bytes_all(batch, pg_encode_execute("", 0))
         batch = push_bytes_all(batch, pg_encode_sync())
-        pg_send_bytes(self.fd, batch)?
-        self.drain_until_ready()
+        pg_send_bytes_deadline(self.fd, batch, self.write_timeout_ms)?
+        self.drain_until_ready_pg()
     }
 
     /// Executes a parameterized Extended Query with `Describe` portal and returns named-column `PgRow`s!
     pub fn query_named(inout self, sql Text, params List[Text]) Result[List[PgRow], Text] {
+        if !self.is_open() {
+            return Err("postgres client is closed")
+        }
         var batch = bytes_new(128)
         batch = push_bytes_all(batch, pg_encode_parse("", sql))
         batch = push_bytes_all(batch, pg_encode_bind("", "", params))
         batch = push_bytes_all(batch, pg_encode_describe_portal(""))
         batch = push_bytes_all(batch, pg_encode_execute("", 0))
         batch = push_bytes_all(batch, pg_encode_sync())
-        pg_send_bytes(self.fd, batch)?
+        match pg_send_bytes_deadline(self.fd, batch, self.write_timeout_ms) {
+            Ok(_) => {}
+            Err(e) => { return Err(e.message()) }
+        }
         var cols List[Text] = []
         var rows List[PgRow] = []
+        var saw_err = false
+        var err_msg = ""
         while true {
-            let f = pg_read_next_frame(self)?
+            let f = match pg_read_next_frame_deadline(self) {
+                Ok(fr) => fr
+                Err(e) => { return Err(e.message()) }
+            }
             if f.tag == 84 { // 'T' RowDescription
                 cols = pg_decode_row_desc(f.payload)
             } else if f.tag == 68 { // 'D' DataRow
-                rows = push(rows, PgRow { columns = cols, values = pg_decode_data_row(f.payload) })
+                if !saw_err {
+                    rows = push(rows, PgRow { columns = cols, values = pg_decode_data_row(f.payload) })
+                }
             } else if f.tag == 90 { // 'Z' ReadyForQuery
+                self.tx_status = pg_parse_tx_status(f.payload)
+                if saw_err {
+                    return Err(err_msg)
+                }
                 return Ok(rows)
-            } else if f.tag == 69 { // 'E' ErrorResponse
-                return Err("postgres query error: " ++ bytes_to_text(f.payload))
+            } else if f.tag == 69 { // 'E' ErrorResponse: drain cleanly until 'Z'
+                let (c, m) = pg_parse_error_fields(f.payload)
+                if !saw_err {
+                    saw_err = true
+                    err_msg = if len(c) > 0 { c ++ ": " ++ m } else { m }
+                }
             }
         }
         Ok(rows)
     }
 
-    pub fn begin(inout self) Result[Bool, Text] {
-        self.query("BEGIN")?
-        Ok(true)
+    /// Executes a typed Extended Query supporting binary or text OIDs (`PgValue` / `PgTypedRow`)
+    /// with full `'E' -> 'Z'` stream synchronization and deadline enforcement.
+    pub fn query_typed(
+        inout self,
+        sql Text,
+        params List[PgValue],
+        binary_results Bool
+    ) Result[List[PgTypedRow], PgError] {
+        if !self.is_open() {
+            return Err(PgError.IoClosed("postgres client is closed"))
+        }
+        var batch = bytes_new(160)
+        batch = push_bytes_all(batch, pg_encode_parse("", sql))
+        batch = push_bytes_all(batch, pg_encode_bind_typed("", "", params, binary_results, binary_results))
+        batch = push_bytes_all(batch, pg_encode_describe_portal(""))
+        batch = push_bytes_all(batch, pg_encode_execute("", 0))
+        batch = push_bytes_all(batch, pg_encode_sync())
+        pg_send_bytes_deadline(self.fd, batch, self.write_timeout_ms)?
+        var cols List[PgColumnMeta] = []
+        var rows List[PgTypedRow] = []
+        var saw_err = false
+        var err_code = ""
+        var err_msg = ""
+        var decode_err Option[PgError] = None
+        while true {
+            let f = pg_read_next_frame_deadline(self)?
+            if f.tag == 84 { // 'T' RowDescription
+                cols = pg_decode_row_desc_meta(f.payload)
+            } else if f.tag == 68 { // 'D' DataRow
+                if !saw_err {
+                    match decode_err {
+                        None => {
+                            match pg_decode_data_row_typed(cols, f.payload) {
+                                Ok(vals) => {
+                                    rows = push(rows, PgTypedRow { columns = cols, values = vals })
+                                }
+                                Err(de) => {
+                                    decode_err = Some(de)
+                                }
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                }
+            } else if f.tag == 90 { // 'Z' ReadyForQuery
+                self.tx_status = pg_parse_tx_status(f.payload)
+                if saw_err {
+                    return Err(PgError.ServerError(err_code, err_msg))
+                }
+                match decode_err {
+                    Some(de) => { return Err(de) }
+                    None => { return Ok(rows) }
+                }
+            } else if f.tag == 69 { // 'E' ErrorResponse: MUST drain until 'Z'
+                let (c, m) = pg_parse_error_fields(f.payload)
+                if !saw_err {
+                    saw_err = true
+                    err_code = c
+                    err_msg = m
+                }
+            }
+        }
+        Ok(rows)
     }
 
-    pub fn commit(inout self) Result[Bool, Text] {
-        self.query("COMMIT")?
-        Ok(true)
-    }
-
-    pub fn rollback(inout self) Result[Bool, Text] {
-        self.query("ROLLBACK")?
-        Ok(true)
+    /// Starts a PostgreSQL transaction and returns a compile-time must-consume `@linear PgTx` handle (`E0821`).
+    pub fn begin(inout self) Result[PgTx, PgError] {
+        if !self.is_open() {
+            return Err(PgError.IoClosed("cannot begin transaction on closed postgres client"))
+        }
+        if self.tx_status != PgTxStatus.Idle {
+            return Err(PgError.TxStateError("postgres connection is not idle; cannot start nested BEGIN"))
+        }
+        discard self.query_pg("BEGIN")?
+        if self.tx_status != PgTxStatus.InTx {
+            return Err(PgError.TxStateError("server did not enter InTx ('T') state after BEGIN"))
+        }
+        Ok(PgTx { conn_fd = self.fd })
     }
 
     pub fn invalid() PgClient {
-        PgClient { fd = -1, rxbuf = bytes_new(0), open_state = atomic_new(0) }
+        PgClient {
+            fd = -1,
+            rxbuf = bytes_new(0),
+            open_state = atomic_new(0),
+            tx_status = PgTxStatus.Idle,
+            read_timeout_ms = 0,
+            write_timeout_ms = 0,
+        }
     }
 
     pub fn is_open(self) Bool {
@@ -588,6 +1065,73 @@ impl PgClient {
             net_write(self.fd, pg_encode_terminate())
             net_close(self.fd)
         }
+    }
+}
+
+impl PgTx {
+    /// Executes a simple query inside this active transaction (`inout self` keeps `@linear PgTx` live).
+    pub fn query(inout self, inout cli PgClient, sql Text) Result[List[List[Option[Text]]], PgError] {
+        if cli.fd != self.conn_fd {
+            return Err(PgError.TxStateError("PgTx used with mismatched PgClient"))
+        }
+        cli.query_pg(sql)
+    }
+
+    /// Executes a parameterized Extended Query inside this active transaction.
+    pub fn query_params(
+        inout self,
+        inout cli PgClient,
+        sql Text,
+        params List[Text]
+    ) Result[List[List[Option[Text]]], PgError] {
+        if cli.fd != self.conn_fd {
+            return Err(PgError.TxStateError("PgTx used with mismatched PgClient"))
+        }
+        cli.query_params_pg(sql, params)
+    }
+
+    /// Executes a typed binary/text Extended Query inside this active transaction.
+    pub fn query_typed(
+        inout self,
+        inout cli PgClient,
+        sql Text,
+        params List[PgValue],
+        binary_results Bool
+    ) Result[List[PgTypedRow], PgError] {
+        if cli.fd != self.conn_fd {
+            return Err(PgError.TxStateError("PgTx used with mismatched PgClient"))
+        }
+        cli.query_typed(sql, params, binary_results)
+    }
+
+    /// Commits the transaction and consumes `self` (`@linear` E0821).
+    /// If the transaction previously entered `FailedTx` (`'E'`), automatically issues `ROLLBACK`
+    /// to restore the connection cleanly and returns `Err(TxStateError)`.
+    pub fn commit(self, inout cli PgClient) Result[Bool, PgError] {
+        if cli.fd != self.conn_fd {
+            return Err(PgError.TxStateError("PgTx.commit called with mismatched PgClient"))
+        }
+        if cli.tx_status == PgTxStatus.FailedTx {
+            discard cli.query_pg("ROLLBACK")
+            return Err(PgError.TxStateError("transaction failed earlier ('E'); rolled back instead of committing"))
+        }
+        discard cli.query_pg("COMMIT")?
+        if cli.tx_status != PgTxStatus.Idle {
+            return Err(PgError.TxStateError("connection did not return to Idle ('I') after COMMIT"))
+        }
+        Ok(true)
+    }
+
+    /// Rolls back the transaction and consumes `self` (`@linear` E0821).
+    pub fn rollback(self, inout cli PgClient) Result[Bool, PgError] {
+        if cli.fd != self.conn_fd {
+            return Err(PgError.TxStateError("PgTx.rollback called with mismatched PgClient"))
+        }
+        discard cli.query_pg("ROLLBACK")?
+        if cli.tx_status != PgTxStatus.Idle {
+            return Err(PgError.TxStateError("connection did not return to Idle ('I') after ROLLBACK"))
+        }
+        Ok(true)
     }
 }
 

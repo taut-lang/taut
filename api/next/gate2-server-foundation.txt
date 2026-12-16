@@ -1,0 +1,59 @@
+pkg std.net.http, distinct type DrainTimeoutMs @derive(Display, Eq, Hash, Ord) = Int where self >= 0 && self <= 600000 #gate2
+pkg std.net.http, distinct type SseEventCount @derive(Add, Display, Eq, Hash, Ord) = Int where self >= 0 #gate2
+pkg std.net.http, distinct type SseRetryMs @derive(Display, Eq, Hash, Ord) = Int where self >= 0 && self <= 3600000 #gate2
+pkg std.net.http, fn encode_http_request_bytes(method Text, host Text, target Text, headers List[HttpHeader], body Bytes, keep_alive Bool) Bytes pure #gate2
+pkg std.net.http, fn encode_http_response_bytes(res HttpResponse) Bytes pure #gate2
+pkg std.net.http, fn format_http_chunk(payload Bytes) Bytes pure #gate2
+pkg std.net.http, fn format_sse_frame(event Text, data Text, id Text) Bytes pure #gate2
+pkg std.net.http, fn http_post_bytes(host_port Text, target Text, content_type Text, body Bytes) Result[HttpResponse, Text] #gate2
+pkg std.net.http, fn http_serve_graceful(addr Text, workers Int, port_out AtomicInt, stop AtomicInt, cfg GracefulShutdownConfig, handler fn(HttpRequest) HttpResponse) GracefulServeStats #gate2
+pkg std.net.http, fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult pure #gate2
+pkg std.net.http, fn parse_http_response_bytes(raw Bytes) Option[(HttpResponse, Int)] pure #gate2
+pkg std.net.http, linear record SseStreamWriter (opaque) #gate2
+pkg std.net.http, method (GracefulShutdownConfig) default() GracefulShutdownConfig pure #gate2
+pkg std.net.http, method (GracefulShutdownConfig) with_drain_timeout(drain_timeout_ms DrainTimeoutMs, listen_for_signals Bool) GracefulShutdownConfig pure #gate2
+pkg std.net.http, method (HttpConn) post_bytes(inout self, target Text, content_type Text, body Bytes) Result[HttpResponse, Text] #gate2
+pkg std.net.http, method (HttpConn) send_request_bytes(inout self, method Text, target Text, headers List[HttpHeader], body Bytes, keep_alive Bool) Result[HttpResponse, Text] #gate2
+pkg std.net.http, method (HttpRequest) body_as_bytes(self) Bytes pure #gate2
+pkg std.net.http, method (HttpRequest) body_len(self) Int pure #gate2
+pkg std.net.http, method (HttpResponse) body_as_bytes(self) Bytes pure #gate2
+pkg std.net.http, method (HttpResponse) body_len(self) Int pure #gate2
+pkg std.net.http, method (HttpResponse) bytes(status Int, content_type Text, data Bytes) HttpResponse pure #gate2
+pkg std.net.http, method (HttpResponse) with_body_bytes(self, data Bytes) HttpResponse pure #gate2
+pkg std.net.http, method (SseStreamWriter) abort(self) SseStreamSummary #gate2
+pkg std.net.http, method (SseStreamWriter) accept_conn(fd std.os.net.SocketFd) Result[(HttpRequest, SseStreamWriter), Text] #gate2
+pkg std.net.http, method (SseStreamWriter) accept_conn_with_headers(fd std.os.net.SocketFd, extra_headers List[HttpHeader]) Result[(HttpRequest, SseStreamWriter), Text] #gate2
+pkg std.net.http, method (SseStreamWriter) buffered() SseStreamWriter pure #gate2
+pkg std.net.http, method (SseStreamWriter) buffered_with_headers(extra_headers List[HttpHeader]) SseStreamWriter pure #gate2
+pkg std.net.http, method (SseStreamWriter) bytes_sent(inout self) Int pure #gate2
+pkg std.net.http, method (SseStreamWriter) events_sent(inout self) Int pure #gate2
+pkg std.net.http, method (SseStreamWriter) finish(self) Result[SseStreamSummary, Text] #gate2
+pkg std.net.http, method (SseStreamWriter) open(fd std.os.net.SocketFd) Result[SseStreamWriter, Text] #gate2
+pkg std.net.http, method (SseStreamWriter) open_with_headers(fd std.os.net.SocketFd, extra_headers List[HttpHeader]) Result[SseStreamWriter, Text] #gate2
+pkg std.net.http, method (SseStreamWriter) send_comment(inout self, comment Text) Result[Int, Text] #gate2
+pkg std.net.http, method (SseStreamWriter) send_event(inout self, event Text, data Text, id Text) Result[Int, Text] #gate2
+pkg std.net.http, method (SseStreamWriter) send_retry(inout self, retry_ms SseRetryMs) Result[Int, Text] #gate2
+pkg std.net.http, record GracefulServeStats { pub served Int, pub drained_inflight Int, pub stopped_by_signal Bool, pub bind_failed Bool } #gate2
+pkg std.net.http, record GracefulShutdownConfig { pub drain_timeout_ms DrainTimeoutMs, pub listen_for_signals Bool, pub ignore_sigpipe Bool } #gate2
+pkg std.net.http, record SseStreamSummary { pub events_sent Int, pub bytes_sent Int, pub wire Bytes, pub aborted Bool } #gate2
+pkg std.os.process, method (ShutdownSignals) clear() Unit #gate2
+pkg std.os.process, method (ShutdownSignals) install() Result[ShutdownSignals, Text] #gate2
+pkg std.os.process, method (ShutdownSignals) is_installed(self) Bool pure #gate2
+pkg std.os.process, method (ShutdownSignals) is_requested(self) Bool #gate2
+pkg std.os.process, method (ShutdownSignals) requested() Bool #gate2
+pkg std.os.process, method (ShutdownSignals) reset(self) Unit #gate2
+pkg std.os.process, record ShutdownSignals (opaque) #gate2
+pkg std.sync, distinct type BlockingDrainTimeoutMs @derive(Display, Eq, Hash, Ord) = Int where self >= 0 && self <= 600000 #gate2
+pkg std.sync, distinct type BlockingPoolWorkers @derive(Display, Eq, Hash, Ord) = Int where self >= 1 && self <= 64 #gate2
+pkg std.sync, distinct type BlockingQueueCap @derive(Display, Eq, Hash, Ord) = Int where self >= 1 && self <= 4096 #gate2
+pkg std.sync, enum BlockingSubmitError { QueueFull, ShuttingDown } #gate2
+pkg std.sync, method (AsyncBlockingPool) new(max_workers BlockingPoolWorkers, max_queue BlockingQueueCap) AsyncBlockingPool #gate2
+pkg std.sync, method (AsyncBlockingPool) shutdown_and_drain(self, timeout_ms BlockingDrainTimeoutMs) Bool #gate2
+pkg std.sync, method (AsyncBlockingPool) stats(self) BlockingPoolStats #gate2
+pkg std.sync, method (AsyncBlockingPool) submit(self, work fn() Int) Result[BlockingHandle, BlockingSubmitError] #gate2
+pkg std.sync, method (AsyncBlockingPool) try_submit(self, work fn() Int) Result[BlockingHandle, BlockingSubmitError] #gate2
+pkg std.sync, method (BlockingHandle) try_take(self) Option[Int] #gate2
+pkg std.sync, method (BlockingHandle) wait(self) Option[Int] #gate2
+pkg std.sync, record AsyncBlockingPool (opaque) #gate2
+pkg std.sync, record BlockingHandle (opaque) #gate2
+pkg std.sync, record BlockingPoolStats { pub max_workers Int, pub max_queue Int, pub queued Int, pub in_flight Int, pub completed Int, pub rejected Int, pub shutting_down Bool } #gate2

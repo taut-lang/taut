@@ -341,3 +341,8 @@ __attribute__((export_name("taut_wasm_stdout_clear")))
 void taut_wasm_stdout_clear(void) {
     g_wasm_stdout_len = 0;
 }
+
+/* Wasm32 graceful-shutdown signal stubs (no POSIX/Win32 process signals in Wasm). */
+int64_t taut_sys_install_shutdown_signals(void) { return 0; }
+int64_t taut_sys_shutdown_requested(void) { return 0; }
+int64_t taut_sys_reset_shutdown_flag(void) { return 0; }

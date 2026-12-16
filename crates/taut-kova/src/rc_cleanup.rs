@@ -98,6 +98,7 @@ pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
             | "__m__Bytes__with_capacity"
             | "__m__Bytes__filled"
             | "__m__Bytes__zeroed"
+            | "bytes_new"
             | "bytes_new_cap"
             | "bytes_with_capacity"
             | "bytes_zeroed"

@@ -493,6 +493,10 @@ pub const BUILTIN_DECLS: &[BuiltinDecl] = &[
     BuiltinDecl { id: BuiltinId(386), name: "sys_args", tier: BuiltinTier::StdIntrinsic, arity: 0, is_pure: false, allocates: true, is_unsafe: false, param_types: &[], ret_type: "List[Text]", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
     BuiltinDecl { id: BuiltinId(387), name: "sys_random_bytes", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: false, allocates: true, is_unsafe: false, param_types: &["AnyInt"], ret_type: "Bytes", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT) },
     BuiltinDecl { id: BuiltinId(388), name: "ct_barrier_int", tier: BuiltinTier::StdIntrinsic, arity: 1, is_pure: true, allocates: false, is_unsafe: false, param_types: &["AnyInt"], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32).union(TargetSupport::MIR_EVAL) },
+    // Cross-platform graceful-shutdown signal primitives (`SIGINT`/`SIGTERM` on POSIX, `SetConsoleCtrlHandler` on Win32, stub on Wasm32)
+    BuiltinDecl { id: BuiltinId(389), name: "sys_install_shutdown_signals", tier: BuiltinTier::StdIntrinsic, arity: 0, is_pure: false, allocates: false, is_unsafe: false, param_types: &[], ret_type: "Bool", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32) },
+    BuiltinDecl { id: BuiltinId(390), name: "sys_shutdown_requested", tier: BuiltinTier::StdIntrinsic, arity: 0, is_pure: false, allocates: false, is_unsafe: false, param_types: &[], ret_type: "Bool", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32) },
+    BuiltinDecl { id: BuiltinId(391), name: "sys_reset_shutdown_flag", tier: BuiltinTier::StdIntrinsic, arity: 0, is_pure: false, allocates: false, is_unsafe: false, param_types: &[], ret_type: "Int", targets: TargetSupport::HOST_JIT.union(TargetSupport::LLVM_AOT).union(TargetSupport::WASM32) },
 ];
 
 #[cfg(test)]

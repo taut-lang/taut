@@ -1,0 +1,799 @@
+// packages/taut-db/postgres/oids.taut — PostgreSQL v3.0 Typed OIDs, Wire Values, Binary & Text Codecs
+// Covers all 15 production PostgreSQL catalog OIDs with bounds-checked big-endian binary codecs
+// and lossless text encoders/decoders.
+
+import std.ffi
+import std.text
+import std.text as builder
+import std.time
+
+/// PostgreSQL epoch offset (`2000-01-01` relative to Unix epoch `1970-01-01`: 10,957 days).
+const PG_EPOCH_UNIX_DAYS Int = 10957
+
+/// Bounded PostgreSQL socket read/write deadline timeout in milliseconds (`0..=3600000`; `0` = no deadline).
+@derive(Eq, Ord, Hash, Display)
+pub type PgTimeoutMs = Int where self >= 0 && self <= 3600000
+
+/// Valid PostgreSQL wire frame length field (`4..=67108864` bytes including 4-byte length word).
+@derive(Eq, Ord, Hash, Display)
+pub type PgFrameLen = Int where self >= 4 && self <= 67108864
+
+/// Valid PostgreSQL column count (`0..=1600`, PostgreSQL `MaxTupleAttributeNumber`).
+@derive(Eq, Ord, Hash, Display)
+pub type PgColCount = Int where self >= 0 && self <= 1600
+
+/// PostgreSQL `ReadyForQuery` (`'Z'`) transaction state indicator (`D-60` `@ffi.repr(UInt8)`).
+@ffi.repr(UInt8)
+@derive(Eq, Display)
+pub enum PgTxStatus {
+    Idle = 73      // 'I': idle (not in a transaction block)
+    InTx = 84      // 'T': inside an open transaction block
+    FailedTx = 69  // 'E': inside a failed transaction block (must ROLLBACK)
+}
+
+/// PostgreSQL column/parameter wire format code (`D-60` `@ffi.repr(Int16)`).
+@ffi.repr(Int16)
+@derive(Eq, Display)
+pub enum PgFormat {
+    FmtText = 0
+    FmtBinary = 1
+}
+
+/// Canonical PostgreSQL type catalog OIDs (`D-60` `@ffi.repr(Int32)`).
+@ffi.repr(Int32)
+@derive(Eq, Display)
+pub enum PgOid {
+    OidBool = 16
+    OidBytea = 17
+    OidInt8 = 20
+    OidInt2 = 21
+    OidInt4 = 23
+    OidText = 25
+    OidJson = 114
+    OidFloat4 = 700
+    OidFloat8 = 701
+    OidVarchar = 1043
+    OidDate = 1082
+    OidTimestamp = 1114
+    OidTimestamptz = 1184
+    OidUuid = 2950
+    OidJsonb = 3802
+}
+
+/// Structured PostgreSQL driver error separating network, auth, timeout, server SQLSTATE, and decode failures.
+pub enum PgError {
+    ConnectFailed(Text)
+    AuthFailed(Text)
+    ProtocolError(Text)
+    ServerError(Text, Text)
+    Timeout(Text)
+    IoClosed(Text)
+    DecodeError(Text)
+    TxStateError(Text)
+}
+
+impl PgError {
+    pub pure fn message(self) Text {
+        match self {
+            ConnectFailed(m) => m
+            AuthFailed(m) => m
+            ProtocolError(m) => m
+            ServerError(code, m) => if len(code) > 0 { code ++ ": " ++ m } else { m }
+            Timeout(m) => m
+            IoClosed(m) => m
+            DecodeError(m) => m
+            TxStateError(m) => m
+        }
+    }
+
+    pub pure fn sqlstate(self) Text {
+        match self {
+            ServerError(code, _) => code
+            _ => ""
+        }
+    }
+
+    pub pure fn is_timeout(self) Bool {
+        match self {
+            Timeout(_) => true
+            _ => false
+        }
+    }
+}
+
+/// Typed PostgreSQL scalar/binary value covering all 15 `PgOid` types plus SQL NULL.
+pub enum PgValue {
+    PgNull
+    PgBool(Bool)
+    PgInt2(Int16)
+    PgInt4(Int32)
+    PgInt8(Int)
+    PgFloat4(Float32)
+    PgFloat8(Float)
+    PgText(Text)
+    PgBytea(Bytes)
+    PgJson(Text)
+    PgJsonb(Text)
+    PgDate(Int32)
+    PgTimestamp(Int)
+    PgTimestamptz(Int)
+    PgUuid(Bytes)
+}
+
+/// Column metadata parsed from a PostgreSQL Backend `RowDescription` (`'T'`) message.
+pub record PgColumnMeta {
+    pub name        Text
+    pub oid         Int32
+    pub format_code Int16
+}
+
+/// Typed row holding column metadata alongside decoded `PgValue` cells.
+pub record PgTypedRow {
+    pub columns List[PgColumnMeta]
+    pub values  List[PgValue]
+}
+
+impl PgTypedRow {
+    pub pure fn col_index(self, name Text) Int {
+        var i = 0
+        while i < len(self.columns) {
+            if self.columns[i].name == name {
+                return i
+            }
+            i += 1
+        }
+        -1
+    }
+
+    pub pure fn get(self, idx Int) Option[PgValue] {
+        if idx >= 0 && idx < len(self.values) {
+            Some(self.values[idx])
+        } else {
+            None
+        }
+    }
+
+    pub pure fn by_name(self, name Text) Option[PgValue] {
+        let idx = self.col_index(name)
+        self.get(idx)
+    }
+}
+
+/// Returns the canonical `PgOid` for a `PgValue` (`PgNull` defaults to `PgOid.OidText`).
+pub pure fn pg_value_oid(val PgValue) PgOid {
+    match val {
+        PgNull => PgOid.OidText
+        PgBool(_) => PgOid.OidBool
+        PgInt2(_) => PgOid.OidInt2
+        PgInt4(_) => PgOid.OidInt4
+        PgInt8(_) => PgOid.OidInt8
+        PgFloat4(_) => PgOid.OidFloat4
+        PgFloat8(_) => PgOid.OidFloat8
+        PgText(_) => PgOid.OidText
+        PgBytea(_) => PgOid.OidBytea
+        PgJson(_) => PgOid.OidJson
+        PgJsonb(_) => PgOid.OidJsonb
+        PgDate(_) => PgOid.OidDate
+        PgTimestamp(_) => PgOid.OidTimestamp
+        PgTimestamptz(_) => PgOid.OidTimestamptz
+        PgUuid(_) => PgOid.OidUuid
+    }
+}
+
+pure fn pg_hex_nibble(b Int) Int {
+    if b >= b'0' && b <= b'9' {
+        b - b'0'
+    } else if b >= b'a' && b <= b'f' {
+        b - b'a' + 10
+    } else if b >= b'A' && b <= b'F' {
+        b - b'A' + 10
+    } else {
+        -1
+    }
+}
+
+pure fn pg_hex_char(v Int) Int
+    requires v >= 0 && v < 16
+{
+    if v < 10 { b'0' + v } else { b'a' + (v - 10) }
+}
+
+pure fn pg_parse_i64_strict(s Text) Option[Int] {
+    let n = len(s)
+    if n == 0 {
+        return None
+    }
+    var i = 0
+    var neg = false
+    if byte_at(s, 0) == b'-' {
+        neg = true
+        i = 1
+        if n == 1 {
+            return None
+        }
+    } else if byte_at(s, 0) == b'+' {
+        i = 1
+        if n == 1 {
+            return None
+        }
+    }
+    if neg {
+        var acc = 0
+        while i < n {
+            let b = byte_at(s, i)
+            if b < b'0' || b > b'9' {
+                return None
+            }
+            let d = b - b'0'
+            if acc < (-9223372036854775807 - 1 + d) / 10 {
+                return None
+            }
+            acc = acc * 10 - d
+            i += 1
+        }
+        Some(acc)
+    } else {
+        var acc = 0
+        while i < n {
+            let b = byte_at(s, i)
+            if b < b'0' || b > b'9' {
+                return None
+            }
+            let d = b - b'0'
+            if acc > (9223372036854775807 - d) / 10 {
+                return None
+            }
+            acc = acc * 10 + d
+            i += 1
+        }
+        Some(acc)
+    }
+}
+
+pure fn pg_push_2digits(inout tb builder.TextBuilder, v Int) {
+    let clamped = if v < 0 { 0 } else if v > 99 { 99 } else { v }
+    tb.push_byte(b'0' + (clamped / 10))
+    tb.push_byte(b'0' + (clamped % 10))
+}
+
+pure fn pg_push_4digits(inout tb builder.TextBuilder, v Int) {
+    let clamped = if v < 0 { 0 } else if v > 9999 { 9999 } else { v }
+    tb.push_byte(b'0' + (clamped / 1000))
+    tb.push_byte(b'0' + ((clamped / 100) % 10))
+    tb.push_byte(b'0' + ((clamped / 10) % 10))
+    tb.push_byte(b'0' + (clamped % 10))
+}
+
+/// Formats a PostgreSQL `DATE` (days since `2000-01-01`) into ISO-8601 `YYYY-MM-DD`.
+pub pure fn pg_format_date(pg_days Int32) Text {
+    let unix_days = pg_days.as(Int) + PG_EPOCH_UNIX_DAYS
+    let (y, m, d) = time.civil_from_days(unix_days)
+    var tb = builder.TextBuilder.new()
+    if y < 0 {
+        tb.push_byte(b'-')
+        pg_push_4digits(tb, -y)
+    } else {
+        pg_push_4digits(tb, y)
+    }
+    tb.push_byte(b'-')
+    pg_push_2digits(tb, m)
+    tb.push_byte(b'-')
+    pg_push_2digits(tb, d)
+    tb.finish()
+}
+
+/// Parses an ISO-8601 `YYYY-MM-DD` string (or integer day offset) into PostgreSQL `DATE` days since `2000-01-01`.
+pub pure fn pg_parse_date(s Text) Result[Int32, PgError] {
+    if len(s) == 10 && byte_at(s, 4) == b'-' && byte_at(s, 7) == b'-' {
+        let y = match pg_parse_i64_strict(s[0..4]) {
+            Some(v) => v
+            None => { return Err(PgError.DecodeError("invalid DATE year")) }
+        }
+        let m = match pg_parse_i64_strict(s[5..7]) {
+            Some(v) => v
+            None => { return Err(PgError.DecodeError("invalid DATE month")) }
+        }
+        let d = match pg_parse_i64_strict(s[8..10]) {
+            Some(v) => v
+            None => { return Err(PgError.DecodeError("invalid DATE day")) }
+        }
+        if m < 1 || m > 12 || d < 1 || d > 31 {
+            return Err(PgError.DecodeError("DATE month/day out of range"))
+        }
+        let pg_days = time.days_from_civil(y, m, d) - PG_EPOCH_UNIX_DAYS
+        return match pg_days.as?(Int32) {
+            Some(v) => Ok(v)
+            None => Err(PgError.DecodeError("DATE out of Int32 range"))
+        }
+    }
+    match pg_parse_i64_strict(s) {
+        Some(v) => match v.as?(Int32) {
+            Some(d32) => Ok(d32)
+            None => Err(PgError.DecodeError("DATE offset out of Int32 range"))
+        }
+        None => Err(PgError.DecodeError("invalid DATE text literal"))
+    }
+}
+
+/// Formats a 16-byte UUID `Bytes` into canonical RFC 4122 lowercase `8-4-4-4-12` text.
+pub pure fn pg_format_uuid(raw Bytes) Result[Text, PgError] {
+    if raw.len() != 16 {
+        return Err(PgError.DecodeError("UUID must be exactly 16 bytes"))
+    }
+    var tb = builder.TextBuilder.new()
+    var i = 0
+    while i < 16 {
+        if i == 4 || i == 6 || i == 8 || i == 10 {
+            tb.push_byte(b'-')
+        }
+        let b = bytes_get(raw, i).as(Int)
+        tb.push_byte(pg_hex_char((b >> 4) & 15))
+        tb.push_byte(pg_hex_char(b & 15))
+        i += 1
+    }
+    Ok(tb.finish())
+}
+
+/// Parses a canonical UUID text (`36`-char hyphenated or `32`-char hex) into 16 raw `Bytes`.
+pub pure fn pg_parse_uuid(s Text) Result[Bytes, PgError] {
+    let n = len(s)
+    var hex = bytes_new(32)
+    var i = 0
+    while i < n {
+        let ch = byte_at(s, i)
+        if ch == b'-' {
+            i += 1
+            continue
+        }
+        let nib = pg_hex_nibble(ch)
+        if nib < 0 {
+            return Err(PgError.DecodeError("invalid hex digit in UUID"))
+        }
+        hex = bytes_push(hex, nib)
+        i += 1
+    }
+    if hex.len() != 32 {
+        return Err(PgError.DecodeError("UUID text must contain exactly 32 hex digits"))
+    }
+    var out = bytes_new(16)
+    var j = 0
+    while j < 16 {
+        let hi = bytes_get(hex, j * 2).as(Int)
+        let lo = bytes_get(hex, j * 2 + 1).as(Int)
+        out = bytes_push(out, (hi << 4) | lo)
+        j += 1
+    }
+    Ok(out)
+}
+
+/// Encodes a `PgValue` in PostgreSQL v3.0 binary wire format (`None` represents SQL NULL).
+pub pure fn pg_encode_value_binary(val PgValue) Option[Bytes] {
+    match val {
+        PgNull => None
+        PgBool(b) => {
+            var out = bytes_new(1)
+            out = bytes_push(out, if b { 1 } else { 0 })
+            Some(out)
+        }
+        PgInt2(v) => {
+            let bits = v.wrapping_as(UInt16).as(Int)
+            Some(bytes_push_u16_be(bytes_new(2), bits))
+        }
+        PgInt4(v) => {
+            let bits = v.wrapping_as(UInt32).as(Int)
+            Some(bytes_push_u32_be(bytes_new(4), bits))
+        }
+        PgInt8(v) => {
+            Some(bytes_push_u64_be(bytes_new(8), v))
+        }
+        PgFloat4(v) => {
+            let bits = f32_to_bits(v)
+            Some(bytes_push_u32_be(bytes_new(4), bits))
+        }
+        PgFloat8(v) => {
+            let bits = f64_to_bits(v)
+            Some(bytes_push_u64_be(bytes_new(8), bits))
+        }
+        PgText(s) => Some(text_to_bytes(s))
+        PgBytea(b) => Some(b)
+        PgJson(s) => Some(text_to_bytes(s))
+        PgJsonb(s) => {
+            // PostgreSQL binary JSONB format prefixes version byte 1u8 + UTF-8 JSON payload.
+            let payload = text_to_bytes(s)
+            var out = bytes_new(payload.len() + 1)
+            out = bytes_push(out, 1)
+            Some(bytes_append(out, payload))
+        }
+        PgDate(days) => {
+            let bits = days.wrapping_as(UInt32).as(Int)
+            Some(bytes_push_u32_be(bytes_new(4), bits))
+        }
+        PgTimestamp(us) => Some(bytes_push_u64_be(bytes_new(8), us))
+        PgTimestamptz(us) => Some(bytes_push_u64_be(bytes_new(8), us))
+        PgUuid(raw) => Some(raw)
+    }
+}
+
+/// Bounds-checked big-endian binary decoder for all 15 PostgreSQL `PgOid` types.
+pub pure fn pg_decode_value_binary(oid PgOid, raw Bytes) Result[PgValue, PgError] {
+    let n = raw.len()
+    match oid {
+        PgOid.OidBool => {
+            if n != 1 {
+                return Err(PgError.DecodeError("binary BOOL must be 1 byte"))
+            }
+            Ok(PgValue.PgBool(bytes_get(raw, 0) != 0u8))
+        }
+        PgOid.OidBytea => Ok(PgValue.PgBytea(raw))
+        PgOid.OidInt2 => {
+            if n != 2 {
+                return Err(PgError.DecodeError("binary INT2 must be 2 bytes"))
+            }
+            let u = bytes_read_u16_be(raw, 0)
+            Ok(PgValue.PgInt2(u.wrapping_as(Int16)))
+        }
+        PgOid.OidInt4 => {
+            if n != 4 {
+                return Err(PgError.DecodeError("binary INT4 must be 4 bytes"))
+            }
+            let u = bytes_read_u32_be(raw, 0)
+            Ok(PgValue.PgInt4(u.wrapping_as(Int32)))
+        }
+        PgOid.OidInt8 => {
+            if n != 8 {
+                return Err(PgError.DecodeError("binary INT8 must be 8 bytes"))
+            }
+            let u = bytes_read_u64_be(raw, 0)
+            Ok(PgValue.PgInt8(u.wrapping_as(Int)))
+        }
+        PgOid.OidFloat4 => {
+            if n != 4 {
+                return Err(PgError.DecodeError("binary FLOAT4 must be 4 bytes"))
+            }
+            let bits = bytes_read_u32_be(raw, 0).as(Int)
+            Ok(PgValue.PgFloat4(f32_from_bits(bits)))
+        }
+        PgOid.OidFloat8 => {
+            if n != 8 {
+                return Err(PgError.DecodeError("binary FLOAT8 must be 8 bytes"))
+            }
+            let bits = bytes_read_u64_be(raw, 0).wrapping_as(Int)
+            Ok(PgValue.PgFloat8(f64_from_bits(bits)))
+        }
+        PgOid.OidText => Ok(PgValue.PgText(bytes_to_text(raw)))
+        PgOid.OidVarchar => Ok(PgValue.PgText(bytes_to_text(raw)))
+        PgOid.OidJson => Ok(PgValue.PgJson(bytes_to_text(raw)))
+        PgOid.OidJsonb => {
+            if n < 1 {
+                return Err(PgError.DecodeError("binary JSONB missing version byte"))
+            }
+            if bytes_get(raw, 0) != 1u8 {
+                return Err(PgError.DecodeError("unsupported binary JSONB version byte"))
+            }
+            Ok(PgValue.PgJsonb(bytes_slice_to_text(raw, 1, n)))
+        }
+        PgOid.OidDate => {
+            if n != 4 {
+                return Err(PgError.DecodeError("binary DATE must be 4 bytes"))
+            }
+            let u = bytes_read_u32_be(raw, 0)
+            Ok(PgValue.PgDate(u.wrapping_as(Int32)))
+        }
+        PgOid.OidTimestamp => {
+            if n != 8 {
+                return Err(PgError.DecodeError("binary TIMESTAMP must be 8 bytes"))
+            }
+            let u = bytes_read_u64_be(raw, 0)
+            Ok(PgValue.PgTimestamp(u.wrapping_as(Int)))
+        }
+        PgOid.OidTimestamptz => {
+            if n != 8 {
+                return Err(PgError.DecodeError("binary TIMESTAMPTZ must be 8 bytes"))
+            }
+            let u = bytes_read_u64_be(raw, 0)
+            Ok(PgValue.PgTimestamptz(u.wrapping_as(Int)))
+        }
+        PgOid.OidUuid => {
+            if n != 16 {
+                return Err(PgError.DecodeError("binary UUID must be 16 bytes"))
+            }
+            Ok(PgValue.PgUuid(raw))
+        }
+    }
+}
+
+/// Encodes a `PgValue` in PostgreSQL v3.0 text wire format (`None` represents SQL NULL).
+pub pure fn pg_encode_value_text(val PgValue) Option[Text] {
+    match val {
+        PgNull => None
+        PgBool(b) => Some(if b { "t" } else { "f" })
+        PgInt2(v) => Some(v.as(Int).to_text())
+        PgInt4(v) => Some(v.as(Int).to_text())
+        PgInt8(v) => Some(v.to_text())
+        PgFloat4(v) => Some(Text.from_f32(v))
+        PgFloat8(v) => Some(v.to_text())
+        PgText(s) => Some(s)
+        PgBytea(b) => Some("\\x" ++ bytes_to_hex(b))
+        PgJson(s) => Some(s)
+        PgJsonb(s) => Some(s)
+        PgDate(days) => Some(pg_format_date(days))
+        PgTimestamp(us) => Some(us.to_text())
+        PgTimestamptz(us) => Some(us.to_text())
+        PgUuid(raw) => match pg_format_uuid(raw) {
+            Ok(s) => Some(s)
+            Err(_) => Some(bytes_to_hex(raw))
+        }
+    }
+}
+
+pure fn pg_decode_bytea_text(s Text) Result[Bytes, PgError] {
+    let n = len(s)
+    if n >= 2 && byte_at(s, 0) == b'\\' && (byte_at(s, 1) == b'x' || byte_at(s, 1) == b'X') {
+        let hex_len = n - 2
+        if (hex_len & 1) != 0 {
+            return Err(PgError.DecodeError("odd-length hex BYTEA literal"))
+        }
+        var out = bytes_new(hex_len / 2)
+        var i = 2
+        while i + 1 < n {
+            let hi = pg_hex_nibble(byte_at(s, i))
+            let lo = pg_hex_nibble(byte_at(s, i + 1))
+            if hi < 0 || lo < 0 {
+                return Err(PgError.DecodeError("invalid hex digit in BYTEA literal"))
+            }
+            out = bytes_push(out, (hi << 4) | lo)
+            i += 2
+        }
+        return Ok(out)
+    }
+    Ok(text_to_bytes(s))
+}
+
+/// Decodes a PostgreSQL v3.0 text-format cell according to its `PgOid`.
+pub pure fn pg_decode_value_text(oid PgOid, s Text) Result[PgValue, PgError] {
+    match oid {
+        PgOid.OidBool => {
+            if s == "t" || s == "true" || s == "TRUE" || s == "1" {
+                Ok(PgValue.PgBool(true))
+            } else if s == "f" || s == "false" || s == "FALSE" || s == "0" {
+                Ok(PgValue.PgBool(false))
+            } else {
+                Err(PgError.DecodeError("invalid BOOL text: " ++ s))
+            }
+        }
+        PgOid.OidBytea => {
+            let b = pg_decode_bytea_text(s)?
+            Ok(PgValue.PgBytea(b))
+        }
+        PgOid.OidInt2 => match pg_parse_i64_strict(s) {
+            Some(v) => match v.as?(Int16) {
+                Some(x) => Ok(PgValue.PgInt2(x))
+                None => Err(PgError.DecodeError("INT2 out of range"))
+            }
+            None => Err(PgError.DecodeError("invalid INT2 text"))
+        }
+        PgOid.OidInt4 => match pg_parse_i64_strict(s) {
+            Some(v) => match v.as?(Int32) {
+                Some(x) => Ok(PgValue.PgInt4(x))
+                None => Err(PgError.DecodeError("INT4 out of range"))
+            }
+            None => Err(PgError.DecodeError("invalid INT4 text"))
+        }
+        PgOid.OidInt8 => match pg_parse_i64_strict(s) {
+            Some(v) => Ok(PgValue.PgInt8(v))
+            None => Err(PgError.DecodeError("invalid INT8 text"))
+        }
+        PgOid.OidFloat4 => match Float32.parse(s) {
+            Ok(v) => Ok(PgValue.PgFloat4(v))
+            Err(_) => Err(PgError.DecodeError("invalid FLOAT4 text"))
+        }
+        PgOid.OidFloat8 => match Float.parse(s) {
+            Ok(v) => Ok(PgValue.PgFloat8(v))
+            Err(_) => Err(PgError.DecodeError("invalid FLOAT8 text"))
+        }
+        PgOid.OidText => Ok(PgValue.PgText(s))
+        PgOid.OidVarchar => Ok(PgValue.PgText(s))
+        PgOid.OidJson => Ok(PgValue.PgJson(s))
+        PgOid.OidJsonb => Ok(PgValue.PgJsonb(s))
+        PgOid.OidDate => {
+            let d = pg_parse_date(s)?
+            Ok(PgValue.PgDate(d))
+        }
+        PgOid.OidTimestamp => match pg_parse_i64_strict(s) {
+            Some(v) => Ok(PgValue.PgTimestamp(v))
+            None => Err(PgError.DecodeError("invalid TIMESTAMP text"))
+        }
+        PgOid.OidTimestamptz => match pg_parse_i64_strict(s) {
+            Some(v) => Ok(PgValue.PgTimestamptz(v))
+            None => Err(PgError.DecodeError("invalid TIMESTAMPTZ text"))
+        }
+        PgOid.OidUuid => {
+            let u = pg_parse_uuid(s)?
+            Ok(PgValue.PgUuid(u))
+        }
+    }
+}
+
+/// Encodes a PostgreSQL Backend `RowDescription` (`'T'`) with explicit column OIDs and format codes.
+pub pure fn pg_encode_row_desc_meta(cols List[PgColumnMeta]) Bytes {
+    var body = bytes_new(64)
+    body = bytes_push_u16_be(body, len(cols))
+    var i = 0
+    while i < len(cols) {
+        let col = cols[i]
+        body = bytes_push(bytes_push_text(body, col.name), 0)
+        body = bytes_push_u32_be(body, 0) // table_oid
+        body = bytes_push_u16_be(body, 0) // attr_num
+        body = bytes_push_u32_be(body, col.oid.wrapping_as(UInt32).as(Int))
+        body = bytes_push_u16_be(body, 65535) // typlen (-1 variable)
+        body = bytes_push_u32_be(body, 4294967295) // typmod (-1)
+        body = bytes_push_u16_be(body, col.format_code.wrapping_as(UInt16).as(Int))
+        i += 1
+    }
+    let msg_len = body.len() + 4
+    var out = bytes_new(msg_len + 1)
+    out = bytes_push(out, 84) // 'T'
+    out = bytes_push_u32_be(out, msg_len)
+    bytes_append(out, body)
+}
+
+/// Decodes a PostgreSQL Backend `RowDescription` (`'T'`) payload into typed `PgColumnMeta` descriptors.
+pub pure fn pg_decode_row_desc_meta(payload Bytes) List[PgColumnMeta] {
+    let plen = payload.len()
+    if plen < 2 {
+        return []
+    }
+    let ncols = bytes_read_u16_be(payload, 0).as(Int)
+    var cols List[PgColumnMeta] = []
+    var pos = 2
+    var c = 0
+    while c < ncols && pos < plen {
+        let start = pos
+        while pos < plen && payload[pos] != 0u8 {
+            pos += 1
+        }
+        let name = bytes_slice_to_text(payload, start, pos)
+        if pos < plen {
+            pos += 1
+        }
+        if plen - pos < 18 {
+            break
+        }
+        // 18-byte column header: table_oid(4), attr(2), type_oid(4 @ +6), typlen(2 @ +10), typmod(4 @ +12), fmt(2 @ +16)
+        let oid = bytes_read_u32_be(payload, pos + 6).wrapping_as(Int32)
+        let fmt = bytes_read_u16_be(payload, pos + 16).wrapping_as(Int16)
+        cols = push(cols, PgColumnMeta { name, oid, format_code = fmt })
+        pos += 18
+        c += 1
+    }
+    cols
+}
+
+/// Encodes a PostgreSQL Backend `DataRow` (`'D'`) frame from typed `PgValue`s using binary or text formats.
+pub pure fn pg_encode_data_row_typed(values List[PgValue], binary_mode Bool) Bytes {
+    var body = bytes_new(64)
+    body = bytes_push_u16_be(body, len(values))
+    var i = 0
+    while i < len(values) {
+        let encoded Option[Bytes] = if binary_mode {
+            pg_encode_value_binary(values[i])
+        } else {
+            match pg_encode_value_text(values[i]) {
+                Some(t) => Some(text_to_bytes(t))
+                None => None
+            }
+        }
+        match encoded {
+            Some(vb) => {
+                body = bytes_push_u32_be(body, vb.len())
+                body = bytes_append(body, vb)
+            }
+            None => {
+                body = bytes_push_u32_be(body, 4294967295) // -1 = SQL NULL
+            }
+        }
+        i += 1
+    }
+    let msg_len = body.len() + 4
+    var out = bytes_new(msg_len + 1)
+    out = bytes_push(out, 68) // 'D'
+    out = bytes_push_u32_be(out, msg_len)
+    bytes_append(out, body)
+}
+
+/// Decodes a PostgreSQL Backend `DataRow` (`'D'`) payload into typed `List[PgValue]` using `RowDescription` OIDs and format codes.
+pub pure fn pg_decode_data_row_typed(cols List[PgColumnMeta], payload Bytes) Result[List[PgValue], PgError] {
+    let plen = payload.len()
+    if plen < 2 {
+        return Err(PgError.DecodeError("DataRow shorter than 2 bytes"))
+    }
+    let ncols = bytes_read_u16_be(payload, 0).as(Int)
+    var out List[PgValue] = []
+    var pos = 2
+    var c = 0
+    while c < ncols {
+        if plen - pos < 4 {
+            return Err(PgError.DecodeError("truncated DataRow column length"))
+        }
+        let clen_u = bytes_read_u32_be(payload, pos).as(Int)
+        pos += 4
+        if clen_u == 4294967295 || clen_u < 0 {
+            out = push(out, PgValue.PgNull)
+        } else {
+            if plen - pos < clen_u {
+                return Err(PgError.DecodeError("truncated DataRow column payload"))
+            }
+            let cell = bytes_append_range(bytes_new(clen_u), payload, pos, clen_u)
+            pos += clen_u
+            if c < len(cols) {
+                let col = cols[c]
+                let oid = match PgOid.from_tag(col.oid) {
+                    Some(known) => known
+                    None => PgOid.OidText
+                }
+                let decoded = if col.format_code == 1i16 {
+                    pg_decode_value_binary(oid, cell)?
+                } else {
+                    pg_decode_value_text(oid, bytes_to_text(cell))?
+                }
+                out = push(out, decoded)
+            } else {
+                out = push(out, PgValue.PgText(bytes_to_text(cell)))
+            }
+        }
+        c += 1
+    }
+    Ok(out)
+}
+
+/// Encodes an Extended Query `Bind` (`'B'`) frame with typed `PgValue` parameters and optional binary parameter/result formats.
+pub pure fn pg_encode_bind_typed(
+    portal Text,
+    stmt_name Text,
+    params List[PgValue],
+    param_binary Bool,
+    result_binary Bool
+) Bytes {
+    var body = bytes_new(96)
+    body = bytes_push(bytes_push_text(body, portal), 0)
+    body = bytes_push(bytes_push_text(body, stmt_name), 0)
+    if param_binary {
+        body = bytes_push_u16_be(body, 1) // 1 format code applies to all params
+        body = bytes_push_u16_be(body, 1) // binary (1)
+    } else {
+        body = bytes_push_u16_be(body, 0) // default text format
+    }
+    body = bytes_push_u16_be(body, len(params))
+    var i = 0
+    while i < len(params) {
+        let enc Option[Bytes] = if param_binary {
+            pg_encode_value_binary(params[i])
+        } else {
+            match pg_encode_value_text(params[i]) {
+                Some(t) => Some(text_to_bytes(t))
+                None => None
+            }
+        }
+        match enc {
+            Some(pb) => {
+                body = bytes_push_u32_be(body, pb.len())
+                body = bytes_append(body, pb)
+            }
+            None => {
+                body = bytes_push_u32_be(body, 4294967295) // SQL NULL
+            }
+        }
+        i += 1
+    }
+    if result_binary {
+        body = bytes_push_u16_be(body, 1) // 1 format code applies to all result columns
+        body = bytes_push_u16_be(body, 1) // binary (1)
+    } else {
+        body = bytes_push_u16_be(body, 0) // default text format
+    }
+    let msg_len = body.len() + 4
+    var out = bytes_new(msg_len + 1)
+    out = bytes_push(out, 66) // 'B'
+    out = bytes_push_u32_be(out, msg_len)
+    bytes_append(out, body)
+}

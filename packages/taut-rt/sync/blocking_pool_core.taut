@@ -26,6 +26,7 @@ const BLK_Q_CAP Int = 4096
 @static_global var g_blk_init Int = 0
 @static_global var g_blk_mu Int = 0
 @static_global var g_blk_cv Int = 0
+@static_global var g_blk_not_full_cv Int = 0
 @static_global var g_blk_q_ptr Int = 0
 @static_global var g_blk_head Int = 0
 @static_global var g_blk_tail Int = 0
@@ -41,10 +42,12 @@ fn rt_blk_ensure_init() {
     if unsafe { atomic_cas_raw(static_addr(g_blk_init), 0, 1, 3, 1) } {
         let mu = unsafe { taut_os_mu_alloc() }
         let cv = unsafe { taut_os_cv_alloc() }
+        let nf_cv = unsafe { taut_os_cv_alloc() }
         let q = unsafe { calloc(BLK_Q_CAP.as(USize), 8.as(USize)).as(Int) }
         unsafe {
             g_blk_mu = mu
             g_blk_cv = cv
+            g_blk_not_full_cv = nf_cv
             g_blk_q_ptr = q
             atomic_store_raw(static_addr(g_blk_init), 2, 2)
         }
@@ -59,6 +62,7 @@ fn rt_blk_ensure_init() {
 pub fn rt_blocking_worker_loop(unused_arg Int) Int {
     let mu = unsafe { g_blk_mu }
     let cv = unsafe { g_blk_cv }
+    let nf_cv = unsafe { g_blk_not_full_cv }
     let q = unsafe { g_blk_q_ptr }
     while true {
         unsafe { taut_os_mu_lock(mu) }
@@ -75,6 +79,7 @@ pub fn rt_blocking_worker_loop(unused_arg Int) Int {
         unsafe {
             g_blk_head = sync_blk_q_next(clamped_h)
             g_blk_count = g_blk_count - 1
+            taut_os_cv_signal(nf_cv)
             taut_os_mu_unlock(mu)
         }
         let fn_ptr = s_rd(req + BR_OFF_FN)
@@ -109,14 +114,11 @@ pub fn rt_sched_submit_blocking(fn_ptr Int, arg Int) Int {
 
     let mu = unsafe { g_blk_mu }
     let cv = unsafe { g_blk_cv }
+    let nf_cv = unsafe { g_blk_not_full_cv }
     let q = unsafe { g_blk_q_ptr }
     unsafe { taut_os_mu_lock(mu) }
     while unsafe { g_blk_count } >= BLK_Q_CAP {
-        unsafe {
-            taut_os_mu_unlock(mu)
-            taut_os_yield_abi()
-            taut_os_mu_lock(mu)
-        }
+        unsafe { taut_os_cv_wait(nf_cv, mu) }
     }
     let tail = unsafe { g_blk_tail }
     s_wr(q + tail * 8, req)

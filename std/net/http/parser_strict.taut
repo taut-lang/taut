@@ -461,6 +461,372 @@ pub pure fn parse_http_request_strict(raw Text) HttpParseResult {
             headers
             body
             keep_alive
+            body_bytes = Some(text_to_bytes(body))
+        },
+        total_need
+    )
+}
+
+pure fn find_header_end_bytes(b Bytes) Int {
+    let n = b.len()
+    var i = 0
+    while i >= 0 && n - i > 3 {
+        if b[i] == b'\r' && b[i + 1] == b'\n' && b[i + 2] == b'\r' && b[i + 3] == b'\n' {
+            return i
+        }
+        i += 1
+    }
+    -1
+}
+
+pure fn http_has_bare_lf_or_cr_bytes(b Bytes, start Int, end Int) Bool
+    requires start >= 0 && end >= 0 && start <= end
+{
+    let n = b.len()
+    let lim = if end < n { end } else { n }
+    var i = start
+    while i < lim {
+        let ch = bytes_get(b, i).as(Int)
+        if ch == b'\n' {
+            if i == start || bytes_get(b, i - 1).as(Int) != b'\r' {
+                return true
+            }
+        } else if ch == b'\r' {
+            if lim - i <= 1 || bytes_get(b, i + 1).as(Int) != b'\n' {
+                return true
+            }
+        } else if ch == 0 {
+            return true
+        }
+        i += 1
+    }
+    false
+}
+
+enum ChunkBytesDecodeResult {
+    ChunkBytesComplete(Bytes, Int)
+    ChunkBytesIncomplete
+    ChunkBytesBad(Text)
+}
+
+pure fn decode_chunked_bytes_strict(raw Bytes, start Int) ChunkBytesDecodeResult
+    requires start >= 0 && start <= raw.len()
+{
+    let n = raw.len()
+    var pos = start
+    var total_body = 0
+    var out = bytes_new(64)
+    while pos >= 0 && pos <= n {
+        var scan = pos
+        var line_end = -1
+        while scan < n {
+            let b = bytes_get(raw, scan).as(Int)
+            if b == b'\n' {
+                if scan == pos || bytes_get(raw, scan - 1).as(Int) != b'\r' {
+                    return ChunkBytesBad("bare LF in chunk size line")
+                }
+                line_end = scan - 1
+                break
+            } else if b == b'\r' {
+                if n - scan > 1 && bytes_get(raw, scan + 1).as(Int) != b'\n' {
+                    return ChunkBytesBad("bare CR in chunk size line")
+                }
+            }
+            scan += 1
+        }
+        if line_end < 0 || n - line_end < 2 {
+            return ChunkBytesIncomplete
+        }
+        let sz_line = bytes_slice_to_text(raw, pos, line_end)
+        let chunk_sz = match parse_strict_chunk_size(sz_line) {
+            Some(sz) => sz
+            None => {
+                return ChunkBytesBad("malformed chunk size")
+            }
+        }
+        if chunk_sz < 0 || chunk_sz > HTTP_MAX_CHUNK_SIZE {
+            return ChunkBytesBad("chunk size out of range")
+        }
+        let data_start = line_end + 2
+        if chunk_sz == 0 {
+            if n - data_start < 2 {
+                return ChunkBytesIncomplete
+            }
+            if bytes_get(raw, data_start).as(Int) == b'\r' && bytes_get(raw, data_start + 1).as(Int) == b'\n' {
+                return ChunkBytesComplete(out, data_start + 2)
+            }
+            var tpos = data_start
+            var tend = -1
+            while tpos >= data_start && n - tpos > 3 {
+                if bytes_get(raw, tpos).as(Int) == b'\r' && bytes_get(raw, tpos + 1).as(Int) == b'\n'
+                    && bytes_get(raw, tpos + 2).as(Int) == b'\r' && bytes_get(raw, tpos + 3).as(Int) == b'\n' {
+                    tend = tpos + 4
+                    break
+                }
+                tpos += 1
+            }
+            if tend < data_start || tend > n {
+                if http_has_bare_lf_or_cr_bytes(raw, data_start, n) {
+                    return ChunkBytesBad("bare LF/CR in chunk trailer")
+                }
+                return ChunkBytesIncomplete
+            }
+            if http_has_bare_lf_or_cr_bytes(raw, data_start, tend) {
+                return ChunkBytesBad("bare LF/CR in chunk trailer")
+            }
+            return ChunkBytesComplete(out, tend)
+        }
+        if total_body < 0 || total_body > HTTP_MAX_CONTENT_LEN - chunk_sz {
+            return ChunkBytesBad("chunked body exceeds safety limit")
+        }
+        if n - data_start < chunk_sz + 2 {
+            return ChunkBytesIncomplete
+        }
+        let cr_pos = data_start + chunk_sz
+        if bytes_get(raw, cr_pos).as(Int) != b'\r' || bytes_get(raw, cr_pos + 1).as(Int) != b'\n' {
+            return ChunkBytesBad("missing CRLF after chunk payload")
+        }
+        out = bytes_append_range(out, raw, data_start, chunk_sz)
+        total_body += chunk_sz
+        pos = cr_pos + 2
+    }
+    ChunkBytesIncomplete
+}
+
+/// Binary-safe strict RFC 9112 HTTP/1.1 request parser over raw `Bytes`.
+/// Preserves arbitrary binary payloads (including embedded NUL `0x00` and non-UTF8 bytes)
+/// losslessly in `HttpRequest.body_bytes` while enforcing strict smuggling checks on headers.
+pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
+    let raw_len = raw.len()
+    if raw_len == 0 {
+        return Incomplete
+    }
+    let hend = find_header_end_bytes(raw)
+    if hend < 0 || raw_len - hend < 4 {
+        var s = 0
+        while s < raw_len {
+            let b = bytes_get(raw, s).as(Int)
+            if b == 0 {
+                return BadRequest("NUL byte in HTTP header")
+            }
+            if b == b'\n' && (s == 0 || bytes_get(raw, s - 1).as(Int) != b'\r') {
+                return BadRequest("bare LF in HTTP header")
+            }
+            s += 1
+        }
+        return Incomplete
+    }
+    let body_start = hend + 4
+    if http_has_bare_lf_or_cr_bytes(raw, 0, body_start) {
+        return BadRequest("bare LF, bare CR, or NUL in HTTP header block")
+    }
+    // Header block is verified NUL-free ASCII/obs-text; parse strictly into headers + framing.
+    let hdr_text = bytes_slice_to_text(raw, 0, body_start)
+    let line0_end = find_crlf(hdr_text, 0)
+    if line0_end <= 0 || line0_end > hend {
+        return BadRequest("malformed HTTP request line")
+    }
+    var sp1 = 0
+    while sp1 < line0_end && byte_at(hdr_text, sp1) != b' ' {
+        if !http_is_tchar(byte_at(hdr_text, sp1)) {
+            return BadRequest("invalid character in HTTP method")
+        }
+        sp1 += 1
+    }
+    if sp1 == 0 || sp1 >= line0_end {
+        return BadRequest("missing request target")
+    }
+    var sp2 = sp1 + 1
+    while sp2 < line0_end && byte_at(hdr_text, sp2) != b' ' {
+        let tb = byte_at(hdr_text, sp2)
+        if tb <= 32 || tb == 127 {
+            return BadRequest("invalid character in request target")
+        }
+        sp2 += 1
+    }
+    if sp2 == sp1 + 1 || sp2 >= line0_end {
+        return BadRequest("missing HTTP version")
+    }
+    let method = if sp1 == 3 && byte_at(hdr_text, 0) == b'G' && byte_at(hdr_text, 1) == b'E' && byte_at(hdr_text, 2) == b'T' {
+        "GET"
+    } else if sp1 == 4 && byte_at(hdr_text, 0) == b'P' && byte_at(hdr_text, 1) == b'O' && byte_at(hdr_text, 2) == b'S'
+        && byte_at(hdr_text, 3) == b'T' {
+        "POST"
+    } else {
+        hdr_text[..sp1]
+    }
+    let target = hdr_text[sp1 + 1..sp2]
+    let version = hdr_text[sp2 + 1..line0_end]
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return BadRequest("unsupported or malformed HTTP version")
+    }
+
+    var qidx = 0
+    let tlen = len(target)
+    while qidx < tlen && byte_at(target, qidx) != b'?' {
+        qidx += 1
+    }
+    let path = if qidx == tlen { target } else { target[..qidx] }
+    let query = if tlen - qidx > 1 {
+        target[qidx + 1..tlen]
+    } else {
+        ""
+    }
+
+    var headers List[HttpHeader] = []
+    var content_len = 0
+    var has_cl = false
+    var is_chunked = false
+    var has_te = false
+    var host_count = 0
+    var keep_alive = version != "HTTP/1.0"
+    var pos = line0_end + 2
+    while pos >= 0 && pos < hend {
+        let nl = find_crlf(hdr_text, pos)
+        let lend = if nl < 0 || nl > hend { hend } else { nl }
+        if lend <= pos {
+            return BadRequest("empty header line inside header block")
+        }
+        let lead = byte_at(hdr_text, pos)
+        if lead == b' ' || lead == b'\t' {
+            return BadRequest("obs-fold header continuation rejected")
+        }
+        var colon = pos
+        while colon < lend && byte_at(hdr_text, colon) != b':' {
+            colon += 1
+        }
+        if colon <= pos || colon >= lend {
+            return BadRequest("malformed header line without field name and colon")
+        }
+        var ni = pos
+        while ni < colon {
+            if !http_is_tchar(byte_at(hdr_text, ni)) {
+                return BadRequest("invalid header name or whitespace before colon")
+            }
+            ni += 1
+        }
+        var vi = colon + 1
+        while vi < lend {
+            if !http_is_field_value_byte(byte_at(hdr_text, vi)) {
+                return BadRequest("invalid control character in header value")
+            }
+            vi += 1
+        }
+        let hname = hdr_text[pos..colon]
+        let hval = trim_slice(hdr_text, colon + 1, lend)
+        let fl = ascii_lower_byte(byte_at(hname, 0))
+        if fl == b'c' {
+            if ascii_eq_ignore_case(hname, "content-length") {
+                if has_cl {
+                    return BadRequest("duplicate Content-Length header rejected")
+                }
+                match parse_strict_content_length(hval) {
+                    Some(cl) => {
+                        if cl < 0 || cl > HTTP_MAX_CONTENT_LEN {
+                            return BadRequest("Content-Length out of range")
+                        }
+                        content_len = cl
+                        has_cl = true
+                    }
+                    None => {
+                        return BadRequest("invalid Content-Length value")
+                    }
+                }
+            } else if ascii_eq_ignore_case(hname, "connection") {
+                if ascii_eq_ignore_case(hval, "close") {
+                    keep_alive = false
+                } else if ascii_eq_ignore_case(hval, "keep-alive") {
+                    keep_alive = true
+                }
+            }
+        } else if fl == b't' {
+            if ascii_eq_ignore_case(hname, "transfer-encoding") {
+                if has_te {
+                    return BadRequest("duplicate Transfer-Encoding header rejected")
+                }
+                if !ascii_eq_ignore_case(hval, "chunked") {
+                    return BadRequest("unsupported Transfer-Encoding value")
+                }
+                has_te = true
+                is_chunked = true
+            }
+        } else if fl == b'h' {
+            if ascii_eq_ignore_case(hname, "host") {
+                if host_count >= 1 {
+                    return BadRequest("duplicate Host header")
+                }
+                host_count = 1
+                if len(hval) == 0 {
+                    return BadRequest("empty Host header")
+                }
+                var hi = 0
+                while hi < len(hval) {
+                    let hb = byte_at(hval, hi)
+                    if hb == b' ' || hb == b'\t' || hb == b'/' || hb == b'@' {
+                        return BadRequest("invalid Host header value")
+                    }
+                    hi += 1
+                }
+            }
+        }
+        headers = push(headers, HttpHeader { name = hname, value = hval })
+        pos = lend + 2
+    }
+
+    if has_cl && has_te {
+        return BadRequest("ambiguous Transfer-Encoding and Content-Length headers")
+    }
+    if version == "HTTP/1.1" {
+        if host_count == 0 {
+            return BadRequest("missing Host header in HTTP/1.1 request")
+        }
+    }
+
+    if is_chunked {
+        return match decode_chunked_bytes_strict(raw, body_start) {
+            ChunkBytesComplete(body_raw, consumed) => {
+                let body_txt = bytes_to_text(body_raw)
+                Complete(
+                    HttpRequest {
+                        method
+                        target
+                        path
+                        query
+                        headers
+                        body = body_txt
+                        keep_alive
+                        body_bytes = Some(body_raw)
+                    },
+                    consumed
+                )
+            }
+            ChunkBytesIncomplete => Incomplete
+            ChunkBytesBad(reason) => BadRequest(reason)
+        }
+    }
+    if content_len < 0 || content_len > HTTP_MAX_CONTENT_LEN {
+        return BadRequest("Content-Length out of range")
+    }
+    if raw_len - body_start < content_len {
+        return Incomplete
+    }
+    let total_need = body_start + content_len
+    let body_raw = if content_len > 0 {
+        raw[body_start..total_need]
+    } else {
+        Bytes.new(0)
+    }
+    let body_txt = if content_len > 0 { bytes_to_text(body_raw) } else { "" }
+    Complete(
+        HttpRequest {
+            method
+            target
+            path
+            query
+            headers
+            body = body_txt
+            keep_alive
+            body_bytes = Some(body_raw)
         },
         total_need
     )

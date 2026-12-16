@@ -1,0 +1,440 @@
+// Taut Standard Library — Layer 3: std/net/http/sse_writer.taut
+// Compile-Time Must-Consume (`@linear`, E0821) RFC 9112 Chunked + WHATWG Server-Sent Events Writer.
+//
+// Guarantees:
+//   - Headers (`text/event-stream`, `Cache-Control: no-cache`, `Transfer-Encoding: chunked`)
+//     are emitted immediately upon `SseStreamWriter.open(...)`.
+//   - Multi-line `data` payloads are split cleanly into RFC/WHATWG `data: <line>\n` records;
+//     `\r` and `\n` are stripped from `event` and `id` to prevent SSE frame injection.
+//   - `@linear` typestate statically enforces that every opened `SseStreamWriter` is consumed
+//     exactly once by `.finish()` (emitting final `0\r\n\r\n` chunk) or `.abort()` (E0821).
+
+import std.os.net as os_net
+import std.text as builder
+
+/// Bounded SSE client reconnect hint in milliseconds (`0..=3600000`, 0..=1 hour).
+@derive(Eq, Ord, Hash, Display)
+pub type SseRetryMs = Int where self >= 0 && self <= 3600000
+
+/// Monotonic non-negative count of SSE frames written.
+@derive(Eq, Ord, Hash, Display, Add)
+pub type SseEventCount = Int where self >= 0
+
+/// Final summary returned when a `@linear SseStreamWriter` is consumed by `.finish()` or `.abort()`.
+pub record SseStreamSummary {
+    pub events_sent Int
+    pub bytes_sent  Int
+    pub wire        Bytes
+    pub aborted     Bool
+}
+
+/// Compile-time must-consume (`@linear`) Server-Sent Events stream writer.
+/// Non-`pub` fields prevent external forgery (`D-63` / `E0235`); `.finish(self)` and
+/// `.abort(self)` consume `self` so unclosed streams or post-close writes fail with `E0821`.
+@linear
+pub record SseStreamWriter {
+    fd          Int
+    owns_fd     Bool
+    events_sent Int
+    bytes_sent  Int
+    buf         Bytes
+    failed      Bool
+}
+
+pure fn sse_hex_digit(v Int) Int
+    requires v >= 0 && v < 16
+{
+    if v < 10 { b'0' + v } else { b'a' + (v - 10) }
+}
+
+pure fn sse_encode_hex_len(n Int) Bytes
+    requires n >= 0
+{
+    if n == 0 {
+        var z = bytes_new(1)
+        return bytes_push(z, b'0')
+    }
+    var rev = bytes_new(16)
+    var rem = n
+    while rem > 0 {
+        rev = bytes_push(rev, sse_hex_digit(rem & 15))
+        rem = rem >> 4
+    }
+    var out = bytes_new(rev.len())
+    var i = rev.len() - 1
+    while i >= 0 {
+        out = bytes_push(out, bytes_get(rev, i).as(Int))
+        i -= 1
+    }
+    out
+}
+
+/// Encodes `payload` as a single RFC 9112 HTTP/1.1 chunk (`<hex-size>\r\n<payload>\r\n`).
+pub pure fn format_http_chunk(payload Bytes) Bytes {
+    let plen = payload.len()
+    if plen == 0 {
+        return text_to_bytes("0\r\n\r\n")
+    }
+    let hex = sse_encode_hex_len(plen)
+    var out = bytes_new(hex.len() + plen + 4)
+    out = bytes_append(out, hex)
+    out = bytes_push(out, b'\r')
+    out = bytes_push(out, b'\n')
+    out = bytes_append(out, payload)
+    out = bytes_push(out, b'\r')
+    out = bytes_push(out, b'\n')
+    out
+}
+
+pure fn sse_sanitize_single_line(s Text) Text {
+    let n = len(s)
+    var tb = builder.TextBuilder.new()
+    var i = 0
+    while i < n {
+        let b = byte_at(s, i)
+        if b != b'\r' && b != b'\n' && b != 0 {
+            tb.push_byte(b)
+        }
+        i += 1
+    }
+    tb.finish()
+}
+
+/// Formats one WHATWG Server-Sent Event frame with safe multi-line `data:` splitting
+/// and CR/LF-stripped `event:` / `id:` fields.
+pub pure fn format_sse_frame(event Text, data Text, id Text) Bytes {
+    var out = bytes_new(len(event) + len(data) + len(id) + 32)
+    if len(id) > 0 {
+        let clean_id = sse_sanitize_single_line(id)
+        if len(clean_id) > 0 {
+            out = bytes_push_text(out, "id: ")
+            out = bytes_push_text(out, clean_id)
+            out = bytes_push(out, b'\n')
+        }
+    }
+    if len(event) > 0 {
+        let clean_ev = sse_sanitize_single_line(event)
+        if len(clean_ev) > 0 {
+            out = bytes_push_text(out, "event: ")
+            out = bytes_push_text(out, clean_ev)
+            out = bytes_push(out, b'\n')
+        }
+    }
+    let dlen = len(data)
+    if dlen == 0 {
+        out = bytes_push_text(out, "data: \n")
+    } else {
+        var line_start = 0
+        var i = 0
+        while i <= dlen {
+            let at_end = i == dlen
+            let is_lf = !at_end && byte_at(data, i) == b'\n'
+            if at_end || is_lf {
+                var line_end = i
+                if line_end > line_start && byte_at(data, line_end - 1) == b'\r' {
+                    line_end -= 1
+                }
+                out = bytes_push_text(out, "data: ")
+                if line_end > line_start {
+                    out = bytes_push_text(out, data[line_start..line_end])
+                }
+                out = bytes_push(out, b'\n')
+                line_start = i + 1
+            }
+            if at_end {
+                break
+            }
+            i += 1
+        }
+    }
+    out = bytes_push(out, b'\n')
+    out
+}
+
+pure fn format_sse_comment_frame(comment Text) Bytes {
+    var out = bytes_new(len(comment) + 8)
+    let clen = len(comment)
+    if clen == 0 {
+        out = bytes_push_text(out, ":\n\n")
+        return out
+    }
+    var line_start = 0
+    var i = 0
+    while i <= clen {
+        let at_end = i == clen
+        let is_lf = !at_end && byte_at(comment, i) == b'\n'
+        if at_end || is_lf {
+            var line_end = i
+            if line_end > line_start && byte_at(comment, line_end - 1) == b'\r' {
+                line_end -= 1
+            }
+            out = bytes_push_text(out, ": ")
+            if line_end > line_start {
+                out = bytes_push_text(out, comment[line_start..line_end])
+            }
+            out = bytes_push(out, b'\n')
+            line_start = i + 1
+        }
+        if at_end {
+            break
+        }
+        i += 1
+    }
+    out = bytes_push(out, b'\n')
+    out
+}
+
+pure fn sse_response_preamble(extra_headers List[HttpHeader]) Bytes {
+    var out = bytes_new(256)
+    out = bytes_push_text(
+        out,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n"
+    )
+    var i = 0
+    while i < len(extra_headers) {
+        let h = extra_headers[i]
+        let clean_name = sse_sanitize_single_line(h.name)
+        let clean_val = sse_sanitize_single_line(h.value)
+        if len(clean_name) > 0 {
+            out = bytes_push_text(out, clean_name)
+            out = bytes_push_text(out, ": ")
+            out = bytes_push_text(out, clean_val)
+            out = bytes_push_text(out, "\r\n")
+        }
+        i += 1
+    }
+    bytes_push_text(out, "\r\n")
+}
+
+fn sse_write_all_fd(fd Int, data Bytes) Result[Int, Text] {
+    let total = data.len()
+    if total == 0 {
+        return Ok(0)
+    }
+    var sent = 0
+    while sent < total {
+        let slice = if sent == 0 { data } else { data[sent..total] }
+        let n = net_write(fd, slice)
+        if n > 0 {
+            sent += n
+        } else if n == 0 {
+            return Err("SSE peer closed connection during write")
+        } else {
+            if net_last_would_block() {
+                thread_sleep_ms(1)
+            } else {
+                return Err("SSE socket write failed")
+            }
+        }
+    }
+    Ok(sent)
+}
+
+impl SseStreamWriter {
+    /// Opens a live chunked HTTP/1.1 SSE stream over a validated `SocketFd` and writes
+    /// the `text/event-stream` response preamble immediately. Caller retains ownership of `fd`.
+    pub fn open(fd os_net.SocketFd) Result[SseStreamWriter, Text] {
+        SseStreamWriter.open_with_headers(fd, [])
+    }
+
+    /// Opens a live chunked HTTP/1.1 SSE stream over `fd` with additional custom headers.
+    /// Caller retains ownership of `fd`.
+    pub fn open_with_headers(fd os_net.SocketFd, extra_headers List[HttpHeader]) Result[SseStreamWriter, Text] {
+        let hdr = sse_response_preamble(extra_headers)
+        let written = sse_write_all_fd(fd.raw(), hdr)?
+        Ok(SseStreamWriter {
+                fd = fd.raw(),
+                owns_fd = false,
+                events_sent = 0,
+                bytes_sent = written,
+                buf = bytes_new(0),
+                failed = false,
+        })
+    }
+
+    /// Accepts one HTTP/1.1 SSE connection on `fd`, strictly parses the incoming request,
+    /// writes the `text/event-stream` preamble, and returns `(req, writer)` where `writer`
+    /// owns `fd` and closes it automatically upon `.finish()` or `.abort()`.
+    pub fn accept_conn(fd os_net.SocketFd) Result[(HttpRequest, SseStreamWriter), Text] {
+        SseStreamWriter.accept_conn_with_headers(fd, [])
+    }
+
+    /// Accepts one HTTP/1.1 SSE connection on `fd` with custom response headers.
+    /// On error, `fd` is closed automatically before returning `Err`.
+    pub fn accept_conn_with_headers(
+        fd os_net.SocketFd,
+        extra_headers List[HttpHeader]
+    ) Result[(HttpRequest, SseStreamWriter), Text] {
+        let raw_fd = fd.raw()
+        net_set_nodelay(raw_fd, true)
+        var rbuf = bytes_new(4096)
+        while true {
+            if rbuf.len() > 0 {
+                match parse_http_request_bytes_strict(rbuf) {
+                    Complete(req, _) => {
+                        let hdr = sse_response_preamble(extra_headers)
+                        match sse_write_all_fd(raw_fd, hdr) {
+                            Ok(written) => {
+                                let w = SseStreamWriter {
+                                    fd = raw_fd,
+                                    owns_fd = true,
+                                    events_sent = 0,
+                                    bytes_sent = written,
+                                    buf = bytes_new(0),
+                                    failed = false,
+                                }
+                                return Ok((req, w))
+                            }
+                            Err(e) => {
+                                net_close(raw_fd)
+                                return Err(e)
+                            }
+                        }
+                    }
+                    BadRequest(reason) => {
+                        discard net_write(raw_fd, text_to_bytes(http_bad_request_wire(reason)))
+                        net_close(raw_fd)
+                        return Err("bad HTTP request on SSE endpoint: " ++ reason)
+                    }
+                    Incomplete => {}
+                }
+            }
+            let chunk = net_read(raw_fd, 8192)
+            if chunk.len() == 0 {
+                net_close(raw_fd)
+                return Err("peer closed connection before SSE request completed")
+            }
+            rbuf = bytes_append(rbuf, chunk)
+        }
+        net_close(raw_fd)
+        Err("unreachable")
+    }
+
+    /// Creates a pure in-memory chunked SSE writer (useful for testing and offline buffering).
+    pub pure fn buffered() SseStreamWriter {
+        SseStreamWriter.buffered_with_headers([])
+    }
+
+    /// Creates a pure in-memory chunked SSE writer with additional custom response headers.
+    pub pure fn buffered_with_headers(extra_headers List[HttpHeader]) SseStreamWriter {
+        let hdr = sse_response_preamble(extra_headers)
+        SseStreamWriter {
+            fd = -1,
+            owns_fd = false,
+            events_sent = 0,
+            bytes_sent = hdr.len(),
+            buf = hdr,
+            failed = false,
+        }
+    }
+
+    fn emit_chunk(inout self, payload Bytes) Result[Int, Text] {
+        if self.failed {
+            return Err("SSE stream already in failed state")
+        }
+        let chunk = format_http_chunk(payload)
+        if self.fd >= 0 {
+            match sse_write_all_fd(self.fd, chunk) {
+                Ok(n) => {
+                    self.bytes_sent = wrapping_add(self.bytes_sent, n)
+                    Ok(n)
+                }
+                Err(e) => {
+                    self.failed = true
+                    Err(e)
+                }
+            }
+        } else {
+            self.buf = bytes_append(self.buf, chunk)
+            self.bytes_sent = wrapping_add(self.bytes_sent, chunk.len())
+            Ok(chunk.len())
+        }
+    }
+
+    /// Writes one Server-Sent Event (`event`, `data`, `id`) as a single HTTP/1.1 chunk.
+    pub fn send_event(inout self, event Text, data Text, id Text) Result[Int, Text] {
+        let frame = format_sse_frame(event, data, id)
+        let n = self.emit_chunk(frame)?
+        self.events_sent = wrapping_add(self.events_sent, 1)
+        Ok(n)
+    }
+
+    /// Writes a WHATWG SSE comment / heartbeat (`: <comment>\n\n`) as a single HTTP/1.1 chunk.
+    pub fn send_comment(inout self, comment Text) Result[Int, Text] {
+        let frame = format_sse_comment_frame(comment)
+        self.emit_chunk(frame)
+    }
+
+    /// Writes a WHATWG SSE reconnect interval (`retry: <ms>\n\n`) as a single HTTP/1.1 chunk.
+    pub fn send_retry(inout self, retry_ms SseRetryMs) Result[Int, Text] {
+        var frame = bytes_new(24)
+        frame = bytes_push_text(frame, "retry: ")
+        frame = bytes_push_text(frame, retry_ms.raw().to_text())
+        frame = bytes_push_text(frame, "\n\n")
+        self.emit_chunk(frame)
+    }
+
+    pub pure fn events_sent(inout self) Int {
+        self.events_sent
+    }
+
+    pub pure fn bytes_sent(inout self) Int {
+        self.bytes_sent
+    }
+
+    /// Gracefully closes the SSE stream by writing the RFC 9112 terminating `0\r\n\r\n` chunk.
+    /// Closes the underlying socket if opened via `accept_conn`. Consumes `self` (`@linear` E0821).
+    pub fn finish(self) Result[SseStreamSummary, Text] {
+        if self.failed {
+            if self.owns_fd && self.fd >= 0 {
+                net_close(self.fd)
+            }
+            return Err("cannot finish failed SSE stream; call abort() instead")
+        }
+        let term = text_to_bytes("0\r\n\r\n")
+        if self.fd >= 0 {
+            match sse_write_all_fd(self.fd, term) {
+                Ok(n) => {
+                    if self.owns_fd {
+                        net_close(self.fd)
+                    }
+                    Ok(SseStreamSummary {
+                            events_sent = self.events_sent,
+                            bytes_sent = wrapping_add(self.bytes_sent, n),
+                            wire = bytes_new(0),
+                            aborted = false,
+                    })
+                }
+                Err(e) => {
+                    if self.owns_fd {
+                        net_close(self.fd)
+                    }
+                    Err(e)
+                }
+            }
+        } else {
+            let full = bytes_append(self.buf, term)
+            Ok(SseStreamSummary {
+                    events_sent = self.events_sent,
+                    bytes_sent = wrapping_add(self.bytes_sent, term.len()),
+                    wire = full,
+                    aborted = false,
+            })
+        }
+    }
+
+    /// Aborts the SSE stream without sending the terminal `0\r\n\r\n` chunk, signaling
+    /// abnormal termination to clients. Closes the underlying socket if opened via `accept_conn`.
+    /// Consumes `self` (`@linear` E0821).
+    pub fn abort(self) SseStreamSummary {
+        if self.owns_fd && self.fd >= 0 {
+            net_close(self.fd)
+        }
+        SseStreamSummary {
+            events_sent = self.events_sent,
+            bytes_sent = self.bytes_sent,
+            wire = self.buf,
+            aborted = true,
+        }
+    }
+}

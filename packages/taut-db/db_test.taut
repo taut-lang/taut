@@ -1,10 +1,13 @@
-// std/db/db_test.taut — Production Tests for PostgreSQL v3 (SHA-256 / HMAC / SCRAM-SHA-256 / Extended Query / Live TCP),
-// Thread-Safe Connection Pool & SQLite Refinement SQL CHECK DDL
+// packages/taut-db/db_test.taut — Production Tests & Formal Model Checks for PostgreSQL v3
+// (CSPRNG SCRAM-SHA-256 + ServerSignature, 'E'->'Z' recovery, 15 Binary/Text OIDs,
+// non-blocking deadlines, @linear PgTx) and Thread-Safe Bounded `DbPool` + `@linear PoolLease`.
 
 import taut_db.postgres.*
 import taut_db.pool.*
 import taut_db.sqlite.*
 import std.sync
+import std.core as ops
+import std.verify
 
 pub record OrderRow {
     id    Int where self > 0
@@ -44,84 +47,490 @@ pure fn pg_sasl_continue(sf Text) Bytes {
     b
 }
 
+/// Extracts `(client_first_bare, client_nonce)` from a PostgreSQL `SASLInitialResponse` (`'p'`) frame.
+pure fn mock_extract_scram_client_first(pkt Bytes) (Text, Text) {
+    match pg_decode_frame(pkt, 0) {
+        Ok(f) => {
+            let p = f.payload
+            let n = p.len()
+            var pos = 0
+            while pos < n && p[pos] != 0u8 {
+                pos += 1
+            }
+            pos += 1 // skip NUL after mechanism name
+            if n - pos < 4 {
+                return ("", "")
+            }
+            let dlen = bytes_read_u32_be(p, pos).as(Int)
+            pos += 4
+            if dlen <= 3 || n - pos < dlen {
+                return ("", "")
+            }
+            let full = bytes_slice_to_text(p, pos, pos + dlen)
+            // Strip GS2 header "n,," -> bare = "n=...,r=..."
+            let bare = if full.starts_with("n,,") { full[3..] } else { full }
+            // Find ",r="
+            let blen = len(bare)
+            var i = 0
+            while i + 3 <= blen {
+                if byte_at(bare, i) == b',' && byte_at(bare, i + 1) == b'r' && byte_at(bare, i + 2) == b'=' {
+                    return (bare, bare[i + 3..blen])
+                }
+                i += 1
+            }
+            (bare, "")
+        }
+        Err(_) => ("", "")
+    }
+}
+
+/// Performs one mock-server SCRAM-SHA-256 handshake over `cfd`.
+/// `sig_mode`: `0` = valid ServerSignature, `1` = tampered signature, `2` = omit AuthenticationSASLFinal.
+/// Returns the client's extracted nonce (empty on failure).
+fn mock_pg_scram_handshake(cfd Int, password Text, sig_mode Int) Text {
+    // 1. Read StartupMessage
+    let st = net_read(cfd, 1024)
+    if st.len() == 0 { return "" }
+    // 2. Offer SCRAM-SHA-256
+    discard net_write(cfd, pg_sasl_offer())
+    // 3. Read SASLInitialResponse and extract client's real CSPRNG nonce
+    let sinit = net_read(cfd, 1024)
+    let (cf_bare, cnonce) = mock_extract_scram_client_first(sinit)
+    if len(cnonce) == 0 { return "" }
+    // 4. Send SASLContinue extending the client's real nonce
+    let combined = cnonce ++ "_srv"
+    let sf = "r=" ++ combined ++ ",s=c2FsdDEyMzQ=,i=2"
+    discard net_write(cfd, pg_sasl_continue(sf))
+    // 5. Read SASLResponse
+    let sresp = net_read(cfd, 1024)
+    if sresp.len() == 0 { return "" }
+    let auth_msg = cf_bare ++ "," ++ sf ++ ",c=biws,r=" ++ combined
+    var ssig = pg_scram_compute_server_sig(password, pg_base64_decode("c2FsdDEyMzQ="), 2, auth_msg)
+    if sig_mode == 1 {
+        // Flip 1 bit of ServerSignature to simulate MITM / forged server!
+        let b0 = bytes_get(ssig, 0).as(Int) ^ 1
+        ssig = bytes_set(ssig, 0, b0)
+    }
+    if sig_mode != 2 {
+        discard net_write(cfd, pg_encode_sasl_final(ssig))
+    }
+    discard net_write(cfd, pg_u32_frame(82, 0))
+    discard net_write(cfd, pg_encode_ready_for_query(73))
+    cnonce
+}
+
+// =========================================================================
+// 1. Formal `@verify.model_check`: `DbPool` Lease Conservation & Capacity
+// =========================================================================
+
+pub enum PoolModelEvent {
+    BorrowIdleHealthy
+    BorrowIdleEvict
+    ReserveCreate
+    CreateOk
+    CreateFail
+    ReleaseHealthy
+    ReleaseDirtyEvict
+    DiscardLease
+    ClosePool
+    BuggyDirtyEvictLeakActive
+}
+
+pub enum PoolModelReject {
+    Disabled
+}
+
+pub record DbPoolModelState {
+    max_size  Int
+    idle      Int
+    active    Int
+    creating  Int
+    closed    Bool
+    allow_bug Bool
+}
+
+pub pure fn init_pool_model_safe() DbPoolModelState {
+    DbPoolModelState {
+        max_size = 2,
+        idle = 0,
+        active = 0,
+        creating = 0,
+        closed = false,
+        allow_bug = false,
+    }
+}
+
+pub pure fn init_pool_model_buggy() DbPoolModelState {
+    DbPoolModelState {
+        max_size = 2,
+        idle = 0,
+        active = 0,
+        creating = 0,
+        closed = false,
+        allow_bug = true,
+    }
+}
+
+pub pure fn pool_model_events(s DbPoolModelState) List[PoolModelEvent] {
+    [
+        BorrowIdleHealthy,
+        BorrowIdleEvict,
+        ReserveCreate,
+        CreateOk,
+        CreateFail,
+        ReleaseHealthy,
+        ReleaseDirtyEvict,
+        DiscardLease,
+        ClosePool,
+        BuggyDirtyEvictLeakActive,
+    ]
+}
+
+pub pure fn pool_counts_non_negative(s DbPoolModelState) Bool {
+    s.idle >= 0 && s.active >= 0 && s.creating >= 0
+}
+
+pub pure fn pool_bounded_capacity(s DbPoolModelState) Bool {
+    s.idle + s.active + s.creating <= s.max_size
+}
+
+pub pure fn pool_closed_drains_idle(s DbPoolModelState) Bool {
+    !s.closed || s.idle == 0
+}
+
+@verify.model_check(
+    name = "db_pool_lease_conservation_and_capacity",
+    init = init_pool_model_safe,
+    events = pool_model_events,
+    invariants = [pool_counts_non_negative, pool_bounded_capacity, pool_closed_drains_idle],
+    max_states = 512
+)
+@verify.model_check(
+    name = "db_pool_dirty_evict_leak_negative_control",
+    init = init_pool_model_buggy,
+    events = pool_model_events,
+    invariants = [pool_counts_non_negative, pool_bounded_capacity, pool_closed_drains_idle],
+    expect_violation = "pool_bounded_capacity",
+    max_states = 512
+)
+impl ops.StateMachine for DbPoolModelState {
+    type Event = PoolModelEvent
+    type Rejection = PoolModelReject
+
+    pub pure fn step(self, ev PoolModelEvent) Result[DbPoolModelState, PoolModelReject] {
+        match ev {
+            BorrowIdleHealthy => {
+                if !self.closed && self.idle > 0 {
+                    Ok(DbPoolModelState { ..self, idle = self.idle - 1, active = self.active + 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            BorrowIdleEvict => {
+                if !self.closed && self.idle > 0 {
+                    Ok(DbPoolModelState { ..self, idle = self.idle - 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            ReserveCreate => {
+                if !self.closed && self.idle == 0 && self.idle + self.active + self.creating < self.max_size {
+                    Ok(DbPoolModelState { ..self, creating = self.creating + 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            CreateOk => {
+                if self.creating > 0 {
+                    Ok(DbPoolModelState { ..self, creating = self.creating - 1, active = self.active + 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            CreateFail => {
+                if self.creating > 0 {
+                    Ok(DbPoolModelState { ..self, creating = self.creating - 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            ReleaseHealthy => {
+                if self.active > 0 {
+                    if !self.closed && self.idle < self.max_size {
+                        Ok(DbPoolModelState { ..self, active = self.active - 1, idle = self.idle + 1 })
+                    } else {
+                        Ok(DbPoolModelState { ..self, active = self.active - 1 })
+                    }
+                } else {
+                    Err(Disabled)
+                }
+            }
+            ReleaseDirtyEvict => {
+                if self.active > 0 {
+                    Ok(DbPoolModelState { ..self, active = self.active - 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            DiscardLease => {
+                if self.active > 0 {
+                    Ok(DbPoolModelState { ..self, active = self.active - 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            ClosePool => {
+                if !self.closed {
+                    Ok(DbPoolModelState { ..self, closed = true, idle = 0 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+            BuggyDirtyEvictLeakActive => {
+                // Bug: returning a dirty connection without decrementing active allows exceeding max_size!
+                if self.allow_bug && !self.closed && self.active > 0 {
+                    Ok(DbPoolModelState { ..self, idle = self.idle + 1 })
+                } else {
+                    Err(Disabled)
+                }
+            }
+        }
+    }
+}
+
+// =========================================================================
+// 2. Cryptographic Vectors & All 15 PostgreSQL Binary/Text OID Codecs
+// =========================================================================
+
 @test
 fn test_sha256_hmac_and_scram_sha256_vectors() {
-    // Official NIST FIPS 180-4 SHA-256("abc") test vector
     assert sha256_hex("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     assert sha256_hex("") == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-    // Official RFC 4231 Test Case 2: HMAC-SHA-256("Jefe", "what do ya want for nothing?")
     let mac = hmac_sha256(text_to_bytes("Jefe"), text_to_bytes("what do ya want for nothing?"))
     assert bytes_to_hex(mac) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
 
-    // Base64 roundtrip
     let b64 = pg_base64_encode(text_to_bytes("taut-pg"))
     assert bytes_to_text(pg_base64_decode(b64)) == "taut-pg"
 
-    // SCRAM-SHA-256 proof generation
     let cf = pg_scram_client_first("alice", "rOprNGfwEbeRWgbNEkqO")
     assert cf == "n,,n=alice,r=rOprNGfwEbeRWgbNEkqO"
     let sf = "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4"
-    match pg_scram_client_final("pencil", "n=alice,r=rOprNGfwEbeRWgbNEkqO", sf) {
+    match pg_scram_client_final_checked("pencil", "rOprNGfwEbeRWgbNEkqO", "n=alice,r=rOprNGfwEbeRWgbNEkqO", sf) {
         Ok(fin) => {
-            assert fin.starts_with("c=biws,r=rOprNGfwEbeRWgbNEkqO")
-            assert fin.contains(",p=")
+            assert fin.message.starts_with("c=biws,r=rOprNGfwEbeRWgbNEkqO")
+            assert fin.message.contains(",p=")
+            assert fin.expected_server_sig.len() == 32
+            let valid_sf = "v=" ++ pg_base64_encode(fin.expected_server_sig)
+            assert match pg_scram_verify_server_final(valid_sf, fin.expected_server_sig) { Ok(ok) => ok Err(_) => false }
+            // Tampered verifier must fail closed
+            assert match pg_scram_verify_server_final("v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=", fin.expected_server_sig) {
+                Ok(_) => false
+                Err(_) => true
+            }
         }
         Err(_) => { assert false }
+    }
+    // Nonce reflection attack (server nonce doesn't start with client nonce) must fail closed
+    assert match pg_scram_client_final_checked("pencil", "expected_prefix", "n=alice,r=expected_prefix", sf) {
+        Ok(_) => false
+        Err(_) => true
     }
 }
 
 @test
-fn test_postgres_wire_v3_and_live_scram_extended_query_server() {
+fn test_postgres_all_15_oids_binary_and_text_codecs() {
+    // Verify exact @ffi.repr(Int32) catalog OID tags
+    assert PgOid.OidBool.tag() == 16i32 && PgOid.OidBytea.tag() == 17i32 && PgOid.OidInt8.tag() == 20i32
+    assert PgOid.OidInt2.tag() == 21i32 && PgOid.OidInt4.tag() == 23i32 && PgOid.OidText.tag() == 25i32
+    assert PgOid.OidJson.tag() == 114i32 && PgOid.OidFloat4.tag() == 700i32 && PgOid.OidFloat8.tag() == 701i32
+    assert PgOid.OidVarchar.tag() == 1043i32 && PgOid.OidDate.tag() == 1082i32
+    assert PgOid.OidTimestamp.tag() == 1114i32 && PgOid.OidTimestamptz.tag() == 1184i32
+    assert PgOid.OidUuid.tag() == 2950i32 && PgOid.OidJsonb.tag() == 3802i32
+
+    // Prepare sample values across all 15 OIDs (including negative signed ints, NUL bytea, UUID, JSONB)
+    var raw_bin = Bytes.new(4)
+    raw_bin.push(0xDEu8)
+    raw_bin.push(0x00u8)
+    raw_bin.push(0xADu8)
+    raw_bin.push(0xBEu8)
+
+    let uuid_raw = match pg_parse_uuid("550e8400-e29b-41d4-a716-446655440000") {
+        Ok(u) => u
+        Err(_) => {
+            assert false
+            Bytes.new(16)
+        }
+    }
+    assert uuid_raw.len() == 16
+    assert match pg_format_uuid(uuid_raw) {
+        Ok(s) => s == "550e8400-e29b-41d4-a716-446655440000"
+        Err(_) => false
+    }
+
+    // 1. BOOL
+    let b_bin = match pg_encode_value_binary(PgValue.PgBool(true)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert b_bin.len() == 1 && b_bin[0] == 1u8
+    assert match pg_decode_value_binary(PgOid.OidBool, b_bin) { Ok(PgValue.PgBool(v)) => v _ => false }
+    assert match pg_decode_value_text(PgOid.OidBool, "f") { Ok(PgValue.PgBool(v)) => !v _ => false }
+
+    // 2. BYTEA (with embedded NUL)
+    let ba_bin = match pg_encode_value_binary(PgValue.PgBytea(raw_bin)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert match pg_decode_value_binary(PgOid.OidBytea, ba_bin) {
+        Ok(PgValue.PgBytea(got)) => got.len() == 4 && got[0] == 0xDEu8 && got[1] == 0x00u8 && got[3] == 0xBEu8
+        _ => false
+    }
+    let ba_txt = match pg_encode_value_text(PgValue.PgBytea(raw_bin)) { Some(s) => s None => "" }
+    assert ba_txt == "\\xde00adbe"
+    assert match pg_decode_value_text(PgOid.OidBytea, ba_txt) {
+        Ok(PgValue.PgBytea(got)) => got.len() == 4 && got[1] == 0x00u8 && got[2] == 0xADu8
+        _ => false
+    }
+
+    // 3. INT2 / INT4 / INT8 (negative values test two's-complement big-endian round-trip!)
+    let i2_bin = match pg_encode_value_binary(PgValue.PgInt2(-1234i16)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert match pg_decode_value_binary(PgOid.OidInt2, i2_bin) { Ok(PgValue.PgInt2(v)) => v == -1234i16 _ => false }
+    assert match pg_decode_value_text(PgOid.OidInt2, "-1234") { Ok(PgValue.PgInt2(v)) => v == -1234i16 _ => false }
+
+    let i4_bin = match pg_encode_value_binary(PgValue.PgInt4(-987654i32)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert match pg_decode_value_binary(PgOid.OidInt4, i4_bin) { Ok(PgValue.PgInt4(v)) => v == -987654i32 _ => false }
+    assert match pg_decode_value_text(PgOid.OidInt4, "-987654") { Ok(PgValue.PgInt4(v)) => v == -987654i32 _ => false }
+
+    let i8_bin = match pg_encode_value_binary(PgValue.PgInt8(-123456789012345)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert match pg_decode_value_binary(PgOid.OidInt8, i8_bin) { Ok(PgValue.PgInt8(v)) => v == -123456789012345 _ => false }
+    assert match pg_decode_value_text(PgOid.OidInt8, "-123456789012345") { Ok(PgValue.PgInt8(v)) => v == -123456789012345 _ => false }
+
+    // 4. FLOAT4 / FLOAT8
+    let f4_val Float32 = 3.5
+    let f4_bin = match pg_encode_value_binary(PgValue.PgFloat4(f4_val)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert match pg_decode_value_binary(PgOid.OidFloat4, f4_bin) { Ok(PgValue.PgFloat4(v)) => v == f4_val _ => false }
+    let f8_bin = match pg_encode_value_binary(PgValue.PgFloat8(-42.25)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert match pg_decode_value_binary(PgOid.OidFloat8, f8_bin) { Ok(PgValue.PgFloat8(v)) => v == -42.25 _ => false }
+
+    // 5. TEXT / VARCHAR / JSON / JSONB (JSONB binary has 0x01 version header!)
+    assert match pg_decode_value_binary(PgOid.OidVarchar, text_to_bytes("abc")) { Ok(PgValue.PgText(s)) => s == "abc" _ => false }
+    assert match pg_decode_value_binary(PgOid.OidJson, text_to_bytes("{\"k\":1}")) { Ok(PgValue.PgJson(s)) => s == "{\"k\":1}" _ => false }
+    let jb_bin = match pg_encode_value_binary(PgValue.PgJsonb("{\"ok\":true}")) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert jb_bin[0] == 1u8
+    assert match pg_decode_value_binary(PgOid.OidJsonb, jb_bin) { Ok(PgValue.PgJsonb(s)) => s == "{\"ok\":true}" _ => false }
+    // Bad JSONB version byte (2u8) rejected fail-closed!
+    var bad_jb = Bytes.new(3)
+    bad_jb.push(2u8)
+    bad_jb.push(b'{')
+    bad_jb.push(b'}')
+    assert match pg_decode_value_binary(PgOid.OidJsonb, bad_jb) { Err(_) => true Ok(_) => false }
+
+    // 6. DATE / TIMESTAMP / TIMESTAMPTZ / UUID
+    let d_pg = match pg_parse_date("2026-12-16") { Ok(d) => d Err(_) => { assert false; 0i32 } }
+    assert pg_format_date(d_pg) == "2026-12-16"
+    let d_bin = match pg_encode_value_binary(PgValue.PgDate(d_pg)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert match pg_decode_value_binary(PgOid.OidDate, d_bin) { Ok(PgValue.PgDate(v)) => v == d_pg _ => false }
+
+    let ts_bin = match pg_encode_value_binary(PgValue.PgTimestamp(850752000000000)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert match pg_decode_value_binary(PgOid.OidTimestamp, ts_bin) { Ok(PgValue.PgTimestamp(v)) => v == 850752000000000 _ => false }
+    let tstz_bin = match pg_encode_value_binary(PgValue.PgTimestamptz(850752000000001)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert match pg_decode_value_binary(PgOid.OidTimestamptz, tstz_bin) { Ok(PgValue.PgTimestamptz(v)) => v == 850752000000001 _ => false }
+
+    let u_bin = match pg_encode_value_binary(PgValue.PgUuid(uuid_raw)) { Some(b) => b None => { assert false; Bytes.new(0) } }
+    assert u_bin.len() == 16
+    assert match pg_decode_value_binary(PgOid.OidUuid, u_bin) {
+        Ok(PgValue.PgUuid(got)) => got.len() == 16 && got[0] == 0x55u8 && got[15] == 0x00u8
+        _ => false
+    }
+
+    // 7. Bounds-checked negative controls: truncated INT4 & UUID fail closed
+    assert match pg_decode_value_binary(PgOid.OidInt4, Bytes.filled(2, 0u8)) { Err(_) => true Ok(_) => false }
+    assert match pg_decode_value_binary(PgOid.OidUuid, Bytes.filled(12, 0u8)) { Err(_) => true Ok(_) => false }
+}
+
+// =========================================================================
+// 3. Live TCP Mock Postgres: CSPRNG Nonces, ServerSignature, 'E'->'Z',
+//    Binary Typed Query, Non-Blocking Deadline & `@linear PgTx`
+// =========================================================================
+
+@test
+fn test_postgres_live_scram_csprng_and_server_signature_verification() {
     let lfd = net_tcp_listen("127.0.0.1:0")
     assert lfd >= 0
     let port = net_tcp_local_port(lfd)
+    let addr = f"127.0.0.1:{port}"
+    let nonce_ch Channel[Text] = chan_bounded(4)
 
-    // Spawn an in-process PostgreSQL v3.0 mock server supporting SCRAM-SHA-256 + Extended Query!
-    let srv = thread_spawn(|| {
-            let cfd = net_tcp_accept(lfd)
-            if cfd < 0 { return -1 }
-            // 1. Read StartupMessage
-            net_read(cfd, 1024)
-            // 2. Offer SCRAM-SHA-256
-            net_write(cfd, pg_sasl_offer())
-            // 3. Read SASLInitialResponse
-            net_read(cfd, 1024)
-            // 4. Send SASLContinue (server-first)
-            net_write(cfd, pg_sasl_continue("r=taut_scram_nonce_2026_srv,s=c2FsdDEyMzQ=,i=2"))
-            // 5. Read SASLResponse (client-final with ClientProof)
-            net_read(cfd, 1024)
-            // 6. Send AuthOk + ReadyForQuery('I')
-            net_write(cfd, pg_u32_frame(82, 0))
-            net_write(cfd, pg_encode_ready_for_query(73))
-            // 7. Read Extended Query batch (Parse + Bind + Execute + Sync)
-            let qreq = net_read(cfd, 2048)
-            let ok_parse = qreq.len() > 0 && (bytes_get(qreq, 0).as(Int)) == 80 // 'P'
-            // 8. Send RowDescription(["id", "price"]) + DataRow(["42", "50000"]) + ReadyForQuery('I')
-            net_write(cfd, pg_encode_row_desc(["id", "price"]))
-            net_write(cfd, pg_encode_data_row([Some("42"), Some("50000")]))
-            net_write(cfd, pg_encode_ready_for_query(73))
-            // 9. Read Terminate
-            net_read(cfd, 64)
-            net_close(cfd)
-            if ok_parse { 1 } else { 0 }
+    // Mock server serves 4 connections:
+    //   1 & 2: Valid SCRAM-SHA-256 with real ServerSignature + Extended Query (verify CSPRNG unique nonces!)
+    //   3: Tampered ServerSignature (must be rejected by client!)
+    //   4: Omitted AuthenticationSASLFinal (must be rejected by client!)
+    let srv = sync.thread_start(|| {
+            // Connection 1: valid SCRAM + named query + binary typed query
+            let c1 = net_tcp_accept(lfd)
+            if c1 < 0 { return -1 }
+            let n1 = mock_pg_scram_handshake(c1, "s3cr3t", 0)
+            discard nonce_ch.send(n1)
+            let q1 = net_read(c1, 2048)
+            let ok_p1 = q1.len() > 0 && bytes_get(q1, 0).as(Int) == 80
+            discard net_write(c1, pg_encode_row_desc(["id", "price"]))
+            discard net_write(c1, pg_encode_data_row([Some("42"), Some("50000")]))
+            discard net_write(c1, pg_encode_ready_for_query(73))
+
+            // Typed binary query on c1
+            let q2 = net_read(c1, 2048)
+            let ok_p2 = q2.len() > 0 && bytes_get(q2, 0).as(Int) == 80
+            let cols_meta = [
+                PgColumnMeta { name = "ok", oid = PgOid.OidBool.tag(), format_code = 1i16 },
+                PgColumnMeta { name = "qty", oid = PgOid.OidInt4.tag(), format_code = 1i16 },
+                PgColumnMeta { name = "meta", oid = PgOid.OidJsonb.tag(), format_code = 1i16 },
+            ]
+            discard net_write(c1, pg_encode_row_desc_meta(cols_meta))
+            discard net_write(
+                c1,
+                pg_encode_data_row_typed(
+                    [PgValue.PgBool(true), PgValue.PgInt4(-77i32), PgValue.PgJsonb("{\"v\":2}")],
+                    true
+                )
+            )
+            discard net_write(c1, pg_encode_ready_for_query(73))
+            discard net_read(c1, 64)
+            net_close(c1)
+
+            // Connection 2: valid SCRAM -> record second CSPRNG nonce
+            let c2 = net_tcp_accept(lfd)
+            if c2 < 0 { return -2 }
+            let n2 = mock_pg_scram_handshake(c2, "s3cr3t", 0)
+            discard nonce_ch.send(n2)
+            discard net_read(c2, 64)
+            net_close(c2)
+
+            // Connection 3: tampered ServerSignature
+            let c3 = net_tcp_accept(lfd)
+            if c3 < 0 { return -3 }
+            discard mock_pg_scram_handshake(c3, "s3cr3t", 1)
+            net_close(c3)
+
+            // Connection 4: skipped AuthenticationSASLFinal
+            let c4 = net_tcp_accept(lfd)
+            if c4 < 0 { return -4 }
+            discard mock_pg_scram_handshake(c4, "s3cr3t", 2)
+            net_close(c4)
+
+            if ok_p1 && ok_p2 { 1 } else { 0 }
     })
 
-    // Verify SSLRequest wire frame encoding (length=8, code=80877103 = 0x04D2162F)
+    // Verify SSLRequest wire frame encoding
     let ssl_req = pg_encode_ssl_request()
     assert ssl_req.len() == 8
-    assert (bytes_read_u32_be(ssl_req, 0).as(Int)) == 8
-    assert (bytes_read_u32_be(ssl_req, 4).as(Int)) == 80877103
+    assert bytes_read_u32_be(ssl_req, 0).as(Int) == 8
+    assert bytes_read_u32_be(ssl_req, 4).as(Int) == 80877103
 
-    let mut_cli = match pg_connect(f"127.0.0.1:{port}", "taut", "s3cr3t", "trading") {
+    // 1. Valid connection + named query + binary typed query
+    var cli1 = match PgClient.connect(addr, "taut", "s3cr3t", "trading") {
         Ok(c) => c
         Err(_) => {
             assert false
             PgClient.invalid()
         }
     }
-    var cli = mut_cli
-    let rows = match cli.query_named("SELECT id, price FROM orders WHERE sym = $1", ["BTC-USD"]) {
+    assert cli1.is_idle_healthy()
+    let rows = match cli1.query_named("SELECT id, price FROM orders WHERE sym = $1", ["BTC-USD"]) {
         Ok(rs) => rs
         Err(_) => {
             assert false
@@ -129,20 +538,340 @@ fn test_postgres_wire_v3_and_live_scram_extended_query_server() {
         }
     }
     assert len(rows) == 1
-    // Access columns by name via decoded RowDescription (`'T'`)!
     let id_val = match rows[0].col_by_name("id") { Some(s) => if s == "42" { 42 } else { 0 } None => 0 }
     let px_val = match rows[0].col_by_name("price") { Some(s) => if s == "50000" { 50000 } else { 0 } None => 0 }
-    assert match rows[0].col_by_name("missing") { None => true Some(_) => false }
-    match OrderRow.parse(id_val, px_val) {
-        Ok(ord) => {
-            assert ord.id == 42 && ord.price == 50000
+    assert match OrderRow.parse(id_val, px_val) { Ok(o) => o.id == 42 && o.price == 50000 Err(_) => false }
+
+    let trows = match cli1.query_typed("SELECT ok, qty, meta FROM t WHERE id = $1", [PgValue.PgInt4(1i32)], true) {
+        Ok(rs) => rs
+        Err(_) => {
+            assert false
+            []
+        }
+    }
+    assert len(trows) == 1
+    assert match trows[0].by_name("ok") { Some(PgValue.PgBool(v)) => v _ => false }
+    assert match trows[0].by_name("qty") { Some(PgValue.PgInt4(v)) => v == -77i32 _ => false }
+    assert match trows[0].by_name("meta") { Some(PgValue.PgJsonb(s)) => s == "{\"v\":2}" _ => false }
+    cli1.close()
+
+    // 2. Second valid connection -> verify CSPRNG nonces are unique & never hardcoded!
+    let cli2 = match PgClient.connect(addr, "taut", "s3cr3t", "trading") {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            PgClient.invalid()
+        }
+    }
+    cli2.close()
+
+    // 3. Tampered ServerSignature MUST fail closed!
+    assert match PgClient.connect(addr, "taut", "s3cr3t", "trading") {
+        Err(PgError.AuthFailed(_)) => true
+        _ => false
+    }
+
+    // 4. Skipped AuthenticationSASLFinal MUST fail closed!
+    assert match PgClient.connect(addr, "taut", "s3cr3t", "trading") {
+        Err(PgError.AuthFailed(_)) => true
+        _ => false
+    }
+
+    let srv_ok = srv.join()
+    net_close(lfd)
+    assert srv_ok == 1
+    let nonce1 = match nonce_ch.recv() { Some(s) => s None => "" }
+    let nonce2 = match nonce_ch.recv() { Some(s) => s None => "" }
+    nonce_ch.close()
+    assert len(nonce1) >= 24 && len(nonce2) >= 24
+    assert nonce1 != nonce2
+    assert nonce1 != "taut_scram_nonce_2026"
+}
+
+@test
+fn test_postgres_error_ready_recovery_linear_tx_and_deadline_timeout() {
+    let lfd = net_tcp_listen("127.0.0.1:0")
+    assert lfd >= 0
+    let port = net_tcp_local_port(lfd)
+    let addr = f"127.0.0.1:{port}"
+    let release_stalled = AtomicInt.new(0)
+
+    let srv = sync.thread_start(|| {
+            // Conn 1: 'E'->'Z' recovery + @linear PgTx commit + @linear PgTx failed-tx rollback
+            let c1 = net_tcp_accept(lfd)
+            if c1 < 0 { return -1 }
+            discard mock_pg_scram_handshake(c1, "pw", 0)
+
+            // Query 1: returns ErrorResponse('22P02') + ReadyForQuery('I')
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_error_response("22P02", "invalid syntax for integer"))
+            discard net_write(c1, pg_encode_ready_for_query(73)) // 'I'
+
+            // Query 2 on SAME connection: must succeed cleanly (zero desync!)
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_data_row([Some("recovered")]))
+            discard net_write(c1, pg_encode_ready_for_query(73)) // 'I'
+
+            // Tx 1: BEGIN -> 'Z'('T'), SELECT -> 'D'+'Z'('T'), COMMIT -> 'Z'('I')
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_ready_for_query(84)) // 'T'
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_data_row([Some("in_tx_row")]))
+            discard net_write(c1, pg_encode_ready_for_query(84)) // 'T'
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_ready_for_query(73)) // 'I'
+
+            // Tx 2: BEGIN -> 'Z'('T'), failing query -> 'E'+'Z'('E'), ROLLBACK -> 'Z'('I')
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_ready_for_query(84)) // 'T'
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_error_response("23505", "duplicate key"))
+            discard net_write(c1, pg_encode_ready_for_query(69)) // 'E' FailedTx
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_ready_for_query(73)) // 'I'
+            discard net_read(c1, 64)
+            net_close(c1)
+
+            // Conn 2: stalled server that never replies to query -> triggers client read deadline!
+            let c2 = net_tcp_accept(lfd)
+            if c2 < 0 { return -2 }
+            discard mock_pg_scram_handshake(c2, "pw", 0)
+            discard net_read(c2, 1024) // read query, deliberately stall!
+            var spins = 0
+            while release_stalled.load(sync.ORDER_ACQUIRE) == 0 && spins < 500 {
+                sync.sleep_ms(2)
+                spins += 1
+            }
+            net_close(c2)
+            1
+    })
+
+    // 1. Test 'E'->'Z' recovery and @linear PgTx commit & rollback
+    var cli = match PgClient.connect_with_timeouts(
+        addr,
+        "u",
+        "pw",
+        "db",
+        PgTimeoutMs.from(2000),
+        PgTimeoutMs.from(2000)
+    ) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            PgClient.invalid()
+        }
+    }
+    match cli.query_pg("SELECT 'bad'::int") {
+        Err(PgError.ServerError(code, msg)) => {
+            assert code == "22P02" && msg.contains("invalid syntax")
+        }
+        _ => { assert false }
+    }
+    assert cli.tx_status() == PgTxStatus.Idle
+
+    // Subsequent query on same stream succeeds cleanly!
+    match cli.query_pg("SELECT 'recovered'") {
+        Ok(rs) => {
+            assert len(rs) == 1
+            assert match rs[0][0] { Some(s) => s == "recovered" None => false }
         }
         Err(_) => { assert false }
     }
+
+    // @linear PgTx commit path
+    var tx1 = match cli.begin() {
+        Ok(t) => t
+        Err(_) => {
+            assert false
+            cli.close()
+            release_stalled.store(1, sync.ORDER_RELEASE)
+            discard srv.join()
+            net_close(lfd)
+            return
+        }
+    }
+    assert cli.tx_status() == PgTxStatus.InTx
+    match tx1.query(cli, "SELECT 'in_tx_row'") {
+        Ok(rs) => { assert len(rs) == 1 }
+        Err(_) => { assert false }
+    }
+    assert match tx1.commit(cli) { Ok(v) => v Err(_) => false }
+    assert cli.tx_status() == PgTxStatus.Idle
+
+    // @linear PgTx failed query ('E' -> FailedTx) + rollback path
+    var tx2 = match cli.begin() {
+        Ok(t) => t
+        Err(_) => {
+            assert false
+            cli.close()
+            release_stalled.store(1, sync.ORDER_RELEASE)
+            discard srv.join()
+            net_close(lfd)
+            return
+        }
+    }
+    match tx2.query(cli, "INSERT duplicate") {
+        Err(PgError.ServerError(code, _)) => { assert code == "23505" }
+        _ => { assert false }
+    }
+    assert cli.tx_status() == PgTxStatus.FailedTx
+    assert !cli.is_idle_healthy()
+    assert match tx2.rollback(cli) { Ok(v) => v Err(_) => false }
+    assert cli.is_idle_healthy()
     cli.close()
-    let srv_ok = thread_join(srv)
+
+    // 2. Test non-blocking read deadline timeout against stalled peer
+    var cli_slow = match PgClient.connect_with_timeouts(
+        addr,
+        "u",
+        "pw",
+        "db",
+        PgTimeoutMs.from(80),
+        PgTimeoutMs.from(500)
+    ) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            PgClient.invalid()
+        }
+    }
+    let timed_out = match cli_slow.query_pg("SELECT pg_sleep(10)") {
+        Err(e) => e.is_timeout()
+        Ok(_) => false
+    }
+    assert timed_out
+    release_stalled.store(1, sync.ORDER_RELEASE)
+    cli_slow.close()
+
+    assert srv.join() == 1
     net_close(lfd)
-    assert srv_ok == 1
+}
+
+// =========================================================================
+// 4. Thread-Safe `DbPool[T]` Contention, Timeout, Health Eviction & `@linear PoolLease`
+// =========================================================================
+
+@test
+fn test_db_pool_contention_timeout_health_eviction_and_linear_lease() {
+    let next_id = AtomicInt.new(0)
+    let closed_cnt = AtomicInt.new(0)
+    let poison_id = AtomicInt.new(0)
+
+    let cfg = PoolConfig.new(PoolCapacity.from(2), AcquireTimeoutMs.from(500))
+    let pool = DbPool[Int].new(
+        cfg,
+        || { Ok(next_id.fetch_add(1, sync.ORDER_SEQ_CST) + 1) },
+        |id| id != poison_id.load(sync.ORDER_ACQUIRE),
+        |_id| {
+            discard closed_cnt.fetch_add(1, sync.ORDER_SEQ_CST)
+            0
+        }
+    )
+
+    // 1. Acquire both slots (saturating max_size=2); 3rd acquire with 30ms timeout MUST return TimedOut!
+    var l1 = match pool.acquire() {
+        Ok(l) => l
+        Err(_) => {
+            assert false
+            pool.close()
+            return
+        }
+    }
+    var l2 = match pool.acquire() {
+        Ok(l) => l
+        Err(_) => {
+            assert false
+            l1.discard()
+            pool.close()
+            return
+        }
+    }
+    let id1 = l1.conn
+    let id2 = l2.conn
+    assert id1 == 1 && id2 == 2
+    let st_full = pool.stats()
+    assert st_full.active == 2 && st_full.idle == 0 && st_full.total_open == 2
+    assert match pool.acquire_with_timeout(AcquireTimeoutMs.from(30)) {
+        Err(PoolError.TimedOut) => true
+        Ok(l3) => {
+            l3.discard()
+            false
+        }
+        Err(_) => false
+    }
+
+    // 2. Poison id1 before release -> return-time health check MUST evict & close it instead of recycling!
+    poison_id.store(id1, sync.ORDER_RELEASE)
+    l1.release()
+    l2.release()
+    let st_evict = pool.stats()
+    assert st_evict.active == 0 && st_evict.idle == 1 && st_evict.total_open == 1 && st_evict.total_evicted == 1
+    assert closed_cnt.load(sync.ORDER_SEQ_CST) == 1
+
+    // 3. Poison id2 while sitting idle -> borrow-time health check evicts id2 and lazily creates id3!
+    poison_id.store(id2, sync.ORDER_RELEASE)
+    var l3 = match pool.acquire() {
+        Ok(l) => l
+        Err(_) => {
+            assert false
+            pool.close()
+            return
+        }
+    }
+    assert l3.conn == 3
+    l3.release()
+    assert closed_cnt.load(sync.ORDER_SEQ_CST) == 2
+
+    // 4. Multi-threaded contention: 6 threads competing for 2 slots, 4 borrows each = 24 leases!
+    let completed = AtomicInt.new(0)
+    var workers List[sync.Thread] = []
+    var wi = 0
+    while wi < 6 {
+        let th = sync.thread_start(|| {
+                var k = 0
+                var ok = 0
+                while k < 4 {
+                    match pool.acquire_with_timeout(AcquireTimeoutMs.from(2000)) {
+                        Ok(lease_in) => {
+                            var lease = lease_in
+                            let cid = lease.conn
+                            assert cid >= 3
+                            let snap = pool.stats()
+                            assert snap.active <= 2 && snap.total_open <= 2
+                            sync.sleep_ms(2)
+                            lease.release()
+                            ok += 1
+                        }
+                        Err(_) => {}
+                    }
+                    k += 1
+                }
+                discard completed.fetch_add(ok, sync.ORDER_SEQ_CST)
+                ok
+        })
+        workers = push(workers, th)
+        wi += 1
+    }
+    var ti = 0
+    while ti < len(workers) {
+        assert workers[ti].join() == 4
+        ti += 1
+    }
+    assert completed.load(sync.ORDER_SEQ_CST) == 24
+    let st_end = pool.stats()
+    assert st_end.active == 0 && st_end.total_open <= 2 && st_end.idle == st_end.total_open
+
+    // 5. Close pool drains idle handles and rejects subsequent acquires with PoolError.Closed
+    pool.close()
+    assert match pool.acquire() {
+        Err(PoolError.Closed) => true
+        Ok(lx) => {
+            lx.discard()
+            false
+        }
+        Err(_) => false
+    }
+    assert pool.stats().idle == 0
 }
 
 @test
