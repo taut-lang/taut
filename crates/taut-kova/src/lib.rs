@@ -30,6 +30,7 @@ pub mod proof_opts;
 pub mod rc_cleanup;
 pub mod rec_rc;
 pub mod reclaim;
+pub(crate) mod reclaim_builtins;
 pub mod record_cow;
 pub mod rt_compile;
 pub mod split;

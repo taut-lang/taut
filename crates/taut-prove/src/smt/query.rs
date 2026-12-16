@@ -1954,7 +1954,12 @@ impl SmtQuery {
             && goals
                 .iter()
                 .any(|g| Self::smt_expr_uses_fp(g, &fp_syms));
-        let eff_rlimit = if goal_uses_fp {
+        let body_uses_fp = logic == "QF_FP"
+            || body.contains("Float64")
+            || body.contains("Float32")
+            || body.contains("to_fp")
+            || body.contains("fp.");
+        let eff_rlimit = if goal_uses_fp || body_uses_fp {
             self.rlimit.max(5_000_000)
         } else {
             self.rlimit
@@ -2055,13 +2060,13 @@ impl SmtQuery {
             };
             let goal_uses_fp = uses_fp && Self::smt_expr_uses_fp(&self.goal, &fp_syms);
             let drop_fp = uses_fp && !goal_uses_fp;
-            let coi = slice::cone_of_influence_premises_for_goals(
+            let (coi, coi_weakened) = slice::cone_of_influence_premises_for_goals_ex(
                 self,
                 &[self.goal.as_str()],
                 drop_fp,
                 &fp_syms,
             );
-            if coi.len() < self.premises.len() {
+            if coi_weakened {
                 let mut fast_q = self.clone();
                 fast_q.allow_concrete_probe = false;
                 fast_q.need_model = false;
@@ -2172,8 +2177,8 @@ impl SmtQuery {
         }
 
         let shrink = fetch_model;
-        let mut outcome = run_z3_with_options(&script, &self.vars, fetch_model, shrink);
-        if matches!(outcome, SmtOutcome::Unknown(_))
+        let initial_outcome = run_z3_with_options(&script, &self.vars, fetch_model, shrink);
+        if matches!(initial_outcome, SmtOutcome::Unknown(_))
             && (self.goal.contains("int2bv")
                 || self.premises.iter().any(|p| p.contains("int2bv"))
                 || bv::query_prefers_qfbv(self))
@@ -2181,28 +2186,17 @@ impl SmtQuery {
         {
             return bv_out;
         }
-        // Older Z3 versions can exhaust their nonlinear budget on products of
-        // provably equal tensor dimensions. Use the same tactic as MIR.
-        // For speculative bounds-elision with a linear goal, skip nonlinear tactic retry on
-        // unrelated nonlinear premises (e.g. fee/hash multiplications).
-        if matches!(outcome, SmtOutcome::Unknown(_))
-            && script.contains("(* ")
-            && (!self.speculative
-                || self.goal.contains("(* ")
-                || script.starts_with("(set-logic QF_NIA)\n"))
-            && let Some(retry) = simplified_z3_check(&script)
-        {
-            outcome = run_z3_with_options(&retry, &self.vars, fetch_model, shrink);
-        }
-        if matches!(outcome, SmtOutcome::Unknown(_))
-            && script.contains("int2bv")
-            && (script.contains("(forall ") || script.contains("(exists "))
-            && let Some(retry) = snf_z3_check(&script)
-        {
-            outcome = run_z3_with_options(&retry, &self.vars, fetch_model, shrink);
-        }
+        let (outcome, proved_script) = z3_driver::run_z3_with_fallback_retries(
+            &script,
+            &self.vars,
+            fetch_model,
+            shrink,
+            self.speculative,
+            &self.goal,
+            initial_outcome,
+        );
         if outcome == SmtOutcome::Proved {
-            maybe_record_proved_cert(&hash, &script);
+            maybe_record_proved_cert(&hash, &proved_script);
         }
         // Cache definite answers (Proved / Counterexample) AND deterministic Z3 solver-limit
         // unknowns (`z3 returned \`unknown\` (Fail-Closed)` for a fixed `:rlimit` & `:smt.random_seed`),

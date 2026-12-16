@@ -367,10 +367,10 @@ fn run_sliced_batch_group(
     let group_goal_strs: Vec<&str> = group_indices.iter().map(|&i| goals[i].as_str()).collect();
 
     // Union Cone-of-Influence slicing over this homogeneous group: strictly sound subset `Γ' ⊆ Γ`.
-    let mut sliced_premises = if base.premises.len() >= 2 {
-        slice::cone_of_influence_premises_for_goals(base, &group_goal_strs, uses_fp, fp_syms)
+    let (mut sliced_premises, coi_weakened) = if base.premises.len() >= 2 {
+        slice::cone_of_influence_premises_for_goals_ex(base, &group_goal_strs, uses_fp, fp_syms)
     } else {
-        base.premises.clone()
+        (base.premises.clone(), false)
     };
 
     // If all batched goals are quantifier-free, drop quantified premises from the fast batch
@@ -378,6 +378,7 @@ fn run_sliced_batch_group(
     let all_qf = group_goal_strs
         .iter()
         .all(|g| !g.contains("(forall ") && !g.contains("(exists "));
+    let pre_qf_len = sliced_premises.len();
     if all_qf {
         sliced_premises.retain(|p| !p.contains("(forall ") && !p.contains("(exists "));
     }
@@ -388,7 +389,9 @@ fn run_sliced_batch_group(
         return;
     }
 
-    let dropped_any_premise = sliced_premises.len() < base.premises.len();
+    let dropped_any_premise = coi_weakened
+        || sliced_premises.len() < pre_qf_len
+        || sliced_premises.len() < base.premises.len();
     let mut sliced_base = base.clone();
     sliced_base.premises = sliced_premises;
     sliced_base.allow_concrete_probe = false;

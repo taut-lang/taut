@@ -1645,6 +1645,7 @@ fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, fname: &str) -> Option<Str
         local_types: &empty_map,
         record_field_types: &empty_fields,
         repr_tag_fns: &empty_map,
+        repr_from_tag_fns: &empty_map,
         lifted_method_fns: &empty_fields,
         enum_variant_sets: &empty_enums,
         ret_enum_hint: None,

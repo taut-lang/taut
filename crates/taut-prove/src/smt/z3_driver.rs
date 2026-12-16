@@ -605,6 +605,69 @@ pub(super) fn run_z3_with_options(
     run_z3_oneshot(script, vars)
 }
 
+/// Runs Z3 on `script` with deterministic fallback retries on `Unknown`:
+/// 1. `(check-sat-using (then simplify solve-eqs smt))` on nonlinear/product queries;
+/// 2. `(set-logic ALL)` (+ simplified retry) for mandatory non-`ALL` queries (`DEF-184`,
+///    protecting older Z3 4.8.12 ARM64 builds from narrowed-logic tactic timeouts);
+/// 3. `(check-sat-using (then snf smt))` on quantified `int2bv` queries.
+/// Returns `(outcome, winning_script_if_proved)`.
+pub(super) fn run_z3_with_fallback_retries(
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    fetch_model: bool,
+    shrink: bool,
+    speculative: bool,
+    goal: &str,
+    initial_outcome: SmtOutcome,
+) -> (SmtOutcome, String) {
+    let mut proved_script = script.to_string();
+    let mut outcome = initial_outcome;
+    let is_nia_logic = script.starts_with("(set-logic QF_NIA)\n")
+        || script.starts_with("(set-logic QF_UFNIA)\n");
+    if matches!(outcome, SmtOutcome::Unknown(_))
+        && (script.contains("(* ") || is_nia_logic)
+        && (!speculative || goal.contains("(* ") || is_nia_logic)
+        && let Some(retry) = super::simplified_z3_check(script)
+    {
+        outcome = run_z3_with_options(&retry, vars, fetch_model, shrink);
+        if outcome == SmtOutcome::Proved {
+            proved_script = retry;
+        }
+    }
+    if matches!(outcome, SmtOutcome::Unknown(_))
+        && !speculative
+        && !script.starts_with("(set-logic ALL)\n")
+        && let Some(rest) = script.find('\n').map(|idx| &script[idx + 1..])
+    {
+        let all_script = format!("(set-logic ALL)\n{}", rest);
+        let all_out = run_z3_with_options(&all_script, vars, fetch_model, shrink);
+        if all_out == SmtOutcome::Proved {
+            outcome = all_out;
+            proved_script = all_script;
+        } else if matches!(all_out, SmtOutcome::Unknown(_))
+            && (script.contains("(* ") || is_nia_logic)
+            && let Some(retry_all) = super::simplified_z3_check(&all_script)
+        {
+            let retry_out = run_z3_with_options(&retry_all, vars, fetch_model, shrink);
+            if retry_out == SmtOutcome::Proved {
+                outcome = retry_out;
+                proved_script = retry_all;
+            }
+        }
+    }
+    if matches!(outcome, SmtOutcome::Unknown(_))
+        && script.contains("int2bv")
+        && (script.contains("(forall ") || script.contains("(exists "))
+        && let Some(retry) = super::snf_z3_check(script)
+    {
+        outcome = run_z3_with_options(&retry, vars, fetch_model, shrink);
+        if outcome == SmtOutcome::Proved {
+            proved_script = retry;
+        }
+    }
+    (outcome, proved_script)
+}
+
 /// Public one-shot Z3 invocation helper (also directly unit-tested as the fallback when the
 /// persistent Z3 session exits). Never sends `(get-model)` unless Z3 answers `sat`.
 #[cfg(not(target_arch = "wasm32"))]
