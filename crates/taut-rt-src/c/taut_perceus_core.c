@@ -103,22 +103,24 @@ TAUT_MEMFN_QUAL int TAUT_MEMCMP(const void* a, const void* b, size_t n) {
 #  define TAUT_ATOMIC_STORE32_REL(p, v) ((void)_InterlockedExchange((volatile long*)(p), (long)(v)))
 #  define TAUT_ATOMIC_FETCH_ADD32(p, v) ((int)_InterlockedExchangeAdd((volatile long*)(p), (long)(v)))
 static __inline int taut_msvc_cas64(volatile int64_t* p, int64_t* exp, int64_t des) {
-    long long old = (long long)*exp, prev = _InterlockedCompareExchange64((volatile long long*)p, (long long)des, old);
-    if (prev == old) return 1;
-    *exp = (int64_t)prev;
-    return 0;
+    long long o = (long long)*exp, prev = _InterlockedCompareExchange64((volatile long long*)p, (long long)des, o);
+    if (prev == o) return 1; *exp = (int64_t)prev; return 0;
 }
 #  define TAUT_ATOMIC_CAS64_REL(p, ep, des) taut_msvc_cas64((volatile int64_t*)(p), (ep), (des))
-#  define TAUT_ATOMIC_LOAD_PTR_ACQ(T, p)    ((T*)_InterlockedCompareExchangePointer((void* volatile*)(p), NULL, NULL))
-#  define TAUT_ATOMIC_STORE_PTR_REL(p, v)   ((void)_InterlockedExchangePointer((void* volatile*)(p), (void*)(v)))
+#  if defined(_M_ARM64) || defined(_M_ARM64EC)
+#    define TAUT_ATOMIC_LOAD_PTR_ACQ(T, p)  ((T*)(uintptr_t)__ldar64((volatile unsigned __int64*)(p)))
+#    define TAUT_ATOMIC_STORE_PTR_REL(p, v) (__stlr64((volatile unsigned __int64*)(p), (unsigned __int64)(uintptr_t)(v)))
+#  else
+static __inline void* taut_msvc_ld_ptr(void* const volatile* p) { void* v = *p; _ReadWriteBarrier(); return v; }
+#    define TAUT_ATOMIC_LOAD_PTR_ACQ(T, p)  ((T*)taut_msvc_ld_ptr((void* const volatile*)(p)))
+#    define TAUT_ATOMIC_STORE_PTR_REL(p, v) do { _ReadWriteBarrier(); *(void* volatile*)(p) = (void*)(v); } while (0)
+#  endif
 #  if defined(_M_IX86)
 static __inline long long taut_msvc_x86_xchg64(volatile long long* p, long long v) {
-    long long old = _InterlockedCompareExchange64(p, 0, 0);
-    for (;;) { long long prev = _InterlockedCompareExchange64(p, v, old); if (prev == old) return old; old = prev; }
+    for (long long o = _InterlockedCompareExchange64(p, 0, 0), pr;;) { pr = _InterlockedCompareExchange64(p, v, o); if (pr == o) return o; o = pr; }
 }
 static __inline long long taut_msvc_x86_xadd64(volatile long long* p, long long d) {
-    long long old = _InterlockedCompareExchange64(p, 0, 0);
-    for (;;) { long long prev = _InterlockedCompareExchange64(p, old + d, old); if (prev == old) return old; old = prev; }
+    for (long long o = _InterlockedCompareExchange64(p, 0, 0), pr;;) { pr = _InterlockedCompareExchange64(p, o + d, o); if (pr == o) return o; o = pr; }
 }
 #    define TAUT_ATOMIC_STORE64(p, v)     ((void)taut_msvc_x86_xchg64((volatile long long*)(p), (long long)(v)))
 #    define TAUT_ATOMIC_ADD64(p, v)       ((int64_t)(taut_msvc_x86_xadd64((volatile long long*)(p), (long long)(v)) + (long long)(v)))
@@ -973,8 +975,10 @@ static TAUT_ALIGN64_STRUCT { TautDropNode* head; int64_t bloom; } g_drops_wf = {
 #  ifdef TAUT_TARGET_WASM32
 static TautDropNode g_drop_nodes[128]; static int g_drop_node_n = 0;
 #    define TAUT_DROP_ALLOC() ((g_drop_node_n < 128) ? &g_drop_nodes[g_drop_node_n++] : NULL)
+#    define TAUT_DROP_ON_HIT(c, f, i) do { (c)->fn_ptr = (f); (c)->is_inout = (i); taut_drops_unlock_abi(); return; } while (0)
 #  else
 #    define TAUT_DROP_ALLOC() ((TautDropNode*)malloc(sizeof(TautDropNode)))
+#    define TAUT_DROP_ON_HIT(c, f, i) do { if ((c)->fn_ptr == (f) && (c)->is_inout == (i)) { taut_drops_unlock_abi(); return; } } while (0)
 #  endif
 #  ifdef TAUT_THREAD_SAFE
 #    define TAUT_DROP_RD_H() TAUT_ATOMIC_LOAD_PTR_ACQ(TautDropNode, &g_drops_wf.head)
@@ -996,10 +1000,10 @@ void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout) {
     int64_t io = is_inout != 0 ? 1 : 0, cur_io = 0;
     if (!fn_ptr || (taut_rc_lookup_drop_c11(tag, &cur_io) == fn_ptr && cur_io == io)) return;
     taut_drops_lock_abi();
-    TautDropNode* oh = g_drops_wf.head;
-    for (TautDropNode* c = oh; c; c = c->next) if (c->tag == tag) { if (c->fn_ptr == fn_ptr && c->is_inout == io) { taut_drops_unlock_abi(); return; } break; }
+    TautDropNode* oh = TAUT_DROP_RD_H();
+    for (TautDropNode* c = oh; c; c = c->next) if (c->tag == tag) { TAUT_DROP_ON_HIT(c, fn_ptr, io); break; }
     TautDropNode* n = TAUT_DROP_ALLOC();
-    if (n) { n->tag = tag; n->fn_ptr = fn_ptr; n->is_inout = io; n->next = oh; TAUT_DROP_PUB((int64_t)((uint64_t)g_drops_wf.bloom | taut_drop_bloom_bit(tag)), n); }
+    if (n) { n->tag = tag; n->fn_ptr = fn_ptr; n->is_inout = io; n->next = oh; TAUT_DROP_PUB((int64_t)(TAUT_DROP_RD_B() | taut_drop_bloom_bit(tag)), n); }
     taut_drops_unlock_abi();
 }
 #endif
