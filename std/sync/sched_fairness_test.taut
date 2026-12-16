@@ -6,13 +6,14 @@ import std.verify
 import std.net.async_net as async_net
 
 // =========================================================================
-// 1. Formal Model Check: Periodic Global FIFO Poll Prevents LIFO Starvation
+// 1. Formal Model Check: Alternating Shard & `ext_q` Fair Poll Prevents
+//    Both Local LIFO Starvation AND Continuous-Shard `ext_q` Starvation
 // =========================================================================
 
 pub enum FairSchedEvent {
     LocalPopYield
-    GlobalFairPoll
-    InjectGlobal
+    FairPollShard
+    FairPollExt
 }
 
 pub enum FairSchedReject {
@@ -20,56 +21,80 @@ pub enum FairSchedReject {
 }
 
 pub record FairSchedState {
-    local_busy       Bool
-    global_pending   Bool
-    global_served    Bool
-    dispatch_tick    Int
-    fair_poll_active Bool
+    // Mode: 0 = alternating fair poll (safe), 1 = pure LIFO (buggy), 2 = shard-always-first (buggy)
+    mode             Int
+    // Bounded dispatch phase `0..=3`: 1 = shard-first slot (`tick&31==15`), 3 = ext-first slot (`tick&31==31`)
+    dispatch_phase   Int
+    shard_continuous Bool
+    shard_served     Bool
+    ext_pending      Bool
+    ext_served       Bool
 }
 
 pub pure fn init_fair_sched_safe() FairSchedState {
     FairSchedState {
-        local_busy = true,
-        global_pending = true,
-        global_served = false,
-        dispatch_tick = 0,
-        fair_poll_active = true,
+        mode = 0,
+        dispatch_phase = 0,
+        shard_continuous = true,
+        shard_served = false,
+        ext_pending = true,
+        ext_served = false,
     }
 }
 
 pub pure fn init_fair_sched_lifo_starve() FairSchedState {
     FairSchedState {
-        local_busy = true,
-        global_pending = true,
-        global_served = false,
-        dispatch_tick = 0,
-        fair_poll_active = false,
+        mode = 1,
+        dispatch_phase = 0,
+        shard_continuous = true,
+        shard_served = false,
+        ext_pending = true,
+        ext_served = false,
+    }
+}
+
+pub pure fn init_fair_sched_ext_starve() FairSchedState {
+    FairSchedState {
+        mode = 2,
+        dispatch_phase = 0,
+        shard_continuous = true,
+        shard_served = false,
+        ext_pending = true,
+        ext_served = false,
     }
 }
 
 pub pure fn fair_sched_events(s FairSchedState) List[FairSchedEvent] {
-    [LocalPopYield, GlobalFairPoll, InjectGlobal]
+    [LocalPopYield, FairPollShard, FairPollExt]
 }
 
 pub pure fn sched_tick_bounded(s FairSchedState) Bool {
-    s.dispatch_tick >= 0 && s.dispatch_tick <= 4
+    s.dispatch_phase >= 0 && s.dispatch_phase <= 3
 }
 
-pub pure fn sched_global_pending(s FairSchedState) Bool {
-    s.global_pending && !s.global_served
+pub pure fn sched_shard_pending(s FairSchedState) Bool {
+    s.shard_continuous && !s.shard_served
 }
 
-pub pure fn sched_global_served(s FairSchedState) Bool {
-    s.global_served
+pub pure fn sched_shard_served(s FairSchedState) Bool {
+    s.shard_served
+}
+
+pub pure fn sched_ext_pending(s FairSchedState) Bool {
+    s.ext_pending && !s.ext_served
+}
+
+pub pure fn sched_ext_served(s FairSchedState) Bool {
+    s.ext_served
 }
 
 @verify.model_check(
-    name = "mn_dispatch_tick_fair_poll_no_starvation",
+    name = "mn_alternating_fair_poll_no_lifo_or_ext_starvation",
     init = init_fair_sched_safe,
     events = fair_sched_events,
     invariants = [sched_tick_bounded],
-    leads_to = [(sched_global_pending, sched_global_served)],
-    weak_fair = [LocalPopYield, GlobalFairPoll],
+    leads_to = [(sched_shard_pending, sched_shard_served), (sched_ext_pending, sched_ext_served)],
+    weak_fair = [LocalPopYield, FairPollShard, FairPollExt],
     max_states = 256
 )
 @verify.model_check(
@@ -77,9 +102,19 @@ pub pure fn sched_global_served(s FairSchedState) Bool {
     init = init_fair_sched_lifo_starve,
     events = fair_sched_events,
     invariants = [sched_tick_bounded],
-    leads_to = [(sched_global_pending, sched_global_served)],
-    weak_fair = [LocalPopYield, GlobalFairPoll],
-    expect_violation = "leads_to::sched_global_pending~>sched_global_served",
+    leads_to = [(sched_shard_pending, sched_shard_served)],
+    weak_fair = [LocalPopYield, FairPollShard, FairPollExt],
+    expect_violation = "leads_to::sched_shard_pending~>sched_shard_served",
+    max_states = 256
+)
+@verify.model_check(
+    name = "mn_shard_always_first_ext_q_starvation_negative_control",
+    init = init_fair_sched_ext_starve,
+    events = fair_sched_events,
+    invariants = [sched_tick_bounded],
+    leads_to = [(sched_ext_pending, sched_ext_served)],
+    weak_fair = [LocalPopYield, FairPollShard, FairPollExt],
+    expect_violation = "leads_to::sched_ext_pending~>sched_ext_served",
     max_states = 256
 )
 impl ops.StateMachine for FairSchedState {
@@ -87,29 +122,35 @@ impl ops.StateMachine for FairSchedState {
     type Rejection = FairSchedReject
 
     pub pure fn step(self, ev FairSchedEvent) Result[FairSchedState, FairSchedReject] {
+        let next_phase = (self.dispatch_phase + 1) & 3
+        let is_fair_slot = self.dispatch_phase == 1 || self.dispatch_phase == 3
         match ev {
             LocalPopYield => {
-                // Only pop local LIFO when either not on the fairness slot (tick == 3)
-                // or fairness polling is disabled (buggy model).
-                let on_fair_slot = self.fair_poll_active && self.dispatch_tick == 3 && self.global_pending
-                    && !self.global_served
-                if self.local_busy && !on_fair_slot {
-                    let next_tick = if self.dispatch_tick < 3 { self.dispatch_tick + 1 } else { 0 }
-                    Ok(FairSchedState { ..self, dispatch_tick = next_tick })
+                // Local LIFO runs on non-fairness slots, or always when mode == 1 (pure LIFO bug).
+                if self.mode == 1 || !is_fair_slot {
+                    Ok(FairSchedState { ..self, dispatch_phase = next_phase })
                 } else {
                     Err(Disabled)
                 }
             }
-            GlobalFairPoll => {
-                if self.fair_poll_active && self.dispatch_tick == 3 && self.global_pending && !self.global_served {
-                    Ok(FairSchedState { ..self, global_pending = false, global_served = true, dispatch_tick = 0 })
+            FairPollShard => {
+                // Under mode == 0 (safe alternating), shard has priority on phase == 1.
+                // Under mode == 2 (shard-always-first bug), continuous shards hijack BOTH fair slots (1 and 3)!
+                let shard_wins = (self.mode == 0 && self.dispatch_phase == 1)
+                    || (self.mode == 2 && is_fair_slot)
+                if shard_wins && self.shard_continuous {
+                    Ok(FairSchedState { ..self, shard_served = true, dispatch_phase = next_phase })
                 } else {
                     Err(Disabled)
                 }
             }
-            InjectGlobal => {
-                if !self.global_pending && !self.global_served {
-                    Ok(FairSchedState { ..self, global_pending = true })
+            FairPollExt => {
+                // Under mode == 0 (safe alternating), `ext_q` has priority on phase == 3 even when shards are non-empty!
+                // Under mode == 2 (shard-always-first bug), `ext_q` can only run if shards are empty (never under continuous load).
+                let ext_wins = (self.mode == 0 && self.dispatch_phase == 3)
+                    || (self.mode == 2 && is_fair_slot && !self.shard_continuous)
+                if ext_wins && self.ext_pending {
+                    Ok(FairSchedState { ..self, ext_served = true, dispatch_phase = next_phase })
                 } else {
                     Err(Disabled)
                 }
@@ -383,4 +424,46 @@ fn test_async_executor_rotating_fairness_and_blocking_wait_zero_lost_wakeups() {
     assert res[0] == 108 && res[1] == 208 && res[2] == 42 && res[3] == 66 && res[4] == 308
     assert counter.load(ORDER_SEQ_CST) == 24
     exec.close()
+}
+
+@test
+fn test_async_blocking_pool_shutdown_timeout_returns_promptly_without_hanging() {
+    // SCHED-2: When a user closure exceeds `BlockingDrainTimeoutMs`, `shutdown_and_drain`
+    // MUST return `false` promptly after the deadline instead of hanging on `join()`!
+    let pool = AsyncBlockingPool.new(BlockingPoolWorkers.from(1), BlockingQueueCap.from(2))
+    let release = atomic_new(0)
+    let started = atomic_new(0)
+    let h = match pool.submit(|| {
+        started.store(1, ORDER_RELEASE)
+        while release.load(ORDER_ACQUIRE) == 0 {
+            sleep_ms(2)
+        }
+        123
+    }) {
+        Ok(hd) => hd
+        Err(_) => {
+            assert false
+            BlockingHandle { reply_ch = chan_bounded(1) }
+        }
+    }
+    var spins = 0
+    while started.load(ORDER_ACQUIRE) == 0 && spins < 500 {
+        sleep_ms(1)
+        spins += 1
+    }
+    assert started.load(ORDER_ACQUIRE) == 1
+
+    let t0 = time_now_ms()
+    let drained_fast = pool.shutdown_and_drain(BlockingDrainTimeoutMs.from(25))
+    let elapsed = time_now_ms() - t0
+    assert !drained_fast
+    assert elapsed < 300
+
+    // Now unblock the stuck task and call `shutdown_and_drain` again to cleanly join worker threads (live=0)!
+    release.store(1, ORDER_RELEASE)
+    assert match h.wait() { Some(v) => v == 123 None => false }
+    let drained_clean = pool.shutdown_and_drain(BlockingDrainTimeoutMs.from(2000))
+    assert drained_clean
+    let st = pool.stats()
+    assert st.shutting_down && st.queued == 0 && st.in_flight == 0
 }

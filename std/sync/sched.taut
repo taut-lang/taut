@@ -246,9 +246,10 @@ impl AsyncBlockingPool {
         }
     }
 
-    /// Stops accepting new submissions, drains all already-queued FIFO tasks and in-flight work,
-    /// and joins all worker threads cleanly (idempotent). Returns `true` if drain completed
-    /// within `timeout_ms`.
+    /// Stops accepting new submissions and waits up to `timeout_ms` for already-queued and
+    /// in-flight tasks to finish. Joins worker threads cleanly when drain completes (`returns true`);
+    /// if a stuck user closure exceeds `timeout_ms`, returns `false` promptly without hanging
+    /// indefinitely on `join()` (a later call joins once in-flight work reaches zero).
     pub fn shutdown_and_drain(self, timeout_ms BlockingDrainTimeoutMs) Bool {
         self.shutting_down.store(1, ORDER_SEQ_CST)
         self.jobs.close()
@@ -261,13 +262,16 @@ impl AsyncBlockingPool {
             }
             thread_sleep_ms(1)
         }
-        if self.joined.swap(1, ORDER_SEQ_CST) == 0 {
-            var i = 0
-            while i < len(self.threads) {
-                discard self.threads[i].join()
-                i += 1
+        let clean = drained_in_time && self.queued_cnt.load(ORDER_SEQ_CST) <= 0 && self.in_flight_cnt.load(ORDER_SEQ_CST) <= 0
+        if clean {
+            if self.joined.swap(1, ORDER_SEQ_CST) == 0 {
+                var i = 0
+                while i < len(self.threads) {
+                    discard self.threads[i].join()
+                    i += 1
+                }
             }
         }
-        drained_in_time && self.queued_cnt.load(ORDER_SEQ_CST) <= 0 && self.in_flight_cnt.load(ORDER_SEQ_CST) <= 0
+        clean
     }
 }

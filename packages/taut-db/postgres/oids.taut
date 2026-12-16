@@ -315,6 +315,201 @@ pub pure fn pg_parse_date(s Text) Result[Int32, PgError] {
     }
 }
 
+/// Formats a PostgreSQL `TIMESTAMP`/`TIMESTAMPTZ` (microseconds since `2000-01-01 00:00:00 UTC`)
+/// into canonical PostgreSQL ISO text (`YYYY-MM-DD HH:MM:SS[.ffffff][+00]`).
+pub pure fn pg_format_timestamp(pg_us Int, with_tz Bool) Text {
+    var total_secs = pg_us / 1000000
+    var frac_us = pg_us % 1000000
+    if frac_us < 0 {
+        total_secs -= 1
+        frac_us += 1000000
+    }
+    var pg_days = total_secs / 86400
+    var day_secs = total_secs % 86400
+    if day_secs < 0 {
+        pg_days -= 1
+        day_secs += 86400
+    }
+    let hh = day_secs / 3600
+    let rem_h = day_secs % 3600
+    let mi = rem_h / 60
+    let ss = rem_h % 60
+    let (y, m, d) = time.civil_from_days(pg_days + PG_EPOCH_UNIX_DAYS)
+    var tb = builder.TextBuilder.new()
+    if y < 0 {
+        tb.push_byte(b'-')
+        pg_push_4digits(tb, -y)
+    } else {
+        pg_push_4digits(tb, y)
+    }
+    tb.push_byte(b'-')
+    pg_push_2digits(tb, m)
+    tb.push_byte(b'-')
+    pg_push_2digits(tb, d)
+    tb.push_byte(b' ')
+    pg_push_2digits(tb, hh)
+    tb.push_byte(b':')
+    pg_push_2digits(tb, mi)
+    tb.push_byte(b':')
+    pg_push_2digits(tb, ss)
+    if frac_us > 0 {
+        tb.push_byte(b'.')
+        let f1 = (frac_us / 100000) % 10
+        let f2 = (frac_us / 10000) % 10
+        let f3 = (frac_us / 1000) % 10
+        let f4 = (frac_us / 100) % 10
+        let f5 = (frac_us / 10) % 10
+        let f6 = frac_us % 10
+        tb.push_byte(b'0' + f1)
+        tb.push_byte(b'0' + f2)
+        tb.push_byte(b'0' + f3)
+        tb.push_byte(b'0' + f4)
+        tb.push_byte(b'0' + f5)
+        tb.push_byte(b'0' + f6)
+    }
+    if with_tz {
+        tb.push_str("+00")
+    }
+    tb.finish()
+}
+
+pure fn pg_parse_2digits(s Text, pos Int) Option[Int] {
+    if pos < 0 || pos + 2 > len(s) {
+        return None
+    }
+    let b0 = byte_at(s, pos)
+    let b1 = byte_at(s, pos + 1)
+    if b0 < b'0' || b0 > b'9' || b1 < b'0' || b1 > b'9' {
+        return None
+    }
+    Some((b0 - b'0') * 10 + (b1 - b'0'))
+}
+
+/// Parses a PostgreSQL text `TIMESTAMP` / `TIMESTAMPTZ` (`YYYY-MM-DD[ |T]HH:MM:SS[.ffffff][Z|±HH[:MM[:SS]]]`)
+/// or raw integer microseconds into microseconds since `2000-01-01 00:00:00 UTC`.
+pub pure fn pg_parse_timestamp(s Text) Result[Int, PgError] {
+    match pg_parse_i64_strict(s) {
+        Some(v) => { return Ok(v) }
+        None => {}
+    }
+    let n = len(s)
+    if n < 19 || byte_at(s, 4) != b'-' || byte_at(s, 7) != b'-'
+        || byte_at(s, 13) != b':' || byte_at(s, 16) != b':' {
+        return Err(PgError.DecodeError("invalid TIMESTAMP text format"))
+    }
+    let sep = byte_at(s, 10)
+    if sep != b' ' && sep != b'T' && sep != b't' {
+        return Err(PgError.DecodeError("invalid TIMESTAMP date/time separator"))
+    }
+    let y = match pg_parse_i64_strict(s[0..4]) {
+        Some(v) => v
+        None => { return Err(PgError.DecodeError("invalid TIMESTAMP year")) }
+    }
+    let mo = match pg_parse_2digits(s, 5) {
+        Some(v) => v
+        None => { return Err(PgError.DecodeError("invalid TIMESTAMP month")) }
+    }
+    let d = match pg_parse_2digits(s, 8) {
+        Some(v) => v
+        None => { return Err(PgError.DecodeError("invalid TIMESTAMP day")) }
+    }
+    let hh = match pg_parse_2digits(s, 11) {
+        Some(v) => v
+        None => { return Err(PgError.DecodeError("invalid TIMESTAMP hour")) }
+    }
+    let mi = match pg_parse_2digits(s, 14) {
+        Some(v) => v
+        None => { return Err(PgError.DecodeError("invalid TIMESTAMP minute")) }
+    }
+    let ss = match pg_parse_2digits(s, 17) {
+        Some(v) => v
+        None => { return Err(PgError.DecodeError("invalid TIMESTAMP second")) }
+    }
+    if mo < 1 || mo > 12 || d < 1 || d > 31 || hh > 23 || mi > 59 || ss > 59 {
+        return Err(PgError.DecodeError("TIMESTAMP component out of range"))
+    }
+    var pos = 19
+    var frac_us = 0
+    if pos < n && byte_at(s, pos) == b'.' {
+        pos += 1
+        var digits = 0
+        var scale = 100000
+        while pos < n {
+            let b = byte_at(s, pos)
+            if b < b'0' || b > b'9' {
+                break
+            }
+            if scale >= 1 {
+                frac_us += (b - b'0') * scale
+                scale = scale / 10
+            }
+            digits += 1
+            pos += 1
+        }
+        if digits == 0 {
+            return Err(PgError.DecodeError("TIMESTAMP fractional dot without digits"))
+        }
+    }
+    var tz_offset_secs = 0
+    if pos < n {
+        let tz_b = byte_at(s, pos)
+        if tz_b == b'Z' || tz_b == b'z' {
+            pos += 1
+            if pos != n {
+                return Err(PgError.DecodeError("unexpected trailing characters after TIMESTAMP Z"))
+            }
+        } else if tz_b == b'+' || tz_b == b'-' {
+            let sign = if tz_b == b'+' { 1 } else { -1 }
+            pos += 1
+            let tz_h = match pg_parse_2digits(s, pos) {
+                Some(v) => v
+                None => { return Err(PgError.DecodeError("invalid TIMESTAMP timezone hour")) }
+            }
+            if tz_h > 23 {
+                return Err(PgError.DecodeError("TIMESTAMP timezone hour out of range"))
+            }
+            pos += 2
+            var tz_m = 0
+            var tz_s = 0
+            if pos < n {
+                if byte_at(s, pos) == b':' {
+                    pos += 1
+                }
+                tz_m = match pg_parse_2digits(s, pos) {
+                    Some(v) => v
+                    None => { return Err(PgError.DecodeError("invalid TIMESTAMP timezone minute")) }
+                }
+                if tz_m > 59 {
+                    return Err(PgError.DecodeError("TIMESTAMP timezone minute out of range"))
+                }
+                pos += 2
+                if pos < n {
+                    if byte_at(s, pos) == b':' {
+                        pos += 1
+                    }
+                    tz_s = match pg_parse_2digits(s, pos) {
+                        Some(v) => v
+                        None => { return Err(PgError.DecodeError("invalid TIMESTAMP timezone second")) }
+                    }
+                    if tz_s > 59 {
+                        return Err(PgError.DecodeError("TIMESTAMP timezone second out of range"))
+                    }
+                    pos += 2
+                }
+            }
+            if pos != n {
+                return Err(PgError.DecodeError("unexpected trailing characters in TIMESTAMP timezone"))
+            }
+            tz_offset_secs = sign * (tz_h * 3600 + tz_m * 60 + tz_s)
+        } else {
+            return Err(PgError.DecodeError("invalid TIMESTAMP timezone designator"))
+        }
+    }
+    let pg_days = time.days_from_civil(y, mo, d) - PG_EPOCH_UNIX_DAYS
+    let total_secs = pg_days * 86400 + hh * 3600 + mi * 60 + ss - tz_offset_secs
+    Ok(total_secs * 1000000 + frac_us)
+}
+
 /// Formats a 16-byte UUID `Bytes` into canonical RFC 4122 lowercase `8-4-4-4-12` text.
 pub pure fn pg_format_uuid(raw Bytes) Result[Text, PgError] {
     if raw.len() != 16 {
@@ -517,8 +712,8 @@ pub pure fn pg_encode_value_text(val PgValue) Option[Text] {
         PgJson(s) => Some(s)
         PgJsonb(s) => Some(s)
         PgDate(days) => Some(pg_format_date(days))
-        PgTimestamp(us) => Some(us.to_text())
-        PgTimestamptz(us) => Some(us.to_text())
+        PgTimestamp(us) => Some(pg_format_timestamp(us, false))
+        PgTimestamptz(us) => Some(pg_format_timestamp(us, true))
         PgUuid(raw) => match pg_format_uuid(raw) {
             Ok(s) => Some(s)
             Err(_) => Some(bytes_to_hex(raw))
@@ -599,13 +794,13 @@ pub pure fn pg_decode_value_text(oid PgOid, s Text) Result[PgValue, PgError] {
             let d = pg_parse_date(s)?
             Ok(PgValue.PgDate(d))
         }
-        PgOid.OidTimestamp => match pg_parse_i64_strict(s) {
-            Some(v) => Ok(PgValue.PgTimestamp(v))
-            None => Err(PgError.DecodeError("invalid TIMESTAMP text"))
+        PgOid.OidTimestamp => {
+            let us = pg_parse_timestamp(s)?
+            Ok(PgValue.PgTimestamp(us))
         }
-        PgOid.OidTimestamptz => match pg_parse_i64_strict(s) {
-            Some(v) => Ok(PgValue.PgTimestamptz(v))
-            None => Err(PgError.DecodeError("invalid TIMESTAMPTZ text"))
+        PgOid.OidTimestamptz => {
+            let us = pg_parse_timestamp(s)?
+            Ok(PgValue.PgTimestamptz(us))
         }
         PgOid.OidUuid => {
             let u = pg_parse_uuid(s)?

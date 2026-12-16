@@ -208,13 +208,23 @@ fn mn_worker_loop(m Int) Int {
         let pid = s_rd(p + P_OFF_ID)
         var t = 0
         // Fairness slot every 16 dispatches (counting BOTH completed and yielded/preempted tasks):
-        // probe a rotating global injection shard + external FIFO queue BEFORE local LIFO pop
-        // so yielding coroutines or local LIFO chains cannot starve injected/preempted work.
+        // alternate priority between rotating injection shards (`(tick & 31) == 15`) and external
+        // FIFO `ext_q` (`(tick & 31) == 31`) BEFORE local LIFO pop so neither continuous local
+        // yields nor continuous shard replenishment can starve external async completions.
         if (dispatch_tick & 15) == 15 {
             let fair_shard = (pid + (dispatch_tick >> 4)) & 7
-            t = rt_sched_deque_steal_batch_abi(mn_worker_ptr(desc, n_w + fair_shard), p)
-            if t == 0 {
-                t = rt_sched_deque_steal_batch_abi(mn_worker_ptr(desc, n_w + TN_INJ_SHARDS), p)
+            let shard_w = mn_worker_ptr(desc, n_w + fair_shard)
+            let ext_w = mn_worker_ptr(desc, n_w + TN_INJ_SHARDS)
+            if (dispatch_tick & 31) == 31 {
+                t = rt_sched_deque_steal_batch_abi(ext_w, p)
+                if t == 0 {
+                    t = rt_sched_deque_steal_batch_abi(shard_w, p)
+                }
+            } else {
+                t = rt_sched_deque_steal_batch_abi(shard_w, p)
+                if t == 0 {
+                    t = rt_sched_deque_steal_batch_abi(ext_w, p)
+                }
             }
         }
         if t == 0 { t = rt_sched_deque_pop_owner_abi(p) }

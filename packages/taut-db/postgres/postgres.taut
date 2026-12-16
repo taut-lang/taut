@@ -24,7 +24,10 @@ pub record PgClient {
     fd               Int
     rxbuf            Bytes
     open_state       AtomicInt
+    next_tx_gen      AtomicInt
+    active_tx_gen    AtomicInt
     tx_status        PgTxStatus = PgTxStatus.Idle
+    poisoned         Bool = false
     read_timeout_ms  Int = 0
     write_timeout_ms Int = 0
 }
@@ -39,9 +42,12 @@ pub record ScramClientFinal {
 /// Compile-time must-consume (`@linear`, `E0821`) PostgreSQL transaction handle.
 /// Dropping `PgTx` without calling `.commit(cli)` or `.rollback(cli)` is a compile-time error,
 /// preventing leaked open transactions and dirty `'T'`/`'E'` connections returning to `DbPool`.
+/// Carries a monotonic `tx_gen` generation token matching `PgClient.active_tx_gen` so a stale
+/// `PgTx` can never commit, rollback, or query inside a subsequent transaction on the same socket.
 @linear
 pub record PgTx {
     conn_fd Int
+    tx_gen  Int
 }
 
 // =========================================================================
@@ -369,10 +375,22 @@ pub pure fn pg_encode_sasl_response(data Text) Bytes {
 
 /// Extended Query `Parse` (`'P'` = 80): prepares parameterized SQL `$1, $2, ...`.
 pub pure fn pg_encode_parse(stmt_name Text, sql Text) Bytes {
-    var body = bytes_new(len(stmt_name) + len(sql) + 8)
+    pg_encode_parse_typed(stmt_name, sql, [])
+}
+
+/// Extended Query `Parse` (`'P'` = 80) with explicit parameter catalog OIDs (`PgOid.tag()`).
+/// Required for binary-formatted parameters so PostgreSQL never misinterprets parameter wire types.
+pub pure fn pg_encode_parse_typed(stmt_name Text, sql Text, param_oids List[Int32]) Bytes {
+    let n = len(param_oids)
+    var body = bytes_new(len(stmt_name) + len(sql) + 8 + n * 4)
     body = push_cstr(body, stmt_name)
     body = push_cstr(body, sql)
-    body = push_u16_be(body, 0)
+    body = push_u16_be(body, n)
+    var i = 0
+    while i < n {
+        body = push_u32_be(body, param_oids[i].as(Int))
+        i += 1
+    }
     wrap_tagged_frame(80, body)
 }
 
@@ -554,34 +572,43 @@ fn pg_send_bytes_deadline(fd Int, data Bytes, timeout_ms Int) Result[Int, PgErro
     if total == 0 {
         return Ok(0)
     }
-    if timeout_ms > 0 {
-        discard os_net.raw_set_timeout(fd, -1, timeout_ms)
+    let use_nb = timeout_ms > 0
+    if use_nb {
+        net_set_nonblocking(fd, true)
     }
-    let dl = if timeout_ms > 0 { time.monotonic_ms() + timeout_ms } else { 0 }
+    let dl = if use_nb { time.monotonic_ms() + timeout_ms } else { 0 }
     var sent = 0
     while sent < total {
-        if timeout_ms > 0 && time.monotonic_ms() >= dl {
+        if use_nb && time.monotonic_ms() >= dl {
+            net_set_nonblocking(fd, false)
             return Err(PgError.Timeout("postgres write deadline exceeded"))
         }
-        let slice = if sent == 0 { data } else { data[sent..total] }
+        let end = if use_nb && sent + 16384 < total { sent + 16384 } else { total }
+        let slice = if sent == 0 && end == total { data } else { data[sent..end] }
         let n = net_write(fd, slice)
         if n > 0 {
             sent += n
         } else if n == 0 {
+            if use_nb { net_set_nonblocking(fd, false) }
             return Err(PgError.IoClosed("postgres peer closed socket during write"))
         } else {
             if net_last_would_block() {
-                if timeout_ms > 0 && time.monotonic_ms() >= dl {
+                if use_nb && time.monotonic_ms() >= dl {
+                    net_set_nonblocking(fd, false)
                     return Err(PgError.Timeout("postgres write deadline exceeded"))
                 }
                 thread_sleep_ms(1)
             } else {
-                if timeout_ms > 0 && time.monotonic_ms() >= dl {
+                if use_nb { net_set_nonblocking(fd, false) }
+                if use_nb && time.monotonic_ms() >= dl {
                     return Err(PgError.Timeout("postgres write deadline exceeded"))
                 }
                 return Err(PgError.IoClosed("postgres socket write failed"))
             }
         }
+    }
+    if use_nb {
+        net_set_nonblocking(fd, false)
     }
     Ok(sent)
 }
@@ -665,7 +692,10 @@ fn pg_connect_impl(
         fd,
         rxbuf = bytes_new(0),
         open_state = atomic_new(1),
+        next_tx_gen = atomic_new(0),
+        active_tx_gen = atomic_new(0),
         tx_status = PgTxStatus.Idle,
+        poisoned = false,
         read_timeout_ms,
         write_timeout_ms,
     }
@@ -845,9 +875,25 @@ impl PgClient {
         self.tx_status
     }
 
-    /// Returns `true` iff the socket is open AND the server reported `'I'` (`Idle`, not inside a dirty/failed tx).
+    /// Marks this connection poisoned after a mid-exchange timeout or transport error,
+    /// closing the potentially desynchronized TCP socket immediately so `DbPool` MUST evict it.
+    fn poison(inout self) {
+        self.poisoned = true
+        self.tx_status = PgTxStatus.FailedTx
+        atomic_store(self.active_tx_gen, 0, 3)
+        if self.fd >= 0 && atomic_swap(self.open_state, 0, 3) != 0 {
+            net_close(self.fd)
+        }
+    }
+
+    /// Returns `true` if this connection was poisoned by a timeout or mid-exchange transport failure.
+    pub fn is_poisoned(self) Bool {
+        self.poisoned || !self.is_open()
+    }
+
+    /// Returns `true` iff the socket is open, unpoisoned, AND the server reported `'I'` (`Idle`).
     pub fn is_idle_healthy(self) Bool {
-        self.is_open() && self.tx_status == PgTxStatus.Idle
+        self.is_open() && !self.poisoned && self.tx_status == PgTxStatus.Idle && atomic_load(self.active_tx_gen, 2) == 0
     }
 
     fn drain_until_ready_pg(inout self) Result[List[List[Option[Text]]], PgError] {
@@ -856,13 +902,22 @@ impl PgClient {
         var err_code = ""
         var err_msg = ""
         while true {
-            let f = pg_read_next_frame_deadline(self)?
+            let f = match pg_read_next_frame_deadline(self) {
+                Ok(fr) => fr
+                Err(e) => {
+                    self.poison()
+                    return Err(e)
+                }
+            }
             if f.tag == 68 { // 'D' DataRow
                 if !saw_err {
                     rows = push(rows, pg_decode_data_row(f.payload))
                 }
             } else if f.tag == 90 { // 'Z' ReadyForQuery
                 self.tx_status = pg_parse_tx_status(f.payload)
+                if self.tx_status == PgTxStatus.Idle {
+                    atomic_store(self.active_tx_gen, 0, 3)
+                }
                 if saw_err {
                     return Err(PgError.ServerError(err_code, err_msg))
                 }
@@ -889,10 +944,16 @@ impl PgClient {
 
     /// Executes a simple query (`'Q'`) returning structured `PgError` with `'E'->'Z'` recovery.
     pub fn query_pg(inout self, sql Text) Result[List[List[Option[Text]]], PgError] {
-        if !self.is_open() {
-            return Err(PgError.IoClosed("postgres client is closed"))
+        if !self.is_open() || self.poisoned {
+            return Err(PgError.IoClosed("postgres client is closed or poisoned"))
         }
-        pg_send_bytes_deadline(self.fd, pg_encode_query(sql), self.write_timeout_ms)?
+        match pg_send_bytes_deadline(self.fd, pg_encode_query(sql), self.write_timeout_ms) {
+            Ok(_) => {}
+            Err(e) => {
+                self.poison()
+                return Err(e)
+            }
+        }
         self.drain_until_ready_pg()
     }
 
@@ -906,22 +967,28 @@ impl PgClient {
 
     /// Executes a parameterized Extended Query returning structured `PgError` with `'E'->'Z'` recovery.
     pub fn query_params_pg(inout self, sql Text, params List[Text]) Result[List[List[Option[Text]]], PgError] {
-        if !self.is_open() {
-            return Err(PgError.IoClosed("postgres client is closed"))
+        if !self.is_open() || self.poisoned {
+            return Err(PgError.IoClosed("postgres client is closed or poisoned"))
         }
         var batch = bytes_new(128)
         batch = push_bytes_all(batch, pg_encode_parse("", sql))
         batch = push_bytes_all(batch, pg_encode_bind("", "", params))
         batch = push_bytes_all(batch, pg_encode_execute("", 0))
         batch = push_bytes_all(batch, pg_encode_sync())
-        pg_send_bytes_deadline(self.fd, batch, self.write_timeout_ms)?
+        match pg_send_bytes_deadline(self.fd, batch, self.write_timeout_ms) {
+            Ok(_) => {}
+            Err(e) => {
+                self.poison()
+                return Err(e)
+            }
+        }
         self.drain_until_ready_pg()
     }
 
     /// Executes a parameterized Extended Query with `Describe` portal and returns named-column `PgRow`s!
     pub fn query_named(inout self, sql Text, params List[Text]) Result[List[PgRow], Text] {
-        if !self.is_open() {
-            return Err("postgres client is closed")
+        if !self.is_open() || self.poisoned {
+            return Err("postgres client is closed or poisoned")
         }
         var batch = bytes_new(128)
         batch = push_bytes_all(batch, pg_encode_parse("", sql))
@@ -931,7 +998,10 @@ impl PgClient {
         batch = push_bytes_all(batch, pg_encode_sync())
         match pg_send_bytes_deadline(self.fd, batch, self.write_timeout_ms) {
             Ok(_) => {}
-            Err(e) => { return Err(e.message()) }
+            Err(e) => {
+                self.poison()
+                return Err(e.message())
+            }
         }
         var cols List[Text] = []
         var rows List[PgRow] = []
@@ -940,7 +1010,10 @@ impl PgClient {
         while true {
             let f = match pg_read_next_frame_deadline(self) {
                 Ok(fr) => fr
-                Err(e) => { return Err(e.message()) }
+                Err(e) => {
+                    self.poison()
+                    return Err(e.message())
+                }
             }
             if f.tag == 84 { // 'T' RowDescription
                 cols = pg_decode_row_desc(f.payload)
@@ -950,6 +1023,9 @@ impl PgClient {
                 }
             } else if f.tag == 90 { // 'Z' ReadyForQuery
                 self.tx_status = pg_parse_tx_status(f.payload)
+                if self.tx_status == PgTxStatus.Idle {
+                    atomic_store(self.active_tx_gen, 0, 3)
+                }
                 if saw_err {
                     return Err(err_msg)
                 }
@@ -966,23 +1042,39 @@ impl PgClient {
     }
 
     /// Executes a typed Extended Query supporting binary or text OIDs (`PgValue` / `PgTypedRow`)
-    /// with full `'E' -> 'Z'` stream synchronization and deadline enforcement.
+    /// with explicit `Parse` parameter OIDs, `'E' -> 'Z'` stream synchronization, and deadline enforcement.
     pub fn query_typed(
         inout self,
         sql Text,
         params List[PgValue],
         binary_results Bool
     ) Result[List[PgTypedRow], PgError] {
-        if !self.is_open() {
-            return Err(PgError.IoClosed("postgres client is closed"))
+        if !self.is_open() || self.poisoned {
+            return Err(PgError.IoClosed("postgres client is closed or poisoned"))
+        }
+        var param_oids List[Int32] = []
+        var pi = 0
+        while pi < len(params) {
+            let oid_tag Int32 = match params[pi] {
+                PgValue.PgNull => 0i32
+                _ => pg_value_oid(params[pi]).tag()
+            }
+            param_oids = push(param_oids, oid_tag)
+            pi += 1
         }
         var batch = bytes_new(160)
-        batch = push_bytes_all(batch, pg_encode_parse("", sql))
+        batch = push_bytes_all(batch, pg_encode_parse_typed("", sql, param_oids))
         batch = push_bytes_all(batch, pg_encode_bind_typed("", "", params, binary_results, binary_results))
         batch = push_bytes_all(batch, pg_encode_describe_portal(""))
         batch = push_bytes_all(batch, pg_encode_execute("", 0))
         batch = push_bytes_all(batch, pg_encode_sync())
-        pg_send_bytes_deadline(self.fd, batch, self.write_timeout_ms)?
+        match pg_send_bytes_deadline(self.fd, batch, self.write_timeout_ms) {
+            Ok(_) => {}
+            Err(e) => {
+                self.poison()
+                return Err(e)
+            }
+        }
         var cols List[PgColumnMeta] = []
         var rows List[PgTypedRow] = []
         var saw_err = false
@@ -990,7 +1082,13 @@ impl PgClient {
         var err_msg = ""
         var decode_err Option[PgError] = None
         while true {
-            let f = pg_read_next_frame_deadline(self)?
+            let f = match pg_read_next_frame_deadline(self) {
+                Ok(fr) => fr
+                Err(e) => {
+                    self.poison()
+                    return Err(e)
+                }
+            }
             if f.tag == 84 { // 'T' RowDescription
                 cols = pg_decode_row_desc_meta(f.payload)
             } else if f.tag == 68 { // 'D' DataRow
@@ -1011,6 +1109,9 @@ impl PgClient {
                 }
             } else if f.tag == 90 { // 'Z' ReadyForQuery
                 self.tx_status = pg_parse_tx_status(f.payload)
+                if self.tx_status == PgTxStatus.Idle {
+                    atomic_store(self.active_tx_gen, 0, 3)
+                }
                 if saw_err {
                     return Err(PgError.ServerError(err_code, err_msg))
                 }
@@ -1030,19 +1131,22 @@ impl PgClient {
         Ok(rows)
     }
 
-    /// Starts a PostgreSQL transaction and returns a compile-time must-consume `@linear PgTx` handle (`E0821`).
+    /// Starts a PostgreSQL transaction and returns a compile-time must-consume `@linear PgTx` handle (`E0821`)
+    /// bound to a monotonic `tx_gen` token on this connection.
     pub fn begin(inout self) Result[PgTx, PgError] {
-        if !self.is_open() {
-            return Err(PgError.IoClosed("cannot begin transaction on closed postgres client"))
+        if !self.is_open() || self.poisoned {
+            return Err(PgError.IoClosed("cannot begin transaction on closed or poisoned postgres client"))
         }
-        if self.tx_status != PgTxStatus.Idle {
+        if self.tx_status != PgTxStatus.Idle || atomic_load(self.active_tx_gen, 2) != 0 {
             return Err(PgError.TxStateError("postgres connection is not idle; cannot start nested BEGIN"))
         }
         discard self.query_pg("BEGIN")?
         if self.tx_status != PgTxStatus.InTx {
             return Err(PgError.TxStateError("server did not enter InTx ('T') state after BEGIN"))
         }
-        Ok(PgTx { conn_fd = self.fd })
+        let gen = atomic_fetch_add(self.next_tx_gen, 1, 5) + 1
+        atomic_store(self.active_tx_gen, gen, 3)
+        Ok(PgTx { conn_fd = self.fd, tx_gen = gen })
     }
 
     pub fn invalid() PgClient {
@@ -1050,7 +1154,10 @@ impl PgClient {
             fd = -1,
             rxbuf = bytes_new(0),
             open_state = atomic_new(0),
+            next_tx_gen = atomic_new(0),
+            active_tx_gen = atomic_new(0),
             tx_status = PgTxStatus.Idle,
+            poisoned = false,
             read_timeout_ms = 0,
             write_timeout_ms = 0,
         }
@@ -1069,11 +1176,16 @@ impl PgClient {
 }
 
 impl PgTx {
+    fn check_active_gen(inout self, cli PgClient) Result[Bool, PgError] {
+        if cli.fd != self.conn_fd || self.tx_gen <= 0 || atomic_load(cli.active_tx_gen, 2) != self.tx_gen {
+            return Err(PgError.TxStateError("PgTx generation token does not match active PgClient transaction"))
+        }
+        Ok(true)
+    }
+
     /// Executes a simple query inside this active transaction (`inout self` keeps `@linear PgTx` live).
     pub fn query(inout self, inout cli PgClient, sql Text) Result[List[List[Option[Text]]], PgError] {
-        if cli.fd != self.conn_fd {
-            return Err(PgError.TxStateError("PgTx used with mismatched PgClient"))
-        }
+        discard self.check_active_gen(cli)?
         cli.query_pg(sql)
     }
 
@@ -1084,9 +1196,7 @@ impl PgTx {
         sql Text,
         params List[Text]
     ) Result[List[List[Option[Text]]], PgError] {
-        if cli.fd != self.conn_fd {
-            return Err(PgError.TxStateError("PgTx used with mismatched PgClient"))
-        }
+        discard self.check_active_gen(cli)?
         cli.query_params_pg(sql, params)
     }
 
@@ -1098,24 +1208,25 @@ impl PgTx {
         params List[PgValue],
         binary_results Bool
     ) Result[List[PgTypedRow], PgError] {
-        if cli.fd != self.conn_fd {
-            return Err(PgError.TxStateError("PgTx used with mismatched PgClient"))
-        }
+        discard self.check_active_gen(cli)?
         cli.query_typed(sql, params, binary_results)
     }
 
     /// Commits the transaction and consumes `self` (`@linear` E0821).
+    /// Validates `tx_gen == cli.active_tx_gen` before issuing any wire command.
     /// If the transaction previously entered `FailedTx` (`'E'`), automatically issues `ROLLBACK`
     /// to restore the connection cleanly and returns `Err(TxStateError)`.
     pub fn commit(self, inout cli PgClient) Result[Bool, PgError] {
-        if cli.fd != self.conn_fd {
-            return Err(PgError.TxStateError("PgTx.commit called with mismatched PgClient"))
+        if cli.fd != self.conn_fd || self.tx_gen <= 0 || atomic_load(cli.active_tx_gen, 2) != self.tx_gen {
+            return Err(PgError.TxStateError("PgTx.commit called with stale or mismatched PgClient transaction"))
         }
         if cli.tx_status == PgTxStatus.FailedTx {
             discard cli.query_pg("ROLLBACK")
+            atomic_store(cli.active_tx_gen, 0, 3)
             return Err(PgError.TxStateError("transaction failed earlier ('E'); rolled back instead of committing"))
         }
         discard cli.query_pg("COMMIT")?
+        atomic_store(cli.active_tx_gen, 0, 3)
         if cli.tx_status != PgTxStatus.Idle {
             return Err(PgError.TxStateError("connection did not return to Idle ('I') after COMMIT"))
         }
@@ -1123,11 +1234,13 @@ impl PgTx {
     }
 
     /// Rolls back the transaction and consumes `self` (`@linear` E0821).
+    /// Validates `tx_gen == cli.active_tx_gen` before issuing any wire command.
     pub fn rollback(self, inout cli PgClient) Result[Bool, PgError] {
-        if cli.fd != self.conn_fd {
-            return Err(PgError.TxStateError("PgTx.rollback called with mismatched PgClient"))
+        if cli.fd != self.conn_fd || self.tx_gen <= 0 || atomic_load(cli.active_tx_gen, 2) != self.tx_gen {
+            return Err(PgError.TxStateError("PgTx.rollback called with stale or mismatched PgClient transaction"))
         }
         discard cli.query_pg("ROLLBACK")?
+        atomic_store(cli.active_tx_gen, 0, 3)
         if cli.tx_status != PgTxStatus.Idle {
             return Err(PgError.TxStateError("connection did not return to Idle ('I') after ROLLBACK"))
         }

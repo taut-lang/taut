@@ -431,6 +431,24 @@ fn test_postgres_all_15_oids_binary_and_text_codecs() {
     let tstz_bin = match pg_encode_value_binary(PgValue.PgTimestamptz(850752000000001)) { Some(b) => b None => { assert false; Bytes.new(0) } }
     assert match pg_decode_value_binary(PgOid.OidTimestamptz, tstz_bin) { Ok(PgValue.PgTimestamptz(v)) => v == 850752000000001 _ => false }
 
+    // PG-4: Standard PostgreSQL text TIMESTAMP / TIMESTAMPTZ decoder + encoder round-trip
+    assert match pg_decode_value_text(PgOid.OidTimestamp, "2000-01-01 00:00:00") { Ok(PgValue.PgTimestamp(v)) => v == 0 _ => false }
+    assert match pg_decode_value_text(PgOid.OidTimestamptz, "1999-12-31 23:59:59.500000Z") { Ok(PgValue.PgTimestamptz(v)) => v == -500000 _ => false }
+    let ts_utc = match pg_decode_value_text(PgOid.OidTimestamp, "2026-12-16 12:34:56.789012") {
+        Ok(PgValue.PgTimestamp(v)) => v
+        _ => { assert false; 0 }
+    }
+    let ts_tz_plus2 = match pg_decode_value_text(PgOid.OidTimestamptz, "2026-12-16 14:34:56.789012+02:00") {
+        Ok(PgValue.PgTimestamptz(v)) => v
+        _ => { assert false; -1 }
+    }
+    assert ts_utc == ts_tz_plus2
+    assert pg_format_timestamp(ts_utc, false) == "2026-12-16 12:34:56.789012"
+    assert pg_format_timestamp(ts_tz_plus2, true) == "2026-12-16 12:34:56.789012+00"
+    assert pg_format_timestamp(-500000, true) == "1999-12-31 23:59:59.500000+00"
+    // Numeric fallback still accepted
+    assert match pg_decode_value_text(PgOid.OidTimestamp, "850752000000000") { Ok(PgValue.PgTimestamp(v)) => v == 850752000000000 _ => false }
+
     let u_bin = match pg_encode_value_binary(PgValue.PgUuid(uuid_raw)) { Some(b) => b None => { assert false; Bytes.new(0) } }
     assert u_bin.len() == 16
     assert match pg_decode_value_binary(PgOid.OidUuid, u_bin) {
@@ -740,8 +758,155 @@ fn test_postgres_error_ready_recovery_linear_tx_and_deadline_timeout() {
         Ok(_) => false
     }
     assert timed_out
+    // PG-1: Timed-out client MUST be poisoned & unhealthy so DbPool evicts it and refuses reuse!
+    assert cli_slow.is_poisoned()
+    assert !cli_slow.is_open()
+    assert !cli_slow.is_idle_healthy()
+    assert match cli_slow.query_pg("SELECT 1") {
+        Err(PgError.IoClosed(_)) => true
+        _ => false
+    }
     release_stalled.store(1, sync.ORDER_RELEASE)
     cli_slow.close()
+
+    assert srv.join() == 1
+    net_close(lfd)
+}
+
+@test
+fn test_postgres_r1_p1_parse_oids_stale_tx_gen_and_write_deadline() {
+    // 1. PG-3: Verify `pg_encode_parse_typed` emits explicit parameter OIDs in Parse ('P')
+    let p_pkt = pg_encode_parse_typed("", "SELECT $1, $2, $3", [PgOid.OidInt4.tag(), PgOid.OidBool.tag(), 0i32])
+    match pg_decode_frame(p_pkt, 0) {
+        Ok(f) => {
+            assert f.tag == 80
+            let off = 19
+            assert bytes_read_u16_be(f.payload, off).as(Int) == 3
+            assert bytes_read_u32_be(f.payload, off + 2).as(Int) == 23
+            assert bytes_read_u32_be(f.payload, off + 6).as(Int) == 16
+            assert bytes_read_u32_be(f.payload, off + 10).as(Int) == 0
+        }
+        Err(_) => { assert false }
+    }
+
+    // 2. PG-2 + PG-3 + PG-5 live mock Postgres test:
+    let lfd = net_tcp_listen("127.0.0.1:0")
+    assert lfd >= 0
+    let port = net_tcp_local_port(lfd)
+    let addr = f"127.0.0.1:{port}"
+    let parsed_oid_ok = AtomicInt.new(0)
+    let release_wr = AtomicInt.new(0)
+
+    let srv = sync.thread_start(|| {
+        // Conn 1: typed Parse OIDs + Tx A / Tx B generation isolation
+        let c1 = net_tcp_accept(lfd)
+        if c1 < 0 { return -1 }
+        discard mock_pg_scram_handshake(c1, "pw", 0)
+
+        // Expect query_typed("SELECT $1, $2", [PgInt4(1065353216i32), PgNull], true)
+        let qt = net_read(c1, 2048)
+        match pg_decode_frame(qt, 0) {
+            Ok(pf) => {
+                if pf.tag == 80 && pf.payload.len() >= 25 {
+                    let cnt = bytes_read_u16_be(pf.payload, 15).as(Int)
+                    let o0 = bytes_read_u32_be(pf.payload, 17).as(Int)
+                    let o1 = bytes_read_u32_be(pf.payload, 21).as(Int)
+                    if cnt == 2 && o0 == 23 && o1 == 0 {
+                        parsed_oid_ok.store(1, sync.ORDER_SEQ_CST)
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+        discard net_write(c1, pg_encode_ready_for_query(73))
+
+        // BEGIN (Tx A, gen=1) -> 'T'
+        discard net_read(c1, 1024)
+        discard net_write(c1, pg_encode_ready_for_query(84))
+        // Manual ROLLBACK of Tx A -> 'I' (clears active_tx_gen!)
+        discard net_read(c1, 1024)
+        discard net_write(c1, pg_encode_ready_for_query(73))
+        // BEGIN (Tx B, gen=2) -> 'T'
+        discard net_read(c1, 1024)
+        discard net_write(c1, pg_encode_ready_for_query(84))
+        // Stale Tx A commit/query MUST NOT send anything on wire! Next wire msg MUST be Tx B's COMMIT!
+        let last_q = net_read(c1, 1024)
+        let got_commit = match pg_decode_frame(last_q, 0) {
+            Ok(f) => f.tag == 81 && bytes_to_text(f.payload).starts_with("COMMIT")
+            Err(_) => false
+        }
+        discard net_write(c1, pg_encode_ready_for_query(73))
+        discard net_read(c1, 64)
+        net_close(c1)
+
+        // Conn 2 (PG-5): accept & authenticate, then STOP reading so client's large write saturates kernel buffer!
+        let c2 = net_tcp_accept(lfd)
+        if c2 < 0 { return -2 }
+        discard mock_pg_scram_handshake(c2, "pw", 0)
+        var spins = 0
+        while release_wr.load(sync.ORDER_ACQUIRE) == 0 && spins < 500 {
+            sync.sleep_ms(2)
+            spins += 1
+        }
+        net_close(c2)
+        if got_commit { 1 } else { -3 }
+    })
+
+    var cli = match PgClient.connect_with_timeouts(addr, "u", "pw", "db", PgTimeoutMs.from(2000), PgTimeoutMs.from(2000)) {
+        Ok(c) => c
+        Err(_) => { assert false; PgClient.invalid() }
+    }
+    assert match cli.query_typed("SELECT $1, $2", [PgValue.PgInt4(1065353216i32), PgValue.PgNull], true) {
+        Ok(_) => true
+        Err(_) => false
+    }
+    assert parsed_oid_ok.load(sync.ORDER_SEQ_CST) == 1
+
+    // Begin Tx A (gen=1), end Tx A via manual ROLLBACK, begin Tx B (gen=2)
+    var tx_a = match cli.begin() {
+        Ok(t) => t
+        Err(_) => { assert false; cli.close(); release_wr.store(1, sync.ORDER_RELEASE); discard srv.join(); net_close(lfd); return }
+    }
+    assert match cli.query_pg("ROLLBACK") { Ok(_) => true Err(_) => false }
+    var tx_b = match cli.begin() {
+        Ok(t) => t
+        Err(_) => { assert false; discard tx_a.rollback(cli); cli.close(); release_wr.store(1, sync.ORDER_RELEASE); discard srv.join(); net_close(lfd); return }
+    }
+    // Stale `tx_a` MUST fail closed on BOTH `query` and `commit` without touching Tx B!
+    assert match tx_a.query(cli, "SELECT 'should_not_send'") { Err(PgError.TxStateError(_)) => true _ => false }
+    assert match tx_a.commit(cli) { Err(PgError.TxStateError(_)) => true _ => false }
+    assert cli.tx_status() == PgTxStatus.InTx
+    // Active `tx_b` commits cleanly!
+    assert match tx_b.commit(cli) { Ok(v) => v _ => false }
+    assert cli.is_idle_healthy()
+    cli.close()
+
+    // PG-5: Non-blocking write deadline against non-reading peer times out promptly and poisons client!
+    var cli_wr = match PgClient.connect_with_timeouts(addr, "u", "pw", "db", PgTimeoutMs.from(500), PgTimeoutMs.from(30)) {
+        Ok(c) => c
+        Err(_) => { assert false; PgClient.invalid() }
+    }
+    let big_sql = Bytes.filled(524288, b'a').to_text()
+    var hit_write_timeout = false
+    var wi = 0
+    while wi < 16 && !hit_write_timeout {
+        match cli_wr.query_pg(big_sql) {
+            Err(e) => {
+                if e.is_timeout() {
+                    hit_write_timeout = true
+                } else {
+                    break
+                }
+            }
+            Ok(_) => {}
+        }
+        wi += 1
+    }
+    assert hit_write_timeout
+    assert cli_wr.is_poisoned()
+    assert !cli_wr.is_idle_healthy()
+    release_wr.store(1, sync.ORDER_RELEASE)
+    cli_wr.close()
 
     assert srv.join() == 1
     net_close(lfd)
@@ -872,6 +1037,95 @@ fn test_db_pool_contention_timeout_health_eviction_and_linear_lease() {
         Err(_) => false
     }
     assert pool.stats().idle == 0
+}
+
+@test
+fn test_db_pool_r1_p1_reentrant_health_check_and_slow_factory_timeout() {
+    // 1. POOL-1: `is_healthy` re-enters `pool.stats()` on idle borrow — MUST NOT deadlock!
+    let stats_seen = AtomicInt.new(0)
+    let id_gen = AtomicInt.new(0)
+    let re_closed = AtomicInt.new(0)
+    let p_cfg = PoolConfig.new(PoolCapacity.from(2), AcquireTimeoutMs.from(500))
+    let pool_box Channel[DbPool[Int]] = chan_bounded(1)
+    let p1 = DbPool[Int].new(
+        p_cfg,
+        || { Ok(id_gen.fetch_add(1, sync.ORDER_SEQ_CST) + 1) },
+        |cid| {
+            match pool_box.try_recv() {
+                Some(live_pool) => {
+                    let s = live_pool.stats()
+                    if s.max_size == 2 {
+                        discard stats_seen.fetch_add(1, sync.ORDER_SEQ_CST)
+                    }
+                    discard pool_box.try_send(live_pool)
+                }
+                None => {}
+            }
+            cid > 0
+        },
+        |_cid| {
+            discard re_closed.fetch_add(1, sync.ORDER_SEQ_CST)
+            0
+        }
+    )
+    discard pool_box.try_send(p1)
+    var lease1 = match p1.acquire() {
+        Ok(l) => l
+        Err(_) => {
+            assert false
+            discard pool_box.try_recv()
+            pool_box.close()
+            p1.close()
+            return
+        }
+    }
+    lease1.release()
+    // Borrow idle connection -> invokes `is_healthy` which calls `p1.stats()` (re-acquiring `p1.lock`)!
+    var lease2 = match p1.acquire() {
+        Ok(l) => l
+        Err(_) => {
+            assert false
+            discard pool_box.try_recv()
+            pool_box.close()
+            p1.close()
+            return
+        }
+    }
+    assert lease2.conn == 1
+    lease2.release()
+    assert stats_seen.load(sync.ORDER_SEQ_CST) >= 2
+    discard pool_box.try_recv()
+    pool_box.close()
+    p1.close()
+
+    // 2. POOL-2: Slow `factory()` exceeding `AcquireTimeoutMs` MUST discard late connection,
+    //    release pool capacity, and return `PoolError.TimedOut`!
+    let late_closed = AtomicInt.new(0)
+    let p2 = DbPool[Int].new(
+        PoolConfig.new(PoolCapacity.from(1), AcquireTimeoutMs.from(20)),
+        || {
+            sync.sleep_ms(55)
+            Ok(777)
+        },
+        |_cid| true,
+        |_cid| {
+            discard late_closed.fetch_add(1, sync.ORDER_SEQ_CST)
+            0
+        }
+    )
+    let got_timeout = match p2.acquire_with_timeout(AcquireTimeoutMs.from(20)) {
+        Err(PoolError.TimedOut) => true
+        Ok(l) => {
+            l.discard()
+            false
+        }
+        Err(_) => false
+    }
+    assert got_timeout
+    assert late_closed.load(sync.ORDER_SEQ_CST) == 1
+    let st2 = p2.stats()
+    assert st2.active == 0 && st2.total_open == 0 && st2.total_evicted == 1
+    p2.close()
 }
 
 @test

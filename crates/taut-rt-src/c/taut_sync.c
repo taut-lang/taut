@@ -1431,8 +1431,10 @@ static void* tn_m_worker_loop(void* arg) {
         }
         TautP* p = m->p; TautTask* t = NULL;
         if (TAUT_UNLIKELY((dispatch_tick & 15u) == 15u)) {
-            t = tn_deque_steal_batch(&g_workers[g_num_workers + ((p->id + (int)(dispatch_tick >> 4)) & TN_INJ_MASK)], p);
-            if (!t) t = tn_deque_steal_batch(&g_workers[g_num_workers + TN_INJ_SHARDS], p);
+            TautP* sq = &g_workers[g_num_workers + ((p->id + (int)(dispatch_tick >> 4)) & TN_INJ_MASK)];
+            TautP* eq = &g_workers[g_num_workers + TN_INJ_SHARDS];
+            t = tn_deque_steal_batch((dispatch_tick & 31u) == 31u ? eq : sq, p);
+            if (!t) t = tn_deque_steal_batch((dispatch_tick & 31u) == 31u ? sq : eq, p);
         }
         if (!t) t = tn_deque_pop_owner(p);
         if (!t) t = tn_sched_find_work(p);

@@ -208,7 +208,7 @@ impl[T] PoolLease[T] {
 }
 
 enum BorrowStep[T] {
-    GotIdle(T)
+    CheckIdle(T)
     NeedCreate
     WaitMore
     PoolClosed
@@ -248,51 +248,35 @@ impl[T] DbPool[T] {
     }
 
     /// Borrows a healthy connection wrapped in a `@linear PoolLease[T]`, bounded by explicit `timeout_ms`.
+    /// Never invokes `is_healthy`, `create_conn`, or `on_close` while holding `self.lock`, and enforces
+    /// `timeout_ms` across both waiting and factory creation.
     pub fn acquire_with_timeout(self, timeout_ms AcquireTimeoutMs) Result[PoolLease[T], PoolError] {
         let tms = timeout_ms.raw()
         let dl = time.monotonic_ms() + tms
         while true {
             self.lock.lock()
             var step BorrowStep[T] = BorrowStep.WaitMore
-            var to_close List[T] = []
             if self.closed.load(sync.ORDER_ACQUIRE) != 0 {
                 step = BorrowStep.PoolClosed
             } else {
-                // 1. Pop FIFO from idle channel, evicting any unhealthy/closed connections immediately.
-                var found = false
-                var scanning = true
-                while scanning && !found {
-                    match self.idle.try_recv() {
-                        Some(cand) => {
-                            if self.idle_cnt.load(sync.ORDER_ACQUIRE) > 0 {
-                                discard self.idle_cnt.fetch_sub(1, sync.ORDER_SEQ_CST)
-                            }
-                            let check_fn = self.is_healthy
-                            if check_fn(cand) {
-                                discard self.active.fetch_add(1, sync.ORDER_SEQ_CST)
-                                step = BorrowStep.GotIdle(cand)
-                                found = true
-                            } else {
-                                if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
-                                    discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
-                                }
-                                discard self.total_evicted.fetch_add(1, sync.ORDER_SEQ_CST)
-                                to_close = push(to_close, cand)
-                            }
+                // 1. Pop at most one FIFO idle candidate under lock; health-check OUTSIDE lock!
+                match self.idle.try_recv() {
+                    Some(cand) => {
+                        if self.idle_cnt.load(sync.ORDER_ACQUIRE) > 0 {
+                            discard self.idle_cnt.fetch_sub(1, sync.ORDER_SEQ_CST)
                         }
-                        None => {
-                            scanning = false
-                        }
-                    }
-                }
-                // 2. If no healthy idle connection, reserve capacity to create a fresh connection outside lock.
-                if !found {
-                    if self.total_open.load(sync.ORDER_ACQUIRE) < self.max_size {
-                        discard self.total_open.fetch_add(1, sync.ORDER_SEQ_CST)
                         discard self.active.fetch_add(1, sync.ORDER_SEQ_CST)
-                        step = BorrowStep.NeedCreate
-                    } else {
-                        step = BorrowStep.WaitMore
+                        step = BorrowStep.CheckIdle(cand)
+                    }
+                    None => {
+                        // 2. No idle connection: reserve capacity to create a fresh connection outside lock.
+                        if self.total_open.load(sync.ORDER_ACQUIRE) < self.max_size {
+                            discard self.total_open.fetch_add(1, sync.ORDER_SEQ_CST)
+                            discard self.active.fetch_add(1, sync.ORDER_SEQ_CST)
+                            step = BorrowStep.NeedCreate
+                        } else {
+                            step = BorrowStep.WaitMore
+                        }
                     }
                 }
             }
@@ -303,17 +287,6 @@ impl[T] DbPool[T] {
                 _ => false
             }
             if should_wait {
-                if len(to_close) > 0 {
-                    // Close evicted handles outside the lock before retrying.
-                    self.lock.unlock()
-                    let closer = self.on_close
-                    var ci = 0
-                    while ci < len(to_close) {
-                        discard closer(to_close[ci])
-                        ci += 1
-                    }
-                    continue
-                }
                 let rem_ms = dl - time.monotonic_ms()
                 if rem_ms <= 0 {
                     self.lock.unlock()
@@ -327,19 +300,34 @@ impl[T] DbPool[T] {
 
             self.lock.unlock()
 
-            // Close any evicted stale connections outside lock.
-            if len(to_close) > 0 {
-                let closer = self.on_close
-                var ci = 0
-                while ci < len(to_close) {
-                    discard closer(to_close[ci])
-                    ci += 1
-                }
-            }
-
             match step {
-                BorrowStep.GotIdle(conn) => {
-                    return Ok(PoolLease { conn, pool = self })
+                BorrowStep.CheckIdle(cand) => {
+                    let check_fn = self.is_healthy
+                    if check_fn(cand) {
+                        if time.monotonic_ms() > dl {
+                            // Health check outran deadline: return candidate cleanly to pool and report timeout.
+                            self.return_lease(cand, true)
+                            return Err(PoolError.TimedOut)
+                        }
+                        return Ok(PoolLease { conn = cand, pool = self })
+                    } else {
+                        let closer = self.on_close
+                        discard closer(cand)
+                        self.lock.lock()
+                        if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+                            discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+                        }
+                        if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                            discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+                        }
+                        discard self.total_evicted.fetch_add(1, sync.ORDER_SEQ_CST)
+                        self.lock.unlock()
+                        self.avail_cv.notify_one()
+                        if tms > 0 && time.monotonic_ms() > dl {
+                            return Err(PoolError.TimedOut)
+                        }
+                        continue
+                    }
                 }
                 BorrowStep.PoolClosed => {
                     return Err(PoolError.Closed)
@@ -348,8 +336,52 @@ impl[T] DbPool[T] {
                     let factory = self.create_conn
                     match factory() {
                         Ok(conn) => {
+                            if time.monotonic_ms() > dl {
+                                let closer = self.on_close
+                                discard closer(conn)
+                                self.lock.lock()
+                                if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+                                    discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                }
+                                if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                                    discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                }
+                                discard self.total_evicted.fetch_add(1, sync.ORDER_SEQ_CST)
+                                self.lock.unlock()
+                                self.avail_cv.notify_one()
+                                return Err(PoolError.TimedOut)
+                            }
+                            if self.closed.load(sync.ORDER_ACQUIRE) != 0 {
+                                let closer = self.on_close
+                                discard closer(conn)
+                                self.lock.lock()
+                                if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+                                    discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                }
+                                if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                                    discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                }
+                                self.lock.unlock()
+                                self.avail_cv.notify_all()
+                                return Err(PoolError.Closed)
+                            }
                             let check_fn = self.is_healthy
                             if check_fn(conn) {
+                                if time.monotonic_ms() > dl {
+                                    let closer = self.on_close
+                                    discard closer(conn)
+                                    self.lock.lock()
+                                    if self.active.load(sync.ORDER_ACQUIRE) > 0 {
+                                        discard self.active.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                    }
+                                    if self.total_open.load(sync.ORDER_ACQUIRE) > 0 {
+                                        discard self.total_open.fetch_sub(1, sync.ORDER_SEQ_CST)
+                                    }
+                                    discard self.total_evicted.fetch_add(1, sync.ORDER_SEQ_CST)
+                                    self.lock.unlock()
+                                    self.avail_cv.notify_one()
+                                    return Err(PoolError.TimedOut)
+                                }
                                 discard self.total_created.fetch_add(1, sync.ORDER_SEQ_CST)
                                 return Ok(PoolLease { conn, pool = self })
                             } else {

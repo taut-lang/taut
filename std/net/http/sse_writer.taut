@@ -128,17 +128,17 @@ pub pure fn format_sse_frame(event Text, data Text, id Text) Bytes {
         var i = 0
         while i <= dlen {
             let at_end = i == dlen
-            let is_lf = !at_end && byte_at(data, i) == b'\n'
-            if at_end || is_lf {
-                var line_end = i
-                if line_end > line_start && byte_at(data, line_end - 1) == b'\r' {
-                    line_end -= 1
-                }
+            let b = if !at_end { byte_at(data, i) } else { 0 }
+            let is_nl = !at_end && (b == b'\n' || b == b'\r')
+            if at_end || is_nl {
                 out = bytes_push_text(out, "data: ")
-                if line_end > line_start {
-                    out = bytes_push_text(out, data[line_start..line_end])
+                if i > line_start {
+                    out = bytes_push_text(out, data[line_start..i])
                 }
                 out = bytes_push(out, b'\n')
+                if !at_end && b == b'\r' && i + 1 < dlen && byte_at(data, i + 1) == b'\n' {
+                    i += 1
+                }
                 line_start = i + 1
             }
             if at_end {
@@ -162,17 +162,17 @@ pure fn format_sse_comment_frame(comment Text) Bytes {
     var i = 0
     while i <= clen {
         let at_end = i == clen
-        let is_lf = !at_end && byte_at(comment, i) == b'\n'
-        if at_end || is_lf {
-            var line_end = i
-            if line_end > line_start && byte_at(comment, line_end - 1) == b'\r' {
-                line_end -= 1
-            }
+        let b = if !at_end { byte_at(comment, i) } else { 0 }
+        let is_nl = !at_end && (b == b'\n' || b == b'\r')
+        if at_end || is_nl {
             out = bytes_push_text(out, ": ")
-            if line_end > line_start {
-                out = bytes_push_text(out, comment[line_start..line_end])
+            if i > line_start {
+                out = bytes_push_text(out, comment[line_start..i])
             }
             out = bytes_push(out, b'\n')
+            if !at_end && b == b'\r' && i + 1 < clen && byte_at(comment, i + 1) == b'\n' {
+                i += 1
+            }
             line_start = i + 1
         }
         if at_end {

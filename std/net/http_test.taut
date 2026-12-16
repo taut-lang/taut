@@ -556,3 +556,148 @@ fn http_graceful_shutdown_sigterm_drains_inflight_request() {
     assert !process.ShutdownSignals.requested()
     assert served == 1
 }
+
+@test
+fn http_r1_p1_regressions_sse_cr_close_delimited_pipelined_and_drain_timeout() {
+    // 1. SSE-1: standalone `\r`, `\r\n`, and `\n` in SSE `data:` & comments MUST split lines cleanly
+    var sw = SseStreamWriter.buffered()
+    assert match sw.send_comment("c1\rc2\r\nc3") { Ok(n) => n > 0 Err(_) => false }
+    assert match sw.send_event("ev\r\nignored", "first\rsecond\r\nthird\nfourth", "9\rbad") { Ok(n) => n > 0 Err(_) => false }
+    let sum = match sw.finish() {
+        Ok(s) => s
+        Err(_) => {
+            assert false
+            SseStreamSummary { events_sent = 0, bytes_sent = 0, wire = Bytes.new(0), aborted = true }
+        }
+    }
+    let sse_wire = sum.wire.to_text()
+    assert sse_wire.contains(": c1\n: c2\n: c3\n\n")
+    assert sse_wire.contains("id: 9bad\nevent: evignored\ndata: first\ndata: second\ndata: third\ndata: fourth\n\n")
+    assert !sse_wire.contains("data: first\rsecond")
+
+    // 2. HTTP-3: Close-delimited HTTP/1.x response (no Content-Length, no Transfer-Encoding: chunked)
+    //    MUST read multi-packet body until peer EOF instead of truncating after packet 1!
+    let lfd_cd = net_tcp_listen("127.0.0.1:0")
+    assert lfd_cd >= 0
+    let port_cd = net_tcp_local_port(lfd_cd)
+    let srv_cd = sync.thread_start(|| {
+        let cfd = net_tcp_accept(lfd_cd)
+        if cfd < 0 { return -1 }
+        discard net_read(cfd, 1024)
+        discard net_write_text(cfd, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npart1-")
+        thread_sleep_ms(15)
+        discard net_write_text(cfd, "part2-eof")
+        net_close(cfd)
+        1
+    })
+    let host_cd = f"127.0.0.1:{text.from_int(port_cd)}"
+    match http_get(host_cd, "/close-delim") {
+        Ok(res) => {
+            assert res.status == 200
+            assert !res.keep_alive
+            assert res.body == "part1-part2-eof"
+            assert res.body_as_bytes().to_text() == "part1-part2-eof"
+        }
+        Err(_) => { assert false }
+    }
+    assert srv_cd.join() == 1
+    net_close(lfd_cd)
+
+    // 3. HTTP-4: Single canonical client receive buffer — coalesced/pipelined responses
+    //    arriving in ONE TCP read MUST NOT be duplicated on the next exchange!
+    let lfd_pl = net_tcp_listen("127.0.0.1:0")
+    assert lfd_pl >= 0
+    let port_pl = net_tcp_local_port(lfd_pl)
+    let srv_pl = sync.thread_start(|| {
+        let cfd = net_tcp_accept(lfd_pl)
+        if cfd < 0 { return -1 }
+        discard net_read(cfd, 1024)
+        // Deliberately coalesce two full responses in a single TCP segment so response #2 sits in tail buffer!
+        discard net_write_text(
+            cfd,
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp1"
+            ++ "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp2"
+        )
+        discard net_read(cfd, 1024)
+        net_close(cfd)
+        1
+    })
+    let host_pl = f"127.0.0.1:{text.from_int(port_pl)}"
+    var pconn = match http_connect(host_pl) {
+        Ok(c) => c
+        Err(_) => {
+            assert false
+            HttpConn { fd = -1, host = "", buf = "" }
+        }
+    }
+    match pconn.get("/one") {
+        Ok(r1) => { assert r1.status == 200 && r1.body == "resp1" }
+        Err(_) => { assert false }
+    }
+    match pconn.get("/two") {
+        Ok(r2) => { assert r2.status == 200 && r2.body == "resp2" }
+        Err(_) => { assert false }
+    }
+    pconn.close()
+    assert srv_pl.join() == 1
+    net_close(lfd_pl)
+
+    // 4. HTTP-2: Graceful shutdown MUST enforce DrainTimeoutMs even on a stalled incomplete request!
+    let port_gd = atomic_new(0)
+    let stop_gd = atomic_new(0)
+    let cfg_gd = GracefulShutdownConfig.with_drain_timeout(DrainTimeoutMs.from(60), false)
+    let srv_gd = sync.thread_start(|| {
+        let st = http_serve_graceful("127.0.0.1:0", 1, port_gd, stop_gd, cfg_gd, |req| http_ok(req.path))
+        if st.bind_failed { -1 } else { st.served }
+    })
+    var p_gd = 0
+    while p_gd == 0 {
+        p_gd = port_gd.load(sync.ORDER_SEQ_CST)
+        if p_gd == 0 { thread_sleep_ms(2) }
+    }
+    let stalled_fd = net_tcp_connect(f"127.0.0.1:{text.from_int(p_gd)}")
+    assert stalled_fd >= 0
+    // Send half of an HTTP request line and stall forever without sending `\r\n\r\n`!
+    discard net_write_text(stalled_fd, "GET /stalled-partial ")
+    thread_sleep_ms(15)
+    let t0 = time_now_ms()
+    stop_gd.store(1, sync.ORDER_SEQ_CST)
+    let served_gd = srv_gd.join()
+    let elapsed_gd = time_now_ms() - t0
+    net_close(stalled_fd)
+    assert served_gd == 0
+    assert elapsed_gd < 1000
+
+    // 5. HTTP-1: Reactor bounded write MUST evict a backpressured client without starving healthy clients!
+    let port_bw = atomic_new(0)
+    let stop_bw = atomic_new(0)
+    let big_body = Bytes.filled(4194304, b'X')
+    let srv_bw = sync.thread_start(|| {
+        http_serve_multiplexed("127.0.0.1:0", port_bw, stop_bw, |req| {
+            if req.path == "/big" {
+                HttpResponse.bytes(200, "application/octet-stream", big_body)
+            } else {
+                http_ok("healthy")
+            }
+        })
+    })
+    var p_bw = 0
+    while p_bw == 0 {
+        p_bw = port_bw.load(sync.ORDER_SEQ_CST)
+        if p_bw == 0 { thread_sleep_ms(2) }
+    }
+    let host_bw = f"127.0.0.1:{text.from_int(p_bw)}"
+    // Stalled peer requests 4 MiB and NEVER reads!
+    let slow_fd = net_tcp_connect(host_bw)
+    assert slow_fd >= 0
+    discard net_write_text(slow_fd, "GET /big HTTP/1.1\r\nHost: localhost\r\n\r\n")
+    // Healthy client arrives shortly after and MUST still be served promptly once bounded write expires!
+    thread_sleep_ms(20)
+    match http_get(host_bw, "/ok") {
+        Ok(res) => { assert res.status == 200 && res.body == "healthy" }
+        Err(_) => { assert false }
+    }
+    net_close(slow_fd)
+    stop_bw.store(1, sync.ORDER_SEQ_CST)
+    assert srv_bw.join() >= 1
+}
