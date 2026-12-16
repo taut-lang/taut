@@ -42,19 +42,19 @@ impl CheckerCtx {
                         });
                     }
                     // 1. Base Case: BEFORE widening loop-mutated variables, prove every `invariant` holds on loop entry!
-                    for inv in invariants {
-                        self.check_predicate_obligation(
-                            inv,
-                            None,
-                            env,
-                            smt_int_vars,
-                            smt_premises,
-                            &format!("while invariant (base case) in `{}`", cur_fn.name),
-                            "E0431",
-                            "E0431",
-                            inv.span,
-                        );
-                    }
+                    let base_inv_ctx = format!("while invariant (base case) in `{}`", cur_fn.name);
+                    let base_inv_items: Vec<(Expr, String, Span)> = invariants
+                        .iter()
+                        .map(|inv| (inv.clone(), base_inv_ctx.clone(), inv.span))
+                        .collect();
+                    self.check_predicate_obligations_batched(
+                        &base_inv_items,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        "E0431",
+                        "E0431",
+                    );
 
                     // 1b. Sound Canonical Counting Loop Auto-Invariant Synthesis (`0 <= i && i <= bound`):
                     // Automatically infers sound invariants for canonical loops like `var i = 0; while i < n { ...; i += 1 }`
@@ -194,19 +194,20 @@ impl CheckerCtx {
 
                     // 5. Inductive Step & Termination Decrease at end of loop body!
                     if !block_always_diverges(body) {
-                        for inv in invariants {
-                            self.check_predicate_obligation(
-                                inv,
-                                None,
-                                &body_env,
-                                &body_vars,
-                                &body_premises,
-                                &format!("while invariant (inductive step) in `{}`", cur_fn.name),
-                                "E0432",
-                                "E0432",
-                                inv.span,
-                            );
-                        }
+                        let step_inv_ctx =
+                            format!("while invariant (inductive step) in `{}`", cur_fn.name);
+                        let step_inv_items: Vec<(Expr, String, Span)> = invariants
+                            .iter()
+                            .map(|inv| (inv.clone(), step_inv_ctx.clone(), inv.span))
+                            .collect();
+                        self.check_predicate_obligations_batched(
+                            &step_inv_items,
+                            &body_env,
+                            &body_vars,
+                            &body_premises,
+                            "E0432",
+                            "E0432",
+                        );
                         if let (Some(dec), Some(dname)) = (decreases.as_deref(), dec_entry_name) {
                             let strictly_dec = Expr {
                                 kind: ExprKind::Binary {

@@ -1136,6 +1136,11 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program) -> PkgMetaPlan {
     }
 
     let allow_hits = prog.comptime_diagnostics.is_empty();
+    let bundled_std_meta: Option<PathBuf> = if allow_hits && !meta_cache_disabled() {
+        crate::db::bundled_std_meta_dir_for_target(&target_fp)
+    } else {
+        None
+    };
 
     // Parallel Step A: compute each package's `source_digest` (raw file bytes) and load + SHA-256
     // verify its `.tautmeta` file in parallel. Does NOT run `compute_program_fn_modifies` or
@@ -1167,7 +1172,15 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program) -> PkgMetaPlan {
             .count();
         let loaded = if allow_hits {
             let pkey = pkg_keys.get(&pid).map(|s| s.as_str()).unwrap_or("");
-            load_pkg_meta_by_key(&cache_dir, pkey)
+            let is_real_std =
+                pkg_is_std.get(&pid).copied().unwrap_or(false) && !synthetic_pids.contains(&pid);
+            match load_pkg_meta_by_key(&cache_dir, pkey) {
+                Ok(None) if is_real_std => match bundled_std_meta.as_deref() {
+                    Some(std_dir) => crate::pkg_meta::load_pkg_meta_by_key_readonly(std_dir, pkey),
+                    None => Ok(None),
+                },
+                other => other,
+            }
         } else {
             Ok(None)
         };

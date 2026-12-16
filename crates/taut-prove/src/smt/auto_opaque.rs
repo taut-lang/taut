@@ -296,7 +296,7 @@ impl SmtQuery {
     /// Walks directly referenced pure functions from the query's premises & goal without
     /// expanding bodies of contracted callees.
     /// Returns `(summary_opaque_fns, direct_small_acyclic_unfoldable_fns)`.
-    fn collect_auto_opaque_candidates(&self) -> (BTreeSet<String>, BTreeSet<String>) {
+    pub(super) fn collect_auto_opaque_candidates(&self) -> (BTreeSet<String>, BTreeSet<String>) {
         let tokens = self.collect_query_tokens();
         let mut summary_opaque = BTreeSet::new();
         let mut direct_unfoldable = BTreeSet::new();
@@ -846,6 +846,7 @@ impl SmtQuery {
         let mut summary_q = self.clone();
         summary_q.auto_opaque_fns = summary_opaque.clone();
         summary_q.allow_concrete_probe = false;
+        summary_q.need_model = false;
         summary_q.rlimit = self.rlimit.min(SUMMARY_STAGE_RLIMIT);
         let s1 = summary_q.solve_direct();
         if s1 == SmtOutcome::Proved {
@@ -872,6 +873,7 @@ impl SmtQuery {
             let mut unfold1_q = self.clone();
             unfold1_q.auto_opaque_fns = remaining_opaque;
             unfold1_q.allow_concrete_probe = false;
+            unfold1_q.need_model = false;
             let s2 = unfold1_q.solve_direct();
             if s2 == SmtOutcome::Proved {
                 AUTO_UNFOLD1_PROVED.fetch_add(1, Ordering::Relaxed);

@@ -961,6 +961,7 @@ impl CheckerCtx {
                 id: Default::default(),
             };
             let mut q_wf = self.new_smt_query();
+            q_wf.need_model = false;
             self.declare_query_vars(&mut q_wf, smt_int_vars);
             for (p, s) in smt_premises {
                 let _ = q_wf.add_premise_expr(p, s);
@@ -973,6 +974,7 @@ impl CheckerCtx {
 
             // 1. Base case (`n == 0`)
             let mut q_base = self.new_smt_query().with_uninterpreted_rec_fns(wf_rec_fns.clone());
+            q_base.need_model = false;
             self.declare_query_vars(&mut q_base, smt_int_vars);
             if f.ret_ty.is_some() {
                 q_base.declare_int("result".to_string());
@@ -1049,6 +1051,7 @@ impl CheckerCtx {
             let f_nc = non_callable_idents_from_fn_decl(f);
             let ih_expr = substitute_expr_idents_with_non_callable(ens, &ih_map, &f_nc);
             let mut q_step = self.new_smt_query().with_uninterpreted_rec_fns(wf_rec_fns.clone());
+            q_step.need_model = false;
             self.declare_query_vars(&mut q_step, smt_int_vars);
             if f.ret_ty.is_some() {
                 q_step.declare_int("result".to_string());

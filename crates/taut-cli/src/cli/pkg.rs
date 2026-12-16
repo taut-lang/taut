@@ -273,7 +273,7 @@ fn count_std_fn_cache_files(verify_dir: &Path) -> usize {
     count
 }
 
-fn collect_std_warmup_targets(std_root: &Path) -> Vec<(String, bool)> {
+pub(crate) fn collect_std_warmup_targets(std_root: &Path) -> Vec<(String, bool)> {
     let mut dir_targets: Vec<(String, bool)> = Vec::new();
     let mut stack = vec![std_root.to_path_buf()];
     while let Some(dir) = stack.pop() {

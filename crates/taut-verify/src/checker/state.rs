@@ -306,6 +306,9 @@ pub(super) struct FnCheckState {
     /// Checker-resolved RHS `TypeExpr` for `Stmt::LetRecord` (keyed by valid `value.id`), so
     /// `mir_linear` inspects concrete instantiated generic args (e.g. `Box[Token]`).
     pub(super) cur_let_record_rhs_tys: HashMap<NodeId, TypeExpr>,
+    /// Deferred per-function L1 safety obligations (bounds-check elision & `@verify.checkfree`
+    /// overflow/shift/div checks) discharged conjunctively before Step 6.
+    pub(super) pending_l1_safety: Vec<super::smt_batch::PendingL1SafetyObligation>,
     /// Target-typed `.Variant` expressions visited during the current function check;
     /// any entry still unresolved at end-of-function fails closed (`E0205`).
     pub(super) cur_pending_dot_variants: Vec<(NodeId, Span, String)>,
@@ -354,6 +357,7 @@ impl FnCheckState {
         self.cur_dot_variant_envs.clear();
         self.cur_unproved_narrow_casts.clear();
         self.cur_let_record_rhs_tys.clear();
+        self.pending_l1_safety.clear();
     }
 }
 

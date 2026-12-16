@@ -22,6 +22,65 @@ fn canonical_file_path_for_cache(path: &str) -> String {
     crate::pkg_meta::canonical_meta_file_key(path)
 }
 
+/// Discovers the optional read-only precomputed `std/` `.tautmeta` cache directory.
+///
+/// Resolution order (returns `None` whenever `TAUT_NO_CACHE=1` or `TAUT_NO_DISK_CACHE=1`):
+/// 1. `TAUT_STD_META_DIR` environment variable (if non-empty; fails closed to `None` if invalid).
+/// 2. `<exe_dir>/std_meta`, `<exe_dir>/../share/taut/std_meta`, `<exe_dir>/../lib/taut/std_meta`
+///    relative to the running `taut` executable (matching `share/taut/std` toolchain discovery).
+#[cfg(not(target_arch = "wasm32"))]
+pub fn bundled_std_meta_dir() -> Option<std::path::PathBuf> {
+    if taut_syntax::cache::disk_cache_disabled() {
+        return None;
+    }
+    if let Ok(raw) = std::env::var("TAUT_STD_META_DIR") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            let p = std::path::PathBuf::from(trimmed);
+            return p.is_dir().then_some(p);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let exe_canon = std::fs::canonicalize(&exe).unwrap_or(exe);
+        if let Some(exe_dir) = exe_canon.parent() {
+            for cand in [
+                exe_dir.join("std_meta"),
+                exe_dir.join("../share/taut/std_meta"),
+                exe_dir.join("../lib/taut/std_meta"),
+            ] {
+                if cand.is_dir() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn bundled_std_meta_dir() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Target-validated, strictly fail-closed lookup for the read-only bundled `std_meta` directory.
+///
+/// Requires `std_meta_target.txt` to exist inside the discovered directory AND its trimmed
+/// contents to equal `target_fp` verbatim. Missing, unreadable, or mismatched manifests return
+/// `None` so neither package `.tautmeta` nor bundled `fn_<VER>/std_*.json` entries can ever hit
+/// across targets or on untargeted bundles.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn bundled_std_meta_dir_for_target(target_fp: &str) -> Option<std::path::PathBuf> {
+    let dir = bundled_std_meta_dir()?;
+    let target_file = dir.join(crate::pkg_meta::STD_META_TARGET_FILE);
+    let text = std::fs::read_to_string(&target_file).ok()?;
+    (text.trim() == target_fp).then_some(dir)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn bundled_std_meta_dir_for_target(_target_fp: &str) -> Option<std::path::PathBuf> {
+    None
+}
+
 /// Converts all `NodeId`s in `delta` into item-local 1-based pre-order ordinals so cached entries
 /// remain valid across edits/processes even when global `NodeId` numbering shifts.
 pub(super) fn relativize_delta_for_item(
@@ -187,7 +246,8 @@ pub(crate) fn load_fn_delta_cached_for_item_with_opts(
     prog: &Program,
     retain_mem_cache: bool,
 ) -> Option<ItemCheckDelta> {
-    let raw = load_fn_delta_cached_with_opts(key, retain_mem_cache)?;
+    let target_fp = prog.target_cfg.fingerprint();
+    let raw = load_fn_delta_cached_with_opts_and_target(key, retain_mem_cache, &target_fp)?;
     reanchor_delta_for_item(&raw, item, prog)
 }
 
@@ -207,12 +267,14 @@ pub(crate) fn store_fn_delta_cached_for_item_with_opts(
 
 #[cfg(test)]
 pub(crate) fn load_fn_delta_cached(key: &str) -> Option<ItemCheckDelta> {
-    load_fn_delta_cached_with_opts(key, true)
+    let target_fp = taut_syntax::active_target_cfg().fingerprint();
+    load_fn_delta_cached_with_opts_and_target(key, true, &target_fp)
 }
 
-pub(crate) fn load_fn_delta_cached_with_opts(
+fn load_fn_delta_cached_with_opts_and_target(
     key: &str,
     retain_mem_cache: bool,
+    target_fp: &str,
 ) -> Option<ItemCheckDelta> {
     if fn_mem_cache_disabled() {
         return None;
@@ -232,6 +294,28 @@ pub(crate) fn load_fn_delta_cached_with_opts(
         if let Ok(bytes) = std::fs::read(&entry_path) {
             if let Ok(delta) = serde_json::from_slice::<ItemCheckDelta>(&bytes) {
                 taut_syntax::cache::touch_if_stale(&entry_path);
+                if retain_mem_cache {
+                    if let Ok(mut guard) = fn_mem_cache().lock() {
+                        if guard.len() >= MAX_FN_MEM_CACHE_ENTRIES {
+                            guard.clear();
+                        }
+                        guard.insert(key.to_string(), delta.clone());
+                    }
+                }
+                FN_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+                return Some(delta);
+            }
+        }
+        // Read-only fallback into target-validated bundled `std_meta/fn_<VER>/` for `std_` keys.
+        if key.starts_with("std_")
+            && let Some(std_meta_dir) = bundled_std_meta_dir_for_target(target_fp)
+        {
+            let ro_path = std_meta_dir
+                .join(format!("fn_{}", FN_VERIFY_CACHE_VERSION))
+                .join(format!("{}.json", key));
+            if let Ok(bytes) = std::fs::read(&ro_path)
+                && let Ok(delta) = serde_json::from_slice::<ItemCheckDelta>(&bytes)
+            {
                 if retain_mem_cache {
                     if let Ok(mut guard) = fn_mem_cache().lock() {
                         if guard.len() >= MAX_FN_MEM_CACHE_ENTRIES {

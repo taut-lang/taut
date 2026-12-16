@@ -939,6 +939,9 @@ pub fn store_pkg_meta_by_key(
     Ok(path)
 }
 
+/// Filename for the target-fingerprint manifest inside a precomputed `std_meta` directory.
+pub const STD_META_TARGET_FILE: &str = "std_meta_target.txt";
+
 /// Loads and cryptographically verifies `<cache_dir>/<pkg_key>.tautmeta`.
 /// Returns:
 /// - `Ok(None)` if the file does not exist yet;
@@ -953,6 +956,23 @@ pub fn load_pkg_meta_by_key(
         Ok(bytes) => {
             let meta = decode_pkg_meta_verified(&bytes)?;
             taut_syntax::cache::touch_if_stale(&path);
+            Ok(Some(meta))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("failed to read `.tautmeta` `{}`: {}", path.display(), e)),
+    }
+}
+
+/// Read-only variant of [`load_pkg_meta_by_key`] for precomputed bundled `std_meta` directories:
+/// performs the exact same SHA-256 + format verification without touching file mtimes on disk.
+pub fn load_pkg_meta_by_key_readonly(
+    cache_dir: &Path,
+    pkg_key: &str,
+) -> Result<Option<PackageMetaSummary>, String> {
+    let path = pkg_meta_cache_path(cache_dir, pkg_key);
+    match std::fs::read(&path) {
+        Ok(bytes) => {
+            let meta = decode_pkg_meta_verified(&bytes)?;
             Ok(Some(meta))
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),

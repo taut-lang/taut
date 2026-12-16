@@ -1639,52 +1639,28 @@ impl SmtQuery {
         Ok(())
     }
 
-    pub fn render_smtlib(&self) -> Result<String, String> {
-        let mut out = String::new();
-        out.push_str("(set-logic ALL)\n");
-        let goal_uses_fp = self.uses_ieee_fp()
-            && Self::smt_expr_uses_fp(&self.goal, &self.collect_fp_symbols());
-        let eff_rlimit = if goal_uses_fp {
-            self.rlimit.max(5_000_000)
-        } else {
-            self.rlimit
-        };
-        out.push_str(&format!("(set-option :rlimit {})\n", eff_rlimit));
-        out.push_str(&format!(
-            "(set-option :smt.random_seed {})\n",
-            super::effective_smt_random_seed()
-        ));
-
-        // Topologically emit ONLY pure functions referenced by premises or goal;
-        // recursive pure functions get sound bounded fuel unrolling (k=4), and ADT pure functions
-        // get Z3 `declare-datatypes` + constructor-triggered defining equations.
-        let query_tokens = self.collect_query_tokens();
+    /// Renders the shared SMT-LIB2 preamble (`(set-logic ...)`, solver options, referenced ADTs,
+    /// referenced pure functions, referenced variable declarations, `__len__` bounds, auto-opaque
+    /// contract axioms, and asserted premises) for one or more target `goals`.
+    ///
+    /// Dead declarations and unused ADT/Option/Result definitions are omitted so logic
+    /// classification selects the tightest sound theory (`QF_LIA`, `QF_AUFLIA`, `QF_BV`, etc.).
+    pub fn render_smtlib_preamble_for_goals(
+        &self,
+        goals: &[&str],
+    ) -> Result<String, String> {
+        let mut query_tokens = BTreeSet::new();
+        for s in self
+            .premises
+            .iter()
+            .map(String::as_str)
+            .chain(goals.iter().copied())
+        {
+            collect_smt_tokens(s, &mut query_tokens);
+        }
         let ref_pure_fns = self.referenced_pure_fns_from_tokens(&query_tokens);
 
-        // Emit user-defined ADT `(declare-datatypes ...)` BEFORE any pure functions or constants.
-        if !self.adt_registry.is_empty() {
-            let mut needed_adts: BTreeSet<String> = self.adt_vars.values().cloned().collect();
-            for s in self.premises.iter().chain(std::iter::once(&self.goal)) {
-                self.adt_registry.collect_referenced_enums_in_str(s, &mut needed_adts);
-            }
-            for fname in &ref_pure_fns {
-                if let Some(f) = self.pure_fns.get(fname) {
-                    for p in &f.params {
-                        if let Some(en) = self.adt_registry.adt_name_for_type(&p.ty, &self.type_aliases) {
-                            needed_adts.insert(en);
-                        }
-                    }
-                    if let Some(rt) = &f.ret_ty {
-                        if let Some(en) = self.adt_registry.adt_name_for_type(rt, &self.type_aliases) {
-                            needed_adts.insert(en);
-                        }
-                    }
-                }
-            }
-            let dt_decl = self.adt_registry.render_declare_datatypes(&needed_adts);
-            out.push_str(&dt_decl);
-        }
-
+        let mut pure_fn_defs = String::new();
         let mut auto_opaque_emitted: Vec<FnDecl> = Vec::new();
         let mut emitted_pure_fns: BTreeSet<String> = BTreeSet::new();
         if !ref_pure_fns.is_empty() {
@@ -1706,13 +1682,17 @@ impl SmtQuery {
                             if let (Ok(ps), Some(Ok(rs))) = (
                                 f.params
                                     .iter()
-                                    .map(|p| self.adt_registry.smt_sort_str_for_type(&p.ty, &self.type_aliases))
+                                    .map(|p| {
+                                        self.adt_registry
+                                            .smt_sort_str_for_type(&p.ty, &self.type_aliases)
+                                    })
                                     .collect::<Result<Vec<_>, _>>(),
-                                f.ret_ty
-                                    .as_ref()
-                                    .map(|rt| self.adt_registry.smt_sort_str_for_type(rt, &self.type_aliases)),
+                                f.ret_ty.as_ref().map(|rt| {
+                                    self.adt_registry
+                                        .smt_sort_str_for_type(rt, &self.type_aliases)
+                                }),
                             ) {
-                                out.push_str(&format!(
+                                pure_fn_defs.push_str(&format!(
                                     "(declare-fun {} ({}) {})\n",
                                     smt_ident(&f.name),
                                     ps.join(" "),
@@ -1720,9 +1700,10 @@ impl SmtQuery {
                                 ));
                                 emitted.insert(f.name.clone());
                             }
-                        } else if let Ok(decl) = encode_opaque_pure_fn_decl(&f, &self.type_aliases) {
-                            out.push_str(&decl);
-                            out.push('\n');
+                        } else if let Ok(decl) = encode_opaque_pure_fn_decl(&f, &self.type_aliases)
+                        {
+                            pure_fn_defs.push_str(&decl);
+                            pure_fn_defs.push('\n');
                             emitted.insert(f.name.clone());
                             if is_auto {
                                 auto_opaque_emitted.push(f.clone());
@@ -1749,8 +1730,8 @@ impl SmtQuery {
                             &fn_param_sorts,
                             &self.type_aliases,
                         ) {
-                            out.push_str(&def);
-                            out.push('\n');
+                            pure_fn_defs.push_str(&def);
+                            pure_fn_defs.push('\n');
                             emitted.insert(f.name.clone());
                         }
                         continue;
@@ -1762,20 +1743,31 @@ impl SmtQuery {
                     if !is_rec {
                         if let Ok(def) = with_active_bound_vars(&fn_bound_vars, || {
                             with_active_int_var_kinds(&fn_int_kinds, || {
-                                encode_pure_fn_with_aliases(&f, &float_fns, &fn_param_sorts, &self.type_aliases)
+                                encode_pure_fn_with_aliases(
+                                    &f,
+                                    &float_fns,
+                                    &fn_param_sorts,
+                                    &self.type_aliases,
+                                )
                             })
                         }) {
-                            out.push_str(&def);
-                            out.push('\n');
+                            pure_fn_defs.push_str(&def);
+                            pure_fn_defs.push('\n');
                             emitted.insert(f.name.clone());
                         }
                     } else if let Ok(defs) = with_active_bound_vars(&fn_bound_vars, || {
                         with_active_int_var_kinds(&fn_int_kinds, || {
-                            encode_recursive_pure_fn_with_aliases(&f, 4, &float_fns, &fn_param_sorts, &self.type_aliases)
+                            encode_recursive_pure_fn_with_aliases(
+                                &f,
+                                4,
+                                &float_fns,
+                                &fn_param_sorts,
+                                &self.type_aliases,
+                            )
                         })
                     }) {
-                        out.push_str(&defs);
-                        out.push('\n');
+                        pure_fn_defs.push_str(&defs);
+                        pure_fn_defs.push('\n');
                         emitted.insert(f.name.clone());
                     }
                 }
@@ -1783,17 +1775,103 @@ impl SmtQuery {
             emitted_pure_fns = emitted;
         }
 
-        // Auto-declare non-negative `__len__*`, `(Array Int Int)` `__arr__*`, `(Array Int Bool)` `__set__*`,
-        // and algebraic datatypes (`TautOptionInt`, `TautResultInt`) when referenced in premises or goal.
+        let mut auto_opaque_axioms = String::new();
+        for f in &auto_opaque_emitted {
+            for ax in self.encode_auto_opaque_contract_axioms(f, &emitted_pure_fns) {
+                auto_opaque_axioms.push_str(&ax);
+            }
+        }
+
+        // Exact token usage across premises, goals, emitted pure-fn defs, and auto-opaque axioms.
+        let mut used_tokens = query_tokens;
+        if !pure_fn_defs.is_empty() {
+            collect_smt_tokens(&pure_fn_defs, &mut used_tokens);
+        }
+        if !auto_opaque_axioms.is_empty() {
+            collect_smt_tokens(&auto_opaque_axioms, &mut used_tokens);
+        }
+
+        let mut body = String::new();
+
+        // Emit ONLY referenced user-defined ADT `(declare-datatypes ...)` before pure functions.
+        if !self.adt_registry.is_empty() {
+            let mut needed_adts: BTreeSet<String> = self
+                .adt_vars
+                .iter()
+                .filter_map(|(name, ename)| {
+                    used_tokens
+                        .contains(&smt_ident(name))
+                        .then(|| ename.clone())
+                })
+                .collect();
+            for s in self
+                .premises
+                .iter()
+                .map(String::as_str)
+                .chain(goals.iter().copied())
+                .chain(std::iter::once(pure_fn_defs.as_str()))
+                .chain(std::iter::once(auto_opaque_axioms.as_str()))
+            {
+                self.adt_registry
+                    .collect_referenced_enums_in_str(s, &mut needed_adts);
+            }
+            for fname in &ref_pure_fns {
+                if let Some(f) = self.pure_fns.get(fname) {
+                    for p in &f.params {
+                        if let Some(en) = self
+                            .adt_registry
+                            .adt_name_for_type(&p.ty, &self.type_aliases)
+                        {
+                            needed_adts.insert(en);
+                        }
+                    }
+                    if let Some(rt) = &f.ret_ty {
+                        if let Some(en) = self
+                            .adt_registry
+                            .adt_name_for_type(rt, &self.type_aliases)
+                        {
+                            needed_adts.insert(en);
+                        }
+                    }
+                }
+            }
+            if !needed_adts.is_empty() {
+                body.push_str(&self.adt_registry.render_declare_datatypes(&needed_adts));
+            }
+        }
+
+        // Auto-declare non-negative `__len__*`, `(Array Int Int)` `__arr__*`, `(Array Int Bool)`
+        // `__set__*`, and built-in Option/Result ADTs ONLY when actually referenced.
         let mut auto_len_vars = BTreeSet::new();
         let mut auto_arr_vars = BTreeSet::new();
         let mut auto_set_vars = BTreeSet::new();
-        let mut uses_opt_adt = self.vars.values().any(|s| *s == SmtSort::OptionInt);
-        let mut uses_res_adt = self.vars.values().any(|s| *s == SmtSort::ResultInt);
-        for s in self.premises.iter().chain(std::iter::once(&self.goal)) {
+        let mut uses_opt_adt = self
+            .vars
+            .iter()
+            .any(|(n, s)| *s == SmtSort::OptionInt && used_tokens.contains(&smt_ident(n)));
+        let mut uses_res_adt = self
+            .vars
+            .iter()
+            .any(|(n, s)| *s == SmtSort::ResultInt && used_tokens.contains(&smt_ident(n)));
+        for s in self
+            .premises
+            .iter()
+            .map(String::as_str)
+            .chain(goals.iter().copied())
+            .chain(std::iter::once(auto_opaque_axioms.as_str()))
+        {
             collect_prefixed_symbols(s, "__len__", &mut auto_len_vars);
             collect_prefixed_symbols(s, "__arr__", &mut auto_arr_vars);
             collect_prefixed_symbols(s, "__set__", &mut auto_set_vars);
+        }
+        for s in self
+            .premises
+            .iter()
+            .map(String::as_str)
+            .chain(goals.iter().copied())
+            .chain(std::iter::once(pure_fn_defs.as_str()))
+            .chain(std::iter::once(auto_opaque_axioms.as_str()))
+        {
             if s.contains("TN_Some") || s.contains("TN_None") || s.contains("TautOptionInt") {
                 uses_opt_adt = true;
             }
@@ -1802,15 +1880,17 @@ impl SmtQuery {
             }
         }
         if uses_opt_adt {
-            out.push_str(
+            body.push_str(
                 "(declare-datatypes ((TautOptionInt 0)) (((TN_None) (TN_Some (tn_some_val Int)))))\n",
             );
         }
         if uses_res_adt {
-            out.push_str(
+            body.push_str(
                 "(declare-datatypes ((TautResultInt 0)) (((TN_Ok (tn_ok_val Int)) (TN_Err (tn_err_val Int)))))\n",
             );
         }
+        body.push_str(&pure_fn_defs);
+
         let mut all_vars = self.vars.clone();
         for lv in &auto_len_vars {
             all_vars.entry(lv.clone()).or_insert(SmtSort::Int);
@@ -1824,137 +1904,83 @@ impl SmtQuery {
 
         let mut emitted_consts: BTreeSet<String> = BTreeSet::new();
         for (name, ename) in &self.adt_vars {
+            let sym = smt_ident(name);
+            if !used_tokens.contains(&sym) {
+                continue;
+            }
             if let Some(decl) = self.adt_registry.enums.get(ename) {
-                let sym = smt_ident(name);
                 if emitted_consts.insert(sym.clone()) {
-                    out.push_str(&format!("(declare-const {} {})\n", sym, decl.sort_sym));
+                    body.push_str(&format!("(declare-const {} {})\n", sym, decl.sort_sym));
                 }
             }
         }
         for (name, sort) in &all_vars {
             let sym = smt_ident(name);
-            if sort.is_fp() && !query_tokens.contains(&sym) {
+            if !used_tokens.contains(&sym) {
                 continue;
             }
             if emitted_consts.insert(sym.clone()) {
-                out.push_str(&format!("(declare-const {} {})\n", sym, sort.as_str()));
+                body.push_str(&format!("(declare-const {} {})\n", sym, sort.as_str()));
             }
         }
         for lv in &auto_len_vars {
             let sym = smt_ident(lv);
-            out.push_str(&format!(
+            if !emitted_consts.contains(&sym) {
+                continue;
+            }
+            body.push_str(&format!(
                 "(assert (and (>= {} 0) (<= {} {})))\n",
                 sym,
                 sym,
                 i64::MAX
             ));
         }
-        for f in &auto_opaque_emitted {
-            for ax in self.encode_auto_opaque_contract_axioms(f, &emitted_pure_fns) {
-                out.push_str(&ax);
-            }
-        }
+        body.push_str(&auto_opaque_axioms);
         for p in &self.premises {
-            out.push_str(&format!("(assert {})\n", p));
+            body.push_str(&format!("(assert {})\n", p));
         }
-        out.push_str(&format!("(assert (not {}))\n", self.goal));
-        out.push_str("(check-sat)\n");
+
+        let mut logic_parts: Vec<&str> = Vec::with_capacity(1 + goals.len());
+        logic_parts.push(&body);
+        logic_parts.extend(goals.iter().copied());
+        let logic = slice::classify_smt_logic(&logic_parts);
+
+        let fp_syms = if self.uses_ieee_fp() {
+            self.collect_fp_symbols()
+        } else {
+            BTreeSet::new()
+        };
+        let goal_uses_fp = self.uses_ieee_fp()
+            && goals
+                .iter()
+                .any(|g| Self::smt_expr_uses_fp(g, &fp_syms));
+        let eff_rlimit = if goal_uses_fp {
+            self.rlimit.max(5_000_000)
+        } else {
+            self.rlimit
+        };
+
+        let mut out = String::with_capacity(body.len() + 128);
+        out.push_str(&format!("(set-logic {})\n", logic));
+        out.push_str(&format!("(set-option :rlimit {})\n", eff_rlimit));
+        out.push_str(&format!(
+            "(set-option :smt.random_seed {})\n",
+            super::effective_smt_random_seed()
+        ));
+        out.push_str(&body);
         Ok(out)
     }
 
-    pub(super) fn is_coi_symbol(tok: &str) -> bool {
-        if tok.is_empty()
-            || tok
-                .bytes()
-                .all(|b| b.is_ascii_digit() || b == b'.' || b == b'-')
-        {
-            return false;
-        }
-        !matches!(
-            tok,
-            "and"
-                | "or"
-                | "not"
-                | "xor"
-                | "=>"
-                | "="
-                | "<"
-                | "<="
-                | ">"
-                | ">="
-                | "+"
-                | "-"
-                | "*"
-                | "/"
-                | "div"
-                | "mod"
-                | "abs"
-                | "Seq"
-                | "map"
-                | "!"
-                | ":pattern"
-                | "seq.empty"
-                | "seq.unit"
-                | "seq.++"
-                | "seq.nth"
-                | "seq.len"
-                | "seq.extract"
-                | "seq.update"
-                | "ite"
-                | "let"
-                | "forall"
-                | "exists"
-                | "true"
-                | "false"
-                | "Int"
-                | "Bool"
-                | "Real"
-                | "Array"
-                | "Float64"
-                | "Float32"
-                | "RoundingMode"
-                | "RNE"
-                | "RNA"
-                | "RTP"
-                | "RTN"
-                | "RTZ"
-                | "select"
-                | "store"
-                | "const"
-                | "as"
-                | "_"
-                | "to_real"
-                | "to_int"
-                | "to_fp"
-                | "fp"
-                | "fp.add"
-                | "fp.sub"
-                | "fp.mul"
-                | "fp.div"
-                | "fp.neg"
-                | "fp.abs"
-                | "fp.sqrt"
-                | "fp.lt"
-                | "fp.leq"
-                | "fp.gt"
-                | "fp.geq"
-                | "fp.eq"
-                | "fp.isNaN"
-                | "fp.isInfinite"
-                | "fp.isNormal"
-                | "fp.isSubnormal"
-                | "fp.isZero"
-                | "fp.isPositive"
-                | "fp.isNegative"
-                | "distinct"
-                | "TautSome"
-                | "TautNone"
-                | "TautOk"
-                | "TautErr"
-                | "taut_some_val"
-                | "taut_ok_val"
-                | "taut_err_val"
-        )
+    pub fn render_smtlib_parts(&self) -> Result<(String, String), String> {
+        let preamble = self.render_smtlib_preamble_for_goals(&[self.goal.as_str()])?;
+        Ok((preamble, self.goal.clone()))
+    }
+
+    pub fn render_smtlib(&self) -> Result<String, String> {
+        let (mut out, goal) = self.render_smtlib_parts()?;
+        out.push_str(&format!("(assert (not {}))\n", goal));
+        out.push_str("(check-sat)\n");
+        Ok(out)
     }
 
     pub(super) fn collect_fp_symbols(&self) -> BTreeSet<String> {
@@ -1984,68 +2010,6 @@ impl SmtQuery {
         toks.iter().any(|t| fp_syms.contains(t))
     }
 
-    /// Computes the transitive Cone-of-Influence (COI) subset of `self.premises` reachable from
-    /// `self.goal` via shared SMT symbols. When `drop_fp` is true, IEEE-754 floating-point
-    /// premises are excluded so pure-integer/boolean goals discharge in `QF_LIA`/`QF_NIA` instead
-    /// of `(set-logic ALL)` with FP bit-blasting.
-    ///
-    /// Soundness: every returned premise is an exact member of `self.premises` (`Γ' ⊆ Γ`), so by
-    /// monotonicity of classical logic `UNSAT(Γ' ∧ ¬φ) ⟹ UNSAT(Γ ∧ ¬φ)`. If the sliced query
-    /// does not return `Proved`, `solve()` falls back to the full `self.premises`.
-    pub(super) fn cone_of_influence_premises(
-        &self,
-        drop_fp: bool,
-        fp_syms: &BTreeSet<String>,
-    ) -> Vec<String> {
-        let mut relevant = BTreeSet::new();
-        let mut goal_toks = BTreeSet::new();
-        collect_smt_tokens(&self.goal, &mut goal_toks);
-        for t in goal_toks {
-            if Self::is_coi_symbol(&t) {
-                relevant.insert(t);
-            }
-        }
-        if relevant.is_empty() {
-            return Vec::new();
-        }
-        let mut cand_toks: Vec<Option<Vec<String>>> = Vec::with_capacity(self.premises.len());
-        for p in &self.premises {
-            if drop_fp && Self::smt_expr_uses_fp(p, fp_syms) {
-                cand_toks.push(None);
-                continue;
-            }
-            let mut toks = BTreeSet::new();
-            collect_smt_tokens(p, &mut toks);
-            let syms: Vec<String> = toks.into_iter().filter(|t| Self::is_coi_symbol(t)).collect();
-            cand_toks.push(Some(syms));
-        }
-        let mut included = vec![false; self.premises.len()];
-        loop {
-            let mut changed = false;
-            for (i, syms_opt) in cand_toks.iter().enumerate() {
-                if included[i] {
-                    continue;
-                }
-                let Some(syms) = syms_opt else { continue };
-                if syms.iter().any(|t| relevant.contains(t)) {
-                    included[i] = true;
-                    for t in syms {
-                        relevant.insert(t.clone());
-                    }
-                    changed = true;
-                }
-            }
-            if !changed {
-                break;
-            }
-        }
-        self.premises
-            .iter()
-            .enumerate()
-            .filter_map(|(i, p)| if included[i] { Some(p.clone()) } else { None })
-            .collect()
-    }
-
     /// Execute Z3 with Contract-Summary-First (Auto-Opaque), Sound Monotonicity Cone-of-Influence
     /// fast path, Canonical SHA-256 VC caching, and strict Fail-Closed semantics.
     pub fn solve(&self) -> SmtOutcome {
@@ -2068,6 +2032,7 @@ impl SmtQuery {
         {
             let mut qf_q = self.clone();
             qf_q.allow_concrete_probe = false;
+            qf_q.need_model = false;
             qf_q.premises
                 .retain(|p| !p.contains("(forall ") && !p.contains("(exists "));
             if qf_q.solve() == SmtOutcome::Proved {
@@ -2077,9 +2042,11 @@ impl SmtQuery {
         // Sound Monotonicity COI + Non-FP Fast Path (MUST run BEFORE exact QF_BV!):
         // If `Γ' ⊆ Γ` already proves `φ` (`UNSAT(Γ' ∧ ¬φ)`), then `Γ ⊢ φ` holds mathematically!
         // Running COI BEFORE `bv::try_solve_exact_qfbv` prevents an unrelated earlier bitwise
-        // `int2bv` premise (e.g. a register bitmask 500 lines earlier) from triggering full-premise
-        // QF_BV bit-blasting on every linear array-bounds check in the same function!
-        if self.premises.len() > 2 {
+        // `int2bv` premise (e.g. SipHash/register bitmask) from triggering full-premise QF_BV
+        // bit-blasting on every linear array-bounds check in the same function.
+        // Soundness & Completeness: whenever `!self.speculative`, any non-`Proved` sliced result
+        // (`Counterexample` or `Unknown`) ALWAYS retries against the full unsliced premise set.
+        if self.premises.len() >= 2 {
             let uses_fp = self.uses_ieee_fp();
             let fp_syms = if uses_fp {
                 self.collect_fp_symbols()
@@ -2088,41 +2055,46 @@ impl SmtQuery {
             };
             let goal_uses_fp = uses_fp && Self::smt_expr_uses_fp(&self.goal, &fp_syms);
             let drop_fp = uses_fp && !goal_uses_fp;
-            if drop_fp || self.premises.len() >= 8 || (self.speculative && self.premises.len() >= 3) {
-                let coi = self.cone_of_influence_premises(drop_fp, &fp_syms);
-                if coi.len() < self.premises.len() {
-                    let mut fast_q = self.clone();
-                    fast_q.allow_concrete_probe = false;
-                    fast_q.premises = coi;
-                    let fast_has_bv = fast_q.goal.contains("int2bv")
-                        || fast_q.premises.iter().any(|p| p.contains("int2bv"));
-                    if !fast_has_bv {
-                        // Drop unpruned raw premises/bindings so `solve_rendered()` cannot
-                        // spuriously invoke `bv::try_solve_exact_qfbv` on unrelated bitwise ops.
-                        fast_q.raw_premises.clear();
-                        fast_q.raw_bindings.clear();
-                    }
-                    if (fast_has_bv || bv::query_prefers_qfbv(&fast_q))
-                        && let Some(bv_out) = bv::try_solve_exact_qfbv(&fast_q)
-                    {
-                        if bv_out == SmtOutcome::Proved {
-                            return SmtOutcome::Proved;
-                        }
-                        if self.speculative && !drop_fp {
-                            return bv_out;
-                        }
-                    }
-                    let fast_out = fast_q.solve_rendered();
-                    if fast_out == SmtOutcome::Proved {
+            let coi = slice::cone_of_influence_premises_for_goals(
+                self,
+                &[self.goal.as_str()],
+                drop_fp,
+                &fp_syms,
+            );
+            if coi.len() < self.premises.len() {
+                let mut fast_q = self.clone();
+                fast_q.allow_concrete_probe = false;
+                fast_q.need_model = false;
+                fast_q.premises = coi;
+                let fast_has_bv = fast_q.goal.contains("int2bv")
+                    || fast_q.premises.iter().any(|p| p.contains("int2bv"));
+                if !fast_has_bv {
+                    // Drop unpruned raw premises/bindings so `solve_rendered()` cannot
+                    // spuriously invoke `bv::try_solve_exact_qfbv` on unrelated bitwise ops.
+                    fast_q.raw_premises.clear();
+                    fast_q.raw_bindings.clear();
+                }
+                if (fast_has_bv || bv::query_prefers_qfbv(&fast_q))
+                    && let Some(bv_out) = bv::try_solve_exact_qfbv(&fast_q)
+                {
+                    if bv_out == SmtOutcome::Proved {
                         return SmtOutcome::Proved;
                     }
-                    // For optimization-only speculative queries (e.g. bounds-check elision),
-                    // if the complete transitive COI already hit Unknown or Counterexample
-                    // (without dropping FP premises), adding unrelated premises will not help
-                    // except on dead-code contradictions; skip redundant full-premise Z3 retry.
                     if self.speculative && !drop_fp {
-                        return fast_out;
+                        return bv_out;
                     }
+                }
+                let fast_out = fast_q.solve_rendered();
+                if fast_out == SmtOutcome::Proved {
+                    return SmtOutcome::Proved;
+                }
+                // For optimization-only speculative queries (e.g. bounds-check elision),
+                // if the complete transitive COI already hit Unknown or Counterexample
+                // (without dropping FP premises), adding unrelated premises will not help
+                // except on dead-code contradictions; skip redundant full-premise Z3 retry.
+                // Mandatory (`!self.speculative`) queries ALWAYS fall through to full premises!
+                if self.speculative && !drop_fp {
+                    return fast_out;
                 }
             }
         }
@@ -2151,6 +2123,7 @@ impl SmtQuery {
         {
             let mut qf_q = self.clone();
             qf_q.allow_concrete_probe = false;
+            qf_q.need_model = false;
             qf_q.premises
                 .retain(|p| !p.contains("(forall ") && !p.contains("(exists "));
             if qf_q.solve_rendered() == SmtOutcome::Proved {
@@ -2170,11 +2143,26 @@ impl SmtQuery {
         hasher.update(script.as_bytes());
         let hash = format!("{:x}", hasher.finalize());
 
-        if let Some(hit) = cache().lock().unwrap().get(&hash).cloned() {
-            if hit == SmtOutcome::Proved {
-                maybe_record_proved_cert(&hash, &script);
+        let fetch_model = self.need_model && !self.speculative;
+        let nm_hash = if fetch_model {
+            None
+        } else {
+            Some(format!("nm:{}", hash))
+        };
+
+        {
+            let guard = cache().lock().unwrap();
+            if let Some(hit) = guard
+                .get(&hash)
+                .cloned()
+                .or_else(|| nm_hash.as_ref().and_then(|k| guard.get(k).cloned()))
+            {
+                drop(guard);
+                if hit == SmtOutcome::Proved {
+                    maybe_record_proved_cert(&hash, &script);
+                }
+                return hit;
             }
-            return hit;
         }
 
         if let Some(ce) = probe::try_probe_smt_counterexample(self) {
@@ -2183,8 +2171,8 @@ impl SmtQuery {
             return outcome;
         }
 
-        let shrink = !self.speculative;
-        let mut outcome = run_z3_with_options(&script, &self.vars, true, shrink);
+        let shrink = fetch_model;
+        let mut outcome = run_z3_with_options(&script, &self.vars, fetch_model, shrink);
         if matches!(outcome, SmtOutcome::Unknown(_))
             && (self.goal.contains("int2bv")
                 || self.premises.iter().any(|p| p.contains("int2bv"))
@@ -2199,17 +2187,19 @@ impl SmtQuery {
         // unrelated nonlinear premises (e.g. fee/hash multiplications).
         if matches!(outcome, SmtOutcome::Unknown(_))
             && script.contains("(* ")
-            && (!self.speculative || self.goal.contains("(* "))
+            && (!self.speculative
+                || self.goal.contains("(* ")
+                || script.starts_with("(set-logic QF_NIA)\n"))
             && let Some(retry) = simplified_z3_check(&script)
         {
-            outcome = run_z3_with_options(&retry, &self.vars, true, shrink);
+            outcome = run_z3_with_options(&retry, &self.vars, fetch_model, shrink);
         }
         if matches!(outcome, SmtOutcome::Unknown(_))
             && script.contains("int2bv")
             && (script.contains("(forall ") || script.contains("(exists "))
             && let Some(retry) = snf_z3_check(&script)
         {
-            outcome = run_z3_with_options(&retry, &self.vars, true, shrink);
+            outcome = run_z3_with_options(&retry, &self.vars, fetch_model, shrink);
         }
         if outcome == SmtOutcome::Proved {
             maybe_record_proved_cert(&hash, &script);
@@ -2217,14 +2207,22 @@ impl SmtQuery {
         // Cache definite answers (Proved / Counterexample) AND deterministic Z3 solver-limit
         // unknowns (`z3 returned \`unknown\` (Fail-Closed)` for a fixed `:rlimit` & `:smt.random_seed`),
         // while NEVER caching transient/environment errors (missing `z3`, spawn failure, EOF, syntax error)!
+        // Keep un-fetched (`!fetch_model`) counterexamples strictly segregated under `nm:{hash}` so
+        // callers needing shrunk counterexample models never read an empty model from cache.
         let is_deterministic_unknown = matches!(
             &outcome,
             SmtOutcome::Unknown(msg) if msg == "z3 returned `unknown` (Fail-Closed)"
         );
-        if matches!(outcome, SmtOutcome::Proved | SmtOutcome::Counterexample(_))
-            || is_deterministic_unknown
-        {
-            insert_vc_cache(hash, outcome.clone());
+        match &outcome {
+            SmtOutcome::Proved => insert_vc_cache(hash, outcome.clone()),
+            SmtOutcome::Counterexample(_) => {
+                let cache_key = nm_hash.unwrap_or(hash);
+                insert_vc_cache(cache_key, outcome.clone());
+            }
+            SmtOutcome::Unknown(_) if is_deterministic_unknown => {
+                insert_vc_cache(hash, outcome.clone());
+            }
+            SmtOutcome::Unknown(_) => {}
         }
         outcome
     }

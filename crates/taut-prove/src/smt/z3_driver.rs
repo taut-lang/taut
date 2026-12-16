@@ -53,6 +53,8 @@ impl PersistentZ3 {
         self.stdin.write_all(core_script.as_bytes()).map_err(|e| e.to_string())?;
         writeln!(self.stdin, "\n(echo \"__TAUT_Z3_STATUS_END__\")").map_err(|e| e.to_string())?;
         self.stdin.flush().map_err(|e| e.to_string())?;
+        Z3_RESET_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Z3_CHECK_SAT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.query_count = self.query_count.saturating_add(1);
 
         let mut status_lines = Vec::new();
@@ -120,6 +122,199 @@ impl PersistentZ3 {
             other => Ok(SmtOutcome::Unknown(format!("z3 returned `{}` (Fail-Closed)", other))),
         }
     }
+
+    /// Resets the persistent Z3 session once and loads a shared SMT-LIB2 preamble
+    /// (`(set-logic ...)`, options, datatypes, pure functions, declarations, and shared premises)
+    /// at assertion stack depth 0 for subsequent incremental `(push 1)` / `(pop 1)` checks.
+    pub(super) fn load_context(&mut self, preamble: &str) -> Result<(), String> {
+        let seed = super::effective_smt_random_seed();
+        writeln!(self.stdin, "(reset)\n(set-option :smt.random_seed {})", seed)
+            .map_err(|e| e.to_string())?;
+        self.stdin
+            .write_all(preamble.as_bytes())
+            .map_err(|e| e.to_string())?;
+        writeln!(self.stdin, "\n(echo \"__TAUT_Z3_CTX_END__\")").map_err(|e| e.to_string())?;
+        self.stdin.flush().map_err(|e| e.to_string())?;
+        Z3_RESET_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.query_count = self.query_count.saturating_add(1);
+
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = self.stdout.read_line(&mut line).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("persistent z3 EOF during load_context".into());
+            }
+            let t = line.trim();
+            if t == "__TAUT_Z3_CTX_END__" || t == "\"__TAUT_Z3_CTX_END__\"" {
+                break;
+            }
+            if !t.is_empty() {
+                lines.push(t.to_string());
+            }
+        }
+        let errs = collect_z3_errors(lines.iter().map(String::as_str));
+        if !errs.is_empty() {
+            return Err(format!("z3 context error: {}", errs.join("; ")));
+        }
+        Ok(())
+    }
+
+    /// Appends incremental declarations or assertions to the currently loaded session context
+    /// without issuing `(reset)`.
+    pub(super) fn assert_incremental(&mut self, stmts: &str) -> Result<(), String> {
+        if stmts.trim().is_empty() {
+            return Ok(());
+        }
+        self.stdin
+            .write_all(stmts.as_bytes())
+            .map_err(|e| e.to_string())?;
+        writeln!(self.stdin, "\n(echo \"__TAUT_Z3_CTX_END__\")").map_err(|e| e.to_string())?;
+        self.stdin.flush().map_err(|e| e.to_string())?;
+
+        let mut lines = Vec::new();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = self.stdout.read_line(&mut line).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("persistent z3 EOF during assert_incremental".into());
+            }
+            let t = line.trim();
+            if t == "__TAUT_Z3_CTX_END__" || t == "\"__TAUT_Z3_CTX_END__\"" {
+                break;
+            }
+            if !t.is_empty() {
+                lines.push(t.to_string());
+            }
+        }
+        let errs = collect_z3_errors(lines.iter().map(String::as_str));
+        if !errs.is_empty() {
+            return Err(format!("z3 incremental error: {}", errs.join("; ")));
+        }
+        Ok(())
+    }
+
+    /// Evaluates `(assert (not <goal_smt>))` inside a balanced `(push 1)` / `(pop 1)` frame
+    /// against the already-loaded session context. Any solver/IO error returns `Err(...)` so the
+    /// caller discards the daemon instead of returning a dirty session to `Z3_POOL`.
+    pub(super) fn check_scoped_goal(
+        &mut self,
+        preamble: &str,
+        goal_smt: &str,
+        vars: &BTreeMap<String, SmtSort>,
+        fetch_model: bool,
+        shrink: bool,
+    ) -> Result<SmtOutcome, String> {
+        writeln!(
+            self.stdin,
+            "(push 1)\n(assert (not {}))\n(check-sat)\n(echo \"__TAUT_Z3_STATUS_END__\")",
+            goal_smt
+        )
+        .map_err(|e| e.to_string())?;
+        self.stdin.flush().map_err(|e| e.to_string())?;
+        Z3_PUSH_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Z3_CHECK_SAT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.query_count = self.query_count.saturating_add(1);
+
+        let mut status_lines = Vec::new();
+        let mut line = String::new();
+        loop {
+            line.clear();
+            let n = self.stdout.read_line(&mut line).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("persistent z3 EOF during scoped check".into());
+            }
+            let t = line.trim();
+            if t == "__TAUT_Z3_STATUS_END__" || t == "\"__TAUT_Z3_STATUS_END__\"" {
+                break;
+            }
+            if !t.is_empty() {
+                status_lines.push(t.to_string());
+            }
+        }
+
+        let z3_errors = collect_z3_errors(status_lines.iter().map(String::as_str));
+        let outcome = if !z3_errors.is_empty() {
+            SmtOutcome::Unknown(format!(
+                "z3 solver error (Fail-Closed): {}",
+                z3_errors.join("; ")
+            ))
+        } else {
+            let first = status_lines.last().map(|s| s.as_str()).unwrap_or("");
+            match first {
+                "unsat" => SmtOutcome::Proved,
+                "sat" => {
+                    if !fetch_model {
+                        SmtOutcome::Counterexample(BTreeMap::new())
+                    } else {
+                        writeln!(self.stdin, "(get-model)\n(echo \"__TAUT_Z3_MODEL_END__\")")
+                            .map_err(|e| e.to_string())?;
+                        self.stdin.flush().map_err(|e| e.to_string())?;
+                        let mut model_buf = String::new();
+                        loop {
+                            line.clear();
+                            let n = self.stdout.read_line(&mut line).map_err(|e| e.to_string())?;
+                            if n == 0 {
+                                return Err("persistent z3 EOF during scoped get-model".into());
+                            }
+                            let t = line.trim();
+                            if t == "__TAUT_Z3_MODEL_END__" || t == "\"__TAUT_Z3_MODEL_END__\"" {
+                                break;
+                            }
+                            model_buf.push_str(&line);
+                        }
+                        let model_errors = collect_z3_errors(model_buf.lines());
+                        if !model_errors.is_empty() {
+                            SmtOutcome::Unknown(format!(
+                                "z3 model error (Fail-Closed): {}",
+                                model_errors.join("; ")
+                            ))
+                        } else {
+                            let mut model = parse_z3_model(&model_buf, vars);
+                            if shrink && !model.is_empty() {
+                                if let Ok(shrunk) =
+                                    self.shrink_sat_model(preamble, vars, model.clone())
+                                {
+                                    model = shrunk;
+                                }
+                            }
+                            SmtOutcome::Counterexample(model)
+                        }
+                    }
+                }
+                other => SmtOutcome::Unknown(format!("z3 returned `{}` (Fail-Closed)", other)),
+            }
+        };
+
+        writeln!(self.stdin, "(pop 1)\n(echo \"__TAUT_Z3_POP_END__\")")
+            .map_err(|e| e.to_string())?;
+        self.stdin.flush().map_err(|e| e.to_string())?;
+        let mut pop_lines = Vec::new();
+        loop {
+            line.clear();
+            let n = self.stdout.read_line(&mut line).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("persistent z3 EOF during scoped pop".into());
+            }
+            let t = line.trim();
+            if t == "__TAUT_Z3_POP_END__" || t == "\"__TAUT_Z3_POP_END__\"" {
+                break;
+            }
+            if !t.is_empty() {
+                pop_lines.push(t.to_string());
+            }
+        }
+        let pop_errors = collect_z3_errors(pop_lines.iter().map(String::as_str));
+        if !pop_errors.is_empty() {
+            return Err(format!("z3 pop error: {}", pop_errors.join("; ")));
+        }
+        if !z3_errors.is_empty() {
+            return Err(format!("z3 solver error: {}", z3_errors.join("; ")));
+        }
+        Ok(outcome)
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -147,6 +342,22 @@ static Z3_POOL_SPAWNS: std::sync::atomic::AtomicUsize = std::sync::atomic::Atomi
 
 #[cfg(not(target_arch = "wasm32"))]
 static Z3_POOL_REUSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) static Z3_RESET_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) static Z3_CHECK_SAT_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) static Z3_PUSH_COUNT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) static Z3_BATCH_CONJ_PROVED: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
 
 #[cfg(not(target_arch = "wasm32"))]
 fn z3_pool() -> &'static std::sync::Mutex<Vec<PersistentZ3>> {
@@ -208,15 +419,31 @@ pub fn z3_pool_stats() -> (usize, usize) {
     (0, 0)
 }
 
+/// Returns `(resets, check_sats, pushes, batch_conj_proved)` counters for Z3 query telemetry.
 #[cfg(not(target_arch = "wasm32"))]
-struct Z3Checkout {
+pub fn z3_query_stats() -> (usize, usize, usize, usize) {
+    (
+        Z3_RESET_COUNT.load(std::sync::atomic::Ordering::Relaxed),
+        Z3_CHECK_SAT_COUNT.load(std::sync::atomic::Ordering::Relaxed),
+        Z3_PUSH_COUNT.load(std::sync::atomic::Ordering::Relaxed),
+        Z3_BATCH_CONJ_PROVED.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn z3_query_stats() -> (usize, usize, usize, usize) {
+    (0, 0, 0, 0)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct Z3Checkout {
     inner: Option<PersistentZ3>,
-    from_pool: bool,
+    pub(super) from_pool: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Z3Checkout {
-    fn checkout() -> Result<Self, String> {
+    pub(super) fn checkout() -> Result<Self, String> {
         let pooled = {
             let mut guard = z3_pool().lock().unwrap_or_else(|e| e.into_inner());
             guard.pop()
@@ -231,7 +458,7 @@ impl Z3Checkout {
         Self::spawn_fresh()
     }
 
-    fn spawn_fresh() -> Result<Self, String> {
+    pub(super) fn spawn_fresh() -> Result<Self, String> {
         register_z3_pool_atexit();
         let z = PersistentZ3::spawn()?;
         Z3_POOL_SPAWNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -241,7 +468,7 @@ impl Z3Checkout {
         })
     }
 
-    fn query(
+    pub(super) fn query(
         &mut self,
         script: &str,
         vars: &BTreeMap<String, SmtSort>,
@@ -254,7 +481,35 @@ impl Z3Checkout {
         }
     }
 
-    fn discard(&mut self) {
+    pub(super) fn load_context(&mut self, preamble: &str) -> Result<(), String> {
+        match self.inner.as_mut() {
+            Some(z) => z.load_context(preamble),
+            None => Err("z3 checkout already discarded".into()),
+        }
+    }
+
+    pub(super) fn assert_incremental(&mut self, stmts: &str) -> Result<(), String> {
+        match self.inner.as_mut() {
+            Some(z) => z.assert_incremental(stmts),
+            None => Err("z3 checkout already discarded".into()),
+        }
+    }
+
+    pub(super) fn check_scoped_goal(
+        &mut self,
+        preamble: &str,
+        goal_smt: &str,
+        vars: &BTreeMap<String, SmtSort>,
+        fetch_model: bool,
+        shrink: bool,
+    ) -> Result<SmtOutcome, String> {
+        match self.inner.as_mut() {
+            Some(z) => z.check_scoped_goal(preamble, goal_smt, vars, fetch_model, shrink),
+            None => Err("z3 checkout already discarded".into()),
+        }
+    }
+
+    pub(super) fn discard(&mut self) {
         drop(self.inner.take());
     }
 }

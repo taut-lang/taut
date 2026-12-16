@@ -65,7 +65,13 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends libsqlite3-dev libssl-dev libcurl4-openssl-dev pkg-config
+          sudo apt-get install -y -qq --no-install-recommends z3 libsqlite3-dev libssl-dev libcurl4-openssl-dev pkg-config
+
+      - name: Install macOS Z3 for std_meta prewarm
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          brew list --formula z3 >/dev/null 2>&1 || brew install z3
 
       - name: Build release taut binary
         shell: bash
@@ -86,6 +92,10 @@ jobs:
           cp -R std "${PKG_DIR}/share/taut/std"
           printf '%s\n' "${GITHUB_SHA}" > "${PKG_DIR}/COMMIT_SHA"
 
+          if command -v z3 >/dev/null 2>&1; then
+            TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --prewarm-std-cache "${PKG_DIR}/share/taut/std_meta"
+          fi
+
           TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
           TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
 
@@ -105,6 +115,16 @@ jobs:
           Set-Content -Path "$PkgDir\COMMIT_SHA" -Value $env:GITHUB_SHA -NoNewline
 
           $env:TAUT_STD_DIR = (Join-Path $PWD "$PkgDir\share\taut\std")
+          if (-not (Get-Command z3 -ErrorAction SilentlyContinue)) {
+            choco install -y z3 --no-progress | Out-Null
+            $realZ3 = Get-ChildItem -Path "C:\ProgramData\chocolatey\lib\z3" -Filter "z3.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($realZ3) {
+              $env:PATH = "$($realZ3.DirectoryName);$env:PATH"
+            }
+          }
+          if (Get-Command z3 -ErrorAction SilentlyContinue) {
+            & "$PkgDir\bin\taut.exe" check --prewarm-std-cache "$PkgDir\share\taut\std_meta"
+          }
           & "$PkgDir\bin\taut.exe" --version
           & "$PkgDir\bin\taut.exe" check examples/refinements/percent.taut
 

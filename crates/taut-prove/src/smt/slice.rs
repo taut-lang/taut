@@ -1,0 +1,975 @@
+//! Sound Cone-of-Influence (COI) Premise Slicing & Precise SMT-LIB2 Logic Classification.
+//!
+//! Soundness invariant:
+//! - COI slicing retains ONLY a subset `Γ' ⊆ Γ` of premises reachable from the target goal(s)
+//!   via free non-builtin SMT symbols (plus transitive pure-fn callees and 0-symbol constant
+//!   premises like `false`).
+//! - By monotonicity of classical logic, `UNSAT(Γ' ∧ ¬φ) ⟹ UNSAT(Γ ∧ ¬φ)`.
+//! - Whenever a sliced query returns `SAT` or `Unknown`, callers MUST retry with the full
+//!   unsliced premise set before reporting a counterexample or `Unknown` on mandatory queries.
+
+use super::*;
+
+/// Returns `true` iff `tok` is a user/verifier symbol rather than an SMT-LIB2 keyword, sort,
+/// built-in operator, literal, or attribute.
+///
+/// NOTE: User variables in Taut (e.g. `rem`, `map`, `fp`, `extract`, `concat`) are NOT renamed by
+/// `smt_ident`, so callers MUST pass `declared_user_syms` (every declared var/ADT/pure-fn symbol
+/// in the `SmtQuery`) so a declared user identifier is NEVER misclassified as an SMT builtin!
+pub(super) fn is_coi_symbol(tok: &str, declared_user_syms: &BTreeSet<String>) -> bool {
+    if tok.is_empty()
+        || tok.starts_with(':')
+        || tok.starts_with('"')
+        || tok.starts_with("#x")
+        || tok.starts_with("#b")
+        || tok
+            .bytes()
+            .all(|b| b.is_ascii_digit() || b == b'.' || b == b'-')
+    {
+        return false;
+    }
+    if declared_user_syms.contains(tok) {
+        return true;
+    }
+    !matches!(
+        tok,
+        // Core / Boolean / SMT-LIB2 binders
+        "and"
+            | "or"
+            | "not"
+            | "xor"
+            | "=>"
+            | "="
+            | "distinct"
+            | "ite"
+            | "let"
+            | "forall"
+            | "exists"
+            | "true"
+            | "false"
+            | "!"
+            | "as"
+            | "_"
+            | "const"
+            | "Bool"
+            // Int / Real arithmetic
+            | "+"
+            | "-"
+            | "*"
+            | "/"
+            | "div"
+            | "mod"
+            | "abs"
+            | "<"
+            | "<="
+            | ">"
+            | ">="
+            | "Int"
+            | "Real"
+            | "to_real"
+            | "to_int"
+            | "is_int"
+            // Arrays / Sequences / Strings
+            | "Array"
+            | "select"
+            | "store"
+            | "Seq"
+            | "seq.empty"
+            | "seq.unit"
+            | "seq.++"
+            | "seq.nth"
+            | "seq.len"
+            | "seq.extract"
+            | "seq.update"
+            | "String"
+            | "str.len"
+            | "str.++"
+            | "str.at"
+            | "str.substr"
+            | "str.contains"
+            | "str.indexof"
+            | "str.prefixof"
+            | "str.suffixof"
+            | "str.in_re"
+            // BitVectors (critical: prevents unrelated bitwise ops from linking COI components!)
+            | "BitVec"
+            | "int2bv"
+            | "bv2int"
+            | "bv2nat"
+            | "bvand"
+            | "bvor"
+            | "bvxor"
+            | "bvnot"
+            | "bvneg"
+            | "bvadd"
+            | "bvsub"
+            | "bvmul"
+            | "bvudiv"
+            | "bvurem"
+            | "bvsdiv"
+            | "bvsrem"
+            | "bvsmod"
+            | "bvshl"
+            | "bvlshr"
+            | "bvashr"
+            | "bvult"
+            | "bvule"
+            | "bvugt"
+            | "bvuge"
+            | "bvslt"
+            | "bvsle"
+            | "bvsgt"
+            | "bvsge"
+            | "zero_extend"
+            | "sign_extend"
+            // IEEE-754 FloatingPoint
+            | "Float64"
+            | "Float32"
+            | "FloatingPoint"
+            | "RoundingMode"
+            | "RNE"
+            | "RNA"
+            | "RTP"
+            | "RTN"
+            | "RTZ"
+            | "roundNearestTiesToEven"
+            | "to_fp"
+            | "fp.add"
+            | "fp.sub"
+            | "fp.mul"
+            | "fp.div"
+            | "fp.neg"
+            | "fp.abs"
+            | "fp.sqrt"
+            | "fp.fma"
+            | "fp.rem"
+            | "fp.min"
+            | "fp.max"
+            | "fp.roundToIntegral"
+            | "fp.to_real"
+            | "fp.to_sbv"
+            | "fp.to_ubv"
+            | "fp.lt"
+            | "fp.leq"
+            | "fp.gt"
+            | "fp.geq"
+            | "fp.eq"
+            | "fp.isNaN"
+            | "fp.isInfinite"
+            | "fp.isNormal"
+            | "fp.isSubnormal"
+            | "fp.isZero"
+            | "fp.isPositive"
+            | "fp.isNegative"
+            | "NaN"
+            | "+oo"
+            | "-oo"
+            | "+zero"
+            | "-zero"
+            // Built-in Option/Result ADT constructors/accessors
+            | "TautOptionInt"
+            | "TautResultInt"
+            | "TN_Some"
+            | "TN_None"
+            | "TN_Ok"
+            | "TN_Err"
+            | "tn_some_val"
+            | "tn_ok_val"
+            | "tn_err_val"
+            | "TautSome"
+            | "TautNone"
+            | "TautOk"
+            | "TautErr"
+            | "taut_some_val"
+            | "taut_ok_val"
+            | "taut_err_val"
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Tok<'a> {
+    LParen,
+    RParen,
+    Atom(&'a str),
+}
+
+fn tokenize_smt<'a>(s: &'a str) -> Vec<Tok<'a>> {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut out = Vec::new();
+    while i < n {
+        match bytes[i] {
+            b' ' | b'\t' | b'\n' | b'\r' => i += 1,
+            b';' => {
+                while i < n && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'(' => {
+                out.push(Tok::LParen);
+                i += 1;
+            }
+            b')' => {
+                out.push(Tok::RParen);
+                i += 1;
+            }
+            b'"' => {
+                let start = i;
+                i += 1;
+                while i < n {
+                    if bytes[i] == b'"' {
+                        if i + 1 < n && bytes[i + 1] == b'"' {
+                            i += 2;
+                        } else {
+                            i += 1;
+                            break;
+                        }
+                    } else {
+                        i += 1;
+                    }
+                }
+                out.push(Tok::Atom(&s[start..i]));
+            }
+            _ => {
+                let start = i;
+                while i < n && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'(' | b')' | b';') {
+                    i += 1;
+                }
+                out.push(Tok::Atom(&s[start..i]));
+            }
+        }
+    }
+    out
+}
+
+fn skip_sexp(toks: &[Tok<'_>], pos: usize) -> usize {
+    if pos >= toks.len() {
+        return pos;
+    }
+    match toks[pos] {
+        Tok::Atom(_) => pos + 1,
+        Tok::LParen => {
+            let mut i = pos + 1;
+            let mut depth = 1usize;
+            while i < toks.len() && depth > 0 {
+                match toks[i] {
+                    Tok::LParen => depth += 1,
+                    Tok::RParen => depth -= 1,
+                    Tok::Atom(_) => {}
+                }
+                i += 1;
+            }
+            i
+        }
+        Tok::RParen => pos + 1,
+    }
+}
+
+fn collect_free_sexp<'a>(
+    toks: &[Tok<'a>],
+    pos: usize,
+    bound: &mut Vec<&'a str>,
+    declared_user_syms: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) -> usize {
+    if pos >= toks.len() {
+        return pos;
+    }
+    match toks[pos] {
+        Tok::Atom(a) => {
+            if is_coi_symbol(a, declared_user_syms) && !bound.contains(&a) {
+                out.insert(a.to_string());
+            }
+            pos + 1
+        }
+        Tok::RParen => pos + 1,
+        Tok::LParen => {
+            if pos + 1 >= toks.len() {
+                return pos + 1;
+            }
+            if let Tok::Atom(head) = toks[pos + 1] {
+                if head == "forall" || head == "exists" {
+                    // (forall ((v1 S1) (v2 S2) ...) body)
+                    let mut i = pos + 2;
+                    let saved = bound.len();
+                    if i < toks.len() && toks[i] == Tok::LParen {
+                        i += 1;
+                        while i < toks.len() && toks[i] != Tok::RParen {
+                            if toks[i] == Tok::LParen {
+                                if let Some(Tok::Atom(v)) = toks.get(i + 1) {
+                                    bound.push(v);
+                                }
+                                i = skip_sexp(toks, i);
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        if i < toks.len() && toks[i] == Tok::RParen {
+                            i += 1;
+                        }
+                    }
+                    while i < toks.len() && toks[i] != Tok::RParen {
+                        i = collect_free_sexp(toks, i, bound, declared_user_syms, out);
+                    }
+                    bound.truncate(saved);
+                    return if i < toks.len() { i + 1 } else { i };
+                }
+                if head == "let" {
+                    // (let ((v1 e1) (v2 e2) ...) body)
+                    let mut i = pos + 2;
+                    let saved = bound.len();
+                    let mut new_vars: Vec<&'a str> = Vec::new();
+                    if i < toks.len() && toks[i] == Tok::LParen {
+                        i += 1;
+                        while i < toks.len() && toks[i] != Tok::RParen {
+                            if toks[i] == Tok::LParen {
+                                if let Some(Tok::Atom(v)) = toks.get(i + 1) {
+                                    new_vars.push(v);
+                                    let mut bi = i + 2;
+                                    while bi < toks.len() && toks[bi] != Tok::RParen {
+                                        bi = collect_free_sexp(
+                                            toks,
+                                            bi,
+                                            bound,
+                                            declared_user_syms,
+                                            out,
+                                        );
+                                    }
+                                    i = if bi < toks.len() { bi + 1 } else { bi };
+                                } else {
+                                    i = skip_sexp(toks, i);
+                                }
+                            } else {
+                                i += 1;
+                            }
+                        }
+                        if i < toks.len() && toks[i] == Tok::RParen {
+                            i += 1;
+                        }
+                    }
+                    bound.extend(new_vars);
+                    while i < toks.len() && toks[i] != Tok::RParen {
+                        i = collect_free_sexp(toks, i, bound, declared_user_syms, out);
+                    }
+                    bound.truncate(saved);
+                    return if i < toks.len() { i + 1 } else { i };
+                }
+                // Skip SMT-LIB2 indexed operator heads like `(_ extract 7 0)` / `(_ int2bv 64)`
+                // and `(fp #b0 #b... #x...)` without treating operator names as user symbols.
+                if head == "_" || head == "fp" {
+                    let mut i = pos + 2;
+                    while i < toks.len() && toks[i] != Tok::RParen {
+                        if head == "_" && i == pos + 2 {
+                            i += 1;
+                            continue;
+                        }
+                        i = collect_free_sexp(toks, i, bound, declared_user_syms, out);
+                    }
+                    return if i < toks.len() { i + 1 } else { i };
+                }
+            }
+            let mut i = pos + 1;
+            while i < toks.len() && toks[i] != Tok::RParen {
+                i = collect_free_sexp(toks, i, bound, declared_user_syms, out);
+            }
+            if i < toks.len() { i + 1 } else { i }
+        }
+    }
+}
+
+/// Collects free non-builtin SMT symbols in `expr`, ignoring quantifier/let-bound variable names.
+pub(super) fn collect_free_coi_symbols(
+    expr: &str,
+    declared_user_syms: &BTreeSet<String>,
+    out: &mut BTreeSet<String>,
+) {
+    let toks = tokenize_smt(expr);
+    let mut bound = Vec::new();
+    let mut i = 0usize;
+    while i < toks.len() {
+        i = collect_free_sexp(&toks, i, &mut bound, declared_user_syms, out);
+    }
+}
+
+fn expand_pure_fn_symbols(
+    query: &SmtQuery,
+    relevant: &mut BTreeSet<String>,
+    expanded_fns: &mut BTreeSet<String>,
+) {
+    let mut stack: Vec<String> = Vec::new();
+    for name in query.pure_fns.keys() {
+        let sym = smt_ident(name);
+        if relevant.contains(&sym) && expanded_fns.insert(name.clone()) {
+            stack.push(name.clone());
+        }
+    }
+    while let Some(cur) = stack.pop() {
+        let Some(f) = query.pure_fns.get(&cur) else {
+            continue;
+        };
+        if query.is_effectively_opaque(f) {
+            continue;
+        }
+        let mut deps = Vec::new();
+        collect_calls_in_block(&f.body, &mut deps);
+        for d in deps {
+            if query.pure_fns.contains_key(&d) {
+                relevant.insert(smt_ident(&d));
+                if expanded_fns.insert(d.clone()) {
+                    stack.push(d);
+                }
+            }
+        }
+    }
+}
+
+/// If `expr` is a top-level defining equality `(= <lhs_sym> <rhs>)` where `<lhs_sym>` is a
+/// bare non-builtin identifier that does NOT occur free in `<rhs>`, returns `Some(<lhs_sym>)`.
+/// Such an equality is a pure conservative definition: if `<lhs_sym>` occurs nowhere in any goal
+/// or any other retained premise, dropping `(= <lhs_sym> <rhs>)` is equisatisfiable (both UNSAT-
+/// sound and SAT-preserving) and prevents dead `let` bindings like `let half = count / 2` or
+/// `let v0 = C ^ k0` from dragging unrelated theories into COI!
+fn extract_non_recursive_def_lhs(
+    expr: &str,
+    declared_user_syms: &BTreeSet<String>,
+) -> Option<String> {
+    let toks = tokenize_smt(expr);
+    if toks.len() < 5
+        || toks[0] != Tok::LParen
+        || toks[1] != Tok::Atom("=")
+        || *toks.last()? != Tok::RParen
+    {
+        return None;
+    }
+    let Tok::Atom(lhs) = toks[2] else {
+        return None;
+    };
+    if !is_coi_symbol(lhs, declared_user_syms) {
+        return None;
+    }
+    // Ensure there is exactly 1 RHS S-expression covering `toks[3..toks.len()-1]`.
+    let rhs_end = skip_sexp(&toks, 3);
+    if rhs_end + 1 != toks.len() {
+        return None;
+    }
+    let mut rhs_free = BTreeSet::new();
+    let mut bound = Vec::new();
+    collect_free_sexp(&toks, 3, &mut bound, declared_user_syms, &mut rhs_free);
+    if rhs_free.contains(lhs) {
+        return None;
+    }
+    Some(lhs.to_string())
+}
+
+/// Computes the transitive Cone-of-Influence (COI) subset of `query.premises` reachable from
+/// `goals` via shared free non-builtin SMT symbols (plus transitive pure-fn callees).
+/// Always retains 0-symbol constant premises (e.g., `false`, `(= 1 2)`) so constant
+/// contradictions are never dropped, and eliminates dead pure definitions `(= dead_var rhs)`
+/// whose LHS appears nowhere in `goals` or any other premise.
+pub(super) fn cone_of_influence_premises_for_goals(
+    query: &SmtQuery,
+    goals: &[&str],
+    drop_fp: bool,
+    fp_syms: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut declared_user_syms: BTreeSet<String> = BTreeSet::new();
+    for k in query.vars.keys() {
+        declared_user_syms.insert(smt_ident(k));
+    }
+    for k in query.adt_vars.keys() {
+        declared_user_syms.insert(smt_ident(k));
+    }
+    for k in query.pure_fns.keys() {
+        declared_user_syms.insert(smt_ident(k));
+    }
+
+    let mut relevant = BTreeSet::new();
+    for g in goals {
+        collect_free_coi_symbols(g, &declared_user_syms, &mut relevant);
+    }
+    let goal_syms = relevant.clone();
+    let mut expanded_fns = BTreeSet::new();
+    expand_pure_fn_symbols(query, &mut relevant, &mut expanded_fns);
+
+    let mut cand_toks: Vec<Option<Vec<String>>> = Vec::with_capacity(query.premises.len());
+    let mut def_lhs: Vec<Option<String>> = Vec::with_capacity(query.premises.len());
+    let mut included = vec![false; query.premises.len()];
+    let mut dead_def = vec![false; query.premises.len()];
+    let mut sym_ref_count: BTreeMap<String, usize> = BTreeMap::new();
+    for s in &goal_syms {
+        *sym_ref_count.entry(s.clone()).or_insert(0) += 1;
+    }
+
+    for (i, p) in query.premises.iter().enumerate() {
+        if drop_fp && SmtQuery::smt_expr_uses_fp(p, fp_syms) {
+            cand_toks.push(None);
+            def_lhs.push(None);
+            continue;
+        }
+        let mut syms = BTreeSet::new();
+        collect_free_coi_symbols(p, &declared_user_syms, &mut syms);
+        if syms.is_empty() {
+            // Preserve 0-symbol constant premises (e.g. `false`, `(= 0 1)`).
+            included[i] = true;
+            cand_toks.push(None);
+            def_lhs.push(None);
+            continue;
+        }
+        for s in &syms {
+            *sym_ref_count.entry(s.clone()).or_insert(0) += 1;
+        }
+        def_lhs.push(extract_non_recursive_def_lhs(p, &declared_user_syms));
+        cand_toks.push(Some(syms.into_iter().collect()));
+    }
+
+    // Iteratively eliminate dead pure definitions `(= lhs rhs)` where `lhs` is referenced ONLY
+    // in that single defining equality (ref_count == 1) and nowhere in goals or other premises.
+    // Note: keep `__len__*` symbols as non-dead because `render_smtlib` adds implicit bounds on them.
+    loop {
+        let mut eliminated = false;
+        for i in 0..query.premises.len() {
+            if dead_def[i] {
+                continue;
+            }
+            let Some(ref lhs) = def_lhs[i] else {
+                continue;
+            };
+            if lhs.starts_with("__len__") {
+                continue;
+            }
+            if sym_ref_count.get(lhs).copied().unwrap_or(0) == 1 {
+                dead_def[i] = true;
+                if let Some(ref syms) = cand_toks[i] {
+                    for s in syms {
+                        if let Some(c) = sym_ref_count.get_mut(s) {
+                            *c = c.saturating_sub(1);
+                        }
+                    }
+                }
+                eliminated = true;
+            }
+        }
+        if !eliminated {
+            break;
+        }
+    }
+
+    if !relevant.is_empty() {
+        loop {
+            let mut changed = false;
+            for (i, syms_opt) in cand_toks.iter().enumerate() {
+                if included[i] || dead_def[i] {
+                    continue;
+                }
+                let Some(syms) = syms_opt else { continue };
+                if syms.iter().any(|t| relevant.contains(t)) {
+                    included[i] = true;
+                    for t in syms {
+                        relevant.insert(t.clone());
+                    }
+                    expand_pure_fn_symbols(query, &mut relevant, &mut expanded_fns);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
+    query
+        .premises
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| included[i].then(|| p.clone()))
+        .collect()
+}
+
+#[derive(Default)]
+struct LogicFeatures {
+    has_quant: bool,
+    has_adt: bool,
+    has_const_arr: bool,
+    has_seq: bool,
+    has_str: bool,
+    has_fp: bool,
+    has_real: bool,
+    has_bv: bool,
+    has_int: bool,
+    has_arr: bool,
+    has_uf: bool,
+    has_nia: bool,
+}
+
+fn is_unsigned_numeral(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn is_decimal_numeral(s: &str) -> bool {
+    let mut saw_dot = false;
+    let mut digits = 0usize;
+    for b in s.bytes() {
+        if b.is_ascii_digit() {
+            digits += 1;
+        } else if b == b'.' && !saw_dot {
+            saw_dot = true;
+        } else {
+            return false;
+        }
+    }
+    saw_dot && digits > 0
+}
+
+/// Returns `true` if the S-expression at `toks[pos]` is a numeric constant (`N`, `(- N)`, `D.D`, `(- D.D)`).
+fn is_smt_num_const(toks: &[Tok<'_>], pos: usize) -> bool {
+    match toks.get(pos) {
+        Some(Tok::Atom(a)) => is_unsigned_numeral(a) || is_decimal_numeral(a),
+        Some(Tok::LParen) => {
+            matches!(
+                (toks.get(pos + 1), toks.get(pos + 2), toks.get(pos + 3)),
+                (Some(Tok::Atom("-")), Some(Tok::Atom(a)), Some(Tok::RParen))
+                    if is_unsigned_numeral(a) || is_decimal_numeral(a)
+            )
+        }
+        _ => false,
+    }
+}
+
+/// Returns `true` if `toks[pos]` is a strictly positive integer numeral (`> 0`).
+fn is_smt_pos_int_const(toks: &[Tok<'_>], pos: usize) -> bool {
+    matches!(
+        toks.get(pos),
+        Some(Tok::Atom(a)) if is_unsigned_numeral(a) && a.bytes().any(|b| b != b'0')
+    )
+}
+
+fn scan_logic_sexp(toks: &[Tok<'_>], pos: usize, feat: &mut LogicFeatures) -> usize {
+    if pos >= toks.len() {
+        return pos;
+    }
+    match toks[pos] {
+        Tok::Atom(a) => {
+            if a.starts_with('"') || a == "String" || a.starts_with("str.") {
+                feat.has_str = true;
+            } else if a == "Seq" || a.starts_with("seq.") {
+                feat.has_seq = true;
+            } else if a == "Float64"
+                || a == "Float32"
+                || a == "FloatingPoint"
+                || a == "RoundingMode"
+                || a == "to_fp"
+                || a.starts_with("fp.")
+            {
+                feat.has_fp = true;
+            } else if a == "Real" || a == "to_real" || a == "to_int" || a == "is_int" {
+                feat.has_real = true;
+            } else if a == "BitVec"
+                || a == "int2bv"
+                || a == "bv2int"
+                || a == "bv2nat"
+                || a.starts_with("#x")
+                || a.starts_with("#b")
+                || a.starts_with("bv")
+                    && matches!(
+                        a,
+                        "bvand"
+                            | "bvor"
+                            | "bvxor"
+                            | "bvnot"
+                            | "bvneg"
+                            | "bvadd"
+                            | "bvsub"
+                            | "bvmul"
+                            | "bvudiv"
+                            | "bvurem"
+                            | "bvsdiv"
+                            | "bvsrem"
+                            | "bvsmod"
+                            | "bvshl"
+                            | "bvlshr"
+                            | "bvashr"
+                            | "bvult"
+                            | "bvule"
+                            | "bvugt"
+                            | "bvuge"
+                            | "bvslt"
+                            | "bvsle"
+                            | "bvsgt"
+                            | "bvsge"
+                    )
+            {
+                feat.has_bv = true;
+            } else if a == "Int" {
+                feat.has_int = true;
+            } else if a == "Array" {
+                feat.has_arr = true;
+            }
+            pos + 1
+        }
+        Tok::RParen => pos + 1,
+        Tok::LParen => {
+            if let Some(Tok::Atom(head)) = toks.get(pos + 1) {
+                match *head {
+                    "forall" | "exists" => feat.has_quant = true,
+                    "declare-datatypes" | "declare-datatype" => feat.has_adt = true,
+                    "declare-fun" => {
+                        // Only non-nullary `(declare-fun f (S1 ...) R)` requires UF; nullary
+                        // `(declare-fun c () S)` is just a constant declaration.
+                        if matches!(toks.get(pos + 3), Some(Tok::LParen))
+                            && !matches!(toks.get(pos + 4), Some(Tok::RParen))
+                        {
+                            feat.has_uf = true;
+                        }
+                    }
+                    "select" | "store" => feat.has_arr = true,
+                    "as" => {
+                        if matches!(toks.get(pos + 2), Some(Tok::Atom("const"))) {
+                            feat.has_const_arr = true;
+                            feat.has_arr = true;
+                        }
+                    }
+                    "*" => {
+                        let mut arg_pos = pos + 2;
+                        let mut non_const = 0usize;
+                        while arg_pos < toks.len() && toks[arg_pos] != Tok::RParen {
+                            if !is_smt_num_const(toks, arg_pos) {
+                                non_const += 1;
+                            }
+                            arg_pos = scan_logic_sexp(toks, arg_pos, feat);
+                        }
+                        if non_const >= 2 {
+                            feat.has_nia = true;
+                        }
+                        return if arg_pos < toks.len() { arg_pos + 1 } else { arg_pos };
+                    }
+                    "div" | "mod" | "rem" => {
+                        feat.has_int = true;
+                        let mut arg_pos = pos + 2;
+                        let mut arg_idx = 0usize;
+                        while arg_pos < toks.len() && toks[arg_pos] != Tok::RParen {
+                            if arg_idx == 1 && !is_smt_pos_int_const(toks, arg_pos) {
+                                feat.has_nia = true;
+                            }
+                            arg_pos = scan_logic_sexp(toks, arg_pos, feat);
+                            arg_idx += 1;
+                        }
+                        return if arg_pos < toks.len() { arg_pos + 1 } else { arg_pos };
+                    }
+                    "/" => {
+                        feat.has_real = true;
+                        let mut arg_pos = pos + 2;
+                        let mut arg_idx = 0usize;
+                        while arg_pos < toks.len() && toks[arg_pos] != Tok::RParen {
+                            if arg_idx == 1 && !is_smt_num_const(toks, arg_pos) {
+                                feat.has_nia = true;
+                            }
+                            arg_pos = scan_logic_sexp(toks, arg_pos, feat);
+                            arg_idx += 1;
+                        }
+                        return if arg_pos < toks.len() { arg_pos + 1 } else { arg_pos };
+                    }
+                    "fp" => feat.has_fp = true,
+                    "abs" => feat.has_int = true,
+                    "_" => {
+                        if matches!(
+                            toks.get(pos + 2),
+                            Some(Tok::Atom("extract" | "zero_extend" | "sign_extend"))
+                        ) {
+                            feat.has_bv = true;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut i = pos + 1;
+            while i < toks.len() && toks[i] != Tok::RParen {
+                i = scan_logic_sexp(toks, i, feat);
+            }
+            if i < toks.len() { i + 1 } else { i }
+        }
+    }
+}
+
+/// Classifies the narrowest exact SMT-LIB2 logic covering all S-expressions in `parts`
+/// (`QF_LIA`, `QF_NIA`, `QF_UFLIA`, `QF_UFNIA`, `QF_AUFLIA`, `QF_BV`, `QF_ABV`, `QF_FP`,
+/// `QF_LRA`, `QF_NRA`, or `ALL`).
+pub(super) fn classify_smt_logic(parts: &[&str]) -> &'static str {
+    let mut feat = LogicFeatures::default();
+    for part in parts {
+        let toks = tokenize_smt(part);
+        let mut i = 0usize;
+        while i < toks.len() {
+            i = scan_logic_sexp(&toks, i, &mut feat);
+        }
+    }
+    if feat.has_quant || feat.has_adt || feat.has_seq || feat.has_str || feat.has_const_arr {
+        return "ALL";
+    }
+    if feat.has_fp {
+        return if !feat.has_int && !feat.has_real && !feat.has_arr && !feat.has_uf && !feat.has_bv {
+            "QF_FP"
+        } else {
+            "ALL"
+        };
+    }
+    if feat.has_bv {
+        return if !feat.has_int && !feat.has_real && !feat.has_uf {
+            if feat.has_arr { "QF_ABV" } else { "QF_BV" }
+        } else {
+            "ALL"
+        };
+    }
+    if feat.has_real {
+        return if feat.has_int || feat.has_arr || feat.has_uf {
+            "ALL"
+        } else if feat.has_nia {
+            "QF_NRA"
+        } else {
+            "QF_LRA"
+        };
+    }
+    match (feat.has_arr, feat.has_uf, feat.has_nia) {
+        (false, false, false) => "QF_LIA",
+        (false, false, true) => "QF_NIA",
+        (false, true, false) => "QF_UFLIA",
+        (false, true, true) => "QF_UFNIA",
+        (true, _, false) => "QF_AUFLIA",
+        (true, _, true) => "ALL",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_logic_distinguishes_linear_nonlinear_array_bv_and_quant() {
+        assert_eq!(
+            classify_smt_logic(&[
+                "(declare-const x Int)\n(assert (>= x 0))\n(assert (= (* 8 x) (+ x (* (- 7) (- x)))))",
+                "(>= (div x 2) 0)"
+            ]),
+            "QF_LIA"
+        );
+        assert_eq!(
+            classify_smt_logic(&["(declare-const x Int)\n(declare-const y Int)", "(>= (* x y) 0)"]),
+            "QF_NIA"
+        );
+        assert_eq!(
+            classify_smt_logic(&["(declare-const x Int)\n(declare-const y Int)", "(= (div x y) 0)"]),
+            "QF_NIA"
+        );
+        assert_eq!(
+            classify_smt_logic(&[
+                "(declare-const a (Array Int Int))\n(declare-const i Int)",
+                "(= (select (store a i 1) i) 1)"
+            ]),
+            "QF_AUFLIA"
+        );
+        assert_eq!(
+            classify_smt_logic(&[
+                "(declare-const x (_ BitVec 64))",
+                "(= (bvand x #x00000000000000ff) (bvand x #x00000000000000ff))"
+            ]),
+            "QF_BV"
+        );
+        assert_eq!(
+            classify_smt_logic(&[
+                "(declare-const x Int)",
+                "(= (bv2int (bvand ((_ int2bv 64) x) ((_ int2bv 64) 255))) 0)"
+            ]),
+            "ALL"
+        );
+        assert_eq!(
+            classify_smt_logic(&[
+                "(declare-const x Int)\n(assert (forall ((i Int)) (>= i 0)))",
+                "(>= x 0)"
+            ]),
+            "ALL"
+        );
+    }
+
+    #[test]
+    fn coi_slices_disconnected_bitwise_premises_and_keeps_const_contradiction() {
+        let mut q = SmtQuery::new(BTreeMap::new());
+        q.declare_int("i");
+        q.declare_int("n");
+        q.declare_int("v0");
+        q.declare_int("v1");
+        q.premises.push("(>= i 0)".into());
+        q.premises.push("(< i n)".into());
+        // Unrelated bitwise premises sharing `int2bv` / `bvxor` must NOT connect to `i`/`n`!
+        q.premises.push("(= v0 (bv2int (bvxor ((_ int2bv 64) v1) #x00000000000000ff)))".into());
+        q.goal = "(and (>= i 0) (< i n))".into();
+        let sliced = cone_of_influence_premises_for_goals(&q, &[&q.goal], false, &BTreeSet::new());
+        assert_eq!(sliced.len(), 2, "unrelated bitwise premise must be sliced: {:?}", sliced);
+        assert!(!sliced.iter().any(|p| p.contains("bvxor")));
+
+        // 0-symbol constant contradiction `false` MUST be retained!
+        q.premises.push("false".into());
+        let sliced_c = cone_of_influence_premises_for_goals(&q, &[&q.goal], false, &BTreeSet::new());
+        assert!(sliced_c.iter().any(|p| p == "false"));
+    }
+
+    #[test]
+    fn coi_ignores_quantifier_bound_dummy_var_collisions() {
+        let mut q = SmtQuery::new(BTreeMap::new());
+        q.declare_int("i");
+        q.declare_int("n");
+        q.declare_int_array("arr_b");
+        q.premises.push("(>= i 0)".into());
+        q.premises.push("(< i n)".into());
+        // Uses dummy bound var `i` inside `forall`, but refers only to unrelated `arr_b`!
+        q.premises.push("(forall ((i Int)) (>= (select arr_b i) 0))".into());
+        q.goal = "(>= i 0)".into();
+        let sliced = cone_of_influence_premises_for_goals(&q, &[&q.goal], false, &BTreeSet::new());
+        assert!(
+            !sliced.iter().any(|p| p.contains("arr_b")),
+            "unrelated forall binding dummy `i` must not connect to free var `i`: {:?}",
+            sliced
+        );
+    }
+
+    #[test]
+    fn coi_preserves_user_vars_named_rem_map_or_fp() {
+        let mut q = SmtQuery::new(BTreeMap::new());
+        q.declare_int("rem");
+        q.declare_int("fp");
+        q.declare_int("n");
+        q.declare_int("unrelated");
+        q.premises.push("(= rem (- n 8))".into());
+        q.premises.push("(>= rem 7)".into());
+        q.premises.push("(= fp (+ rem 1))".into());
+        q.premises.push("(= unrelated 99)".into());
+        q.goal = "(>= fp 8)".into();
+        let sliced = cone_of_influence_premises_for_goals(&q, &[&q.goal], false, &BTreeSet::new());
+        assert_eq!(sliced.len(), 3, "user vars `rem` and `fp` must link COI: {:?}", sliced);
+        assert!(!sliced.iter().any(|p| p.contains("unrelated")));
+        assert_eq!(
+            classify_smt_logic(&[
+                "(declare-const fp Int)\n(declare-const rem Int)\n(assert (>= fp rem))",
+                "(>= fp 0)"
+            ]),
+            "QF_LIA"
+        );
+    }
+
+    #[test]
+    fn coi_prunes_dead_let_definitions_sharing_rhs_vars() {
+        let mut q = SmtQuery::new(BTreeMap::new());
+        q.declare_int("count");
+        q.declare_int("half");
+        q.declare_int("root");
+        q.premises.push("(> count 0)".into());
+        q.premises.push("(= half (div count 2))".into());
+        q.premises.push("(and (>= root 0) (< root count))".into());
+        q.goal = "(< root count)".into();
+        let sliced = cone_of_influence_premises_for_goals(&q, &[&q.goal], false, &BTreeSet::new());
+        assert!(
+            !sliced.iter().any(|p| p.contains("half")),
+            "dead definition `(= half (div count 2))` must be pruned even though `count` is live: {:?}",
+            sliced
+        );
+    }
+}

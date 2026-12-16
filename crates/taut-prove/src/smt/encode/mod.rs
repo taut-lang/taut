@@ -832,7 +832,9 @@ pub(in crate::smt) fn collect_prefixed_symbols(s: &str, prefix: &str, out: &mut 
     let needle = prefix.as_bytes();
     let mut i = 0;
     while i + needle.len() <= bytes.len() {
-        if &bytes[i..i + needle.len()] == needle {
+        let at_word_start =
+            i == 0 || !(bytes[i - 1].is_ascii_alphanumeric() || bytes[i - 1] == b'_');
+        if at_word_start && &bytes[i..i + needle.len()] == needle {
             let mut end = i + needle.len();
             while end < bytes.len()
                 && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_')
@@ -1446,8 +1448,22 @@ pub(in crate::smt) fn encode_list_get_guarded(arr_s: &str, len_s: &str, idx_s: &
     }
 }
 
+fn is_positive_smt_int_literal(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit()) && t.bytes().any(|b| b != b'0')
+}
+
 /// Encodes signed integer division truncating toward zero (matching Cranelift/LLVM `sdiv` & CTFE `/`).
+/// When `r` is a strictly positive integer literal (`> 0`), emits a direct `QF_LIA`-compatible
+/// expression using literal `(div ... r)` instead of a `let`-bound symbolic divisor.
 pub fn encode_smt_tdiv(l: &str, r: &str) -> String {
+    let rt = r.trim();
+    if is_positive_smt_int_literal(rt) {
+        return format!(
+            "(let ((__tn_da {})) (ite (>= __tn_da 0) (div __tn_da {}) (- (div (- __tn_da) {}))))",
+            l, rt, rt
+        );
+    }
     format!(
         "(let ((__tn_da {}) (__tn_db {})) (ite (>= __tn_da 0) (ite (>= __tn_db 0) (div __tn_da __tn_db) (- (div __tn_da (- __tn_db)))) (ite (>= __tn_db 0) (- (div (- __tn_da) __tn_db)) (div (- __tn_da) (- __tn_db)))))",
         l, r
@@ -1455,7 +1471,16 @@ pub fn encode_smt_tdiv(l: &str, r: &str) -> String {
 }
 
 /// Encodes signed integer remainder truncating toward zero (matching Cranelift/LLVM `srem` & CTFE `%`).
+/// When `r` is a strictly positive integer literal (`> 0`), emits a direct `QF_LIA`-compatible
+/// expression using literal `(mod ... r)`.
 pub fn encode_smt_tmod(l: &str, r: &str) -> String {
+    let rt = r.trim();
+    if is_positive_smt_int_literal(rt) {
+        return format!(
+            "(let ((__tn_ma {})) (ite (>= __tn_ma 0) (mod __tn_ma {}) (- (mod (- __tn_ma) {}))))",
+            l, rt, rt
+        );
+    }
     format!(
         "(let ((__tn_ma {}) (__tn_mb {})) (let ((__tn_ab (ite (>= __tn_mb 0) __tn_mb (- __tn_mb)))) (ite (>= __tn_ma 0) (mod __tn_ma __tn_ab) (- (mod (- __tn_ma) __tn_ab)))))",
         l, r

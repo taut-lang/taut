@@ -45,6 +45,7 @@ mod parallel_driver;
 pub(crate) mod purity_ghost;
 mod redundant_check;
 mod runtime_primitives;
+mod smt_batch;
 mod smt_bridge;
 mod state;
 mod subst;
