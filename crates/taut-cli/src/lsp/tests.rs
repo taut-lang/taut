@@ -30,7 +30,7 @@ pub record Packet {
     seq  UInt32
 }
 
-pub type Port = Int where 1 <= self && self <= 65535
+pub alias Port = Int where 1 <= self && self <= 65535
 
 pub pure fn double_port(p Port) Int
     ensures result >= 2
@@ -150,9 +150,9 @@ pub fn bad_call() Int {
 
     #[test]
     fn lsp_hover_resolves_subtype_dependent_refine_cast_return_types() {
-        let src = r#"pub type Range3to5 = Int where self >= 3 && self <= 5
-pub type Range2to6 = Int where self >= 2 && self <= 6
-pub type Range2to4 = Int where self >= 2 && self <= 4
+        let src = r#"pub alias Range3to5 = Int where self >= 3 && self <= 5
+pub alias Range2to6 = Int where self >= 2 && self <= 6
+pub alias Range2to4 = Int where self >= 2 && self <= 4
 
 pub pure fn demo(r Range3to5) Int {
     let a = refine_cast[Range2to6](r)
@@ -211,7 +211,7 @@ pub pure fn demo(r Range3to5) Int {
 
     #[test]
     fn lsp_inlay_hints_code_actions_references_rename_and_semantic_tokens() {
-        let src = r#"pub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI
+        let src = r#"pub alias Range[LO Int, HI Int] = Int where self >= LO && self <= HI
 pub record Boxed { val Int where self >= 0 }
 
 pub fn demo(r Range[3, 5], inout b Boxed) Int {
@@ -383,7 +383,7 @@ pub pure fn mlp_graph(x List[Float32], b List[Float32], n UInt32) List[Float32] 
     out
 }
 "#;
-        let bad_src = r#"pub type Pos = Int where self > 0
+        let bad_src = r#"pub alias Pos = Int where self > 0
 pub pure fn bad_pos(x Int where self >= 0) Pos {
     x
 }
@@ -458,12 +458,12 @@ pub pure fn bad_pos(x Int where self >= 0) Pos {
 
     #[test]
     fn lsp_tensor_shape_and_dtype_inlay_hints() {
-        let src = r#"pub type Positive = Int where self >= 1
+        let src = r#"pub alias Positive = Int where self >= 1
 pub record NdTensor[DType = Float32] {
     shape List[Positive]
     data  List[DType]
 }
-pub type Tensor[...Shape Int, DType = Float32] =
+pub alias Tensor[...Shape Int, DType = Float32] =
     NdTensor[DType] where len(self.shape) == len(Shape) && len(self.data) == prod(Shape)
 
 pub pure fn inspect_tensor(t Tensor[1, 1, 2, 3, 4, DType = Float16]) Int {
@@ -617,7 +617,7 @@ pub pure fn inspect_tensor(t Tensor[1, 1, 2, 3, 4, DType = Float16]) Int {
         }
 
         // 3. Undetermined (fail-closed) obligation MUST be explicitly distinguished from concrete counterexample!
-        let undet_src = r#"pub type NoZero = Float where self != 0.0
+        let undet_src = r#"pub alias NoZero = Float where self != 0.0
 pub fn nonlinear_prod(x Float, y Float) NoZero
     requires x != 0.0 && y != 0.0
 {

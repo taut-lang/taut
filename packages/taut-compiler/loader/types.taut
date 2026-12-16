@@ -129,23 +129,18 @@ pub pure fn visit_color_tag_safe(raw Int) Int
 // Nominal @distinct IDs (0 bytes runtime overhead, zero cross-domain confusion)
 // ============================================================================
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type PkgId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type ModId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type FileId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type DepEdgeId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type TopoRank = Int where self >= 0
 

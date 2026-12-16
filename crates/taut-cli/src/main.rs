@@ -194,6 +194,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --profile-proofs            Show per-function L0/L1 proof and optimization breakdown\n  \
                --profile-compile           Show compiler phase timing breakdown (load/parse/verify/total)\n  \
                --report-traps              Report residual (uneliminated) runtime trap check sites\n  \
+               --warn-redundant-checks     Emit W0451 warnings for checks already implied by `type`/`alias` `where` invariants\n  \
                --json                      Emit full verification report as JSON\n  \
                --format <text|json|sarif>  Select diagnostic output format\n  \
                --emit-proofs <dir>         Export SMT-LIB2 + minimal-TCB kernel proof bundle\n  \
@@ -431,7 +432,7 @@ fn print_usage() {
         r#"taut — Verified Systems, Web & Distributed Application Language
 
 USAGE:
-  taut check <file.taut>... [--mir-verify] [--report-traps] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--receipt-out <receipt.json>]
+  taut check <file.taut>... [--mir-verify] [--report-traps] [--warn-redundant-checks] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--receipt-out <receipt.json>]
                                                   Run L0 + L1 (Z3/cvc5) Fail-Closed verification, MIR verifier, Lean 4 export & Receipts
   taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates

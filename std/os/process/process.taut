@@ -26,7 +26,7 @@ impl CommandOutput {
 }
 
 /// Positive OS process identifier (`> 0`), nominally distinct from bare `Int`.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type ProcessId = Int where self > 0
 
 pub record Process {

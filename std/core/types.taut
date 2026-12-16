@@ -3,16 +3,16 @@
 
 import std.mem
 
-pub type NonNegative = Int where self >= 0
-pub type Positive    = Int where self >= 1
-pub type NonZero     = Int where self != 0
-pub type ByteVal     = Int where 0 <= self && self <= 255
-pub type HexNibble   = Int where 0 <= self && self <= 15
-pub type MaxBytes    = Int where self >= 64
-pub type FiniteFloat   = Float where is_finite(self)
-pub type NonNegFloat   = Float where is_finite(self) && self >= 0.0
-pub type PositiveFloat = Float where is_finite(self) && self > 0.0
-pub type UnitFloat     = Float where is_finite(self) && self >= 0.0 && self <= 1.0
+pub alias NonNegative = Int where self >= 0
+pub alias Positive    = Int where self >= 1
+pub alias NonZero     = Int where self != 0
+pub alias ByteVal     = Int where 0 <= self && self <= 255
+pub alias HexNibble   = Int where 0 <= self && self <= 15
+pub alias MaxBytes    = Int where self >= 64
+pub alias FiniteFloat   = Float where is_finite(self)
+pub alias NonNegFloat   = Float where is_finite(self) && self >= 0.0
+pub alias PositiveFloat = Float where is_finite(self) && self > 0.0
+pub alias UnitFloat     = Float where is_finite(self) && self >= 0.0 && self <= 1.0
 
 pub record SliceRange {
     pub start NonNegative

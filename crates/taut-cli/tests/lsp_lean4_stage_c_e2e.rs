@@ -113,7 +113,7 @@ pub pure fn pack_u16(x Int) Int
     x + 2
 }
 
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 
 pub record Boxed {
     val Int

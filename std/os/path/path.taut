@@ -17,7 +17,7 @@ pub pure fn is_safe_rel_path(path Text) Bool {
     true
 }
 
-pub type SafeRelPath = Text where is_safe_rel_path(self)
+pub alias SafeRelPath = Text where is_safe_rel_path(self)
 
 impl SafeRelPath {
     pub pure fn is_valid(raw Text) Bool {

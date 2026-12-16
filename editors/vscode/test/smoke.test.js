@@ -247,7 +247,7 @@ test('real `taut lsp` process handles initialize, diagnostics, hover, definition
     );
 
     const badUri = 'file:///tmp/vscode_smoke_bad.taut';
-    const badText = 'pub type Pos = Int where self > 0\npub pure fn bad(x Int where self >= 0) Pos { x }\n';
+    const badText = 'pub alias Pos = Int where self > 0\npub pure fn bad(x Int where self >= 0) Pos { x }\n';
     const badDiagP = rpc.waitFor((m) => m.method === 'textDocument/publishDiagnostics' && m.params.uri === badUri);
     rpc.send({
       jsonrpc: '2.0',

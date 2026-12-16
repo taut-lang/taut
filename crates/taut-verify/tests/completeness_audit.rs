@@ -1025,8 +1025,8 @@ pub pure fn op_lat_for(op RvOpcode) Int
     }
 }
 
-pub type Reg5 = Int where 0 <= self && self <= 31
-pub type Imm19 = Int where -262144 <= self && self <= 262143
+pub alias Reg5 = Int where 0 <= self && self <= 31
+pub alias Imm19 = Int where -262144 <= self && self <= 262143
 
 pub pure fn enc_with_enum_and_bool(is_64 Bool, imm Imm19, rd Reg5, op RvOpcode) UInt32
     ensures (((result as Int) >> 31) & 1) == (is_64 as Int)

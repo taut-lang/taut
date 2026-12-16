@@ -32,18 +32,18 @@ import std.encoding.json
 import std.ffi
 import std.mem
 
-@distinct @derive(Eq, Ord, Hash, Display, Json)
+@derive(Eq, Ord, Hash, Display, Json)
 pub type UserId = Int where self > 0
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type BlockId = Int32 where self >= -1
 
 pub const NO_BLOCK BlockId = BlockId.from(-1)
 
-@distinct @derive(Eq, Ord, Hash, Add)
+@derive(Eq, Ord, Hash, Add)
 pub type Aligned8 = Int where self >= 0 && self % 8 == 0
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type Id[T] = Int32 where self >= 0
 
 pub record ExprNode {
@@ -54,7 +54,7 @@ pub record StmtNode {
     kind Int32
 }
 
-@distinct @derive(Eq)
+@derive(Eq)
 pub type PyTypePtr = MutPtr[UInt8]
 
 @ffi.repr(C)
@@ -215,7 +215,7 @@ fn wave1_cstr_bytestr_and_layout_four_backend_parity_and_no_runtime_static_lib()
 import std.mem
 import std.verify
 
-@distinct @derive(Eq, Ord)
+@derive(Eq, Ord)
 pub type Tag = Int32 where self >= 0
 
 @ffi.repr(C)
@@ -430,11 +430,10 @@ fn def58_distinct_mod_const_field_index_call_raw_4way_parity() {
     )
     .expect("write taut.toml");
 
-    let front_src = r#"@distinct
-@derive(Eq, Ord)
+    let front_src = r#"@derive(Eq, Ord)
 pub type HeaderTypeId = Int
 
-pub type HeaderAlias = HeaderTypeId
+pub alias HeaderAlias = HeaderTypeId
 
 pub const NO_HEADER_TYPE HeaderTypeId = HeaderTypeId.new(-1)
 pub const FIRST_HEADER HeaderAlias = HeaderTypeId.new(4)

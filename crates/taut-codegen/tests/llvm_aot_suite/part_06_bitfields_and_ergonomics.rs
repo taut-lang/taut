@@ -1310,7 +1310,7 @@ pub fn leak_cap() Int {
 #[test]
 fn llvm_aot_kova_p2_aarch64_bv_encoder_and_linear_inout_self_jit_aot_parity() {
     let src = r#"
-pub type ArmReg = Int where self >= 0 && self <= 31
+pub alias ArmReg = Int where self >= 0 && self <= 31
 
 pub pure fn encode_add_aarch64(rd ArmReg, rn ArmReg, rm ArmReg) UInt32 {
     let op = 0x8b000000

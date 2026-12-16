@@ -376,7 +376,11 @@ impl SyntaxFmt {
                 b.push("}\n")
             }
             DkTypeAlias => {
-                b.push("type ")
+                if d.is_distinct {
+                    b.push("type ")
+                } else {
+                    b.push("alias ")
+                }
                 b.push(d.name)
                 b.push(" = ")
                 SyntaxFmt.fmt_type(arena, d.ret_ty, b, 0)

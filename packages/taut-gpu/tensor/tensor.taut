@@ -25,20 +25,20 @@ import taut_gpu.attr as gpu
 ///   - NVIDIA CUDA (`sm_89+`): 128-bit aligned superblocks (`Q4_0_SB8` / `Q8_0_SB8`) or `e4m3fn` FP8 Tensor Cores
 ///   - Apple Silicon Metal: 128-bit aligned `Q4_0_SB8` / `Q8_0_SB8` + `simdgroup_half8x8` batch MMA
 ///   - Google Cloud TPU: native hardware sub-byte `tensor<...xi4>` (`PJRT_Buffer_Type_S4`) + 394 TOPS INT8 MXU (`W4A8`)
-pub type Int4  = Int8
-pub type FP8   = UInt8
-pub type Q4_0  = UInt8
-pub type Q5_0  = UInt8
-pub type Q5_1  = UInt8
-pub type Q8_0  = UInt8
-pub type Q4_K  = UInt8
-pub type Q5_K  = UInt8
-pub type Q6_K  = UInt8
-pub type Q2_K  = UInt8
-pub type Q3_K  = UInt8
-pub type IQ4_XS = UInt8
+pub alias Int4  = Int8
+pub alias FP8   = UInt8
+pub alias Q4_0  = UInt8
+pub alias Q5_0  = UInt8
+pub alias Q5_1  = UInt8
+pub alias Q8_0  = UInt8
+pub alias Q4_K  = UInt8
+pub alias Q5_K  = UInt8
+pub alias Q6_K  = UInt8
+pub alias Q2_K  = UInt8
+pub alias Q3_K  = UInt8
+pub alias IQ4_XS = UInt8
 /// OCP Microscaling FP4 (32 E2M1 4-bit elements + 1 shared E8M0 exponent = 17 B / 32 weights = 0.531 B/wt).
-pub type MXFP4 = UInt8
+pub alias MXFP4 = UInt8
 
 @gpu.struct("std430")
 pub record MatMulParams {
@@ -58,7 +58,7 @@ pub record Tensor2D[DType = Float32] {
 
 /// Const-Generic Dependent-Shape Matrix Type Alias (`Matrix[R, C]` / `Matrix[R, C, DType = Float16]`):
 /// Encodes exact row/column dimensions, backing length, and element DType right in the type signature!
-pub type Matrix[R Int, C Int, DType = Float32] =
+pub alias Matrix[R Int, C Int, DType = Float32] =
 Tensor2D[DType] where self.rows == R && self.cols == C && len(self.data) == R * C
 
 /// General N-dimensional dense tensor parameterized by optional element `DType` (defaults to `Float32`).
@@ -70,18 +70,18 @@ pub record NdTensor[DType = Float32] {
 /// Variadic Dependent-Shape Tensor (`Tensor[4]`, `Tensor[4, 8]`, `Tensor[1, 1, 2, 3, 4, DType = Float16]`):
 /// Statically verifies rank (`len(self.shape) == len(Shape)`), exact element count
 /// (`len(self.data) == prod(Shape)`), and element `DType` at compile time!
-pub type Tensor[...Shape Int, DType = Float32] =
+pub alias Tensor[...Shape Int, DType = Float32] =
 NdTensor[DType] where len(self.shape) == len(Shape) && len(self.data) == prod(Shape)
 
 /// Variadic Dependent-Rank Shape descriptor (`Shape[4]`, `Shape[1, 1, 2, 3, 4]`).
-pub type Shape[...Dims Int] = List[types.Positive] where len(self) == len(Dims)
+pub alias Shape[...Dims Int] = List[types.Positive] where len(self) == len(Dims)
 
 /// 3D Batched Matrix / Sequence Tensor (`[B, M, N]`, optional `DType = Float32`).
-pub type Tensor3D[B Int, M Int, N Int, DType = Float32] =
+pub alias Tensor3D[B Int, M Int, N Int, DType = Float32] =
 NdTensor[DType] where len(self.shape) == 3 && len(self.data) == B * M * N
 
 /// 4D Multi-Head Attention Tensor (`[B, Heads, Seq, HeadDim]`, optional `DType = Float32`).
-pub type Tensor4D[B Int, H Int, S Int, D Int, DType = Float32] =
+pub alias Tensor4D[B Int, H Int, S Int, D Int, DType = Float32] =
 NdTensor[DType] where len(self.shape) == 4 && len(self.data) == B * H * S * D
 
 /// Compile-time verified 2D Matrix transpose (`[R, C]` -> `[C, R]`, preserves element count `R * C`).

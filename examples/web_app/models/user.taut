@@ -3,8 +3,8 @@ import std.core as types
 import std.encoding.serde
 import std.encoding.json
 
-pub type UserId = Int where self > 0
-pub type UserAge = Int where 0 <= self && self <= 150
+pub alias UserId = Int where self > 0
+pub alias UserAge = Int where 0 <= self && self <= 150
 
 @derive(Serialize, Deserialize, JsonSchema)
 pub record CreateUserReq {

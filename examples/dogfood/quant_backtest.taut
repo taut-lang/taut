@@ -12,10 +12,10 @@ import std.mem
 import std.verify
 import std.simd
 
-pub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI
-pub type PriceCents = Range[1, 1000000000]
-pub type QtyUnits   = Range[1, 1000000]
-pub type FeeBps     = Range[0, 500]
+pub alias Range[LO Int, HI Int] = Int where self >= LO && self <= HI
+pub alias PriceCents = Range[1, 1000000000]
+pub alias QtyUnits   = Range[1, 1000000]
+pub alias FeeBps     = Range[0, 500]
 
 /// Verified order notional & fee check (`@verify.checkfree` + `@mem.no_heap`, zero runtime checks!).
 /// Returns `1` if order notional + fee fits within `max_notional`, else `0`.

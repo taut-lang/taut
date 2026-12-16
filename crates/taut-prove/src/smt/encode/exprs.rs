@@ -883,9 +883,10 @@ pub(in crate::smt) fn encode_expr_with_mode(
                         },
                         _ => None,
                     };
-                    if distinct_name
-                        .and_then(|n| type_aliases.get(n))
-                        .is_some_and(|ta| ta.is_distinct)
+                    if let Some(dname) = distinct_name
+                        && type_aliases.get(dname).is_some_and(|ta| ta.is_distinct)
+                        && !super::adt::active_adt_registry()
+                            .is_some_and(|reg| reg.is_distinct_ctor_overridden(dname, field))
                     {
                         return encode_expr_with_float_env_and_aliases(
                             &args[0].value,

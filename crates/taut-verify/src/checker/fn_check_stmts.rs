@@ -496,6 +496,18 @@ impl CheckerCtx {
                         self.clear_var_and_field_kinds(name);
                     }
 
+                    // Resolve intrinsic nominal-type constructor BEFORE inserting `name` into `var_types`
+                    // so user-defined `impl T { fn new/from(...) }` overrides (and local variable shadows)
+                    // never inject a false `name == arg` equality into L0/SMT.
+                    let resolved_distinct_ctor = if let ExprKind::Call { callee, args } = &value.kind
+                        && let ExprKind::Field { target, field } = &callee.kind
+                        && args.len() == 1
+                    {
+                        self.resolve_distinct_ctor_target(target, field, var_types)
+                            .map(|(ta, _, _)| ta)
+                    } else {
+                        None
+                    };
                     var_types.insert(name.clone(), effective_ty.clone());
                     if *is_mut {
                         mutable_vars.insert(name.clone());
@@ -506,7 +518,15 @@ impl CheckerCtx {
 
                     // Propagate concrete RecordLit fields or copied Ident record fields into `env` & `smt_premises`!
                     bind_bytestr_let_facts(name, value, env, smt_int_vars, smt_premises);
-                    self.bind_distinct_let_facts(name, value, &effective_ty, env, smt_int_vars, smt_premises);
+                    self.bind_distinct_let_facts(
+                        name,
+                        value,
+                        &effective_ty,
+                        resolved_distinct_ctor.as_ref(),
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                    );
                     if let Some(fields_snap) = pre_reclit_fields {
                         for (fname, fty, fabs, fiv, ffin, fsk, fp_info, fexpr, safe_for_eq) in fields_snap {
                             let fkey = format!("{}.{}", name, fname);

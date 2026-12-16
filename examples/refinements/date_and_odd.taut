@@ -2,11 +2,11 @@
 // Demonstrates reusable refined aliases (`Year`, `Month`, `Amount`, `Odd`, `Even`),
 // cross-field `Date` leap-year validation, and Cranelift native JIT execution.
 
-pub type Amount = Int64 where self > 0
-pub type Odd    = Int64 where self % 2 != 0
-pub type Even   = Int64 where self % 2 == 0
-pub type Year   = Int   where 1 <= self && self <= 9999
-pub type Month  = Int   where 1 <= self && self <= 12
+pub alias Amount = Int64 where self > 0
+pub alias Odd    = Int64 where self % 2 != 0
+pub alias Even   = Int64 where self % 2 == 0
+pub alias Year   = Int   where 1 <= self && self <= 9999
+pub alias Month  = Int   where 1 <= self && self <= 12
 
 pub pure fn add_odds(a Odd, b Odd) Even {
     a + b

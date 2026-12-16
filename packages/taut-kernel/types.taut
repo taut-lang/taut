@@ -12,35 +12,35 @@ import std.math.bigint as bi
 // =========================================================================
 
 /// Nominal variable index inside Farkas linear systems (`>= 0`).
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type VarId = Int where self >= 0
 
 /// Nominal interned term handle inside EUF & De Bruijn arenas (`>= 0`).
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type TermId = Int where self >= 0
 
 /// Nominal union-find equivalence class representative (`>= 0`).
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type ClassId = Int where self >= 0
 
 /// Nominal row index inside linear/clause proof matrices (`>= 0`).
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type RowIdx = Int where self >= 0
 
 /// Nominal concrete universe level value (`>= 0`, `0 = Prop`, `1 = Type 0`, ...).
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type LevelVal = Int where self >= 0
 
 /// Nominal interned universe level node handle (`>= 0`).
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type LevelId = Int where self >= 0
 
 /// Nominal local free-variable handle in dependent type checking (`>= 0`).
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type FVarId = Int where self >= 0
 
 /// Nominal fail-closed certificate verdict tag (`0 = Rejected`, `1 = Verified`, `2 = Tampered`).
-@distinct @derive(Eq, Ord, Display)
+@derive(Eq, Ord, Display)
 pub type CertVerdict = UInt8 where self <= 2
 
 // =========================================================================

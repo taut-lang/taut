@@ -12,25 +12,25 @@ import std.text
 // 1. Nominal `@distinct` Arena IDs & `@ffi.repr(UInt8)` Tag Enums
 // =========================================================================
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type KernelIdx = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type BufferIdx = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type VarIdx = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type StmtIdx = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type ExprIdx = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type SharedIdx = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type WorkgroupDim = Int where self >= 1 && self <= 1024
 
 pub const GPU_DEFAULT_MAX_SHARED_BYTES Int = 32768

@@ -3,8 +3,8 @@
 
 use super::db::*;
 use crate::checker::{
-    CheckReport, Diagnostic, ItemCheckDelta, ProofRecord, SemanticIndex, VerificationSummary,
-    check_program_for_cli,
+    CheckConfig, CheckReport, Diagnostic, ItemCheckDelta, ProofRecord, SemanticIndex,
+    VerificationSummary, check_program_with_config,
 };
 use crate::gpu_graph::GpuGraphPlan;
 use crate::mir::VerifiedMir;
@@ -582,6 +582,13 @@ fn cli_summary_dir_name() -> String {
 /// O(1) sharded persistent disk verification cache (`.taut-cache/verify_<ver>/<hash>.json`)
 /// keyed by full structural SHA-256 hash (`program_full_hash` covering all items, fields,
 /// variadic flags, views, comptime artifacts, and metadata).
+fn apply_w0451_filter(mut report: CheckReport, warn_redundant_checks: bool) -> CheckReport {
+    if !warn_redundant_checks {
+        report.warnings.retain(|w| w.code != "W0451");
+    }
+    report
+}
+
 /// Automatically prunes stale older-version cache files/directories and writes a compact
 /// `verify_cli_summary_*` sidecar alongside the full report.
 /// Returns `(CheckReport, cache_hit)`.
@@ -589,36 +596,7 @@ pub fn check_program_cached_on_disk(
     prog: &Program,
     cache_dir: &std::path::Path,
 ) -> (CheckReport, bool) {
-    let hash = program_full_hash(prog);
-    let entry_key = format!("{}__{}", program_bucket_prefix(prog), &hash[..32]);
-    let dir_name = format!("verify_{}", VERIFY_CACHE_VERSION);
-    let entry_path = cache_dir.join(&dir_name).join(format!("{}.json", entry_key));
-    if let Ok(bytes) = std::fs::read(&entry_path) {
-        if let Ok(cached) = serde_json::from_slice::<CachedCheckReportDisk>(&bytes) {
-            taut_syntax::cache::touch_if_stale(&entry_path);
-            return (cached.into_report(), true);
-        }
-        if let Ok(cached) = serde_json::from_slice::<CheckReport>(&bytes) {
-            taut_syntax::cache::touch_if_stale(&entry_path);
-            return (cached, true);
-        }
-    }
-
-    let report = check_program_for_cli(prog);
-    if report.ok {
-        let disk_rec = CachedCheckReportDisk::from_report(&report);
-        write_sharded_json(cache_dir, "verify_v", &dir_name, &entry_key, &disk_rec);
-        let summary_dir = cli_summary_dir_name();
-        let summary_rec = CliVerifySummaryDisk::from_report(&report);
-        write_sharded_json(
-            cache_dir,
-            "verify_cli_summary_",
-            &summary_dir,
-            &entry_key,
-            &summary_rec,
-        );
-    }
-    (report, false)
+    check_program_cached_on_disk_with_warn_opts(prog, cache_dir, false, false)
 }
 
 /// Lightweight CLI summary disk cache (`.taut-cache/verify_cli_summary_<ver>/<hash>.json`)
@@ -629,21 +607,48 @@ pub fn check_program_summary_cached_on_disk(
     prog: &Program,
     cache_dir: &std::path::Path,
 ) -> (CheckReport, bool) {
+    check_program_cached_on_disk_with_warn_opts(prog, cache_dir, true, false)
+}
+
+/// Dispatches to `check_program_summary_cached_on_disk` when `summary_only == true` (omitting
+/// codegen `VerifiedHir` deserialization) or full `check_program_cached_on_disk` when `false`.
+pub fn check_program_cached_on_disk_with_opts(
+    prog: &Program,
+    cache_dir: &std::path::Path,
+    summary_only: bool,
+) -> (CheckReport, bool) {
+    check_program_cached_on_disk_with_warn_opts(prog, cache_dir, summary_only, false)
+}
+
+/// Full/summary disk-cached verification honoring `--warn-redundant-checks` (`W0451`).
+/// Cached entries retain `W0451` internally so alternating default and `--warn-redundant-checks`
+/// runs both hit the warm cache with exact warning fidelity.
+pub fn check_program_cached_on_disk_with_warn_opts(
+    prog: &Program,
+    cache_dir: &std::path::Path,
+    summary_only: bool,
+    warn_redundant_checks: bool,
+) -> (CheckReport, bool) {
     let hash = program_full_hash(prog);
     let entry_key = format!("{}__{}", program_bucket_prefix(prog), &hash[..32]);
+    let dir_name = format!("verify_{}", VERIFY_CACHE_VERSION);
     let summary_dir = cli_summary_dir_name();
-    let summary_path = cache_dir
-        .join(&summary_dir)
-        .join(format!("{}.json", entry_key));
-    if let Ok(bytes) = std::fs::read(&summary_path) {
-        if let Ok(summary_rec) = serde_json::from_slice::<CliVerifySummaryDisk>(&bytes) {
-            taut_syntax::cache::touch_if_stale(&summary_path);
-            return (summary_rec.into_report(), true);
+
+    if summary_only {
+        let summary_path = cache_dir
+            .join(&summary_dir)
+            .join(format!("{}.json", entry_key));
+        if let Ok(bytes) = std::fs::read(&summary_path) {
+            if let Ok(summary_rec) = serde_json::from_slice::<CliVerifySummaryDisk>(&bytes) {
+                taut_syntax::cache::touch_if_stale(&summary_path);
+                return (
+                    apply_w0451_filter(summary_rec.into_report(), warn_redundant_checks),
+                    true,
+                );
+            }
         }
     }
 
-    // Fallback to full disk cache if present (and backfill the compact summary sidecar).
-    let dir_name = format!("verify_{}", VERIFY_CACHE_VERSION);
     let full_path = cache_dir.join(&dir_name).join(format!("{}.json", entry_key));
     if let Ok(bytes) = std::fs::read(&full_path) {
         let full_opt = serde_json::from_slice::<CachedCheckReportDisk>(&bytes)
@@ -651,19 +656,23 @@ pub fn check_program_summary_cached_on_disk(
             .or_else(|_| serde_json::from_slice::<CheckReport>(&bytes));
         if let Ok(full_rep) = full_opt {
             taut_syntax::cache::touch_if_stale(&full_path);
-            let summary_rec = CliVerifySummaryDisk::from_report(&full_rep);
-            write_sharded_json(
-                cache_dir,
-                "verify_cli_summary_",
-                &summary_dir,
-                &entry_key,
-                &summary_rec,
-            );
-            return (full_rep, true);
+            if summary_only {
+                let summary_rec = CliVerifySummaryDisk::from_report(&full_rep);
+                write_sharded_json(
+                    cache_dir,
+                    "verify_cli_summary_",
+                    &summary_dir,
+                    &entry_key,
+                    &summary_rec,
+                );
+            }
+            return (apply_w0451_filter(full_rep, warn_redundant_checks), true);
         }
     }
 
-    let report = check_program_for_cli(prog);
+    let mut cfg = CheckConfig::for_cli();
+    cfg.warn_redundant_checks = true;
+    let report = check_program_with_config(prog, cfg);
     if report.ok {
         let disk_rec = CachedCheckReportDisk::from_report(&report);
         write_sharded_json(cache_dir, "verify_v", &dir_name, &entry_key, &disk_rec);
@@ -676,21 +685,7 @@ pub fn check_program_summary_cached_on_disk(
             &summary_rec,
         );
     }
-    (report, false)
-}
-
-/// Dispatches to `check_program_summary_cached_on_disk` when `summary_only == true` (omitting
-/// codegen `VerifiedHir` deserialization) or full `check_program_cached_on_disk` when `false`.
-pub fn check_program_cached_on_disk_with_opts(
-    prog: &Program,
-    cache_dir: &std::path::Path,
-    summary_only: bool,
-) -> (CheckReport, bool) {
-    if summary_only {
-        check_program_summary_cached_on_disk(prog, cache_dir)
-    } else {
-        check_program_cached_on_disk(prog, cache_dir)
-    }
+    (apply_w0451_filter(report, warn_redundant_checks), false)
 }
 
 /// O(1) sharded persistent disk model-checking cache (`<cache_dir>/mc_<ver>/<bucket>__<hash>.json`)

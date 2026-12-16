@@ -15,7 +15,7 @@ import std.encoding.json
 import std.encoding.wire
 import std.encoding.toml
 
-pub type Port = Int where 1 <= self && self <= 65535
+pub alias Port = Int where 1 <= self && self <= 65535
 
 @derive(Eq, Serialize, Deserialize)
 pub record Endpoint {

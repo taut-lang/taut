@@ -11,7 +11,10 @@
 
 use taut_mir::{MirInst, MirValue, eval_mir_fn, lower_program_to_ssa_mir};
 use taut_syntax::{expand_program, parse};
-use taut_verify::{TrapKind, check_program, check_program_cli_with_meta, collect_residual_traps};
+use taut_verify::{
+    CheckConfig, TrapKind, check_program, check_program_cli_with_meta, check_program_with_config,
+    collect_residual_traps,
+};
 
 fn parse_expanded(src: &str) -> taut_syntax::Program {
     let mut prog = parse(src).unwrap_or_else(|e| panic!("parse failed: {}\n{}", e, src));
@@ -245,8 +248,8 @@ pub pure fn trap_i32_neg1_to_u32() Int {
 #[test]
 fn d08_fallible_try_cast_as_q_covers_all_fixed_widths_refined_and_distinct() {
     let src = r#"
-pub type SmallByte = Int where self >= 0 && self <= 100
-@distinct pub type Port = Int where self >= 0 && self <= 65535
+pub alias SmallByte = Int where self >= 0 && self <= 100
+pub type Port = Int where self >= 0 && self <= 65535
 
 pub pure fn check_try_casts() Int {
     var score = 0
@@ -525,8 +528,8 @@ pub async fn ok_create_and_consume_after_await() Int {
 #[test]
 fn w0451_emits_warning_folds_dead_branch_and_respects_all_exemptions() {
     let warn_src = r#"
-pub type Pos = Int where self >= 0
-@distinct pub type Port = Int where self >= 0 && self <= 65535
+pub alias Pos = Int where self >= 0
+pub type Port = Int where self >= 0 && self <= 65535
 
 pub fn redundant_alias_false(x Pos) Int {
     if x < 0 {
@@ -562,7 +565,30 @@ pub fn redundant_distinct_let_raw(p Port) Int {
 }
 "#;
     let prog_warn = parse_expanded(warn_src);
-    let rep_warn = check_program(&prog_warn);
+    // Default (`warn_redundant_checks == false`): 0 W0451 warnings, while dead-branch folding stays active!
+    let rep_default = check_program(&prog_warn);
+    assert!(
+        rep_default.ok && rep_default.diagnostics.is_empty(),
+        "default check must succeed cleanly, got: {:?}",
+        rep_default.diagnostics
+    );
+    assert!(
+        rep_default.warnings.iter().all(|w| w.code != "W0451"),
+        "default check (warn_redundant_checks=false) MUST NOT emit W0451, got: {:?}",
+        rep_default.warnings
+    );
+    assert_eq!(
+        rep_default.mir.hir.const_if_conds.len(),
+        4,
+        "zero-cost MIR dead-branch folding must stay active even when W0451 is off by default"
+    );
+
+    // Opt-in (`warn_redundant_checks == true`): emits all 4 W0451 warnings!
+    let warn_cfg = CheckConfig {
+        warn_redundant_checks: true,
+        ..CheckConfig::default()
+    };
+    let rep_warn = check_program_with_config(&prog_warn, warn_cfg);
     assert!(
         rep_warn.ok && rep_warn.diagnostics.is_empty(),
         "W0451 must be a non-fatal warning (ok=true, 0 errors), got: {:?}",
@@ -626,9 +652,9 @@ pub fn redundant_distinct_let_raw(p Port) Int {
 import std.ffi
 import std.verify
 
-pub type Age = Int where self >= 0
-pub type Pos = Int where self >= 0
-@distinct pub type Port = Int where self >= 0 && self <= 65535
+pub alias Age = Int where self >= 0
+pub alias Pos = Int where self >= 0
+pub type Port = Int where self >= 0 && self <= 65535
 
 // 1. Plain `Int` + explicit `requires` precondition (business policy check!)
 pub fn requires_policy_plain(age Int) Int
@@ -696,7 +722,7 @@ fn test_fn_exempt() Unit {
     if x < 0 { assert false }
 }
 "#;
-    let rep_silent = check_program(&parse_expanded(silent_src));
+    let rep_silent = check_program_with_config(&parse_expanded(silent_src), warn_cfg);
     assert!(
         rep_silent.ok && rep_silent.diagnostics.is_empty(),
         "exemptions fixture must verify cleanly, got: {:?}",
@@ -704,29 +730,34 @@ fn test_fn_exempt() Unit {
     );
     assert!(
         rep_silent.warnings.is_empty(),
-        "ALL W0451 exemptions MUST be 100% silent, got warnings: {:?}",
+        "ALL W0451 exemptions MUST be 100% silent even with warn_redundant_checks=true, got warnings: {:?}",
         rep_silent.warnings
     );
 
-    // Verify W0451 warnings survive warm `.tautmeta` disk cache hits too!
+    // Verify W0451 warnings honor default-off AND opt-in across warm `.tautmeta` disk cache hits!
     let tmp = std::env::temp_dir().join(format!("taut_w0451_meta_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
     let fpath = tmp.join("warn_mod.taut");
     std::fs::write(&fpath, warn_src).unwrap();
     let p_disk = taut_pkg::load_program_with_imports(&fpath).expect("load warn_mod.taut");
-    let r_cold = check_program_cli_with_meta(&p_disk, true, true);
-    let r_warm = check_program_cli_with_meta(&p_disk, true, true);
-    assert!(r_cold.ok && r_warm.ok);
+    let r_def_cold = check_program_cli_with_meta(&p_disk, true, true);
+    assert!(r_def_cold.ok && r_def_cold.warnings.iter().all(|w| w.code != "W0451"));
+    let mut meta_warn_cfg = CheckConfig::for_cli_with_meta(true, true);
+    meta_warn_cfg.warn_redundant_checks = true;
+    let r_warn_warm = check_program_with_config(&p_disk, meta_warn_cfg);
+    assert!(r_warn_warm.ok);
     assert_eq!(
-        r_cold.warnings.iter().filter(|w| w.code == "W0451").count(),
-        4
-    );
-    assert_eq!(
-        r_warm.warnings.iter().filter(|w| w.code == "W0451").count(),
+        r_warn_warm.warnings.iter().filter(|w| w.code == "W0451").count(),
         4,
-        "warm .tautmeta hit must still emit all 4 W0451 warnings: {:?}",
-        r_warm.warnings
+        "warm .tautmeta hit with warn_redundant_checks=true must emit all 4 W0451 warnings: {:?}",
+        r_warn_warm.warnings
+    );
+    let r_def_warm = check_program_cli_with_meta(&p_disk, true, true);
+    assert!(
+        r_def_warm.ok && r_def_warm.warnings.iter().all(|w| w.code != "W0451"),
+        "warm .tautmeta hit with warn_redundant_checks=false must suppress W0451: {:?}",
+        r_def_warm.warnings
     );
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -778,8 +809,8 @@ pub pure fn u64_expr_try_int(u UInt64) Int {
     // Finding #3 [P1]: Inherited refinement predicates (`type AliasPos = Pos` where `Pos` is refined)
     // MUST NOT be bypassed by `as`.
     let f3_bad = r#"
-pub type Pos = Int where self > 0
-pub type AliasPos = Pos
+pub alias Pos = Int where self > 0
+pub alias AliasPos = Pos
 
 pub fn bypass_inherited_refinement(x Int) AliasPos {
     x as AliasPos
@@ -792,8 +823,8 @@ pub fn bypass_inherited_refinement(x Int) AliasPos {
     );
 
     let f3_ok = r#"
-pub type Pos = Int where self > 0
-pub type AliasPos = Pos
+pub alias Pos = Int where self > 0
+pub alias AliasPos = Pos
 
 pub pure fn checked_inherited_try_cast(x Int) Int {
     match x as? AliasPos {
@@ -931,7 +962,7 @@ pub pure fn good_neg(x Int) Int
     // Finding #15 [P1]: `(-x == 0) || p.raw() >= 0` MUST NOT be folded by W0451 `const_if_conds`
     // because `-x` can trap at `x == i64::MIN` before `p.raw() >= 0` is evaluated.
     let f15_src = r#"
-@distinct pub type Port = Int where self >= 0 && self <= 65535
+pub type Port = Int where self >= 0 && self <= 65535
 
 pub pure fn neg_trap_or_port(x Int, p Port) Int {
     if (-x == 0) || p.raw() >= 0 {
@@ -1223,9 +1254,9 @@ pub async fn mir_unbound_ssa_temp_await() Int {
 #[test]
 fn r3_final_7_soundness_p1_regressions() {
     // R3-1: >16-hop alias chain MUST fail closed instead of silently dropping inherited predicates.
-    let mut deep_src = String::from("pub type A0 = Int where self > 0\n");
+    let mut deep_src = String::from("pub alias A0 = Int where self > 0\n");
     for i in 1..=18 {
-        deep_src.push_str(&format!("pub type A{} = A{}\n", i, i - 1));
+        deep_src.push_str(&format!("pub alias A{} = A{}\n", i, i - 1));
     }
     deep_src.push_str("pub fn deep_bypass(x Int) A18 { x as A18 }\n");
     let rep_deep = check_program(&parse_expanded(&deep_src));

@@ -9,8 +9,8 @@ use taut_syntax::parse;
 #[test]
 fn llvm_aot_core_records_async_syscalls_and_interfaces_zero_leaks() {
     let src = r#"
-pub type Year  = Int where 1 <= self && self <= 9999
-pub type Month = Int where 1 <= self && self <= 12
+pub alias Year  = Int where 1 <= self && self <= 9999
+pub alias Month = Int where 1 <= self && self <= 12
 
 pub pure fn is_leap_year(y Int) Bool {
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
@@ -144,7 +144,7 @@ pub fn main() Int {
 #[test]
 fn llvm_aot_p0_expressiveness_zero_leaks() {
     let src = r#"
-pub type NonNegative = Int where self >= 0
+pub alias NonNegative = Int where self >= 0
 
 pub trait Display {
 pure fn display(self) Text
@@ -763,7 +763,7 @@ fn llvm_aot_advanced_verification_unchecked_indexing_ghost_erasure_and_zero_leak
 #[test]
 fn llvm_aot_checked_overflow_flat_lists_mir_moves_and_xcompile_zero_leaks() {
     let prog = parse(r#"
-pub type Small = Int where self >= 0 && self <= 1000
+pub alias Small = Int where self >= 0 && self <= 1000
 
 pub pure fn safe_add(a Small, b Small) Int {
     a + b

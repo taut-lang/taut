@@ -157,8 +157,9 @@ fn test_compat_liskov_widening_and_breaking_negative_controls() {
 fn test_ast_extractor_on_taut_source_and_cli_parsing() {
     let src = "import std.core as core\n"
         ++ "pub const MAX_SZ Int = 64\n"
-        ++ "@distinct @derive(Ord, Eq)\n"
+        ++ "@derive(Ord, Eq)\n"
         ++ "pub type Slot = Int where self >= 0\n"
+        ++ "pub alias Pct = Int where 0 <= self && self <= 100\n"
         ++ "pub record Item {\n"
         ++ "    pub id Slot\n"
         ++ "    secret Int\n"
@@ -180,7 +181,7 @@ fn test_ast_extractor_on_taut_source_and_cli_parsing() {
         Ok(es) => api_sort_entries_by_line(es)
         Err(_) => []
     }
-    testing.assert_eq(entries.len(), 5, "5 extracted symbols")
+    testing.assert_eq(entries.len(), 6, "6 extracted symbols")
     testing.assert_eq_text(entries[0].canonical_line, "pkg std.sample, const MAX_SZ Int", "const")
     testing.assert_eq_text(
         entries[1].canonical_line,
@@ -198,6 +199,11 @@ fn test_ast_extractor_on_taut_source_and_cli_parsing() {
         "method"
     )
     testing.assert_eq_text(entries[4].canonical_line, "pkg std.sample, record Item { pub id Slot }", "record")
+    testing.assert_eq_text(
+        entries[5].canonical_line,
+        "pkg std.sample, type Pct = Int where 0 <= self && self <= 100",
+        "alias"
+    )
 
     let cli = ApiCli.new()
     match cli.parse_config(["check", "--std", "std", "--api-dir", "api", "--require-next", "--json"]) {

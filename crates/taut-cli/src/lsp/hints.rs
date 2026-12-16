@@ -730,6 +730,26 @@ impl LspServer {
                         push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, (i - start) as u32, 7, 0);
                     } else if taut_syntax::lang_inventory::GHOST_KEYWORDS.contains(&word) {
                         push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, word.len() as u32, 0, 4);
+                    } else if word == "alias" {
+                        let rest = line[i..].trim_start();
+                        let rb = rest.as_bytes();
+                        let is_alias_decl = !rb.is_empty()
+                            && (rb[0].is_ascii_alphabetic() || rb[0] == b'_')
+                            && {
+                                let mut k = 1usize;
+                                while k < rb.len()
+                                    && (rb[k].is_ascii_alphanumeric() || rb[k] == b'_')
+                                {
+                                    k += 1;
+                                }
+                                let after = rest[k..].trim_start();
+                                after.starts_with('=') || after.starts_with('[')
+                            };
+                        if is_alias_decl {
+                            push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, word.len() as u32, 0, 0);
+                        } else if i < bytes.len() && (bytes[i] == b'(' || bytes[i] == b'[') {
+                            push_sem_tok(&mut data, &mut prev_line, &mut prev_col, l_idx as u32, start_u16, word.len() as u32, 2, 0);
+                        }
                     } else if taut_syntax::lang_inventory::CORE_KEYWORDS.contains(&word)
                         || taut_syntax::lang_inventory::CONTEXTUAL_KEYWORDS.contains(&word)
                     {

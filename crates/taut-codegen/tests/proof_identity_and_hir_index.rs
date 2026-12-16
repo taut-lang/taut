@@ -223,9 +223,9 @@ pub fn mixed_macro(xs List[Int], i Int, j Int) Int
 #[test]
 fn generic_instantiation_proofs_are_isolated_per_concrete_type_arg() {
     let src = r#"
-type Small = Int where self >= 0 && self <= 10
-type Big = Int where self >= 0 && self <= 100
-type Tiny = Int where self >= 0 && self <= 5
+alias Small = Int where self >= 0 && self <= 10
+alias Big = Int where self >= 0 && self <= 100
+alias Tiny = Int where self >= 0 && self <= 5
 
 pub fn narrow[T](x Small) Result[T, Text] {
     x as? T
@@ -668,7 +668,7 @@ pub fn main() {
 #[test]
 fn hir_text_cmp_nodes_populate_reanchor_and_drive_backends() {
     let src = r#"
-type FileName = Text
+alias FileName = Text
 
 record Entry {
     key FileName
@@ -765,7 +765,6 @@ pub fn run_text_cmp() Int {
 #[test]
 fn hir_distinct_raw_nodes_populate_reanchor_and_erase_across_backends() {
     let src = r#"
-@distinct
 @derive(Eq, Ord)
 pub type HeaderTypeId = Int
 
@@ -1047,7 +1046,7 @@ pub fn main() Int {
 #[test]
 fn hir_single_source_overloads_methods_and_ops_populate_and_reanchor() {
     let src = r#"
-@distinct @derive(Eq, Ord)
+@derive(Eq, Ord)
 pub type Offset = Int
 
 impl Offset {

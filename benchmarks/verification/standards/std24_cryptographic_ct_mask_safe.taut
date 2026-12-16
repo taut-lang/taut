@@ -2,8 +2,8 @@
 // Provenance: Clean-room MIT Taut port of constant-time branchless select & 32-bit word packing (HACL*/BearSSL idioms).
 // License: MIT
 
-pub type U8 = Int where 0 <= self && self <= 255
-pub type CtMask = Int where self == 0 || self == 255
+pub alias U8 = Int where 0 <= self && self <= 255
+pub alias CtMask = Int where self == 0 || self == 255
 
 // Branchless constant-time byte select: mask == 255 -> a, mask == 0 -> b (no secret-dependent branch!).
 pub pure fn ct_select_u8(mask CtMask, a U8, b U8) U8

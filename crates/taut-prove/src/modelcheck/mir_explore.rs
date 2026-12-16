@@ -754,7 +754,7 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
     let mut plain_aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
     for item in &program.items {
         if let Item::TypeAlias(ta) = item
-            && !ta.is_distinct && !ta.attrs.iter().any(|a| a.name == "distinct") && ta.type_params.is_empty()
+            && !ta.is_distinct && ta.type_params.is_empty()
         {
             plain_aliases.insert(ta.name.clone(), ta.base.clone());
         }

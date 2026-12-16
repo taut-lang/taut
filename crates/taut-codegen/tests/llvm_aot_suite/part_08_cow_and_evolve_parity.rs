@@ -669,7 +669,7 @@ pub pure fn compute() Int {
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(k Int, p Option[RR]) Int {
@@ -889,7 +889,7 @@ fn evolve_round12_jit_aot_verifier_parity_for_tuple_match_if_none_let_tuple_ret_
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(p Option[RR]) Int {
@@ -910,7 +910,7 @@ pub pure fn compute() Int { pick(None) }
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn compute() Int {
@@ -931,7 +931,7 @@ pub pure fn compute() Int {
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(p Option[RR]) Int {

@@ -248,6 +248,29 @@ pure fn ext_find_kw_in_decl(tokens List[syntax.Token], decl_start Int, kw syntax
     -1
 }
 
+pure fn ext_find_ident_in_decl(tokens List[syntax.Token], decl_start Int, word Text) Int {
+    let n = tokens.len()
+    var ti = ext_tok_at_or_after(tokens, decl_start)
+    var pdep = 0
+    var bdep = 0
+    while ti < n {
+        let tk = tokens[ti]
+        if tk.is_kind(syntax.TokKind.LParen) {
+            pdep = api_step_inc(pdep)
+        } else if tk.is_kind(syntax.TokKind.RParen) {
+            pdep = api_step_dec(pdep)
+        } else if tk.is_kind(syntax.TokKind.LBracket) {
+            bdep = api_step_inc(bdep)
+        } else if tk.is_kind(syntax.TokKind.RBracket) {
+            bdep = api_step_dec(bdep)
+        } else if pdep == 0 && bdep == 0 && tk.is_kind(syntax.TokKind.Ident) && tk.text == word {
+            return ti
+        }
+        ti = api_step_inc(ti)
+    }
+    -1
+}
+
 pure fn ext_find_matching_rparen_tok(tokens List[syntax.Token], open_ti Int) Int {
     let n = tokens.len()
     if open_ti < 0 || open_ti >= n || !tokens[open_ti].is_kind(syntax.TokKind.LParen) {

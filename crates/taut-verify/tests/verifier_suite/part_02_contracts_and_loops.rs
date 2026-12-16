@@ -53,8 +53,8 @@ pub record BadGpuStruct {
         // 2. `is_finite(x)` / `FiniteFloat` NaN-freedom positive & negative
         let flt_ok = parse(
             r#"
-pub type FiniteFloat = Float where is_finite(self)
-pub type NonNegFloat = Float where is_finite(self) && self >= 0.0
+pub alias FiniteFloat = Float where is_finite(self)
+pub alias NonNegFloat = Float where is_finite(self) && self >= 0.0
 
 pub pure fn flex_share(total NonNegFloat, n FiniteFloat where self >= 1.0) FiniteFloat {
     let half = total * 0.5
@@ -127,8 +127,8 @@ pub fn bad_aliased_graph(a List[Float32]) List[Float32] {
     fn verifies_h3_const_generic_matrix_auto_accumulator_invariants_and_disk_cache() {
         // 1. Auto-synthesized accumulator loop invariant (NO manual `invariant` clause!)
         let src = r#"
-pub type Positive = Int where self >= 1
-pub type Percentage = Int where 0 <= self && self <= 100
+pub alias Positive = Int where self >= 1
+pub alias Percentage = Int where 0 <= self && self <= 100
 
 pub record Tensor2D {
     rows Positive
@@ -136,7 +136,7 @@ pub record Tensor2D {
     data List[Float32]
 }
 
-pub type Matrix[R Int, C Int] = Tensor2D where self.rows == R && self.cols == C && len(self.data) == R * C
+pub alias Matrix[R Int, C Int] = Tensor2D where self.rows == R && self.cols == C && len(self.data) == R * C
 
 pub pure fn average_no_manual_inv(scores List[Percentage]) Percentage
     requires len(scores) >= 1 && len(scores) <= 10000
@@ -194,8 +194,8 @@ pub pure fn ok_matrix_call(a Matrix[2, 3], b Matrix[3, 2]) Int {
     #[test]
     fn verifies_i4_interprocedural_summary_inference_and_chained_matrix_matmul() {
         let src = r#"
-pub type Pct = Int where 0 <= self && self <= 100
-pub type Pos = Int where self >= 1
+pub alias Pct = Int where 0 <= self && self <= 100
+pub alias Pos = Int where self >= 1
 
 // ZERO manual `ensures` clause — I4 infers `[0..=100]` automatically from branch intervals!
 pure fn clamp_pct(x Int) Int {
@@ -220,7 +220,7 @@ pub record Tensor2D {
     cols Pos
     data List[Float32]
 }
-pub type Matrix[R Int, C Int] = Tensor2D where self.rows == R && self.cols == C && len(self.data) == R * C
+pub alias Matrix[R Int, C Int] = Tensor2D where self.rows == R && self.cols == C && len(self.data) == R * C
 
 pub pure fn matmul_stub(a Tensor2D, b Tensor2D) Tensor2D
     requires a.cols == b.rows
@@ -272,24 +272,24 @@ pub pure fn chained_mlp_dims(a Matrix[2, 3], b Matrix[3, 4], c Matrix[4, 2]) Int
     #[test]
     fn verifies_keyword_optional_dtype_and_variadic_tensor_shapes() {
         let base = r#"
-pub type Positive = Int where self >= 1
+pub alias Positive = Int where self >= 1
 pub record Tensor2D[DType = Float32] {
     rows Positive
     cols Positive
     data List[DType]
 }
-pub type Matrix[R Int, C Int, DType = Float32] =
+pub alias Matrix[R Int, C Int, DType = Float32] =
     Tensor2D[DType] where self.rows == R && self.cols == C && len(self.data) == R * C
 
 pub record NdTensor[DType = Float32] {
     shape List[Positive]
     data  List[DType]
 }
-pub type Tensor[...Shape Int, DType = Float32] =
+pub alias Tensor[...Shape Int, DType = Float32] =
     NdTensor[DType] where len(self.shape) == len(Shape) && len(self.data) == prod(Shape)
 
-pub type LastDim[...Shape Int] = Int where self == Shape[-1]
-pub type BatchProd[...Shape Int] = Int where self == init_prod(Shape)
+pub alias LastDim[...Shape Int] = Int where self == Shape[-1]
+pub alias BatchProd[...Shape Int] = Int where self == init_prod(Shape)
 
 pub pure fn check_neg_axis() (LastDim[2, 16, 64], BatchProd[2, 16, 64]) {
     (64, 32)
@@ -359,8 +359,8 @@ pub pure fn accept_fp16_pos_and_named(a Matrix[4, 8, Float16], b Matrix[4, 8, DT
     #[test]
     fn verifies_mutable_stack_promotion_and_float_field_refinement() {
         let src = r#"
-pub type SafeScale = Float where self >= 1.0 && self <= 1000000.0
-pub type PosFloat  = Float where self > 0.0
+pub alias SafeScale = Float where self >= 1.0 && self <= 1000000.0
+pub alias PosFloat  = Float where self > 0.0
 
 pub record Vec3 {
     x Int
@@ -411,7 +411,7 @@ pub pure fn scaler_step(s Scaler) PosFloat {
     #[test]
     fn lerp_unit_emits_no_redundant_to_real_on_real_vars() {
         let src = r#"
-pub type UnitFloat = Float where self >= 0.0 && self <= 1.0
+pub alias UnitFloat = Float where self >= 0.0 && self <= 1.0
 
 pub pure fn lerp_unit(a UnitFloat, b UnitFloat, t UnitFloat) UnitFloat {
     (1.0 - t) * a + t * b
@@ -476,7 +476,7 @@ pub pure fn lerp_unit(a UnitFloat, b UnitFloat, t UnitFloat) UnitFloat {
     #[test]
     fn grid_2d_index_proof_omits_unrelated_forall_quantifier() {
         let src = r#"
-pub type PosInt = Int where self > 0
+pub alias PosInt = Int where self > 0
 
 pub pure fn grid_read_and_div(
     grid List[PosInt],
@@ -522,7 +522,7 @@ pub pure fn grid_read_and_div(
         }
         // Also verify SMT COI omits unrelated `(forall ...)` when Z3 IS invoked (non-L0 quadratic offset):
         let src_smt = r#"
-pub type PosInt = Int where self > 0
+pub alias PosInt = Int where self > 0
 pub pure fn grid_read_smt(grid List[PosInt], w Int, h Int, y Int, x Int) Int
     requires 1 <= w && w <= 1024
     requires 1 <= h && h <= 1024
@@ -557,9 +557,9 @@ pub pure fn grid_read_smt(grid List[PosInt], w Int, h Int, y Int, x Int) Int
         // 1. Finite IEEE-754 Float64 identity `x + 0.0 == x`, pure `fid(x) == x`, and bounded `inc(x) > x`
         //    must all verify cleanly under true IEEE-754 `Float64` / `Float32` semantics!
         let src_ok = r#"
-pub type FiniteFloat = Float where is_finite(self)
-pub type SmallFloat  = Float where -1000000.0 <= self && self <= 1000000.0
-pub type SmallF32    = Float32 where -1000.0 <= self && self <= 1000.0
+pub alias FiniteFloat = Float where is_finite(self)
+pub alias SmallFloat  = Float where -1000000.0 <= self && self <= 1000000.0
+pub alias SmallF32    = Float32 where -1000.0 <= self && self <= 1000.0
 
 pub pure fn identity(x FiniteFloat) Float
     ensures result == x
@@ -625,7 +625,7 @@ pub pure fn inc32_bounded_ok(x SmallF32) Float32
         // 2. SOUNDNESS: Unbounded `inc(x) > x` (even with `is_finite(x)`!) MUST be rejected with V1004
         //    because IEEE-754 Float64 rounds `9007199254740992.0 + 1.0 == 9007199254740992.0`!
         let src_unsound_inc = r#"
-pub type FiniteFloat = Float where is_finite(self)
+pub alias FiniteFloat = Float where is_finite(self)
 pub pure fn inc(x Float) Float { x + 1.0 }
 
 pub pure fn bad_inc_cross_fn(x FiniteFloat) Float
@@ -779,8 +779,8 @@ pub pure fn tensor_fill_and_discard(n Int where self >= 1, factor Float) Int
         // 1. P1-1: Float refinement `NoZero` MUST fail-closed (never silently pass on Z3 unknown)
         //    and non-convex `self != 0.0` on `[-1.0, 1.0]` must also be rejected.
         let nozero_src = r#"
-pub type NoZero = Float where self != 0.0
-pub type UnitSym = Float where -1.0 <= self && self <= 1.0
+pub alias NoZero = Float where self != 0.0
+pub alias UnitSym = Float where -1.0 <= self && self <= 1.0
 
 pub fn bad_mul(x Float, y Float) NoZero {
     x * y
@@ -808,7 +808,7 @@ pub fn bad_sym(x UnitSym) NoZero {
         // 2. P1-2: Intermediate overflow `(x * y) * 0.0` on `[1.0, 1e308]` can produce `Inf * 0.0 = NaN`
         //    so `ensures result == 0.0` MUST be rejected! Whereas safe `[1.0, 1000.0]` MUST pass.
         let overflow_bad = r#"
-pub type HugePos = Float where self >= 1.0 && self <= 1e308
+pub alias HugePos = Float where self >= 1.0 && self <= 1e308
 
 pub fn mul_overflow_zero(x HugePos, y HugePos) Float
     ensures result == 0.0
@@ -828,7 +828,7 @@ pub fn mul_overflow_zero(x HugePos, y HugePos) Float
         );
 
         let safe_mul_zero = r#"
-pub type SmallPos = Float where self >= 1.0 && self <= 1000.0
+pub alias SmallPos = Float where self >= 1.0 && self <= 1000.0
 
 pub fn mul_safe_zero(x SmallPos, y SmallPos) Float
     ensures result == 0.0
@@ -958,7 +958,7 @@ pub fn check_zero32() Bool
     fn round8_float_l0_and_cast_soundness() {
         // 1. P1-1: L0 must NEVER treat `Fin * Fin` as finite (overflows at `1e308 * 1e308 = +Inf`)!
         let fin_mul = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub fn prod(x Fin, y Fin) Fin {
     x * y
@@ -973,7 +973,7 @@ pub fn prod(x Fin, y Fin) Fin {
 
         // 2. P1-2: Negating `!(x < 0.0)` must NOT drop the `NaN` branch!
         let nan_else_bad = r#"
-pub type NonNeg = Float where self >= 0.0
+pub alias NonNeg = Float where self >= 0.0
 
 pub fn bad_clamp(x Float) NonNeg {
     if x < 0.0 { 0.0 } else { x }
@@ -993,8 +993,8 @@ pub fn bad_clamp_ensures(x Float) Float
         );
 
         let finite_else_ok = r#"
-pub type Fin = Float where is_finite(self)
-pub type NonNeg = Float where is_finite(self) && self >= 0.0
+pub alias Fin = Float where is_finite(self)
+pub alias NonNeg = Float where is_finite(self) && self >= 0.0
 
 pub fn ok_clamp(x Fin) NonNeg {
     if x < 0.0 { 0.0 } else { x }
@@ -1009,7 +1009,7 @@ pub fn ok_clamp(x Fin) NonNeg {
 
         // 3. P1-3: Block-local `let x = y` inside `if` must NOT inherit outer `x`'s finiteness!
         let shadow_bad = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub fn bad_shadow(x Fin, y Float) Fin {
     if true {
@@ -1094,7 +1094,7 @@ pub fn ok_sub_f32() Float32
         // 1. P1-1: L0 must NOT use Float64 intervals to prove Float32 arithmetic!
         //    (a) 1e20_f32 * 1e20_f32 overflows to +Inf in Float32 (even though finite in Float64).
         let f32_mul_ovf = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub fn bad_f32_mul_ovf(x Float32, y Float32) Fin
     requires x >= 0.0 && x <= 1.0e20 && y >= 0.0 && y <= 1.0e20
@@ -1111,7 +1111,7 @@ pub fn bad_f32_mul_ovf(x Float32, y Float32) Fin
 
         //    (b) 16777216.0_f32 + 1.0_f32 == 16777216.0_f32 (NOT 16777217.0 in Float64)!
         let f32_add_round = r#"
-pub type Eq16777217 = Float where self == 16777217.0
+pub alias Eq16777217 = Float where self == 16777217.0
 
 pub fn bad_f32_add_var(x Float32, y Float32) Eq16777217
     requires x == 16777216.0 && y == 1.0
@@ -1154,7 +1154,7 @@ pub fn ok_f32_add_lit() Float
 
         //    Positive control: bounded Float32 arithmetic within f32 range still proves finite!
         let f32_safe = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub fn ok_f32_mul(x Float32, y Float32) Fin
     requires x >= 0.0 && x <= 1000.0 && y >= 0.0 && y <= 1000.0
@@ -1194,7 +1194,7 @@ pub fn bad_else_ge(x Float, y Float) Float {
         );
 
         let finite_rel_ok = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub fn need_ge_f(x Fin, y Fin) Float
     requires x >= y
@@ -1219,7 +1219,7 @@ pub fn ok_else_ge(x Fin, y Fin) Float {
 
         // 3. P1-3: `is_finite(x as Scalar)` where `type Scalar = Float` MUST NOT encode as `true`!
         let alias_is_finite_bad = r#"
-pub type Scalar = Float
+pub alias Scalar = Float
 
 pub fn bad_alias_is_finite(x Float) Bool
     ensures result == true
@@ -1235,8 +1235,8 @@ pub fn bad_alias_is_finite(x Float) Bool
         );
 
         let alias_is_finite_ok = r#"
-pub type Scalar = Float
-pub type Fin = Float where is_finite(self)
+pub alias Scalar = Float
+pub alias Fin = Float where is_finite(self)
 
 pub fn ok_alias_is_finite(x Fin) Bool
     ensures result == true
@@ -1253,7 +1253,7 @@ pub fn ok_alias_is_finite(x Fin) Bool
 
         // 4. P1-4: Integer `Block` expressions (standalone and in `else`) MUST respect inner `let` shadowing!
         let int_block_shadow_bad = r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 
 pub fn bad_int_block(x Pos, y Int) Pos {
     let r Pos = {
@@ -1281,7 +1281,7 @@ pub fn bad_int_else_block(cond Bool, x Pos, y Int) Pos {
 
         // 5. P1-5: Shadowing a record variable `let p = other` MUST invalidate old `p.v` facts!
         let rec_shadow_bad = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub record BoxF {
     v Float
@@ -1313,7 +1313,7 @@ pub fn bad_rec_shadow_body(p BoxF, other BoxF) Fin
         );
 
         let rec_shadow_ok = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub record BoxF {
     v Float
@@ -1423,7 +1423,7 @@ pub fn bad_param_shadow(x Int) Int
 
         // 3. P1-4: Float32 comparison `x <= 16777219.0` rounds RHS to `16777220.0_f32` at runtime!
         let f32_cmp_bad = r#"
-pub type Le16777219 = Float where self <= 16777219.0
+pub alias Le16777219 = Float where self <= 16777219.0
 
 pub fn bad_f32_cmp(x Float32) Le16777219 {
     if x <= 16777219.0 {
@@ -1441,7 +1441,7 @@ pub fn bad_f32_cmp(x Float32) Le16777219 {
         );
 
         let f32_cmp_ok = r#"
-pub type Le16777220 = Float where self <= 16777220.0
+pub alias Le16777220 = Float where self <= 16777220.0
 
 pub fn ok_f32_cmp(x Float32) Le16777220 {
     if x <= 16777219.0 {
@@ -1460,7 +1460,7 @@ pub fn ok_f32_cmp(x Float32) Le16777220 {
 
         // 4. P1-5: Tuple & VariantMulti pattern bindings must NOT inherit outer `Pos` constraint!
         let tuple_match_bad = r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 
 pub enum PairE {
     Pair(Int, Int),
@@ -1487,7 +1487,7 @@ pub fn bad_variant_multi_match(x Pos, e PairE) Pos {
 
         // 5. P1-6: Global `const RATE Float = 1.0` must NOT override parameter or local `RATE`!
         let const_shadow_bad = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 const RATE Float = 1.0
 
@@ -1508,7 +1508,7 @@ pub fn bad_let_const_shadow(y Float) Fin {
         );
 
         let const_unshadowed_ok = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 const RATE Float = 1.0
 
@@ -1525,7 +1525,7 @@ pub fn ok_global_const() Fin {
 
         // 6. P1-7: Scalar (`x = y`) and field (`p.v = y`) assignments must clear old float facts!
         let assign_float_bad = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub record BoxF {
     v Float
@@ -1594,7 +1594,7 @@ pub fn bad_sh_param(x Int, __sh_x_0 Int) Int
         assert!(!r1b.ok, "expected `__sh_x_0` param collision to fail, got PASS");
 
         let bad_result_param = r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 
 pub fn bad_param_result(result Pos, y Int) Int
     ensures result > 0
@@ -1606,7 +1606,7 @@ pub fn bad_param_result(result Pos, y Int) Int
         assert!(!r1c.ok, "expected param named `result` NOT to satisfy `ensures result > 0` for y, got PASS");
 
         let bad_val_param = r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 
 pub fn bad_param_val(__val Pos, y Int) Pos {
     y
@@ -1617,7 +1617,7 @@ pub fn bad_param_val(__val Pos, y Int) Pos {
 
         // 2. P1-2: Outer variable mutations inside `if`, `match`, `for`, `{ ... }` MUST update post-branch state!
         let bad_if_assign = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub fn bad_if_branch_assign(b Bool, y Float) Fin {
     var x = 1.0
@@ -1652,7 +1652,7 @@ pub fn bad_match_assign(k Int, y Float) Fin {
         );
 
         let ok_if_assign = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub fn ok_if_branch_assign(b Bool) Fin {
     var x = 1.0
@@ -1667,7 +1667,7 @@ pub fn ok_if_branch_assign(b Bool) Fin {
 
         // 3. P1-3: `inout` calls (direct fn AND `inout self` method) MUST clear `finite_floats` & stale premises!
         let bad_inout_finite = r#"
-pub type Fin = Float where is_finite(self)
+pub alias Fin = Float where is_finite(self)
 
 pub fn replace(inout x Float, y Float) {
     x = y

@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port of VerifyThis / Kadane max-subarray specification.
 // License: MIT
 
-pub type BoundedVal = Int where -10000 <= self && self <= 10000
+pub alias BoundedVal = Int where -10000 <= self && self <= 10000
 
 pub pure fn kadane_max_subarray(xs List[BoundedVal]) Int
     requires len(xs) <= 10000

@@ -1328,7 +1328,7 @@ pub fn check_chain() Int
     fs::write(
         &trap_cast_src,
         r#"
-type SmallByte = Int where self >= 0 && self <= 255
+alias SmallByte = Int where self >= 0 && self <= 255
 
 record Span {
     ptr SmallByte

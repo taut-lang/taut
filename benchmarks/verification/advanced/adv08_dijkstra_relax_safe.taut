@@ -2,8 +2,8 @@
 // Provenance: Clean-room MIT Taut port of Dijkstra shortest-path triangle-inequality relaxation.
 // License: MIT
 
-pub type Dist = Int where 0 <= self && self <= 1000000000
-pub type Weight = Int where 0 <= self && self <= 1000000
+pub alias Dist = Int where 0 <= self && self <= 1000000000
+pub alias Weight = Int where 0 <= self && self <= 1000000
 
 pub pure fn dijkstra_relax_edge(du Dist, dv Dist, w Weight) Dist
     ensures result <= dv

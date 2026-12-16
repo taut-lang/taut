@@ -136,7 +136,7 @@ impl LspCli {
 
         // 6. Full framed LSP session replay
         let sample_uri = "file:///virtual/demo.taut"
-        let sample_src = "@distinct\npub type Score = Int where self >= 0\n\n@verify.pin(\"proofs/Demo.lean#thm_inc\")\npub pure fn inc_score(x Int) Int\n    requires x >= 0\n    ensures result == x + 1\n{\n    x + 1\n}\n\npub fn main() Int {\n    inc_score(41)\n}\n"
+        let sample_src = "pub type Score = Int where self >= 0\n\n@verify.pin(\"proofs/Demo.lean#thm_inc\")\npub pure fn inc_score(x Int) Int\n    requires x >= 0\n    ensures result == x + 1\n{\n    x + 1\n}\n\npub fn main() Int {\n    inc_score(41)\n}\n"
         let b = text.TextBuilder.new()
         b.push(LspCli.build_request(1, "initialize", json.JsonValue.object()))
         b.push(LspCli.build_notif("initialized", json.JsonValue.object()))

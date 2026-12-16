@@ -895,7 +895,7 @@ pub fn empty_link_fn() Int { 1 }
         // 1. Positive control: pure fn float body unfolding (`clamp01`) & explicit `ensures`
         //    propagate finite intervals `[lo, hi]` directly in L0 (0 L1 SMT FP proofs needed!).
         let good_src = r#"
-pub type UnitFloat = Float where is_finite(self) && self >= 0.0 && self <= 1.0
+pub alias UnitFloat = Float where is_finite(self) && self >= 0.0 && self <= 1.0
 
 pub pure fn clamp01(x Float where is_finite(self)) Float {
     if x < 0.0 {
@@ -947,7 +947,7 @@ pub fn normalize_pipeline(raw Float where is_finite(self)) UnitFloat {
         // 2. Negative control (Fail-Closed on potential NaN): `raw` is NOT proved finite,
         //    so `clamp01_unchecked(raw)` MUST NOT be proved finite/in-[0.0, 1.0]!
         let bad_nan_src = r#"
-pub type UnitFloat = Float where is_finite(self) && self >= 0.0 && self <= 1.0
+pub alias UnitFloat = Float where is_finite(self) && self >= 0.0 && self <= 1.0
 
 pub pure fn clamp01_unchecked(x Float) Float {
     if x < 0.0 {

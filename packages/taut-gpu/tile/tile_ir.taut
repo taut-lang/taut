@@ -12,19 +12,19 @@ import std.verify
 // 1. Nominal `@distinct` Domain Types & `@ffi.repr(UInt8)` Tag Enums
 // =========================================================================
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type TileOpId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type TileBufId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type TileDim = Int where self >= 1 && self <= 65536
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type WorkgroupSize = Int where self >= 1 && self <= 1024
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type TilePadCols = Int where self >= 0 && self <= 64
 
 pub const TILE_MAX_WG_THREADS       Int = 1024

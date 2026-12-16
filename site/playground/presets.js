@@ -9,7 +9,7 @@ window.TAUT_PRESETS = [
     source: `// Pillar 1: Refinement Types & L0 Fast-Path Verification
 // Try changing \`remaining(42)\` to \`remaining(120)\` and click Check!
 
-pub type Percent = Int where 0 <= self && self <= 100
+pub alias Percent = Int where 0 <= self && self <= 100
 
 pub pure fn clamp_percent(x Int) Percent {
     if x < 0 { 0 } else if x > 100 { 100 } else { x }
@@ -36,8 +36,8 @@ pub fn main() Int {
     source: `// Dependent Record Invariants & Parity Algebra (100% L0 in-browser!)
 // Try changing \`year = 2024\` to \`year = 2023\` (non-leap Feb 29) and click Check!
 
-pub type Odd  = Int64 where self % 2 != 0
-pub type Even = Int64 where self % 2 == 0
+pub alias Odd  = Int64 where self % 2 != 0
+pub alias Even = Int64 where self % 2 == 0
 
 pub pure fn add_odds(a Odd, b Odd) Even {
     a + b
@@ -772,8 +772,8 @@ pub enum RvOp {
     Op = 51
 }
 
-pub type Reg5 = Int where 0 <= self && self <= 31
-pub type Imm12 = Int where -2048 <= self && self <= 2047
+pub alias Reg5 = Int where 0 <= self && self <= 31
+pub alias Imm12 = Int where -2048 <= self && self <= 2047
 
 pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32
     ensures (((result as Int) >> 20) & 4095) == (imm & 4095)

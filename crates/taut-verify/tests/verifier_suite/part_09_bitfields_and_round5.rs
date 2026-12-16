@@ -96,7 +96,7 @@ pub fn bad_conditional_push(n Int) Int
         //    proves bitfield non-overlap `(lhs & rhs) == 0` AND exact `UInt32` fit (`<= 0xFFFF_FFFF`)
         //    100% in L0Fast (0 L1-Z3!) with genuine `BvBoundsUnsat` kernel witnesses!
         let ok_src = r#"
-pub type ArmReg = Int where self >= 0 && self <= 31
+pub alias ArmReg = Int where self >= 0 && self <= 31
 
 pub pure fn bitor_disjoint(a Int, b Int) Int
     requires (a & b) == 0
@@ -165,7 +165,7 @@ pub pure fn encode_add_int(rd ArmReg, rn ArmReg, rm ArmReg) Int
 
         // 2. Negative control: overlapping bitfields `bitor_disjoint(rm << 4, rd)` (bit 4 collides!) MUST FAIL CLOSED!
         let bad_overlap = r#"
-pub type ArmReg = Int where self >= 0 && self <= 31
+pub alias ArmReg = Int where self >= 0 && self <= 31
 
 pub pure fn bitor_disjoint(a Int, b Int) Int
     requires (a & b) == 0
@@ -186,7 +186,7 @@ pub pure fn encode_bad_overlap(rd ArmReg, rm ArmReg) Int {
 
         // 3. Negative control: shift overflowing UInt32 (`rm << 28` can reach `31 << 28 > u32::MAX`) MUST FAIL CLOSED!
         let bad_width = r#"
-pub type ArmReg = Int where self >= 0 && self <= 31
+pub alias ArmReg = Int where self >= 0 && self <= 31
 
 pub pure fn encode_bad_width(rd ArmReg, rm ArmReg) Int
     ensures result <= 4294967295
@@ -368,9 +368,9 @@ pub fn bad_field_after_seal() SealedBlock {
     #[test]
     fn round4_l0fast_bitfield_tail_let_multisegment_and_negative_controls() {
         let pos_src = r#"
-pub type Nibble = Int where self >= 0 && self < 16
-pub type Reg5 = Int where self >= 0 && self < 32
-pub type U16 = Int where self >= 0 && self < 65536
+pub alias Nibble = Int where self >= 0 && self < 16
+pub alias Reg5 = Int where self >= 0 && self < 32
+pub alias U16 = Int where self >= 0 && self < 65536
 
 // Item 2a: Direct anonymous tail expression (no `let w = ...; w` boilerplate)
 pub pure fn pack2_tail(hi U16, lo U16) Int
@@ -501,7 +501,7 @@ pub pure fn bad_overlap(op Int, lo Int) Int
 
         // Negative control 2: Extraction mask too narrow (`& 7` truncates 4-bit `r` in 0..16)
         let neg_narrow = r#"
-pub type Nibble = Int where self >= 0 && self < 16
+pub alias Nibble = Int where self >= 0 && self < 16
 pub pure fn bad_narrow_mask(op1 Nibble, r Nibble, s Nibble) Int
     ensures ((result >> 12) & 7) == r
 {
@@ -516,7 +516,7 @@ pub pure fn bad_narrow_mask(op1 Nibble, r Nibble, s Nibble) Int
 
         // Negative control 3: Extraction mask bleeds into upper neighbor (`& 31` reads bit 16 = `op1` LSB)
         let neg_bleed = r#"
-pub type Nibble = Int where self >= 0 && self < 16
+pub alias Nibble = Int where self >= 0 && self < 16
 pub pure fn bad_wide_mask(op1 Nibble, r Nibble, s Nibble) Int
     ensures ((result >> 12) & 31) == r
 {
@@ -531,7 +531,7 @@ pub pure fn bad_wide_mask(op1 Nibble, r Nibble, s Nibble) Int
 
         // Negative control 4: Mutating a source field after packing MUST invalidate `bit_pack_bindings`
         let neg_mut = r#"
-pub type Nibble = Int where self >= 0 && self < 16
+pub alias Nibble = Int where self >= 0 && self < 16
 pub fn bad_after_mutation(op1 Nibble, r0 Nibble, s Nibble) Int {
     var r = r0
     let w = (op1 << 16) | (r << 12) | (s << 8)
@@ -551,7 +551,7 @@ pub fn bad_after_mutation(op1 Nibble, r0 Nibble, s Nibble) Int {
         // Negative control 5 (soundness): Arithmetic/bitwise ops on refined aliases MUST NOT
         // silently propagate the alias predicate onto the result (`a: Nibble` -> `a + 100` is `Int`, NOT `Nibble`).
         let neg_alias_prop = r#"
-pub type Nibble = Int where self >= 0 && self < 16
+pub alias Nibble = Int where self >= 0 && self < 16
 pub fn bad_alias_arith(a Nibble) Int
     ensures result < 16
 {
@@ -762,8 +762,8 @@ pub pure fn bool_list_l1_tautology(visited List[Bool], i Int) Int
     #[test]
     fn l0_bitpack_if_match_branch_join_and_masked_rhs_ensures() {
         let pos_src = r#"
-type Reg5 = Int where self >= 0 && self <= 31
-type Cond4 = Int where self >= 0 && self <= 15
+alias Reg5 = Int where self >= 0 && self <= 31
+alias Cond4 = Int where self >= 0 && self <= 15
 
 // Item 6a-1: Expression-level `let base = if is_f64 { C1 } else { C2 }` branch join (`m1 & m2`, `p1 | p2`)
 pub pure fn enc_fp_add(is_f64 Bool, rd Reg5, rn Reg5, rm Reg5) UInt32
@@ -829,7 +829,7 @@ pub pure fn enc_b_cond_let(cond Cond4, rel_insts Int) UInt32
 
         // Soundness negative control 1: overlapping opcode in else branch clobbers bit 0 of `rd`!
         let neg_overlap = r#"
-type Reg5 = Int where self >= 0 && self <= 31
+alias Reg5 = Int where self >= 0 && self <= 31
 pub pure fn bad_overlap(is_f64 Bool, rd Reg5, rn Reg5) UInt32
     ensures ((result as Int) & 31) == rd
 {
@@ -849,7 +849,7 @@ pub pure fn bad_overlap(is_f64 Bool, rd Reg5, rn Reg5) UInt32
 
         // Soundness negative control 2: wrong shift in masked RHS ensures MUST fail closed!
         let neg_shift = r#"
-type Cond4 = Int where self >= 0 && self <= 15
+alias Cond4 = Int where self >= 0 && self <= 15
 pub pure fn bad_b_cond_shift(cond Cond4, rel_insts Int) UInt32
     requires rel_insts >= -262144 && rel_insts <= 262143
     ensures (((result as Int) >> 6) & 524287) == (rel_insts & 524287)
@@ -872,8 +872,8 @@ pub pure fn bad_b_cond_shift(cond Cond4, rel_insts Int) UInt32
     #[test]
     fn round5_a5_multistmt_hygienic_quote_expr_macro_penetrates_l0fast_bitpack() {
         let pos_src = r#"
-type Reg5 = Int where self >= 0 && self <= 31
-type Cond4 = Int where self >= 0 && self <= 15
+alias Reg5 = Int where self >= 0 && self <= 31
+alias Cond4 = Int where self >= 0 && self <= 15
 
 macro a64_fp3_multi(is_f64, c64, c32, rd, rn, rm) {
     quote expr {
@@ -928,7 +928,7 @@ pub pure fn enc_b_cond_macro(cond Cond4, rel_insts Int) UInt32
 
         // Soundness negative control: overlapping opcode bit inside macro block MUST fail closed!
         let neg_src = r#"
-type Reg5 = Int where self >= 0 && self <= 31
+alias Reg5 = Int where self >= 0 && self <= 31
 macro bad_macro(is_f64, rd, rn) {
     quote expr {
         let base = if is_f64 { 0x1e602800 } else { 0x1e202801 }

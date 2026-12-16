@@ -23,8 +23,8 @@ import std.verify
 // 1. Formally Verified Agent Lease, Lock Lattice & Protocol State Machine
 // =========================================================================
 
-pub type BranchId = Int where self >= 1
-pub type Epoch    = Int where self >= 0
+pub alias BranchId = Int where self >= 1
+pub alias Epoch    = Int where self >= 0
 
 pub record AgentLease {
     branch_id  BranchId

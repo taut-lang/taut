@@ -707,6 +707,7 @@ impl L0Env {
             pure_fns: self.pure_fns.clone(),
             pure_fn_overloads: self.pure_fn_overloads.clone(),
             type_aliases: self.type_aliases.clone(),
+            overridden_distinct_ctors: self.overridden_distinct_ctors.clone(),
             revealed_fns: self.revealed_fns.clone(),
             ..Default::default()
         };

@@ -699,7 +699,7 @@ fn def130_e0763_option_int_enum_and_unchecked_gate_polarity_matrix() {
     let opt_valid = r#"
 import std.verify
 
-pub type MaybeUid = Option[Int]
+pub alias MaybeUid = Option[Int]
 
 @verify.gate
 pub pure fn auth_opt(x Int) Option[Int] {
@@ -770,7 +770,7 @@ pub fn ok_ne_none_and_alias(x Int) Int {
     let opt_bypasses = r#"
 import std.verify
 
-pub type MaybeUid = Option[Int]
+pub alias MaybeUid = Option[Int]
 
 @verify.gate
 pub pure fn auth_opt(x Int) Option[Int] {

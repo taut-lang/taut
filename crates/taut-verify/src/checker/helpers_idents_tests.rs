@@ -448,7 +448,7 @@ fn substitute_alpha_renames_match_pattern_phase_and_for_invariants() {
 record Boxed {
     v Int,
 }
-type PosBox = Boxed where self.v >= 10
+alias PosBox = Boxed where self.v >= 10
 
 pure fn n(z Int) Int { z + 10 }
 

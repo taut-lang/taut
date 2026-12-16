@@ -415,7 +415,6 @@ fn wave3_freestanding_64bit_targets_check_and_elf64_zero_runtime_symbols() {
     let kernel_src = r#"import std.ffi
 import std.mem
 
-@distinct
 pub type PhysAddr = UInt64
 
 @ffi.repr(UInt64)
@@ -654,7 +653,6 @@ fn keel_def63_to_def71_freestanding_and_bitfield_regression_gate() {
     let src = r#"import std.ffi
 import std.mem
 
-@distinct
 pub type PhysAddr = UInt64
 
 @ffi.repr(UInt8)

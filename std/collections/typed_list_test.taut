@@ -1,9 +1,9 @@
 // Live unit tests for `std.collections.TypedList[K, V]` (D-64) with `@distinct` nominal ID keys (`live=0`).
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type TestBlockId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type TestVRegId = Int where self >= 0
 
 impl ListKey for TestBlockId {

@@ -20,22 +20,22 @@ fn has_attr(attrs: &[Attr], canon: &str) -> Option<Span> {
     attrs.iter().find(|a| a.name == canon).map(|a| a.span)
 }
 
-/// Validates that `@verify.gate_only_raw` is attached ONLY to `@distinct` type aliases (`E0764`).
+/// Validates that `@verify.gate_only_raw` is attached ONLY to nominal `type` declarations (`E0764`).
 pub(crate) fn validate_gate_only_raw_decls(program: &Program, diags: &mut Vec<Diagnostic>) {
     for item in &program.items {
         match item {
             Item::TypeAlias(ta) => {
                 if let Some(span) = has_attr(&ta.attrs, "verify.gate_only_raw") {
-                    if !ta.is_distinct && !ta.attrs.iter().any(|a| a.name == "distinct") {
+                    if !ta.is_distinct {
                         diags.push(Diagnostic {
                             code: "E0764".into(),
                             message: format!(
-                                "`@verify.gate_only_raw` on type alias `{}` requires `@distinct`",
+                                "`@verify.gate_only_raw` on transparent `alias {}` requires a nominal `type` declaration",
                                 short_type_stem(&ta.name)
                             ),
                             span,
                             notes: vec![format!(
-                                "add `@distinct` to `{}` so `.raw()` is the sole boundary unwrap gated by `@verify.gate`",
+                                "declare `{}` with `type` (nominal distinct) instead of `alias` so `.raw()` is the sole boundary unwrap gated by `@verify.gate`",
                                 short_type_stem(&ta.name)
                             )],
                             counterexample: BTreeMap::new(),
@@ -96,13 +96,13 @@ fn emit_invalid_target_diag(diags: &mut Vec<Diagnostic>, kind: &str, name: &str,
     diags.push(Diagnostic {
         code: "E0764".into(),
         message: format!(
-            "`@verify.gate_only_raw` is only valid on `@distinct` type declarations (found on {} `{}`)",
+            "`@verify.gate_only_raw` is only valid on nominal `type` declarations (found on {} `{}`)",
             kind,
             short_type_stem(name)
         ),
         span,
         notes: vec![
-            "apply `@verify.gate_only_raw` to a `@distinct pub type Name = Base` declaration".into(),
+            "apply `@verify.gate_only_raw` to a nominal `pub type Name = Base` declaration".into(),
         ],
         counterexample: BTreeMap::new(),
     });

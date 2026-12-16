@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2022 Challenge 1 (voxel grid binning).
 // License: MIT
 
-pub type Coord = Int where -1000000 <= self && self <= 1000000
+pub alias Coord = Int where -1000000 <= self && self <= 1000000
 
 pub pure fn voxel_bin_index(x Coord, min_x Int, step Int, bins Int) Int
     requires 1 <= step && step <= 10000

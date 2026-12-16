@@ -956,15 +956,15 @@ pub pure fn rt_cstruct_align_pad(rem Int, align Int) Int
 // =========================================================================
 
 /// Non-negative byte offset inside a Perceus object or bump arena (`>= 0`).
-@distinct @derive(Eq, Ord, Hash, Add)
+@derive(Eq, Ord, Hash, Add)
 pub type ArenaOff = Int where self >= 0
 
 /// Non-negative count of 8-byte machine words (`>= 0`), nominally distinct from byte counts.
-@distinct @derive(Eq, Ord, Hash, Add)
+@derive(Eq, Ord, Hash, Add)
 pub type WordCount = Int where self >= 0
 
 /// Perceus runtime object type tag (`0..=63`), nominally distinct from lengths and pointers.
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ObjTag = Int where self >= 0 && self <= 63
 
 impl WordCount {

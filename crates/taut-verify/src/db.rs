@@ -1303,7 +1303,8 @@ pub(crate) use crate::db_fn_index::*;
 
 pub use crate::db_disk::{
     check_program_cached_on_disk, check_program_cached_on_disk_with_opts,
-    check_program_protocols_cached_on_disk, check_program_summary_cached_on_disk,
+    check_program_cached_on_disk_with_warn_opts, check_program_protocols_cached_on_disk,
+    check_program_summary_cached_on_disk,
 };
 #[cfg(test)]
 use crate::db_disk::load_fn_delta_cached;

@@ -393,7 +393,10 @@ impl<'a> Parser<'a> {
         let linear_attr_span = attrs.iter().find(|a| a.name == "linear").map(|a| a.span);
         let mut items = match self.peek().kind {
             TokenKind::Type => {
-                vec![Item::TypeAlias(self.parse_type_alias(attrs, is_pub)?)]
+                vec![Item::TypeAlias(self.parse_type_alias(attrs, is_pub, false)?)]
+            }
+            TokenKind::Ident(ref s) if s == "alias" && self.is_contextual_alias_decl() => {
+                vec![Item::TypeAlias(self.parse_type_alias(attrs, is_pub, true)?)]
             }
             TokenKind::Record => vec![self.parse_record_or_bitfield(attrs, is_pub)?],
             TokenKind::Enum => vec![Item::Enum(self.parse_enum(attrs, is_pub)?)],
@@ -1106,12 +1109,64 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Returns `true` when positioned at contextual `alias <Ident>[...] = ...` in item position.
+    /// Carefully requires `<Ident>` (or `unquote_ident(...)` inside `quote items`) followed by
+    /// `=` or `[` so `alias` remains a 100% ordinary identifier everywhere else.
+    pub(super) fn is_contextual_alias_decl(&self) -> bool {
+        if !matches!(&self.peek().kind, TokenKind::Ident(s) if s == "alias") {
+            return false;
+        }
+        let t1 = self.peek_ahead_non_nl(1);
+        match &t1.kind {
+            TokenKind::Ident(s) if self.quote_items_depth > 0 && s == "unquote_ident" => {
+                if self.peek_ahead_non_nl(2).kind == TokenKind::LParen {
+                    // Find matching `)` and check next non-NL token is `=` or `[`.
+                    let mut depth = 0usize;
+                    let mut k = 2usize;
+                    loop {
+                        match self.peek_ahead_non_nl(k).kind {
+                            TokenKind::LParen => depth += 1,
+                            TokenKind::RParen => {
+                                depth = depth.saturating_sub(1);
+                                if depth == 0 {
+                                    return matches!(
+                                        self.peek_ahead_non_nl(k + 1).kind,
+                                        TokenKind::Eq | TokenKind::LBracket
+                                    );
+                                }
+                            }
+                            TokenKind::Eof => return false,
+                            _ => {}
+                        }
+                        k += 1;
+                    }
+                }
+                matches!(
+                    self.peek_ahead_non_nl(2).kind,
+                    TokenKind::Eq | TokenKind::LBracket
+                )
+            }
+            TokenKind::Ident(_) => matches!(
+                self.peek_ahead_non_nl(2).kind,
+                TokenKind::Eq | TokenKind::LBracket
+            ),
+            _ => false,
+        }
+    }
+
     pub(super) fn parse_type_alias(
         &mut self,
         attrs: Vec<Attr>,
         is_pub: bool,
+        is_alias_kw: bool,
     ) -> Result<TypeAliasDecl, ParseError> {
-        let start = self.expect(TokenKind::Type)?.span;
+        let start = if is_alias_kw {
+            let tok = self.bump();
+            debug_assert!(matches!(&tok.kind, TokenKind::Ident(s) if s == "alias"));
+            tok.span
+        } else {
+            self.expect(TokenKind::Type)?.span
+        };
         let (name, _) = self.parse_decl_name(false)?;
         let (type_params, type_param_bounds, type_param_defaults, variadic_param, type_param_where) = self.parse_type_params_full()?;
         self.expect(TokenKind::Eq)?;
@@ -1132,7 +1187,7 @@ impl<'a> Parser<'a> {
             .as_ref()
             .map(|e| e.span)
             .unwrap_or(self.peek().span);
-        let is_distinct = attrs.iter().any(|a| a.name == "distinct");
+        let is_distinct = !is_alias_kw;
         Ok(TypeAliasDecl {
             attrs,
             is_pub,

@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2016 Challenge 1 (`matrix_multiply`).
 // License: MIT
 
-pub type MatElem = Int where -1000 <= self && self <= 1000
+pub alias MatElem = Int where -1000 <= self && self <= 1000
 
 pub pure fn matmul_square(a List[MatElem], b List[MatElem], n Int) List[Int]
     requires 1 <= n && n <= 64

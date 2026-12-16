@@ -93,7 +93,7 @@ impl Resolver {
                                 is_repr = attrs_has(d.attrs, "ffi.repr")
                         })
                     } else if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
-                        let is_dist = attrs_has(d.attrs, "distinct")
+                        let is_dist = d.is_distinct
                         let base_id = self.types.resolve_ast_type(arena, d.ret_ty)
                         var has_b = false
                         var blo = VERIFY_I64_MIN

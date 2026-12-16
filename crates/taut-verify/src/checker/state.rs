@@ -4,6 +4,9 @@ use super::*;
 /// Shared across parallel verification workers via O(1) `Arc::clone` and released once item checking ends.
 pub(super) struct TypeDefsState {
     pub(super) type_aliases: Arc<BTreeMap<String, TypeAliasDecl>>,
+    /// Distinct `(type_name, ctor_name)` pairs (`from`/`new`) overridden by user-defined `impl`
+    /// methods so L0/SMT never assume `T.new(x) == x` for a custom constructor.
+    pub(super) overridden_distinct_ctors: Arc<BTreeSet<(String, String)>>,
     pub(super) records: Arc<BTreeMap<String, RecordDecl>>,
     pub(super) enums: Arc<BTreeMap<String, EnumDecl>>,
     pub(super) enum_variants: Arc<BTreeMap<String, VariantInfo>>,
@@ -74,6 +77,7 @@ impl TypeDefsState {
     pub(super) fn clone_for_worker(&self) -> Self {
         Self {
             type_aliases: Arc::clone(&self.type_aliases),
+            overridden_distinct_ctors: Arc::clone(&self.overridden_distinct_ctors),
             records: Arc::clone(&self.records),
             enums: Arc::clone(&self.enums),
             enum_variants: Arc::clone(&self.enum_variants),
@@ -123,6 +127,7 @@ impl TypeDefsState {
 
     pub(super) fn release_readonly_tables(&mut self) {
         self.type_aliases = Arc::new(BTreeMap::new());
+        self.overridden_distinct_ctors = Arc::new(BTreeSet::new());
         self.records = Arc::new(BTreeMap::new());
         self.enums = Arc::new(BTreeMap::new());
         self.enum_variants = Arc::new(BTreeMap::new());

@@ -74,7 +74,7 @@ pub fn main() Int {
 Attach invariants directly to types and fields. Simple algebraic proofs finish in milliseconds in **L0** (no solver spawn); harder obligations escalate automatically to **Z3/cvc5** and eliminate runtime bounds checks in native code.
 
 ```taut
-pub type Percent = Int where 0 <= self && self <= 100
+pub alias Percent = Int where 0 <= self && self <= 100
 
 pub pure fn remaining(used Percent) Percent {
     100 - used

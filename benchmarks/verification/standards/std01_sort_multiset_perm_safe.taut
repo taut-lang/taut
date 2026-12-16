@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis sorting multiset-permutation & global sortedness proof.
 // License: MIT
 
-pub type SmallKey = Int where 0 <= self && self < 4
+pub alias SmallKey = Int where 0 <= self && self < 4
 
 pub pure fn key_indicator(v SmallKey, target SmallKey) Int
     ensures result == 0 || result == 1

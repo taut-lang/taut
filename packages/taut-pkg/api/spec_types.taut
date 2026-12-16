@@ -30,23 +30,18 @@ pub pure fn api_step_dec(i Int) Int
 // Nominal @distinct IDs (0 bytes runtime overhead)
 // ============================================================================
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type ApiEntryId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type ApiParamId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type ApiFieldId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type ApiVariantId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type ApiMethodId = Int where self >= 0
 

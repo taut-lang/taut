@@ -15,10 +15,10 @@ import std.mem
 import std.verify
 
 // --- 1. Reusable Refined Domain Types ---
-pub type Epoch    = Int64 where self >= 0
-pub type BranchId = Int64 where self >= 1
-pub type Year     = Int   where 1 <= self && self <= 9999
-pub type Month    = Int   where 1 <= self && self <= 12
+pub alias Epoch    = Int64 where self >= 0
+pub alias BranchId = Int64 where self >= 1
+pub alias Year     = Int   where 1 <= self && self <= 9999
+pub alias Month    = Int   where 1 <= self && self <= 12
 
 // --- 2. Deadlock-Free Lock Ordering Lattice ---
 @lock.lattice

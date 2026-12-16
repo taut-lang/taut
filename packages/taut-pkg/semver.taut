@@ -9,13 +9,13 @@ import std.text
 // 1. Nominal `@distinct` Domain Types & `@ffi.repr(UInt8)` Tag Enums
 // =========================================================================
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type SemVerMajor = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type SemVerMinor = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type SemVerPatch = Int where self >= 0
 
 @ffi.repr(UInt8)

@@ -78,7 +78,7 @@ pub fn bad_ignore() Int {
 ```
 
 ```taut,compile_fail=E0410
-pub type Positive = Int where self > 0
+pub alias Positive = Int where self > 0
 pub pure fn bad_wallet() Positive { 0 }
 ```
 

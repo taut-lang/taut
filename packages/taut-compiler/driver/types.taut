@@ -46,19 +46,15 @@ pub pure fn d_dec(i Int) Int
 // Nominal @distinct IDs (0 bytes runtime overhead)
 // ============================================================================
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type StageId = Int where self >= 0 && self <= 3
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type ArtifactBytes = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type ProofTotal = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type DiagTotal = Int where self >= 0
 

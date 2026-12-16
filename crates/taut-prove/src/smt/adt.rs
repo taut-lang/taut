@@ -83,6 +83,9 @@ pub struct SmtAdtRegistry {
     pub short_ctors: BTreeMap<String, Option<(String, String)>>,
     /// Qualified `(enum_name, variant_name)` -> variant metadata.
     pub variants: BTreeMap<(String, String), SmtAdtVariant>,
+    /// Distinct `(type_name, ctor_name)` pairs (`from`/`new`) overridden by user-defined `impl`
+    /// methods so SMT encoding never treats a custom constructor as an identity cast.
+    pub overridden_distinct_ctors: BTreeSet<(String, String)>,
 }
 
 thread_local! {
@@ -286,6 +289,20 @@ impl SmtAdtRegistry {
             );
         }
         Arc::new(reg)
+    }
+
+    pub fn with_overridden_distinct_ctors(
+        self: Arc<Self>,
+        overridden: BTreeSet<(String, String)>,
+    ) -> Arc<Self> {
+        let mut reg = (*self).clone();
+        reg.overridden_distinct_ctors = overridden;
+        Arc::new(reg)
+    }
+
+    pub fn is_distinct_ctor_overridden(&self, type_name: &str, field: &str) -> bool {
+        self.overridden_distinct_ctors
+            .contains(&(type_name.to_string(), field.to_string()))
     }
 
     pub fn is_empty(&self) -> bool {

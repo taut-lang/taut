@@ -916,6 +916,7 @@ impl<'a> BvEncoder<'a> {
                         if let Some(dname) = distinct_name
                             && let Some(ta) = self.q.type_aliases.get(dname)
                             && ta.is_distinct
+                            && !self.q.adt_registry.is_distinct_ctor_overridden(dname, field)
                         {
                             let target_sort = self.ty_to_bv_sort(&ta.base)?;
                             let (rs, rsort) = self.encode_expr(&args[0].value, subst, locals)?;

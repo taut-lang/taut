@@ -65,7 +65,7 @@ class Taut < Formula
   test do
     assert_match "${VER%%-*}", shell_output("#{bin}/taut --version")
     (testpath/"percent.taut").write <<~TN
-      pub type Percent = Int where 0 <= self && self <= 100
+      pub alias Percent = Int where 0 <= self && self <= 100
       pub pure fn remaining(used Percent) Percent { 100 - used }
       pub fn main() Int { remaining(42) }
     TN

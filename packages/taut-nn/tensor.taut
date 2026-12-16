@@ -10,9 +10,9 @@ import std.core as types
 import std.text
 import taut_gpu.tensor
 
-pub type Dim          = Int   where self >= 1
-pub type PosFloat     = Float where is_finite(self) && self > 0.0
-pub type UnitInterval = Float where is_finite(self) && self >= 0.0 && self <= 1.0
+pub alias Dim          = Int   where self >= 1
+pub alias PosFloat     = Float where is_finite(self) && self > 0.0
+pub alias UnitInterval = Float where is_finite(self) && self >= 0.0 && self <= 1.0
 
 // =========================================================================
 // 1. Pure-Taut Deterministic IEEE-754 Elementary Math (Zero libm, Zero NaN)

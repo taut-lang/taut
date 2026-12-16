@@ -2,8 +2,8 @@
 // Provenance: Clean-room MIT Taut port of Treiber/epoch reclamation ABA tag + linear guard unpinning.
 // License: MIT
 
-pub type NodeIdx = Int where 0 <= self && self <= 65535
-pub type AbaTag = Int where 0 <= self && self <= 65535
+pub alias NodeIdx = Int where 0 <= self && self <= 65535
+pub alias AbaTag = Int where 0 <= self && self <= 65535
 
 @linear pub record EpochGuard {
     epoch Int

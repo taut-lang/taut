@@ -559,6 +559,7 @@ impl CheckerCtx {
                 continue;
             }
             let decl_proofs_before = self.acc.proofs.len();
+            let decl_warnings_before = self.acc.warnings.len();
             match item {
                 Item::Fn(d) => self.validate_attr_list(&d.attrs, &attr_decls, &already_reported_spans),
                 Item::Record(d) => {
@@ -693,12 +694,21 @@ impl CheckerCtx {
                 Item::Const(c) => self.check_const_decl(c),
                 _ => {}
             }
-            if self.smt.collect_pkg_meta && self.acc.proofs.len() > decl_proofs_before {
-                self.acc.per_pkg_acc
-                    .entry(item_pid)
-                    .or_default()
-                    .proofs
-                    .extend(self.acc.proofs[decl_proofs_before..].iter().cloned());
+            if self.smt.collect_pkg_meta {
+                if self.acc.proofs.len() > decl_proofs_before {
+                    self.acc.per_pkg_acc
+                        .entry(item_pid)
+                        .or_default()
+                        .proofs
+                        .extend(self.acc.proofs[decl_proofs_before..].iter().cloned());
+                }
+                if self.acc.warnings.len() > decl_warnings_before {
+                    self.acc.per_pkg_acc
+                        .entry(item_pid)
+                        .or_default()
+                        .warnings
+                        .extend(self.acc.warnings[decl_warnings_before..].iter().cloned());
+                }
             }
         }
 
