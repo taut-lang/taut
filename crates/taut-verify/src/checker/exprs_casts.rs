@@ -665,8 +665,10 @@ impl CheckerCtx {
                         var_types,
                         expr.span,
                     );
-                } else if *returns_option
-                    && let Some((ta, base_ty)) = self.distinct_type_info(&dst_ty)
+                } else if let Some((ta, base_ty)) = self.distinct_type_info(&dst_ty)
+                    && (*returns_option
+                        || (ta.type_params.is_empty()
+                            && matches!(ty, TypeExpr::Named { args, .. } if args.is_empty())))
                 {
                     let base_ok = self.types_compatible(&base_ty, &src_ty)
                         || (matches!(inner.kind, ExprKind::Int(_)) && self.is_int_ty(&base_ty));

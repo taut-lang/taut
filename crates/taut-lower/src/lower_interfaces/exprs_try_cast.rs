@@ -345,7 +345,7 @@ impl LowerCtx {
                             id: expr_id,
                         };
                     }
-                    if returns_option && conv.trait_name == "Distinct" {
+                    if conv.trait_name == "Distinct" {
                         if !conv.resolved_sym.is_empty() && self.has_lowered_fn_sym(&conv.resolved_sym)
                         {
                             return Expr {
@@ -412,9 +412,12 @@ impl LowerCtx {
                         id: expr_id,
                     };
                 }
-                if returns_option
-                    && let TypeExpr::Named { name: tname, .. } = ty
-                    && self.type_aliases.get(tname).is_some_and(|ta| ta.is_distinct)
+                if let TypeExpr::Named { name: tname, args, .. } = ty
+                    && (returns_option || args.is_empty())
+                    && self
+                        .type_aliases
+                        .get(tname)
+                        .is_some_and(|ta| ta.is_distinct && (returns_option || ta.type_params.is_empty()))
                 {
                     if let Some(sym) = self
                         .inherent_methods

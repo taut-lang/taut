@@ -637,7 +637,8 @@ impl LowerCtx {
     }
 
     /// Returns `true` iff legacy infix `ExprKind::TryCast` (`returns_option == false`) produces
-    /// `Option[dst]` (user `TryFrom[src]`) rather than legacy scalar/refinement `Result[dst, Text]`.
+    /// `Option[dst]` (monomorphic nominal `type` or user `TryFrom[src]`) rather than legacy
+    /// scalar / transparent / generic refinement `Result[dst, Text]`.
     pub(super) fn is_option_try_cast(
         &self,
         expr_id: NodeId,
@@ -646,7 +647,16 @@ impl LowerCtx {
     ) -> bool {
         if expr_id.is_valid()
             && let Some(conv) = self.hir.cast_conversions.get(&expr_id)
-            && conv.trait_name == "TryFrom"
+            && matches!(conv.trait_name.as_str(), "TryFrom" | "Distinct")
+        {
+            return true;
+        }
+        if let TypeExpr::Named { name, args, .. } = dst_ty
+            && args.is_empty()
+            && self
+                .type_aliases
+                .get(name)
+                .is_some_and(|ta| ta.is_distinct && ta.type_params.is_empty())
         {
             return true;
         }
