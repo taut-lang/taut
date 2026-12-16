@@ -1,0 +1,468 @@
+// Taut Wait-Free Perceus Drop Registry (`FPD-012`) — Formal L2 Concurrency Proof
+//
+// Proves BOTH core concurrency properties of `packages/taut-rt/core/perceus_core.taut`,
+// `crates/taut-rt-src/c/taut_perceus_core.c`, and `crates/taut-rt/src/perceus.rs` directly
+// on Taut's Shared-MIR BFS Model Checker (`taut modelcheck`):
+//
+//   1. Weak-Memory Publication Order & Bloom Filter Soundness (`PubOrderState`):
+//      Under non-FIFO ARMv8/C11 Release-Acquire memory propagation, initializing an immutable
+//      `DropNode`, publishing `g_drops_bloom |= bit` with Release, and THEN publishing
+//      `g_drops_head = node` with Release guarantees that EVERY wait-free reader acquiring
+//      `g_drops_head` observes BOTH the Bloom bit AND the fully initialized node payload
+//      (zero missed drops, zero uninitialized reads, wait-free linearizability).
+//      - Negative control 1 (`wf_drop_pub_order_fault_inverted`): publishing `head` BEFORE
+//        setting `bloom` produces a counterexample violating `inv_no_missed_published_drop`.
+//      - Negative control 2 (`wf_drop_pub_order_fault_uninit_head`): publishing `head` BEFORE
+//        initializing node fields produces a counterexample violating `inv_no_uninit_node_read`.
+//
+//   2. Immutable Prepend-Only Re-Registration Override (`OverrideState`):
+//      Prepending a fresh immutable `DropNode { tag, fn2, io2, next = old_head }` and never
+//      mutating or freeing published nodes guarantees zero torn `(fn_ptr, is_inout)` reads,
+//      zero `realloc`-UAF, and strict first-match-wins linearizability across concurrent lookups.
+//      - Negative control 3 (`wf_drop_override_fault_inplace_torn`): mutating `(fn_ptr, is_inout)`
+//        in place on a published entry produces a torn `(2, 0)` counterexample (`inv_zero_torn_pair`).
+//      - Negative control 4 (`wf_drop_override_fault_realloc_uaf`): freeing/reallocating the old
+//        table while readers walk produces a UAF counterexample (`inv_zero_realloc_uaf`).
+
+import std.verify
+
+// =========================================================================
+// 1. Weak-Memory Publication Order & 64-Bit Bloom Soundness (`PubOrderState`)
+// =========================================================================
+
+pub enum PubOrderEv {
+    WInitNode
+    WStoreBloomRel
+    WStoreHeadRel
+    WStoreHeadBeforeBloom
+    WStoreHeadBeforeInit
+    PropNode
+    PropBloom
+    PropHeadRel
+    RLoadHeadAcq
+    RLoadBloomAcq
+    RReadNode
+}
+
+pub enum PubOrderRej {
+    PubBlocked
+}
+
+pub record PubOrderState {
+    buf_node_init       Bool
+    buf_bloom           Int
+    buf_head            Int
+    rel_head_snap_node  Bool
+    rel_head_snap_bloom Int
+    vis_node_init       Bool
+    vis_bloom           Int
+    vis_head            Int
+    vis_head_snap_node  Bool
+    vis_head_snap_bloom Int
+    w_pc                Int
+    r_pc                Int
+    r_head              Int
+    r_acq_node          Bool
+    r_acq_bloom         Int
+    r_result            Int
+    r_missed_published  Bool
+    r_uninit_read       Bool
+    where (buf_bloom == 0 || buf_bloom == 1)
+        && (buf_head == 0 || buf_head == 1)
+        && (rel_head_snap_bloom == 0 || rel_head_snap_bloom == 1)
+        && (vis_bloom == 0 || vis_bloom == 1)
+        && (vis_head == 0 || vis_head == 1)
+        && (vis_head_snap_bloom == 0 || vis_head_snap_bloom == 1)
+        && 0 <= w_pc && w_pc <= 3
+        && 0 <= r_pc && r_pc <= 3
+        && (r_head == 0 || r_head == 1)
+        && (r_acq_bloom == 0 || r_acq_bloom == 1)
+        && (r_result == 0 || r_result == 1)
+}
+
+pub pure fn init_pub_order() PubOrderState {
+    PubOrderState {
+        buf_node_init = false,
+        buf_bloom = 0,
+        buf_head = 0,
+        rel_head_snap_node = false,
+        rel_head_snap_bloom = 0,
+        vis_node_init = false,
+        vis_bloom = 0,
+        vis_head = 0,
+        vis_head_snap_node = false,
+        vis_head_snap_bloom = 0,
+        w_pc = 0,
+        r_pc = 0,
+        r_head = 0,
+        r_acq_node = false,
+        r_acq_bloom = 0,
+        r_result = 0,
+        r_missed_published = false,
+        r_uninit_read = false,
+    }
+}
+
+pub pure fn pub_safe_events(s PubOrderState) List[PubOrderEv] {
+    [
+        WInitNode,
+        WStoreBloomRel,
+        WStoreHeadRel,
+        PropNode,
+        PropBloom,
+        PropHeadRel,
+        RLoadHeadAcq,
+        RLoadBloomAcq,
+        RReadNode,
+    ]
+}
+
+pub pure fn pub_fault_inverted_events(s PubOrderState) List[PubOrderEv] {
+    [
+        WInitNode,
+        WStoreHeadBeforeBloom,
+        PropNode,
+        PropBloom,
+        PropHeadRel,
+        RLoadHeadAcq,
+        RLoadBloomAcq,
+        RReadNode,
+    ]
+}
+
+pub pure fn pub_fault_uninit_events(s PubOrderState) List[PubOrderEv] {
+    [
+        WStoreHeadBeforeInit,
+        PropNode,
+        PropBloom,
+        PropHeadRel,
+        RLoadHeadAcq,
+        RLoadBloomAcq,
+        RReadNode,
+    ]
+}
+
+pub pure fn inv_no_missed_published_drop(s PubOrderState) Bool {
+    !s.r_missed_published
+}
+
+pub pure fn inv_no_uninit_node_read(s PubOrderState) Bool {
+    !s.r_uninit_read
+}
+
+pub pure fn inv_post_publish_linearizable(s PubOrderState) Bool {
+    !(s.r_pc == 3 && s.r_head == 1 && s.r_result != 1)
+}
+
+@verify.model_check(
+    name = "wf_drop_pub_order_safe",
+    init = init_pub_order,
+    events = pub_safe_events,
+    invariants = [inv_no_missed_published_drop, inv_no_uninit_node_read, inv_post_publish_linearizable],
+    max_states = 512
+)
+@verify.model_check(
+    name = "wf_drop_pub_order_fault_inverted",
+    baseline = wf_drop_pub_order_safe,
+    fault_action = WStoreHeadBeforeBloom,
+    init = init_pub_order,
+    events = pub_fault_inverted_events,
+    invariants = [inv_no_missed_published_drop, inv_no_uninit_node_read],
+    expect_violation = "inv_no_missed_published_drop",
+    max_states = 512
+)
+@verify.model_check(
+    name = "wf_drop_pub_order_fault_uninit_head",
+    baseline = wf_drop_pub_order_safe,
+    fault_action = WStoreHeadBeforeInit,
+    init = init_pub_order,
+    events = pub_fault_uninit_events,
+    invariants = [inv_no_missed_published_drop, inv_no_uninit_node_read],
+    expect_violation = "inv_no_uninit_node_read",
+    max_states = 512
+)
+impl StateMachine for PubOrderState {
+    type Event = PubOrderEv
+    type Rejection = PubOrderRej
+
+    pub pure fn step(self, ev PubOrderEv) Result[PubOrderState, PubOrderRej] {
+        match ev {
+            WInitNode => if self.w_pc == 0 {
+                Ok(PubOrderState { ..self, buf_node_init = true, w_pc = 1 })
+            } else { Err(PubBlocked) }
+            WStoreBloomRel => if self.w_pc == 1 {
+                Ok(PubOrderState { ..self, buf_bloom = 1, w_pc = 2 })
+            } else { Err(PubBlocked) }
+            // Release publication of `g_drops_head` carries causal snapshots of prior stores.
+            WStoreHeadRel => if self.w_pc == 2 {
+                Ok(PubOrderState {
+                        ..self,
+                        buf_head = 1,
+                        rel_head_snap_node = self.buf_node_init,
+                        rel_head_snap_bloom = self.buf_bloom,
+                        w_pc = 3,
+                })
+            } else { Err(PubBlocked) }
+            // FAULT #1: Publish `head` BEFORE setting `bloom` bit!
+            WStoreHeadBeforeBloom => if self.w_pc == 1 && self.buf_head == 0 {
+                Ok(PubOrderState {
+                        ..self,
+                        buf_head = 1,
+                        rel_head_snap_node = self.buf_node_init,
+                        rel_head_snap_bloom = self.buf_bloom,
+                        w_pc = 3,
+                })
+            } else { Err(PubBlocked) }
+            // FAULT #2: Set `bloom` and publish `head` BEFORE initializing immutable node fields!
+            WStoreHeadBeforeInit => if self.w_pc == 0 && self.buf_head == 0 {
+                Ok(PubOrderState {
+                        ..self,
+                        buf_bloom = 1,
+                        buf_head = 1,
+                        rel_head_snap_node = false,
+                        rel_head_snap_bloom = 1,
+                        w_pc = 3,
+                })
+            } else { Err(PubBlocked) }
+            // Non-FIFO weak-memory propagation (stores may become globally visible in ANY order).
+            PropNode => if self.buf_node_init && !self.vis_node_init {
+                Ok(PubOrderState { ..self, vis_node_init = true })
+            } else { Err(PubBlocked) }
+            PropBloom => if self.buf_bloom == 1 && self.vis_bloom == 0 {
+                Ok(PubOrderState { ..self, vis_bloom = 1 })
+            } else { Err(PubBlocked) }
+            PropHeadRel => if self.buf_head == 1 && self.vis_head == 0 {
+                Ok(PubOrderState {
+                        ..self,
+                        vis_head = 1,
+                        vis_head_snap_node = self.rel_head_snap_node,
+                        vis_head_snap_bloom = self.rel_head_snap_bloom,
+                })
+            } else { Err(PubBlocked) }
+            // Wait-free reader step 1: Acquire-load `g_drops_head`.
+            RLoadHeadAcq => if self.r_pc == 0 {
+                if self.vis_head == 0 {
+                    Ok(PubOrderState { ..self, r_pc = 3, r_head = 0, r_result = 0 })
+                } else {
+                    let merged_node = self.vis_head_snap_node || self.vis_node_init
+                    let merged_bloom = if self.vis_head_snap_bloom == 1 || self.vis_bloom == 1 { 1 } else { 0 }
+                    Ok(PubOrderState {
+                            ..self,
+                            r_pc = 1,
+                            r_head = 1,
+                            r_acq_node = merged_node,
+                            r_acq_bloom = merged_bloom,
+                    })
+                }
+            } else { Err(PubBlocked) }
+            // Wait-free reader step 2: Acquire-load `g_drops_bloom` and test bit.
+            RLoadBloomAcq => if self.r_pc == 1 {
+                let seen_bloom = if self.r_acq_bloom == 1 || self.vis_bloom == 1 { 1 } else { 0 }
+                if seen_bloom == 0 {
+                    Ok(PubOrderState { ..self, r_pc = 3, r_result = 0, r_missed_published = true })
+                } else {
+                    Ok(PubOrderState { ..self, r_pc = 2 })
+                }
+            } else { Err(PubBlocked) }
+            // Wait-free reader step 3: Dereference immutable node from snapshot head.
+            RReadNode => if self.r_pc == 2 {
+                let seen_init = self.r_acq_node || self.vis_node_init
+                if !seen_init {
+                    Ok(PubOrderState { ..self, r_pc = 3, r_result = 0, r_uninit_read = true })
+                } else {
+                    Ok(PubOrderState { ..self, r_pc = 3, r_result = 1 })
+                }
+            } else { Err(PubBlocked) }
+        }
+    }
+}
+
+// =========================================================================
+// 2. Immutable Prepend-Only Re-Registration Override vs In-Place / Realloc
+// =========================================================================
+
+pub enum OverrideEv {
+    WAllocInitN2
+    WPublishN2Rel
+    WMutateInPlaceFn
+    WMutateInPlaceIo
+    WReallocFreeOld
+    RLoadHead
+    RReadFn
+    RReadIo
+}
+
+pub enum OverrideRej {
+    OvBlocked
+}
+
+pub record OverrideState {
+    head     Int
+    n1_fn    Int
+    n1_io    Int
+    n1_freed Bool
+    n2_ready Bool
+    n2_fn    Int
+    n2_io    Int
+    w_pc     Int
+    r_pc     Int
+    r_node   Int
+    r_fn     Int
+    r_io     Int
+    r_uaf    Bool
+    where (head == 1 || head == 2)
+        && (n1_fn == 1 || n1_fn == 2)
+        && (n1_io == 0 || n1_io == 1)
+        && (n2_fn == 0 || n2_fn == 2)
+        && (n2_io == 0 || n2_io == 1)
+        && 0 <= w_pc && w_pc <= 2
+        && 0 <= r_pc && r_pc <= 3
+        && 0 <= r_node && r_node <= 2
+        && 0 <= r_fn && r_fn <= 2
+        && (r_io == 0 || r_io == 1)
+}
+
+pub pure fn init_override() OverrideState {
+    OverrideState {
+        head = 1,
+        n1_fn = 1,
+        n1_io = 0,
+        n1_freed = false,
+        n2_ready = false,
+        n2_fn = 0,
+        n2_io = 0,
+        w_pc = 0,
+        r_pc = 0,
+        r_node = 0,
+        r_fn = 0,
+        r_io = 0,
+        r_uaf = false,
+    }
+}
+
+pub pure fn override_safe_events(s OverrideState) List[OverrideEv] {
+    [WAllocInitN2, WPublishN2Rel, RLoadHead, RReadFn, RReadIo]
+}
+
+pub pure fn override_fault_inplace_events(s OverrideState) List[OverrideEv] {
+    [WMutateInPlaceFn, WMutateInPlaceIo, RLoadHead, RReadFn, RReadIo]
+}
+
+pub pure fn override_fault_realloc_events(s OverrideState) List[OverrideEv] {
+    [WAllocInitN2, WPublishN2Rel, WReallocFreeOld, RLoadHead, RReadFn, RReadIo]
+}
+
+pub pure fn inv_zero_torn_pair(s OverrideState) Bool {
+    !(s.r_pc == 3 && !s.r_uaf && !((s.r_fn == 1 && s.r_io == 0) || (s.r_fn == 2 && s.r_io == 1)))
+}
+
+pub pure fn inv_zero_realloc_uaf(s OverrideState) Bool {
+    !s.r_uaf
+}
+
+pub pure fn inv_first_match_wins(s OverrideState) Bool {
+    !(s.r_pc == 3 && s.r_node == 2 && (s.r_fn != 2 || s.r_io != 1))
+}
+
+@verify.model_check(
+    name = "wf_drop_override_safe",
+    init = init_override,
+    events = override_safe_events,
+    invariants = [inv_zero_torn_pair, inv_zero_realloc_uaf, inv_first_match_wins],
+    max_states = 512
+)
+@verify.model_check(
+    name = "wf_drop_override_fault_inplace_torn",
+    baseline = wf_drop_override_safe,
+    fault_action = WMutateInPlaceFn,
+    init = init_override,
+    events = override_fault_inplace_events,
+    invariants = [inv_zero_torn_pair, inv_zero_realloc_uaf],
+    expect_violation = "inv_zero_torn_pair",
+    max_states = 512
+)
+@verify.model_check(
+    name = "wf_drop_override_fault_realloc_uaf",
+    baseline = wf_drop_override_safe,
+    fault_action = WReallocFreeOld,
+    init = init_override,
+    events = override_fault_realloc_events,
+    invariants = [inv_zero_torn_pair, inv_zero_realloc_uaf],
+    expect_violation = "inv_zero_realloc_uaf",
+    max_states = 512
+)
+impl StateMachine for OverrideState {
+    type Event = OverrideEv
+    type Rejection = OverrideRej
+
+    pub pure fn step(self, ev OverrideEv) Result[OverrideState, OverrideRej] {
+        match ev {
+            // Safe immutable prepend: allocate fresh `N2` without mutating `N1`.
+            WAllocInitN2 => if self.w_pc == 0 {
+                Ok(OverrideState { ..self, n2_fn = 2, n2_io = 1, n2_ready = true, w_pc = 1 })
+            } else { Err(OvBlocked) }
+            WPublishN2Rel => if self.w_pc == 1 && self.n2_ready {
+                Ok(OverrideState { ..self, head = 2, w_pc = 2 })
+            } else { Err(OvBlocked) }
+            // FAULT #3: Mutate published node `N1` in place (`fn_ptr` then `is_inout`).
+            WMutateInPlaceFn => if self.w_pc == 0 {
+                Ok(OverrideState { ..self, n1_fn = 2, w_pc = 1 })
+            } else { Err(OvBlocked) }
+            WMutateInPlaceIo => if self.w_pc == 1 && !self.n2_ready {
+                Ok(OverrideState { ..self, n1_io = 1, w_pc = 2 })
+            } else { Err(OvBlocked) }
+            // FAULT #4: Free/realloc old table after publishing new storage.
+            WReallocFreeOld => if self.w_pc == 2 && !self.n1_freed {
+                Ok(OverrideState { ..self, n1_freed = true })
+            } else { Err(OvBlocked) }
+            // Wait-free reader: load snapshot head, then read `(fn_ptr, is_inout)` non-atomically.
+            RLoadHead => if self.r_pc == 0 {
+                Ok(OverrideState { ..self, r_node = self.head, r_pc = 1 })
+            } else { Err(OvBlocked) }
+            RReadFn => if self.r_pc == 1 {
+                if self.r_node == 1 {
+                    if self.n1_freed {
+                        Ok(OverrideState { ..self, r_uaf = true, r_pc = 3 })
+                    } else {
+                        Ok(OverrideState { ..self, r_fn = self.n1_fn, r_pc = 2 })
+                    }
+                } else {
+                    Ok(OverrideState { ..self, r_fn = self.n2_fn, r_pc = 2 })
+                }
+            } else { Err(OvBlocked) }
+            RReadIo => if self.r_pc == 2 {
+                if self.r_node == 1 {
+                    if self.n1_freed {
+                        Ok(OverrideState { ..self, r_uaf = true, r_pc = 3 })
+                    } else {
+                        Ok(OverrideState { ..self, r_io = self.n1_io, r_pc = 3 })
+                    }
+                } else {
+                    Ok(OverrideState { ..self, r_io = self.n2_io, r_pc = 3 })
+                }
+            } else { Err(OvBlocked) }
+        }
+    }
+}
+
+pub pure fn step_pub_ok(s PubOrderState, ev PubOrderEv) PubOrderState {
+    match s.step(ev) {
+        Ok(nxt) => nxt
+        Err(_) => s
+    }
+}
+
+pub fn main() Int {
+    // Concrete non-FIFO weak-memory trace: `PropHeadRel` arrives before `PropNode`/`PropBloom`.
+    let s0 = init_pub_order()
+    let s1 = step_pub_ok(s0, WInitNode)
+    let s2 = step_pub_ok(s1, WStoreBloomRel)
+    let s3 = step_pub_ok(s2, WStoreHeadRel)
+    let s4 = step_pub_ok(s3, PropHeadRel)
+    let s5 = step_pub_ok(s4, RLoadHeadAcq)
+    let s6 = step_pub_ok(s5, RLoadBloomAcq)
+    let s7 = step_pub_ok(s6, RReadNode)
+    assert s7.r_pc == 3 && s7.r_result == 1
+    assert inv_no_missed_published_drop(s7) && inv_no_uninit_node_read(s7) && inv_post_publish_linearizable(s7)
+    0
+}

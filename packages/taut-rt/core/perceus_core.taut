@@ -25,15 +25,14 @@ extern "C" fn taut_alloc_aligned64_abi(n Int) Int
 @static_global var g_rt_empty_cstr UInt8 = 0u8
 @static_global var g_rt_saved_argc Int = 0
 @static_global var g_rt_saved_argv Int = 0
-@static_global var g_drops_ptr Int = 0
-@static_global var g_drops_len Int = 0
-@static_global var g_drops_cap Int = 0
-@static_global var g_cow_count Int = 0
+@static_global var g_drops_head Int = 0
+@static_global var g_drops_bloom Int = 0
 @static_global var g_trace_cow_thr Int = -1
-@static_global var g_immortal_count Int = 0
 @static_global var g_immortal_roots_ptr Int = 0
 @static_global var g_immortal_roots_len Int = 0
 @static_global var g_immortal_roots_cap Int = 0
+@static_global var g_immortal_count Int = 0
+@static_global var g_cow_count Int = 0
 
 @thread_local var tls_no_cow_depth Int = 0
 @thread_local var tls_no_cow_fn Int = 0
@@ -1172,48 +1171,67 @@ pub fn rt_drop_wl_push_slow_abi(wl_ptr Int, obj Int) {
     wl.field_addr(528).wr_i64(wl_cap)
 }
 
-// --- Pure-Taut Custom Drop Registry (`taut_rc_register_drop`, `taut_rc_lookup_drop_abi`, D-44 Phase 7) ---
-// Entry layout (24 bytes): +0 tag, +8 fn_ptr, +16 is_inout.
+// --- Pure-Taut Wait-Free Custom Drop Registry (`taut_rc_register_drop`, `taut_rc_lookup_drop_abi`, FPD-012) ---
+// Immutable prepend-only 32-byte `DropNode`: +0 tag, +8 fn_ptr, +16 is_inout, +24 next.
+// Publication protocol (exhaustively proved in `examples/protocols/waitfree_drop_registry_protocol.taut`):
+//   Writer: init immutable node -> Release-store `g_drops_bloom |= bit` -> Release-store `g_drops_head = node`.
+//   Reader: Acquire-load `g_drops_head` (0 => return 0) -> Acquire-load `g_drops_bloom` (bit unset => return 0)
+//           -> walk immutable chain (`first match wins`, zero locks, zero heap allocs, zero torn reads, zero UAF).
+
+@inline
+@mem.no_heap
+fn rt_drop_bloom_bit(tag Int) Int {
+    let u = tag.wrapping_as(UInt64)
+    let sh = (u ^ (u >> 6u64) ^ (u >> 12u64)) & 63u64
+    (1u64 << sh).wrapping_as(Int)
+}
+
+@mem.no_heap
+fn rt_drop_chain_matches(head DropNodePtr, tag Int, fn_ptr Int, io_flag Int) Bool {
+    var cur = head
+    while !cur.is_null() {
+        if cur.tag() == tag {
+            return cur.fn_ptr() == fn_ptr && cur.is_inout() == io_flag
+        }
+        cur = cur.next()
+    }
+    false
+}
 
 @mem.no_heap
 @ffi.export("taut_rc_register_drop")
 pub fn rt_rc_register_drop(tag Int, fn_ptr Int, is_inout Int) {
     if fn_ptr == 0 { return }
     let io_flag = if is_inout != 0 { 1 } else { 0 }
+    let bit = rt_drop_bloom_bit(tag)
+    // Wait-free idempotent fast path: avoids acquiring `g_drops_mu` on repeated
+    // runtime registrations (e.g. Kova tagged closure/cell allocations).
+    let fast_head = DropNodePtr.from(unsafe { atomic_load_raw(static_addr(g_drops_head), 1) })
+    if !fast_head.is_null() {
+        let fast_bloom = unsafe { atomic_load_raw(static_addr(g_drops_bloom), 1) }
+        if (fast_bloom & bit) != 0 && rt_drop_chain_matches(fast_head, tag, fn_ptr, io_flag) {
+            return
+        }
+    }
     unsafe { taut_drops_lock_abi() }
-    let cnt = unsafe { atomic_load_raw(static_addr(g_drops_len), 1) }
-    let base = unsafe { g_drops_ptr }
-    var i = 0
-    while i < cnt {
-        let ent = base + i * 24
-        if rt_rd_i64(ent) == tag {
-            rt_wr_i64(ent + 8, fn_ptr)
-            rt_wr_i64(ent + 16, io_flag)
-            unsafe { taut_drops_unlock_abi() }
-            return
-        }
-        i += 1
+    let old_head = DropNodePtr.from(unsafe { atomic_load_raw(static_addr(g_drops_head), 1) })
+    if !old_head.is_null() && rt_drop_chain_matches(old_head, tag, fn_ptr, io_flag) {
+        unsafe { taut_drops_unlock_abi() }
+        return
     }
-    var cap = unsafe { g_drops_cap }
-    var tbl = base
-    if cnt >= cap {
-        let nc = if cap == 0 { 16 } else { cap * 2 }
-        tbl = unsafe { realloc(tbl.as(MutPtr[UInt8]), (nc * 24).as!(USize)).as(Int) }
-        if tbl == 0 {
-            unsafe { taut_drops_unlock_abi() }
-            return
-        }
-        unsafe {
-            g_drops_ptr = tbl
-            g_drops_cap = nc
-        }
+    let node = DropNodePtr.from(unsafe { malloc(32.as(USize)).as(Int) })
+    if node.is_null() {
+        unsafe { taut_drops_unlock_abi() }
+        return
     }
-    let slot = tbl + cnt * 24
-    rt_wr_i64(slot, tag)
-    rt_wr_i64(slot + 8, fn_ptr)
-    rt_wr_i64(slot + 16, io_flag)
+    node.set_tag(tag)
+    node.set_fn_ptr(fn_ptr)
+    node.set_is_inout(io_flag)
+    node.set_next(old_head)
+    let old_bloom = unsafe { atomic_load_raw(static_addr(g_drops_bloom), 0) }
     unsafe {
-        atomic_store_raw(static_addr(g_drops_len), cnt + 1, 2)
+        atomic_store_raw(static_addr(g_drops_bloom), old_bloom | bit, 2)
+        atomic_store_raw(static_addr(g_drops_head), node.raw(), 2)
         taut_drops_unlock_abi()
     }
 }
@@ -1221,28 +1239,21 @@ pub fn rt_rc_register_drop(tag Int, fn_ptr Int, is_inout Int) {
 @mem.no_heap
 @ffi.export("taut_rc_lookup_drop_abi")
 pub fn rt_rc_lookup_drop_abi(tag Int, out_is_inout MutPtr[Int]) Int {
-    let cnt_fast = unsafe { atomic_load_raw(static_addr(g_drops_len), 1) }
-    if cnt_fast <= 0 { return 0 }
-    unsafe { taut_drops_lock_abi() }
-    let cnt = unsafe { atomic_load_raw(static_addr(g_drops_len), 1) }
-    let base = unsafe { g_drops_ptr }
-    var res = 0
-    if base != 0 {
-        var i = 0
-        while i < cnt {
-            let ent = base + i * 24
-            if rt_rd_i64(ent) == tag {
-                if (out_is_inout.as(Int)) != 0 {
-                    unsafe { ptr_write(out_is_inout, rt_rd_i64(ent + 16)) }
-                }
-                res = rt_rd_i64(ent + 8)
-                break
+    let head = DropNodePtr.from(unsafe { atomic_load_raw(static_addr(g_drops_head), 1) })
+    if head.is_null() { return 0 }
+    let bloom = unsafe { atomic_load_raw(static_addr(g_drops_bloom), 1) }
+    if (bloom & rt_drop_bloom_bit(tag)) == 0 { return 0 }
+    var cur = head
+    while !cur.is_null() {
+        if cur.tag() == tag {
+            if (out_is_inout.as(Int)) != 0 {
+                unsafe { ptr_write(out_is_inout, cur.is_inout()) }
             }
-            i += 1
+            return cur.fn_ptr()
         }
+        cur = cur.next()
     }
-    unsafe { taut_drops_unlock_abi() }
-    res
+    0
 }
 
 @mem.no_heap

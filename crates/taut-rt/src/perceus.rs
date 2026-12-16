@@ -1,7 +1,6 @@
 use std::cell::RefCell;
-use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub use taut_rt_src::abi::*;
 
@@ -9,13 +8,111 @@ static LAST_ASSERT_FAILED: AtomicI64 = AtomicI64::new(0);
 static LAST_PRINTED: AtomicI64 = AtomicI64::new(0);
 static ABORT_ON_HOST_ERROR: AtomicBool = AtomicBool::new(false);
 
+#[repr(C)]
+struct JitDropNode {
+    tag: i64,
+    fn_ptr: i64,
+    is_inout: bool,
+    next: *mut JitDropNode,
+}
+
+/// Wait-free immutable prepend-only drop registry with 64-bit Bloom filter (`FPD-012`).
+/// Readers (`lookup`) perform zero locks and zero heap allocations; writers (`register`)
+/// serialize under `write_mu`, initialize an immutable node, set the Bloom bit with
+/// `Release`, and publish `head` with `Release`.
+struct WaitFreeDropRegistry {
+    head: AtomicPtr<JitDropNode>,
+    bloom: AtomicU64,
+    write_mu: Mutex<()>,
+}
+
+// SAFETY: `JitDropNode` instances are immutable once published via Release-store on `head`,
+// and only freed in `Drop::drop(&mut self)` after exclusive ownership is guaranteed.
+unsafe impl Sync for WaitFreeDropRegistry {}
+
+impl WaitFreeDropRegistry {
+    const fn new() -> Self {
+        Self {
+            head: AtomicPtr::new(std::ptr::null_mut()),
+            bloom: AtomicU64::new(0),
+            write_mu: Mutex::new(()),
+        }
+    }
+
+    #[inline]
+    fn bloom_bit(tag: i64) -> u64 {
+        let u = tag as u64;
+        1u64 << ((u ^ (u >> 6) ^ (u >> 12)) & 63)
+    }
+
+    #[inline]
+    fn lookup(&self, tag: i64) -> Option<(i64, bool)> {
+        let mut cur = self.head.load(Ordering::Acquire);
+        if cur.is_null() {
+            return None;
+        }
+        if (self.bloom.load(Ordering::Acquire) & Self::bloom_bit(tag)) == 0 {
+            return None;
+        }
+        while !cur.is_null() {
+            let node = unsafe { &*cur };
+            if node.tag == tag {
+                return Some((node.fn_ptr, node.is_inout));
+            }
+            cur = node.next;
+        }
+        None
+    }
+
+    fn register(&self, tag: i64, fn_ptr: i64, is_inout: bool) {
+        if fn_ptr == 0 {
+            return;
+        }
+        if self.lookup(tag) == Some((fn_ptr, is_inout)) {
+            return;
+        }
+        let _guard = self.write_mu.lock().unwrap_or_else(|e| e.into_inner());
+        let old_head = self.head.load(Ordering::Acquire);
+        let mut cur = old_head;
+        while !cur.is_null() {
+            let node = unsafe { &*cur };
+            if node.tag == tag {
+                if node.fn_ptr == fn_ptr && node.is_inout == is_inout {
+                    return;
+                }
+                break;
+            }
+            cur = node.next;
+        }
+        let node = Box::into_raw(Box::new(JitDropNode {
+            tag,
+            fn_ptr,
+            is_inout,
+            next: old_head,
+        }));
+        let bit = Self::bloom_bit(tag);
+        let old_bloom = self.bloom.load(Ordering::Relaxed);
+        self.bloom.store(old_bloom | bit, Ordering::Release);
+        self.head.store(node, Ordering::Release);
+    }
+}
+
+impl Drop for WaitFreeDropRegistry {
+    fn drop(&mut self) {
+        let mut cur = *self.head.get_mut();
+        while !cur.is_null() {
+            let boxed = unsafe { Box::from_raw(cur) };
+            cur = boxed.next;
+        }
+    }
+}
+
 /// Invocation-scoped host runtime error and Drop destructor state shared across
 /// the root JIT thread and every `thread_spawn` / `task_spawn` worker spawned from it.
 pub struct JitExecState {
     has_error: AtomicBool,
     message: Mutex<Option<String>>,
-    has_drops: AtomicBool,
-    drops: Mutex<BTreeMap<i64, (i64, bool)>>,
+    drops: WaitFreeDropRegistry,
 }
 
 impl JitExecState {
@@ -23,8 +120,7 @@ impl JitExecState {
         Arc::new(Self {
             has_error: AtomicBool::new(false),
             message: Mutex::new(None),
-            has_drops: AtomicBool::new(false),
-            drops: Mutex::new(BTreeMap::new()),
+            drops: WaitFreeDropRegistry::new(),
         })
     }
 
@@ -46,25 +142,15 @@ impl JitExecState {
     }
 
     pub fn register_drop(&self, tag: i64, fn_ptr: i64, is_inout: bool) {
-        if fn_ptr == 0 {
-            return;
-        }
-        if let Ok(mut g) = self.drops.lock() {
-            g.insert(tag, (fn_ptr, is_inout));
-            self.has_drops.store(true, Ordering::Release);
-        }
+        self.drops.register(tag, fn_ptr, is_inout);
     }
 
     pub fn lookup_drop(&self, tag: i64) -> Option<(i64, bool)> {
-        if !self.has_drops.load(Ordering::Acquire) {
-            return None;
-        }
-        self.drops.lock().ok().and_then(|g| g.get(&tag).copied())
+        self.drops.lookup(tag)
     }
 }
 
-static GLOBAL_HAS_DROPS: AtomicBool = AtomicBool::new(false);
-static GLOBAL_DROPS: OnceLock<Mutex<BTreeMap<i64, (i64, bool)>>> = OnceLock::new();
+static GLOBAL_DROPS: WaitFreeDropRegistry = WaitFreeDropRegistry::new();
 
 fn lookup_active_drop(tag: i64) -> Option<(i64, bool)> {
     let from_exec = ACTIVE_JIT_EXEC.with(|slot| {
@@ -75,14 +161,7 @@ fn lookup_active_drop(tag: i64) -> Option<(i64, bool)> {
     if from_exec.is_some() {
         return from_exec;
     }
-    if GLOBAL_HAS_DROPS.load(Ordering::Acquire) {
-        if let Some(m) = GLOBAL_DROPS.get() {
-            if let Ok(g) = m.lock() {
-                return g.get(&tag).copied();
-            }
-        }
-    }
-    None
+    GLOBAL_DROPS.lookup(tag)
 }
 
 #[unsafe(no_mangle)]
@@ -100,11 +179,7 @@ pub extern "C" fn taut_rc_register_drop(tag: i64, fn_ptr: i64, is_inout: i64) {
         }
     });
     if !handled {
-        let m = GLOBAL_DROPS.get_or_init(|| Mutex::new(BTreeMap::new()));
-        if let Ok(mut g) = m.lock() {
-            g.insert(tag, (fn_ptr, inout));
-            GLOBAL_HAS_DROPS.store(true, Ordering::Release);
-        }
+        GLOBAL_DROPS.register(tag, fn_ptr, inout);
     }
 }
 
@@ -866,6 +941,74 @@ mod wave5_tests {
             taut_rc_dec(p);
         }
         assert_eq!(snapshot_stats().live_objects, 0);
+    }
+
+    #[test]
+    fn waitfree_drop_registry_concurrent_lookup_register_and_override_zero_torn_reads() {
+        use std::sync::Barrier;
+
+        let reg = Arc::new(WaitFreeDropRegistry::new());
+        // Pre-register base drop entries (including negative & high record tags)
+        reg.register(10_001, 0x1001, false);
+        reg.register(10_002, 0x2002, true);
+        reg.register(-7, 0x3003, true);
+        // Idempotent re-registration must not duplicate or change results
+        reg.register(10_001, 0x1001, false);
+        assert_eq!(reg.lookup(10_001), Some((0x1001, false)));
+        assert_eq!(reg.lookup(10_002), Some((0x2002, true)));
+        assert_eq!(reg.lookup(-7), Some((0x3003, true)));
+        assert_eq!(reg.lookup(TAG_LIST), None);
+        assert_eq!(reg.lookup(TAG_TEXT), None);
+
+        let barrier = Arc::new(Barrier::new(9));
+        let mut handles = Vec::new();
+        // 1 writer thread concurrently registering new tags + overriding tag 10_001
+        // strictly between (0x1001, false) and (0x9001, true)
+        {
+            let r = Arc::clone(&reg);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for round in 0..500i64 {
+                    if round % 2 == 0 {
+                        r.register(10_001, 0x9001, true);
+                    } else {
+                        r.register(10_001, 0x1001, false);
+                    }
+                    r.register(20_000 + (round % 32), 0x4000 + (round % 32), (round & 1) == 0);
+                }
+                // Final deterministic override state
+                r.register(10_001, 0x9001, true);
+            }));
+        }
+        // 8 reader threads hammering both non-Drop misses and active/overridden Drop tags
+        for tid in 0..8i64 {
+            let r = Arc::clone(&reg);
+            let b = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for iter in 0..100_000i64 {
+                    // Non-Drop tags must ALWAYS miss cleanly
+                    assert_eq!(r.lookup(TAG_LIST), None);
+                    assert_eq!(r.lookup(TAG_TEXT), None);
+                    assert_eq!(r.lookup(TAG_BYTES), None);
+                    assert_eq!(r.lookup(30_000 + tid), None);
+                    // Overridden tag 10_001 must NEVER yield a torn (fn_ptr, is_inout) pair!
+                    match r.lookup(10_001) {
+                        Some((0x1001, false)) | Some((0x9001, true)) => {}
+                        other => panic!("torn read on overridden drop tag 10_001: {:?}", other),
+                    }
+                    if (iter & 15) == 0 {
+                        assert_eq!(r.lookup(10_002), Some((0x2002, true)));
+                        assert_eq!(r.lookup(-7), Some((0x3003, true)));
+                    }
+                }
+            }));
+        }
+        for h in handles {
+            h.join().expect("worker thread panicked");
+        }
+        assert_eq!(reg.lookup(10_001), Some((0x9001, true)));
     }
 }
 

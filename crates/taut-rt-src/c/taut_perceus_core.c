@@ -968,35 +968,38 @@ extern int64_t taut_rc_lookup_drop_abi(int64_t tag, int64_t* out_is_inout);
 #elif defined(TAUT_TARGET_FREESTANDING)
 void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout) { (void)tag; (void)fn_ptr; (void)is_inout; }
 #elif !defined(TAUT_JIT_RUNTIME)
-typedef struct { int64_t tag, fn_ptr; int is_inout; } TautDropEntry;
-#  if defined(TAUT_TARGET_WASM32)
-static TautDropEntry g_drops[128];
-static int g_drop_count = 0;
+typedef struct TautDropNode { int64_t tag, fn_ptr, is_inout; struct TautDropNode* next; } TautDropNode;
+static TAUT_ALIGN64_STRUCT { TautDropNode* head; int64_t bloom; } g_drops_wf = { NULL, 0 };
+#  ifdef TAUT_TARGET_WASM32
+static TautDropNode g_drop_nodes[128]; static int g_drop_node_n = 0;
+#    define TAUT_DROP_ALLOC() ((g_drop_node_n < 128) ? &g_drop_nodes[g_drop_node_n++] : NULL)
 #  else
-static TautDropEntry* g_drops = NULL;
-static int g_drop_count = 0, g_drop_cap = 0;
+#    define TAUT_DROP_ALLOC() ((TautDropNode*)malloc(sizeof(TautDropNode)))
 #  endif
+#  ifdef TAUT_THREAD_SAFE
+#    define TAUT_DROP_RD_H() TAUT_ATOMIC_LOAD_PTR_ACQ(TautDropNode, &g_drops_wf.head)
+#    define TAUT_DROP_RD_B() ((uint64_t)TAUT_ATOMIC_LOAD64(&g_drops_wf.bloom))
+#    define TAUT_DROP_PUB(b, n) do { TAUT_ATOMIC_STORE64(&g_drops_wf.bloom, (b)); TAUT_ATOMIC_STORE_PTR_REL(&g_drops_wf.head, (n)); } while (0)
+#  else
+#    define TAUT_DROP_RD_H() (g_drops_wf.head)
+#    define TAUT_DROP_RD_B() ((uint64_t)g_drops_wf.bloom)
+#    define TAUT_DROP_PUB(b, n) do { g_drops_wf.bloom = (b); g_drops_wf.head = (n); } while (0)
+#  endif
+static inline uint64_t taut_drop_bloom_bit(int64_t tag) { uint64_t u = (uint64_t)tag; return 1ULL << ((u ^ (u >> 6) ^ (u >> 12)) & 63u); }
+static inline int64_t taut_rc_lookup_drop_c11(int64_t tag, int64_t* out_io) {
+    TautDropNode* cur = TAUT_DROP_RD_H();
+    if (TAUT_LIKELY(!cur || (TAUT_DROP_RD_B() & taut_drop_bloom_bit(tag)) == 0)) return 0;
+    for (; cur; cur = cur->next) if (cur->tag == tag) { if (out_io) *out_io = cur->is_inout; return cur->fn_ptr; }
+    return 0;
+}
 void taut_rc_register_drop(int64_t tag, int64_t fn_ptr, int64_t is_inout) {
-    if (!fn_ptr) return;
+    int64_t io = is_inout != 0 ? 1 : 0, cur_io = 0;
+    if (!fn_ptr || (taut_rc_lookup_drop_c11(tag, &cur_io) == fn_ptr && cur_io == io)) return;
     taut_drops_lock_abi();
-    for (int i = 0; i < g_drop_count; i++) {
-        if (g_drops[i].tag == tag) {
-            g_drops[i].fn_ptr = fn_ptr; g_drops[i].is_inout = is_inout != 0;
-            taut_drops_unlock_abi(); return;
-        }
-    }
-#  if defined(TAUT_TARGET_WASM32)
-    if (g_drop_count < 128) {
-#  else
-    if (g_drop_count >= g_drop_cap) {
-        g_drop_cap = g_drop_cap ? g_drop_cap * 2 : 16;
-        g_drops = (TautDropEntry*)realloc(g_drops, (size_t)g_drop_cap * sizeof(TautDropEntry));
-    }
-    {
-#  endif
-        g_drops[g_drop_count].tag = tag; g_drops[g_drop_count].fn_ptr = fn_ptr; g_drops[g_drop_count].is_inout = is_inout != 0;
-        g_drop_count++;
-    }
+    TautDropNode* oh = g_drops_wf.head;
+    for (TautDropNode* c = oh; c; c = c->next) if (c->tag == tag) { if (c->fn_ptr == fn_ptr && c->is_inout == io) { taut_drops_unlock_abi(); return; } break; }
+    TautDropNode* n = TAUT_DROP_ALLOC();
+    if (n) { n->tag = tag; n->fn_ptr = fn_ptr; n->is_inout = io; n->next = oh; TAUT_DROP_PUB((int64_t)((uint64_t)g_drops_wf.bloom | taut_drop_bloom_bit(tag)), n); }
     taut_drops_unlock_abi();
 }
 #endif
@@ -1234,10 +1237,7 @@ static void taut_rc_free_slow(TautObj* obj) {
 #elif defined(TAUT_RT_PURE_TAUT_CORE)
             drop_fn_ptr = taut_rc_lookup_drop_abi(cur->tag, &inout_flag);
 #elif !defined(TAUT_TARGET_FREESTANDING)
-            if (TAUT_UNLIKELY(g_drop_count > 0)) {
-                for (int i = 0; i < g_drop_count; i++)
-                    if (g_drops[i].tag == cur->tag) { drop_fn_ptr = g_drops[i].fn_ptr; inout_flag = g_drops[i].is_inout; break; }
-            }
+            drop_fn_ptr = taut_rc_lookup_drop_c11(cur->tag, &inout_flag);
 #endif
             if (TAUT_UNLIKELY(drop_fn_ptr != 0)) {
                 if (g_dropping_depth < 64) g_dropping_stack[g_dropping_depth] = self_ptr;
