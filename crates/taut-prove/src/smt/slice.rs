@@ -488,17 +488,37 @@ fn split_top_level_sexp(expr: &str) -> Option<Vec<&str>> {
                 match bytes[i] {
                     b'"' => {
                         i += 1;
+                        let mut closed = false;
                         while i < end {
                             if bytes[i] == b'"' {
                                 if i + 1 < end && bytes[i + 1] == b'"' {
                                     i += 2;
                                 } else {
                                     i += 1;
+                                    closed = true;
                                     break;
                                 }
                             } else {
                                 i += 1;
                             }
+                        }
+                        if !closed {
+                            return None;
+                        }
+                    }
+                    b'|' => {
+                        i += 1;
+                        let mut closed = false;
+                        while i < end {
+                            if bytes[i] == b'|' {
+                                i += 1;
+                                closed = true;
+                                break;
+                            }
+                            i += 1;
+                        }
+                        if !closed {
+                            return None;
                         }
                     }
                     b'(' => {
@@ -520,20 +540,43 @@ fn split_top_level_sexp(expr: &str) -> Option<Vec<&str>> {
             }
         } else if bytes[i] == b'"' {
             i += 1;
+            let mut closed = false;
             while i < end {
                 if bytes[i] == b'"' {
                     if i + 1 < end && bytes[i + 1] == b'"' {
                         i += 2;
                     } else {
                         i += 1;
+                        closed = true;
                         break;
                     }
                 } else {
                     i += 1;
                 }
             }
+            if !closed {
+                return None;
+            }
+        } else if bytes[i] == b'|' {
+            i += 1;
+            let mut closed = false;
+            while i < end {
+                if bytes[i] == b'|' {
+                    i += 1;
+                    closed = true;
+                    break;
+                }
+                i += 1;
+            }
+            if !closed {
+                return None;
+            }
+        } else if bytes[i] == b')' {
+            return None;
         } else {
-            while i < end && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'(' | b')') {
+            while i < end
+                && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | b'(' | b')' | b'"' | b'|')
+            {
                 i += 1;
             }
         }
@@ -598,6 +641,19 @@ fn abstract_fp_guarded_non_fp_eq(expr: &str, fp_syms: &BTreeSet<String>) -> Opti
     }
 }
 
+/// Result of Cone-of-Influence (COI) premise slicing.
+pub(super) struct CoiSliceResult {
+    /// Soundly retained (or over-approximated) premises reachable from `goals`.
+    pub premises: Vec<String>,
+    /// `true` if any premise was dropped or over-approximated relative to `query.premises`.
+    pub weakened: bool,
+    /// `true` if any dropped or over-approximated premise (FP drop, FP-ITE abstraction, or
+    /// non-LIA dead `__len__` elimination) actually touches a symbol in the goal's COI closure
+    /// (or is a 0-symbol constant FP premise). When `false`, the retained `premises` form the
+    /// exact symbol-connected component of `goals` even when `drop_fp` was enabled!
+    pub lossy_connected: bool,
+}
+
 /// Computes the transitive Cone-of-Influence (COI) subset of `query.premises` reachable from
 /// `goals` via shared free non-builtin SMT symbols (plus transitive pure-fn callees).
 /// Always retains 0-symbol constant premises (e.g., `false`, `(= 1 2)`) so constant
@@ -605,14 +661,12 @@ fn abstract_fp_guarded_non_fp_eq(expr: &str, fp_syms: &BTreeSet<String>) -> Opti
 /// whose LHS appears nowhere in `goals` or any other premise, and soundly over-approximates
 /// FP-guarded `(= non_fp_var (ite fp_cond t e))` assignments to `(or (= non_fp_var t) (= non_fp_var e))`
 /// when `drop_fp` is true.
-///
-/// Returns `(sliced_premises, any_weakened_or_dropped)`.
 pub(super) fn cone_of_influence_premises_for_goals_ex(
     query: &SmtQuery,
     goals: &[&str],
     drop_fp: bool,
     fp_syms: &BTreeSet<String>,
-) -> (Vec<String>, bool) {
+) -> CoiSliceResult {
     let mut declared_user_syms: BTreeSet<String> = BTreeSet::new();
     for k in query.vars.keys() {
         declared_user_syms.insert(smt_ident(k));
@@ -637,6 +691,9 @@ pub(super) fn cone_of_influence_premises_for_goals_ex(
     let mut def_lhs: Vec<Option<String>> = Vec::with_capacity(query.premises.len());
     let mut included = vec![false; query.premises.len()];
     let mut dead_def = vec![false; query.premises.len()];
+    let mut fp_abstracted = vec![false; query.premises.len()];
+    let mut fp_dropped_indices: Vec<usize> = Vec::new();
+    let mut non_lia_len_dropped: Vec<usize> = Vec::new();
     let mut abstracted_any = false;
     let mut sym_ref_count: BTreeMap<String, usize> = BTreeMap::new();
     for s in &goal_syms {
@@ -647,8 +704,10 @@ pub(super) fn cone_of_influence_premises_for_goals_ex(
         let eff_p: Cow<'_, str> = if drop_fp && SmtQuery::smt_expr_uses_fp(p, fp_syms) {
             if let Some(abs_p) = abstract_fp_guarded_non_fp_eq(p, fp_syms) {
                 abstracted_any = true;
+                fp_abstracted[i] = true;
                 Cow::Owned(abs_p)
             } else {
+                fp_dropped_indices.push(i);
                 eff_premises.push(Cow::Borrowed(p.as_str()));
                 cand_toks.push(None);
                 def_lhs.push(None);
@@ -714,6 +773,7 @@ pub(super) fn cone_of_influence_premises_for_goals_ex(
                 }
                 if drop_non_lia_len {
                     abstracted_any = true;
+                    non_lia_len_dropped.push(i);
                 }
             }
             dead_def[i] = true;
@@ -754,13 +814,43 @@ pub(super) fn cone_of_influence_premises_for_goals_ex(
         }
     }
 
+    let mut lossy_connected = fp_abstracted
+        .iter()
+        .enumerate()
+        .any(|(i, &abs)| abs && included[i]);
+    if !lossy_connected && !fp_dropped_indices.is_empty() {
+        let mut syms = BTreeSet::new();
+        for i in fp_dropped_indices {
+            syms.clear();
+            collect_free_coi_symbols(&query.premises[i], &declared_user_syms, &mut syms);
+            if syms.is_empty() || syms.iter().any(|t| relevant.contains(t)) {
+                lossy_connected = true;
+                break;
+            }
+        }
+    }
+    if !lossy_connected && !non_lia_len_dropped.is_empty() {
+        for i in non_lia_len_dropped {
+            if let Some(ref syms) = cand_toks[i]
+                && syms.iter().any(|t| relevant.contains(t))
+            {
+                lossy_connected = true;
+                break;
+            }
+        }
+    }
+
     let out: Vec<String> = eff_premises
         .into_iter()
         .enumerate()
         .filter_map(|(i, p)| included[i].then(|| p.into_owned()))
         .collect();
     let weakened = abstracted_any || out.len() < query.premises.len();
-    (out, weakened)
+    CoiSliceResult {
+        premises: out,
+        weakened,
+        lossy_connected,
+    }
 }
 
 pub(super) fn cone_of_influence_premises_for_goals(
@@ -769,7 +859,7 @@ pub(super) fn cone_of_influence_premises_for_goals(
     drop_fp: bool,
     fp_syms: &BTreeSet<String>,
 ) -> Vec<String> {
-    cone_of_influence_premises_for_goals_ex(query, goals, drop_fp, fp_syms).0
+    cone_of_influence_premises_for_goals_ex(query, goals, drop_fp, fp_syms).premises
 }
 
 #[derive(Default)]
@@ -1191,9 +1281,10 @@ mod tests {
         q.goal = "(and (>= r (+ col 1)) (<= r n) (>= piv_row col) (< piv_row n))".into();
 
         let fp_syms = q.collect_fp_symbols();
-        let (sliced, weakened) =
-            cone_of_influence_premises_for_goals_ex(&q, &[&q.goal], true, &fp_syms);
-        assert!(weakened);
+        let coi = cone_of_influence_premises_for_goals_ex(&q, &[&q.goal], true, &fp_syms);
+        assert!(coi.weakened);
+        assert!(coi.lossy_connected);
+        let sliced = coi.premises;
         assert!(
             sliced.iter().any(|p| p == "(or (= piv_row r_prev) (= piv_row piv_row_prev))"),
             "expected abstracted disjunction for piv_row, got {:?}",
@@ -1214,5 +1305,34 @@ mod tests {
         );
         #[cfg(not(target_arch = "wasm32"))]
         assert_eq!(q.solve(), SmtOutcome::Proved);
+
+        // A goal completely disconnected from FP premises (`ndig` vs `d * scale`) MUST report
+        // `lossy_connected == false` so speculative checks skip redundant full-FP Z3 fallback.
+        let mut disconn = SmtQuery::new(BTreeMap::new());
+        disconn.declare_f64("d");
+        disconn.declare_f64("scale");
+        disconn.declare_int("sig");
+        disconn.declare_int("prec");
+        disconn.declare_int("ndig");
+        disconn.premises.push(
+            "(= sig (bv2nat ((_ fp.to_ubv 64) RTZ (fp.mul RNE d scale))))".into(),
+        );
+        disconn.premises.push("(= ndig prec)".into());
+        disconn.goal = "(>= ndig 0)".into();
+        let disconn_fp = disconn.collect_fp_symbols();
+        let disconn_coi =
+            cone_of_influence_premises_for_goals_ex(&disconn, &[&disconn.goal], true, &disconn_fp);
+        assert!(disconn_coi.weakened);
+        assert!(!disconn_coi.lossy_connected);
+        assert_eq!(disconn_coi.premises, vec!["(= ndig prec)".to_string()]);
+
+        // Edge cases for `split_top_level_sexp`: unbalanced `)` must return `None` without hanging,
+        // and SMT-LIB2 `|...|` quoted symbols containing `)` or `"` must balance cleanly.
+        assert_eq!(split_top_level_sexp("(a ) b)"), None);
+        assert_eq!(split_top_level_sexp("(a |unclosed)"), None);
+        assert_eq!(
+            split_top_level_sexp("(= |a)b| (ite c |x\"y| z))"),
+            Some(vec!["=", "|a)b|", "(ite c |x\"y| z)"])
+        );
     }
 }

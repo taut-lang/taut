@@ -1955,11 +1955,13 @@ impl SmtQuery {
                 .iter()
                 .any(|g| Self::smt_expr_uses_fp(g, &fp_syms));
         let body_uses_fp = logic == "QF_FP"
-            || body.contains("Float64")
-            || body.contains("Float32")
+            || body.contains("(_ FloatingPoint")
+            || body.contains(" Float64)")
+            || body.contains(" Float32)")
             || body.contains("to_fp")
-            || body.contains("fp.");
-        let eff_rlimit = if goal_uses_fp || body_uses_fp {
+            || body.contains("(fp.")
+            || body.contains("(fp ");
+        let eff_rlimit = if goal_uses_fp || (!self.speculative && body_uses_fp) {
             self.rlimit.max(5_000_000)
         } else {
             self.rlimit
@@ -2060,17 +2062,17 @@ impl SmtQuery {
             };
             let goal_uses_fp = uses_fp && Self::smt_expr_uses_fp(&self.goal, &fp_syms);
             let drop_fp = uses_fp && !goal_uses_fp;
-            let (coi, coi_weakened) = slice::cone_of_influence_premises_for_goals_ex(
+            let coi = slice::cone_of_influence_premises_for_goals_ex(
                 self,
                 &[self.goal.as_str()],
                 drop_fp,
                 &fp_syms,
             );
-            if coi_weakened {
+            if coi.weakened {
                 let mut fast_q = self.clone();
                 fast_q.allow_concrete_probe = false;
                 fast_q.need_model = false;
-                fast_q.premises = coi;
+                fast_q.premises = coi.premises;
                 let fast_has_bv = fast_q.goal.contains("int2bv")
                     || fast_q.premises.iter().any(|p| p.contains("int2bv"));
                 if !fast_has_bv {
@@ -2085,7 +2087,7 @@ impl SmtQuery {
                     if bv_out == SmtOutcome::Proved {
                         return SmtOutcome::Proved;
                     }
-                    if self.speculative && !drop_fp {
+                    if self.speculative && !coi.lossy_connected {
                         return bv_out;
                     }
                 }
@@ -2095,10 +2097,11 @@ impl SmtQuery {
                 }
                 // For optimization-only speculative queries (e.g. bounds-check elision),
                 // if the complete transitive COI already hit Unknown or Counterexample
-                // (without dropping FP premises), adding unrelated premises will not help
-                // except on dead-code contradictions; skip redundant full-premise Z3 retry.
+                // without dropping/abstracting any symbol-connected FP premise, adding
+                // disconnected premises will not help except on dead-code contradictions;
+                // skip redundant full-premise Z3 retry.
                 // Mandatory (`!self.speculative`) queries ALWAYS fall through to full premises!
-                if self.speculative && !drop_fp {
+                if self.speculative && !coi.lossy_connected {
                     return fast_out;
                 }
             }

@@ -563,7 +563,7 @@ pub fn run_z3_oneshot(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutc
     run_z3(script, vars)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) fn run_z3(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutcome {
     run_z3_with_options(script, vars, true, true)
 }
@@ -930,27 +930,53 @@ pub(super) fn parse_z3_model(stdout: &str, vars: &BTreeMap<String, SmtSort>) -> 
 
 
 
-/// Executes a standalone SMT-LIB2 script (used for strictly sound IEEE-754 RNE Real-abstraction
-/// fallbacks when `QF_FP` bit-blasting hits `rlimit` on bounded finite nonlinear expressions).
-pub fn solve_raw_smtlib(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutcome {
+/// Executes a standalone SMT-LIB2 script with explicit model/shrink controls and strict
+/// `nm:{hash}` cache segregation so `!fetch_model` speculative SAT results never poison
+/// later `fetch_model == true` counterexample queries (`DEF-188` perf fix).
+pub(super) fn solve_raw_smtlib_with_options(
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    fetch_model: bool,
+    shrink: bool,
+) -> SmtOutcome {
     let mut hasher = Sha256::new();
     hasher.update(script.as_bytes());
     let hash = format!("{:x}", hasher.finalize());
+    let nm_hash = (!fetch_model).then(|| format!("nm:{}", hash));
 
-    if let Some(hit) = cache().lock().unwrap().get(&hash).cloned() {
-        if hit == SmtOutcome::Proved {
-            maybe_record_proved_cert(&hash, script);
+    {
+        let guard = cache().lock().unwrap();
+        if let Some(hit) = guard
+            .get(&hash)
+            .cloned()
+            .or_else(|| nm_hash.as_ref().and_then(|k| guard.get(k).cloned()))
+        {
+            drop(guard);
+            if hit == SmtOutcome::Proved {
+                maybe_record_proved_cert(&hash, script);
+            }
+            return hit;
         }
-        return hit;
     }
-    let outcome = run_z3(script, vars);
+    let outcome = run_z3_with_options(script, vars, fetch_model, shrink);
     if outcome == SmtOutcome::Proved {
         maybe_record_proved_cert(&hash, script);
     }
-    if matches!(outcome, SmtOutcome::Proved | SmtOutcome::Counterexample(_)) {
-        insert_vc_cache(hash, outcome.clone());
+    match &outcome {
+        SmtOutcome::Proved => insert_vc_cache(hash, outcome.clone()),
+        SmtOutcome::Counterexample(_) => {
+            let key = nm_hash.unwrap_or(hash);
+            insert_vc_cache(key, outcome.clone());
+        }
+        SmtOutcome::Unknown(_) => {}
     }
     outcome
+}
+
+/// Executes a standalone SMT-LIB2 script (used for strictly sound IEEE-754 RNE Real-abstraction
+/// fallbacks when `QF_FP` bit-blasting hits `rlimit` on bounded finite nonlinear expressions).
+pub fn solve_raw_smtlib(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutcome {
+    solve_raw_smtlib_with_options(script, vars, true, true)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

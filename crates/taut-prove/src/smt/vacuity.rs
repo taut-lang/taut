@@ -60,9 +60,14 @@ impl SmtQuery {
         if self.premises.iter().any(|p| p.contains("int2bv")) || bv::query_prefers_qfbv(self) {
             let mut q_bv = self.clone();
             q_bv.goal = "false".to_string();
-            q_bv.raw_goal = None;
+            q_bv.raw_goal = Some((
+                Expr::new(ExprKind::Bool(false), Span::default()),
+                BTreeMap::new(),
+            ));
+            q_bv.need_model = false;
             q_bv.allow_concrete_probe = false;
             q_bv.speculative = true;
+            q_bv.rlimit = q_bv.rlimit.min(100_000);
             if bv::try_solve_exact_qfbv(&q_bv) == Some(SmtOutcome::Proved) {
                 return true;
             }
