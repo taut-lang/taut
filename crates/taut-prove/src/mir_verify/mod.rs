@@ -472,6 +472,7 @@ pub(super) fn collect_direct_calls_in_expr(expr: &Expr, out: &mut BTreeSet<Strin
         ExprKind::Unary { expr: e, .. }
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. }
         | ExprKind::Field { target: e, .. }
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::Try(e)
@@ -769,7 +770,10 @@ pub(super) fn check_expr_milestone3_subset(
             }
             Ok(())
         }
-        ExprKind::Cast { expr: inner, ty } => {
+        ExprKind::MatchPred { scrutinee, .. } => {
+            check_expr_milestone3_subset(scrutinee, cur_fn_name, ctx, in_loop, in_loop_cond)
+        }
+        ExprKind::Cast { expr: inner, ty, .. } => {
             let _ = resolve_unrefined_int_cast(ty, ctx.type_aliases)?;
             check_expr_milestone3_subset(inner, cur_fn_name, ctx, in_loop, in_loop_cond)
         }
@@ -898,6 +902,7 @@ pub(super) fn expr_has_loop_spec(expr: &Expr) -> bool {
         ExprKind::ComptimeFor { iter, body, .. } => {
             expr_has_loop_spec(iter) || block_has_loop_spec(body)
         }
+        ExprKind::MatchPred { scrutinee, .. } => expr_has_loop_spec(scrutinee),
         ExprKind::Match { scrutinee, arms } => {
             expr_has_loop_spec(scrutinee)
                 || arms.iter().any(|a| {

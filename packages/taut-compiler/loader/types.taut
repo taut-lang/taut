@@ -197,11 +197,11 @@ impl VisitColor {
     }
 
     pub pure fn is_gray(self) Bool {
-        dfs_is_back_edge(self.tag() as Int)
+        dfs_is_back_edge(self.tag().as(Int))
     }
 
     pub pure fn advance(self) VisitColor {
-        let cur = visit_color_tag_safe(self.tag() as Int)
+        let cur = visit_color_tag_safe(self.tag().as(Int))
         let nxt = dfs_next_color(cur)
         if nxt == 1 {
             VisitColor.Gray

@@ -11,7 +11,7 @@ import taut_gpu.metal as gpu
 
 pure fn px_channel(rgba Bytes, width Int, x Int, y Int, ch Int) Int {
     let offset = (y * width + x) * 4 + ch
-    rgba[offset] as Int
+    rgba[offset].as(Int)
 }
 
 pub fn main() Int {

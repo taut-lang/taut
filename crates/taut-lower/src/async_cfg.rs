@@ -89,6 +89,7 @@ pub fn expr_contains_await(expr: &Expr) -> bool {
         | ExprKind::Old(e)
         | ExprKind::Cast { expr: e, .. }
         | ExprKind::TryCast { expr: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. }
         | ExprKind::Field { target: e, .. }
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::GenericInst { expr: e, .. }
@@ -808,13 +809,22 @@ impl<'a> AsyncCfgBuilder<'a> {
                 },
                 span: sp,
              id: Default::default() },
-            ExprKind::Cast { expr: inner, ty } => Expr {
+            ExprKind::Cast { expr: inner, ty, mode } => Expr {
                 kind: ExprKind::Cast {
                     expr: Box::new(self.lower_expr_to_sync(inner, rename)),
                     ty: ty.clone(),
+                    mode: *mode,
                 },
                 span: sp,
              id: Default::default() },
+            ExprKind::MatchPred { scrutinee, patterns } => Expr {
+                kind: ExprKind::MatchPred {
+                    scrutinee: Box::new(self.lower_expr_to_sync(scrutinee, rename)),
+                    patterns: patterns.clone(),
+                },
+                span: sp,
+                id: Default::default(),
+            },
             ExprKind::Field { target, field } => Expr {
                 kind: ExprKind::Field {
                     target: Box::new(self.lower_expr_to_sync(target, rename)),
@@ -1404,13 +1414,19 @@ fn rename_expr(expr: &Expr, rename: &BTreeMap<String, String>) -> Expr {
             op: *op,
             expr: Box::new(rename_expr(e, rename)),
         },
-        ExprKind::Cast { expr: e, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: e, ty, mode } => ExprKind::Cast {
             expr: Box::new(rename_expr(e, rename)),
             ty: ty.clone(),
+            mode: *mode,
         },
-        ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: e, ty, returns_option } => ExprKind::TryCast {
             expr: Box::new(rename_expr(e, rename)),
             ty: ty.clone(),
+            returns_option: *returns_option,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+            scrutinee: Box::new(rename_expr(scrutinee, rename)),
+            patterns: patterns.clone(),
         },
         ExprKind::Try(e) => ExprKind::Try(Box::new(rename_expr(e, rename))),
         ExprKind::Await(e) => ExprKind::Await(Box::new(rename_expr(e, rename))),

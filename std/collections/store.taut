@@ -73,7 +73,7 @@ impl[T] Store[T] {
         if h.index < 0 || h.index >= len(self.sparse) {
             return false
         }
-        (self.sparse[h.index] as Int) >= 0 && self.gens[h.index] == h.gen
+        (self.sparse[h.index].as(Int)) >= 0 && self.gens[h.index] == h.gen
     }
 
     @mem.no_cow
@@ -85,20 +85,20 @@ impl[T] Store[T] {
         let d = len(self.items)
         let fl_len = len(self.free_list)
         if fl_len > 0 {
-            let slot = self.free_list[fl_len - 1] as Int
+            let slot = self.free_list[fl_len - 1].as(Int)
             discard self.free_list.pop()
             self.items = push(self.items, val)
-            self.dense_to_slot = push(self.dense_to_slot, slot as Int32)
-            self.sparse[slot] = d as Int32
+            self.dense_to_slot = push(self.dense_to_slot, slot.as(Int32))
+            self.sparse[slot] = d.as!(Int32)
             self.count = len(self.items)
             return Handle { index = slot, gen = self.gens[slot] }
         }
         let slot = len(self.sparse)
         let g = self.epoch
-        self.sparse = push(self.sparse, d as Int32)
+        self.sparse = push(self.sparse, d.as!(Int32))
         self.gens = push(self.gens, g)
         self.items = push(self.items, val)
-        self.dense_to_slot = push(self.dense_to_slot, slot as Int32)
+        self.dense_to_slot = push(self.dense_to_slot, slot.as!(Int32))
         self.count = len(self.items)
         Handle { index = slot, gen = g }
     }
@@ -107,7 +107,7 @@ impl[T] Store[T] {
         if !self.is_valid(h) {
             return None
         }
-        let d = self.sparse[h.index] as Int
+        let d = self.sparse[h.index].as(Int)
         Some(self.items[d])
     }
 
@@ -118,7 +118,7 @@ impl[T] Store[T] {
         if !self.is_valid(h) {
             return fallback
         }
-        let d = self.sparse[h.index] as Int
+        let d = self.sparse[h.index].as(Int)
         self.items[d]
     }
 
@@ -131,7 +131,7 @@ impl[T] Store[T] {
         if h.index < 0 || h.index >= len(self.sparse) {
             return -1
         }
-        let d = self.sparse[h.index] as Int
+        let d = self.sparse[h.index].as(Int)
         if d >= 0 && self.gens[h.index] == h.gen {
             return d
         }
@@ -153,7 +153,7 @@ impl[T] Store[T] {
         if !self.is_valid(h) {
             return false
         }
-        let d = self.sparse[h.index] as Int
+        let d = self.sparse[h.index].as(Int)
         self.items[d] = val
         true
     }
@@ -163,24 +163,24 @@ impl[T] Store[T] {
         if !self.is_valid(h) {
             return false
         }
-        let d = self.sparse[h.index] as Int
+        let d = self.sparse[h.index].as(Int)
         let last = len(self.items) - 1
         if d != last {
-            let moved_slot = self.dense_to_slot[last] as Int
+            let moved_slot = self.dense_to_slot[last].as(Int)
             self.items[d] = self.items[last]
-            self.dense_to_slot[d] = moved_slot as Int32
-            self.sparse[moved_slot] = d as Int32
+            self.dense_to_slot[d] = moved_slot.as(Int32)
+            self.sparse[moved_slot] = d.as(Int32)
         }
         discard self.items.pop()
         discard self.dense_to_slot.pop()
-        self.sparse[h.index] = -1 as Int32
+        self.sparse[h.index] = (-1).as(Int32)
         let cur_g = self.gens[h.index]
         let next_g = if cur_g < 9223372036854775807 { cur_g + 1 } else { cur_g }
         self.gens[h.index] = next_g
         if next_g > self.max_gen {
             self.max_gen = next_g
         }
-        self.free_list = push(self.free_list, h.index as Int32)
+        self.free_list = push(self.free_list, h.index.as!(Int32))
         self.count = len(self.items)
         true
     }

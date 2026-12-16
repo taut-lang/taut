@@ -1896,9 +1896,14 @@ fn substitute_expr_idents_inner(expr: &Expr, env: &SubstEnv<'_>) -> Expr {
             expr: Box::new(substitute_expr_idents_inner(inner, env)),
         },
         ExprKind::Old(inner) => ExprKind::Old(Box::new(substitute_expr_idents_inner(inner, env))),
-        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
             expr: Box::new(substitute_expr_idents_inner(inner, env)),
             ty: ty.clone(),
+            mode: *mode,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+            scrutinee: Box::new(substitute_expr_idents_inner(scrutinee, env)),
+            patterns: patterns.clone(),
         },
         ExprKind::Index { target, index } => ExprKind::Index {
             target: Box::new(substitute_expr_idents_inner(target, env)),
@@ -2170,9 +2175,10 @@ fn substitute_expr_idents_inner(expr: &Expr, env: &SubstEnv<'_>) -> Expr {
             start: Box::new(substitute_expr_idents_inner(start, env)),
             end: Box::new(substitute_expr_idents_inner(end, env)),
         },
-        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
             expr: Box::new(substitute_expr_idents_inner(inner, env)),
             ty: ty.clone(),
+            returns_option: *returns_option,
         },
         ExprKind::Try(inner) => ExprKind::Try(Box::new(substitute_expr_idents_inner(inner, env))),
         ExprKind::Await(inner) => {

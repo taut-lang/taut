@@ -467,15 +467,17 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
    - Everyday defensive checks can carry intentional business clarity even when already implied by a `where` refinement.
    - **Decision**: Keep zero-cost MIR dead-branch folding (`VerifiedHir.const_if_conds`) active automatically in all modes, cache `W0451` internally across `.tautmeta` and disk caches, and gate surfacing `W0451` behind `CheckConfig.warn_redundant_checks` / `taut check --warn-redundant-checks` (default `false`), still honoring `@allow(redundant_check)` and all exemptions when enabled. `W0452` stays enabled by default.
 
+---
 
+## 2026-12-16 · `D-76` Language Convergence Wave — Cross-File `impl Trait for Type {}`, Postfix `.await`, Chained Cast Quartet, Postfix `.match` Dual Forms & Comptime `.type`
 
-
-
-
-
-
-
-
-
-
-
+### Context & Rationale
+1. **Unifying Left-to-Right Chained Ergonomics Without Keyword or TCB Bloat**:
+   - Prefix `await expr`, infix `x as T`, and nested prefix `match` expressions broke left-to-right fluent data pipelines (`fetch(id).await?.as?(UInt16).match { ... }`), while forcing single-file monolithic `impl Trait for Type { ... }` blocks prevented splitting large types cleanly across multiple files in the same package.
+   - **Decision**: Land all 5 ergonomics upgrades (`impl XTrait for Type {}`, `.await`, `.as(T)`/`.as?(T)`/`.as!(T)`/`.wrapping_as(T)`, `.match(Pat)`/`.match { ... }`, and `T.type`/`x.type`) in one cohesive wave with **0 new lexer keywords** (`D-01` stays 35) and **0 proof-kernel TCB changes** (`taut-prove::proof_kernel` untouched).
+2. **Static Safety Hardening Built Into Each Form**:
+   - `x.as(T)` strictly enforces compile-time proof of lossless/in-range conversion (`E0413`), cleanly separating zero-trap proved casts (`.as`), zero-alloc `Option[T]` fallible casts (`.as?`), explicit runtime-checked/lossy casts (`.as!`, rejected under `@verify.checkfree` unless proved trap-free), and strictly two's-complement integer-only bit-truncating casts (`.wrapping_as`, rejecting float operands/targets with `E0413`).
+   - `x.match(Pat)` forbids fresh variable bindings (`E0306`) to eliminate the `x.match(local_var)` catch-all footgun, inspects local `@linear` places without moving them (rejecting temporary-rooted projections with `E0821`), and desugars 1:1 to `match x { Pat => true, _ => false }`.
+   - `T.type`/`x.type` unifies layout reflection (`size`, `align`, `name`, `offset_of(field)`) and `comptime` `TypeInfo` with zero RTTI, rejecting impure call operands (`E0610`, resolving exact receiver method overloads fail-closed) to prevent the C `sizeof(f())` footgun while preserving `@linear` variables unmoved.
+   - `impl XTrait for Type {}` performs two-pass inherent/trait collection in both `taut-verify` and `taut-lower`, enforcing full signature, effect, `D-61` Liskov contract, and `@verify.requires_gate` Liskov checks (`E0501`/`E0502`/`E0503`/`E0504`) and binding `VerifiedHir.trait_impl_method_targets` directly to inherent symbols with zero duplicate symbol emission.
+   - Legacy `await expr` (`W0453`) and infix `x as T` / `x as? T` (`W0454`) remain temporarily supported with suppressible transitional warnings plus reusable `scripts/migrate_chained_syntax.py` to support smooth multi-repo migration.

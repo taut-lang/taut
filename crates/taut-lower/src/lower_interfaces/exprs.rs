@@ -13,6 +13,7 @@ impl LowerCtx {
                         kind: ExprKind::Cast {
                             expr: Box::new(val),
                             ty: dst_ty,
+                            mode: taut_syntax::CastMode::Proved,
                         },
                         span: sp,
                         id: Default::default(),
@@ -44,6 +45,7 @@ impl LowerCtx {
                                     id: Default::default(),
                                 }),
                                 ty: dst_ty,
+                                mode: taut_syntax::CastMode::Proved,
                             },
                             span: sp,
                             id: Default::default(),
@@ -80,6 +82,7 @@ impl LowerCtx {
                                     span: sp,
                                  id: Default::default() }),
                                 ty: bty.clone(),
+                                mode: taut_syntax::CastMode::Proved,
                             },
                             span: sp,
                          id: Default::default() })),
@@ -92,6 +95,7 @@ impl LowerCtx {
                                 span: sp,
                              id: Default::default() }),
                             ty: bty.clone(),
+                            mode: taut_syntax::CastMode::Proved,
                         },
                         span: sp,
                      id: Default::default() })),
@@ -158,6 +162,7 @@ impl LowerCtx {
                                 span: sp,
                              id: Default::default() }),
                             ty: word_ty.clone(),
+                            mode: taut_syntax::CastMode::Proved,
                         },
                         span: sp,
                      id: Default::default() }),
@@ -198,6 +203,7 @@ impl LowerCtx {
                         span: sp,
                      id: Default::default() }),
                     ty: bty.clone(),
+                    mode: taut_syntax::CastMode::Proved,
                 },
                 span: sp,
              id: Default::default() };
@@ -230,6 +236,7 @@ impl LowerCtx {
                                             id: Default::default(),
                                         }),
                                         ty: bty.clone(),
+                                        mode: taut_syntax::CastMode::Proved,
                                     },
                                     span: sp,
                                     id: Default::default(),
@@ -292,6 +299,7 @@ impl LowerCtx {
                                         span: sp,
                                      id: Default::default() }),
                                     ty: wty.clone(),
+                                    mode: taut_syntax::CastMode::Proved,
                                 },
                                 span: sp,
                              id: Default::default() };
@@ -327,6 +335,7 @@ impl LowerCtx {
                                                             id: Default::default(),
                                                         }),
                                                         ty: wty.clone(),
+                                                        mode: taut_syntax::CastMode::Proved,
                                                     },
                                                     span: sp,
                                                     id: Default::default(),
@@ -390,6 +399,120 @@ impl LowerCtx {
         None
     }
 
+    #[inline(never)]
+    pub(super) fn try_fold_comptime_type_expr(
+        &self,
+        expr: &Expr,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<Expr> {
+        let sp = expr.span;
+        if expr.id.is_valid()
+            && let Some(val) = self.hir.comptime_type_props.get(&expr.id)
+        {
+            return Some(match val {
+                taut_syntax::ComptimeTypePropVal::Int(n) => Expr::new(ExprKind::Int(*n), sp),
+                taut_syntax::ComptimeTypePropVal::Text(s) => Expr::new(ExprKind::Str(s.clone()), sp),
+            });
+        }
+        let resolve_operand = |operand: &Expr| -> TypeExpr {
+            let is_local = matches!(&operand.kind, ExprKind::Ident(n) if var_types.contains_key(n));
+            if !is_local
+                && let Some(ty) = taut_syntax::comptime::expr_as_type_expr(operand)
+            {
+                return ty;
+            }
+            self.infer_expr_ty(operand, var_types)
+        };
+        match &expr.kind {
+            ExprKind::Field { target, field } => {
+                let ExprKind::Field { target: operand, field: tf } = &target.kind else {
+                    return None;
+                };
+                if tf != "type" {
+                    return None;
+                }
+                let ty = resolve_operand(operand);
+                match field.as_str() {
+                    "size" | "size_bytes" => {
+                        Some(Expr::new(ExprKind::Int(self.layout.size_and_align(&ty).0 as i64), sp))
+                    }
+                    "align" | "align_bytes" => {
+                        Some(Expr::new(ExprKind::Int(self.layout.size_and_align(&ty).1 as i64), sp))
+                    }
+                    "name" => Some(Expr::new(ExprKind::Str(ty.display_name()), sp)),
+                    _ => None,
+                }
+            }
+            ExprKind::Call { callee, args } if args.len() == 1 => {
+                let ExprKind::Field { target, field } = &callee.kind else {
+                    return None;
+                };
+                if field != "offset_of" {
+                    return None;
+                }
+                let ExprKind::Field { target: operand, field: tf } = &target.kind else {
+                    return None;
+                };
+                if tf != "type" {
+                    return None;
+                }
+                let ty = resolve_operand(operand);
+                let fname = match &args[0].value.kind {
+                    ExprKind::Ident(s) | ExprKind::Str(s) => s.as_str(),
+                    _ => return None,
+                };
+                let resolved = self.resolve_alias(&ty);
+                let TypeExpr::Named { name, .. } = resolved else {
+                    return None;
+                };
+                self.layout
+                    .offset_of(&name, fname)
+                    .map(|off| Expr::new(ExprKind::Int(off as i64), sp))
+            }
+            ExprKind::Binary {
+                op: op @ (BinOp::Eq | BinOp::Ne),
+                left,
+                right,
+            } => {
+                let l_is_type = matches!(&left.kind, ExprKind::Field { field, .. } if field == "type");
+                let r_is_type = matches!(&right.kind, ExprKind::Field { field, .. } if field == "type");
+                if !l_is_type && !r_is_type {
+                    return None;
+                }
+                let extract_ty = |e: &Expr| -> Option<TypeExpr> {
+                    if let ExprKind::Field { target, field } = &e.kind
+                        && field == "type"
+                    {
+                        return Some(resolve_operand(target));
+                    }
+                    taut_syntax::comptime::expr_as_type_expr(e)
+                };
+                let lt = extract_ty(left)?;
+                let rt = extract_ty(right)?;
+                let canon = |t: &TypeExpr| -> String {
+                    let r = self.resolve_alias(t);
+                    match &r {
+                        TypeExpr::Named { name, args, .. } if args.is_empty() => {
+                            match name.as_str() {
+                                "Int" | "Int64" | "ISize" => "Int".into(),
+                                "UInt64" | "USize" => "UInt64".into(),
+                                "Float" | "Float64" => "Float".into(),
+                                _ => r.display_name(),
+                            }
+                        }
+                        _ => r.display_name(),
+                    }
+                };
+                let eq = canon(&lt) == canon(&rt);
+                Some(Expr::new(
+                    ExprKind::Bool(if *op == BinOp::Eq { eq } else { !eq }),
+                    sp,
+                ))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn lower_expr(
         &mut self,
         expr: &Expr,
@@ -397,6 +520,9 @@ impl LowerCtx {
         ret_ty: Option<&TypeExpr>,
         expected_ty: Option<&TypeExpr>,
     ) -> Expr {
+        if let Some(folded) = self.try_fold_comptime_type_expr(expr, var_types) {
+            return folded;
+        }
         let sp = expr.span;
         let kind = match &expr.kind {
             ExprKind::ByteStr(bytes) => self.lower_bytestr_expr(bytes, sp),
@@ -410,6 +536,7 @@ impl LowerCtx {
                                     span: sp,
                                  id: Default::default() }),
                                 ty: named_ty("Float32"),
+                                mode: taut_syntax::CastMode::Proved,
                             },
                             span: sp,
                          id: Default::default() };
@@ -453,11 +580,13 @@ impl LowerCtx {
             ExprKind::Wrapping(b) => {
                 ExprKind::Wrapping(self.lower_wrapping_block(b, var_types, expected_ty))
             }
-            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
-                expr: Box::new(self.lower_expr(inner, var_types, ret_ty, None)),
-                ty: ty.clone(),
-            },
-            ExprKind::TryCast { expr: inner, ty } => {
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                return self.lower_match_pred_expr(scrutinee, patterns, var_types, ret_ty, expected_ty, sp, expr.id);
+            }
+            ExprKind::Cast { expr: inner, ty, mode } => {
+                return self.lower_cast_expr(inner, ty, *mode, var_types, ret_ty, sp, expr.id);
+            }
+            ExprKind::TryCast { expr: inner, ty, returns_option } => {
                 let src_ty = self.infer_expr_ty(inner, var_types);
                 let lv = self.lower_expr(inner, var_types, ret_ty, None);
                 if self.is_refinement_cast_infallible(&src_ty, ty, expr.id) {
@@ -468,10 +597,11 @@ impl LowerCtx {
                     } else {
                         lv
                     };
+                    let ok_ctor = if *returns_option { "Some" } else { "Ok" };
                     return Expr {
                         kind: ExprKind::Call {
                             callee: Box::new(Expr {
-                                kind: ExprKind::Ident("Ok".into()),
+                                kind: ExprKind::Ident(ok_ctor.into()),
                                 span: sp,
                              id: Default::default() }),
                             args: vec![CallArg {
@@ -483,7 +613,7 @@ impl LowerCtx {
                      id: Default::default() };
                 }
                 return self.lower_fallible_refinement_check(
-                    lv, &src_ty, ty, var_types, ret_ty, sp,
+                    lv, &src_ty, ty, *returns_option, var_types, ret_ty, sp,
                 );
             }
             ExprKind::ArrayRepeat { value, len } => {
@@ -609,6 +739,7 @@ impl LowerCtx {
                                             id: NodeId::DUMMY,
                                         }),
                                         ty: ity.clone(),
+                                        mode: taut_syntax::CastMode::Proved,
                                     },
                                     span: sp,
                                     id: NodeId::DUMMY,
@@ -986,6 +1117,22 @@ impl LowerCtx {
                         .collect(),
                 )
             }
+            ExprKind::ComptimeIf {
+                cond,
+                then_block,
+                else_branch,
+            } => {
+                return self.lower_comptime_if_expr(
+                    cond,
+                    then_block,
+                    else_branch.as_deref(),
+                    var_types,
+                    ret_ty,
+                    expected_ty,
+                    sp,
+                    expr.id,
+                );
+            }
             ExprKind::If {
                 cond,
                 then_block,
@@ -1316,6 +1463,201 @@ impl LowerCtx {
             },
             span: sp,
             id: expr_id,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_match_pred_expr(
+        &mut self,
+        scrutinee: &Expr,
+        patterns: &[Pattern],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
+        sp: Span,
+        expr_id: NodeId,
+    ) -> Expr {
+        let desugared = taut_syntax::desugar_match_pred(scrutinee, patterns, sp, expr_id);
+        self.lower_expr(&desugared, var_types, ret_ty, expected_ty)
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_cast_expr(
+        &mut self,
+        inner: &Expr,
+        ty: &TypeExpr,
+        mode: taut_syntax::CastMode,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        sp: Span,
+        expr_id: NodeId,
+    ) -> Expr {
+        let src_ty = self.infer_expr_ty(inner, var_types);
+        let lv = self.lower_expr(inner, var_types, ret_ty, None);
+        if matches!(ty, TypeExpr::Dyn { .. }) {
+            return self.maybe_box_dyn(lv, ty, &src_ty);
+        }
+        if mode == taut_syntax::CastMode::CheckedTrap
+            && !self.collect_type_predicates(ty).is_empty()
+            && !self.is_refinement_cast_infallible(&src_ty, ty, expr_id)
+        {
+            let dst_base = self.resolve_alias(ty);
+            let src_base = self.resolve_alias(&src_ty);
+            let cast_val = if src_base.display_name() != dst_base.display_name() {
+                Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(lv),
+                        ty: dst_base.clone(),
+                        mode: taut_syntax::CastMode::CheckedTrap,
+                    },
+                    span: sp,
+                    id: expr_id,
+                }
+            } else {
+                lv
+            };
+            let tmp = format!("__chk_cast_{}", self.fresh_id());
+            let preds = self.collect_type_predicates(ty);
+            let mut combined: Option<Expr> = None;
+            for p in &preds {
+                let sub = subst_self_in_expr(p, &tmp);
+                combined = Some(match combined {
+                    None => sub,
+                    Some(acc) => Expr::new(
+                        ExprKind::Binary {
+                            op: BinOp::And,
+                            left: Box::new(acc),
+                            right: Box::new(sub),
+                        },
+                        sp,
+                    ),
+                });
+            }
+            let mut local_vt = var_types.clone();
+            local_vt.insert(tmp.clone(), dst_base.clone());
+            let cond = self.lower_expr(&combined.unwrap(), &local_vt, ret_ty, None);
+            return Expr::new(
+                ExprKind::Block(Block {
+                    stmts: vec![Stmt::Let {
+                        name: tmp.clone(),
+                        ty: Some(dst_base),
+                        value: cast_val,
+                        is_mut: false,
+                        span: sp,
+                    }],
+                    tail: Some(Box::new(Expr::new(
+                        ExprKind::If {
+                            cond: Box::new(cond),
+                            then_block: Block {
+                                stmts: vec![],
+                                tail: Some(Box::new(Expr::new(ExprKind::Ident(tmp), sp))),
+                                span: sp,
+                            },
+                            else_branch: Some(Box::new(Expr::new(
+                                ExprKind::Call {
+                                    callee: Box::new(Expr::new(
+                                        ExprKind::Ident("panic".into()),
+                                        sp,
+                                    )),
+                                    args: vec![CallArg {
+                                        name: None,
+                                        value: Expr::new(
+                                            ExprKind::Str(format!(
+                                                "checked cast `.as!({})` failed",
+                                                ty.display_name()
+                                            )),
+                                            sp,
+                                        ),
+                                    }],
+                                },
+                                sp,
+                            ))),
+                        },
+                        sp,
+                    ))),
+                    span: sp,
+                }),
+                sp,
+            );
+        }
+        Expr {
+            kind: ExprKind::Cast {
+                expr: Box::new(lv),
+                ty: ty.clone(),
+                mode,
+            },
+            span: sp,
+            id: expr_id,
+        }
+    }
+
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn lower_comptime_if_expr(
+        &mut self,
+        cond: &Expr,
+        then_block: &Block,
+        else_branch: Option<&Expr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        expected_ty: Option<&TypeExpr>,
+        sp: Span,
+        expr_id: NodeId,
+    ) -> Expr {
+        fn eval_ct_bool(e: &Expr) -> Option<bool> {
+            match &e.kind {
+                ExprKind::Bool(b) => Some(*b),
+                ExprKind::Unary { op: taut_syntax::UnOp::Not, expr } => eval_ct_bool(expr).map(|b| !b),
+                ExprKind::Binary { op: BinOp::And, left, right } => {
+                    Some(eval_ct_bool(left)? && eval_ct_bool(right)?)
+                }
+                ExprKind::Binary { op: BinOp::Or, left, right } => {
+                    Some(eval_ct_bool(left)? || eval_ct_bool(right)?)
+                }
+                _ => None,
+            }
+        }
+        let lc = self.lower_expr(cond, var_types, ret_ty, None);
+        match eval_ct_bool(&lc) {
+            Some(true) => {
+                let mut tv = var_types.clone();
+                Expr {
+                    kind: ExprKind::Block(self.lower_block(then_block, &mut tv, expected_ty)),
+                    span: sp,
+                    id: expr_id,
+                }
+            }
+            Some(false) => {
+                if let Some(eb) = else_branch {
+                    return self.lower_expr(eb, var_types, ret_ty, expected_ty);
+                }
+                Expr {
+                    kind: ExprKind::Block(Block {
+                        stmts: Vec::new(),
+                        tail: None,
+                        span: sp,
+                    }),
+                    span: sp,
+                    id: expr_id,
+                }
+            }
+            None => {
+                let mut tv = var_types.clone();
+                let lt = self.lower_block(then_block, &mut tv, expected_ty);
+                let le = else_branch
+                    .map(|eb| Box::new(self.lower_expr(eb, var_types, ret_ty, expected_ty)));
+                Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(lc),
+                        then_block: lt,
+                        else_branch: le,
+                    },
+                    span: sp,
+                    id: expr_id,
+                }
+            }
         }
     }
 

@@ -1,6 +1,7 @@
 mod alpha_rename;
 mod audit_stream;
 mod builtin_methods;
+mod comptime_type;
 mod contracts;
 mod contracts_post;
 mod contracts_phi;

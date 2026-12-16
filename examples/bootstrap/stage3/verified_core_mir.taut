@@ -268,7 +268,7 @@ ensures (result & 4095) == imm12_u
 {
     assert ((hdr << 12) & imm12_u) == 0
     let w = (hdr << 12) | imm12_u
-    let _narrowed UInt32 = w as UInt32
+    let _narrowed UInt32 = w.as(UInt32)
     w
 }
 

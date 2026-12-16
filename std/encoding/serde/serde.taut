@@ -115,18 +115,19 @@ comptime {
         "ISize", "USize", "Byte",
     ]
     for ty in int_tys {
+        let to_int = if ty == "UInt64" || ty == "USize" { "self.wrapping_as(Int)" } else { "self.as(Int)" }
         discard buf_push_str(h, f"""
 impl Serialize for {ty} {{
     pub pure fn serialize[S Serializer](self, inout s S) {{
-        s.emit_int(self as Int)
+        s.emit_int({to_int})
     }}
 }}
 impl Deserialize for {ty} {{
     pub pure fn deserialize[D Deserializer](inout d D) Result[{ty}, SerdeError] {{
         match d.expect_int() {{
-            Ok(v) => match (v as? {ty}) {{
-                Ok(c) => Ok(c)
-                Err(_) => Err(serde_err(0, "integer out of range for `{ty}`"))
+            Ok(v) => match v.as?({ty}) {{
+                Some(c) => Ok(c)
+                None => Err(serde_err(0, "integer out of range for `{ty}`"))
             }}
             Err(e) => Err(e)
         }}
@@ -136,16 +137,17 @@ impl Deserialize for {ty} {{
         }
         let float_tys = ["Float32", "Float64"]
         for ty in float_tys {
+            let from_f = if ty == "Float32" { "v.as!(Float32)" } else { "v.as(Float64)" }
             discard buf_push_str(h, f"""
 impl Serialize for {ty} {{
     pub pure fn serialize[S Serializer](self, inout s S) {{
-        s.emit_float(self as Float)
+        s.emit_float(self.as(Float))
     }}
 }}
 impl Deserialize for {ty} {{
     pub pure fn deserialize[D Deserializer](inout d D) Result[{ty}, SerdeError] {{
         match d.expect_float() {{
-            Ok(v) => Ok(v as {ty})
+            Ok(v) => Ok({from_f})
             Err(e) => Err(e)
         }}
     }}

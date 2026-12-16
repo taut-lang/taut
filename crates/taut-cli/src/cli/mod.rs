@@ -5,6 +5,7 @@ pub(crate) mod check;
 pub(crate) mod common;
 pub(crate) mod coverage;
 pub(crate) mod doc;
+pub(crate) mod formal_tools;
 pub(crate) mod pkg;
 pub(crate) mod prove_lean;
 pub(crate) mod pure_evolve;

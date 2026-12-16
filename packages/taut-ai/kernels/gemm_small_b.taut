@@ -12,9 +12,9 @@ pub fn k_q4_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
     let tid = gpu_local_id_x()
     let sg = gpu_simdgroup_id()
     let lane = gpu_lane_id()
-    let m_dim = p.p0 as Int
-    let n_dim = p.p1 as Int
-    let k_dim = p.p2 as Int
+    let m_dim = p.p0.as(Int)
+    let n_dim = p.p1.as(Int)
+    let k_dim = p.p2.as(Int)
     let row = gpu_group_id_x() * 8 + sg
     let b0 = gpu_group_id_y() * 8
     if gpu_group_id_x() * 8 < n_dim && b0 < m_dim {
@@ -32,8 +32,8 @@ pub fn k_q4_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
         let qoff = sub << 2
         let uoff = 1 + (sub << 1)
         let xoff = (blk_off << 5) + qoff
-        let inv16 = 0.0625 as Float16
-        let neg8 = -8.0 as Float16
+        let inv16 = 0.0625.as!(Float16)
+        let neg8 = (-8.0).as!(Float16)
 
         var a0 Float32 = 0.0
         var a1 Float32 = 0.0
@@ -57,10 +57,10 @@ pub fn k_q4_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
                     sx[sp + 2] = x[xp + 2]
                     sx[sp + 3] = x[xp + 3]
                 } else {
-                    sx[sp] = 0.0 as Float16
-                    sx[sp + 1] = 0.0 as Float16
-                    sx[sp + 2] = 0.0 as Float16
-                    sx[sp + 3] = 0.0 as Float16
+                    sx[sp] = 0.0.as!(Float16)
+                    sx[sp + 1] = 0.0.as!(Float16)
+                    sx[sp + 2] = 0.0.as!(Float16)
+                    sx[sp + 3] = 0.0.as!(Float16)
                 }
                 t += 4
             }
@@ -69,67 +69,67 @@ pub fn k_q4_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
             let blk = bk0 + blk_off
             if row < n_dim && blk < nb {
                 let bp = w_base + blk * 9
-                let hd = gpu_u16_bits_to_f16(w[bp] as Int)
+                let hd = gpu_u16_bits_to_f16(w[bp].as(Int))
                 let h8 = neg8 * hd
                 let hd16 = hd * inv16
-                let wa = w[bp + uoff] as Int
-                let wb = w[bp + uoff + 1] as Int
+                let wa = w[bp + uoff].as(Int)
+                let wb = w[bp + uoff + 1].as(Int)
                 let c0 = wa & 255
                 let c1 = (wa >> 8) & 255
                 let c2 = wb & 255
                 let c3 = (wb >> 8) & 255
-                let wl0 = ((c0 & 15) as Float16) * hd + h8
-                let wl1 = ((c1 & 15) as Float16) * hd + h8
-                let wl2 = ((c2 & 15) as Float16) * hd + h8
-                let wl3 = ((c3 & 15) as Float16) * hd + h8
-                let wh0 = ((c0 & 240) as Float16) * hd16 + h8
-                let wh1 = ((c1 & 240) as Float16) * hd16 + h8
-                let wh2 = ((c2 & 240) as Float16) * hd16 + h8
-                let wh3 = ((c3 & 240) as Float16) * hd16 + h8
+                let wl0 = ((c0 & 15).as(Float16)) * hd + h8
+                let wl1 = ((c1 & 15).as(Float16)) * hd + h8
+                let wl2 = ((c2 & 15).as(Float16)) * hd + h8
+                let wl3 = ((c3 & 15).as(Float16)) * hd + h8
+                let wh0 = ((c0 & 240).as(Float16)) * hd16 + h8
+                let wh1 = ((c1 & 240).as(Float16)) * hd16 + h8
+                let wh2 = ((c2 & 240).as(Float16)) * hd16 + h8
+                let wh3 = ((c3 & 240).as(Float16)) * hd16 + h8
 
                 let s0 = (wl0 * sx[xoff] + wl1 * sx[xoff + 1]) + (wl2 * sx[xoff + 2] + wl3 * sx[xoff + 3]) + (wh0 * sx[xoff + 16] + wh1 * sx[xoff + 17]) + (wh2 * sx[xoff + 18] + wh3 * sx[xoff + 19])
-                a0 = a0 + (s0 as Float32)
+                a0 = a0 + (s0.as(Float32))
                 if cur_b > 1 {
                     let q1 = 256 + xoff
                     let s1 = (wl0 * sx[q1] + wl1 * sx[q1 + 1]) + (wl2 * sx[q1 + 2] + wl3 * sx[q1 + 3]) + (wh0 * sx[q1 + 16] + wh1 * sx[q1 + 17]) + (wh2 * sx[q1 + 18] + wh3 * sx[q1 + 19])
-                    a1 = a1 + (s1 as Float32)
+                    a1 = a1 + (s1.as(Float32))
                 }
                 if cur_b > 2 {
                     let q2 = 512 + xoff
                     let s2 = (wl0 * sx[q2] + wl1 * sx[q2 + 1]) + (wl2 * sx[q2 + 2] + wl3 * sx[q2 + 3]) + (wh0 * sx[q2 + 16] + wh1 * sx[q2 + 17]) + (wh2 * sx[q2 + 18] + wh3 * sx[q2 + 19])
-                    a2 = a2 + (s2 as Float32)
+                    a2 = a2 + (s2.as(Float32))
                 }
                 if cur_b > 3 {
                     let q3 = 768 + xoff
                     let s3 = (wl0 * sx[q3] + wl1 * sx[q3 + 1]) + (wl2 * sx[q3 + 2] + wl3 * sx[q3 + 3]) + (wh0 * sx[q3 + 16] + wh1 * sx[q3 + 17]) + (wh2 * sx[q3 + 18] + wh3 * sx[q3 + 19])
-                    a3 = a3 + (s3 as Float32)
+                    a3 = a3 + (s3.as(Float32))
                 }
                 if cur_b > 4 {
                     let q4 = 1024 + xoff
                     let s4 = (wl0 * sx[q4] + wl1 * sx[q4 + 1]) + (wl2 * sx[q4 + 2] + wl3 * sx[q4 + 3]) + (wh0 * sx[q4 + 16] + wh1 * sx[q4 + 17]) + (wh2 * sx[q4 + 18] + wh3 * sx[q4 + 19])
-                    a4 = a4 + (s4 as Float32)
+                    a4 = a4 + (s4.as(Float32))
                 }
                 if cur_b > 5 {
                     let q5 = 1280 + xoff
                     let s5 = (wl0 * sx[q5] + wl1 * sx[q5 + 1]) + (wl2 * sx[q5 + 2] + wl3 * sx[q5 + 3]) + (wh0 * sx[q5 + 16] + wh1 * sx[q5 + 17]) + (wh2 * sx[q5 + 18] + wh3 * sx[q5 + 19])
-                    a5 = a5 + (s5 as Float32)
+                    a5 = a5 + (s5.as(Float32))
                 }
                 if cur_b > 6 {
                     let q6 = 1536 + xoff
                     let s6 = (wl0 * sx[q6] + wl1 * sx[q6 + 1]) + (wl2 * sx[q6 + 2] + wl3 * sx[q6 + 3]) + (wh0 * sx[q6 + 16] + wh1 * sx[q6 + 17]) + (wh2 * sx[q6 + 18] + wh3 * sx[q6 + 19])
-                    a6 = a6 + (s6 as Float32)
+                    a6 = a6 + (s6.as(Float32))
                 }
                 if cur_b > 7 {
                     let q7 = 1792 + xoff
                     let s7 = (wl0 * sx[q7] + wl1 * sx[q7 + 1]) + (wl2 * sx[q7 + 2] + wl3 * sx[q7 + 3]) + (wh0 * sx[q7 + 16] + wh1 * sx[q7 + 17]) + (wh2 * sx[q7 + 18] + wh3 * sx[q7 + 19])
-                    a7 = a7 + (s7 as Float32)
+                    a7 = a7 + (s7.as(Float32))
                 }
             }
             gpu_barrier()
             bk0 += 8
         }
 
-        let add_o = (p.p3 as Int) != 0
+        let add_o = (p.p3.as(Int)) != 0
         let v0 = gpu_simd_sum(a0)
         if lane == 0 && row < n_dim {
             let i0 = b0 * n_dim + row
@@ -194,9 +194,9 @@ pub fn k_q4_1_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
     let tid = gpu_local_id_x()
     let sg = gpu_simdgroup_id()
     let lane = gpu_lane_id()
-    let m_dim = p.p0 as Int
-    let n_dim = p.p1 as Int
-    let k_dim = p.p2 as Int
+    let m_dim = p.p0.as(Int)
+    let n_dim = p.p1.as(Int)
+    let k_dim = p.p2.as(Int)
     let row = gpu_group_id_x() * 8 + sg
     let b0 = gpu_group_id_y() * 8
     if gpu_group_id_x() * 8 < n_dim && b0 < m_dim {
@@ -214,7 +214,7 @@ pub fn k_q4_1_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
         let qoff = sub << 2
         let uoff = 2 + (sub << 1)
         let xoff = (blk_off << 5) + qoff
-        let inv16 = 0.0625 as Float16
+        let inv16 = 0.0625.as!(Float16)
 
         var a0 Float32 = 0.0
         var a1 Float32 = 0.0
@@ -238,10 +238,10 @@ pub fn k_q4_1_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
                     sx[sp + 2] = x[xp + 2]
                     sx[sp + 3] = x[xp + 3]
                 } else {
-                    sx[sp] = 0.0 as Float16
-                    sx[sp + 1] = 0.0 as Float16
-                    sx[sp + 2] = 0.0 as Float16
-                    sx[sp + 3] = 0.0 as Float16
+                    sx[sp] = 0.0.as!(Float16)
+                    sx[sp + 1] = 0.0.as!(Float16)
+                    sx[sp + 2] = 0.0.as!(Float16)
+                    sx[sp + 3] = 0.0.as!(Float16)
                 }
                 t += 4
             }
@@ -250,67 +250,67 @@ pub fn k_q4_1_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
             let blk = bk0 + blk_off
             if row < n_dim && blk < nb {
                 let bp = w_base + blk * 10
-                let hd = gpu_u16_bits_to_f16(w[bp] as Int)
-                let mn = gpu_u16_bits_to_f16(w[bp + 1] as Int)
+                let hd = gpu_u16_bits_to_f16(w[bp].as(Int))
+                let mn = gpu_u16_bits_to_f16(w[bp + 1].as(Int))
                 let hd16 = hd * inv16
-                let wa = w[bp + uoff] as Int
-                let wb = w[bp + uoff + 1] as Int
+                let wa = w[bp + uoff].as(Int)
+                let wb = w[bp + uoff + 1].as(Int)
                 let c0 = wa & 255
                 let c1 = (wa >> 8) & 255
                 let c2 = wb & 255
                 let c3 = (wb >> 8) & 255
-                let wl0 = ((c0 & 15) as Float16) * hd + mn
-                let wl1 = ((c1 & 15) as Float16) * hd + mn
-                let wl2 = ((c2 & 15) as Float16) * hd + mn
-                let wl3 = ((c3 & 15) as Float16) * hd + mn
-                let wh0 = ((c0 & 240) as Float16) * hd16 + mn
-                let wh1 = ((c1 & 240) as Float16) * hd16 + mn
-                let wh2 = ((c2 & 240) as Float16) * hd16 + mn
-                let wh3 = ((c3 & 240) as Float16) * hd16 + mn
+                let wl0 = ((c0 & 15).as(Float16)) * hd + mn
+                let wl1 = ((c1 & 15).as(Float16)) * hd + mn
+                let wl2 = ((c2 & 15).as(Float16)) * hd + mn
+                let wl3 = ((c3 & 15).as(Float16)) * hd + mn
+                let wh0 = ((c0 & 240).as(Float16)) * hd16 + mn
+                let wh1 = ((c1 & 240).as(Float16)) * hd16 + mn
+                let wh2 = ((c2 & 240).as(Float16)) * hd16 + mn
+                let wh3 = ((c3 & 240).as(Float16)) * hd16 + mn
 
                 let s0 = (wl0 * sx[xoff] + wl1 * sx[xoff + 1]) + (wl2 * sx[xoff + 2] + wl3 * sx[xoff + 3]) + (wh0 * sx[xoff + 16] + wh1 * sx[xoff + 17]) + (wh2 * sx[xoff + 18] + wh3 * sx[xoff + 19])
-                a0 = a0 + (s0 as Float32)
+                a0 = a0 + (s0.as(Float32))
                 if cur_b > 1 {
                     let q1 = 256 + xoff
                     let s1 = (wl0 * sx[q1] + wl1 * sx[q1 + 1]) + (wl2 * sx[q1 + 2] + wl3 * sx[q1 + 3]) + (wh0 * sx[q1 + 16] + wh1 * sx[q1 + 17]) + (wh2 * sx[q1 + 18] + wh3 * sx[q1 + 19])
-                    a1 = a1 + (s1 as Float32)
+                    a1 = a1 + (s1.as(Float32))
                 }
                 if cur_b > 2 {
                     let q2 = 512 + xoff
                     let s2 = (wl0 * sx[q2] + wl1 * sx[q2 + 1]) + (wl2 * sx[q2 + 2] + wl3 * sx[q2 + 3]) + (wh0 * sx[q2 + 16] + wh1 * sx[q2 + 17]) + (wh2 * sx[q2 + 18] + wh3 * sx[q2 + 19])
-                    a2 = a2 + (s2 as Float32)
+                    a2 = a2 + (s2.as(Float32))
                 }
                 if cur_b > 3 {
                     let q3 = 768 + xoff
                     let s3 = (wl0 * sx[q3] + wl1 * sx[q3 + 1]) + (wl2 * sx[q3 + 2] + wl3 * sx[q3 + 3]) + (wh0 * sx[q3 + 16] + wh1 * sx[q3 + 17]) + (wh2 * sx[q3 + 18] + wh3 * sx[q3 + 19])
-                    a3 = a3 + (s3 as Float32)
+                    a3 = a3 + (s3.as(Float32))
                 }
                 if cur_b > 4 {
                     let q4 = 1024 + xoff
                     let s4 = (wl0 * sx[q4] + wl1 * sx[q4 + 1]) + (wl2 * sx[q4 + 2] + wl3 * sx[q4 + 3]) + (wh0 * sx[q4 + 16] + wh1 * sx[q4 + 17]) + (wh2 * sx[q4 + 18] + wh3 * sx[q4 + 19])
-                    a4 = a4 + (s4 as Float32)
+                    a4 = a4 + (s4.as(Float32))
                 }
                 if cur_b > 5 {
                     let q5 = 1280 + xoff
                     let s5 = (wl0 * sx[q5] + wl1 * sx[q5 + 1]) + (wl2 * sx[q5 + 2] + wl3 * sx[q5 + 3]) + (wh0 * sx[q5 + 16] + wh1 * sx[q5 + 17]) + (wh2 * sx[q5 + 18] + wh3 * sx[q5 + 19])
-                    a5 = a5 + (s5 as Float32)
+                    a5 = a5 + (s5.as(Float32))
                 }
                 if cur_b > 6 {
                     let q6 = 1536 + xoff
                     let s6 = (wl0 * sx[q6] + wl1 * sx[q6 + 1]) + (wl2 * sx[q6 + 2] + wl3 * sx[q6 + 3]) + (wh0 * sx[q6 + 16] + wh1 * sx[q6 + 17]) + (wh2 * sx[q6 + 18] + wh3 * sx[q6 + 19])
-                    a6 = a6 + (s6 as Float32)
+                    a6 = a6 + (s6.as(Float32))
                 }
                 if cur_b > 7 {
                     let q7 = 1792 + xoff
                     let s7 = (wl0 * sx[q7] + wl1 * sx[q7 + 1]) + (wl2 * sx[q7 + 2] + wl3 * sx[q7 + 3]) + (wh0 * sx[q7 + 16] + wh1 * sx[q7 + 17]) + (wh2 * sx[q7 + 18] + wh3 * sx[q7 + 19])
-                    a7 = a7 + (s7 as Float32)
+                    a7 = a7 + (s7.as(Float32))
                 }
             }
             gpu_barrier()
             bk0 += 8
         }
 
-        let add_o = (p.p3 as Int) != 0
+        let add_o = (p.p3.as(Int)) != 0
         let v0 = gpu_simd_sum(a0)
         if lane == 0 && row < n_dim {
             let i0 = b0 * n_dim + row
@@ -375,9 +375,9 @@ pub fn k_q8_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
     let tid = gpu_local_id_x()
     let sg = gpu_simdgroup_id()
     let lane = gpu_lane_id()
-    let m_dim = p.p0 as Int
-    let n_dim = p.p1 as Int
-    let k_dim = p.p2 as Int
+    let m_dim = p.p0.as(Int)
+    let n_dim = p.p1.as(Int)
+    let k_dim = p.p2.as(Int)
     let row = gpu_group_id_x() * 8 + sg
     let b0 = gpu_group_id_y() * 8
     if gpu_group_id_x() * 8 < n_dim && b0 < m_dim {
@@ -418,10 +418,10 @@ pub fn k_q8_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
                     sx[sp + 2] = x[xp + 2]
                     sx[sp + 3] = x[xp + 3]
                 } else {
-                    sx[sp] = 0.0 as Float16
-                    sx[sp + 1] = 0.0 as Float16
-                    sx[sp + 2] = 0.0 as Float16
-                    sx[sp + 3] = 0.0 as Float16
+                    sx[sp] = 0.0.as!(Float16)
+                    sx[sp + 1] = 0.0.as!(Float16)
+                    sx[sp + 2] = 0.0.as!(Float16)
+                    sx[sp + 3] = 0.0.as!(Float16)
                 }
                 t += 4
             }
@@ -430,63 +430,63 @@ pub fn k_q8_0_gemm_small_b(w List[UInt16], x List[Float16], inout out List[Float
             let blk = bk0 + blk_off
             if row < n_dim && blk < nb {
                 let bp = w_base + blk * 17
-                let hd = gpu_u16_bits_to_f16(w[bp] as Int)
-                let u0 = w[bp + uoff] as Int
-                let u1 = w[bp + uoff + 1] as Int
-                let u2 = w[bp + uoff + 2] as Int
-                let u3 = w[bp + uoff + 3] as Int
-                let w0 = (gpu_u8_to_i8_f32(u0) as Float16) * hd
-                let w1 = (gpu_u8_to_i8_f32(u0 >> 8) as Float16) * hd
-                let w2 = (gpu_u8_to_i8_f32(u1) as Float16) * hd
-                let w3 = (gpu_u8_to_i8_f32(u1 >> 8) as Float16) * hd
-                let w4 = (gpu_u8_to_i8_f32(u2) as Float16) * hd
-                let w5 = (gpu_u8_to_i8_f32(u2 >> 8) as Float16) * hd
-                let w6 = (gpu_u8_to_i8_f32(u3) as Float16) * hd
-                let w7 = (gpu_u8_to_i8_f32(u3 >> 8) as Float16) * hd
+                let hd = gpu_u16_bits_to_f16(w[bp].as(Int))
+                let u0 = w[bp + uoff].as(Int)
+                let u1 = w[bp + uoff + 1].as(Int)
+                let u2 = w[bp + uoff + 2].as(Int)
+                let u3 = w[bp + uoff + 3].as(Int)
+                let w0 = (gpu_u8_to_i8_f32(u0).as!(Float16)) * hd
+                let w1 = (gpu_u8_to_i8_f32(u0 >> 8).as!(Float16)) * hd
+                let w2 = (gpu_u8_to_i8_f32(u1).as!(Float16)) * hd
+                let w3 = (gpu_u8_to_i8_f32(u1 >> 8).as!(Float16)) * hd
+                let w4 = (gpu_u8_to_i8_f32(u2).as!(Float16)) * hd
+                let w5 = (gpu_u8_to_i8_f32(u2 >> 8).as!(Float16)) * hd
+                let w6 = (gpu_u8_to_i8_f32(u3).as!(Float16)) * hd
+                let w7 = (gpu_u8_to_i8_f32(u3 >> 8).as!(Float16)) * hd
 
                 let s0 = (w0 * sx[xoff] + w1 * sx[xoff + 1]) + (w2 * sx[xoff + 2] + w3 * sx[xoff + 3]) + (w4 * sx[xoff + 4] + w5 * sx[xoff + 5]) + (w6 * sx[xoff + 6] + w7 * sx[xoff + 7])
-                a0 = a0 + (s0 as Float32)
+                a0 = a0 + (s0.as(Float32))
                 if cur_b > 1 {
                     let q1 = 256 + xoff
                     let s1 = (w0 * sx[q1] + w1 * sx[q1 + 1]) + (w2 * sx[q1 + 2] + w3 * sx[q1 + 3]) + (w4 * sx[q1 + 4] + w5 * sx[q1 + 5]) + (w6 * sx[q1 + 6] + w7 * sx[q1 + 7])
-                    a1 = a1 + (s1 as Float32)
+                    a1 = a1 + (s1.as(Float32))
                 }
                 if cur_b > 2 {
                     let q2 = 512 + xoff
                     let s2 = (w0 * sx[q2] + w1 * sx[q2 + 1]) + (w2 * sx[q2 + 2] + w3 * sx[q2 + 3]) + (w4 * sx[q2 + 4] + w5 * sx[q2 + 5]) + (w6 * sx[q2 + 6] + w7 * sx[q2 + 7])
-                    a2 = a2 + (s2 as Float32)
+                    a2 = a2 + (s2.as(Float32))
                 }
                 if cur_b > 3 {
                     let q3 = 768 + xoff
                     let s3 = (w0 * sx[q3] + w1 * sx[q3 + 1]) + (w2 * sx[q3 + 2] + w3 * sx[q3 + 3]) + (w4 * sx[q3 + 4] + w5 * sx[q3 + 5]) + (w6 * sx[q3 + 6] + w7 * sx[q3 + 7])
-                    a3 = a3 + (s3 as Float32)
+                    a3 = a3 + (s3.as(Float32))
                 }
                 if cur_b > 4 {
                     let q4 = 1024 + xoff
                     let s4 = (w0 * sx[q4] + w1 * sx[q4 + 1]) + (w2 * sx[q4 + 2] + w3 * sx[q4 + 3]) + (w4 * sx[q4 + 4] + w5 * sx[q4 + 5]) + (w6 * sx[q4 + 6] + w7 * sx[q4 + 7])
-                    a4 = a4 + (s4 as Float32)
+                    a4 = a4 + (s4.as(Float32))
                 }
                 if cur_b > 5 {
                     let q5 = 1280 + xoff
                     let s5 = (w0 * sx[q5] + w1 * sx[q5 + 1]) + (w2 * sx[q5 + 2] + w3 * sx[q5 + 3]) + (w4 * sx[q5 + 4] + w5 * sx[q5 + 5]) + (w6 * sx[q5 + 6] + w7 * sx[q5 + 7])
-                    a5 = a5 + (s5 as Float32)
+                    a5 = a5 + (s5.as(Float32))
                 }
                 if cur_b > 6 {
                     let q6 = 1536 + xoff
                     let s6 = (w0 * sx[q6] + w1 * sx[q6 + 1]) + (w2 * sx[q6 + 2] + w3 * sx[q6 + 3]) + (w4 * sx[q6 + 4] + w5 * sx[q6 + 5]) + (w6 * sx[q6 + 6] + w7 * sx[q6 + 7])
-                    a6 = a6 + (s6 as Float32)
+                    a6 = a6 + (s6.as(Float32))
                 }
                 if cur_b > 7 {
                     let q7 = 1792 + xoff
                     let s7 = (w0 * sx[q7] + w1 * sx[q7 + 1]) + (w2 * sx[q7 + 2] + w3 * sx[q7 + 3]) + (w4 * sx[q7 + 4] + w5 * sx[q7 + 5]) + (w6 * sx[q7 + 6] + w7 * sx[q7 + 7])
-                    a7 = a7 + (s7 as Float32)
+                    a7 = a7 + (s7.as(Float32))
                 }
             }
             gpu_barrier()
             bk0 += 8
         }
 
-        let add_o = (p.p3 as Int) != 0
+        let add_o = (p.p3.as(Int)) != 0
         let v0 = gpu_simd_sum(a0)
         if lane == 0 && row < n_dim {
             let i0 = b0 * n_dim + row

@@ -182,7 +182,7 @@ fn emit_expr_json(
             out.push('}');
             Ok(())
         }
-        ExprKind::Cast { expr, ty } => {
+        ExprKind::Cast { expr, ty, .. } => {
             let sc = scalar_from_ty(ty);
             let _ = write!(out, "{{\"kind\":\"cast\",\"to\":\"{}\",\"expr\":", sc);
             emit_expr_json(out, expr, shared_names)?;

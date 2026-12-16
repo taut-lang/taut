@@ -224,6 +224,10 @@ pub struct MirProofHints {
     /// `@distinct` / `type ... where` invariants (`W0451`) for zero-cost dead-branch folding.
     #[serde(default)]
     pub const_if_conds: BTreeMap<NodeId, bool>,
+    /// `NodeId` -> compile-time evaluated `T.type.{size, align, name, offset_of(field)}` or
+    /// `x.type.{...}` constant value (`D-76`, 0 runtime bytes, 0 RTTI).
+    #[serde(default)]
+    pub comptime_type_props: BTreeMap<NodeId, taut_syntax::ComptimeTypePropVal>,
     /// Disables runtime overflow/narrowing-cast trap checks (`--unchecked-overflow`).
     #[serde(default)]
     pub unchecked_overflow: bool,
@@ -959,6 +963,7 @@ pub fn block_uses_raw_atomic_or_static(
             ExprKind::Unary { expr: x, .. }
             | ExprKind::Cast { expr: x, .. }
             | ExprKind::TryCast { expr: x, .. }
+            | ExprKind::MatchPred { scrutinee: x, .. }
             | ExprKind::Field { target: x, .. }
             | ExprKind::TupleIndex { target: x, .. } => in_expr(x, mutable_statics),
             ExprKind::If { cond, then_block, else_branch } => {
@@ -1386,6 +1391,14 @@ fn lower_program_core(
             }
             Item::Impl(imp) => {
                 let tname = imp.target_ty.display_name();
+                if let Some(TypeExpr::Named { name: iname, args: iargs, .. }) = &imp.interface
+                    && iname == "From"
+                    && !imp.methods.iter().any(|m| m.name == "from")
+                    && let Some(src_ty) = iargs.first()
+                {
+                    let base_qname = format!("{}.from", tname);
+                    from_impls.entry((tname.clone(), src_ty.display_name())).or_insert(base_qname);
+                }
                 for m in &imp.methods {
                     let base_qname = format!("{}.{}", tname, m.name);
                     let qname = if method_name_counts.get(&base_qname).copied().unwrap_or(0) > 1 {

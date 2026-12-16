@@ -705,7 +705,7 @@ pub(super) fn encode_contract_val(
                 is_int_lit: false,
             })
         }
-        ExprKind::Cast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } => {
             let (bits, signed) = resolve_unrefined_int_cast(ty, type_aliases)?;
             let iv = encode_contract_val(inner, scope, type_aliases, records, guard_cond, acc)?;
             match (iv.shape, iv.val) {

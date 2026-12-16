@@ -20,7 +20,7 @@ fn span_sum_bytes(sp Span[UInt8]) Int {
     var i = 0
     let n = sp.len()
     while i < n {
-        acc = acc.wrapping_add(sp.get_byte(i) as Int)
+        acc = acc.wrapping_add(sp.get_byte(i).as(Int))
         i += 1
     }
     acc
@@ -323,14 +323,14 @@ fn test_span_and_mut_span_zero_rc() {
 
     // MutSpan[UInt8] in-place mutation + zero-copy downgrade to Span[UInt8]
     let raw_bytes = unsafe { raw_alloc(16) }
-    assert (raw_bytes as Int) != 0
+    assert (raw_bytes.as(Int)) != 0
     var mbs = unsafe { MutSpan[UInt8].from_raw(raw_bytes, 16) }
     if mbs.len == 16 {
         var i = 0
         while i < 16
             invariant mbs.len == 16
         {
-            mbs.set_byte(i, (i * 3 + 1) as UInt8)
+            mbs.set_byte(i, (i * 3 + 1).as(UInt8))
             i += 1
         }
         let msub = mbs.subspan(4, 4)
@@ -346,8 +346,8 @@ fn test_span_and_mut_span_zero_rc() {
 
     // Typed MutSpan[Int] verifying Ptr[T].add scales by sizeof(Int) == 8
     let raw_ints = unsafe { raw_alloc(4 * 8) }
-    assert (raw_ints as Int) != 0
-    var mis = unsafe { MutSpan[Int].from_raw(raw_ints as MutPtr[Int], 4) }
+    assert (raw_ints.as(Int)) != 0
+    var mis = unsafe { MutSpan[Int].from_raw(raw_ints.as(MutPtr[Int]), 4) }
     if mis.len == 4 {
         unsafe {
             mis.set(0, 1001)
@@ -370,10 +370,10 @@ fn test_span_and_mut_span_zero_rc() {
 fn test_volatile_mmio_reads_writes_and_updates() {
     // 64-bit MMIO register backed by aligned raw memory
     let buf64 = unsafe { raw_alloc(8) }
-    assert (buf64 as Int) != 0
-    let reg64 = Volatile[Int].from_ptr(buf64 as MutPtr[Int])
+    assert (buf64.as(Int)) != 0
+    let reg64 = Volatile[Int].from_ptr(buf64.as(MutPtr[Int]))
     assert !reg64.is_null()
-    assert reg64.addr() == (buf64 as Int)
+    assert reg64.addr() == (buf64.as(Int))
     reg64.write(0x1122334455667788)
     assert reg64.read() == 0x1122334455667788
 
@@ -382,7 +382,7 @@ fn test_volatile_mmio_reads_writes_and_updates() {
     assert reg64.read() == 0x11223344556677FF
 
     // Verified @no_heap @no_cow MMIO helper via Volatile.at(addr)
-    let addr64 = buf64 as Int
+    let addr64 = buf64.as(Int)
     if addr64 != 0 {
         let reg_at = unsafe { Volatile[Int].at(addr64) }
         let toggled = volatile_mmio_toggle(reg_at, 0xFF)
@@ -395,8 +395,8 @@ fn test_volatile_mmio_reads_writes_and_updates() {
 
     // 32-bit & 8-bit width-exact volatile MMIO registers
     let buf32 = unsafe { raw_alloc(4) }
-    assert (buf32 as Int) != 0
-    let reg32 = Volatile[UInt32].from_ptr(buf32 as MutPtr[UInt32])
+    assert (buf32.as(Int)) != 0
+    let reg32 = Volatile[UInt32].from_ptr(buf32.as(MutPtr[UInt32]))
     reg32.write(0xCAFEBABEu32)
     assert reg32.read() == 0xCAFEBABEu32
     reg32.update(|v UInt32| { v ^ 0x0000FFFFu32 })
@@ -404,8 +404,8 @@ fn test_volatile_mmio_reads_writes_and_updates() {
     unsafe { discard raw_free(buf32, 4) }
 
     let buf8 = unsafe { raw_alloc(1) }
-    assert (buf8 as Int) != 0
-    let reg8 = Volatile[UInt8].from_ptr(buf8 as MutPtr[UInt8])
+    assert (buf8.as(Int)) != 0
+    let reg8 = Volatile[UInt8].from_ptr(buf8.as(MutPtr[UInt8]))
     reg8.write(0xA5u8)
     assert reg8.read() == 0xA5u8
     reg8.update(|v UInt8| { v | 0x0Au8 })

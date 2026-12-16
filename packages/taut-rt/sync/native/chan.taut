@@ -374,7 +374,7 @@ pub fn rt_chan_select_n(
 ) Int {
     if count < 1 || count > 64 { return -1 }
     let start = if start_hint >= 0 && start_hint < count { start_hint } else { 0 }
-    let base = chans_ptr as Int
+    let base = chans_ptr.as(Int)
 
     // Fast non-blocking probe in fair round-robin order
     var k = 0

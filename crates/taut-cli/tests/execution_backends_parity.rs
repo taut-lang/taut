@@ -788,9 +788,15 @@ pub enum EffectResolution {
         where !exited || !slot_held
 }
 
+pub enum TlsMode {
+    Relaxed
+    Strict
+}
+
 pub record TlsConfig {
     pub cert Option[Text]
     pub port Int
+    pub mode TlsMode
 }
 
 impl TlsConfig {
@@ -827,7 +833,7 @@ fn pick_res(flag Bool) EffectResolution {
 fn fetch_tls(inout calls Int, present Bool) Option[TlsConfig] {
     calls += 1
     if present {
-        Some(TlsConfig { cert = Some("ok.pem"), port = 443 })
+        Some(TlsConfig { cert = Some("ok.pem"), port = 443, mode = .Strict })
     } else {
         None
     }
@@ -852,6 +858,10 @@ pub fn main() Int {
     }
     assert s0 == 10
     assert s1 == 7
+    assert r0.match(.DispatchDenied)
+    assert !r1.match(.DispatchDenied)
+    assert r1.match(.OutcomeUnknown { attempt: 7, .. })
+    assert !r1.match(.OutcomeUnknown { attempt: 8, .. })
 
     // 2. Named-field enum `@derive(ToJson, FromJson, JsonSchema)` + variant `where` runtime guard
     let jv = r1.to_json()
@@ -876,7 +886,7 @@ pub fn main() Int {
 
     // 3. Optional chaining (`??.` / `??[`), auto-flattening, `??`, and STRICT single-evaluation!
     let cfg_some Option[AppCfg] = .Some(AppCfg {
-        tls = Some(TlsConfig { cert = Some("prod.pem"), port = 8443 }),
+        tls = Some(TlsConfig { cert = Some("prod.pem"), port = 8443, mode = .Strict }),
         nums = Some([11, 22, 33])
     })
     let cfg_none Option[AppCfg] = .None
@@ -884,6 +894,12 @@ pub fn main() Int {
     let cert2 = cfg_none??.tls??.cert ?? "fallback.pem"
     assert cert1 == "prod.pem"
     assert cert2 == "fallback.pem"
+    let port_u16 Option[UInt16] = cfg_some??.tls??.port.as?(UInt16)
+    let port_u16_none Option[UInt16] = cfg_none??.tls??.port.as?(UInt16)
+    assert (port_u16 ?? 0u16) == 8443u16
+    assert port_u16_none.is_none()
+    assert (cfg_some??.tls??.mode.match(.Strict) ?? false)
+    assert !(cfg_none??.tls??.mode.match(.Strict) ?? false)
     let p1 = cfg_some??.tls??.bumped_port(7) ?? 0
     let p2 = cfg_none??.tls??.bumped_port(7) ?? -1
     assert p1 == 8450
@@ -953,9 +969,15 @@ pub enum EffectResolution {
         where !exited || !slot_held
 }
 
+pub enum TlsMode {
+    Relaxed
+    Strict
+}
+
 pub record TlsConfig {
     pub cert Option[Text]
     pub port Int
+    pub mode TlsMode
 }
 
 impl TlsConfig {
@@ -992,7 +1014,7 @@ fn pick_res(flag Bool) EffectResolution {
 fn fetch_tls(inout calls Int, present Bool) Option[TlsConfig] {
     calls += 1
     if present {
-        Some(TlsConfig { cert = Some("ok.pem"), port = 443 })
+        Some(TlsConfig { cert = Some("ok.pem"), port = 443, mode = .Strict })
     } else {
         None
     }
@@ -1002,6 +1024,9 @@ pub fn main() Int {
     assert emit_cmp(.CmpUge, 5, 3)
     let r0 = pick_res(true)
     let r1 = pick_res(false)
+    assert r0.match(.DispatchDenied)
+    assert r1.match(.OutcomeUnknown { attempt: 7, .. })
+    assert !r1.match(.OutcomeUnknown { attempt: 8, .. })
     let s0 = match r0 {
         .DispatchDenied => 10
         _ => 0
@@ -1011,12 +1036,16 @@ pub fn main() Int {
         _ => -1
     }
     let cfg_some Option[AppCfg] = .Some(AppCfg {
-        tls = Some(TlsConfig { cert = Some("prod.pem"), port = 8443 }),
+        tls = Some(TlsConfig { cert = Some("prod.pem"), port = 8443, mode = .Strict }),
         nums = Some([11, 22, 33])
     })
     let cfg_none Option[AppCfg] = .None
     assert (cfg_some??.tls??.cert ?? "x") == "prod.pem"
     assert (cfg_none??.tls??.cert ?? "x") == "x"
+    let port_u16 Option[UInt16] = cfg_some??.tls??.port.as?(UInt16)
+    assert (port_u16 ?? 0u16) == 8443u16
+    assert (cfg_some??.tls??.mode.match(.Strict) ?? false)
+    assert !(cfg_none??.tls??.mode.match(.Strict) ?? false)
     assert (cfg_some??.tls??.bumped_port(7) ?? 0) == 8450
     let n1 = cfg_some??.nums??[1] ?? 0
     var calls = 0

@@ -5,6 +5,12 @@ impl CheckerCtx {
     /// with any sound branch-joined interval recorded at `expr.id` during `check_expr` (`DEF-121`).
     /// Strictly fail-closed on `NodeId::DUMMY` and inside `wrapping { ... }` blocks.
     pub(super) fn eval_checked_expr_abs_int(&self, expr: &Expr, env: &L0Env) -> AbsInt {
+        if expr.id.is_valid()
+            && let Some(taut_syntax::ComptimeTypePropVal::Int(n)) =
+                self.acc.hir.comptime_type_props.get(&expr.id)
+        {
+            return AbsInt::exact(*n as i128);
+        }
         let direct = env.eval_abs_int(expr, None);
         if !self.fn_state.in_wrapping
             && expr.id.is_valid()
@@ -134,6 +140,21 @@ impl CheckerCtx {
                     saw_return,
                 );
             }
+            ExprKind::MatchPred { scrutinee, patterns } => {
+                self.check_expr_match_pred(
+                    expr,
+                    scrutinee,
+                    patterns,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                );
+            }
             ExprKind::Block(blk) => {
                 let mut b_vars = var_types.clone();
                 let mut b_mut = mutable_vars.clone();
@@ -175,6 +196,7 @@ impl CheckerCtx {
                     saw_return,
                 );
                 if matches!(&expr.kind, ExprKind::Await(_)) {
+                    self.maybe_warn_legacy_await(expr, inner, cur_fn);
                     self.check_await_unsealed_records(&cur_fn.name, env, smt_int_vars, smt_premises, expr.span);
                 }
             }
@@ -798,7 +820,7 @@ impl CheckerCtx {
                 }
                 }
                 if matches!(op, BinOp::Div | BinOp::Mod) && !l_float && !r_float && user_op_method.is_none() {
-                    let denom = env.eval_abs_int(right, None);
+                    let denom = self.eval_checked_expr_abs_int(right, env);
                     if !denom.non_zero {
                         let ne_zero = Expr {
                             kind: ExprKind::Binary {
@@ -1153,7 +1175,11 @@ impl CheckerCtx {
                     value.span,
                 );
             }
-            ExprKind::Cast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, ty, mode } => {
+                use taut_syntax::CastMode;
+                if *mode == CastMode::LegacyInfix {
+                    self.maybe_warn_legacy_cast(expr, false, cur_fn);
+                }
                 self.check_expr(
                     inner,
                     cur_fn,
@@ -1192,12 +1218,18 @@ impl CheckerCtx {
                             taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some()
                         })
                 );
-                let src_ok = self.scalar_kind_of_ty(&src_ty).is_some()
-                    || src_is_repr_int_enum
-                    || matches!(&src_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.defs.bitfields.contains_key(name));
-                let dst_ok = self.scalar_kind_of_ty(&dst_ty).is_some()
-                    || matches!(&dst_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.defs.bitfields.contains_key(name));
-                if !src_ok || !dst_ok {
+                let cast_valid = if let TypeExpr::Dyn { interface, .. } = &dst_ty {
+                    matches!(&src_ty, TypeExpr::Dyn { interface: si, .. } if si == interface)
+                        || self.type_implements(&src_ty, interface)
+                } else {
+                    let src_ok = self.scalar_kind_of_ty(&src_ty).is_some()
+                        || src_is_repr_int_enum
+                        || matches!(&src_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.defs.bitfields.contains_key(name));
+                    let dst_ok = self.scalar_kind_of_ty(&dst_ty).is_some()
+                        || matches!(&dst_ty, TypeExpr::Named { name, .. } if matches!(name.as_str(), "Bool" | "Ptr" | "MutPtr" | "CStr" | "Any") || self.defs.bitfields.contains_key(name));
+                    src_ok && dst_ok
+                };
+                if !cast_valid {
                     self.acc.diagnostics.push(Diagnostic {
                         code: "E0205".into(),
                         message: format!(
@@ -1206,152 +1238,203 @@ impl CheckerCtx {
                             dst_ty.display_name()
                         ),
                         span: expr.span,
-                        notes: vec!["`as` supports scalar, pointer, bool, refined alias, and bitfield casts".into()],
+                        notes: vec!["cast supports scalar, pointer, bool, refined alias, dyn Trait, and bitfield types".into()],
+                        counterexample: BTreeMap::new(),
+                    });
+                } else if *mode == CastMode::Wrapping
+                    && !(self.scalar_kind_of_ty(&src_ty).is_some_and(|s| s.is_int())
+                        && self.scalar_kind_of_ty(&dst_ty).is_some_and(|s| s.is_int()))
+                {
+                    self.acc.diagnostics.push(Diagnostic {
+                        code: "E0413".into(),
+                        message: format!(
+                            "`.wrapping_as({})` is only valid for two's-complement integer conversions (got `{}` -> `{}`)",
+                            ty.display_name(),
+                            src_ty.display_name(),
+                            dst_ty.display_name()
+                        ),
+                        span: expr.span,
+                        notes: vec![format!(
+                            "for non-integer or floating-point conversions, use `.as({})` (proved lossless), `.as?({})` (safe Option), or `.as!({})` (explicit lossy / runtime-checked conversion)",
+                            ty.display_name(),
+                            ty.display_name(),
+                            ty.display_name()
+                        )],
                         counterexample: BTreeMap::new(),
                     });
                 } else if let TypeExpr::Named { name: dst_name, .. } = ty {
                     self.check_type_bounds(ty, expr.span);
-                    // If target is a refined type alias (including aliases inheriting a refinement
-                    // predicate from an ancestor alias!), `x as T` MUST be proved statically!
+                    let eff_wrapping = self.fn_state.in_wrapping || *mode == CastMode::Wrapping;
+                    let ty_dep = self.type_depends_on_active_tparam(&src_ty)
+                        || self.type_depends_on_active_tparam(ty);
+                    // Refined type alias target: `.wrapping_as` can NEVER bypass a `where` refinement!
                     if self.resolve_alias_predicate(ty).is_some() {
-                        match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
-                            CastVerdict::Infallible => {
-                                let ty_dep = self.type_depends_on_active_tparam(&src_ty)
-                                    || self.type_depends_on_active_tparam(ty);
-                                self.record_infallible_cast(expr.id, ty_dep);
-                                self.acc.proofs.push(ProofRecord {
-                                    obligation: format!("infallible refinement cast `as {}`", dst_name),
-                                    tier: ProofTier::L0Fast,
-                                    span: expr.span,
-                                });
-                            }
-                            CastVerdict::Disjoint(reason) => {
-                                self.acc.diagnostics.push(Diagnostic {
-                                    code: "E0416".into(),
-                                    message: format!(
-                                        "impossible cast to `{}`: source and target refinements are provably disjoint",
-                                        dst_name
-                                    ),
-                                    span: expr.span,
-                                    notes: vec![reason],
-                                    counterexample: BTreeMap::new(),
-                                });
-                            }
-                            CastVerdict::Fallible => {
-                                self.check_expr_satisfies_type(
-                                    inner,
-                                    ty,
-                                    env,
-                                    smt_int_vars,
-                                    smt_premises,
-                                    var_types,
-                                    &format!("cast `as {}` (use `as? {}` or `refine_cast[{}](...)` for fallible Result)", dst_name, dst_name, dst_name),
-                                    expr.span,
-                                );
-                            }
-                        }
-                    } else if let Some(dst_sk) = self.scalar_kind_of_ty(&dst_ty)
-                        && dst_sk.is_int()
-                        && let Some(src_sk) = self.scalar_kind_of_ty(&src_ty)
-                        && src_sk.is_int()
-                        && let (Some(slo), Some(shi), Some(lo), Some(hi)) = (
-                            src_sk.min_i128(),
-                            src_sk.max_i128(),
-                            dst_sk.min_i128(),
-                            dst_sk.max_i128(),
-                        )
-                    {
-                        let ty_dep = self.type_depends_on_active_tparam(&src_ty)
-                            || self.type_depends_on_active_tparam(ty);
-                        if self.fn_state.in_wrapping {
-                            // Explicit bit-truncating / reinterpreting cast inside `wrapping { ... }`.
-                            if expr.id.is_valid() {
-                                self.acc.hir.wrapping_arith_nodes.insert(expr.id);
-                            }
-                        } else if slo >= lo && shi <= hi {
-                            // Lossless widening or same-width cast is unconditionally in-range.
-                            self.record_infallible_cast(expr.id, ty_dep);
+                        if *mode == CastMode::Wrapping {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0205".into(),
+                                message: format!(
+                                    "cannot use `.wrapping_as({})` to bypass refinement predicate on `{}`",
+                                    dst_name, dst_name
+                                ),
+                                span: expr.span,
+                                notes: vec![format!("use `.as({})` (statically proved), `.as?({})` (Option), or `.as!({})` (runtime-checked)", dst_name, dst_name, dst_name)],
+                                counterexample: BTreeMap::new(),
+                            });
                         } else {
-                            // Unified D-08 narrowing / sign-changing integer cast:
-                            // prove in-range in L0Fast (or L1-Z3), otherwise leave runtime trap
-                            // (or compile-time E0622 inside `@verify.checkfree`).
-                            let mut abs = self.eval_checked_expr_abs_int(inner, env);
-                            if dst_sk == ScalarKind::U64
-                                && let ExprKind::Int(n) = inner.kind
-                                && n < 0
-                                && inner.span.start < inner.span.end
-                                && inner.span.end == ty.span().start
-                            {
-                                let u = n as u64 as i128;
-                                abs = AbsInt::from_interval(Interval { min: u, max: u });
-                            }
-                            if src_sk == ScalarKind::U64 {
-                                if abs.interval == Interval::FULL_I64
-                                    || abs.interval == Interval::TOP
-                                {
-                                    abs = AbsInt::from_interval(Interval {
-                                        min: 0,
-                                        max: u64::MAX as i128,
+                            match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
+                                CastVerdict::Infallible => {
+                                    self.record_infallible_cast(expr.id, ty_dep);
+                                    self.acc.proofs.push(ProofRecord {
+                                        obligation: format!("infallible refinement cast to `{}`", dst_name),
+                                        tier: ProofTier::L0Fast,
+                                        span: expr.span,
                                     });
-                                } else if abs.interval.min < 0 {
-                                    if abs.interval.min == abs.interval.max
-                                        && let Ok(raw_i64) = i64::try_from(abs.interval.min)
-                                    {
-                                        let u = raw_i64 as u64 as i128;
-                                        abs = AbsInt::from_interval(Interval { min: u, max: u });
-                                    } else {
-                                        abs = AbsInt::from_interval(Interval {
-                                            min: 0,
-                                            max: u64::MAX as i128,
-                                        });
-                                    }
                                 }
-                            }
-                            if abs.interval.min >= lo && abs.interval.max <= hi {
-                                self.record_infallible_cast(expr.id, ty_dep);
-                                if let (Ok(alo), Ok(ahi), Ok(rlo), Ok(rhi)) = (
-                                    i64::try_from(abs.interval.min),
-                                    i64::try_from(abs.interval.max),
-                                    i64::try_from(lo),
-                                    i64::try_from(hi),
-                                ) {
-                                    let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
-                                        lo: alo,
-                                        hi: ahi,
-                                        req_lo: Some(rlo),
-                                        req_hi: Some(rhi),
-                                    };
-                                    if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
-                                        self.record_farkas_audit(
-                                            format!("infallible narrowing cast `as {}`", dst_name),
-                                            rule,
+                                CastVerdict::Disjoint(reason) => {
+                                    self.acc.diagnostics.push(Diagnostic {
+                                        code: "E0416".into(),
+                                        message: format!(
+                                            "impossible cast to `{}`: source and target refinements are provably disjoint",
+                                            dst_name
+                                        ),
+                                        span: expr.span,
+                                        notes: vec![reason],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                }
+                                CastVerdict::Fallible => {
+                                    if *mode == CastMode::CheckedTrap {
+                                        self.fn_state.cur_unproved_narrow_casts.push((
+                                            expr.id,
+                                            expr.span,
+                                            ty.display_name(),
+                                        ));
+                                    } else {
+                                        self.check_expr_satisfies_type(
+                                            inner,
+                                            ty,
+                                            env,
+                                            smt_int_vars,
+                                            smt_premises,
+                                            var_types,
+                                            &format!("cast to `{}` (use `.as?({})` for Option or `.as!({})` for runtime-checked cast)", dst_name, dst_name, dst_name),
+                                            expr.span,
                                         );
                                     }
                                 }
-                            } else if !cur_fn.is_ghost && !self.fn_state.in_ghost {
-                                let is_checkfree =
-                                    cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
-                                let proved_smt = (is_checkfree || !smt_premises.is_empty())
-                                    && self.smt_proves_int_bounds(
-                                        inner,
-                                        lo,
-                                        hi,
-                                        env,
-                                        smt_int_vars,
-                                        smt_premises,
-                                        !is_checkfree,
-                                    );
-                                if proved_smt {
+                            }
+                        }
+                    } else if eff_wrapping
+                        && self.scalar_kind_of_ty(&src_ty).is_some_and(|s| s.is_int())
+                        && self.scalar_kind_of_ty(&dst_ty).is_some_and(|s| s.is_int())
+                    {
+                        // Explicit two's-complement integer bit-truncating / reinterpreting cast
+                        // (`x.wrapping_as(T)` or integer cast inside `wrapping { ... }`).
+                        if expr.id.is_valid() {
+                            self.acc.hir.wrapping_arith_nodes.insert(expr.id);
+                        }
+                    } else if let Some(dst_sk) = self.scalar_kind_of_ty(&dst_ty)
+                        && let Some(src_sk) = self.scalar_kind_of_ty(&src_ty)
+                    {
+                        if dst_sk.is_int() && src_sk.is_int() {
+                            if let (Some(slo), Some(shi), Some(lo), Some(hi)) = (
+                                src_sk.min_i128(),
+                                src_sk.max_i128(),
+                                dst_sk.min_i128(),
+                                dst_sk.max_i128(),
+                            ) {
+                                if slo >= lo && shi <= hi {
                                     self.record_infallible_cast(expr.id, ty_dep);
-                                    self.acc.proofs.push(ProofRecord {
-                                        obligation: format!(
-                                            "infallible narrowing cast `as {}`",
-                                            dst_name
-                                        ),
-                                        tier: ProofTier::L1Smt,
-                                        span: expr.span,
-                                    });
                                 } else {
+                                    let mut abs = self.eval_checked_expr_abs_int(inner, env);
+                                    if dst_sk == ScalarKind::U64
+                                        && let ExprKind::Int(n) = inner.kind
+                                        && n < 0
+                                        && inner.span.start < inner.span.end
+                                        && inner.span.end == ty.span().start
+                                    {
+                                        let u = n as u64 as i128;
+                                        abs = AbsInt::from_interval(Interval { min: u, max: u });
+                                    }
+                                    abs = Self::normalize_u64_cast_abs_int(abs, src_sk);
+                                    if abs.interval.min >= lo && abs.interval.max <= hi {
+                                        self.record_infallible_cast(expr.id, ty_dep);
+                                        if let (Ok(alo), Ok(ahi), Ok(rlo), Ok(rhi)) = (
+                                            i64::try_from(abs.interval.min),
+                                            i64::try_from(abs.interval.max),
+                                            i64::try_from(lo),
+                                            i64::try_from(hi),
+                                        ) {
+                                            let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
+                                                lo: alo,
+                                                hi: ahi,
+                                                req_lo: Some(rlo),
+                                                req_hi: Some(rhi),
+                                            };
+                                            if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                                                self.record_farkas_audit(
+                                                    format!("infallible narrowing cast to `{}`", dst_name),
+                                                    rule,
+                                                );
+                                            }
+                                        }
+                                    } else if !cur_fn.is_ghost && !self.fn_state.in_ghost {
+                                        let is_checkfree =
+                                            cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
+                                        let try_smt = *mode == CastMode::Proved
+                                            || is_checkfree
+                                            || !smt_premises.is_empty();
+                                        let proved_smt = try_smt
+                                            && self.smt_proves_int_bounds(
+                                                inner,
+                                                lo,
+                                                hi,
+                                                env,
+                                                smt_int_vars,
+                                                smt_premises,
+                                                !(is_checkfree || *mode == CastMode::Proved),
+                                            );
+                                        if proved_smt {
+                                            self.record_infallible_cast(expr.id, ty_dep);
+                                            self.acc.proofs.push(ProofRecord {
+                                                obligation: format!(
+                                                    "infallible narrowing cast to `{}`",
+                                                    dst_name
+                                                ),
+                                                tier: ProofTier::L1Smt,
+                                                span: expr.span,
+                                            });
+                                        } else if *mode == CastMode::Proved {
+                                            self.emit_unproved_proved_cast_e0413(
+                                                &src_ty,
+                                                &dst_ty,
+                                                ty,
+                                                Some((lo, hi)),
+                                                expr.span,
+                                            );
+                                        } else {
+                                            self.fn_state.cur_unproved_narrow_casts.push((
+                                                expr.id,
+                                                expr.span,
+                                                ty.display_name(),
+                                            ));
+                                        }
+                                    }
+                                }
+                            }
+                        } else if src_sk.is_float() && dst_sk.is_int() {
+                            if let (Some(lo), Some(hi)) = (dst_sk.min_i128(), dst_sk.max_i128()) {
+                                if self.is_exact_const_float_in_int_range(inner, lo, hi) {
+                                    self.record_infallible_cast(expr.id, ty_dep);
+                                } else if *mode == CastMode::Proved {
+                                    self.emit_unproved_proved_cast_e0413(
+                                        &src_ty,
+                                        &dst_ty,
+                                        ty,
+                                        Some((lo, hi)),
+                                        expr.span,
+                                    );
+                                } else if *mode == CastMode::CheckedTrap && !cur_fn.is_ghost && !self.fn_state.in_ghost {
                                     self.fn_state.cur_unproved_narrow_casts.push((
                                         expr.id,
                                         expr.span,
@@ -1359,11 +1442,34 @@ impl CheckerCtx {
                                     ));
                                 }
                             }
+                        } else if src_sk.is_float() && dst_sk.is_float() {
+                            if Self::is_lossless_float_cast(src_sk, dst_sk)
+                                || self.is_exact_const_float_narrowing(inner, dst_sk)
+                            {
+                                self.record_infallible_cast(expr.id, ty_dep);
+                            } else if *mode == CastMode::Proved {
+                                self.emit_unproved_proved_cast_e0413(
+                                    &src_ty,
+                                    &dst_ty,
+                                    ty,
+                                    None,
+                                    expr.span,
+                                );
+                            }
+                        } else {
+                            // Int -> Float is total IEEE-754 conversion (zero runtime trap).
+                            self.record_infallible_cast(expr.id, ty_dep);
                         }
+                    } else {
+                        // Pointer / Bool / Bitfield / `@ffi.repr` enum / Any casts are trap-free.
+                        self.record_infallible_cast(expr.id, ty_dep);
                     }
                 }
             }
-            ExprKind::TryCast { expr: inner, ty } => {
+            ExprKind::TryCast { expr: inner, ty, returns_option } => {
+                if !*returns_option {
+                    self.maybe_warn_legacy_cast(expr, true, cur_fn);
+                }
                 self.check_type_bounds(ty, expr.span);
                 self.check_expr(
                     inner,
@@ -1376,31 +1482,48 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
-                match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
-                    CastVerdict::Infallible => {
-                        let inner_ty = self.infer_expr_type(inner, var_types);
-                        let ty_dep = self.type_depends_on_active_tparam(&inner_ty)
-                            || self.type_depends_on_active_tparam(ty);
+                let inner_ty = self.infer_expr_type(inner, var_types);
+                let src_base = self.resolve_base_type(&inner_ty);
+                let dst_base = self.resolve_base_type(ty);
+                let ty_dep = self.type_depends_on_active_tparam(&inner_ty)
+                    || self.type_depends_on_active_tparam(ty);
+                if self.resolve_alias_predicate(ty).is_some() {
+                    match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
+                        CastVerdict::Infallible => {
+                            self.record_infallible_cast(expr.id, ty_dep);
+                            self.acc.proofs.push(ProofRecord {
+                                obligation: format!("`as? {}` proved infallible (check elided)", ty.display_name()),
+                                tier: ProofTier::L0Fast,
+                                span: expr.span,
+                            });
+                        }
+                        CastVerdict::Disjoint(reason) => {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0416".into(),
+                                message: format!(
+                                    "impossible fallible cast `as? {}`: source and target refinements are provably disjoint",
+                                    ty.display_name()
+                                ),
+                                span: expr.span,
+                                notes: vec![reason],
+                                counterexample: BTreeMap::new(),
+                            });
+                        }
+                        CastVerdict::Fallible => {}
+                    }
+                } else if let (Some(src_sk), Some(dst_sk)) =
+                    (self.scalar_kind_of_ty(&src_base), self.scalar_kind_of_ty(&dst_base))
+                    && src_sk.is_int()
+                    && dst_sk.is_int()
+                    && let (Some(lo), Some(hi)) = (dst_sk.min_i128(), dst_sk.max_i128())
+                {
+                    let abs = Self::normalize_u64_cast_abs_int(
+                        self.eval_checked_expr_abs_int(inner, env),
+                        src_sk,
+                    );
+                    if abs.interval.min >= lo && abs.interval.max <= hi {
                         self.record_infallible_cast(expr.id, ty_dep);
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: format!("`as? {}` proved infallible (check elided)", ty.display_name()),
-                            tier: ProofTier::L0Fast,
-                            span: expr.span,
-                        });
                     }
-                    CastVerdict::Disjoint(reason) => {
-                        self.acc.diagnostics.push(Diagnostic {
-                            code: "E0416".into(),
-                            message: format!(
-                                "impossible fallible cast `as? {}`: source and target refinements are provably disjoint",
-                                ty.display_name()
-                            ),
-                            span: expr.span,
-                            notes: vec![reason],
-                            counterexample: BTreeMap::new(),
-                        });
-                    }
-                    CastVerdict::Fallible => {}
                 }
             }
             ExprKind::Unsafe(blk) => {
@@ -1628,6 +1751,21 @@ impl CheckerCtx {
                 }
             }
             ExprKind::Field { target, field } => {
+                if self.check_comptime_type_field(
+                    expr,
+                    target,
+                    field,
+                    cur_fn,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                    mutable_vars,
+                    active_mutate,
+                    saw_return,
+                ) {
+                    return;
+                }
                 if let ExprKind::Ident(ename) = &target.kind {
                     if !var_types.contains_key(ename) {
                         if self.defs.enum_variants.contains_key(&format!("{}.{}", ename, field)) {
@@ -1688,10 +1826,66 @@ impl CheckerCtx {
                     return;
                 }
                 let tty = self.resolve_base_type(&raw_tty);
-                if let TypeExpr::Named { name: rname, .. } = tty {
+                if let TypeExpr::Named { name: rname, args: ref rargs, .. } = tty {
                     if let Some(rec) = self.defs.records.get(&rname).cloned() {
                         if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *field) {
                             self.check_record_field_visible(&rec, fdecl, expr.span);
+                            // Auto-project `record where` & field invariants on sealed record field reads
+                            // (never project onto unsealed mid-mutation records per `D-65`!).
+                            let target_path = taut_prove::l0::expr_var_name(target, None);
+                            let root_var = expr_root_ident(target);
+                            let is_unsealed = root_var.is_some_and(|rv| {
+                                self.fn_state.cur_unsealed_records.contains_key(rv)
+                                    || active_mutate.as_deref() == Some(rv)
+                            }) || target_path.as_deref().is_some_and(|tp| {
+                                self.fn_state.cur_unsealed_records.contains_key(tp)
+                                    || active_mutate.as_deref() == Some(tp)
+                            });
+                            if !is_unsealed {
+                                let has_invariants = !rec.where_clauses.is_empty()
+                                    || fdecl.predicate.is_some()
+                                    || rec.fields.iter().any(|fl| fl.predicate.is_some())
+                                    || self.defs.type_aliases.contains_key(&fdecl.ty.display_name());
+                                if let Some(tpath) = target_path {
+                                    if has_invariants {
+                                        self.project_sealed_record_where(
+                                            &rec,
+                                            rargs,
+                                            &tpath,
+                                            env,
+                                            smt_int_vars,
+                                            smt_premises,
+                                        );
+                                    }
+                                } else if has_invariants && expr.id.is_valid() {
+                                    // Non-path receiver (e.g. `xs[i].denom` or `make_box().val`):
+                                    // project record invariants into a temporary L0Env to cache the
+                                    // field's sound interval at `expr.id`.
+                                    let mut tmp_env = L0Env {
+                                        pure_fns: env.pure_fns.clone(),
+                                        pure_fn_overloads: env.pure_fn_overloads.clone(),
+                                        type_aliases: env.type_aliases.clone(),
+                                        overridden_distinct_ctors: env.overridden_distinct_ctors.clone(),
+                                        rec_cycle_fns: env.rec_cycle_fns.clone(),
+                                        ..Default::default()
+                                    };
+                                    let mut tmp_vars = BTreeSet::new();
+                                    let mut tmp_prems = Vec::new();
+                                    self.project_sealed_record_where(
+                                        &rec,
+                                        rargs,
+                                        "__tmp_rec",
+                                        &mut tmp_env,
+                                        &mut tmp_vars,
+                                        &mut tmp_prems,
+                                    );
+                                    let fk = format!("__tmp_rec.{}", field);
+                                    let abs = tmp_env.get_int(&fk);
+                                    if abs != AbsInt::unbounded() && abs != AbsInt::top() {
+                                        self.record_expr_abs_int(expr.id, Some(abs));
+                                    }
+                                }
+                            }
                         } else {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0206".into(),

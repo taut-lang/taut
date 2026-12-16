@@ -171,7 +171,7 @@ impl Thread {
                 };
                 Value::new(term, Ty::I32)
             }
-            ExprKind::Cast { expr, ty } => {
+            ExprKind::Cast { expr, ty, .. } => {
                 let v = self.expr(expr)?;
                 match ty.display_name().as_str() {
                     "Int" | "Int32" if v.ty == Ty::I32 => v,

@@ -58,7 +58,7 @@ fn py_sum_i64_buf(_self Ptr[UInt8], arg Ptr[UInt8]) Ptr[UInt8] {
     while i < n
         invariant 0 <= i && i <= n
     {
-        let v = unsafe { ptr.add(i).read() } as Int
+        let v = unsafe { ptr.add(i).read() }.as(Int)
         acc = acc.wrapping_add(v)
         i += 1
     }
@@ -192,8 +192,8 @@ fn py_xor_bytes_buf(_self Ptr[UInt8], raw_args Ptr[UInt8]) Ptr[UInt8] {
     while i < n
         invariant 0 <= i && i <= n
     {
-        let b = (unsafe { ptr.add(i).read() } as Int) ^ mask
-        unsafe { ptr.add(i).write((b & 255) as UInt8) }
+        let b = (unsafe { ptr.add(i).read() }.as(Int)) ^ mask
+        unsafe { ptr.add(i).write((b & 255).as(UInt8)) }
         i += 1
     }
     view.release()

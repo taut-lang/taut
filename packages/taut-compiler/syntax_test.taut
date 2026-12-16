@@ -113,15 +113,15 @@ fn test_pratt_precedence_and_associativity() {
         }
     }
     // Pinned Pratt precedence monotonicity checks
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinMul.tag() as Int) == 9
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinAdd.tag() as Int) == 8
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinShl.tag() as Int) == 7
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinEq.tag() as Int) == 6
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitAnd.tag() as Int) == 5
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitXor.tag() as Int) == 4
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitOr.tag() as Int) == 3
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinAnd.tag() as Int) == 2
-    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinOr.tag() as Int) == 1
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinMul.tag().as(Int)) == 9
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinAdd.tag().as(Int)) == 8
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinShl.tag().as(Int)) == 7
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinEq.tag().as(Int)) == 6
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitAnd.tag().as(Int)) == 5
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitXor.tag().as(Int)) == 4
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinBitOr.tag().as(Int)) == 3
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinAnd.tag().as(Int)) == 2
+    assert syntax.pratt_binop_prec(syntax.BinOpKind.BinOr.tag().as(Int)) == 1
     assert syntax.pratt_binop_prec(0) == 0
     assert syntax.pratt_should_bind(9, 8)
     assert !syntax.pratt_should_bind(7, 8)
@@ -378,10 +378,16 @@ pub fn f(cfg Option[Int], xs Option[List[Int]], s EffectResolution) Option[Effec
     let y = xs??[0]
     let z = xs ?? [1, 2]
     let t = cfg?.to_text()
+    let p = cfg??.port.as?(UInt16)
+    let m = cfg??.mode.match(.Strict)
+    let ok_m = s.match(.OutcomeUnknown { attempt: 1, .. }) || s.match(.DispatchDenied)
     discard x
     discard y
     discard z
     discard t
+    discard p
+    discard m
+    discard ok_m
     if s == .DispatchDenied {
         return Some(.OutcomeUnknown { attempt = 1, exited = false, slot_held = true })
     }
@@ -405,6 +411,19 @@ pub fn f(cfg Option[Int], xs Option[List[Int]], s EffectResolution) Option[Effec
             assert len(d0.variants) == 3
             assert len(d0.variants[2].fields) == 3
             assert len(d0.clauses) == 1
+        }
+    }
+}
+
+@test
+fn test_d76_chained_syntax_comptime_type_and_empty_trait_impl() {
+    let src = "pub trait Measurable {\n    pure fn measure(self) Int\n}\npub record Hdr { pub a Int\n pub b UInt8 }\nimpl Hdr {\n    pub pure fn measure(self) Int { self.a }\n}\nimpl Measurable for Hdr {}\npub const SZ Int = Hdr.type.size\npub pure fn probe(x Int, h Hdr) Bool {\n    let a = x.wrapping_as(UInt8).as(Int)\n    let b = x.as?(UInt8) ?? 0u8\n    let c = x.as!(Int32)\n    let off = h.type.offset_of(b)\n    let ok = a.match(0..=255) && b.as(Int).match { 0 => true\n _ => c == 0 && off >= 0 }\n    ok\n}\n"
+    match syntax.Parser.parse_source(src) {
+        Err(e) => { assert false }
+        Ok(out) => {
+            let formatted = syntax.SyntaxFmt.format_program(out.arena, out.program)
+            assert formatted.contains("impl Measurable for Hdr {}")
+            assert formatted.contains("Hdr.type.size")
         }
     }
 }

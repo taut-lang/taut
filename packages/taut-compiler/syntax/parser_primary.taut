@@ -469,6 +469,10 @@ impl Parser {
             Err(e) => { return Err(e) }
         }
         self.skip_newlines()
+        self.parse_match_arms_after_lbrace(scrut, kw.span)
+    }
+
+    pub pure fn parse_match_arms_after_lbrace(inout self, scrut ExprId, start_sp Span) Result[ExprId, SyntaxError] {
         match self.expect(TokKind.LBrace, "`{`") {
             Ok(_) => {}
             Err(e) => { return Err(e) }
@@ -568,7 +572,7 @@ impl Parser {
             Err(e) => { return Err(e) }
         }
         let nid = self.arena.alloc_node_id()
-        var node = ExprNode.make(nid, ExprKind.ExMatch, "match", kw.span.merge(close.span))
+        var node = ExprNode.make(nid, ExprKind.ExMatch, "match", start_sp.merge(close.span))
         node.lhs = scrut
         node.arms = arms
         Ok(self.arena.alloc_expr(node))

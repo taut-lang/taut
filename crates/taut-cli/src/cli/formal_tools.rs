@@ -1,0 +1,309 @@
+//! Thin native CLI driver for Phase A / S1 / S5 formal engines (`D-75` Pure-Taut-First):
+//!   - `--trust-report` / `--trust-report-json <path>` -> Pure-Taut `packages/taut-kernel/trust_report.taut`
+//!   - `--spec-mutate` -> Pure-Taut `packages/taut-kernel/spec_mutate.taut` + in-memory verifier overlays
+//!   - `--autoharness` -> `taut_verify::run_autoharness` (zero AST sprawl in `taut-cli`, `H15`)
+
+use super::pure_tools::ensure_pure_tool_bin;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+use taut_syntax::Program;
+use taut_verify::{
+    AutoharnessOptions, AutoharnessReport, CheckConfig, CheckReport, TrustReportOptions,
+    check_program_with_config, extract_trust_cone_raw, run_autoharness,
+};
+
+static TMP_SEQ: AtomicUsize = AtomicUsize::new(0);
+
+struct TempFileGuard(PathBuf);
+
+impl TempFileGuard {
+    fn write(prefix: &str, ext: &str, content: &str) -> Result<Self, String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "taut_{}_{}_{}_{}.{}",
+            prefix,
+            std::process::id(),
+            nanos,
+            seq,
+            ext
+        ));
+        fs::write(&path, content.as_bytes())
+            .map_err(|e| format!("failed to write temp file `{}`: {}", path.display(), e))?;
+        Ok(Self(path))
+    }
+
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+fn run_kernel_tool(bin: &Path, args: &[&str]) -> Result<String, String> {
+    let out = Command::new(bin)
+        .args(args)
+        .output()
+        .map_err(|e| format!("failed to execute Pure-Taut `taut-kernel` (`{}`): {}", bin.display(), e))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return Err(format!(
+            "Pure-Taut `taut-kernel {:?}` exited with {}: {}{}",
+            args,
+            out.status,
+            stderr.trim(),
+            if stdout.trim().is_empty() {
+                String::new()
+            } else {
+                format!(" | {}", stdout.trim())
+            }
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+pub(crate) struct TrustReportOutputs {
+    pub(crate) table: String,
+    pub(crate) json: String,
+}
+
+/// Computes the 3D Trust-Cone Health Receipt via Pure-Taut `packages/taut-kernel/trust_report.taut`.
+pub(crate) fn run_trust_report_via_pure_taut(
+    prog: &Program,
+    report: &CheckReport,
+    opts: &TrustReportOptions,
+) -> Result<TrustReportOutputs, String> {
+    let raw = extract_trust_cone_raw(prog, report, opts);
+    let raw_json = raw.to_json_string();
+    let tmp = TempFileGuard::write("trust_raw", "json", &raw_json)?;
+    let bin = ensure_pure_tool_bin("taut-kernel", "TAUT_KERNEL_BIN")?;
+    let p_str = tmp.path().to_string_lossy().to_string();
+    let table = run_kernel_tool(&bin, &["trust-report", &p_str])?;
+    let json = run_kernel_tool(&bin, &["trust-report", &p_str, "--json"])?;
+    Ok(TrustReportOutputs { table, json })
+}
+
+struct GeneratedMutant {
+    file: String,
+    fn_name: String,
+    line: usize,
+    op: String,
+    original: String,
+    mutated: String,
+    mutated_source: String,
+}
+
+fn decode_generated_mutants(raw_json: &str) -> Result<Vec<GeneratedMutant>, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(raw_json).map_err(|e| format!("invalid JSON: {}", e))?;
+    let arr = val
+        .get("mutants")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "missing `mutants` array".to_string())?;
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let get_s = |k: &str| {
+            item.get(k)
+                .and_then(|v| v.as_str())
+                .unwrap_or_default()
+                .to_string()
+        };
+        out.push(GeneratedMutant {
+            file: get_s("file"),
+            fn_name: get_s("fn_name"),
+            line: item.get("line").and_then(|v| v.as_u64()).unwrap_or(1) as usize,
+            op: get_s("op"),
+            original: get_s("original"),
+            mutated: get_s("mutated"),
+            mutated_source: get_s("mutated_source"),
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) struct SpecMutateOutputs {
+    pub(crate) table: String,
+    pub(crate) json: String,
+    pub(crate) score_pct_tenths: usize,
+    pub(crate) killed: usize,
+    pub(crate) survived: usize,
+    pub(crate) has_weak_specs: bool,
+}
+
+fn is_test_source_path(p: &str) -> bool {
+    let norm = p.replace('\\', "/");
+    let fname = norm.rsplit('/').next().unwrap_or(&norm);
+    fname.ends_with("_test.taut") || fname.ends_with("_test.taut.md")
+}
+
+/// Runs S1 Specification Mutation Testing (`--spec-mutate`):
+///   1. Generates deterministic mutants for every `ensures`-bearing function via Pure-Taut
+///      `packages/taut-kernel/spec_mutate.taut` (`spec-mutate-gen`);
+///   2. Verifies each mutant in-memory via `load_package_with_overlays` + `bypass_fn_cache: true`;
+///   3. Scores & formats killed vs survived contracts via Pure-Taut `taut-kernel spec-mutate-score`.
+pub(crate) fn run_spec_mutate_via_pure_taut(
+    target_file: &str,
+    prog: &Program,
+    include_std: bool,
+    include_tests: bool,
+) -> Result<SpecMutateOutputs, String> {
+    let bin = ensure_pure_tool_bin("taut-kernel", "TAUT_KERNEL_BIN")?;
+
+    let mut candidate_files: Vec<PathBuf> = Vec::new();
+    let mut seen: BTreeSet<PathBuf> = BTreeSet::new();
+    for src in &prog.source_files {
+        if src.is_empty() || src == "<input>" {
+            continue;
+        }
+        if !include_std && taut_verify::canonical_std_rel_path(src).is_some() {
+            continue;
+        }
+        if !include_tests && is_test_source_path(src) {
+            continue;
+        }
+        let pb = PathBuf::from(src);
+        if pb.is_file() {
+            let canon = fs::canonicalize(&pb).unwrap_or(pb);
+            if seen.insert(canon.clone()) {
+                candidate_files.push(canon);
+            }
+        }
+    }
+    if candidate_files.is_empty() {
+        let p = PathBuf::from(target_file);
+        if p.is_file() {
+            candidate_files.push(fs::canonicalize(&p).unwrap_or(p));
+        }
+    }
+
+    let load_mode = if include_tests {
+        taut_pkg::LoadMode::Test
+    } else {
+        taut_pkg::LoadMode::Production
+    };
+    let target_path = Path::new(target_file);
+    let mut outcome_entries: Vec<serde_json::Value> = Vec::new();
+    let mut next_id = 1usize;
+
+    for src_path in &candidate_files {
+        let src_str = src_path.to_string_lossy().to_string();
+        let display_name = src_path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&src_str)
+            .to_string();
+        let gen_json = run_kernel_tool(
+            &bin,
+            &["spec-mutate-gen", &src_str, "--file", &display_name],
+        )?;
+        let mutants = decode_generated_mutants(&gen_json).map_err(|e| {
+            format!(
+                "failed to decode `taut-kernel spec-mutate-gen` output for `{}`: {}",
+                display_name, e
+            )
+        })?;
+
+        for m in mutants {
+            let mut overlays = BTreeMap::new();
+            overlays.insert(src_path.clone(), m.mutated_source);
+            taut_pkg::clear_parsed_ast_cache();
+            let loaded = taut_pkg::load_package_with_overlays(
+                target_path,
+                load_mode,
+                &BTreeMap::new(),
+                &overlays,
+            );
+            taut_pkg::clear_parsed_ast_cache();
+
+            let (verdict, detail) = match loaded {
+                Err(parse_err) => ("parse_error", format!("parse/load error: {}", parse_err)),
+                Ok(mut_prog) => {
+                    let mut cfg = CheckConfig::for_cli();
+                    cfg.bypass_fn_cache = true;
+                    let rep = check_program_with_config(&mut_prog, cfg);
+                    if !rep.ok {
+                        let first_diag = rep
+                            .diagnostics
+                            .first()
+                            .map(|d| format!("[{}] {}", d.code, d.message))
+                            .unwrap_or_else(|| "verifier rejected mutant".to_string());
+                        ("killed", first_diag)
+                    } else {
+                        (
+                            "survived",
+                            "verifier accepted mutated body — weak/under-specified ensures"
+                                .to_string(),
+                        )
+                    }
+                }
+            };
+
+            outcome_entries.push(serde_json::json!({
+                "id": next_id,
+                "file": m.file,
+                "fn_name": m.fn_name,
+                "line": m.line,
+                "op": m.op,
+                "original": m.original,
+                "mutated": m.mutated,
+                "verdict": verdict,
+                "detail": detail,
+            }));
+            next_id += 1;
+        }
+    }
+
+    let outcomes_payload = serde_json::json!({
+        "target": target_file,
+        "outcomes": outcome_entries,
+    })
+    .to_string();
+    let tmp = TempFileGuard::write("spec_mutate_outcomes", "json", &outcomes_payload)?;
+    let p_str = tmp.path().to_string_lossy().to_string();
+    let table = run_kernel_tool(&bin, &["spec-mutate-score", &p_str])?;
+    let json = run_kernel_tool(&bin, &["spec-mutate-score", &p_str, "--json"])?;
+
+    let parsed: serde_json::Value = serde_json::from_str(&json).unwrap_or_default();
+    let score_pct_tenths = parsed
+        .get("score_pct_tenths")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(1000) as usize;
+    let killed = parsed
+        .get("killed")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
+    let survived = parsed
+        .get("survived")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
+    let has_weak_specs = parsed
+        .get("has_weak_specs")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+
+    Ok(SpecMutateOutputs {
+        table,
+        json,
+        score_pct_tenths,
+        killed,
+        survived,
+        has_weak_specs,
+    })
+}
+
+/// Runs S5 Automatic Symbolic Harness Verification (`--autoharness`).
+pub(crate) fn run_autoharness_cli(prog: &Program, opts: &AutoharnessOptions) -> AutoharnessReport {
+    run_autoharness(prog, opts)
+}

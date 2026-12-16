@@ -52,16 +52,16 @@ pub pure fn gguf_parse_header(raw Bytes) Result[GgufHeader, Text] {
     if raw.len() < 24 {
         return Err("GGUF buffer shorter than 24-byte header")
     }
-    let magic = bytes_read_u32_le(raw, 0) as Int
+    let magic = bytes_read_u32_le(raw, 0).as(Int)
     if magic != GGUF_MAGIC_LE {
         return Err("invalid GGUF magic bytes (expected 'GGUF')")
     }
-    let ver = bytes_read_u32_le(raw, 4) as Int
+    let ver = bytes_read_u32_le(raw, 4).as(Int)
     if ver < 2 || ver > 3 {
         return Err("unsupported GGUF version")
     }
-    let tc = bytes_read_u64_le(raw, 8) as Int
-    let kc = bytes_read_u64_le(raw, 16) as Int
+    let tc = bytes_read_u64_le(raw, 8).as(Int)
+    let kc = bytes_read_u64_le(raw, 16).as(Int)
     Ok(GgufHeader { version = ver, tensor_count = tc, kv_count = kc })
 }
 
@@ -79,7 +79,7 @@ pub pure fn gguf_encode_header(tensor_count Int, kv_count Int) Bytes {
 pub pure fn gguf_read_str_range(buf Bytes, off Int) (Int, Int, Int) {
     let blen = buf.len()
     if off < 0 || off + 8 > blen { return (0, 0, blen) }
-    let slen = bytes_read_u64_le(buf, off) as Int
+    let slen = bytes_read_u64_le(buf, off).as(Int)
     let start = off + 8
     if slen <= 0 || start + slen > blen { return (start, 0, start) }
     (start, slen, start + slen)
@@ -109,13 +109,13 @@ pub pure fn gguf_skip_val(buf Bytes, off Int, vtype Int) Int {
     if vtype == 10 || vtype == 11 || vtype == 12 { return off + 8 }
     if vtype == 8 {
         if off + 8 > blen { return blen }
-        let slen = bytes_read_u64_le(buf, off) as Int
+        let slen = bytes_read_u64_le(buf, off).as(Int)
         return off + 8 + slen
     }
     if vtype == 9 {
         if off + 12 > blen { return blen }
-        let elem_t = bytes_read_u32_le(buf, off) as Int
-        let cnt = bytes_read_u64_le(buf, off + 4) as Int
+        let elem_t = bytes_read_u32_le(buf, off).as(Int)
+        let cnt = bytes_read_u64_le(buf, off + 4).as(Int)
         var cur = off + 12
         if elem_t == 0 || elem_t == 1 || elem_t == 7 { return cur + cnt }
         if elem_t == 2 || elem_t == 3 { return cur + cnt * 2 }
@@ -133,10 +133,10 @@ pub pure fn gguf_skip_val(buf Bytes, off Int, vtype Int) Int {
 
 /// Reads an integer/bool GGUF scalar value of any width (`u8..u64`) and returns `(value, next_off)`.
 pub pure fn gguf_read_int(buf Bytes, off Int, vtype Int) (Int, Int) {
-    if vtype == 4 || vtype == 5 { return (bytes_read_u32_le(buf, off) as Int, off + 4) }
-    if vtype == 10 || vtype == 11 { return (bytes_read_u64_le(buf, off) as Int, off + 8) }
-    if vtype == 2 || vtype == 3 { return (bytes_read_u16_le(buf, off) as Int, off + 2) }
-    if vtype == 0 || vtype == 1 || vtype == 7 { return (bytes_get(buf, off) as Int, off + 1) }
+    if vtype == 4 || vtype == 5 { return (bytes_read_u32_le(buf, off).as(Int), off + 4) }
+    if vtype == 10 || vtype == 11 { return (bytes_read_u64_le(buf, off).as(Int), off + 8) }
+    if vtype == 2 || vtype == 3 { return (bytes_read_u16_le(buf, off).as(Int), off + 2) }
+    if vtype == 0 || vtype == 1 || vtype == 7 { return (bytes_get(buf, off).as(Int), off + 1) }
     (0, gguf_skip_val(buf, off, vtype))
 }
 

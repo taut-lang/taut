@@ -73,7 +73,7 @@ fn _vmem_page_size_raw() Int {
 @target(os = "macos", arch = "aarch64")
 fn _vmem_alloc_code_raw(mapped Int) Int {
     // PROT_READ|PROT_WRITE|PROT_EXEC = 7; MAP_PRIVATE|MAP_ANON|MAP_JIT = 0x1802 (6146)
-    let p = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 7i32, 6146i32, -1i32, 0) as Int }
+    let p = unsafe { mmap(0.as(MutPtr[UInt8]), mapped.as!(USize), 7i32, 6146i32, -1i32, 0).as(Int) }
     if p == -1 || p == 0 { return 0 }
     p
 }
@@ -92,7 +92,7 @@ fn _vmem_code_write_end() {
 fn _vmem_seal_code_raw(base Int, mapped Int) Int {
     unsafe {
         pthread_jit_write_protect_np(1i32)
-        sys_icache_invalidate(base as MutPtr[UInt8], mapped as USize)
+        sys_icache_invalidate(base.as(MutPtr[UInt8]), mapped.as!(USize))
     }
     0
 }
@@ -100,10 +100,10 @@ fn _vmem_seal_code_raw(base Int, mapped Int) Int {
 @target(os = "macos", arch = "x86_64")
 fn _vmem_alloc_code_raw(mapped Int) Int {
     // PROT_READ|PROT_WRITE = 3; MAP_PRIVATE|MAP_ANON|MAP_JIT = 0x1802 (6146)
-    let p = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 3i32, 6146i32, -1i32, 0) as Int }
+    let p = unsafe { mmap(0.as(MutPtr[UInt8]), mapped.as(USize), 3i32, 6146i32, -1i32, 0).as(Int) }
     if p != -1 && p != 0 { return p }
     // Fallback without MAP_JIT on older macOS x86_64 hosts
-    let p2 = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 3i32, 4098i32, -1i32, 0) as Int }
+    let p2 = unsafe { mmap(0.as(MutPtr[UInt8]), mapped.as(USize), 3i32, 4098i32, -1i32, 0).as(Int) }
     if p2 == -1 || p2 == 0 { 0 } else { p2 }
 }
 
@@ -115,33 +115,33 @@ fn _vmem_code_write_end() {}
 
 @target(os = "macos", arch = "x86_64")
 fn _vmem_seal_code_raw(base Int, mapped Int) Int {
-    let rc = unsafe { mprotect(base as MutPtr[UInt8], mapped as USize, 5i32) as Int }
+    let rc = unsafe { mprotect(base.as(MutPtr[UInt8]), mapped.as(USize), 5i32).as(Int) }
     if rc == 0 {
-        unsafe { sys_icache_invalidate(base as MutPtr[UInt8], mapped as USize) }
+        unsafe { sys_icache_invalidate(base.as(MutPtr[UInt8]), mapped.as(USize)) }
     }
     rc
 }
 
 @target(os = "macos")
 fn _vmem_unmap_raw(base Int, mapped Int) Int {
-    unsafe { munmap(base as MutPtr[UInt8], mapped as USize) as Int }
+    unsafe { munmap(base.as(MutPtr[UInt8]), mapped.as!(USize)).as(Int) }
 }
 
 @target(os = "macos")
 fn _vmem_reserve_raw(mapped Int) Int {
     // PROT_NONE = 0; MAP_PRIVATE|MAP_ANON = 0x1002 (4098)
-    let p = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 0i32, 4098i32, -1i32, 0) as Int }
+    let p = unsafe { mmap(0.as(MutPtr[UInt8]), mapped.as!(USize), 0i32, 4098i32, -1i32, 0).as(Int) }
     if p == -1 || p == 0 { 0 } else { p }
 }
 
 @target(os = "macos")
 fn _vmem_commit_raw(addr Int, length Int) Int {
-    unsafe { mprotect(addr as MutPtr[UInt8], length as USize, 3i32) as Int }
+    unsafe { mprotect(addr.as(MutPtr[UInt8]), length.as!(USize), 3i32).as(Int) }
 }
 
 @target(os = "macos")
 fn _vmem_protect_raw(addr Int, length Int, prot Int) Int {
-    unsafe { mprotect(addr as MutPtr[UInt8], length as USize, (prot & 7) as Int32) as Int }
+    unsafe { mprotect(addr.as(MutPtr[UInt8]), length.as!(USize), (prot & 7).as(Int32)).as(Int) }
 }
 
 // Internal result pair returned by OS-specific `_vmem_map_file_raw`.
@@ -166,16 +166,16 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
     if fsz == 0 {
         // Guard against directories (read on a directory fd fails with EISDIR).
         var probe UInt8 = 0u8
-        let rd = unsafe { read(fd, mut_ptr_of(probe), 1u64 as USize) as Int }
+        let rd = unsafe { read(fd, mut_ptr_of(probe), 1u64.as(USize)).as(Int) }
         unsafe { discard close(fd) }
         if rd < 0 {
             return VmemMapResult { base = 0, byte_len = ERR_OPEN_FAILED }
         }
         return VmemMapResult { base = 0, byte_len = 0 }
     }
-    let p = unsafe { mmap(0 as MutPtr[UInt8], fsz as USize, 1i32, 2i32, fd, 0) as Int }
+    let p = unsafe { mmap(0.as(MutPtr[UInt8]), fsz.as(USize), 1i32, 2i32, fd, 0).as(Int) }
     unsafe { discard close(fd) }
-    if p == 0 || (p as ISize) == (-1 as ISize) {
+    if p == 0 || (p.as(ISize)) == ((-1).as(ISize)) {
         return VmemMapResult { base = 0, byte_len = ERR_MAP_FAILED }
     }
     VmemMapResult { base = p, byte_len = fsz }
@@ -183,7 +183,7 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
 
 @target(os = "macos")
 fn _vmem_unmap_file_raw(base Int, length Int) Int {
-    unsafe { munmap(base as MutPtr[UInt8], length as USize) as Int }
+    unsafe { munmap(base.as(MutPtr[UInt8]), length.as!(USize)).as(Int) }
 }
 
 // --- Linux (`libc.so.6`) ---
@@ -223,17 +223,17 @@ extern "C" fn __clear_cache(start MutPtr[UInt8], end MutPtr[UInt8])
 
 @target(os = "linux", arch = "aarch64")
 fn _vmem_linux_icache_flush(base Int, mapped Int) {
-    unsafe { __clear_cache(base as MutPtr[UInt8], base.wrapping_add(mapped) as MutPtr[UInt8]) }
+    unsafe { __clear_cache(base.as(MutPtr[UInt8]), base.wrapping_add(mapped).as(MutPtr[UInt8])) }
 }
 
 @target(os = "linux", arch = "riscv64")
 fn _vmem_linux_icache_flush(base Int, mapped Int) {
-    unsafe { __clear_cache(base as MutPtr[UInt8], base.wrapping_add(mapped) as MutPtr[UInt8]) }
+    unsafe { __clear_cache(base.as(MutPtr[UInt8]), base.wrapping_add(mapped).as(MutPtr[UInt8])) }
 }
 
 @target(os = "linux", arch = "riscv32")
 fn _vmem_linux_icache_flush(base Int, mapped Int) {
-    unsafe { __clear_cache(base as MutPtr[UInt8], base.wrapping_add(mapped) as MutPtr[UInt8]) }
+    unsafe { __clear_cache(base.as(MutPtr[UInt8]), base.wrapping_add(mapped).as(MutPtr[UInt8])) }
 }
 
 @target(os = "linux", arch = "x86_64")
@@ -258,7 +258,7 @@ fn _vmem_page_size_raw() Int {
 @target(os = "linux")
 fn _vmem_alloc_code_raw(mapped Int) Int {
     // PROT_READ|PROT_WRITE = 3; MAP_PRIVATE|MAP_ANONYMOUS = 0x22 (34)
-    let p = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 3i32, 34i32, -1i32, 0) as Int }
+    let p = unsafe { mmap(0.as(MutPtr[UInt8]), mapped.as!(USize), 3i32, 34i32, -1i32, 0).as(Int) }
     if p == -1 || p == 0 { 0 } else { p }
 }
 
@@ -270,7 +270,7 @@ fn _vmem_code_write_end() {}
 
 @target(os = "linux")
 fn _vmem_seal_code_raw(base Int, mapped Int) Int {
-    let rc = unsafe { mprotect(base as MutPtr[UInt8], mapped as USize, 5i32) as Int }
+    let rc = unsafe { mprotect(base.as(MutPtr[UInt8]), mapped.as!(USize), 5i32).as(Int) }
     if rc == 0 {
         _vmem_linux_icache_flush(base, mapped)
     }
@@ -279,24 +279,24 @@ fn _vmem_seal_code_raw(base Int, mapped Int) Int {
 
 @target(os = "linux")
 fn _vmem_unmap_raw(base Int, mapped Int) Int {
-    unsafe { munmap(base as MutPtr[UInt8], mapped as USize) as Int }
+    unsafe { munmap(base.as(MutPtr[UInt8]), mapped.as!(USize)).as(Int) }
 }
 
 @target(os = "linux")
 fn _vmem_reserve_raw(mapped Int) Int {
     // PROT_NONE = 0; MAP_PRIVATE|MAP_ANONYMOUS|MAP_NORESERVE = 0x4022 (16418)
-    let p = unsafe { mmap(0 as MutPtr[UInt8], mapped as USize, 0i32, 16418i32, -1i32, 0) as Int }
+    let p = unsafe { mmap(0.as(MutPtr[UInt8]), mapped.as!(USize), 0i32, 16418i32, -1i32, 0).as(Int) }
     if p == -1 || p == 0 { 0 } else { p }
 }
 
 @target(os = "linux")
 fn _vmem_commit_raw(addr Int, length Int) Int {
-    unsafe { mprotect(addr as MutPtr[UInt8], length as USize, 3i32) as Int }
+    unsafe { mprotect(addr.as(MutPtr[UInt8]), length.as!(USize), 3i32).as(Int) }
 }
 
 @target(os = "linux")
 fn _vmem_protect_raw(addr Int, length Int, prot Int) Int {
-    unsafe { mprotect(addr as MutPtr[UInt8], length as USize, (prot & 7) as Int32) as Int }
+    unsafe { mprotect(addr.as(MutPtr[UInt8]), length.as!(USize), (prot & 7).as(Int32)).as(Int) }
 }
 
 @target(os = "linux")
@@ -306,7 +306,7 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
     if fd < 0i32 {
         return VmemMapResult { base = 0, byte_len = ERR_OPEN_FAILED }
     }
-    let fsz = unsafe { lseek(fd, 0 as ISize, 2i32) as Int }
+    let fsz = unsafe { lseek(fd, 0.as(ISize), 2i32).as(Int) }
     if fsz < 0 {
         unsafe { discard close(fd) }
         return VmemMapResult { base = 0, byte_len = ERR_MAP_FAILED }
@@ -314,16 +314,16 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
     if fsz == 0 {
         // Guard against directories (read on a directory fd fails with EISDIR).
         var probe UInt8 = 0u8
-        let rd = unsafe { read(fd, mut_ptr_of(probe), 1u64 as USize) as Int }
+        let rd = unsafe { read(fd, mut_ptr_of(probe), 1u64.as(USize)).as(Int) }
         unsafe { discard close(fd) }
         if rd < 0 {
             return VmemMapResult { base = 0, byte_len = ERR_OPEN_FAILED }
         }
         return VmemMapResult { base = 0, byte_len = 0 }
     }
-    let p = unsafe { mmap(0 as MutPtr[UInt8], fsz as USize, 1i32, 2i32, fd, 0) as Int }
+    let p = unsafe { mmap(0.as(MutPtr[UInt8]), fsz.as(USize), 1i32, 2i32, fd, 0).as(Int) }
     unsafe { discard close(fd) }
-    if p == 0 || (p as ISize) == (-1 as ISize) {
+    if p == 0 || (p.as(ISize)) == ((-1).as(ISize)) {
         return VmemMapResult { base = 0, byte_len = ERR_MAP_FAILED }
     }
     VmemMapResult { base = p, byte_len = fsz }
@@ -331,7 +331,7 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
 
 @target(os = "linux")
 fn _vmem_unmap_file_raw(base Int, length Int) Int {
-    unsafe { munmap(base as MutPtr[UInt8], length as USize) as Int }
+    unsafe { munmap(base.as(MutPtr[UInt8]), length.as!(USize)).as(Int) }
 }
 
 // --- Windows (`kernel32.dll`) ---
@@ -409,7 +409,7 @@ fn _vmem_page_size_raw() Int { 4096 }
 @target(os = "windows")
 fn _vmem_alloc_code_raw(mapped Int) Int {
     // MEM_COMMIT|MEM_RESERVE = 0x3000 (12288); PAGE_READWRITE = 0x04
-    unsafe { VirtualAlloc(0 as MutPtr[UInt8], mapped as USize, 12288u32, 4u32) as Int }
+    unsafe { VirtualAlloc(0.as(MutPtr[UInt8]), mapped.as!(USize), 12288u32, 4u32).as(Int) }
 }
 
 @target(os = "windows")
@@ -422,11 +422,11 @@ fn _vmem_code_write_end() {}
 fn _vmem_seal_code_raw(base Int, mapped Int) Int {
     var old_prot UInt32 = 0u32
     let ok = unsafe {
-        VirtualProtect(base as MutPtr[UInt8], mapped as USize, 32u32, mut_ptr_of(old_prot))
+        VirtualProtect(base.as(MutPtr[UInt8]), mapped.as!(USize), 32u32, mut_ptr_of(old_prot))
     }
     if ok == 0i32 { return -1 }
     unsafe {
-        discard FlushInstructionCache(GetCurrentProcess(), base as Ptr[UInt8], mapped as USize)
+        discard FlushInstructionCache(GetCurrentProcess(), base.as(Ptr[UInt8]), mapped.as!(USize))
     }
     0
 }
@@ -435,20 +435,20 @@ fn _vmem_seal_code_raw(base Int, mapped Int) Int {
 fn _vmem_unmap_raw(base Int, mapped Int) Int {
     discard mapped
     // MEM_RELEASE = 0x8000 (32768); Windows requires dwSize == 0 for MEM_RELEASE
-    let ok = unsafe { VirtualFree(base as MutPtr[UInt8], 0u64 as USize, 32768u32) }
+    let ok = unsafe { VirtualFree(base.as(MutPtr[UInt8]), 0u64.as(USize), 32768u32) }
     if ok != 0i32 { 0 } else { -1 }
 }
 
 @target(os = "windows")
 fn _vmem_reserve_raw(mapped Int) Int {
     // MEM_RESERVE = 0x2000 (8192); PAGE_NOACCESS = 0x01
-    unsafe { VirtualAlloc(0 as MutPtr[UInt8], mapped as USize, 8192u32, 1u32) as Int }
+    unsafe { VirtualAlloc(0.as(MutPtr[UInt8]), mapped.as!(USize), 8192u32, 1u32).as(Int) }
 }
 
 @target(os = "windows")
 fn _vmem_commit_raw(addr Int, length Int) Int {
     // MEM_COMMIT = 0x1000 (4096); PAGE_READWRITE = 0x04
-    let p = unsafe { VirtualAlloc(addr as MutPtr[UInt8], length as USize, 4096u32, 4u32) as Int }
+    let p = unsafe { VirtualAlloc(addr.as(MutPtr[UInt8]), length.as!(USize), 4096u32, 4u32).as(Int) }
     if p != 0 { 0 } else { -1 }
 }
 
@@ -456,7 +456,7 @@ fn _vmem_commit_raw(addr Int, length Int) Int {
 fn _vmem_protect_raw(addr Int, length Int, prot Int) Int {
     var old_prot UInt32 = 0u32
     let ok = unsafe {
-        VirtualProtect(addr as MutPtr[UInt8], length as USize, _vmem_win_prot(prot), mut_ptr_of(old_prot))
+        VirtualProtect(addr.as(MutPtr[UInt8]), length.as!(USize), _vmem_win_prot(prot), mut_ptr_of(old_prot))
     }
     if ok != 0i32 { 0 } else { -1 }
 }
@@ -471,14 +471,14 @@ record WinI64Box {
 fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
     // GENERIC_READ = 0x80000000 (2147483648), FILE_SHARE_READ = 1, OPEN_EXISTING = 3, FILE_ATTRIBUTE_NORMAL = 128
     let hfile = unsafe {
-        CreateFileA(path, 2147483648u32, 1u32, 0 as MutPtr[UInt8], 3u32, 128u32, 0 as MutPtr[UInt8])
+        CreateFileA(path, 2147483648u32, 1u32, 0.as(MutPtr[UInt8]), 3u32, 128u32, 0.as(MutPtr[UInt8]))
     }
-    let hf = hfile as Int
-    if hf == 0 || (hf as ISize) == (-1 as ISize) {
+    let hf = hfile.as(Int)
+    if hf == 0 || (hf.as(ISize)) == ((-1).as(ISize)) {
         return VmemMapResult { base = 0, byte_len = ERR_OPEN_FAILED }
     }
     var sz_box = WinI64Box { val = 0 }
-    let ok = unsafe { GetFileSizeEx(hfile, mut_ptr_of(sz_box) as MutPtr[Int]) }
+    let ok = unsafe { GetFileSizeEx(hfile, mut_ptr_of(sz_box).as(MutPtr[Int])) }
     let fsz = sz_box.val
     if ok == 0i32 || fsz < 0 {
         unsafe { discard CloseHandle(hfile) }
@@ -489,12 +489,12 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
         return VmemMapResult { base = 0, byte_len = 0 }
     }
     // PAGE_READONLY = 2, FILE_MAP_READ = 4
-    let hmap = unsafe { CreateFileMappingA(hfile, 0 as MutPtr[UInt8], 2u32, 0u32, 0u32, 0 as Ptr[UInt8]) }
-    if (hmap as Int) == 0 {
+    let hmap = unsafe { CreateFileMappingA(hfile, 0.as(MutPtr[UInt8]), 2u32, 0u32, 0u32, 0.as(Ptr[UInt8])) }
+    if (hmap.as(Int)) == 0 {
         unsafe { discard CloseHandle(hfile) }
         return VmemMapResult { base = 0, byte_len = ERR_MAP_FAILED }
     }
-    let view = unsafe { MapViewOfFile(hmap, 4u32, 0u32, 0u32, 0u64 as USize) as Int }
+    let view = unsafe { MapViewOfFile(hmap, 4u32, 0u32, 0u32, 0u64.as(USize)).as(Int) }
     unsafe {
         discard CloseHandle(hmap)
         discard CloseHandle(hfile)
@@ -508,7 +508,7 @@ fn _vmem_map_file_raw(path Ptr[UInt8]) VmemMapResult {
 @target(os = "windows")
 fn _vmem_unmap_file_raw(base Int, length Int) Int {
     discard length
-    let ok = unsafe { UnmapViewOfFile(base as Ptr[UInt8]) }
+    let ok = unsafe { UnmapViewOfFile(base.as(Ptr[UInt8])) }
     if ok != 0i32 { 0 } else { -1 }
 }
 
@@ -611,7 +611,7 @@ impl WritableCodeMem {
         }
         _vmem_code_write_begin()
         unsafe {
-            ptr_write(self.base.wrapping_add(offset) as MutPtr[UInt8], b)
+            ptr_write(self.base.wrapping_add(offset).as(MutPtr[UInt8]), b)
         }
         _vmem_code_write_end()
         true
@@ -630,7 +630,7 @@ impl WritableCodeMem {
         let src = unsafe { bytes_ptr(data) }
         _vmem_code_write_begin()
         unsafe {
-            discard raw_memcpy(self.base.wrapping_add(offset) as MutPtr[UInt8], src, n)
+            discard raw_memcpy(self.base.wrapping_add(offset).as(MutPtr[UInt8]), src, n)
         }
         _vmem_code_write_end()
         true
@@ -646,7 +646,7 @@ impl WritableCodeMem {
         }
         if count == 0 { return true }
         _vmem_code_write_begin()
-        discard raw_memcpy(self.base.wrapping_add(offset) as MutPtr[UInt8], src, count)
+        discard raw_memcpy(self.base.wrapping_add(offset).as(MutPtr[UInt8]), src, count)
         _vmem_code_write_end()
         true
     }
@@ -865,7 +865,7 @@ impl MappedFile {
 
     @mem.borrow
     pub unsafe fn as_ptr(self) Ptr[UInt8] {
-        self.base as Ptr[UInt8]
+        self.base.as(Ptr[UInt8])
     }
 
     /// Reads a single unsigned byte (`0..=255`) at `offset`, or returns `-1` if out of bounds.
@@ -877,7 +877,7 @@ impl MappedFile {
         if self.base == 0 || offset < 0 || self.byte_len <= 0 || offset >= self.byte_len {
             return -1
         }
-        unsafe { (ptr_read(self.base.wrapping_add(offset) as Ptr[UInt8]) as Int) & 255 }
+        unsafe { (ptr_read(self.base.wrapping_add(offset).as(Ptr[UInt8])).as(Int)) & 255 }
     }
 
     /// Copies `[offset, offset + length)` into a newly owned `Bytes` buffer with full bounds checking.
@@ -896,9 +896,9 @@ impl MappedFile {
             return Err(ERR_INVALID_ARG)
         }
         let out = bytes_filled(length, 0)
-        let dst = unsafe { bytes_ptr(out) as MutPtr[UInt8] }
+        let dst = unsafe { bytes_ptr(out).as(MutPtr[UInt8]) }
         unsafe {
-            discard raw_memcpy(dst, self.base.wrapping_add(offset) as Ptr[UInt8], length)
+            discard raw_memcpy(dst, self.base.wrapping_add(offset).as(Ptr[UInt8]), length)
         }
         Ok(out)
     }

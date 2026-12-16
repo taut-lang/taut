@@ -194,13 +194,19 @@ fn subst_expr_map(expr: &Expr, env: &BTreeMap<String, Expr>) -> Expr {
             op: *op,
             expr: Box::new(subst_expr_map(inner, env)),
         },
-        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
             expr: Box::new(subst_expr_map(inner, env)),
             ty: ty.clone(),
+            mode: *mode,
         },
-        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
             expr: Box::new(subst_expr_map(inner, env)),
             ty: ty.clone(),
+            returns_option: *returns_option,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+            scrutinee: Box::new(subst_expr_map(scrutinee, env)),
+            patterns: patterns.clone(),
         },
         ExprKind::Field { target, field } => ExprKind::Field {
             target: Box::new(subst_expr_map(target, env)),
@@ -536,7 +542,7 @@ pub(super) fn inline_pure_callees_expr(
             span: expr.span,
             id: expr.id,
         },
-        ExprKind::Cast { expr: inner, ty } => Expr {
+        ExprKind::Cast { expr: inner, ty, mode } => Expr {
             kind: ExprKind::Cast {
                 expr: Box::new(inline_pure_callees_expr(
                     inner,
@@ -546,6 +552,21 @@ pub(super) fn inline_pure_callees_expr(
                     unfolded,
                 )),
                 ty: ty.clone(),
+                mode: *mode,
+            },
+            span: expr.span,
+            id: expr.id,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => Expr {
+            kind: ExprKind::MatchPred {
+                scrutinee: Box::new(inline_pure_callees_expr(
+                    scrutinee,
+                    pure_callees,
+                    distinct_types,
+                    depth,
+                    unfolded,
+                )),
+                patterns: patterns.clone(),
             },
             span: expr.span,
             id: expr.id,

@@ -288,6 +288,7 @@ impl<'a> MirPrepRewriter<'a> {
             | ExprKind::Try(inner)
             | ExprKind::Cast { expr: inner, .. }
             | ExprKind::TryCast { expr: inner, .. }
+            | ExprKind::MatchPred { scrutinee: inner, .. }
             | ExprKind::Await(inner)
             | ExprKind::Old(inner)
             | ExprKind::ArrayRepeat { value: inner, .. } => self.rewrite_expr(inner),

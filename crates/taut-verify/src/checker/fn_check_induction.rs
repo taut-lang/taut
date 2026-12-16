@@ -1109,6 +1109,15 @@ impl CheckerCtx {
             env.fn_var_ret_tys.insert(var_name.to_string(), (**r).clone());
             return;
         }
+        if let TypeExpr::Tuple(elems, _) = ty {
+            if var_name != "_" && var_name.matches('.').count() < 6 {
+                for (idx, elem_ty) in elems.iter().enumerate() {
+                    let elem_var = format!("{}.{}", var_name, idx);
+                    self.assume_type_facts(&elem_var, elem_ty, env, smt_int_vars, smt_premises);
+                }
+            }
+            return;
+        }
         if let TypeExpr::Array { elem, len, span } = ty {
             if var_name != "_" {
                 if let Some(esk) = self.repr_scalar_kind_of_ty(elem).filter(|sk| sk.is_int()) {
@@ -1341,12 +1350,26 @@ impl CheckerCtx {
                     smt_premises.push((pred, subst));
                 }
             } else if let Some(rec) = self.defs.records.get(name).cloned() {
+                if var_name.matches('.').count() >= 6 {
+                    return;
+                }
+                let mut tp_subst = BTreeMap::new();
+                if !rec.type_params.is_empty() && args.len() == rec.type_params.len() {
+                    for (tp, arg) in rec.type_params.iter().zip(args.iter()) {
+                        tp_subst.insert(tp.clone(), arg.clone());
+                    }
+                }
                 let mut field_subst = BTreeMap::new();
                 field_subst.insert("self".into(), var_name.to_string());
                 for field in &rec.fields {
                     let fvar = format!("{}.{}", var_name, field.name);
                     field_subst.insert(field.name.clone(), fvar.clone());
-                    self.assume_type_facts(&fvar, &field.ty, env, smt_int_vars, smt_premises);
+                    let field_ty = if tp_subst.is_empty() {
+                        field.ty.clone()
+                    } else {
+                        subst_type_expr(&field.ty, &tp_subst)
+                    };
+                    self.assume_type_facts(&fvar, &field_ty, env, smt_int_vars, smt_premises);
                     if let Some(fpred) = &field.predicate {
                         let rewritten = substitute_field_idents(fpred, &rec.fields, var_name);
                         env.assume_expr(&rewritten, Some(&fvar));
@@ -1419,4 +1442,116 @@ impl CheckerCtx {
         }
     }
 
+    /// Monotonically auto-projects `rec`'s `where` invariants and field refinements onto a sealed
+    /// receiver path `tpath` when reading `r.field` (zero manual `assert` needed; never weakens
+    /// existing flow-sensitive facts in `env` and never projects on unsealed records `D-65`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn project_sealed_record_where(
+        &mut self,
+        rec: &RecordDecl,
+        ty_args: &[TypeExpr],
+        tpath: &str,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        if tpath == "_" || tpath.matches('.').count() >= 6 {
+            return;
+        }
+        let mut tp_subst = BTreeMap::new();
+        if !rec.type_params.is_empty() && ty_args.len() == rec.type_params.len() {
+            for (tp, arg) in rec.type_params.iter().zip(ty_args.iter()) {
+                tp_subst.insert(tp.clone(), arg.clone());
+            }
+        }
+        let persist_fn_state = !tpath.starts_with("__tmp_");
+        let mut field_subst = BTreeMap::new();
+        field_subst.insert("self".into(), tpath.to_string());
+        for fl in &rec.fields {
+            let fvar = format!("{}.{}", tpath, fl.name);
+            field_subst.insert(fl.name.clone(), fvar.clone());
+            let fty = if tp_subst.is_empty() {
+                fl.ty.clone()
+            } else {
+                subst_type_expr(&fl.ty, &tp_subst)
+            };
+            if self.is_repr_int_ty(&fty) {
+                smt_int_vars.insert(fvar.clone());
+                if let Some(sk) = self.repr_scalar_kind_of_ty(&fty).filter(|sk| sk.is_int()) {
+                    env.int_kinds.entry(fvar.clone()).or_insert(sk);
+                    if persist_fn_state {
+                        self.fn_state
+                            .cur_int_var_kinds
+                            .entry(fvar.clone())
+                            .or_insert(sk);
+                        if sk == ScalarKind::U64 {
+                            self.fn_state.cur_uint64_vars.insert(fvar.clone());
+                        }
+                    }
+                    if sk != ScalarKind::I64
+                        && let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128())
+                    {
+                        let cur = env.get_int(&fvar).refine_interval(Interval { min: lo, max: hi });
+                        env.set_int(fvar.clone(), cur);
+                    }
+                }
+            } else if let Some(fsort) = self.float_sort_of_ty(&fty) {
+                if let Some(sk) = self.float_scalar_of_ty(&fty) {
+                    env.float_precisions.entry(fvar.clone()).or_insert(sk);
+                }
+                if persist_fn_state {
+                    self.fn_state
+                        .cur_float_sorts
+                        .entry(fvar.clone())
+                        .or_insert(fsort);
+                }
+            } else if self.is_bool_ty(&fty) && persist_fn_state {
+                self.fn_state.cur_bool_vars.insert(fvar.clone());
+            }
+            // Project refined type-alias predicate on the field (monotone refinement only).
+            if let TypeExpr::Named {
+                name: aname,
+                args: aargs,
+                ..
+            } = &fty
+                && let Some(alias) = self.defs.type_aliases.get(aname).cloned()
+                && let Some(pred) = instantiate_alias_predicate(&alias, aargs)
+            {
+                env.assume_expr(&pred, Some(&fvar));
+                if self.is_float_ty(&fty) {
+                    env.assume_float_expr(&pred, Some(&fvar));
+                }
+                let mut subst = BTreeMap::new();
+                subst.insert("self".into(), fvar.clone());
+                let dup = smt_premises
+                    .iter()
+                    .any(|(p, s)| s == &subst && p.span == pred.span && p.kind == pred.kind);
+                if !dup {
+                    smt_premises.push((pred, subst));
+                }
+            }
+            if let Some(fpred) = &fl.predicate {
+                let rewritten = substitute_field_idents(fpred, &rec.fields, tpath);
+                env.assume_expr(&rewritten, Some(&fvar));
+                let mut s = field_subst.clone();
+                s.insert("self".into(), fvar.clone());
+                let dup = smt_premises
+                    .iter()
+                    .any(|(p, ps)| ps == &s && p.span == fpred.span && p.kind == fpred.kind);
+                if !dup {
+                    smt_premises.push((fpred.clone(), s));
+                }
+            }
+        }
+        for wc in &rec.where_clauses {
+            let rewritten = substitute_field_idents(wc, &rec.fields, tpath);
+            env.assume_expr(&rewritten, Some(tpath));
+            let dup = smt_premises
+                .iter()
+                .any(|(p, ps)| ps.is_empty() && p.span == rewritten.span && p.kind == rewritten.kind);
+            if !dup {
+                smt_premises.push((rewritten, BTreeMap::new()));
+            }
+        }
+    }
 }

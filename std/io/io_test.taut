@@ -123,7 +123,7 @@ fn test_cursor_span_cursor_and_read_exact() {
     assert !cur.is_empty()
 
     let raw = unsafe { raw_alloc(8) }
-    assert (raw as Int) != 0
+    assert (raw.as(Int)) != 0
     var buf = unsafe { MutSpan[UInt8].from_raw(raw, 8) }
 
     // First read fills 8 bytes ("hello-ta")

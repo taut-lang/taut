@@ -365,6 +365,7 @@ fn expr_is_pure(
         | ExprKind::Try(inner)
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::Old(inner)
         | ExprKind::Field { target: inner, .. }
         | ExprKind::TupleIndex { target: inner, .. }

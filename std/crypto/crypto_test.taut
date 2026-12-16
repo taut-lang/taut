@@ -28,7 +28,7 @@ pure fn test_hex_to_bytes(hex Text) Bytes {
     while i >= 0 && n - i >= 2 {
         let hi = test_hex_nibble(byte_at(hex, i))
         let lo = test_hex_nibble(byte_at(hex, i + 1))
-        out = bytes_push(out, (hi * 16 + lo) as UInt8)
+        out = bytes_push(out, (hi * 16 + lo).as(UInt8))
         i += 2
     }
     out
@@ -38,8 +38,8 @@ pure fn test_flip_byte(data Bytes, idx Int) Bytes {
     if idx < 0 || idx >= data.len() {
         return data
     }
-    let b = bytes_get(data, idx) as Int
-    bytes_set(data, idx, (b ^ 1) as UInt8)
+    let b = bytes_get(data, idx).as(Int)
+    bytes_set(data, idx, (b ^ 1).as!(UInt8))
 }
 
 @test
@@ -102,16 +102,16 @@ fn test_x25519_rfc7748_official_vectors_and_low_order_rejection() {
     assert ct_eq_bytes(shared_a, shared_b)
 
     // Negative controls: all-zero low-order point & bad key lengths fail closed
-    let zero32 = bytes_filled(32, 0 as UInt8)
+    let zero32 = bytes_filled(32, 0.as(UInt8))
     match x25519(alice_priv, zero32) {
         Err(LowOrderPoint(_)) => {}
         _ => { assert false }
     }
-    match x25519(bytes_filled(16, 1 as UInt8), bob_pub) {
+    match x25519(bytes_filled(16, 1.as(UInt8)), bob_pub) {
         Err(InvalidKeyLength(_)) => {}
         _ => { assert false }
     }
-    match x25519(alice_priv, bytes_filled(31, 1 as UInt8)) {
+    match x25519(alice_priv, bytes_filled(31, 1.as(UInt8))) {
         Err(InvalidKeyLength(_)) => {}
         _ => { assert false }
     }
@@ -190,9 +190,9 @@ fn test_hkdf_sha256_rfc5869_official_vectors() {
     var info2 = bytes_new(80)
     var i = 0
     while i < 80 {
-        ikm2 = bytes_push(ikm2, i as UInt8)
-        salt2 = bytes_push(salt2, (96 + i) as UInt8)
-        info2 = bytes_push(info2, (176 + i) as UInt8)
+        ikm2 = bytes_push(ikm2, i.as(UInt8))
+        salt2 = bytes_push(salt2, (96 + i).as(UInt8))
+        info2 = bytes_push(info2, (176 + i).as(UInt8))
         i += 1
     }
     let prk2 = hkdf_sha256_extract(salt2, ikm2)
@@ -220,7 +220,7 @@ fn test_hkdf_sha256_rfc5869_official_vectors() {
         Ok(b) => { assert b.len() == 0 }
         Err(_) => { assert false }
     }
-    match hkdf_sha256_expand(bytes_filled(16, 1 as UInt8), info1, 32) {
+    match hkdf_sha256_expand(bytes_filled(16, 1.as(UInt8)), info1, 32) {
         Err(InvalidKeyLength(_)) => {}
         _ => { assert false }
     }
@@ -299,8 +299,8 @@ fn test_ed25519_rfc8032_vectors_and_negative_controls() {
     assert !ed25519_verify(pub2, test_hex_to_bytes("73"), sig2)
     assert !ed25519_verify(pub3, test_hex_to_bytes("af8200"), sig3)
     assert !ed25519_verify(pub2, msg1, sig1)
-    assert !ed25519_verify(bytes_filled(31, 0 as UInt8), msg1, sig1)
-    assert !ed25519_verify(pub1, msg1, bytes_filled(63, 0 as UInt8))
+    assert !ed25519_verify(bytes_filled(31, 0.as(UInt8)), msg1, sig1)
+    assert !ed25519_verify(pub1, msg1, bytes_filled(63, 0.as(UInt8)))
 
     // Non-canonical S == L must be rejected (malleability guard)
     var non_canon_sig = bytes_append_range(bytes_new(64), sig1, 0, 32)
@@ -314,7 +314,7 @@ fn test_ed25519_rfc8032_vectors_and_negative_controls() {
         Err(InvalidInput(_)) => {}
         _ => { assert false }
     }
-    match ed25519_keypair_from_seed(bytes_filled(16, 1 as UInt8)) {
+    match ed25519_keypair_from_seed(bytes_filled(16, 1.as(UInt8))) {
         Err(InvalidKeyLength(_)) => {}
         _ => { assert false }
     }
@@ -387,15 +387,15 @@ fn test_chacha20_poly1305_rfc8439_vector_and_tamper_controls() {
         Err(AuthenticationFailed(_)) => {}
         _ => { assert false }
     }
-    match chacha20_poly1305_open(key, nonce, aad, bytes_filled(15, 0 as UInt8)) {
+    match chacha20_poly1305_open(key, nonce, aad, bytes_filled(15, 0.as(UInt8))) {
         Err(AuthenticationFailed(_)) => {}
         _ => { assert false }
     }
-    match chacha20_poly1305_seal(bytes_filled(16, 0 as UInt8), nonce, aad, pt) {
+    match chacha20_poly1305_seal(bytes_filled(16, 0.as(UInt8)), nonce, aad, pt) {
         Err(InvalidKeyLength(_)) => {}
         _ => { assert false }
     }
-    match chacha20_poly1305_seal(key, bytes_filled(8, 0 as UInt8), aad, pt) {
+    match chacha20_poly1305_seal(key, bytes_filled(8, 0.as(UInt8)), aad, pt) {
         Err(InvalidNonceLength(_)) => {}
         _ => { assert false }
     }
@@ -404,8 +404,8 @@ fn test_chacha20_poly1305_rfc8439_vector_and_tamper_controls() {
 @test
 fn test_aes256_gcm_nist_sp800_38d_vectors_and_tamper_controls() {
     // NIST SP 800-38D / McGrew-Viega Test Case 13 (K=0^256, IV=0^96, P="", A="")
-    let k0 = bytes_filled(32, 0 as UInt8)
-    let iv0 = bytes_filled(12, 0 as UInt8)
+    let k0 = bytes_filled(32, 0.as(UInt8))
+    let iv0 = bytes_filled(12, 0.as(UInt8))
     match aes256_gcm_seal(k0, iv0, bytes_new(0), bytes_new(0)) {
         Ok(out) => {
             assert crypto_bytes_to_hex(out) == "530f8afbc74536b9a963b4f1c4cb738b"
@@ -418,7 +418,7 @@ fn test_aes256_gcm_nist_sp800_38d_vectors_and_tamper_controls() {
     }
 
     // Test Case 14 (K=0^256, IV=0^96, P=0^128, A="")
-    let p14 = bytes_filled(16, 0 as UInt8)
+    let p14 = bytes_filled(16, 0.as(UInt8))
     match aes256_gcm_seal(k0, iv0, bytes_new(0), p14) {
         Ok(out) => {
             assert crypto_bytes_to_hex(out) == "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919"
@@ -482,15 +482,15 @@ fn test_aes256_gcm_nist_sp800_38d_vectors_and_tamper_controls() {
         Err(AuthenticationFailed(_)) => {}
         _ => { assert false }
     }
-    match aes256_gcm_open(k15, iv15, a16, bytes_filled(15, 0 as UInt8)) {
+    match aes256_gcm_open(k15, iv15, a16, bytes_filled(15, 0.as(UInt8))) {
         Err(AuthenticationFailed(_)) => {}
         _ => { assert false }
     }
-    match aes256_gcm_seal(bytes_filled(16, 0 as UInt8), iv15, a16, p16) {
+    match aes256_gcm_seal(bytes_filled(16, 0.as(UInt8)), iv15, a16, p16) {
         Err(InvalidKeyLength(_)) => {}
         _ => { assert false }
     }
-    match aes256_gcm_seal(k15, bytes_filled(16, 0 as UInt8), a16, p16) {
+    match aes256_gcm_seal(k15, bytes_filled(16, 0.as(UInt8)), a16, p16) {
         Err(InvalidNonceLength(_)) => {}
         _ => { assert false }
     }

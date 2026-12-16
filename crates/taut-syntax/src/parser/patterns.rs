@@ -422,6 +422,7 @@ impl<'a> Parser<'a> {
                         version: None,
                         span,
                     },
+                    mode: CastMode::Proved,
                 },
                 span,
              id: Default::default() };
@@ -496,6 +497,7 @@ impl<'a> Parser<'a> {
                     version: None,
                     span,
                 },
+                mode: CastMode::Wrapping,
             },
             span,
          id: Default::default() };

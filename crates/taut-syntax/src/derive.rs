@@ -457,11 +457,13 @@ fn expand_repr_int_enum_methods(program: &mut Program) {
             for (vname, d) in &discs {
                 let d_lit = if *d == i64::MIN {
                     "(0 - 9223372036854775807 - 1)".to_string()
+                } else if *d < 0 {
+                    format!("({})", d)
                 } else {
                     d.to_string()
                 };
                 src.push_str(&format!(
-                    "            {}.{} => {} as {}\n",
+                    "            {}.{} => {}.as({})\n",
                     e.name, vname, d_lit, repr_name
                 ));
             }
@@ -832,16 +834,18 @@ pub(crate) fn expand_distinct_json_derives(
         let mut src = String::new();
         if has_to_json_iface && !existing_impls.contains(&(tname.clone(), "ToJson".into())) {
             let body = if is_int {
-                if base_name == "Int" {
+                if base_name == "Int" || base_name == "Int64" {
                     "JInt(self.raw())".to_string()
+                } else if base_name == "UInt64" || base_name == "USize" {
+                    "JInt(self.raw().wrapping_as(Int))".to_string()
                 } else {
-                    "JInt(self.raw() as Int)".to_string()
+                    "JInt(self.raw().as(Int))".to_string()
                 }
             } else if is_float {
                 if base_name == "Float" || base_name == "Float64" {
                     "JFloat(self.raw())".to_string()
                 } else {
-                    "JFloat(self.raw() as Float)".to_string()
+                    "JFloat(self.raw().as(Float))".to_string()
                 }
             } else if base_name == "Bool" {
                 "JBool(self.raw())".to_string()
@@ -866,13 +870,21 @@ pub(crate) fn expand_distinct_json_derives(
                 }
             };
             let body = if is_int {
-                let cast = if base_name == "Int" { "__n".to_string() } else { format!("__n as {base_name}") };
+                let cast = if base_name == "Int" {
+                    "__n".to_string()
+                } else {
+                    format!("__n.as!({base_name})")
+                };
                 format!(
                     "match v.as_int() {{\n            Some(__n) => {}\n            None => Err(JsonError {{ pos = 0, message = \"expected integer for `{tname}`\" }})\n        }}",
                     wrap_val(&cast)
                 )
             } else if is_float {
-                let cast = if base_name == "Float" || base_name == "Float64" { "__f".to_string() } else { format!("__f as {base_name}") };
+                let cast = if base_name == "Float" || base_name == "Float64" {
+                    "__f".to_string()
+                } else {
+                    format!("__f.wrapping_as({base_name})")
+                };
                 format!(
                     "match v.as_float() {{\n            Some(__f) => {}\n            None => Err(JsonError {{ pos = 0, message = \"expected number for `{tname}`\" }})\n        }}",
                     wrap_val(&cast)
@@ -948,9 +960,14 @@ fn subst_self_ident_expr(expr: &Expr, replacement: &str) -> Expr {
             target: Box::new(subst_self_ident_expr(target, replacement)),
             index: *index,
         },
-        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
             expr: Box::new(subst_self_ident_expr(inner, replacement)),
             ty: ty.clone(),
+            mode: *mode,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+            scrutinee: Box::new(subst_self_ident_expr(scrutinee, replacement)),
+            patterns: patterns.clone(),
         },
         ExprKind::If {
             cond,

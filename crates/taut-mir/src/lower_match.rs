@@ -1818,7 +1818,8 @@ pub(crate) fn collect_bound_slots_in_expr(
         | ExprKind::Old(e)
         | ExprKind::ArrayRepeat { value: e, .. }
         | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. } => collect_bound_slots_in_expr(var_map, e, out),
+        | ExprKind::TupleIndex { target: e, .. }
+        | ExprKind::MatchPred { scrutinee: e, .. } => collect_bound_slots_in_expr(var_map, e, out),
         ExprKind::Index { target, index } => {
             collect_bound_slots_in_expr(var_map, target, out);
             collect_bound_slots_in_expr(var_map, index, out);

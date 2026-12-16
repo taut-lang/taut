@@ -64,7 +64,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         let empty_items List[T] = []
         let empty_hashes List[Int] = []
         Set {
-            buckets = list_filled(cap, -1 as Int32),
+            buckets = list_filled(cap, (-1).as(Int32)),
             items = empty_items,
             hashes = empty_hashes,
             count = 0,
@@ -103,7 +103,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         var slot Int = h & mask
         var probes = 0
         while probes < cap {
-            let idx = self.buckets[slot] as Int
+            let idx = self.buckets[slot].as(Int)
             if idx == -1 {
                 return false
             }
@@ -120,15 +120,15 @@ impl[T ops.Hash + ops.Eq] Set[T] {
     pub pure fn rehash(inout self, target_cap types.NonNegative) {
         let cap = map_next_pow2_cap(target_cap)
         let mask = cap - 1
-        var new_buckets = list_filled(cap, -1 as Int32)
+        var new_buckets = list_filled(cap, (-1).as(Int32))
         let total = len(self.hashes)
         var i = 0
         while i < total {
             var slot = self.hashes[i] & mask
-            while (new_buckets[slot] as Int) != -1 {
+            while (new_buckets[slot].as(Int)) != -1 {
                 slot = wrapping_add(slot, 1) & mask
             }
-            new_buckets[slot] = i as Int32
+            new_buckets[slot] = i.as!(Int32)
             i += 1
         }
         let live_ok = types.clamp_non_neg(total)
@@ -185,7 +185,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         var first_tombstone = -1
         var probes = 0
         while probes < cap {
-            let idx = self.buckets[slot] as Int
+            let idx = self.buckets[slot].as(Int)
             if idx == -1 {
                 let target = if first_tombstone >= 0 { first_tombstone } else { slot }
                 let new_idx = len(self.items)
@@ -205,7 +205,7 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                         self.used += 1
                     }
                 }
-                self.buckets[target] = new_idx as Int32
+                self.buckets[target] = new_idx.as!(Int32)
                 return true
             }
             if idx == -2 {
@@ -232,13 +232,13 @@ impl[T ops.Hash + ops.Eq] Set[T] {
         var slot Int = h & mask
         var probes = 0
         while probes < cap {
-            let idx = self.buckets[slot] as Int
+            let idx = self.buckets[slot].as(Int)
             if idx == -1 {
                 return false
             }
             if idx >= 0 && self.hashes[idx] == h && self.items[idx] == item {
                 let last_idx = len(self.items) - 1
-                self.buckets[slot] = -2 as Int32
+                self.buckets[slot] = (-2).as(Int32)
                 if idx != last_idx {
                     let last_h = self.hashes[last_idx]
                     self.items[idx] = self.items[last_idx]
@@ -246,8 +246,8 @@ impl[T ops.Hash + ops.Eq] Set[T] {
                     var b = last_h & mask
                     var bp = 0
                     while bp < cap {
-                        if (self.buckets[b] as Int) == last_idx {
-                            self.buckets[b] = idx as Int32
+                        if (self.buckets[b].as(Int)) == last_idx {
+                            self.buckets[b] = idx.as(Int32)
                             break
                         }
                         b = wrapping_add(b, 1) & mask

@@ -164,8 +164,8 @@ pure fn fe_unpack25519(u Bytes) List[Int] {
     var o = list_filled(16, 0)
     var i = 0
     while i < 16 {
-        let lo = bytes_get(u, i * 2) as Int
-        let hi = bytes_get(u, i * 2 + 1) as Int
+        let lo = bytes_get(u, i * 2).as(Int)
+        let hi = bytes_get(u, i * 2 + 1).as(Int)
         o[i] = lo | (hi << 8)
         i += 1
     }
@@ -205,8 +205,8 @@ pure fn fe_pack25519(n List[Int]) Bytes {
     var out = bytes_new(32)
     var w = 0
     while w < 16 {
-        out = bytes_push(out, (t[w] & 255) as UInt8)
-        out = bytes_push(out, ((t[w] >> 8) & 255) as UInt8)
+        out = bytes_push(out, (t[w] & 255).as(UInt8))
+        out = bytes_push(out, ((t[w] >> 8) & 255).as(UInt8))
         w += 1
     }
     out
@@ -225,7 +225,7 @@ pub pure fn x25519(scalar Bytes, peer_pub Bytes) Result[Bytes, CryptoError] {
     var z = list_filled(32, 0)
     var i = 0
     while i < 32 {
-        z[i] = bytes_get(scalar, i) as Int
+        z[i] = bytes_get(scalar, i).as(Int)
         i += 1
     }
     // RFC 7748 §5 clamping
@@ -270,7 +270,7 @@ pub pure fn x25519(scalar Bytes, peer_pub Bytes) Result[Bytes, CryptoError] {
     var nz = 0
     var k = 0
     while k < 32 {
-        nz = ct_barrier_int(nz | (bytes_get(shared, k) as Int))
+        nz = ct_barrier_int(nz | (bytes_get(shared, k).as(Int)))
         k += 1
     }
     if nz == 0 {
@@ -281,7 +281,7 @@ pub pure fn x25519(scalar Bytes, peer_pub Bytes) Result[Bytes, CryptoError] {
 
 /// Derives the 32-byte RFC 7748 X25519 public key from a 32-byte private `scalar` using basepoint `u = 9`.
 pub pure fn x25519_public_key(scalar Bytes) Result[Bytes, CryptoError] {
-    var basepoint = bytes_filled(32, 0 as UInt8)
-    basepoint = bytes_set(basepoint, 0, 9 as UInt8)
+    var basepoint = bytes_filled(32, 0.as(UInt8))
+    basepoint = bytes_set(basepoint, 0, 9.as(UInt8))
     x25519(scalar, basepoint)
 }

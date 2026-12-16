@@ -15,7 +15,7 @@ pure fn cc_push_violation(
     has_live Bool,
     live_line Text
 ) {
-    if !api_diff_is_breaking(kind.tag() as Int) {
+    if !api_diff_is_breaking(kind.tag().as(Int)) {
         return
     }
     vs.push(ApiViolation {

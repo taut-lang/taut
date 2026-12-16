@@ -887,6 +887,46 @@ pub(crate) fn compute_fn_item_key_with_opts(
             for m in &imp.methods {
                 hash_verify_lean_inputs_for_fn(m, prog, &mut w);
             }
+            // D-76: `impl Trait for Type {}` may aggregate same-package inherent `impl Type` methods
+            // from any file in the same package; hash them so cross-file inherent edits invalidate cache!
+            if imp.interface.is_some() {
+                let imp_pkg = prog
+                    .file_packages
+                    .get(imp.span.file_id as usize)
+                    .copied()
+                    .unwrap_or(0);
+                let imp_head = match &imp.target_ty {
+                    TypeExpr::Named { name, .. } => name.as_str(),
+                    _ => "",
+                };
+                if !imp_head.is_empty() {
+                    let provided: BTreeSet<&str> =
+                        imp.methods.iter().map(|m| m.name.as_str()).collect();
+                    for other in &prog.items {
+                        if let Item::Impl(inh) = other
+                            && inh.interface.is_none()
+                            && prog
+                                .file_packages
+                                .get(inh.span.file_id as usize)
+                                .copied()
+                                .unwrap_or(0)
+                                == imp_pkg
+                            && matches!(&inh.target_ty, TypeExpr::Named { name, .. } if name == imp_head)
+                        {
+                            for m in &inh.methods {
+                                if !provided.contains(m.name.as_str()) {
+                                    let mdbg = format!("agg_inh:{:?}", m);
+                                    if collect_semantic {
+                                        write_node_id_agnostic_debug(&mut w, &mdbg);
+                                    } else {
+                                        write_node_and_file_id_agnostic_debug(&mut w, &mdbg);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         _ => {}
     }

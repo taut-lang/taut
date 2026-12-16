@@ -93,7 +93,7 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
 
     // 8. PostgreSQL v3.0 `SSLRequest` wire packet encoding & SCRAM-SHA-256 auth handshake
     let ssl_pkt = postgres.pg_encode_ssl_request()
-    assert ssl_pkt.len() == 8 && (ssl_pkt[3] as Int) == 8 && (ssl_pkt[4] as Int) == 4
+    assert ssl_pkt.len() == 8 && (ssl_pkt[3].as(Int)) == 8 && (ssl_pkt[4].as(Int)) == 4
     let scram_c1 = postgres.pg_scram_client_first("postgres", "rOprNGfwEbeRWgbNEkqO")
     assert scram_c1.contains("n=postgres") && scram_c1.contains("r=rOprNGfwEbeRWgbNEkqO")
     let c1_bare = "n=postgres,r=rOprNGfwEbeRWgbNEkqO"
@@ -189,8 +189,8 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
     match tls.tls_encode_alpn_wire(["h2", "http/1.1"]) {
         Ok(wire) => {
             assert wire.len() == 12
-            assert (wire[0] as Int) == 2 && (wire[1] as Int) == 104
-            assert (wire[3] as Int) == 8 && (wire[4] as Int) == 104
+            assert (wire[0].as(Int)) == 2 && (wire[1].as(Int)) == 104
+            assert (wire[3].as(Int)) == 8 && (wire[4].as(Int)) == 104
         }
         Err(_) => { assert false }
     }

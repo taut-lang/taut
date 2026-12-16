@@ -715,9 +715,12 @@ impl Resolver {
             | ExprKind::ArrayRepeat { value: inner, .. } => {
                 self.check_expr(inner, locals, tp, file_id, fn_ctx);
             }
-            ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+            ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
                 self.check_type_expr(ty, tp, fn_ctx);
                 self.check_expr(inner, locals, tp, file_id, fn_ctx);
+            }
+            ExprKind::MatchPred { scrutinee, .. } => {
+                self.check_expr(scrutinee, locals, tp, file_id, fn_ctx);
             }
             ExprKind::GenericInst {
                 expr: inner,
@@ -737,6 +740,17 @@ impl Resolver {
                 self.check_expr(end, locals, tp, file_id, fn_ctx);
             }
             ExprKind::Field { target, field } => {
+                if field == "type" {
+                    let is_local_val = matches!(&target.kind, ExprKind::Ident(n) if locals.contains(n));
+                    if !is_local_val
+                        && let Some(ty) = taut_syntax::comptime::expr_as_type_expr(target)
+                    {
+                        self.check_type_expr(&ty, tp, fn_ctx);
+                        return;
+                    }
+                    self.check_expr(target, locals, tp, file_id, fn_ctx);
+                    return;
+                }
                 if let ExprKind::Ident(ename) = &target.kind {
                     if !locals.contains(ename) {
                         if self.enum_variants.contains(&format!("{}.{}", ename, field))
@@ -766,6 +780,11 @@ impl Resolver {
                     &callee.kind,
                     ExprKind::Ident(fname)
                         if matches!(fname.as_str(), "size_of" | "align_of" | "offset_of" | "c_fn_ptr")
+                ) || matches!(
+                    &callee.kind,
+                    ExprKind::Field { target, field }
+                        if field == "offset_of"
+                            && matches!(&target.kind, ExprKind::Field { field: tf, .. } if tf == "type")
                 );
                 // Check callee receiver (skipping static `Type.method` / `mod.fn` / direct `fn_name`)
                 match &callee.kind {

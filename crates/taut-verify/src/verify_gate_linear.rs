@@ -148,6 +148,7 @@ fn collect_expr_linear_lits(expr: &Expr, reg: &ProgramRegistry, out: &mut Vec<(S
         | ExprKind::Await(inner)
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::Field { target: inner, .. }
         | ExprKind::TupleIndex { target: inner, .. }
         | ExprKind::GenericInst { expr: inner, .. }
@@ -328,6 +329,7 @@ fn expr_calls_any_gate(
         | ExprKind::Await(inner)
         | ExprKind::Cast { expr: inner, .. }
         | ExprKind::TryCast { expr: inner, .. }
+        | ExprKind::MatchPred { scrutinee: inner, .. }
         | ExprKind::Field { target: inner, .. }
         | ExprKind::TupleIndex { target: inner, .. }
         | ExprKind::GenericInst { expr: inner, .. }

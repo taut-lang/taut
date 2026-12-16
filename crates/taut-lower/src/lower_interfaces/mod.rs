@@ -196,26 +196,31 @@ fn subst_pattern_types(pat: &Pattern, subst: &BTreeMap<String, TypeExpr>) -> Pat
 fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
     let kind = match &expr.kind {
         ExprKind::Field { target, field } => {
+            fn type_expr_to_syntax_expr(ty: &TypeExpr, sp: Span) -> Expr {
+                let kind = match ty {
+                    TypeExpr::Named { name, args, .. } if args.is_empty() => {
+                        ExprKind::Ident(name.clone())
+                    }
+                    TypeExpr::Named { name, args, .. } => ExprKind::GenericInst {
+                        expr: Box::new(Expr::new(ExprKind::Ident(name.clone()), sp)),
+                        type_args: args.clone(),
+                    },
+                    TypeExpr::Array { elem, len, .. } => ExprKind::ArrayRepeat {
+                        value: Box::new(type_expr_to_syntax_expr(elem, sp)),
+                        len: *len,
+                    },
+                    TypeExpr::Tuple(ts, _) => ExprKind::Tuple(
+                        ts.iter().map(|t| type_expr_to_syntax_expr(t, sp)).collect(),
+                    ),
+                    other => ExprKind::Ident(type_head_name(other)),
+                };
+                Expr::new(kind, sp)
+            }
             // Rewrite static generic calls `T.deserialize(d)` -> `Concrete.deserialize(d)`
-            // preserving generic type arguments (e.g. `Page[User].deserialize(d)`).
+            // and comptime type projections `T.type` -> `Concrete.type`.
             let new_target = if let ExprKind::Ident(s) = &target.kind {
                 if let Some(rep) = subst.get(s) {
-                    match rep {
-                        TypeExpr::Named { name, args, .. } if !args.is_empty() => Box::new(Expr {
-                            kind: ExprKind::GenericInst {
-                                expr: Box::new(Expr {
-                                    kind: ExprKind::Ident(name.clone()),
-                                    span: target.span,
-                                 id: Default::default() }),
-                                type_args: args.clone(),
-                            },
-                            span: target.span,
-                         id: Default::default() }),
-                        _ => Box::new(Expr {
-                            kind: ExprKind::Ident(type_head_name(rep)),
-                            span: target.span,
-                         id: Default::default() }),
-                    }
+                    Box::new(type_expr_to_syntax_expr(rep, target.span))
                 } else {
                     Box::new(subst_expr_types(target, subst))
                 }
@@ -381,13 +386,19 @@ fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
                 ExprKind::Ident(s.clone())
             }
         }
-        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
             expr: Box::new(subst_expr_types(inner, subst)),
             ty: subst_type(ty, subst),
+            mode: *mode,
         },
-        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
             expr: Box::new(subst_expr_types(inner, subst)),
             ty: subst_type(ty, subst),
+            returns_option: *returns_option,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+            scrutinee: Box::new(subst_expr_types(scrutinee, subst)),
+            patterns: patterns.clone(),
         },
         ExprKind::ArrayRepeat { value, len } => ExprKind::ArrayRepeat {
             value: Box::new(subst_expr_types(value, subst)),
@@ -1009,8 +1020,12 @@ where
         }
     }
 
+    // Pass 2a: Lower all inherent `impl Target { ... }` blocks FIRST so cross-file `impl Trait for Target {}`
+    // aggregation in Pass 2b can link directly to inherent lowered symbols with ZERO duplicate emissions (`D-76`).
     for item in &expanded.items {
-        if let Item::Impl(imp) = item {
+        if let Item::Impl(imp) = item
+            && imp.interface.is_none()
+        {
             let tname = type_head_name(&imp.target_ty);
             let mut self_subst = BTreeMap::new();
             self_subst.insert("Self".into(), imp.target_ty.clone());
@@ -1024,143 +1039,105 @@ where
                 self_subst.insert(format!("Self.{aname}"), aty.clone());
                 self_subst.insert(format!("{tname}.{aname}"), aty.clone());
             }
+            for m in &imp.methods {
+                let mut f = subst_fn_types(m, &self_subst);
+                let mut combined_tps = Vec::new();
+                for tp in &imp.type_params {
+                    if !combined_tps.contains(tp) {
+                        combined_tps.push(tp.clone());
+                    }
+                }
+                for tp in &f.type_params {
+                    if !combined_tps.contains(tp) {
+                        combined_tps.push(tp.clone());
+                    }
+                }
+                let is_overloaded = inherent_method_counts
+                    .get(&(tname.clone(), m.name.clone()))
+                    .copied()
+                    .unwrap_or(0)
+                    > 1;
+                let mangled = taut_syntax::mangle_inherent_method_sym(
+                    &tname,
+                    &m.name,
+                    is_overloaded,
+                    &f.params,
+                    &combined_tps,
+                    &ctx.type_aliases,
+                );
+                f.name = mangled.clone();
+                if f.type_params.is_empty() && imp.type_params.is_empty() {
+                    ctx.fn_sigs.insert(mangled.clone(), f.clone());
+                    flattened_fns.push(f);
+                } else {
+                    f.type_params = combined_tps;
+                    ctx.generic_templates.insert(mangled.clone(), f);
+                }
+                ctx.inherent_methods
+                    .entry((tname.clone(), m.name.clone()))
+                    .or_default()
+                    .push(mangled);
+            }
+        }
+    }
 
-            if let Some(iface_ty) = &imp.interface {
-                let iname = type_head_name(iface_ty);
-                if let (Some(idecl), TypeExpr::Named { args: iargs, .. }) =
-                    (ctx.interfaces.get(&iname).cloned(), iface_ty)
-                {
-                    for (tp, ta) in idecl.type_params.iter().zip(iargs.iter()) {
-                        self_subst.insert(tp.clone(), ta.clone());
-                    }
+    // Pass 2b: Lower all `impl Trait for Target { ... }` blocks, resolving omitted methods via
+    // `VerifiedHir.trait_impl_method_targets` (inherent aggregation, zero duplicate symbols) or default methods.
+    for item in &expanded.items {
+        if let Item::Impl(imp) = item
+            && let Some(iface_ty) = &imp.interface
+        {
+            let tname = type_head_name(&imp.target_ty);
+            let mut self_subst = BTreeMap::new();
+            self_subst.insert("Self".into(), imp.target_ty.clone());
+            for ((tn, aname), (_, aty)) in &ctx.impl_assoc_types {
+                if tn == &tname {
+                    self_subst.insert(format!("Self.{aname}"), aty.clone());
+                    self_subst.insert(format!("{tname}.{aname}"), aty.clone());
                 }
-                let mut method_fn_map: BTreeMap<String, String> = BTreeMap::new();
-                for m in &imp.methods {
-                    let mangled = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
-                    let mut f = subst_fn_types(m, &self_subst);
-                    f.name = mangled.clone();
-                    let is_inout_self = f.params.first().is_some_and(|p| p.is_inout);
-                    if iname == "From" && m.name == "from" {
-                        if let TypeExpr::Named { args: iargs, .. } = iface_ty {
-                            if let Some(src_ty) = iargs.first() {
-                                ctx.from_impl_fns.insert(
-                                    (imp.target_ty.display_name(), src_ty.display_name()),
-                                    mangled.clone(),
-                                );
-                                ctx.from_impl_fns
-                                    .entry((tname.clone(), type_head_name(src_ty)))
-                                    .or_insert_with(|| mangled.clone());
-                            }
-                        }
-                    }
-                    if f.type_params.is_empty() && imp.type_params.is_empty() {
-                        ctx.fn_sigs.insert(mangled.clone(), f.clone());
-                        flattened_fns.push(f);
-                        if iname == "Drop" && m.name == "drop" {
-                            drop_impls.push(DropSpec {
-                                target_type: tname.clone(),
-                                fn_name: mangled.clone(),
-                                is_inout_self,
-                            });
-                        }
-                    } else {
-                        let mut combined_tps = Vec::new();
-                        for tp in &imp.type_params {
-                            if !combined_tps.contains(tp) {
-                                combined_tps.push(tp.clone());
-                            }
-                        }
-                        for tp in &f.type_params {
-                            if !combined_tps.contains(tp) {
-                                combined_tps.push(tp.clone());
-                            }
-                        }
-                        f.type_params = combined_tps;
-                        ctx.generic_templates.insert(mangled.clone(), f);
-                        if iname == "Drop" && m.name == "drop" {
-                            generic_drop_impls.push((
-                                tname.clone(),
-                                imp.type_params.clone(),
+            }
+            for (aname, aty) in &imp.assoc_bindings {
+                self_subst.insert(format!("Self.{aname}"), aty.clone());
+                self_subst.insert(format!("{tname}.{aname}"), aty.clone());
+            }
+            let iname = type_head_name(iface_ty);
+            if let (Some(idecl), TypeExpr::Named { args: iargs, .. }) =
+                (ctx.interfaces.get(&iname).cloned(), iface_ty)
+            {
+                for (tp, ta) in idecl.type_params.iter().zip(iargs.iter()) {
+                    self_subst.insert(tp.clone(), ta.clone());
+                }
+            }
+            let mut method_fn_map: BTreeMap<String, String> = BTreeMap::new();
+            for m in &imp.methods {
+                let mangled = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
+                let mut f = subst_fn_types(m, &self_subst);
+                f.name = mangled.clone();
+                let is_inout_self = f.params.first().is_some_and(|p| p.is_inout);
+                if iname == "From" && m.name == "from" {
+                    if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                        if let Some(src_ty) = iargs.first() {
+                            ctx.from_impl_fns.insert(
+                                (imp.target_ty.display_name(), src_ty.display_name()),
                                 mangled.clone(),
-                                is_inout_self,
-                            ));
-                        }
-                    }
-                    method_fn_map.insert(m.name.clone(), mangled.clone());
-                    ctx.impl_methods
-                        .entry((tname.clone(), m.name.clone()))
-                        .or_default()
-                        .push((iname.clone(), mangled));
-                }
-                // Synthesize any default methods from `interface` not overridden in this `impl`
-                if let Some(idecl) = ctx.interfaces.get(&iname).cloned() {
-                    for im in &idecl.methods {
-                        if !method_fn_map.contains_key(&im.name) {
-                            if let Some(body) = &im.default_body {
-                                let mangled =
-                                    taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &im.name);
-                                let raw = FnDecl {
-                                    attrs: im.attrs.clone(),
-                                    is_pub: true,
-                                    is_pub_pkg: false,
-                                    is_pure: im.is_pure,
-                                    is_async: im.is_async,
-                                    is_unsafe: false,
-                                    is_comptime: false,
-                                    is_ghost: false,
-                                    is_test: false,
-                                    name: mangled.clone(),
-                                    type_params: imp.type_params.clone(),
-                                    type_param_bounds: imp.type_param_bounds.clone(),
-                                    type_param_where: imp.type_param_where.clone(),
-                                    params: im.params.clone(),
-                                    ret_ty: im.ret_ty.clone(),
-                                    effects: Vec::new(),
-                                    requires: im.requires.clone(),
-                                    ensures: im.ensures.clone(),
-                                    decreases: Vec::new(),
-                                    body: body.clone(),
-                                    span: im.span,
-                                };
-                                let f = subst_fn_types(&raw, &self_subst);
-                                ctx.fn_sigs.insert(mangled.clone(), f.clone());
-                                flattened_fns.push(f);
-                                method_fn_map.insert(im.name.clone(), mangled.clone());
-                                ctx.impl_methods
-                                    .entry((tname.clone(), im.name.clone()))
-                                    .or_default()
-                                    .push((iname.clone(), mangled));
-                            }
-                        }
-                    }
-                    // Build vtable if interface is object-safe and impl is non-generic
-                    if imp.type_params.is_empty() && ctx.dyn_interfaces.contains_key(&iname) {
-                        let mut fn_names = Vec::new();
-                        let mut complete = true;
-                        for im in &idecl.methods {
-                            if let Some(fn_name) = method_fn_map.get(&im.name) {
-                                fn_names.push(fn_name.clone());
-                            } else {
-                                complete = false;
-                            }
-                        }
-                        if complete {
-                            let sym = format!("__vtable__{}__{}", tname, iname);
-                            ctx.vtable_syms
-                                .insert((iname.clone(), tname.clone()), sym.clone());
-                            vtables.push(VtableSpec {
-                                sym_name: sym,
-                                interface: iname,
-                                target_type: tname,
-                                fn_names,
-                            });
+                            );
+                            ctx.from_impl_fns
+                                .entry((tname.clone(), type_head_name(src_ty)))
+                                .or_insert_with(|| mangled.clone());
                         }
                     }
                 }
-            } else {
-                // Inherent `impl Target { ... }`
-                for m in &imp.methods {
-                    let mut f = subst_fn_types(m, &self_subst);
+                if f.type_params.is_empty() && imp.type_params.is_empty() {
+                    ctx.fn_sigs.insert(mangled.clone(), f.clone());
+                    flattened_fns.push(f);
+                    if iname == "Drop" && m.name == "drop" {
+                        drop_impls.push(DropSpec {
+                            target_type: tname.clone(),
+                            fn_name: mangled.clone(),
+                            is_inout_self,
+                        });
+                    }
+                } else {
                     let mut combined_tps = Vec::new();
                     for tp in &imp.type_params {
                         if !combined_tps.contains(tp) {
@@ -1172,31 +1149,139 @@ where
                             combined_tps.push(tp.clone());
                         }
                     }
-                    let is_overloaded = inherent_method_counts
-                        .get(&(tname.clone(), m.name.clone()))
-                        .copied()
-                        .unwrap_or(0)
-                        > 1;
-                    let mangled = taut_syntax::mangle_inherent_method_sym(
-                        &tname,
-                        &m.name,
-                        is_overloaded,
-                        &f.params,
-                        &combined_tps,
-                        &ctx.type_aliases,
-                    );
-                    f.name = mangled.clone();
-                    if f.type_params.is_empty() && imp.type_params.is_empty() {
+                    f.type_params = combined_tps;
+                    ctx.generic_templates.insert(mangled.clone(), f);
+                    if iname == "Drop" && m.name == "drop" {
+                        generic_drop_impls.push((
+                            tname.clone(),
+                            imp.type_params.clone(),
+                            mangled.clone(),
+                            is_inout_self,
+                        ));
+                    }
+                }
+                method_fn_map.insert(m.name.clone(), mangled.clone());
+                ctx.impl_methods
+                    .entry((tname.clone(), m.name.clone()))
+                    .or_default()
+                    .push((iname.clone(), mangled));
+            }
+            if let Some(idecl) = ctx.interfaces.get(&iname).cloned() {
+                for im in &idecl.methods {
+                    if method_fn_map.contains_key(&im.name) {
+                        continue;
+                    }
+                    // Resolution order: 1) HIR-resolved inherent target (or same-name inherent fallback),
+                    // 2) trait default method.
+                    let aggregated_sym = ctx
+                        .hir
+                        .trait_impl_method_targets
+                        .get(&(tname.clone(), iface_ty.display_name(), im.name.clone()))
+                        .map(|r| r.lowered_sym.clone())
+                        .or_else(|| {
+                            ctx.inherent_methods
+                                .get(&(tname.clone(), im.name.clone()))
+                                .and_then(|v| v.first())
+                                .cloned()
+                        });
+                    if let Some(inh_sym) = aggregated_sym {
+                        if iname == "From" && im.name == "from" {
+                            if let TypeExpr::Named { args: iargs, .. } = iface_ty {
+                                if let Some(src_ty) = iargs.first() {
+                                    ctx.from_impl_fns.insert(
+                                        (imp.target_ty.display_name(), src_ty.display_name()),
+                                        inh_sym.clone(),
+                                    );
+                                    ctx.from_impl_fns
+                                        .entry((tname.clone(), type_head_name(src_ty)))
+                                        .or_insert_with(|| inh_sym.clone());
+                                }
+                            }
+                        }
+                        if iname == "Drop" && im.name == "drop" {
+                            let is_inout_self = ctx
+                                .fn_sigs
+                                .get(&inh_sym)
+                                .or_else(|| ctx.generic_templates.get(&inh_sym))
+                                .is_some_and(|f| f.params.first().is_some_and(|p| p.is_inout));
+                            if imp.type_params.is_empty() && ctx.fn_sigs.contains_key(&inh_sym) {
+                                drop_impls.push(DropSpec {
+                                    target_type: tname.clone(),
+                                    fn_name: inh_sym.clone(),
+                                    is_inout_self,
+                                });
+                            } else if !imp.type_params.is_empty() {
+                                generic_drop_impls.push((
+                                    tname.clone(),
+                                    imp.type_params.clone(),
+                                    inh_sym.clone(),
+                                    is_inout_self,
+                                ));
+                            }
+                        }
+                        method_fn_map.insert(im.name.clone(), inh_sym.clone());
+                        ctx.impl_methods
+                            .entry((tname.clone(), im.name.clone()))
+                            .or_default()
+                            .push((iname.clone(), inh_sym));
+                    } else if let Some(body) = &im.default_body {
+                        let mangled =
+                            taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &im.name);
+                        let raw = FnDecl {
+                            attrs: im.attrs.clone(),
+                            is_pub: true,
+                            is_pub_pkg: false,
+                            is_pure: im.is_pure,
+                            is_async: im.is_async,
+                            is_unsafe: false,
+                            is_comptime: false,
+                            is_ghost: false,
+                            is_test: false,
+                            name: mangled.clone(),
+                            type_params: imp.type_params.clone(),
+                            type_param_bounds: imp.type_param_bounds.clone(),
+                            type_param_where: imp.type_param_where.clone(),
+                            params: im.params.clone(),
+                            ret_ty: im.ret_ty.clone(),
+                            effects: Vec::new(),
+                            requires: im.requires.clone(),
+                            ensures: im.ensures.clone(),
+                            decreases: Vec::new(),
+                            body: body.clone(),
+                            span: im.span,
+                        };
+                        let f = subst_fn_types(&raw, &self_subst);
                         ctx.fn_sigs.insert(mangled.clone(), f.clone());
                         flattened_fns.push(f);
-                    } else {
-                        f.type_params = combined_tps;
-                        ctx.generic_templates.insert(mangled.clone(), f);
+                        method_fn_map.insert(im.name.clone(), mangled.clone());
+                        ctx.impl_methods
+                            .entry((tname.clone(), im.name.clone()))
+                            .or_default()
+                            .push((iname.clone(), mangled));
                     }
-                    ctx.inherent_methods
-                        .entry((tname.clone(), m.name.clone()))
-                        .or_default()
-                        .push(mangled);
+                }
+                // Build vtable if interface is object-safe and impl is non-generic
+                if imp.type_params.is_empty() && ctx.dyn_interfaces.contains_key(&iname) {
+                    let mut fn_names = Vec::new();
+                    let mut complete = true;
+                    for im in &idecl.methods {
+                        if let Some(fn_name) = method_fn_map.get(&im.name) {
+                            fn_names.push(fn_name.clone());
+                        } else {
+                            complete = false;
+                        }
+                    }
+                    if complete {
+                        let sym = format!("__vtable__{}__{}", tname, iname);
+                        ctx.vtable_syms
+                            .insert((iname.clone(), tname.clone()), sym.clone());
+                        vtables.push(VtableSpec {
+                            sym_name: sym,
+                            interface: iname,
+                            target_type: tname,
+                            fn_names,
+                        });
+                    }
                 }
             }
         }
@@ -1648,10 +1733,11 @@ fn erase_distinct_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeAliasDecl>, d
 
 fn erase_distinct_in_expr(expr: &mut Expr, aliases: &BTreeMap<String, TypeAliasDecl>) {
     match &mut expr.kind {
-        ExprKind::Cast { expr: inner, ty } | ExprKind::TryCast { expr: inner, ty } => {
+        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             erase_distinct_in_expr(inner, aliases);
             *ty = erase_distinct_ty(ty, aliases, 0);
         }
+        ExprKind::MatchPred { scrutinee: inner, .. } => erase_distinct_in_expr(inner, aliases),
         ExprKind::Binary { left, right, .. }
         | ExprKind::Range { start: left, end: right }
         | ExprKind::Index { target: left, index: right } => {

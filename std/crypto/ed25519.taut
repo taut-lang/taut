@@ -122,7 +122,7 @@ pure fn ed_ge_scalarmult(pt EdPoint, scalar Bytes) EdPoint {
     var r1 = pt
     var i = 255
     while i >= 0 {
-        let bit = ((bytes_get(scalar, i >> 3) as Int) >> (i & 7)) & 1
+        let bit = ((bytes_get(scalar, i >> 3).as(Int)) >> (i & 7)) & 1
         ed_ge_cswap(r0, r1, bit)
         r1 = ed_ge_add(r0, r1)
         r0 = ed_ge_add(r0, r0)
@@ -138,9 +138,9 @@ pure fn ed_ge_pack(p EdPoint) Bytes {
     let ty = fe_mul(p.y, zi)
     var out = fe_pack25519(ty)
     let x_bytes = fe_pack25519(tx)
-    let x_lsb = (bytes_get(x_bytes, 0) as Int) & 1
-    let b31 = (bytes_get(out, 31) as Int) | (x_lsb << 7)
-    out = bytes_set(out, 31, b31 as UInt8)
+    let x_lsb = (bytes_get(x_bytes, 0).as(Int)) & 1
+    let b31 = (bytes_get(out, 31).as(Int)) | (x_lsb << 7)
+    out = bytes_set(out, 31, b31.as!(UInt8))
     out
 }
 
@@ -148,9 +148,9 @@ pure fn ed_ge_unpack(s Bytes) Option[EdPoint] {
     if s.len() != 32 {
         return None
     }
-    let b31 = bytes_get(s, 31) as Int
+    let b31 = bytes_get(s, 31).as(Int)
     let sign = (b31 >> 7) & 1
-    let y_raw = bytes_set(s, 31, (b31 & 127) as UInt8)
+    let y_raw = bytes_set(s, 31, (b31 & 127).as(UInt8))
     let y = fe_unpack25519(s)
     // RFC 8032 §5.1.3: reject non-canonical y >= 2^255 - 19
     if !ct_eq_bytes(y_raw, fe_pack25519(y)) {
@@ -174,10 +174,10 @@ pure fn ed_ge_unpack(s Bytes) Option[EdPoint] {
     }
     let x_bytes = fe_pack25519(x)
     // RFC 8032 §5.1.3: if x == 0 and sign bit == 1, decoding fails
-    if sign == 1 && ct_eq_bytes(x_bytes, bytes_filled(32, 0 as UInt8)) {
+    if sign == 1 && ct_eq_bytes(x_bytes, bytes_filled(32, 0.as(UInt8))) {
         return None
     }
-    let x_parity = (bytes_get(x_bytes, 0) as Int) & 1
+    let x_parity = (bytes_get(x_bytes, 0).as(Int)) & 1
     if x_parity != sign {
         x = ed_fe_neg(x)
     }
@@ -227,7 +227,7 @@ pure fn ed_mod_l(x_in List[Int]) Bytes {
         var m = 0
         while m < 32 {
             x[m + 1] = x[m + 1] + (x[m] >> 8)
-            out = bytes_push(out, (x[m] & 255) as UInt8)
+            out = bytes_push(out, (x[m] & 255).wrapping_as(UInt8))
             m += 1
         }
         out
@@ -238,7 +238,7 @@ pure fn ed_mod_l_bytes64(digest Bytes) Bytes {
     var x = list_filled(64, 0)
     var i = 0
     while i < 64 {
-        x[i] = bytes_get(digest, i) as Int
+        x[i] = bytes_get(digest, i).as(Int)
         i += 1
     }
     ed_mod_l(x)
@@ -251,7 +251,7 @@ pure fn ed_scalar_is_canonical(s Bytes) Bool {
     }
     var i = 31
     while i >= 0 {
-        let sb = bytes_get(s, i) as Int
+        let sb = bytes_get(s, i).as(Int)
         let lb = ED_L[i]
         if sb < lb {
             return true
@@ -297,13 +297,13 @@ impl Ed25519KeyPair {
         var scalar = bytes_new(32)
         var i = 0
         while i < 32 {
-            var b = bytes_get(h, i) as Int
+            var b = bytes_get(h, i).as(Int)
             if i == 0 {
                 b = b & 248
             } else if i == 31 {
                 b = (b & 127) | 64
             }
-            scalar = bytes_push(scalar, b as UInt8)
+            scalar = bytes_push(scalar, b.as!(UInt8))
             i += 1
         }
         let prefix = bytes_append_range(bytes_new(32), h, 32, 32)
@@ -347,16 +347,16 @@ impl Ed25519KeyPair {
         var acc = list_filled(64, 0)
         var i = 0
         while i < 32 {
-            acc[i] = bytes_get(r, i) as Int
+            acc[i] = bytes_get(r, i).as(Int)
             i += 1
         }
         wrapping {
             var p = 0
             while p < 32 {
-                let kp = bytes_get(k, p) as Int
+                let kp = bytes_get(k, p).wrapping_as(Int)
                 var q = 0
                 while q < 32 {
-                    let aq = bytes_get(self.scalar, q) as Int
+                    let aq = bytes_get(self.scalar, q).wrapping_as(Int)
                     acc[p + q] = acc[p + q] + kp * aq
                     q += 1
                 }

@@ -1013,6 +1013,7 @@ pub(super) fn collect_needed_node_spans(
                 | ExprKind::ArrayRepeat { value: inner, .. }
                 | ExprKind::Cast { expr: inner, .. }
                 | ExprKind::TryCast { expr: inner, .. }
+                | ExprKind::MatchPred { scrutinee: inner, .. }
                 | ExprKind::Await(inner)
                 | ExprKind::Old(inner) => self.visit_expr(inner),
                 ExprKind::Call { callee, args } => {

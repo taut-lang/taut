@@ -186,8 +186,8 @@ impl SafetyChecker {
         // Check linear consistency on every shared outer binding
         var i = 0
         while i < base_lin_count && i < len(a.linears) && i < len(b.linears) {
-            let sa = a.linears[i].state.tag() as Int
-            let sb = b.linears[i].state.tag() as Int
+            let sa = a.linears[i].state.tag().as(Int)
+            let sb = b.linears[i].state.tag().as(Int)
             if !lin_branch_consistent(sa, sb) {
                 self.add_diag(
                     DiagCode.E0821,
@@ -217,8 +217,8 @@ impl SafetyChecker {
         var gi = 0
         while gi < len(a.gates) {
             let gname = a.gates[gi].gate_name
-            let pa = a.gates[gi].pol.tag() as Int
-            let pb = b.get_gate(gname).tag() as Int
+            let pa = a.gates[gi].pol.tag().as(Int)
+            let pb = b.get_gate(gname).tag().as(Int)
             if gate_allows_sink(pa) && gate_allows_sink(pb) {
                 merged_gates.push(GateFact { gate_name = gname, pol = GatePolarity.GatePositive })
             }
@@ -250,7 +250,7 @@ impl SafetyChecker {
                             Some(gm) => {
                                 if gm.valid_ret {
                                     let pos = if gm.ok_bool { GatePolarity.GatePositive } else { GatePolarity.GateNegative }
-                                    let neg = self.polarity_from_tag(gate_negate_polarity(pos.tag() as Int))
+                                    let neg = self.polarity_from_tag(gate_negate_polarity(pos.tag().as(Int)))
                                     then_env.set_gate(gname, neg)
                                     else_env.set_gate(gname, pos)
                                 }
@@ -267,7 +267,7 @@ impl SafetyChecker {
                         Some(gm) => {
                             if gm.valid_ret {
                                 let pos = if gm.ok_bool { GatePolarity.GatePositive } else { GatePolarity.GateNegative }
-                                let neg = self.polarity_from_tag(gate_negate_polarity(pos.tag() as Int))
+                                let neg = self.polarity_from_tag(gate_negate_polarity(pos.tag().as(Int)))
                                 then_env.set_gate(direct_g, pos)
                                 else_env.set_gate(direct_g, neg)
                             }
@@ -293,7 +293,7 @@ impl SafetyChecker {
                                         let rhs_matches = self.expr_matches_gate_ok(arena, ce.rhs, gm)
                                         let then_pos = if ce.bin_op.tag() == syntax.BinOpKind.BinEq.tag() { rhs_matches } else { !rhs_matches }
                                         let p_then = if then_pos { GatePolarity.GatePositive } else { GatePolarity.GateNegative }
-                                        let p_else = self.polarity_from_tag(gate_negate_polarity(p_then.tag() as Int))
+                                        let p_else = self.polarity_from_tag(gate_negate_polarity(p_then.tag().as(Int)))
                                         then_env.set_gate(lg, p_then)
                                         else_env.set_gate(lg, p_else)
                                     }

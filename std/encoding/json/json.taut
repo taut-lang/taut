@@ -173,7 +173,7 @@ impl JsonValue {
     pub pure fn as_float(self) Option[Float] {
         match self {
             JFloat(f) => Some(f)
-            JInt(n) => Some((n as Float))
+            JInt(n) => Some((n.as(Float)))
             JNull => None
             JBool(_) => None
             JStr(_) => None
@@ -1539,13 +1539,16 @@ comptime fn _json_encode_expr(val_src Text, ty Text, depth Int) Text {
         if head == "Int" {
             return "JInt(" ++ val_src ++ ")"
         }
-        return "JInt(" ++ val_src ++ " as Int)"
+        if head == "UInt64" || head == "USize" {
+            return "JInt((" ++ val_src ++ ").wrapping_as(Int))"
+        }
+        return "JInt((" ++ val_src ++ ").as(Int))"
     }
     if _json_is_float_ty(head) {
         if head == "Float" || head == "Float64" {
             return "JFloat(" ++ val_src ++ ")"
         }
-        return "JFloat(" ++ val_src ++ " as Float)"
+        return "JFloat((" ++ val_src ++ ").as(Float))"
     }
     if head == "Bool" {
         return "JBool(" ++ val_src ++ ")"
@@ -1596,8 +1599,8 @@ comptime fn _json_decode_expr(jval_src Text, ty Text, label Text, depth Int, che
             raw_expr = "match (" ++ jval_src ++ ").as_int() { Some(__n_" ++ ds ++ ") => __n_" ++ ds ++
             " None => { return " ++ _json_err_expr("expected integer for `" ++ label ++ "`") ++ " } }"
         } else {
-            raw_expr = "match (" ++ jval_src ++ ").as_int() { Some(__n_" ++ ds ++ ") => match (__n_" ++ ds ++ " as? " ++ head ++ ") { Ok(__c_" ++ ds ++ ") => __c_" ++ ds ++
-            " Err(_) => { return " ++ _json_err_expr("integer out of range for `" ++ label ++ "` (`" ++ head ++ "`)") ++ " } }" ++
+            raw_expr = "match (" ++ jval_src ++ ").as_int() { Some(__n_" ++ ds ++ ") => match (__n_" ++ ds ++ ".as?(" ++ head ++ ")) { Some(__c_" ++ ds ++ ") => __c_" ++ ds ++
+            " None => { return " ++ _json_err_expr("integer out of range for `" ++ label ++ "` (`" ++ head ++ "`)") ++ " } }" ++
             " None => { return " ++ _json_err_expr("expected integer for `" ++ label ++ "`") ++ " } }"
         }
     } else if _json_is_float_ty(head) {
@@ -2345,7 +2348,7 @@ impl serde.Serializer for JsonSerializer {
         let n = v.len()
         for i in 0..n {
             if i > 0 { self.b.push_byte(44) }
-            self.b.push_int(bytes_get(v, i) as Int)
+            self.b.push_int(bytes_get(v, i).as(Int))
         }
         self.b.push_byte(93)
     }
@@ -2570,7 +2573,7 @@ impl serde.Deserializer for JsonDeserializer {
         }
         match v {
             JFloat(f) => Ok(f)
-            JInt(n) => Ok(n as Float)
+            JInt(n) => Ok(n.as(Float))
             _ => Err(serde.serde_err(self.pos, "expected JSON number"))
         }
     }

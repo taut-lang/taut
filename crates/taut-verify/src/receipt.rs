@@ -278,10 +278,11 @@ fn collect_expr_refs(expr: &Expr, out: &mut BTreeSet<String>) {
         | ExprKind::Old(e)
         | ExprKind::TupleIndex { target: e, .. }
         | ExprKind::ArrayRepeat { value: e, .. } => collect_expr_refs(e, out),
-        ExprKind::Cast { expr: e, ty } | ExprKind::TryCast { expr: e, ty } => {
+        ExprKind::Cast { expr: e, ty, .. } | ExprKind::TryCast { expr: e, ty, .. } => {
             collect_expr_refs(e, out);
             collect_type_refs(ty, out);
         }
+        ExprKind::MatchPred { scrutinee: e, .. } => collect_expr_refs(e, out),
         ExprKind::GenericInst { expr: e, type_args } => {
             collect_expr_refs(e, out);
             for t in type_args {

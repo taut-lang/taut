@@ -19,11 +19,11 @@ pub record Portfolio {
 
 impl Portfolio {
     pub fn market_value(self, spot Float) Float {
-        (self.shares as Float) * spot
+        (self.shares.as(Float)) * spot
     }
 
     pub fn pnl(self, spot Float) Float {
-        (self.shares as Float) * (spot - self.avg_price)
+        (self.shares.as(Float)) * (spot - self.avg_price)
     }
 
     pub fn summary(self) Text {
@@ -48,7 +48,7 @@ pub fn fib_fast(n Int) Int {
 
 @ffi.export
 pub fn vwap_delta(spot Float, avg_price Float, shares Int) Float {
-    (spot - avg_price) * (shares as Float)
+    (spot - avg_price) * (shares.as(Float))
 }
 
 @ffi.export

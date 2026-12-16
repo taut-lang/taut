@@ -597,3 +597,83 @@ pub fn bad(xs List[Int]) Option[Int] {
         rep2.diagnostics
     );
 }
+
+// =========================================================================
+// 4. Cross-Feature Synergy with Wave L-1 (`D-76`: `.match(...)`, `.as?`)
+// =========================================================================
+
+#[test]
+fn wave_l1_l2a_synergy_match_pred_e0306_and_opt_chain_cast_match() {
+    // Positive: `.match(.Idle)`, `.match(.Active { id: 1, .. })`,
+    // `cfg??.tls??.port.as?(UInt16)`, and `cfg??.tls??.mode.match(.Strict)`
+    // MUST parse, typecheck, and verify with zero errors and zero W0453/W0454/E0413 diagnostics.
+    let ok_src = r#"
+pub enum TlsMode {
+    Relaxed
+    Strict
+}
+
+pub enum WorkerState {
+    Idle
+    Active { pub id Int, pub mode TlsMode }
+}
+
+pub record TlsCfg {
+    pub port Int
+    pub mode TlsMode
+}
+
+pub record AppCfg {
+    pub tls Option[TlsCfg]
+}
+
+pub fn check_synergy(st WorkerState, cfg Option[AppCfg]) Bool {
+    let is_idle Bool = st.match(.Idle)
+    let is_active_one Bool = st.match(.Active { id: 1, .. })
+    let is_active_strict Bool = st.match(.Active { mode: .Strict, .. })
+    let p Option[UInt16] = cfg??.tls??.port.as?(UInt16)
+    let m Option[Bool] = cfg??.tls??.mode.match(.Strict)
+    let port_ok Bool = match p {
+        Some(v) => v.as(Int) == 443
+        None => false
+    }
+    is_idle || is_active_one || is_active_strict || port_ok || (m ?? false)
+}
+"#;
+    let rep_ok = check_program(&parse(ok_src).expect("parse synergy ok"));
+    assert!(
+        rep_ok.ok && rep_ok.diagnostics.is_empty(),
+        "Wave L-1 + L-2a synergy positive test MUST pass with 0 diagnostics, got: {:?}",
+        rep_ok.diagnostics
+    );
+
+    // Fault-injection negative: `st.match(.Active { id })` (shorthand binding, even when a
+    // lowercase `const id` exists!) and `st.match(.Active { id, .. })` MUST fail closed with E0306!
+    let bad_src = r#"
+pub const id Int = 1
+
+pub enum WorkerState {
+    Idle
+    Active { pub id Int, pub tag Int }
+}
+
+pub fn bad_shorthand_full(st WorkerState) Bool {
+    st.match(.Active { id })
+}
+
+pub fn bad_shorthand_rest(st WorkerState) Bool {
+    st.match(.Active { id, .. })
+}
+"#;
+    let rep_bad = check_program(&parse(bad_src).expect("parse synergy bad"));
+    let e0306_count = rep_bad
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "E0306")
+        .count();
+    assert!(
+        !rep_bad.ok && e0306_count >= 2,
+        "named-field enum shorthand binding in `.match(.Active {{ id }})` MUST fail closed with E0306, got: {:?}",
+        rep_bad.diagnostics
+    );
+}

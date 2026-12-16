@@ -40,7 +40,7 @@ pub pure fn crypto_bytes_to_hex(data Bytes) Text {
     var tb = builder.TextBuilder.new()
     var i = 0
     while i < n {
-        let b = bytes_get(data, i) as Int
+        let b = bytes_get(data, i).as(Int)
         tb.push_byte(cr_hex_digit((b >> 4) & 15))
         tb.push_byte(cr_hex_digit(b & 15))
         i += 1
@@ -59,8 +59,8 @@ pub pure fn ct_eq_bytes(a Bytes, b Bytes) Bool {
     let n = if la > lb { la } else { lb }
     var i = 0
     while i < n {
-        let ba = if i < la { bytes_get(a, i) as Int } else { 0 }
-        let bb = if i < lb { bytes_get(b, i) as Int } else { 0 }
+        let ba = if i < la { bytes_get(a, i).as(Int) } else { 0 }
+        let bb = if i < lb { bytes_get(b, i).as(Int) } else { 0 }
         diff = ct_barrier_int(diff | (ba ^ bb))
         i += 1
     }
@@ -90,9 +90,9 @@ pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
     let init_cap = if orig_len <= 9223372036854775807 - 72 { orig_len + 72 } else { orig_len }
     var padded = bytes_new(init_cap)
     padded = bytes_append(padded, msg)
-    padded = bytes_push(padded, 128 as UInt8)
+    padded = bytes_push(padded, 128.as(UInt8))
     while (padded.len() % 64) != 56 {
-        padded = bytes_push(padded, 0 as UInt8)
+        padded = bytes_push(padded, 0.as(UInt8))
     }
     padded = bytes_push_u64_be(padded, bit_len)
 
@@ -111,7 +111,7 @@ pub pure fn crypto_sha256_bytes(msg Bytes) Bytes {
     while off >= 0 && total - off >= 64 {
         var t = 0
         while t < 16 {
-            w[t] = bytes_read_u32_be(padded, off + t * 4) as Int
+            w[t] = bytes_read_u32_be(padded, off + t * 4).as(Int)
             t += 1
         }
         wrapping {
@@ -183,9 +183,9 @@ pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
     let init_cap = if orig_len <= 9223372036854775807 - 72 { orig_len + 72 } else { orig_len }
     var padded = bytes_new(init_cap)
     padded = bytes_append(padded, msg)
-    padded = bytes_push(padded, 128 as UInt8)
+    padded = bytes_push(padded, 128.as(UInt8))
     while (padded.len() % 64) != 56 {
-        padded = bytes_push(padded, 0 as UInt8)
+        padded = bytes_push(padded, 0.as(UInt8))
     }
     padded = bytes_push_u64_be(padded, bit_len)
     var h0 = 1732584193
@@ -199,7 +199,7 @@ pub pure fn crypto_sha1_bytes(msg Bytes) Bytes {
     while off >= 0 && total - off >= 64 {
         var t = 0
         while t < 16 {
-            w[t] = bytes_read_u32_be(padded, off + t * 4) as Int
+            w[t] = bytes_read_u32_be(padded, off + t * 4).as(Int)
             t += 1
         }
         wrapping {
@@ -268,7 +268,7 @@ pub pure fn crypto_hmac_sha256(key Bytes, msg Bytes) Bytes {
     var opad = bytes_new(96)
     var i = 0
     while i < 64 {
-        let kb = if i < klen { bytes_get(kbuf, i) as Int } else { 0 }
+        let kb = if i < klen { bytes_get(kbuf, i).as(Int) } else { 0 }
         ipad = bytes_push(ipad, kb ^ 54)
         opad = bytes_push(opad, kb ^ 92)
         i += 1
@@ -298,7 +298,7 @@ pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int 
     var acc List[Int] = list_filled(32, 0)
     var k = 0
     while k < 32 {
-        acc[k] = bytes_get(u, k) as Int
+        acc[k] = bytes_get(u, k).as(Int)
         k += 1
     }
     var it = 1
@@ -306,7 +306,7 @@ pub pure fn crypto_pbkdf2_hmac_sha256(password Text, salt Bytes, iterations Int 
         u = crypto_hmac_sha256(pwd_b, u)
         var j = 0
         while j < 32 {
-            acc[j] = acc[j] ^ (bytes_get(u, j) as Int)
+            acc[j] = acc[j] ^ (bytes_get(u, j).as(Int))
             j += 1
         }
         it += 1
@@ -358,7 +358,7 @@ pub pure fn base64_decode_any(s Text) Bytes {
             }
             if bits >= 8 && bits < 64 {
                 bits -= 8
-                out.push(((acc >> bits) & 255) as UInt8)
+                out.push(((acc >> bits) & 255).as(UInt8))
             }
         }
         i += 1

@@ -41,7 +41,7 @@ fn rt_blk_ensure_init() {
     if unsafe { atomic_cas_raw(static_addr(g_blk_init), 0, 1, 3, 1) } {
         let mu = unsafe { taut_os_mu_alloc() }
         let cv = unsafe { taut_os_cv_alloc() }
-        let q = unsafe { calloc(BLK_Q_CAP as USize, 8 as USize) as Int }
+        let q = unsafe { calloc(BLK_Q_CAP.as(USize), 8.as(USize)).as(Int) }
         unsafe {
             g_blk_mu = mu
             g_blk_cv = cv
@@ -80,7 +80,7 @@ pub fn rt_blocking_worker_loop(unused_arg Int) Int {
         let fn_ptr = s_rd(req + BR_OFF_FN)
         let arg = s_rd(req + BR_OFF_ARG)
         let res = if fn_ptr != 0 {
-            unsafe { c_call_ptr(fn_ptr as Ptr[CVoid], arg) }
+            unsafe { c_call_ptr(fn_ptr.as(Ptr[CVoid]), arg) }
         } else {
             0
         }
@@ -102,7 +102,7 @@ pub fn rt_blocking_worker_loop(unused_arg Int) Int {
 @ffi.export("taut_sched_submit_blocking")
 pub fn rt_sched_submit_blocking(fn_ptr Int, arg Int) Int {
     rt_blk_ensure_init()
-    let req = unsafe { calloc(1 as USize, BR_SIZE as USize) as Int }
+    let req = unsafe { calloc(1.as(USize), BR_SIZE.as(USize)).as(Int) }
     s_wr(req + BR_OFF_FN, fn_ptr)
     s_wr(req + BR_OFF_ARG, arg)
     s_wr(req + BR_OFF_MU, unsafe { taut_os_mu_alloc() })
@@ -126,7 +126,7 @@ pub fn rt_sched_submit_blocking(fn_ptr Int, arg Int) Int {
         g_blk_count = g_blk_count + 1
     }
     if unsafe { g_blk_idle } == 0 && unsafe { g_blk_threads } < BLK_MAX_THREADS {
-        let entry = unsafe { c_fn_ptr(rt_blocking_worker_loop) as Int }
+        let entry = unsafe { c_fn_ptr(rt_blocking_worker_loop).as(Int) }
         if unsafe { taut_os_spawn_detached_abi(entry, 0) } != 0 {
             unsafe { g_blk_threads = g_blk_threads + 1 }
         }
@@ -159,7 +159,7 @@ pub fn rt_sched_blocking_take(req_ptr Int) Int {
     unsafe {
         taut_os_mu_unlock(rmu)
         taut_os_mu_free(rmu)
-        free(req_ptr as MutPtr[UInt8])
+        free(req_ptr.as(MutPtr[UInt8]))
     }
     res
 }
@@ -190,7 +190,7 @@ pub fn rt_blocking_closure_trampoline(cl Int) Int {
     if cl == 0 { return 0 }
     let fn_addr = s_rd(cl + SYNC_OFF_FIELDS)
     let res = if fn_addr != 0 {
-        unsafe { c_call_ptr(fn_addr as Ptr[CVoid], cl) }
+        unsafe { c_call_ptr(fn_addr.as(Ptr[CVoid]), cl) }
     } else {
         0
     }
@@ -206,7 +206,7 @@ pub fn rt_blocking_spawn_closure(closure_ptr Int) Int {
         taut_rc_mark_shared(closure_ptr)
         discard taut_rc_inc(closure_ptr)
     }
-    let tramp = unsafe { c_fn_ptr(rt_blocking_closure_trampoline) as Int }
+    let tramp = unsafe { c_fn_ptr(rt_blocking_closure_trampoline).as(Int) }
     rt_sched_submit_blocking(tramp, closure_ptr)
 }
 
@@ -240,7 +240,7 @@ pub fn rt_net_dns_async_start(host_text Int) Int {
             discard taut_rc_inc(host_text)
         }
     }
-    let tramp = unsafe { c_fn_ptr(rt_dns_async_trampoline) as Int }
+    let tramp = unsafe { c_fn_ptr(rt_dns_async_trampoline).as(Int) }
     rt_sched_submit_blocking(tramp, host_text)
 }
 

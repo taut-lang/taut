@@ -33,8 +33,8 @@ pub fn tiled_matmul_4x4(
     let ly = gpu_local_id_y()
     let row = gpu_group_id_y() * 4 + ly
     let col = gpu_group_id_x() * 4 + lx
-    tile_a[ly * 4 + lx] = a[row * (dims.k as Int) + lx]
-    tile_b[ly * 4 + lx] = b[ly * (dims.n as Int) + col]
+    tile_a[ly * 4 + lx] = a[row * (dims.k.as(Int)) + lx]
+    tile_b[ly * 4 + lx] = b[ly * (dims.n.as(Int)) + col]
     gpu_barrier()
     var acc Float32 = 0.0
     var p = 0
@@ -42,13 +42,13 @@ pub fn tiled_matmul_4x4(
         acc = acc + tile_a[ly * 4 + p] * tile_b[p * 4 + lx]
         p += 1
     }
-    c[row * (dims.n as Int) + col] = acc
+    c[row * (dims.n.as(Int)) + col] = acc
 }
 
 @gpu.kernel("elementwise")
 pub fn scale_bias(x List[Float32], bias List[Float32], inout out List[Float32], total UInt32) {
     let i = gpu_global_id_x()
-    if i < (total as Int) {
+    if i < (total.as(Int)) {
         out[i] = x[i] * 2.0f32 + bias[i]
     }
 }
@@ -56,7 +56,7 @@ pub fn scale_bias(x List[Float32], bias List[Float32], inout out List[Float32], 
 @gpu.kernel("elementwise")
 pub fn relu_act(x List[Float32], inout out List[Float32], total UInt32) {
     let i = gpu_global_id_x()
-    if i < (total as Int) {
+    if i < (total.as(Int)) {
         let v = x[i]
         out[i] = if v > 0.0f32 { v } else { 0.0 }
     }
@@ -105,10 +105,10 @@ pub fn main() Int {
     var bias_data List[Float32] = List.filled(16, 0.0)
     var i = 0
     while i < 16 {
-        a_data[i] = ((i + 1) as Float) as Float32
-        b_data[i] = (((i % 4) + 1) as Float) as Float32
+        a_data[i] = ((i + 1).as(Float)).as!(Float32)
+        b_data[i] = (((i % 4) + 1).as(Float)).as!(Float32)
         let bv = if i % 4 == 0 { -600 } else { 5 }
-        bias_data[i] = (bv as Float) as Float32
+        bias_data[i] = (bv.as(Float)).as!(Float32)
         i += 1
     }
 
@@ -152,9 +152,9 @@ pub fn main() Int {
     var matches = 0
     var k = 0
     while k < 16 {
-        let raw = (cpu_mm.data[k] as Float) * 2.0 + (bias_data[k] as Float)
-        let expected = if raw > 0.0 { (raw as Int) } else { 0 }
-        let actual = ((gpu_out[k] as Float) as Int)
+        let raw = (cpu_mm.data[k].as(Float)) * 2.0 + (bias_data[k].as(Float))
+        let expected = if raw > 0.0 { (raw.as!(Int)) } else { 0 }
+        let actual = ((gpu_out[k].as(Float)).as!(Int))
         if expected != actual {
             io.println("MISMATCH[" ++ text.from_int(k) ++ "]: cpu=" ++ text.from_int(expected) ++ " gpu=" ++ text.from_int(actual))
             return 3
@@ -166,6 +166,6 @@ pub fn main() Int {
     io.println("Metal GPU Device : " ++ gpu.gpu_device_name())
     io.println("Embedded MSL     : " ++ text.from_int(len(msl_src)) ++ " bytes (0 external shader files, 0 --c-src flags!)")
     io.println("Verified Proofs  : E0842 barrier-uniform + E0843 race-free + AST-fused scale_bias__fused__relu_act")
-    io.println("CPU == Metal GPU : " ++ text.from_int(matches) ++ "/16 bit-exact! [0]=" ++ text.from_int(((gpu_out[0] as Float) as Int)) ++ ", [1]=" ++ text.from_int(((gpu_out[1] as Float) as Int)) ++ ", [15]=" ++ text.from_int(((gpu_out[15] as Float) as Int)))
+    io.println("CPU == Metal GPU : " ++ text.from_int(matches) ++ "/16 bit-exact! [0]=" ++ text.from_int(((gpu_out[0].as(Float)).as!(Int))) ++ ", [1]=" ++ text.from_int(((gpu_out[1].as(Float)).as!(Int))) ++ ", [15]=" ++ text.from_int(((gpu_out[15].as(Float)).as!(Int))))
     0
 }

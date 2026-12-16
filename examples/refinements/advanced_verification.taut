@@ -20,7 +20,7 @@ pub alias UnitFloat = Float where self >= 0.0 && self <= 1.0
 // Widening: Range3to5 <: Range2to6 is statically proved (Z3).
 // Both `x as Range2to6` and `refine_cast[Range2to6](x)` return `Range2to6` directly (zero runtime check!).
 pub pure fn widen_via_refine_cast(x Range3to5) Range2to6 {
-    let direct Range2to6 = x as Range2to6
+    let direct Range2to6 = x.as(Range2to6)
     let widened = refine_cast[Range2to6](x)
     let _w Range2to6 = widened
     direct
@@ -33,15 +33,15 @@ pub pure fn narrow_via_refine_cast(x Range3to5) Result[Range2to4, Text] {
     refine_cast[Range2to4](x)
 }
 
-// Explicit fallible try-cast `as?` always returns `Result[T, Text]`.
-pub pure fn narrow_via_try_cast(x Range3to5) Result[Range2to4, Text] {
-    x as? Range2to4
+// Explicit fallible try-cast `.as?(T)` returns `Option[T]` (0 heap alloc).
+pub pure fn narrow_via_try_cast(x Range3to5) Option[Range2to4] {
+    x.as?(Range2to4)
 }
 
 // Flow-sensitive narrowing: inside `if x <= 4`, Z3 proves `x` satisfies `Range2to4` statically!
 pub pure fn flow_narrow(x Range3to5) Int {
     if x <= 4 {
-        let safe Range2to4 = x as Range2to4
+        let safe Range2to4 = x.as(Range2to4)
         safe
     } else {
         0
@@ -149,8 +149,8 @@ pub fn main() Int {
         Err(_) => 1
     }
     let try_ok = match narrow_via_try_cast(r3) {
-        Ok(v) => v
-        Err(_) => 0
+        Some(v) => v
+        None => 0
     }
 
     let fn_v = flow_narrow(r3)

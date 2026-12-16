@@ -548,7 +548,7 @@ impl L0Env {
                 }
                 false
             }
-            ExprKind::Cast { expr: inner, ty } => match self.resolve_base_scalar(ty) {
+            ExprKind::Cast { expr: inner, ty, .. } => match self.resolve_base_scalar(ty) {
                 Some(ScalarKind::F64) => {
                     self.expr_is_known_int(inner, self_var) || self.eval_is_finite(inner, self_var)
                 }
@@ -946,7 +946,7 @@ impl L0Env {
                     .copied()
                     .or_else(|| self.eval_abs_float_with_prec_depth(inner, self_var, default_prec, depth))
             }
-            ExprKind::Cast { expr: inner, ty } => match self.resolve_base_scalar(ty) {
+            ExprKind::Cast { expr: inner, ty, .. } => match self.resolve_base_scalar(ty) {
                 Some(ScalarKind::F64) => {
                     if self.expr_is_known_int(inner, self_var) {
                         let a = self.eval_abs_int(inner, self_var);

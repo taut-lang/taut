@@ -475,7 +475,7 @@ impl LowerCtx {
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Ptr" | "MutPtr" | "CStr") => {
                 Some(mask_expr(fnv_mix(
                     Expr { kind: ExprKind::Int(2166136261), span: sp, id: Default::default() },
-                    Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Int") }, span: sp, id: Default::default() },
+                    Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Int"), mode: taut_syntax::CastMode::Proved }, span: sp, id: Default::default() },
                 )))
             }
             TypeExpr::Named { name, .. }
@@ -500,7 +500,7 @@ impl LowerCtx {
                 Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, bits)))
             }
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Float32" | "Float16" | "BFloat16") => {
-                let f64v = Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Float") }, span: sp , id: Default::default() };
+                let f64v = Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Float"), mode: taut_syntax::CastMode::Proved }, span: sp , id: Default::default() };
                 let bits = mk_call("float_bits", vec![f64v]);
                 Some(mask_expr(fnv_mix(Expr { kind: ExprKind::Int(2166136261), span: sp , id: Default::default() }, bits)))
             }
@@ -557,6 +557,7 @@ impl LowerCtx {
                     kind: ExprKind::Cast {
                         expr: Box::new(mk_call("bytes_get", vec![mk_ident(&bv), mk_ident(&iv)])),
                         ty: named_ty("Int"),
+                        mode: taut_syntax::CastMode::Proved,
                     },
                     span: sp,
                  id: Default::default() };
@@ -787,6 +788,7 @@ impl LowerCtx {
                         kind: ExprKind::Cast {
                             expr: Box::new(val),
                             ty: named_ty("Int"),
+                            mode: taut_syntax::CastMode::Proved,
                         },
                         span: sp,
                         id: Default::default(),
@@ -806,7 +808,7 @@ impl LowerCtx {
                 Some(mk_call("float_to_text", vec![val]))
             }
             TypeExpr::Named { name, .. } if matches!(name.as_str(), "Float32" | "Float16" | "BFloat16") => {
-                Some(mk_call("float_to_text", vec![Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Float") }, span: sp , id: Default::default() }]))
+                Some(mk_call("float_to_text", vec![Expr { kind: ExprKind::Cast { expr: Box::new(val), ty: named_ty("Float"), mode: taut_syntax::CastMode::Proved }, span: sp , id: Default::default() }]))
             }
             TypeExpr::Named { name, .. } if name == "Bool" => Some(Expr {
                 kind: ExprKind::If {
@@ -1158,9 +1160,14 @@ pub(super) fn subst_self_in_expr(expr: &Expr, var: &str) -> Expr {
             target: Box::new(subst_self_in_expr(target, var)),
             index: Box::new(subst_self_in_expr(index, var)),
         },
-        ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
             expr: Box::new(subst_self_in_expr(inner, var)),
             ty: ty.clone(),
+            mode: *mode,
+        },
+        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+            scrutinee: Box::new(subst_self_in_expr(scrutinee, var)),
+            patterns: patterns.clone(),
         },
         other => other.clone(),
     };

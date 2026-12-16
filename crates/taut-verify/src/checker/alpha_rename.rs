@@ -511,13 +511,19 @@ impl CheckerCtx {
                 value: Box::new(self.alpha_rename_expr(value, env_map, old_map, used_names)),
                 len: *len,
             },
-            ExprKind::Cast { expr: inner, ty } => ExprKind::Cast {
+            ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
                 expr: Box::new(self.alpha_rename_expr(inner, env_map, old_map, used_names)),
                 ty: ty.clone(),
+                mode: *mode,
             },
-            ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
+            ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
                 expr: Box::new(self.alpha_rename_expr(inner, env_map, old_map, used_names)),
                 ty: ty.clone(),
+                returns_option: *returns_option,
+            },
+            ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
+                scrutinee: Box::new(self.alpha_rename_expr(scrutinee, env_map, old_map, used_names)),
+                patterns: patterns.clone(),
             },
             ExprKind::Unsafe(b) => {
                 ExprKind::Unsafe(self.alpha_rename_block(b, env_map, old_map, used_names))
