@@ -864,7 +864,7 @@ fn test_dep_kernel_structural_induction_nat_add_zero_and_cli_self_test() {
     // Also verify KernelCli self-test end-to-end
     let cli = KernelCli.new()
     match cli.run_self_test() {
-        Ok(n) => testing.assert_eq_int(n, 5, "all 5 self-test subsystems passed")
+        Ok(n) => testing.assert_eq_int(n, 6, "all 6 self-test subsystems passed")
         Err(e) => testing.assert_true(false, "CLI self-test failed: " ++ e.format())
     }
 }

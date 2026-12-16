@@ -22,9 +22,12 @@ impl KernelCli {
     }
 
     pub pure fn usage() Text {
-        "taut-kernel — Formally Verified Pure-Taut Proof Kernel (Zero-Z3, Zero-Dep)\n"
+        "taut-kernel — Formally Verified Pure-Taut Proof Kernel & Formal Engines (Zero-Z3, Zero-Dep)\n"
             ++ "USAGE:\n"
             ++ "  taut-kernel verify <path-to-bundle.json> [--json]\n"
+            ++ "  taut-kernel trust-report <input.json> [--json]\n"
+            ++ "  taut-kernel spec-mutate-gen <source.taut> [--file <name>] [--max-per-fn <N>]\n"
+            ++ "  taut-kernel spec-mutate-score <outcomes.json> [--json]\n"
             ++ "  taut-kernel --self-test\n"
             ++ "  taut-kernel --help\n"
     }
@@ -149,11 +152,59 @@ impl KernelCli {
         }
         passed = step_inc(passed)
 
+        // 6. Pure-Taut 3D Trust-Cone Aggregator & S1 Spec-Mutator self-check
+        let sample_src = "pub pure fn bump(x Int) Int\n    requires x >= 0 && x < 100\n    ensures result == x + 1\n{\n    if x < 10 {\n        return x + 1\n    }\n    x + 1\n}\n"
+        let muts = SpecMutator.new().generate("self_test.taut", sample_src)
+        if muts.len() < 4 {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test spec-mutator generated too few mutants"))
+        }
+        let scored = SpecMutateScorer.new().score(
+            "self_test.taut",
+            [
+                MutantOutcome {
+                    id = MutantId.from(1),
+                    file = "self_test.taut",
+                    fn_name = "bump",
+                    line = LineNo.from(5),
+                    op = MutationOpKind.ArithOpFlip,
+                    original = "+",
+                    mutated = "-",
+                    verdict = MutantVerdict.Killed,
+                    detail = "V1004",
+                },
+            ]
+        )
+        if scored.score_pct.raw() != 1000 || scored.has_weak_specs() {
+            return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test spec-mutate scorer failed"))
+        }
+        let tr_json = json.JsonValue.object()
+        .set("target", json.JStr("self_test.taut"))
+        .set("verified_ok", json.JBool(true))
+        .set("loc", json.JInt(100))
+        .set("bounds_eliminated", json.JInt(4))
+        .set("bounds_residual", json.JInt(0))
+        .set("total_fns", json.JInt(2))
+        .set("proved_fns", json.JInt(2))
+        .set("l0_fast_count", json.JInt(10))
+        .set("l1_smt_count", json.JInt(0))
+        .set("kernel_rechecked", json.JInt(10))
+        .set("lean4_pinned_count", json.JInt(1))
+        .stringify()
+        match TrustReportAggregator.new().aggregate_json(tr_json) {
+            Err(e) => { return Err(e) }
+            Ok(tr) => {
+                if tr.grade != TrustHealthGrade.Gold || tr.l0_fast_pct.raw() != 1000 {
+                    return Err(KernelErr.new(KernelErrCode.InvalidInput, "self-test trust-report failed"))
+                }
+            }
+        }
+        passed = step_inc(passed)
+
         Ok(passed)
     }
 
     pub fn run(self, argv List[Text]) Int {
-        let parsed = args.parse_args(argv, [])
+        let parsed = args.parse_args(argv, ["file", "max-per-fn"])
         if parsed.has_flag("help") || parsed.has_flag("h") {
             io.println(KernelCli.usage())
             return 0
@@ -161,7 +212,7 @@ impl KernelCli {
         if parsed.has_flag("self-test") {
             match self.run_self_test() {
                 Ok(n) => {
-                    io.println("taut-kernel self-test OK (" ++ text.from_int(n) ++ "/5 subsystems verified, zero-Z3)")
+                    io.println("taut-kernel self-test OK (" ++ text.from_int(n) ++ "/6 subsystems verified, zero-Z3)")
                     return 0
                 }
                 Err(e) => {
@@ -171,12 +222,81 @@ impl KernelCli {
             }
         }
         let pos = parsed.positionals()
-        if pos.len() < 2 || pos[0] != "verify" {
-            io.eprintln("error: expected `verify <bundle.json>` or `--self-test`")
+        if pos.len() < 2 {
+            io.eprintln("error: expected `<verify|trust-report|spec-mutate-gen|spec-mutate-score> <path>` or `--self-test`")
             io.eprintln(KernelCli.usage())
             return 2
         }
+        let subcmd = pos[0]
         let path = pos[1]
+        if subcmd == "trust-report" {
+            let raw = match fs.read(path) {
+                Err(e) => {
+                    io.eprintln("error: failed to read `" ++ path ++ "`: " ++ e.message())
+                    return 2
+                }
+                Ok(data) => data
+            }
+            match TrustReportAggregator.new().aggregate_json(raw) {
+                Err(e) => {
+                    io.eprintln("error: " ++ e.format())
+                    return 2
+                }
+                Ok(receipt) => {
+                    if parsed.has_flag("json") {
+                        io.println(receipt.to_json())
+                    } else {
+                        io.print(receipt.render_table())
+                    }
+                    return 0
+                }
+            }
+        }
+        if subcmd == "spec-mutate-gen" {
+            let src = match fs.read(path) {
+                Err(e) => {
+                    io.eprintln("error: failed to read `" ++ path ++ "`: " ++ e.message())
+                    return 2
+                }
+                Ok(data) => data
+            }
+            let display_file = parsed.get_opt_or("file", path)
+            let cap_raw = match parsed.get_int_opt("max-per-fn", 16) {
+                Ok(n) => if n >= 1 && n <= 64 { n } else { 16 }
+                Err(_) => 16
+            }
+            let mutator = SpecMutator.with_cap(cap_raw)
+            io.println(mutator.generate_json(display_file, src))
+            return 0
+        }
+        if subcmd == "spec-mutate-score" {
+            let raw = match fs.read(path) {
+                Err(e) => {
+                    io.eprintln("error: failed to read `" ++ path ++ "`: " ++ e.message())
+                    return 2
+                }
+                Ok(data) => data
+            }
+            match SpecMutateScorer.new().score_json(raw) {
+                Err(e) => {
+                    io.eprintln("error: " ++ e.format())
+                    return 2
+                }
+                Ok(report) => {
+                    if parsed.has_flag("json") {
+                        io.println(report.to_json())
+                    } else {
+                        io.print(report.render_table())
+                    }
+                    return 0
+                }
+            }
+        }
+        if subcmd != "verify" {
+            io.eprintln("error: unknown subcommand `" ++ subcmd ++ "`")
+            io.eprintln(KernelCli.usage())
+            return 2
+        }
         let raw = match fs.read(path) {
             Err(e) => {
                 io.eprintln("error: failed to read `" ++ path ++ "`: " ++ e.message())

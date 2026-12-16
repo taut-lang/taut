@@ -1,0 +1,491 @@
+// packages/taut-kernel/trust_report.taut
+// Pure-Taut 3D Trust-Cone Health Receipt Aggregator & Formatter (`D-75`, `D-53`).
+// Computes the 3 orthogonal formal health dimensions:
+//   1. Residual Trap Density (eliminated vs residual traps per KLOC across bounds,
+//      overflow, div-by-zero, narrowing-cast, and unwrap panic sites)
+//   2. Trust-Cone Surface Ratio (proved clean functions vs unsafe / extern "C" /
+//      @verify.trusted / @verify.assume / unproved assumptions)
+//   3. Proof Engine Breakdown (strictly D-53 non-conflating: L0-fast % vs L1-SMT %
+//      vs Proof-Kernel re-checked % vs Lean 4 pinned count)
+
+import std.encoding.json
+import std.ffi
+import std.text
+
+pub const TRUST_REPORT_FORMAT Text = "taut-trust-report-v1"
+
+// =========================================================================
+// 1. Nominal Types (`D-54`) & Canonical Grade Tag Enum (`D-60`)
+// =========================================================================
+
+/// Non-negative lines-of-code count (`>= 0`).
+@derive(Eq, Ord, Hash, Display)
+pub type LocCount = Int where self >= 0
+
+/// Non-negative trap / function / obligation count (`>= 0`).
+@derive(Eq, Ord, Hash, Display)
+pub type MetricCount = Int where self >= 0
+
+/// Percentage in tenths of a percent (`0..=1000` => `0.0%..=100.0%`).
+@derive(Eq, Ord, Display)
+pub type PctTenths = Int where self >= 0 && self <= 1000
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum TrustHealthGrade {
+    Gold    = 0
+    Silver  = 1
+    Bronze  = 2
+    Warning = 3
+}
+
+impl TrustHealthGrade {
+    pub pure fn label(self) Text {
+        match self {
+            Gold => "GOLD"
+            Silver => "SILVER"
+            Bronze => "BRONZE"
+            Warning => "WARNING"
+        }
+    }
+
+    pub pure fn slug(self) Text {
+        match self {
+            Gold => "gold"
+            Silver => "silver"
+            Bronze => "bronze"
+            Warning => "warning"
+        }
+    }
+}
+
+// =========================================================================
+// 2. Checked Pure Arithmetic Helpers (0 Overflow Traps)
+// =========================================================================
+
+pure fn clamp_nonneg(v Int) Int
+    ensures result >= 0
+{
+    if v < 0 { 0 } else { v }
+}
+
+pure fn safe_pct_tenths(num Int, den Int, empty_default Int) PctTenths
+    requires num >= 0 && den >= 0 && empty_default >= 0 && empty_default <= 1000
+    ensures result.raw() >= 0 && result.raw() <= 1000
+{
+    if den == 0 {
+        return PctTenths.from(empty_default)
+    }
+    if num >= den {
+        return PctTenths.from(1000)
+    }
+    let capped_num = if num > 1000000000 { 1000000000 } else { num }
+    let raw = (capped_num * 1000) / den
+    let clamped = if raw < 0 { 0 } else if raw > 1000 { 1000 } else { raw }
+    PctTenths.from(clamped)
+}
+
+pure fn safe_per_kloc_tenths(residual Int, loc Int) Int
+    requires residual >= 0 && loc >= 0
+    ensures result >= 0
+{
+    if residual == 0 || loc == 0 {
+        return 0
+    }
+    let capped_res = if residual > 1000000000 { 1000000000 } else { residual }
+    (capped_res * 10000) / loc
+}
+
+pure fn format_tenths(t Int) Text
+    requires t >= 0
+{
+    let whole = t / 10
+    let frac = t % 10
+    text.from_int(whole) ++ "." ++ text.from_int(frac)
+}
+
+pure fn format_pct(p PctTenths) Text {
+    format_tenths(p.raw()) ++ "%"
+}
+
+pure fn json_nonneg_int(obj json.JsonValue, key Text) Int
+    ensures result >= 0
+{
+    match obj.get_int(key) {
+        Some(v) => clamp_nonneg(v)
+        None => 0
+    }
+}
+
+pure fn json_str_or(obj json.JsonValue, key Text, fallback Text) Text {
+    match obj.get_str(key) {
+        Some(s) => s
+        None => fallback
+    }
+}
+
+pure fn json_bool_or(obj json.JsonValue, key Text, fallback Bool) Bool {
+    match obj.get(key) {
+        Some(v) => {
+            match v {
+                json.JBool(b) => b
+                _ => fallback
+            }
+        }
+        None => fallback
+    }
+}
+
+pure fn sum2_capped(a Int, b Int) Int
+    ensures result >= 0
+{
+    let cap = 1000000000000
+    let ca = if a < 0 { 0 } else if a > cap { cap } else { a }
+    let cb = if b < 0 { 0 } else if b > cap { cap } else { b }
+    ca + cb
+}
+
+// =========================================================================
+// 3. Input Metrics DTO & Aggregated 3D Trust-Cone Receipt
+// =========================================================================
+
+pub record TrustConeInput {
+    pub target               Text
+    pub verified_ok          Bool
+    pub loc                  LocCount
+    pub bounds_eliminated    MetricCount
+    pub bounds_residual      MetricCount
+    pub overflow_eliminated  MetricCount
+    pub overflow_residual    MetricCount
+    pub div_zero_eliminated  MetricCount
+    pub div_zero_residual    MetricCount
+    pub cast_eliminated      MetricCount
+    pub cast_residual        MetricCount
+    pub unwrap_eliminated    MetricCount
+    pub unwrap_residual      MetricCount
+    pub total_fns            MetricCount
+    pub proved_fns           MetricCount
+    pub unsafe_fns           MetricCount
+    pub extern_decls         MetricCount
+    pub trusted_fns          MetricCount
+    pub assumed_sites        MetricCount
+    pub unproved_fns         MetricCount
+    pub l0_fast_count        MetricCount
+    pub l1_smt_count         MetricCount
+    pub kernel_rechecked     MetricCount
+    pub lean4_pinned_count   MetricCount
+}
+
+impl TrustConeInput {
+    pub pure fn from_json(raw_json Text) Result[TrustConeInput, KernelErr] {
+        let root = match json.JsonValue.parse(raw_json) {
+            Err(e) => {
+                return Err(KernelErr.new(InvalidFormat, "trust-report JSON parse error: " ++ e.message))
+            }
+            Ok(v) => v
+        }
+        Ok(TrustConeInput {
+            target = json_str_or(root, "target", "<input>"),
+            verified_ok = json_bool_or(root, "verified_ok", true),
+            loc = LocCount.from(json_nonneg_int(root, "loc")),
+            bounds_eliminated = MetricCount.from(json_nonneg_int(root, "bounds_eliminated")),
+            bounds_residual = MetricCount.from(json_nonneg_int(root, "bounds_residual")),
+            overflow_eliminated = MetricCount.from(json_nonneg_int(root, "overflow_eliminated")),
+            overflow_residual = MetricCount.from(json_nonneg_int(root, "overflow_residual")),
+            div_zero_eliminated = MetricCount.from(json_nonneg_int(root, "div_zero_eliminated")),
+            div_zero_residual = MetricCount.from(json_nonneg_int(root, "div_zero_residual")),
+            cast_eliminated = MetricCount.from(json_nonneg_int(root, "cast_eliminated")),
+            cast_residual = MetricCount.from(json_nonneg_int(root, "cast_residual")),
+            unwrap_eliminated = MetricCount.from(json_nonneg_int(root, "unwrap_eliminated")),
+            unwrap_residual = MetricCount.from(json_nonneg_int(root, "unwrap_residual")),
+            total_fns = MetricCount.from(json_nonneg_int(root, "total_fns")),
+            proved_fns = MetricCount.from(json_nonneg_int(root, "proved_fns")),
+            unsafe_fns = MetricCount.from(json_nonneg_int(root, "unsafe_fns")),
+            extern_decls = MetricCount.from(json_nonneg_int(root, "extern_decls")),
+            trusted_fns = MetricCount.from(json_nonneg_int(root, "trusted_fns")),
+            assumed_sites = MetricCount.from(json_nonneg_int(root, "assumed_sites")),
+            unproved_fns = MetricCount.from(json_nonneg_int(root, "unproved_fns")),
+            l0_fast_count = MetricCount.from(json_nonneg_int(root, "l0_fast_count")),
+            l1_smt_count = MetricCount.from(json_nonneg_int(root, "l1_smt_count")),
+            kernel_rechecked = MetricCount.from(json_nonneg_int(root, "kernel_rechecked")),
+            lean4_pinned_count = MetricCount.from(json_nonneg_int(root, "lean4_pinned_count")),
+        })
+    }
+}
+
+pub record TrustConeReceipt {
+    pub input                    TrustConeInput
+    pub total_eliminated         MetricCount
+    pub total_residual           MetricCount
+    pub total_traps              MetricCount
+    pub elimination_pct          PctTenths
+    pub residual_per_kloc_tenths Int
+    pub proved_fn_pct            PctTenths
+    pub trust_surface_sites      MetricCount
+    pub trust_surface_pct        PctTenths
+    pub auto_proof_total         MetricCount
+    pub l0_fast_pct              PctTenths
+    pub l1_smt_pct               PctTenths
+    pub kernel_rechecked_pct     PctTenths
+    pub grade                    TrustHealthGrade
+    where residual_per_kloc_tenths >= 0
+}
+
+pub record TrustReportAggregator {
+    pub schema_version Int
+    where schema_version >= 1
+}
+
+impl TrustReportAggregator {
+    pub pure fn new() TrustReportAggregator {
+        TrustReportAggregator { schema_version = 1 }
+    }
+
+    pub pure fn aggregate(self, inp TrustConeInput) TrustConeReceipt {
+        let elim_a = sum2_capped(inp.bounds_eliminated.raw(), inp.overflow_eliminated.raw())
+        let elim_b = sum2_capped(inp.div_zero_eliminated.raw(), inp.cast_eliminated.raw())
+        let total_elim = sum2_capped(sum2_capped(elim_a, elim_b), inp.unwrap_eliminated.raw())
+
+        let res_a = sum2_capped(inp.bounds_residual.raw(), inp.overflow_residual.raw())
+        let res_b = sum2_capped(inp.div_zero_residual.raw(), inp.cast_residual.raw())
+        let total_res = sum2_capped(sum2_capped(res_a, res_b), inp.unwrap_residual.raw())
+
+        let total_traps = sum2_capped(total_elim, total_res)
+        let elim_pct = safe_pct_tenths(total_elim, total_traps, 1000)
+        let res_kloc = safe_per_kloc_tenths(total_res, inp.loc.raw())
+
+        let proved_pct = safe_pct_tenths(inp.proved_fns.raw(), inp.total_fns.raw(), 1000)
+        let ts_a = sum2_capped(inp.unsafe_fns.raw(), inp.extern_decls.raw())
+        let ts_b = sum2_capped(inp.trusted_fns.raw(), inp.assumed_sites.raw())
+        let ts_sites = sum2_capped(ts_a, ts_b)
+        let ts_denom = sum2_capped(inp.total_fns.raw(), inp.extern_decls.raw())
+        let ts_pct = safe_pct_tenths(ts_sites, ts_denom, 0)
+
+        let auto_total = sum2_capped(inp.l0_fast_count.raw(), inp.l1_smt_count.raw())
+        let l0_pct = safe_pct_tenths(inp.l0_fast_count.raw(), auto_total, 1000)
+        let l1_pct = safe_pct_tenths(inp.l1_smt_count.raw(), auto_total, 0)
+        let kern_pct = safe_pct_tenths(inp.kernel_rechecked.raw(), auto_total, 0)
+
+        let grade = if !inp.verified_ok || inp.unproved_fns.raw() > 0 {
+            TrustHealthGrade.Warning
+        } else if total_res == 0 && ts_sites == 0 {
+            TrustHealthGrade.Gold
+        } else if res_kloc <= 50 && ts_pct.raw() <= 50 {
+            TrustHealthGrade.Silver
+        } else {
+            TrustHealthGrade.Bronze
+        }
+
+        TrustConeReceipt {
+            input = inp,
+            total_eliminated = MetricCount.from(total_elim),
+            total_residual = MetricCount.from(total_res),
+            total_traps = MetricCount.from(total_traps),
+            elimination_pct = elim_pct,
+            residual_per_kloc_tenths = res_kloc,
+            proved_fn_pct = proved_pct,
+            trust_surface_sites = MetricCount.from(ts_sites),
+            trust_surface_pct = ts_pct,
+            auto_proof_total = MetricCount.from(auto_total),
+            l0_fast_pct = l0_pct,
+            l1_smt_pct = l1_pct,
+            kernel_rechecked_pct = kern_pct,
+            grade,
+        }
+    }
+
+    pub pure fn aggregate_json(self, raw_json Text) Result[TrustConeReceipt, KernelErr] {
+        match TrustConeInput.from_json(raw_json) {
+            Err(e) => Err(e)
+            Ok(inp) => Ok(self.aggregate(inp))
+        }
+    }
+}
+
+impl TrustConeReceipt {
+    pub pure fn render_table(self) Text {
+        let inp = self.input
+        var tb = text.TextBuilder.new()
+        tb.push("=== 3D Trust-Cone Health Receipt [")
+        tb.push(self.grade.label())
+        tb.push("] — ")
+        tb.push(inp.target)
+        tb.push(" ===\n")
+
+        // Dimension 1: Residual Trap Density
+        tb.push("1. Residual Trap Density (")
+        tb.push(text.from_int(inp.loc.raw()))
+        tb.push(" LOC)\n")
+        tb.push("   Eliminated : ")
+        tb.push(text.from_int(self.total_eliminated.raw()))
+        tb.push("/")
+        tb.push(text.from_int(self.total_traps.raw()))
+        tb.push(" (")
+        tb.push(format_pct(self.elimination_pct))
+        tb.push(") | Residual: ")
+        tb.push(text.from_int(self.total_residual.raw()))
+        tb.push(" (")
+        tb.push(format_tenths(self.residual_per_kloc_tenths))
+        tb.push(" / KLOC)\n")
+        tb.push("   Breakdown  : bounds=")
+        tb.push(text.from_int(inp.bounds_eliminated.raw()))
+        tb.push("/")
+        tb.push(text.from_int(sum2_capped(inp.bounds_eliminated.raw(), inp.bounds_residual.raw())))
+        tb.push(" (")
+        tb.push(text.from_int(inp.bounds_residual.raw()))
+        tb.push(" res) | overflow=")
+        tb.push(text.from_int(inp.overflow_eliminated.raw()))
+        tb.push("/")
+        tb.push(text.from_int(sum2_capped(inp.overflow_eliminated.raw(), inp.overflow_residual.raw())))
+        tb.push(" (")
+        tb.push(text.from_int(inp.overflow_residual.raw()))
+        tb.push(" res) | div0=")
+        tb.push(text.from_int(inp.div_zero_eliminated.raw()))
+        tb.push("/")
+        tb.push(text.from_int(sum2_capped(inp.div_zero_eliminated.raw(), inp.div_zero_residual.raw())))
+        tb.push(" (")
+        tb.push(text.from_int(inp.div_zero_residual.raw()))
+        tb.push(" res) | cast=")
+        tb.push(text.from_int(inp.cast_eliminated.raw()))
+        tb.push("/")
+        tb.push(text.from_int(sum2_capped(inp.cast_eliminated.raw(), inp.cast_residual.raw())))
+        tb.push(" (")
+        tb.push(text.from_int(inp.cast_residual.raw()))
+        tb.push(" res) | unwrap=")
+        tb.push(text.from_int(inp.unwrap_eliminated.raw()))
+        tb.push("/")
+        tb.push(text.from_int(sum2_capped(inp.unwrap_eliminated.raw(), inp.unwrap_residual.raw())))
+        tb.push(" (")
+        tb.push(text.from_int(inp.unwrap_residual.raw()))
+        tb.push(" res)\n")
+
+        // Dimension 2: Trust-Cone Surface Ratio
+        tb.push("2. Trust-Cone Surface Ratio\n")
+        tb.push("   Functions  : ")
+        tb.push(text.from_int(inp.proved_fns.raw()))
+        tb.push("/")
+        tb.push(text.from_int(inp.total_fns.raw()))
+        tb.push(" proved clean (")
+        tb.push(format_pct(self.proved_fn_pct))
+        tb.push(") | unproved=")
+        tb.push(text.from_int(inp.unproved_fns.raw()))
+        tb.push("\n")
+        tb.push("   TCB Surface: ")
+        tb.push(text.from_int(self.trust_surface_sites.raw()))
+        tb.push(" site(s) (")
+        tb.push(format_pct(self.trust_surface_pct))
+        tb.push(") [unsafe=")
+        tb.push(text.from_int(inp.unsafe_fns.raw()))
+        tb.push(", extern=")
+        tb.push(text.from_int(inp.extern_decls.raw()))
+        tb.push(", trusted=")
+        tb.push(text.from_int(inp.trusted_fns.raw()))
+        tb.push(", assumed=")
+        tb.push(text.from_int(inp.assumed_sites.raw()))
+        tb.push("]\n")
+
+        // Dimension 3: Proof Engine Breakdown (D-53 non-conflating)
+        tb.push("3. Proof Engine Breakdown (D-53 non-conflating)\n")
+        tb.push("   L0-fast    : ")
+        tb.push(text.from_int(inp.l0_fast_count.raw()))
+        tb.push(" (")
+        tb.push(format_pct(self.l0_fast_pct))
+        tb.push(") | L1-SMT: ")
+        tb.push(text.from_int(inp.l1_smt_count.raw()))
+        tb.push(" (")
+        tb.push(format_pct(self.l1_smt_pct))
+        tb.push(") | Proof-Kernel re-checked: ")
+        tb.push(text.from_int(inp.kernel_rechecked.raw()))
+        tb.push(" (")
+        tb.push(format_pct(self.kernel_rechecked_pct))
+        tb.push(") | Lean 4 pinned: ")
+        tb.push(text.from_int(inp.lean4_pinned_count.raw()))
+        tb.push("\n")
+        tb.finish()
+    }
+
+    pub pure fn to_json(self) Text {
+        let inp = self.input
+        let trap_breakdown = json.JsonValue.object()
+        .set(
+            "bounds",
+            json.JsonValue.object()
+            .set("eliminated", json.JInt(inp.bounds_eliminated.raw()))
+            .set("residual", json.JInt(inp.bounds_residual.raw()))
+        )
+        .set(
+            "overflow",
+            json.JsonValue.object()
+            .set("eliminated", json.JInt(inp.overflow_eliminated.raw()))
+            .set("residual", json.JInt(inp.overflow_residual.raw()))
+        )
+        .set(
+            "div_zero",
+            json.JsonValue.object()
+            .set("eliminated", json.JInt(inp.div_zero_eliminated.raw()))
+            .set("residual", json.JInt(inp.div_zero_residual.raw()))
+        )
+        .set(
+            "cast",
+            json.JsonValue.object()
+            .set("eliminated", json.JInt(inp.cast_eliminated.raw()))
+            .set("residual", json.JInt(inp.cast_residual.raw()))
+        )
+        .set(
+            "unwrap",
+            json.JsonValue.object()
+            .set("eliminated", json.JInt(inp.unwrap_eliminated.raw()))
+            .set("residual", json.JInt(inp.unwrap_residual.raw()))
+        )
+
+        let dim1 = json.JsonValue.object()
+        .set("loc", json.JInt(inp.loc.raw()))
+        .set("total_traps", json.JInt(self.total_traps.raw()))
+        .set("eliminated_traps", json.JInt(self.total_eliminated.raw()))
+        .set("residual_traps", json.JInt(self.total_residual.raw()))
+        .set("elimination_pct_tenths", json.JInt(self.elimination_pct.raw()))
+        .set("elimination_pct", json.JStr(format_pct(self.elimination_pct)))
+        .set("residual_per_kloc_tenths", json.JInt(self.residual_per_kloc_tenths))
+        .set("residual_per_kloc", json.JStr(format_tenths(self.residual_per_kloc_tenths)))
+        .set("breakdown", trap_breakdown)
+
+        let dim2 = json.JsonValue.object()
+        .set("total_functions", json.JInt(inp.total_fns.raw()))
+        .set("proved_functions", json.JInt(inp.proved_fns.raw()))
+        .set("proved_fn_pct_tenths", json.JInt(self.proved_fn_pct.raw()))
+        .set("proved_fn_pct", json.JStr(format_pct(self.proved_fn_pct)))
+        .set("unsafe_functions", json.JInt(inp.unsafe_fns.raw()))
+        .set("extern_decls", json.JInt(inp.extern_decls.raw()))
+        .set("trusted_functions", json.JInt(inp.trusted_fns.raw()))
+        .set("assumed_sites", json.JInt(inp.assumed_sites.raw()))
+        .set("unproved_functions", json.JInt(inp.unproved_fns.raw()))
+        .set("trust_surface_sites", json.JInt(self.trust_surface_sites.raw()))
+        .set("trust_surface_pct_tenths", json.JInt(self.trust_surface_pct.raw()))
+        .set("trust_surface_pct", json.JStr(format_pct(self.trust_surface_pct)))
+
+        let dim3 = json.JsonValue.object()
+        .set("d53_non_conflating", json.JBool(true))
+        .set("l0_fast_count", json.JInt(inp.l0_fast_count.raw()))
+        .set("l0_fast_pct_tenths", json.JInt(self.l0_fast_pct.raw()))
+        .set("l0_fast_pct", json.JStr(format_pct(self.l0_fast_pct)))
+        .set("l1_smt_count", json.JInt(inp.l1_smt_count.raw()))
+        .set("l1_smt_pct_tenths", json.JInt(self.l1_smt_pct.raw()))
+        .set("l1_smt_pct", json.JStr(format_pct(self.l1_smt_pct)))
+        .set("kernel_rechecked_count", json.JInt(inp.kernel_rechecked.raw()))
+        .set("kernel_rechecked_pct_tenths", json.JInt(self.kernel_rechecked_pct.raw()))
+        .set("kernel_rechecked_pct", json.JStr(format_pct(self.kernel_rechecked_pct)))
+        .set("lean4_pinned_count", json.JInt(inp.lean4_pinned_count.raw()))
+
+        json.JsonValue.object()
+        .set("format", json.JStr(TRUST_REPORT_FORMAT))
+        .set("schema_version", json.JInt(1))
+        .set("d53_non_conflating", json.JBool(true))
+        .set("target", json.JStr(inp.target))
+        .set("verified_ok", json.JBool(inp.verified_ok))
+        .set("grade", json.JStr(self.grade.slug()))
+        .set("residual_trap_density", dim1)
+        .set("trust_cone_surface", dim2)
+        .set("proof_engine_breakdown", dim3)
+        .stringify()
+    }
+}

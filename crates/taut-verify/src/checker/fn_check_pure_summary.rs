@@ -330,6 +330,132 @@ pub(super) fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
     }
 }
 
+/// Normalizes a pure helper body containing simple immutable `let` bindings and early-`return`
+/// guards (`if cond { return a } ... tail`) into a pure nested `ExprKind::If` expression so
+/// Phase-1 pure post-summary inference handles early-return helpers soundly against entry state.
+pub(super) fn normalize_guard_returns_to_expr(f: &FnDecl) -> Option<Expr> {
+    let param_names: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
+    let param_nc = non_callable_idents_from_fn_decl(f);
+
+    fn subst_if_needed(
+        e: &Expr,
+        env_map: &BTreeMap<String, Expr>,
+        nc: &BTreeSet<String>,
+    ) -> Expr {
+        if env_map.is_empty() {
+            e.clone()
+        } else {
+            substitute_expr_idents_with_non_callable(e, env_map, nc)
+        }
+    }
+
+    fn norm_returning_branch(
+        blk: &Block,
+        param_names: &BTreeSet<&str>,
+        env_map: &BTreeMap<String, Expr>,
+        nc: &BTreeSet<String>,
+        depth: usize,
+    ) -> Option<Expr> {
+        if depth > 12 || blk.tail.is_some() {
+            return None;
+        }
+        let (last, init) = blk.stmts.split_last()?;
+        let Stmt::Return {
+            value: Some(rv), ..
+        } = last
+        else {
+            return None;
+        };
+        norm_slice(init, Some(rv), param_names, env_map, nc, depth + 1)
+    }
+
+    fn norm_slice(
+        stmts: &[Stmt],
+        tail: Option<&Expr>,
+        param_names: &BTreeSet<&str>,
+        env_map: &BTreeMap<String, Expr>,
+        nc: &BTreeSet<String>,
+        depth: usize,
+    ) -> Option<Expr> {
+        if depth > 12 {
+            return None;
+        }
+        let Some((first, rest)) = stmts.split_first() else {
+            return tail.map(|t| subst_if_needed(t, env_map, nc));
+        };
+        match first {
+            Stmt::Return {
+                value: Some(v), ..
+            } => Some(subst_if_needed(v, env_map, nc)),
+            Stmt::Let {
+                name,
+                ty,
+                is_mut: false,
+                value,
+                ..
+            } => {
+                if param_names.contains(name.as_str()) || env_map.contains_key(name) {
+                    return None;
+                }
+                let inlined_val = subst_if_needed(value, env_map, nc);
+                let mut next_env = env_map.clone();
+                let mut next_nc = nc.clone();
+                if ty
+                    .as_ref()
+                    .is_some_and(type_expr_is_definitely_non_callable)
+                    || expr_is_definitely_non_callable_in_scope(value, nc)
+                    || expr_is_definitely_non_callable_in_scope(&inlined_val, nc)
+                {
+                    next_nc.insert(name.clone());
+                }
+                next_env.insert(name.clone(), inlined_val);
+                norm_slice(rest, tail, param_names, &next_env, &next_nc, depth + 1)
+            }
+            Stmt::Expr {
+                expr:
+                    Expr {
+                        kind:
+                            ExprKind::If {
+                                cond,
+                                then_block,
+                                else_branch: None,
+                            },
+                        span,
+                        ..
+                    },
+                ..
+            } => {
+                let then_val =
+                    norm_returning_branch(then_block, param_names, env_map, nc, depth + 1)?;
+                let else_val = norm_slice(rest, tail, param_names, env_map, nc, depth + 1)?;
+                Some(Expr {
+                    kind: ExprKind::If {
+                        cond: Box::new(subst_if_needed(cond, env_map, nc)),
+                        then_block: Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(then_val)),
+                            span: then_block.span,
+                        },
+                        else_branch: Some(Box::new(else_val)),
+                    },
+                    span: *span,
+                    id: Default::default(),
+                })
+            }
+            _ => None,
+        }
+    }
+
+    norm_slice(
+        &f.body.stmts,
+        f.body.tail.as_deref(),
+        &param_names,
+        &BTreeMap::new(),
+        &param_nc,
+        0,
+    )
+}
+
 fn is_pure_param_affine_expr(
     e: &Expr,
     int_params: &BTreeSet<&str>,
@@ -356,7 +482,7 @@ fn is_pure_param_affine_expr(
         }
         ExprKind::Call { callee, args } if args.len() == 1 => {
             if let ExprKind::Ident(cname) = &callee.kind {
-                if cname == "len" {
+                if cname == "len" || cname == "bytes_len" {
                     if let ExprKind::Ident(arg_n) = &args[0].value.kind {
                         return seq_params.contains(arg_n.as_str());
                     }
@@ -366,7 +492,7 @@ fn is_pure_param_affine_expr(
         }
         ExprKind::Call { callee, args } if args.is_empty() => {
             if let ExprKind::Field { target, field } = &callee.kind {
-                if field == "len" {
+                if field == "len" || field == "byte_len" {
                     if let ExprKind::Ident(arg_n) = &target.kind {
                         return seq_params.contains(arg_n.as_str());
                     }
@@ -574,12 +700,21 @@ impl CheckerCtx {
         let mut seq_params: BTreeSet<&str> = BTreeSet::new();
         for p in &f.params {
             let pb = self.resolve_base_type(&p.ty);
-            if let TypeExpr::Named { name, .. } = pb {
-                if self.is_int_type_name(&name) {
-                    int_params.insert(p.name.as_str());
-                } else if name == "List" || name == "Text" {
+            match pb {
+                TypeExpr::Named { name, .. } => {
+                    if self.is_int_type_name(&name) {
+                        int_params.insert(p.name.as_str());
+                    } else if matches!(
+                        name.as_str(),
+                        "List" | "Text" | "Bytes" | "BytesSlice" | "Span" | "MutSpan"
+                    ) {
+                        seq_params.insert(p.name.as_str());
+                    }
+                }
+                TypeExpr::Array { .. } => {
                     seq_params.insert(p.name.as_str());
                 }
+                _ => {}
             }
         }
 
@@ -619,8 +754,17 @@ impl CheckerCtx {
                 }
             }
 
-            // 1b. Branching / piecewise relational bounds (`abs`, `min`, `max`, `clamp`, etc.)
-            if expr_contains_branch(ret_expr_canon) && f.params.len() <= 5 {
+            // 1b. Relational bounds (`abs`, `min`, `max`, `clamp`, `n / 2`, `i % len(xs)`, `x & 255`, etc.)
+            let try_relational = f.params.len() <= 5
+                && (expr_contains_branch(ret_expr_canon)
+                    || matches!(
+                        ret_expr_canon.kind,
+                        ExprKind::Binary {
+                            op: BinOp::Div | BinOp::Mod | BinOp::BitAnd | BinOp::Shr | BinOp::Sub | BinOp::Add,
+                            ..
+                        } | ExprKind::Call { .. } | ExprKind::Block(_)
+                    ));
+            if try_relational {
                 let mut referenced = BTreeSet::new();
                 collect_ident_refs_in_expr(ret_expr_canon, &mut referenced);
                 let mut candidates: Vec<Expr> = Vec::new();
@@ -658,15 +802,35 @@ impl CheckerCtx {
                             span: sp,
                             id: Default::default(),
                         });
-                        candidates.push(Expr {
+                        let lt_p = Expr {
                             kind: ExprKind::Binary {
-                                op: BinOp::Le,
+                                op: BinOp::Lt,
                                 left: Box::new(res_id.clone()),
-                                right: Box::new(pid),
+                                right: Box::new(pid.clone()),
                             },
                             span: sp,
                             id: Default::default(),
-                        });
+                        };
+                        if self.verify_candidate_ensures_silent(
+                            f_canon,
+                            &lt_p,
+                            ret_expr_canon,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                        ) {
+                            out.push(lt_p);
+                        } else {
+                            candidates.push(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Le,
+                                    left: Box::new(res_id.clone()),
+                                    right: Box::new(pid),
+                                },
+                                span: sp,
+                                id: Default::default(),
+                            });
+                        }
                     } else if seq_params.contains(p.name.as_str()) {
                         let plen = mk_len_call_expr(
                             Expr {
@@ -676,15 +840,35 @@ impl CheckerCtx {
                             },
                             sp,
                         );
-                        candidates.push(Expr {
+                        let lt_len = Expr {
                             kind: ExprKind::Binary {
-                                op: BinOp::Le,
+                                op: BinOp::Lt,
                                 left: Box::new(res_id.clone()),
-                                right: Box::new(plen),
+                                right: Box::new(plen.clone()),
                             },
                             span: sp,
                             id: Default::default(),
-                        });
+                        };
+                        if self.verify_candidate_ensures_silent(
+                            f_canon,
+                            &lt_len,
+                            ret_expr_canon,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
+                        ) {
+                            out.push(lt_len);
+                        } else {
+                            candidates.push(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Le,
+                                    left: Box::new(res_id.clone()),
+                                    right: Box::new(plen),
+                                },
+                                span: sp,
+                                id: Default::default(),
+                            });
+                        }
                     }
                 }
                 for cand in candidates {
@@ -703,7 +887,7 @@ impl CheckerCtx {
             return out;
         }
 
-        // Case 2: Collection (`List[T]` / `Text`) length preservation & construction summaries
+        // Case 2: Collection (`List[T]` / `Text` / `Bytes` / `Span` / `MutSpan`) length summaries
         let Some(inlined) = inline_simple_pure_tail(f) else {
             return out;
         };
@@ -744,6 +928,23 @@ impl CheckerCtx {
                     });
                 }
                 ExprKind::Call { callee, args } => {
+                    // `List.filled(n, v)` / `list_filled(n, v)` where `n` is an affine param expr
+                    let is_filled = (matches!(&callee.kind, ExprKind::Ident(c) if c == "list_filled")
+                        && args.len() == 2)
+                        || (matches!(&callee.kind, ExprKind::Field { field, .. } if field == "filled")
+                            && args.len() == 2);
+                    if is_filled && is_pure_param_affine_expr(&args[0].value, &int_params, &seq_params, 0) {
+                        out.push(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(res_len),
+                                right: Box::new(args[0].value.clone()),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        });
+                        return out;
+                    }
                     // `push(xs, v)` or `xs.push(v)` -> `len(result) == len(xs) + 1`
                     let push_src = match &callee.kind {
                         ExprKind::Ident(c) if c == "push" && args.len() == 2 => {
@@ -789,6 +990,60 @@ impl CheckerCtx {
                                     span: sp,
                                     id: Default::default(),
                                 }),
+                            },
+                            span: sp,
+                            id: Default::default(),
+                        });
+                    }
+                }
+                _ => {}
+            }
+        } else if ret_name == "Bytes" || ret_name == "Span" || ret_name == "MutSpan" {
+            match &inlined.kind {
+                ExprKind::Ident(p) if seq_params.contains(p.as_str()) => {
+                    out.push(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(res_len),
+                            right: Box::new(mk_len_call_expr(
+                                Expr {
+                                    kind: ExprKind::Ident(p.clone()),
+                                    span: sp,
+                                    id: Default::default(),
+                                },
+                                sp,
+                            )),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    });
+                }
+                ExprKind::ByteStr(bs) => {
+                    out.push(Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(res_len),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(bs.len() as i64),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    });
+                }
+                ExprKind::Call { callee, args } if ret_name == "Bytes" => {
+                    let is_filled = (matches!(&callee.kind, ExprKind::Ident(c) if c == "bytes_filled" || c == "bytes_zeroed")
+                        && !args.is_empty())
+                        || (matches!(&callee.kind, ExprKind::Field { field, .. } if field == "filled" || field == "zeroed")
+                            && !args.is_empty());
+                    if is_filled && is_pure_param_affine_expr(&args[0].value, &int_params, &seq_params, 0) {
+                        out.push(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(res_len),
+                                right: Box::new(args[0].value.clone()),
                             },
                             span: sp,
                             id: Default::default(),

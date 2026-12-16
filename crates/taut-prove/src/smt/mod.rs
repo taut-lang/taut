@@ -413,7 +413,7 @@ pub(super) fn maybe_record_proved_cert(hash: &str, script: &str) {
     });
 }
 
-pub(super) const VC_CACHE_FILENAME: &str = "vc_cache_v8.tsv";
+pub(super) const VC_CACHE_FILENAME: &str = "vc_cache_v9.tsv";
 pub(super) const MAX_VC_DISK_ENTRIES: usize = 8192;
 
 pub(super) fn disk_cache_path() -> Option<PathBuf> {
@@ -535,7 +535,7 @@ pub(super) fn persist_disk_cache(map: &BTreeMap<String, SmtOutcome>) {
         return;
     }
     let payload = encode_vc_tsv(map);
-    let tmp = parent.join(format!("vc_cache_v8.{}.tmp", std::process::id()));
+    let tmp = parent.join(format!("vc_cache_v9.{}.tmp", std::process::id()));
     if std::fs::write(&tmp, payload.as_bytes()).is_ok() {
         let _ = std::fs::rename(&tmp, &path);
         VC_DISK_LINES.store(
@@ -929,6 +929,8 @@ mod encode;
 mod probe;
 mod query;
 mod real_abs;
+mod shrink;
+mod vacuity;
 mod z3_driver;
 
 pub use adt::*;

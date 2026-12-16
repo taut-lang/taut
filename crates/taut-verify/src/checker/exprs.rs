@@ -750,7 +750,7 @@ impl CheckerCtx {
                 }
                 }
                 if matches!(op, BinOp::Div | BinOp::Mod) && !l_float && !r_float && user_op_method.is_none() {
-                    let denom = env.eval_abs_int(right, None);
+                    let denom = self.eval_checked_expr_abs_int(right, env);
                     if !denom.non_zero {
                         let ne_zero = Expr {
                             kind: ExprKind::Binary {
@@ -1617,10 +1617,66 @@ impl CheckerCtx {
                     return;
                 }
                 let tty = self.resolve_base_type(&raw_tty);
-                if let TypeExpr::Named { name: rname, .. } = tty {
+                if let TypeExpr::Named { name: rname, args: ref rargs, .. } = tty {
                     if let Some(rec) = self.defs.records.get(&rname).cloned() {
                         if let Some(fdecl) = rec.fields.iter().find(|f| f.name == *field) {
                             self.check_record_field_visible(&rec, fdecl, expr.span);
+                            // Auto-project `record where` & field invariants on sealed record field reads
+                            // (never project onto unsealed mid-mutation records per `D-65`!).
+                            let target_path = taut_prove::l0::expr_var_name(target, None);
+                            let root_var = expr_root_ident(target);
+                            let is_unsealed = root_var.is_some_and(|rv| {
+                                self.fn_state.cur_unsealed_records.contains_key(rv)
+                                    || active_mutate.as_deref() == Some(rv)
+                            }) || target_path.as_deref().is_some_and(|tp| {
+                                self.fn_state.cur_unsealed_records.contains_key(tp)
+                                    || active_mutate.as_deref() == Some(tp)
+                            });
+                            if !is_unsealed {
+                                let has_invariants = !rec.where_clauses.is_empty()
+                                    || fdecl.predicate.is_some()
+                                    || rec.fields.iter().any(|fl| fl.predicate.is_some())
+                                    || self.defs.type_aliases.contains_key(&fdecl.ty.display_name());
+                                if let Some(tpath) = target_path {
+                                    if has_invariants {
+                                        self.project_sealed_record_where(
+                                            &rec,
+                                            rargs,
+                                            &tpath,
+                                            env,
+                                            smt_int_vars,
+                                            smt_premises,
+                                        );
+                                    }
+                                } else if has_invariants && expr.id.is_valid() {
+                                    // Non-path receiver (e.g. `xs[i].denom` or `make_box().val`):
+                                    // project record invariants into a temporary L0Env to cache the
+                                    // field's sound interval at `expr.id`.
+                                    let mut tmp_env = L0Env {
+                                        pure_fns: env.pure_fns.clone(),
+                                        pure_fn_overloads: env.pure_fn_overloads.clone(),
+                                        type_aliases: env.type_aliases.clone(),
+                                        overridden_distinct_ctors: env.overridden_distinct_ctors.clone(),
+                                        rec_cycle_fns: env.rec_cycle_fns.clone(),
+                                        ..Default::default()
+                                    };
+                                    let mut tmp_vars = BTreeSet::new();
+                                    let mut tmp_prems = Vec::new();
+                                    self.project_sealed_record_where(
+                                        &rec,
+                                        rargs,
+                                        "__tmp_rec",
+                                        &mut tmp_env,
+                                        &mut tmp_vars,
+                                        &mut tmp_prems,
+                                    );
+                                    let fk = format!("__tmp_rec.{}", field);
+                                    let abs = tmp_env.get_int(&fk);
+                                    if abs != AbsInt::unbounded() && abs != AbsInt::top() {
+                                        self.record_expr_abs_int(expr.id, Some(abs));
+                                    }
+                                }
+                            }
                         } else {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0206".into(),
