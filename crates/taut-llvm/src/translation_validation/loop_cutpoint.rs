@@ -1,17 +1,17 @@
 use super::llvm_eval::{
-    LlvmMemState, RET_FLAG_PTRTOINT_ANY, RET_FLAG_UNNAMED_ADDR, TvLlvmFn, canon_llvm_local_sym,
-    check_ptrtoint_icmp, check_unnamed_addr_binop, check_unnamed_addr_cast,
-    check_unnamed_addr_icmp, compute_binop_taints, downgrade_taint_to_derived, eval_llvm_agg_load, eval_llvm_agg_store,
-    eval_llvm_block_with_assumes, eval_llvm_extractvalue, eval_llvm_gep, eval_llvm_insertvalue,
-    eval_llvm_inttoptr_checked, eval_llvm_ptrtoint, eval_llvm_select, eval_llvm_slot_set_stmt,
-    eval_llvm_value_expr, eval_portable_sym_addr_icmp, extract_llvm_ptr_operand,
-    is_llvm_overflow_trap_block, is_llvm_preempt_poll_rhs, parse_llvm_bv64_bits,
-    parse_llvm_direct_call, parse_llvm_operand, record_llvm_cast_flag_definedness,
-    record_llvm_div_rem_definedness, record_llvm_icmp_samesign_definedness, scan_llvm_token,
-    split_llvm_assignment, split_top_level_commas, strip_llvm_metadata,
-    strip_llvm_void_call_callee, try_eval_defined_void_call, try_eval_llvm_intrinsic,
+    LlvmMemState, RET_FLAG_PTRTOINT_ANY, RET_FLAG_UNNAMED_ADDR, TvLlvmFn, VoidCallAction,
+    canon_llvm_local_sym, check_ptrtoint_icmp, check_unnamed_addr_binop, check_unnamed_addr_cast,
+    check_unnamed_addr_icmp, compute_binop_taints, downgrade_taint_to_derived, eval_llvm_agg_load,
+    eval_llvm_agg_store, eval_llvm_block_with_assumes, eval_llvm_extractvalue, eval_llvm_gep,
+    eval_llvm_insertvalue, eval_llvm_inttoptr_checked, eval_llvm_ptrtoint, eval_llvm_select,
+    eval_llvm_value_expr, eval_llvm_void_call_stmt, eval_portable_sym_addr_icmp,
+    extract_llvm_ptr_operand, is_llvm_overflow_trap_block, is_llvm_preempt_poll_rhs,
+    parse_llvm_bv64_bits, parse_llvm_direct_call, parse_llvm_operand,
+    record_llvm_cast_flag_definedness, record_llvm_div_rem_definedness,
+    record_llvm_icmp_samesign_definedness, scan_llvm_token, split_llvm_assignment,
+    split_top_level_commas, strip_llvm_metadata, try_eval_llvm_intrinsic,
     try_eval_llvm_overflow_op_with_flag, try_eval_llvm_runtime_call,
-    try_match_canonical_preempt_poll,
+    try_match_canonical_preempt_poll, validate_defined_call_signature,
 };
 use super::mir_eval::TvMirCtx;
 use super::*;
@@ -139,67 +139,38 @@ fn eval_llvm_segment_block(
         let raw_line = &lines[idx];
         idx += 1;
         let line = strip_llvm_metadata(raw_line);
-        let void_callee = strip_llvm_void_call_callee(line);
-        if void_callee.is_some_and(|c| c.starts_with("llvm.assume(")) {
-            // NEVER ignore `@llvm.assume` in cutpoint segments! Record `(path_cond => cond != 0)`
-            // as an explicit SMT proof obligation and fail closed if malformed.
-            let Some((_, cargs, _)) = parse_llvm_direct_call(line, &regs, &mut mem)? else {
-                return Err(format!("{}malformed @llvm.assume in cutpoint: `{}`", TV_HARD_FAIL_PREFIX, line));
-            };
-            if cargs.len() != 1 {
-                return Err(format!("{}unexpected @llvm.assume arity in cutpoint: `{}`", TV_HARD_FAIL_PREFIX, line));
-            }
-            let obligation = BvExpr::Ite(
-                Box::new(path_cond.clone()),
-                Box::new(BvExpr::Cmp(
-                    "ne",
-                    Box::new(cargs[0].clone()),
-                    Box::new(BvExpr::Const(0)),
-                )),
-                Box::new(BvExpr::Const(1)),
-            )
-            .simplify();
-            if obligation != BvExpr::Const(1) && !assume_checks.contains(&obligation) {
-                assume_checks.push(obligation);
-            }
+        if line.is_empty() || line.starts_with(';') {
             continue;
         }
-        if line.is_empty()
-            || line.starts_with(';')
-            || void_callee.is_some_and(|c| {
-                c.starts_with("llvm.dbg.")
-                    || c.starts_with("llvm.lifetime.")
-                    || c.starts_with("taut_trace_push(")
-                    || c.starts_with("taut_trace_pop(")
-                    || c.starts_with("__tn_rc_inc(")
-                    || c.starts_with("__tn_rc_dec(")
-                    || c.starts_with("taut_rc_inc(")
-                    || c.starts_with("taut_rc_dec(")
-                    || c.starts_with("taut_rc_free_obj(")
-                    || c.starts_with("__tn_rc_set_rc_mask(")
-                    || c.starts_with("__tn_assume_unique(")
-            })
-        {
-            continue;
-        }
-        if void_callee.is_some_and(|c| {
-            c.starts_with("taut_rt_overflow_trap(")
-                || c.starts_with("taut_rt_assert_fail(")
-                || c.starts_with("llvm.trap(")
-        }) {
-            let is_exit_seg = stop_label.is_none() && break_label.is_none();
-            return Ok(LlvmSegOut {
-                did_break: BvExpr::Const(0),
-                loop_mem: if stop_label.is_some() && stop_label != Some("__HEADER_COND__") {
-                    Some(mem)
-                } else {
-                    None
-                },
-                break_mem: None,
-                ret: if is_exit_seg { Some(BvExpr::Const(0)) } else { None },
-                header_branch: None,
-                trap: BvExpr::Const(1),
-            });
+        let mut sb_void = 0usize;
+        match eval_llvm_void_call_stmt(
+            line,
+            llvm_fns,
+            &regs,
+            &mut mem,
+            0,
+            &mut sb_void,
+            &mut cur_trap,
+            &mut path_cond,
+            assume_checks,
+        )? {
+            VoidCallAction::Continue => continue,
+            VoidCallAction::Trap => {
+                let is_exit_seg = stop_label.is_none() && break_label.is_none();
+                return Ok(LlvmSegOut {
+                    did_break: BvExpr::Const(0),
+                    loop_mem: if stop_label.is_some() && stop_label != Some("__HEADER_COND__") {
+                        Some(mem)
+                    } else {
+                        None
+                    },
+                    break_mem: None,
+                    ret: if is_exit_seg { Some(BvExpr::Const(0)) } else { None },
+                    header_branch: None,
+                    trap: BvExpr::Const(1),
+                });
+            }
+            VoidCallAction::NotVoidCall => {}
         }
         if line == "unreachable" {
             // Bare LLVM `unreachable` is Undefined Behavior, never a deterministic trap!
@@ -220,34 +191,6 @@ fn eval_llvm_segment_block(
                 header_branch: None,
                 trap: cur_trap,
             });
-        }
-        if void_callee.is_some_and(|c| {
-            c.starts_with("__tn_slot_set_prim(")
-                || c.starts_with("__tn_slot_set(")
-                || c.starts_with("__tn_slot_set_rc(")
-                || c.starts_with("__tn_list_set_prim_unchecked(")
-                || c.starts_with("__tn_list_set_prim_nonnull(")
-                || c.starts_with("__tn_list_set_prim(")
-        }) {
-            if eval_llvm_slot_set_stmt(line, &regs, &mut mem)? {
-                continue;
-            }
-        }
-        if void_callee.is_some() {
-            let mut sb = 0usize;
-            if try_eval_defined_void_call(
-                line,
-                llvm_fns,
-                &regs,
-                &mut mem,
-                0,
-                &mut sb,
-                &mut cur_trap,
-                &mut path_cond,
-                assume_checks,
-            )? {
-                continue;
-            }
         }
         if line.starts_with("ret ") {
             let rest = line.strip_prefix("ret ").unwrap().trim();
@@ -481,13 +424,15 @@ fn eval_llvm_segment_block(
             }
             let parts = split_top_level_commas(rest);
             if parts.len() >= 2 {
-                let (_, after_ty) =
+                let (val_ty, after_ty) =
                     scan_llvm_token(parts[0]).ok_or_else(|| format!("malformed store val: `{}`", line))?;
-                let ptr_tok = extract_llvm_ptr_operand(parts[1], line)?;
-                let (v, val_flags) = eval_llvm_value_expr(after_ty, &regs, &mut mem)?;
-                let (base, off) = mem.resolve_ptr(ptr_tok);
-                mem.write_scalar_slot(&base, off, v.simplify(), val_flags);
-                continue;
+                if matches!(val_ty, "i64" | "ptr" | "double") {
+                    let ptr_tok = extract_llvm_ptr_operand(parts[1], line)?;
+                    let (v, val_flags) = eval_llvm_value_expr(after_ty, &regs, &mut mem)?;
+                    let (base, off) = mem.resolve_ptr(ptr_tok);
+                    mem.write_scalar_slot(&base, off, v.simplify(), val_flags);
+                    continue;
+                }
             }
         }
         if let Some((lhs, rhs)) = split_llvm_assignment(line) {
@@ -543,6 +488,9 @@ fn eval_llvm_segment_block(
                 }
             }
             if let Some((sym, cargs, arg_taints)) = parse_llvm_direct_call(rhs, &regs, &mut mem)? {
+                if let Some(callee_fn) = llvm_fns.get(&sym) {
+                    validate_defined_call_signature(rhs, callee_fn, &sym)?;
+                }
                 if try_eval_llvm_runtime_call(
                     &sym,
                     &cargs,

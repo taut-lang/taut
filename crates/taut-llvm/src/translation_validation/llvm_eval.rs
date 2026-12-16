@@ -1,6 +1,7 @@
 use super::mir_eval::{MAX_TV_BLOCK_VISITS, MAX_TV_CALL_DEPTH, MAX_TV_DEPTH, MAX_TV_SYM_BRANCHES};
 use super::*;
 pub(super) use super::llvm_agg::*;
+pub(super) use super::llvm_call_sig::*;
 pub(super) use super::llvm_intrinsics::*;
 pub(super) use super::llvm_ir_parse::*;
 
@@ -581,8 +582,14 @@ fn eval_llvm_store_stmt(
     }
     let parts = split_top_level_commas(rest);
     if parts.len() >= 2 {
-        let (_, after_ty) =
+        let (val_ty, after_ty) =
             scan_llvm_token(parts[0]).ok_or_else(|| format!("malformed store val: `{}`", line))?;
+        // Only full 64-bit word scalar stores are modeled by the word-granular slot store;
+        // narrow stores (e.g. `store i8`, `store i16`, `store i32`, `store i1`, `store float`)
+        // or atomic/volatile stores MUST NOT overwrite an entire 64-bit symbolic word!
+        if !matches!(val_ty, "i64" | "ptr" | "double") {
+            return Ok(false);
+        }
         let ptr_tok = extract_llvm_ptr_operand(parts[1], line)?;
         let (v, flags) = eval_llvm_value_expr(after_ty, regs, mem)?;
         let (base, off) = mem.resolve_ptr(ptr_tok);
@@ -675,78 +682,6 @@ pub(super) fn eval_llvm_slot_set_stmt(
         }
     }
     Ok(false)
-}
-
-/// Symbolically evaluates a direct `void` call to a defined internal/local function in `llvm_fns`
-/// (e.g. an LLVM `-O2` DAE/IPSCCP-specialized `define internal fastcc void @__tn_list_set_prim_unchecked(i64 %p)`
-/// whose constant arguments were folded into the callee body). Propagates traps, assume obligations,
-/// and non-local heap side effects back into the caller. Returns `Ok(false)` (fail closed) if the
-/// callee is not defined in `llvm_fns`, arity mismatches, or `call_depth >= MAX_TV_CALL_DEPTH`.
-#[inline(never)]
-#[allow(clippy::too_many_arguments)]
-pub(super) fn try_eval_defined_void_call(
-    line: &str,
-    llvm_fns: &BTreeMap<String, TvLlvmFn>,
-    regs: &BTreeMap<String, BvExpr>,
-    mem: &mut LlvmMemState,
-    call_depth: usize,
-    sym_branches: &mut usize,
-    cur_trap: &mut BvExpr,
-    path_cond: &mut BvExpr,
-    emitted_assume_checks: &mut Vec<BvExpr>,
-) -> Result<bool, String> {
-    if call_depth >= MAX_TV_CALL_DEPTH {
-        return Ok(false);
-    }
-    let Some((sym, cargs, arg_taints)) = parse_llvm_direct_call(line, regs, mem)? else {
-        return Ok(false);
-    };
-    let Some(callee_fn) = llvm_fns.get(&sym) else {
-        return Ok(false);
-    };
-    if callee_fn.params.len() != cargs.len() {
-        return Ok(false);
-    }
-    let mut cregs = BTreeMap::new();
-    let mut cmem = Box::new(mem.clone());
-    cmem.ptr_map.clear();
-    cmem.reg_taints.clear();
-    cmem.wide65_regs.clear();
-    cmem.invalidated_scalar_bases.clear();
-    cmem.invalidated_agg_bases.clear();
-    cmem.invalidated_enum_tags.clear();
-    cmem.invalidated_list_lens.clear();
-    for ((p, av), &flags) in callee_fn
-        .params
-        .iter()
-        .zip(cargs.into_iter())
-        .zip(arg_taints.iter())
-    {
-        cmem.set_reg_taint(p, flags);
-        cregs.insert(p.clone(), av);
-    }
-    let (_, callee_trap, cmem_out, _) = eval_llvm_block_with_assumes(
-        llvm_fns,
-        &callee_fn.blocks,
-        &callee_fn.entry_lbl,
-        None,
-        cregs,
-        BTreeMap::new(),
-        cmem,
-        &BTreeMap::new(),
-        0,
-        call_depth + 1,
-        sym_branches,
-        path_cond.clone(),
-        emitted_assume_checks,
-    )?;
-    *cur_trap = bv_or_bool(std::mem::replace(cur_trap, BvExpr::Const(0)), callee_trap.clone());
-    *path_cond = bv_and_bool(
-        std::mem::replace(path_cond, BvExpr::Const(1)),
-        BvExpr::BoolNot(Box::new(callee_trap)),
-    );
-    mem.apply_callee_heap_from(&cmem_out);
-    Ok(true)
 }
 
 enum SwitchStep {
@@ -939,85 +874,20 @@ pub(super) fn eval_llvm_block_with_assumes(
         idx += 1;
         // Strip trailing metadata `, !tbaa ...` / `, !dbg ...`
         let line = strip_llvm_metadata(raw_line);
-        let void_callee = strip_llvm_void_call_callee(line);
-        if void_callee.is_some_and(|c| c.starts_with("llvm.assume(")) {
-            // NEVER blindly assume LLVM IR `@llvm.assume(i1 %cond)` (which would allow vacuous
-            // proofs on UB assumes!). Instead, record `(path_cond => cond != 0)` as a PROOF
-            // OBLIGATION verified against source `FnDecl.requires`! Fail closed if malformed.
-            let Some((_, cargs, _)) = parse_llvm_direct_call(line, &regs, &mut mem)? else {
-                return Err(format!("{}malformed @llvm.assume call: `{}`", TV_HARD_FAIL_PREFIX, line));
-            };
-            if cargs.len() != 1 {
-                return Err(format!(
-                    "{}unexpected @llvm.assume arity {}: `{}`",
-                    TV_HARD_FAIL_PREFIX,
-                    cargs.len(),
-                    line
-                ));
-            }
-            let obligation = BvExpr::Ite(
-                Box::new(path_cond.clone()),
-                Box::new(BvExpr::Cmp(
-                    "ne",
-                    Box::new(cargs[0].clone()),
-                    Box::new(BvExpr::Const(0)),
-                )),
-                Box::new(BvExpr::Const(1)),
-            )
-            .simplify();
-            if obligation != BvExpr::Const(1) && !emitted_assume_checks.contains(&obligation) {
-                emitted_assume_checks.push(obligation);
-            }
-            continue;
-        }
-        if void_callee.is_some_and(|c| {
-            c.starts_with("llvm.lifetime.")
-                || c.starts_with("llvm.dbg.")
-                || c.starts_with("taut_trace_push(")
-                || c.starts_with("taut_trace_pop(")
-                || c.starts_with("__tn_rc_inc(")
-                || c.starts_with("__tn_rc_dec(")
-                || c.starts_with("taut_rc_inc(")
-                || c.starts_with("taut_rc_dec(")
-                || c.starts_with("taut_rc_free_obj(")
-                || c.starts_with("__tn_rc_set_rc_mask(")
-                || c.starts_with("__tn_assume_unique(")
-        }) {
-            continue;
-        }
-        if void_callee.is_some_and(|c| {
-            c.starts_with("__tn_slot_set_prim(")
-                || c.starts_with("__tn_slot_set(")
-                || c.starts_with("__tn_slot_set_rc(")
-                || c.starts_with("__tn_list_set_prim_unchecked(")
-                || c.starts_with("__tn_list_set_prim_nonnull(")
-                || c.starts_with("__tn_list_set_prim(")
-        }) {
-            if eval_llvm_slot_set_stmt(line, &regs, &mut mem)? {
-                continue;
-            }
-        }
-        if void_callee.is_some_and(|c| {
-            c.starts_with("taut_rt_overflow_trap(")
-                || c.starts_with("taut_rt_assert_fail(")
-                || c.starts_with("llvm.trap(")
-        }) {
-            return Ok((BvExpr::Const(0), BvExpr::Const(1), mem, 0));
-        }
-        if void_callee.is_some()
-            && try_eval_defined_void_call(
-                line,
-                llvm_fns,
-                &regs,
-                &mut mem,
-                call_depth,
-                sym_branches,
-                &mut cur_trap,
-                &mut path_cond,
-                emitted_assume_checks,
-            )?
-        {
-            continue;
+        match eval_llvm_void_call_stmt(
+            line,
+            llvm_fns,
+            &regs,
+            &mut mem,
+            call_depth,
+            sym_branches,
+            &mut cur_trap,
+            &mut path_cond,
+            emitted_assume_checks,
+        )? {
+            VoidCallAction::Continue => continue,
+            VoidCallAction::Trap => return Ok((BvExpr::Const(0), BvExpr::Const(1), mem, 0)),
+            VoidCallAction::NotVoidCall => {}
         }
         if line == "unreachable" {
             // Bare LLVM `unreachable` (not preceded by a deterministic runtime trap) is LLVM
@@ -1373,6 +1243,9 @@ fn eval_llvm_assign_stmt(
     if let Some((sym, cargs, arg_taints, is_indirect)) =
         parse_llvm_call_with_fns(rhs, regs, mem, llvm_fns)?
     {
+        if let Some(callee_fn) = llvm_fns.get(&sym) {
+            validate_defined_call_signature(rhs, callee_fn, &sym)?;
+        }
         if !is_indirect {
         if try_eval_llvm_runtime_call(
             &sym,

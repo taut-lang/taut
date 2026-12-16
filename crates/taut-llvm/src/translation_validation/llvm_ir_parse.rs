@@ -1,3 +1,7 @@
+use super::llvm_call_sig::{
+    parse_llvm_cc_and_ret_ty, parse_llvm_leading_type, scan_last_llvm_operand_tok,
+    strip_llvm_void_call_callee,
+};
 use super::llvm_intrinsics::parse_llvm_global_decl_header;
 use super::*;
 use std::collections::BTreeSet;
@@ -59,6 +63,9 @@ pub(super) fn parse_llvm_operand(tok: &str, regs: &BTreeMap<String, BvExpr>) -> 
 #[derive(Debug, Clone)]
 pub(super) struct TvLlvmFn {
     pub(super) params: Vec<String>,
+    pub(super) param_types: Vec<String>,
+    pub(super) calling_conv: String,
+    pub(super) ret_ty: String,
     pub(super) entry_lbl: String,
     pub(super) blocks: BTreeMap<String, Vec<String>>,
     pub(super) block_order: BTreeMap<String, usize>,
@@ -554,68 +561,6 @@ pub(super) fn strip_llvm_metadata(s: &str) -> &str {
     s.trim()
 }
 
-/// Strips optional `tail` / `musttail` / `notail`, `"call "`, optional LLVM calling convention
-/// and return/call attribute tokens (e.g. `fastcc`, `ccc`, `coldcc`, `tailcc`, `swifttailcc`,
-/// `swiftcc`, `preserve_mostcc`, `preserve_allcc`, `ghccc`, `webkit_jscc`, `anyregcc`,
-/// `cxx_fast_tlscc`, `cc <n>`, `noundef`, `addrspace(<n>)`), and `"void @"`, returning the
-/// direct callee-and-args suffix (e.g. `"__tn_rc_dec(i64 0)"`).
-/// Returns `None` for non-void calls, indirect `%fp(...)` calls, or non-call statements.
-pub(super) fn strip_llvm_void_call_callee(line: &str) -> Option<&str> {
-    let mut rest = line.trim_start();
-    rest = rest
-        .strip_prefix("tail ")
-        .or_else(|| rest.strip_prefix("musttail "))
-        .or_else(|| rest.strip_prefix("notail "))
-        .unwrap_or(rest)
-        .trim_start();
-    rest = rest.strip_prefix("call ")?.trim_start();
-    loop {
-        if let Some(after) = rest.strip_prefix("void @") {
-            return Some(after);
-        }
-        let next = rest
-            .strip_prefix("fastcc ")
-            .or_else(|| rest.strip_prefix("ccc "))
-            .or_else(|| rest.strip_prefix("coldcc "))
-            .or_else(|| rest.strip_prefix("tailcc "))
-            .or_else(|| rest.strip_prefix("swifttailcc "))
-            .or_else(|| rest.strip_prefix("swiftcc "))
-            .or_else(|| rest.strip_prefix("preserve_mostcc "))
-            .or_else(|| rest.strip_prefix("preserve_allcc "))
-            .or_else(|| rest.strip_prefix("ghccc "))
-            .or_else(|| rest.strip_prefix("webkit_jscc "))
-            .or_else(|| rest.strip_prefix("anyregcc "))
-            .or_else(|| rest.strip_prefix("cxx_fast_tlscc "))
-            .or_else(|| {
-                let after_cc = rest.strip_prefix("cc ")?.trim_start();
-                let digits_end = after_cc
-                    .bytes()
-                    .take_while(|b| b.is_ascii_digit())
-                    .count();
-                if digits_end > 0 && after_cc[digits_end..].starts_with(char::is_whitespace) {
-                    Some(&after_cc[digits_end..])
-                } else {
-                    None
-                }
-            })
-            .or_else(|| rest.strip_prefix("noundef "))
-            .or_else(|| {
-                let after_as = rest.strip_prefix("addrspace(")?;
-                let close = after_as.find(')')?;
-                let after_paren = &after_as[close + 1..];
-                if after_paren.starts_with(char::is_whitespace) {
-                    Some(after_paren)
-                } else {
-                    None
-                }
-            });
-        match next {
-            Some(n) => rest = n.trim_start(),
-            None => return None,
-        }
-    }
-}
-
 pub(super) fn find_matching_paren(s: &str, open_idx: usize) -> Option<usize> {
     let bytes = s.as_bytes();
     let mut depth = 0usize;
@@ -805,7 +750,7 @@ fn is_direct_call_callee(t: &str, at_pos: usize, end_pos: usize) -> bool {
 /// finds the VERY FIRST depth-0 `@<sym>` outside quotes/parens/brackets/braces (the defined
 /// function's actual identifier, NEVER trailing `prefix ptr @...` or `personality ptr @...`)
 /// and requires `(` immediately following `@<sym>`.
-fn parse_llvm_define_header(t: &str) -> Option<(String, usize, usize)> {
+fn parse_llvm_define_header(t: &str) -> Option<(String, usize, usize, usize)> {
     let bytes = t.as_bytes();
     let n = bytes.len();
     let mut i = "define ".len();
@@ -838,7 +783,7 @@ fn parse_llvm_define_header(t: &str) -> Option<(String, usize, usize)> {
                 }
                 if lp < n && bytes[lp] == b'(' {
                     let rp = find_matching_paren(t, lp)?;
-                    return Some((sym, lp, rp));
+                    return Some((sym, i, lp, rp));
                 }
                 return None;
             }
@@ -874,6 +819,9 @@ fn parse_all_llvm_fns_inner(ir: &str, include_internal_tn_helpers: bool) -> BTre
     let mut in_any_fn = false;
     let mut cur_sym: Option<String> = None;
     let mut cur_params: Vec<String> = Vec::new();
+    let mut cur_param_types: Vec<String> = Vec::new();
+    let mut cur_calling_conv = String::from("ccc");
+    let mut cur_ret_ty = String::new();
     let mut cur_blocks: Vec<LlvmBlock> = Vec::new();
     let mut cur_label = String::from("entry");
     let mut cur_lines: Vec<String> = Vec::new();
@@ -885,7 +833,7 @@ fn parse_all_llvm_fns_inner(ir: &str, include_internal_tn_helpers: bool) -> BTre
         if !in_any_fn {
             if t.starts_with("define ") && t.ends_with('{') {
                 in_any_fn = true;
-                if let Some((sym, lp, rp)) = parse_llvm_define_header(t) {
+                if let Some((sym, at_pos, lp, rp)) = parse_llvm_define_header(t) {
                     let fn_at = format!("@{}", sym);
                     if !super::llvm_intrinsics::llvm_header_has_addrspace(t) {
                         nonnull_globals_map.insert(fn_at.clone());
@@ -910,7 +858,12 @@ fn parse_all_llvm_fns_inner(ir: &str, include_internal_tn_helpers: bool) -> BTre
                         // Require positively established module-local linkage (`internal` or `private`).
                         // `define hidden` is external linkage with hidden DSO visibility — never local!
                         cur_is_local = is_local_linkage;
+                        let (cc, rty) = parse_llvm_cc_and_ret_ty(&t["define ".len()..at_pos])
+                            .unwrap_or_else(|| ("ccc".to_string(), String::new()));
+                        cur_calling_conv = cc;
+                        cur_ret_ty = rty;
                         cur_params.clear();
+                        cur_param_types.clear();
                         cur_blocks.clear();
                         cur_lines.clear();
                         saw_any_label = false;
@@ -918,12 +871,11 @@ fn parse_all_llvm_fns_inner(ir: &str, include_internal_tn_helpers: bool) -> BTre
                         for part in split_top_level_commas(&t[lp + 1..rp]) {
                             let pt = part.trim();
                             if !pt.is_empty() {
-                                let mut rem = pt;
-                                let mut last_tok = "";
-                                while let Some((tok, next)) = scan_llvm_token(rem) {
-                                    last_tok = tok;
-                                    rem = next;
-                                }
+                                let pty = parse_llvm_leading_type(pt)
+                                    .map(|(ty, _)| ty)
+                                    .unwrap_or_default();
+                                cur_param_types.push(pty);
+                                let last_tok = scan_last_llvm_operand_tok(pt).unwrap_or("");
                                 if last_tok.starts_with('%') {
                                     cur_params.push(canon_llvm_local_sym(last_tok));
                                 } else {
@@ -993,6 +945,9 @@ fn parse_all_llvm_fns_inner(ir: &str, include_internal_tn_helpers: bool) -> BTre
                         sym,
                         TvLlvmFn {
                             params: std::mem::take(&mut cur_params),
+                            param_types: std::mem::take(&mut cur_param_types),
+                            calling_conv: std::mem::replace(&mut cur_calling_conv, String::from("ccc")),
+                            ret_ty: std::mem::take(&mut cur_ret_ty),
                             entry_lbl,
                             blocks,
                             block_order,

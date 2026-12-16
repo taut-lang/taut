@@ -950,6 +950,7 @@ pub(super) fn emit_sym_addr_decls_and_axioms(
 }
 
 mod llvm_agg;
+mod llvm_call_sig;
 mod llvm_eval;
 mod llvm_intrinsics;
 mod llvm_ir_parse;
