@@ -1879,7 +1879,7 @@ impl L0Env {
         if op == BinOp::Eq && self.grind_prove_euf_eq(left, right, self_var).is_some() {
             return L0Result::Proved;
         }
-        if self.grind_prove_cmp_farkas(op, left, right, self_var).is_some() {
+        if self.grind_prove_cmp_farkas_all(op, left, right, self_var).is_some() {
             return L0Result::Proved;
         }
         if self.grind_prove_cmp_cutsat(op, left, right, self_var) {

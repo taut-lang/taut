@@ -579,6 +579,47 @@ impl CheckerCtx {
         }
     }
 
+    /// Records ALL genuine kernel witnesses for an L0-discharged predicate (including BOTH
+    /// `[<=]` and `[>=]` `FarkasUnsat` certificates for linear equalities `a == b`, which
+    /// `export_kernel_proof_bundle` merges into a single 2-step `KernelProofCert`).
+    pub(super) fn audit_l0_predicate_kernel(
+        &mut self,
+        pred: &Expr,
+        self_var: Option<&str>,
+        env: &L0Env,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        context: &str,
+    ) {
+        if let Some((label, rule)) =
+            self.try_audit_l0_predicate_kernel(pred, self_var, env, smt_premises, context)
+        {
+            self.record_farkas_audit(label, rule);
+            return;
+        }
+        // Bidirectional Farkas witness for linear equalities `lhs == rhs` (emits BOTH `lhs <= rhs`
+        // and `rhs <= lhs` so offline replay proves the full equality!).
+        if let ExprKind::Binary {
+            op: BinOp::Eq,
+            left,
+            right,
+        } = &pred.kind
+            && let Some(mut rules) = env.grind_prove_cmp_farkas_all(BinOp::Eq, left, right, self_var)
+            && rules.len() == 2
+        {
+            let r2 = rules.pop().unwrap();
+            let r1 = rules.pop().unwrap();
+            self.acc.farkas_kernel_audited += 1;
+            if self.smt.record_kernel_witnesses {
+                self.acc
+                    .kernel_witnesses
+                    .push((format!("{} [<=]", context), r1));
+                self.acc
+                    .kernel_witnesses
+                    .push((format!("{} [>=]", context), r2));
+            }
+        }
+    }
+
     /// Extracts a genuine, zero-placeholder, independently kernel-verifiable witness
     /// (`EufUnsat`, `ResolutionUnsat`, `FarkasUnsat`, `IntervalContains`, or `CongruenceAdd`)
     /// for an L0-discharged predicate. Returns `None` if no exact sound witness can be constructed
@@ -1515,7 +1556,7 @@ impl CheckerCtx {
                     n.checked_neg().map(|v| v.to_string())
                 } else {
                     let arg = Self::expr_to_euf_term(inner, self_var, depth + 1)?;
-                    Some(format!("neg({})", arg))
+                    Some(format!("op.neg({})", arg))
                 }
             }
             ExprKind::Field { target, field } => {
@@ -1527,7 +1568,7 @@ impl CheckerCtx {
                 {
                     Some(format!("{}.{}", base, field))
                 } else {
-                    Some(format!("field_{}({})", field, base))
+                    Some(format!("fld.{}({})", field, base))
                 }
             }
             ExprKind::Call { callee, args } => {
@@ -1553,18 +1594,18 @@ impl CheckerCtx {
                     fargs.push(Self::expr_to_euf_term(&a.value, self_var, depth + 1)?);
                 }
                 if fargs.is_empty() {
-                    Some(format!("{}()", fname))
+                    Some(format!("fn.{}()", fname))
                 } else {
-                    Some(format!("{}({})", fname, fargs.join(",")))
+                    Some(format!("fn.{}({})", fname, fargs.join(",")))
                 }
             }
             ExprKind::Binary { op, left, right } => {
                 let sym = match op {
-                    BinOp::Add => "add",
-                    BinOp::Sub => "sub",
-                    BinOp::Mul => "mul",
-                    BinOp::Div => "div",
-                    BinOp::Mod => "mod",
+                    BinOp::Add => "op.add",
+                    BinOp::Sub => "op.sub",
+                    BinOp::Mul => "op.mul",
+                    BinOp::Div => "op.div",
+                    BinOp::Mod => "op.mod",
                     _ => return None,
                 };
                 let l = Self::expr_to_euf_term(left, self_var, depth + 1)?;
@@ -1574,7 +1615,7 @@ impl CheckerCtx {
             ExprKind::Index { target, index } => {
                 let t = Self::expr_to_euf_term(target, self_var, depth + 1)?;
                 let i = Self::expr_to_euf_term(index, self_var, depth + 1)?;
-                Some(format!("idx({},{})", t, i))
+                Some(format!("op.idx({},{})", t, i))
             }
             _ => None,
         }

@@ -227,24 +227,39 @@ impl L0Env {
                 right: b,
             } = &and_side.kind
             {
-                if (super::simp::expr_struct_eq(b, bound_side)
-                    && self.eval_abs_int(b, self_var).interval.min >= 0)
-                    || (super::simp::expr_struct_eq(a, bound_side)
-                        && self.eval_abs_int(a, self_var).interval.min >= 0)
+                let matched_pair = if super::simp::expr_struct_eq(b, bound_side)
+                    && self.eval_abs_int(b, self_var).interval.min >= 0
                 {
-                    let b_iv = self.eval_abs_int(bound_side, self_var).interval;
-                    let a_iv = self.eval_abs_int(and_side, self_var).interval;
-                    let rule = if a_iv.min >= 0 && b_iv.min >= 0 && b_iv.max <= i64::MAX as i128 {
+                    Some((a.as_ref(), b.as_ref()))
+                } else if super::simp::expr_struct_eq(a, bound_side)
+                    && self.eval_abs_int(a, self_var).interval.min >= 0
+                {
+                    Some((b.as_ref(), a.as_ref()))
+                } else {
+                    None
+                };
+                if let Some((other_side, mask_side)) = matched_pair {
+                    let other_iv = self.eval_abs_int(other_side, self_var).interval;
+                    let mask_iv = self.eval_abs_int(mask_side, self_var).interval;
+                    // ONLY attach `BvBoundsUnsat` when `mask_side` is a constant singleton
+                    // (`min == max`), using the actual operands `(other_side, mask_side)` so
+                    // `out_hi == mask_const` matches pointwise `(x & m) <= m` exactly!
+                    let rule = if mask_iv.min == mask_iv.max
+                        && mask_iv.min >= 0
+                        && mask_iv.max <= i64::MAX as i128
+                        && other_iv.min >= 0
+                        && other_iv.max <= i64::MAX as i128
+                    {
                         let cand = KernelRule::BvBoundsUnsat {
                             bits: 64,
                             signed: true,
                             op: KernelBvOp::BitAnd,
-                            a_lo: a_iv.min.max(0),
-                            a_hi: a_iv.max.min(i64::MAX as i128),
-                            b_lo: b_iv.min,
-                            b_hi: b_iv.max,
+                            a_lo: other_iv.min,
+                            a_hi: other_iv.max,
+                            b_lo: mask_iv.min,
+                            b_hi: mask_iv.max,
                             out_lo: 0,
-                            out_hi: b_iv.max,
+                            out_hi: mask_iv.max,
                             require_no_wrap: true,
                             forbid_lo: None,
                             forbid_hi: None,
@@ -421,84 +436,210 @@ impl L0Env {
         }
     }
 
+    fn bv_scalar_bits_signed(sk: ScalarKind) -> Option<(u32, bool)> {
+        match sk {
+            ScalarKind::I8 => Some((8, true)),
+            ScalarKind::I16 => Some((16, true)),
+            ScalarKind::I32 => Some((32, true)),
+            ScalarKind::I64 => Some((64, true)),
+            ScalarKind::U8 => Some((8, false)),
+            ScalarKind::U16 => Some((16, false)),
+            ScalarKind::U32 => Some((32, false)),
+            ScalarKind::U64 => Some((64, false)),
+            _ => None,
+        }
+    }
+
+    fn bv_fits_in_kind(v: i128, sk: ScalarKind) -> bool {
+        match sk {
+            ScalarKind::I8 => (i8::MIN as i128..=i8::MAX as i128).contains(&v),
+            ScalarKind::I16 => (i16::MIN as i128..=i16::MAX as i128).contains(&v),
+            ScalarKind::I32 => (i32::MIN as i128..=i32::MAX as i128).contains(&v),
+            ScalarKind::I64 => (i64::MIN as i128..=i64::MAX as i128).contains(&v),
+            ScalarKind::U8 => (0..=u8::MAX as i128).contains(&v),
+            ScalarKind::U16 => (0..=u16::MAX as i128).contains(&v),
+            ScalarKind::U32 => (0..=u32::MAX as i128).contains(&v),
+            ScalarKind::U64 => (0..=u64::MAX as i128).contains(&v),
+            _ => false,
+        }
+    }
+
+    fn bv_truncate_to_kind(v: i128, sk: ScalarKind) -> Option<i128> {
+        match sk {
+            ScalarKind::I8 => Some((v as i8) as i128),
+            ScalarKind::I16 => Some((v as i16) as i128),
+            ScalarKind::I32 => Some((v as i32) as i128),
+            ScalarKind::I64 => Some((v as i64) as i128),
+            ScalarKind::U8 => Some((v as u8) as i128),
+            ScalarKind::U16 => Some((v as u16) as i128),
+            ScalarKind::U32 => Some((v as u32) as i128),
+            ScalarKind::U64 => Some((v as u64) as i128),
+            _ => None,
+        }
+    }
+
+    /// Evaluates a concrete single-variable BV expression tracking the exact `(val, ScalarKind)`
+    /// of every subexpression so narrowing casts (`x.wrapping_as(UInt8) << 1`) execute subsequent
+    /// shifts/bitops/arithmetic at the cast target's exact bit-width and signedness, and fail
+    /// closed (`None`) whenever an unchecked cast, shift, or arithmetic op could trap.
     fn eval_concrete_bv_expr(
         expr: &Expr,
         self_var: Option<&str>,
         var: &str,
-        val: i64,
-        var_bits: u32,
-        var_signed: bool,
-    ) -> Option<i64> {
+        val: i128,
+        var_kind: ScalarKind,
+    ) -> Option<(i128, Option<ScalarKind>)> {
         match &expr.kind {
-            ExprKind::Int(n) => Some(*n),
+            ExprKind::Int(n) => Some((i128::from(*n), None)),
             ExprKind::Ident(n) => {
                 let k = resolve_self(n, self_var);
-                if k == var { Some(val) } else { None }
+                if k == var {
+                    Some((val, Some(var_kind)))
+                } else {
+                    None
+                }
             }
-            ExprKind::Cast { expr: inner, ty, .. } => {
-                let v = Self::eval_concrete_bv_expr(inner, self_var, var, val, var_bits, var_signed)?;
+            ExprKind::Cast {
+                expr: inner,
+                ty,
+                mode,
+            } => {
+                let (v, _) = Self::eval_concrete_bv_expr(inner, self_var, var, val, var_kind)?;
                 let TypeExpr::Named { name, .. } = ty else {
                     return None;
                 };
                 let sk = ScalarKind::from_name(name)?;
-                match sk {
-                    ScalarKind::I8 => Some((v as i8) as i64),
-                    ScalarKind::I16 => Some((v as i16) as i64),
-                    ScalarKind::I32 => Some((v as i32) as i64),
-                    ScalarKind::I64 => Some(v),
-                    ScalarKind::U8 => Some((v as u8) as i64),
-                    ScalarKind::U16 => Some((v as u16) as i64),
-                    ScalarKind::U32 => Some((v as u32) as i64),
-                    _ => None,
+                Self::bv_scalar_bits_signed(sk)?;
+                match mode {
+                    CastMode::Wrapping => Some((Self::bv_truncate_to_kind(v, sk)?, Some(sk))),
+                    CastMode::Proved | CastMode::CheckedTrap | CastMode::LegacyInfix => {
+                        if Self::bv_fits_in_kind(v, sk) {
+                            Some((v, Some(sk)))
+                        } else {
+                            None
+                        }
+                    }
                 }
             }
             ExprKind::Binary { op, left, right } => {
-                let l = Self::eval_concrete_bv_expr(left, self_var, var, val, var_bits, var_signed)?;
-                let r = Self::eval_concrete_bv_expr(right, self_var, var, val, var_bits, var_signed)?;
+                let (l, lk) = Self::eval_concrete_bv_expr(left, self_var, var, val, var_kind)?;
+                let (r, rk) = Self::eval_concrete_bv_expr(right, self_var, var, val, var_kind)?;
+                let sk = match (lk, rk) {
+                    (Some(a), Some(b)) if a == b => a,
+                    (Some(_), Some(_)) => return None,
+                    (Some(a), None) => {
+                        if !matches!(op, BinOp::Shl | BinOp::Shr) && !Self::bv_fits_in_kind(r, a) {
+                            return None;
+                        }
+                        a
+                    }
+                    (None, Some(b)) => {
+                        if !Self::bv_fits_in_kind(l, b) {
+                            return None;
+                        }
+                        b
+                    }
+                    (None, None) => {
+                        if !Self::bv_fits_in_kind(l, ScalarKind::I64)
+                            || !Self::bv_fits_in_kind(r, ScalarKind::I64)
+                        {
+                            return None;
+                        }
+                        ScalarKind::I64
+                    }
+                };
+                let (bits, signed) = Self::bv_scalar_bits_signed(sk)?;
                 match op {
-                    BinOp::BitAnd => Some(l & r),
-                    BinOp::BitOr => Some(l | r),
-                    BinOp::BitXor => Some(l ^ r),
+                    BinOp::BitAnd => {
+                        let raw = ((l as u64) & (r as u64)) as i128;
+                        Some((Self::bv_truncate_to_kind(raw, sk)?, Some(sk)))
+                    }
+                    BinOp::BitOr => {
+                        let raw = ((l as u64) | (r as u64)) as i128;
+                        Some((Self::bv_truncate_to_kind(raw, sk)?, Some(sk)))
+                    }
+                    BinOp::BitXor => {
+                        let raw = ((l as u64) ^ (r as u64)) as i128;
+                        Some((Self::bv_truncate_to_kind(raw, sk)?, Some(sk)))
+                    }
                     BinOp::Shl => {
-                        // Fail-closed unless shift is strictly non-wrapping in BOTH `var_bits` and `i64`.
-                        let max_non_sign = if var_signed { var_bits - 1 } else { var_bits.min(63) };
-                        if l < 0 || r < 0 || (r as u32) >= max_non_sign {
+                        if r < 0 || r >= bits as i128 {
                             return None;
                         }
                         let sh = r as u32;
-                        if (l >> (max_non_sign - sh)) != 0 {
-                            return None;
+                        if signed {
+                            // Fail closed on signed shift sign-bit/overflow edge cases.
+                            if l < 0 || sh >= bits - 1 || ((l as u64) >> (bits - 1 - sh)) != 0 {
+                                return None;
+                            }
+                            let shifted = (l as u64).wrapping_shl(sh) as i128;
+                            Some((Self::bv_truncate_to_kind(shifted, sk)?, Some(sk)))
+                        } else {
+                            // Exact unsigned fixed-width `bvshl` semantics: truncate to `bits`.
+                            let shifted = (l as u64).wrapping_shl(sh) as i128;
+                            Some((Self::bv_truncate_to_kind(shifted, sk)?, Some(sk)))
                         }
-                        Some(l << sh)
                     }
                     BinOp::Shr => {
-                        if l < 0 || r < 0 || (r as u32) >= var_bits.min(63) {
+                        if r < 0 || r >= bits as i128 {
                             return None;
                         }
-                        Some(l >> (r as u32))
-                    }
-                    BinOp::Add => l.checked_add(r),
-                    BinOp::Sub => l.checked_sub(r),
-                    BinOp::Mul => l.checked_mul(r),
-                    BinOp::Div => {
-                        if r == 0 || (l == i64::MIN && r == -1) {
-                            None
+                        let sh = r as u32;
+                        if signed {
+                            let out = (l as i64).wrapping_shr(sh) as i128;
+                            Some((Self::bv_truncate_to_kind(out, sk)?, Some(sk)))
                         } else {
-                            Some(l / r)
+                            let mask = if bits == 64 { u64::MAX } else { (1u64 << bits) - 1 };
+                            let out = (((l as u64) & mask).wrapping_shr(sh)) as i128;
+                            Some((out, Some(sk)))
                         }
+                    }
+                    BinOp::Add => {
+                        let res = l.checked_add(r)?;
+                        if !Self::bv_fits_in_kind(res, sk) {
+                            return None;
+                        }
+                        Some((res, Some(sk)))
+                    }
+                    BinOp::Sub => {
+                        let res = l.checked_sub(r)?;
+                        if !Self::bv_fits_in_kind(res, sk) {
+                            return None;
+                        }
+                        Some((res, Some(sk)))
+                    }
+                    BinOp::Mul => {
+                        let res = l.checked_mul(r)?;
+                        if !Self::bv_fits_in_kind(res, sk) {
+                            return None;
+                        }
+                        Some((res, Some(sk)))
+                    }
+                    BinOp::Div => {
+                        if r == 0 {
+                            return None;
+                        }
+                        let res = l.checked_div(r)?;
+                        if !Self::bv_fits_in_kind(res, sk) {
+                            return None;
+                        }
+                        Some((res, Some(sk)))
                     }
                     BinOp::Mod => {
-                        if r == 0 || (l == i64::MIN && r == -1) {
-                            None
-                        } else {
-                            Some(l % r)
+                        if r == 0 {
+                            return None;
                         }
+                        let res = l.checked_rem(r)?;
+                        if !Self::bv_fits_in_kind(res, sk) {
+                            return None;
+                        }
+                        Some((res, Some(sk)))
                     }
                     _ => None,
                 }
             }
             ExprKind::Block(b) if b.stmts.is_empty() => {
-                Self::eval_concrete_bv_expr(b.tail.as_deref()?, self_var, var, val, var_bits, var_signed)
+                Self::eval_concrete_bv_expr(b.tail.as_deref()?, self_var, var, val, var_kind)
             }
             _ => None,
         }
@@ -548,24 +689,21 @@ impl L0Env {
         if iv.min > iv.max || iv.max.checked_sub(iv.min)? > 255 {
             return None;
         }
-        let (var_bits, var_signed) = match self.int_kinds.get(&var).copied().unwrap_or(ScalarKind::I64) {
-            ScalarKind::I8 => (8u32, true),
-            ScalarKind::I16 => (16, true),
-            ScalarKind::I32 => (32, true),
-            ScalarKind::I64 => (64, true),
-            ScalarKind::U8 => (8, false),
-            ScalarKind::U16 => (16, false),
-            ScalarKind::U32 => (32, false),
-            ScalarKind::U64 => (64, false),
-            _ => return None,
-        };
-        let lo = i64::try_from(iv.min).ok()?;
-        let hi = i64::try_from(iv.max).ok()?;
+        let var_kind = self.int_kinds.get(&var).copied().unwrap_or(ScalarKind::I64);
+        Self::bv_scalar_bits_signed(var_kind)?;
+        if !Self::bv_fits_in_kind(iv.min, var_kind) || !Self::bv_fits_in_kind(iv.max, var_kind) {
+            return None;
+        }
         let mut all_true = true;
         let mut all_false = true;
-        for x in lo..=hi {
-            let lv = Self::eval_concrete_bv_expr(left, self_var, &var, x, var_bits, var_signed)?;
-            let rv = Self::eval_concrete_bv_expr(right, self_var, &var, x, var_bits, var_signed)?;
+        for x in iv.min..=iv.max {
+            let (lv, lk) = Self::eval_concrete_bv_expr(left, self_var, &var, x, var_kind)?;
+            let (rv, rk) = Self::eval_concrete_bv_expr(right, self_var, &var, x, var_kind)?;
+            if let (Some(a), Some(b)) = (lk, rk)
+                && a != b
+            {
+                return None;
+            }
             let ok = match op {
                 BinOp::Eq => lv == rv,
                 BinOp::Ne => lv != rv,
@@ -589,7 +727,7 @@ impl L0Env {
         } else if all_false {
             Some(L0Result::Disproved(format!(
                 "exhaustive small-width BV check over `{}` in [{}..={}] refuted comparison",
-                var, lo, hi
+                var, iv.min, iv.max
             )))
         } else {
             None
@@ -680,5 +818,68 @@ mod bv_decide_tests {
         let bad = parse_expr_str("(x & 1) == 0");
         let ExprKind::Binary { op, left, right } = &bad.kind else { panic!() };
         assert!(env.bv_decide_cmp(*op, left, right, None).is_none());
+    }
+
+    #[test]
+    fn r1_p0_3_narrowing_wrapping_cast_uses_target_width_in_shift() {
+        let mut env = L0Env::default();
+        env.set_int("x", AbsInt::from_interval(Interval { min: 128, max: 128 }));
+        env.int_kinds.insert("x".into(), ScalarKind::I64);
+
+        // Counterexample: for `x: I64 = 128`, `(x.wrapping_as(UInt8)) << 1` is 8-bit `0`, NOT `256`!
+        let bad = parse_expr_str("(x.wrapping_as(UInt8) << 1) == 256");
+        let ExprKind::Binary { op, left, right } = &bad.kind else { panic!() };
+        let res = env.bv_decide_cmp(*op, left, right, None);
+        assert!(
+            !matches!(res, Some((L0Result::Proved, _))),
+            "MUST NOT falsely prove 8-bit wrapping shift == 256, got: {:?}",
+            res
+        );
+
+        let good = parse_expr_str("(x.wrapping_as(UInt8) << 1) == 0");
+        let ExprKind::Binary { op, left, right } = &good.kind else { panic!() };
+        assert!(matches!(
+            env.bv_decide_cmp(*op, left, right, None),
+            Some((L0Result::Proved, _))
+        ));
+
+        // Out-of-range non-wrapping cast fails closed (`None`).
+        env.set_int("x", AbsInt::from_interval(Interval { min: 300, max: 300 }));
+        let trap_cast = parse_expr_str("(x.as(UInt8) << 1) == 88");
+        let ExprKind::Binary { op, left, right } = &trap_cast.kind else { panic!() };
+        assert!(env.bv_decide_cmp(*op, left, right, None).is_none());
+    }
+
+    #[test]
+    fn r1_p1_6_symbolic_mask_containment_never_fabricates_bv_bounds_cert() {
+        let mut env = L0Env::default();
+        env.set_int("x", AbsInt::from_interval(Interval { min: 0, max: 100 }));
+        env.set_int("m", AbsInt::from_interval(Interval { min: 0, max: 15 }));
+
+        // Symbolic `m` (`min != max`): pointwise `(x & m) <= m` is proved, but MUST NOT emit a
+        // mismatched `BvBoundsUnsat` cert proving only `(x & m) <= 15`!
+        let sym_goal = parse_expr_str("(x & m) <= m");
+        let ExprKind::Binary { op, left, right } = &sym_goal.kind else { panic!() };
+        let (res, cert) = env.bv_decide_cmp(*op, left, right, None).expect("proved");
+        assert_eq!(res, L0Result::Proved);
+        assert!(cert.is_none(), "symbolic mask must not attach BvBoundsUnsat cert");
+
+        // Constant mask `7`: emits exact `BvBoundsUnsat` over actual operands `x in [0, 100]` and `7 in [7, 7]`!
+        let const_goal = parse_expr_str("(x & 7) <= 7");
+        let ExprKind::Binary { op, left, right } = &const_goal.kind else { panic!() };
+        let (res, cert) = env.bv_decide_cmp(*op, left, right, None).expect("proved");
+        assert_eq!(res, L0Result::Proved);
+        let Some(KernelRule::BvBoundsUnsat {
+            a_lo,
+            a_hi,
+            b_lo,
+            b_hi,
+            out_hi,
+            ..
+        }) = cert
+        else {
+            panic!("expected BvBoundsUnsat for constant mask");
+        };
+        assert_eq!((a_lo, a_hi, b_lo, b_hi, out_hi), (0, 100, 7, 7, 7));
     }
 }

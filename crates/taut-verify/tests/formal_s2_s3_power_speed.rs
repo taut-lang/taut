@@ -330,3 +330,52 @@ pub pure fn add_nonneg(a Int, b Int) Int
     bundle_bytes[mid] ^= 0x01;
     assert!(decode_std_meta_bundle_verified(bundle_bytes, "aarch64-macos-64").is_err());
 }
+
+#[test]
+fn r1_codex_p0_soundness_negative_controls_must_all_be_rejected() {
+    // P0 #1: synthetic quotient name collision (`x_1_y / 2 != (x + y) / 2 + 1`, cex: x_1_y=2, x=0, y=0)
+    let p0_1 = r#"
+pub pure fn div_collision_bug(x_1_y Int, x Int, y Int) Bool
+    requires x_1_y >= 0 && x >= 0 && y >= 0
+    ensures result == true
+{
+    x_1_y / 2 != (x + y) / 2 + 1
+}
+"#;
+    let rep1 = check_program(&parse(p0_1).expect("parse p0_1"));
+    assert!(
+        !rep1.ok,
+        "P0 #1 regression: `x_1_y / 2 != (x + y) / 2 + 1` MUST be rejected!"
+    );
+
+    // P0 #2: EUF user function `add(a, b)` colliding with binary `a + b`
+    let p0_2 = r#"
+pub pure fn add(a Int, b Int) Int { 0 }
+
+pub pure fn euf_add_collision_bug(a Int, b Int) Bool
+    ensures result == true
+{
+    add(a, b) == a + b
+}
+"#;
+    let rep2 = check_program(&parse(p0_2).expect("parse p0_2"));
+    assert!(
+        !rep2.ok,
+        "P0 #2 regression: `add(a, b) == a + b` MUST be rejected!"
+    );
+
+    // P0 #3: narrowing cast width in exhaustive BV evaluation (`x = 128`, `x.wrapping_as(UInt8) << 1 == 256`)
+    let p0_3 = r#"
+pub pure fn narrow_shift_bug(x Int) Bool
+    requires x == 128
+    ensures result == true
+{
+    ((x.wrapping_as(UInt8) << 1).as(Int)) == 256
+}
+"#;
+    let rep3 = check_program(&parse(p0_3).expect("parse p0_3"));
+    assert!(
+        !rep3.ok,
+        "P0 #3 regression: `(x.wrapping_as(UInt8) << 1).as(Int) == 256` MUST be rejected!"
+    );
+}

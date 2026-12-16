@@ -642,7 +642,7 @@ impl L0Env {
                     | BinOp::Or,
                 ..
             } => Some((0, 1)),
-            ExprKind::Cast { expr: inner, ty, .. } => {
+            ExprKind::Cast { expr: inner, ty, mode } => {
                 let inner_mask = self.eval_bit_mask_inner(inner, self_var, depth + 1);
                 if let TypeExpr::Named { name, .. } = ty {
                     if let Some(sk) = ScalarKind::from_name(name) {
@@ -652,8 +652,8 @@ impl L0Env {
                                     if (im as i128) >= lo && (ip as i128) <= hi && hi <= i64::MAX as i128 {
                                         return Some((im, ip));
                                     }
-                                    // Unsigned narrowing cast truncates to low `w` bits.
-                                    if lo == 0 && hi <= i64::MAX as i128 {
+                                    // ONLY explicit wrapping casts truncate out-of-range values to low `w` bits.
+                                    if *mode == CastMode::Wrapping && lo == 0 && hi <= i64::MAX as i128 {
                                         let width_mask = hi as u64;
                                         return Some((im & width_mask, ip & width_mask));
                                     }

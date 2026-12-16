@@ -232,15 +232,13 @@ impl CheckerCtx {
                 match l0_res {
                     L0Result::Proved => {
                         let ob = format!("record({}) invariant `{}.{}`", var, rec.name, f.name);
-                        if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                        self.audit_l0_predicate_kernel(
                             &rewritten,
                             Some(&fkey),
                             env,
                             post_premises,
                             &ob,
-                        ) {
-                            self.record_farkas_audit(label, rule);
-                        }
+                        );
                         self.acc.proofs.push(ProofRecord {
                             obligation: ob,
                             tier: ProofTier::L0Fast,
@@ -370,15 +368,13 @@ impl CheckerCtx {
             let rewritten_wc = substitute_field_idents(wc, &rec.fields, var);
             if matches!(env.check_predicate(&rewritten_wc, Some(var)), L0Result::Proved) {
                 let ob = format!("mutate({}) record invariant `{}`", var, rec.name);
-                if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                self.audit_l0_predicate_kernel(
                     &rewritten_wc,
                     Some(var),
                     env,
                     post_premises,
                     &ob,
-                ) {
-                    self.record_farkas_audit(label, rule);
-                }
+                );
                 self.acc.proofs.push(ProofRecord {
                     obligation: ob,
                     tier: ProofTier::L0Fast,

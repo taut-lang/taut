@@ -926,15 +926,13 @@ impl CheckerCtx {
             match l0_res {
                 L0Result::Proved => {
                     let ob = format!("{} satisfies `{}`", context, name);
-                    if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                    self.audit_l0_predicate_kernel(
                         &l1_goal,
                         l1_subst.get("self").map(|s| s.as_str()),
                         env,
                         smt_premises,
                         &ob,
-                    ) {
-                        self.record_farkas_audit(label, rule);
-                    }
+                    );
                     self.acc.proofs.push(ProofRecord {
                         obligation: ob,
                         tier: ProofTier::L0Fast,
@@ -1046,15 +1044,13 @@ impl CheckerCtx {
         match check_env.check_predicate(pred, Some(&val_sym)) {
             L0Result::Proved => {
                 let ob = format!("{} satisfies `{}`", context, name);
-                if let Some((label, rule)) = self.try_audit_l0_predicate_kernel(
+                self.audit_l0_predicate_kernel(
                     pred,
                     Some(&val_sym),
                     &check_env,
                     smt_premises,
                     &ob,
-                ) {
-                    self.record_farkas_audit(label, rule);
-                }
+                );
                 self.acc.proofs.push(ProofRecord {
                     obligation: ob,
                     tier: ProofTier::L0Fast,

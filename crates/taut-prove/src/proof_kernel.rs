@@ -710,7 +710,30 @@ pub fn build_kernel_proof_bundle_with_witnesses(
 
     let mut witness_counts: std::collections::BTreeMap<String, usize> =
         std::collections::BTreeMap::new();
-    for (obligation, rule) in witnesses {
+    let mut wi = 0usize;
+    while wi < witnesses.len() {
+        let (obligation, rule) = &witnesses[wi];
+        // Pair bidirectional equality Farkas witnesses `(ob [<=], r1)` + `(ob [>=], r2)` into
+        // ONE multi-step `KernelProofCert { obligation: ob, steps: [r1, r2] }` so offline replay
+        // verifies BOTH `lhs <= rhs` and `rhs <= lhs` for the equality obligation!
+        if let Some(base_ob) = obligation.strip_suffix(" [<=]")
+            && wi + 1 < witnesses.len()
+            && let Some(base_ob2) = witnesses[wi + 1].0.strip_suffix(" [>=]")
+            && base_ob == base_ob2
+            && verify_kernel_rule(rule, None).is_ok()
+            && verify_kernel_rule(&witnesses[wi + 1].1, None).is_ok()
+        {
+            *witness_counts.entry(base_ob.to_string()).or_insert(0) += 1;
+            certs.push(KernelProofCert::new(
+                next_id,
+                base_ob.to_string(),
+                "L0-FarkasKernel".into(),
+                vec![rule.clone(), witnesses[wi + 1].1.clone()],
+            ));
+            next_id += 1;
+            wi += 2;
+            continue;
+        }
         if verify_kernel_rule(rule, None).is_ok() {
             let tier_label = match rule {
                 KernelRule::FarkasUnsat { .. } => "L0-FarkasKernel",
@@ -743,6 +766,7 @@ pub fn build_kernel_proof_bundle_with_witnesses(
             ));
             next_id += 1;
         }
+        wi += 1;
     }
     let total_l0_witnesses = certs.len();
     let mut primary_l0_matched = 0usize;

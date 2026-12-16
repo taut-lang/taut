@@ -94,23 +94,16 @@ fn reduce_fm_row_by_prov_gcd(row: &mut FmRow) {
     }
 }
 
+/// Strictly injective, unforgeable canonical synthetic variable name for `floor(a_lin / d)`.
+/// Uses the `$div:` prefix (cannot appear in any user Taut identifier) and exact length-prefixed
+/// raw keys so e.g. `x_1_y / 2` (`$div:2:c=0;5:x_1_y=1`) and `(x + y) / 2`
+/// (`$div:2:c=0;1:x=1;1:y=1`) can NEVER collide.
 fn canonical_div_var_name(a_lin: &BTreeMap<String, i128>, d: i128) -> String {
-    let mut s = format!("__div{}_", d);
+    let c0 = a_lin.get("").copied().unwrap_or(0);
+    let mut s = format!("$div:{}:c={}", d, c0);
     for (k, &v) in a_lin {
-        if k.is_empty() {
-            s.push_str(&format!("_c{}", v));
-        } else {
-            let clean: String = k
-                .chars()
-                .map(|ch| {
-                    if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
-                        ch
-                    } else {
-                        '_'
-                    }
-                })
-                .collect();
-            s.push_str(&format!("_{}_{}", v, clean));
+        if !k.is_empty() && v != 0 {
+            s.push_str(&format!(";{}:{}={}", k.len(), k, v));
         }
     }
     s
@@ -429,7 +422,7 @@ impl L0Env {
         if var_count == 0 {
             return;
         }
-        let has_synth = !extra.is_empty() || diff.keys().any(|k| k.starts_with("__div"));
+        let has_synth = !extra.is_empty() || diff.keys().any(|k| k.starts_with("$div:"));
         if has_synth {
             let mut tmp = L0Env::default();
             for ineq in extra {
@@ -465,9 +458,9 @@ impl L0Env {
                 }
                 _ => {}
             }
-            tmp.eliminate_linear_ineqs_where(|k| k.starts_with("__div"));
+            tmp.eliminate_linear_ineqs_where(|k| k.starts_with("$div:"));
             for row in tmp.linear_ineqs {
-                if !row.keys().any(|k| k.starts_with("__div")) {
+                if !row.keys().any(|k| k.starts_with("$div:")) {
                     self.record_linear_ineq(row);
                 }
             }
@@ -657,14 +650,27 @@ impl L0Env {
         if !(2..=1_000_000).contains(&d) || self.get_int(var).interval.min < 0 {
             return Vec::new();
         }
-        const PREV: &str = "__l0_prev_div__";
+        let prev = {
+            let mut idx = 0usize;
+            loop {
+                let cand = format!("$prev_div_{}", idx);
+                let used = self.linear_ineqs.iter().any(|r| r.contains_key(&cand))
+                    || self.diffs.keys().any(|(a, b)| a == &cand || b == &cand)
+                    || self.linear_eqs.iter().any(|(_, r)| r.contains_key(&cand));
+                if !used {
+                    break cand;
+                }
+                idx += 1;
+            }
+        };
+        let prev_ref = prev.as_str();
         let mut tmp = L0Env::default();
-        // Copy inequalities mentioning `var` (renaming `var -> PREV`).
+        // Copy inequalities mentioning `var` (renaming `var -> prev_ref`).
         for row in &self.linear_ineqs {
             if row.contains_key(var) {
                 let mut nr = BTreeMap::new();
                 for (k, &v) in row {
-                    nr.insert(if k == var { PREV.to_string() } else { k.clone() }, v);
+                    nr.insert(if k == var { prev_ref.to_string() } else { k.clone() }, v);
                 }
                 tmp.record_linear_ineq(nr);
             }
@@ -673,8 +679,8 @@ impl L0Env {
         for ((a, b), &w) in &self.diffs {
             if a == var || b == var {
                 let mut nr = BTreeMap::new();
-                let na = if a == var { PREV.to_string() } else { a.clone() };
-                let nb = if b == var { PREV.to_string() } else { b.clone() };
+                let na = if a == var { prev_ref.to_string() } else { a.clone() };
+                let nb = if b == var { prev_ref.to_string() } else { b.clone() };
                 if na != nb && let Some(nw) = w.checked_neg() {
                     nr.insert(na, 1);
                     nr.insert(nb, -1);
@@ -692,7 +698,7 @@ impl L0Env {
                 let mut neg = BTreeMap::new();
                 let mut ok = true;
                 for (k, &v) in row {
-                    let nk = if k == var { PREV.to_string() } else { k.clone() };
+                    let nk = if k == var { prev_ref.to_string() } else { k.clone() };
                     pos.insert(nk.clone(), v);
                     if let Some(nv) = v.checked_neg() {
                         neg.insert(nk, nv);
@@ -707,14 +713,14 @@ impl L0Env {
                 }
             }
         }
-        // Add `d * var - PREV <= 0` and `PREV - d * var - (d - 1) <= 0`.
+        // Add `d * var - prev <= 0` and `prev - d * var - (d - 1) <= 0`.
         let mut lo_row = BTreeMap::new();
         lo_row.insert(var.to_string(), d);
-        lo_row.insert(PREV.to_string(), -1);
+        lo_row.insert(prev_ref.to_string(), -1);
         tmp.record_linear_ineq(lo_row);
 
         let mut hi_row = BTreeMap::new();
-        hi_row.insert(PREV.to_string(), 1);
+        hi_row.insert(prev_ref.to_string(), 1);
         hi_row.insert(var.to_string(), -d);
         hi_row.insert(String::new(), -(d - 1));
         tmp.record_linear_ineq(hi_row);
@@ -723,12 +729,12 @@ impl L0Env {
         if self.get_int(var).interval.min >= 1 {
             let mut dec_row = BTreeMap::new();
             dec_row.insert(var.to_string(), 1);
-            dec_row.insert(PREV.to_string(), -1);
+            dec_row.insert(prev_ref.to_string(), -1);
             dec_row.insert(String::new(), 1);
             tmp.record_linear_ineq(dec_row);
         }
 
-        tmp.eliminate_linear_ineq_exact_var(PREV);
+        tmp.eliminate_linear_ineq_exact_var(prev_ref);
         tmp.linear_ineqs
     }
 
@@ -754,16 +760,16 @@ impl L0Env {
                 {
                     return Some(k);
                 }
-                if is_valid_euf_ident(field) {
+                if is_valid_euf_ident(field) && !field.contains('.') && !field.contains('-') {
                     let t = self.expr_to_euf_term_str(target, self_var, depth + 1)?;
-                    return Some(format!("field_{}({})", field, t));
+                    return Some(format!("fld.{}({})", field, t));
                 }
                 None
             }
             ExprKind::Index { target, index } => {
                 let t = self.expr_to_euf_term_str(target, self_var, depth + 1)?;
                 let i = self.expr_to_euf_term_str(index, self_var, depth + 1)?;
-                Some(format!("select({}, {})", t, i))
+                Some(format!("op.select({}, {})", t, i))
             }
             ExprKind::Call { callee, args } => {
                 if let Some(k) = expr_var_name(expr, self_var)
@@ -773,13 +779,18 @@ impl L0Env {
                 }
                 if let ExprKind::Ident(fname) = &callee.kind
                     && is_valid_euf_ident(fname)
+                    && !fname.contains('.')
+                    && !fname.contains('-')
                     && args.len() <= 6
                 {
                     let mut parts = Vec::with_capacity(args.len());
                     for a in args {
                         parts.push(self.expr_to_euf_term_str(&a.value, self_var, depth + 1)?);
                     }
-                    return Some(format!("{}({})", fname, parts.join(", ")));
+                    // Strictly separate user function symbols (`fn.<name>`) from arithmetic
+                    // operators (`op.add`, `op.mul`, ...) so e.g. `fn add(a, b)` can NEVER collide
+                    // with `a + b`.
+                    return Some(format!("fn.{}({})", fname, parts.join(", ")));
                 }
                 None
             }
@@ -791,15 +802,15 @@ impl L0Env {
                 match op {
                     BinOp::Add => {
                         let (a, b) = if lt <= rt { (lt, rt) } else { (rt, lt) };
-                        Some(format!("add({}, {})", a, b))
+                        Some(format!("op.add({}, {})", a, b))
                     }
                     BinOp::Mul => {
                         let (a, b) = if lt <= rt { (lt, rt) } else { (rt, lt) };
-                        Some(format!("mul({}, {})", a, b))
+                        Some(format!("op.mul({}, {})", a, b))
                     }
-                    BinOp::Sub => Some(format!("sub({}, {})", lt, rt)),
-                    BinOp::Div => Some(format!("div({}, {})", lt, rt)),
-                    BinOp::Mod => Some(format!("mod({}, {})", lt, rt)),
+                    BinOp::Sub => Some(format!("op.sub({}, {})", lt, rt)),
+                    BinOp::Div => Some(format!("op.div({}, {})", lt, rt)),
+                    BinOp::Mod => Some(format!("op.mod({}, {})", lt, rt)),
                     _ => None,
                 }
             }
@@ -834,11 +845,11 @@ impl L0Env {
         });
     }
 
-    /// Invalidates ONLY `select(<arr>, ...)` EUF terms when an array element `arr[idx] = val`
-    /// is written, preserving length facts like `__len__arr == mul(cols, rows)`.
+    /// Invalidates ONLY `op.select(<arr>, ...)` EUF terms when an array element `arr[idx] = val`
+    /// is written, preserving length facts like `__len__arr == op.mul(cols, rows)`.
     pub fn invalidate_euf_array_selects(&mut self, arr_path: &str) {
-        let prefix = format!("select({},", arr_path);
-        let prefix_sp = format!("select({} ,", arr_path);
+        let prefix = format!("op.select({},", arr_path);
+        let prefix_sp = format!("op.select({} ,", arr_path);
         self.euf_eqs.retain(|(l, r)| {
             !l.contains(&prefix)
                 && !r.contains(&prefix)
@@ -1483,13 +1494,18 @@ impl L0Env {
 
     /// In-process `grind` rational Farkas prover for integer comparison `left <op> right`.
     /// Returns a genuinely verified `KernelRule::FarkasUnsat` certificate on success.
-    pub fn grind_prove_cmp_farkas(
+    /// In-process bounded Fourier-Motzkin + Farkas solver returning ALL verified `KernelRule::FarkasUnsat`
+    /// certificates required to establish `left <op> right`:
+    /// - Single-direction comparisons (`<=`, `<`, `>=`, `>`, `!=`) return 1 `FarkasUnsat` certificate;
+    /// - Equality (`==`) returns BOTH `[lhs <= rhs, rhs <= lhs]` `FarkasUnsat` certificates so
+    ///   independent replay establishes the full equality without dropping either direction.
+    pub fn grind_prove_cmp_farkas_all(
         &self,
         op: BinOp,
         left: &Expr,
         right: &Expr,
         self_var: Option<&str>,
-    ) -> Option<KernelRule> {
+    ) -> Option<Vec<KernelRule>> {
         if self.expr_is_float(left, self_var) || self.expr_is_float(right, self_var) {
             return None;
         }
@@ -1498,43 +1514,61 @@ impl L0Env {
         let rf = self.extract_linear_form_with_divs(right, self_var, &mut extra)?;
         let diff = Self::sub_linear_forms(&lf, &rf)?;
         match op {
-            BinOp::Le => self.prove_linear_le_farkas(&diff, &extra),
+            BinOp::Le => self.prove_linear_le_farkas(&diff, &extra).map(|r| vec![r]),
             BinOp::Lt => {
                 let mut d = diff;
                 let nc = d.get("").copied().unwrap_or(0).checked_add(1)?;
                 d.insert(String::new(), nc);
-                self.prove_linear_le_farkas(&d, &extra)
+                self.prove_linear_le_farkas(&d, &extra).map(|r| vec![r])
             }
             BinOp::Ge => {
                 let neg = Self::sub_linear_forms(&rf, &lf)?;
-                self.prove_linear_le_farkas(&neg, &extra)
+                self.prove_linear_le_farkas(&neg, &extra).map(|r| vec![r])
             }
             BinOp::Gt => {
                 let mut neg = Self::sub_linear_forms(&rf, &lf)?;
                 let nc = neg.get("").copied().unwrap_or(0).checked_add(1)?;
                 neg.insert(String::new(), nc);
-                self.prove_linear_le_farkas(&neg, &extra)
+                self.prove_linear_le_farkas(&neg, &extra).map(|r| vec![r])
             }
             BinOp::Eq => {
                 let r1 = self.prove_linear_le_farkas(&diff, &extra)?;
                 let neg = Self::sub_linear_forms(&rf, &lf)?;
-                let _r2 = self.prove_linear_le_farkas(&neg, &extra)?;
-                Some(r1)
+                let r2 = self.prove_linear_le_farkas(&neg, &extra)?;
+                Some(vec![r1, r2])
             }
             BinOp::Ne => {
                 let mut d_lt = diff.clone();
                 if let Some(nc) = d_lt.get("").copied().unwrap_or(0).checked_add(1) {
                     d_lt.insert(String::new(), nc);
                     if let Some(r) = self.prove_linear_le_farkas(&d_lt, &extra) {
-                        return Some(r);
+                        return Some(vec![r]);
                     }
                 }
                 let mut d_gt = Self::sub_linear_forms(&rf, &lf)?;
                 let nc = d_gt.get("").copied().unwrap_or(0).checked_add(1)?;
                 d_gt.insert(String::new(), nc);
-                self.prove_linear_le_farkas(&d_gt, &extra)
+                self.prove_linear_le_farkas(&d_gt, &extra).map(|r| vec![r])
             }
             _ => None,
+        }
+    }
+
+    /// Single-certificate wrapper over `grind_prove_cmp_farkas_all`.
+    /// Returns `Some(rule)` ONLY when a single `FarkasUnsat` step suffices (never drops the
+    /// second half of a `BinOp::Eq` proof).
+    pub fn grind_prove_cmp_farkas(
+        &self,
+        op: BinOp,
+        left: &Expr,
+        right: &Expr,
+        self_var: Option<&str>,
+    ) -> Option<KernelRule> {
+        let mut rules = self.grind_prove_cmp_farkas_all(op, left, right, self_var)?;
+        if rules.len() == 1 {
+            rules.pop()
+        } else {
+            None
         }
     }
 
@@ -1691,7 +1725,7 @@ mod grind_tests {
     #[test]
     fn euf_proves_congruence_and_commutativity() {
         let mut env = L0Env::default();
-        env.record_euf_eq("__len__a".into(), "mul(cols, rows)".into());
+        env.record_euf_eq("__len__a".into(), "op.mul(cols, rows)".into());
         let goal = parse_expr_str("len(a) == rows * cols");
         let ExprKind::Binary { op, left, right } = &goal.kind else {
             panic!("expected cmp");
@@ -1701,5 +1735,99 @@ mod grind_tests {
             .grind_prove_euf_eq(left, right, None)
             .expect("expected verified EufUnsat cert");
         assert!(verify_kernel_rule(&cert, None).is_ok());
+    }
+
+    #[test]
+    fn r1_p0_1_div_synth_name_is_injective_and_rejects_x_1_y_collision() {
+        let mut env = L0Env::default();
+        env.set_int("x_1_y", AbsInt::from_interval(Interval { min: 0, max: 1000 }));
+        env.set_int("x", AbsInt::from_interval(Interval { min: 0, max: 1000 }));
+        env.set_int("y", AbsInt::from_interval(Interval { min: 0, max: 1000 }));
+        // Counterexample: x_1_y = 2, x = 0, y = 0 => 2/2 = 1 == (0+0)/2 + 1.
+        let bad = parse_expr_str("x_1_y / 2 != (x + y) / 2 + 1");
+        let ExprKind::Binary { op, left, right } = &bad.kind else {
+            panic!("expected cmp");
+        };
+        assert!(!env.grind_prove_cmp_cutsat(*op, left, right, None));
+        assert!(env.grind_prove_cmp_farkas_all(*op, left, right, None).is_none());
+    }
+
+    #[test]
+    fn r1_p0_2_euf_separates_user_fn_add_from_binary_plus() {
+        let env = L0Env::default();
+        let bad = parse_expr_str("add(a, b) == a + b");
+        let ExprKind::Binary { op, left, right } = &bad.kind else {
+            panic!("expected cmp");
+        };
+        assert_eq!(*op, BinOp::Eq);
+        assert_eq!(
+            env.expr_to_euf_term_str(left, None, 0).as_deref(),
+            Some("fn.add(a, b)")
+        );
+        assert_eq!(
+            env.expr_to_euf_term_str(right, None, 0).as_deref(),
+            Some("op.add(a, b)")
+        );
+        assert!(env.grind_prove_euf_eq(left, right, None).is_none());
+    }
+
+    #[test]
+    fn r1_p1_4_div_self_fresh_prev_avoids_existing_synth_var() {
+        let mut env = L0Env::default();
+        env.set_int("v", AbsInt::from_interval(Interval { min: 1, max: 100 }));
+        env.set_int("k", AbsInt::from_interval(Interval { min: 0, max: 100 }));
+        // Inject pre-existing `$prev_div_0` and `__l0_prev_div__` rows that must NOT collide.
+        let mut collide_row = BTreeMap::new();
+        collide_row.insert("v".into(), 1);
+        collide_row.insert("$prev_div_0".into(), 1);
+        collide_row.insert("__l0_prev_div__".into(), -1);
+        env.record_linear_ineq(collide_row);
+
+        let post = env.compute_div_self_linear_ineqs("v", 2);
+        // Every post row must be free of `$prev_div_1` (the fresh temp) while NOT collapsing
+        // `$prev_div_0` into `v`!
+        assert!(post.iter().all(|r| !r.contains_key("$prev_div_1")));
+        // Pre-existing constraint `v + $prev_div_0 - __l0_prev_div__ <= 0` combined with
+        // `2 * v_new <= v` yields `2 * v_new + $prev_div_0 - __l0_prev_div__ <= 0` (preserving both)!
+        assert!(post.iter().any(|r| {
+            r.get("v") == Some(&2)
+                && r.get("$prev_div_0") == Some(&1)
+                && r.get("__l0_prev_div__") == Some(&-1)
+        }));
+    }
+
+    #[test]
+    fn r1_p1_5_equality_farkas_emits_both_directions_and_merges_two_step_cert() {
+        let mut env = L0Env::default();
+        env.set_int("a", AbsInt::from_interval(Interval { min: 0, max: 100 }));
+        env.set_int("b", AbsInt::from_interval(Interval { min: 0, max: 100 }));
+        env.assume_expr(&parse_expr_str("a <= b"), None);
+        env.assume_expr(&parse_expr_str("b <= a"), None);
+
+        let eq = parse_expr_str("a == b");
+        let ExprKind::Binary { op, left, right } = &eq.kind else {
+            panic!("expected cmp");
+        };
+        // Single-rule wrapper refuses to drop the second half of `==`.
+        assert!(env.grind_prove_cmp_farkas(*op, left, right, None).is_none());
+        // Full prover emits BOTH `lhs <= rhs` and `rhs <= lhs` FarkasUnsat proofs!
+        let rules = env
+            .grind_prove_cmp_farkas_all(*op, left, right, None)
+            .expect("both Farkas directions");
+        assert_eq!(rules.len(), 2);
+        assert!(verify_kernel_rule(&rules[0], None).is_ok());
+        assert!(verify_kernel_rule(&rules[1], None).is_ok());
+
+        // Bundle builder merges `(ob [<=], r1)` + `(ob [>=], r2)` into ONE 2-step cert!
+        let witnesses = vec![
+            ("eq_goal [<=]".to_string(), rules[0].clone()),
+            ("eq_goal [>=]".to_string(), rules[1].clone()),
+        ];
+        let bundle =
+            crate::proof_kernel::build_kernel_proof_bundle_with_witnesses(&[], &[], &witnesses);
+        assert_eq!(bundle.certificates.len(), 1);
+        assert_eq!(bundle.certificates[0].obligation, "eq_goal");
+        assert_eq!(bundle.certificates[0].steps.len(), 2);
+        assert!(crate::proof_kernel::verify_kernel_cert(&bundle.certificates[0], None).is_ok());
     }
 }
