@@ -230,7 +230,18 @@ impl Parser {
             } else if self.eat(TokKind.LBrace) {
                 self.skip_newlines()
                 while !self.at(TokKind.RBrace) && !self.at_eof() {
-                    let fnm = match self.expect_ident() {
+                    if self.eat(TokKind.Comma) || self.eat(TokKind.Semi) || self.eat(TokKind.Newline) {
+                        continue
+                    }
+                    let fattrs = match self.parse_attrs() {
+                        Ok(a) => a
+                        Err(e) => { return Err(e) }
+                    }
+                    let fvis = match self.parse_visibility() {
+                        Ok(v) => v
+                        Err(e) => { return Err(e) }
+                    }
+                    let fnm = match self.expect_word_segment() {
                         Ok(t) => t
                         Err(e) => { return Err(e) }
                     }
@@ -238,16 +249,37 @@ impl Parser {
                         Ok(t) => t
                         Err(e) => { return Err(e) }
                     }
+                    var has_pred = false
+                    var fpred = ExprId.none()
+                    if self.eat(TokKind.KwWhere) {
+                        has_pred = true
+                        let prev_nsl = self.no_struct_lit
+                        self.no_struct_lit = true
+                        let pr = self.parse_expr()
+                        self.no_struct_lit = prev_nsl
+                        match pr {
+                            Ok(e) => { fpred = e }
+                            Err(e) => { return Err(e) }
+                        }
+                    }
+                    var fdef = ExprId.none()
+                    if self.eat(TokKind.Eq) {
+                        self.skip_newlines()
+                        match self.parse_expr() {
+                            Ok(e) => { fdef = e }
+                            Err(e) => { return Err(e) }
+                        }
+                    }
                     vfields.push(FieldNode {
-                            attrs = []
-                            vis = VisKind.VisPub
+                            attrs = fattrs
+                            vis = fvis
                             is_ghost = false
                             name = fnm.text
                             ty = fty
                             bit_w = 0
-                            has_pred = false
-                            pred = ExprId.none()
-                            def_expr = ExprId.none()
+                            has_pred = has_pred
+                            pred = fpred
+                            def_expr = fdef
                             span = fnm.span
                     })
                     discard self.eat(TokKind.Comma)
@@ -262,6 +294,18 @@ impl Parser {
                 self.skip_newlines()
                 match self.parse_expr() {
                     Ok(e) => { discr = e }
+                    Err(e) => { return Err(e) }
+                }
+            }
+            while self.peek_non_nl().is_kind(TokKind.KwWhere) {
+                self.skip_newlines()
+                discard self.bump()
+                let prev_nsl = self.no_struct_lit
+                self.no_struct_lit = true
+                let pred_res = self.parse_expr()
+                self.no_struct_lit = prev_nsl
+                match pred_res {
+                    Ok(e) => { clauses.push(e) }
                     Err(e) => { return Err(e) }
                 }
             }

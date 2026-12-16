@@ -424,7 +424,8 @@ impl<'a> Parser<'a> {
                     | TokenKind::Str(_)
                     | TokenKind::True
                     | TokenKind::False
-                    | TokenKind::Minus => true,
+                    | TokenKind::Minus
+                    | TokenKind::Dot => true,
                     TokenKind::Ident(s) => {
                         let is_upper = s.chars().next().is_some_and(|c| c.is_ascii_uppercase());
                         let next_kind = &self.peek_ahead_non_nl(1).kind;
@@ -1218,7 +1219,7 @@ impl<'a> Parser<'a> {
                 break self.expect(TokenKind::RBrace)?.span;
             }
             let (fname, fspan) = self.expect_ident()?;
-            let subpat = if self.eat(&TokenKind::Eq) {
+            let subpat = if self.eat(&TokenKind::Eq) || self.eat(&TokenKind::Colon) {
                 self.parse_pattern()?
             } else {
                 Pattern::Ident(fname.clone(), fspan)

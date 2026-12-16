@@ -1248,18 +1248,19 @@ impl<'a> Parser<'a> {
             }
             let f_attrs = self.parse_attrs()?;
             self.skip_newlines();
-            fields.push(self.parse_field_ext(f_attrs, true)?);
+            fields.push(self.parse_field_ext(f_attrs, true, true)?);
             self.eat_sep();
         }
     }
 
     pub(super) fn parse_field(&mut self, attrs: Vec<Attr>) -> Result<FieldDecl, ParseError> {
-        self.parse_field_ext(attrs, false)
+        self.parse_field_ext(attrs, false, false)
     }
 
     pub(super) fn parse_field_ext(
         &mut self,
         attrs: Vec<Attr>,
+        allow_pub: bool,
         allow_ghost: bool,
     ) -> Result<FieldDecl, ParseError> {
         if let Some(ga) = attrs.iter().find(|a| a.name == "ghost") {
@@ -1268,7 +1269,7 @@ impl<'a> Parser<'a> {
                 span: ga.span,
             });
         }
-        let pub_start = if allow_ghost && self.peek().kind == TokenKind::Pub {
+        let pub_start = if allow_pub && self.peek().kind == TokenKind::Pub {
             Some(self.bump().span)
         } else {
             None
@@ -1392,7 +1393,9 @@ impl<'a> Parser<'a> {
             }
             let (vname, vstart) = self.expect_ident()?;
             let mut fields = Vec::new();
+            let mut has_named_fields = false;
             if self.peek().kind == TokenKind::LBrace {
+                has_named_fields = true;
                 self.bump();
                 loop {
                     self.skip_newlines();
@@ -1400,7 +1403,9 @@ impl<'a> Parser<'a> {
                         self.bump();
                         break;
                     }
-                    fields.push(self.parse_field(Vec::new())?);
+                    let f_attrs = self.parse_attrs()?;
+                    self.skip_newlines();
+                    fields.push(self.parse_field_ext(f_attrs, true, false)?);
                     self.eat_sep();
                 }
             } else if self.peek().kind == TokenKind::LParen {
@@ -1462,12 +1467,26 @@ impl<'a> Parser<'a> {
                     }
                 }
             }
-            let predicate = if self.peek_non_nl().kind == TokenKind::Where {
+            let mut predicate: Option<Expr> = None;
+            while self.peek_non_nl().kind == TokenKind::Where {
                 self.eat(&TokenKind::Where);
-                Some(self.parse_expr()?)
-            } else {
-                None
-            };
+                let w = self.parse_expr()?;
+                predicate = Some(match predicate {
+                    None => w,
+                    Some(prev) => {
+                        let span = prev.span.merge(w.span);
+                        Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::And,
+                                left: Box::new(prev),
+                                right: Box::new(w),
+                            },
+                            span,
+                            id: Default::default(),
+                        }
+                    }
+                });
+            }
             let vend = predicate
                 .as_ref()
                 .map(|e| e.span)
@@ -1476,6 +1495,7 @@ impl<'a> Parser<'a> {
             variants.push(VariantDecl {
                 name: vname,
                 fields,
+                has_named_fields,
                 predicate,
                 discriminant,
                 span: vstart.merge(vend),

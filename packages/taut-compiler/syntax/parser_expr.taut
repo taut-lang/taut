@@ -217,13 +217,96 @@ impl Parser {
             Err(e) => { return Err(e) }
         }
         while !self.at_eof() {
-            // Fluent multiline chaining: `\n .method(...)`
-            if self.at(TokKind.Newline) && self.peek_non_nl().is_kind(TokKind.Dot) {
-                self.skip_newlines()
+            // Fluent multiline chaining: `\n .method(...)` (NEVER `.PascalCase` enum variant!)
+            // Also allows multiline `\n ?.field` / `\n ?[idx]`.
+            if self.at(TokKind.Newline) {
+                let nxt = self.peek_non_nl()
+                if nxt.is_kind(TokKind.Dot) {
+                    let after_dot = self.peek_ahead_non_nl(1)
+                    if !(after_dot.is_kind(TokKind.Ident) && is_upper_ident(after_dot.text)) {
+                        self.skip_newlines()
+                    }
+                } else if nxt.is_kind(TokKind.Question) {
+                    let after_q = self.peek_ahead_non_nl(1)
+                    if after_q.span.start.raw() == nxt.span.end.raw()
+                        && (after_q.is_kind(TokKind.Dot) || after_q.is_kind(TokKind.LBracket)) {
+                        self.skip_newlines()
+                    }
+                }
             }
-            // 1. Try operator `?`
+            // 1. Optional chaining (`?.field`, `?.method(...)`, `?[idx]`) or Try operator `?`
             if self.at(TokKind.Question) {
                 let q = self.bump()
+                let nxt_q = self.peek()
+                if nxt_q.span.start.raw() == q.span.end.raw() && nxt_q.is_kind(TokKind.Dot) {
+                    discard self.bump()
+                    if self.at(TokKind.IntLit) {
+                        let idx_tok = self.bump()
+                        let nid = self.arena.alloc_node_id()
+                        var node = ExprNode.make(nid, ExprKind.ExTupleIdx, idx_tok.text, q.span.merge(idx_tok.span))
+                        node.lhs = expr_id
+                        node.flag = true
+                        expr_id = self.arena.alloc_expr(node)
+                        continue
+                    }
+                    let field_tok = match self.expect_word_segment() {
+                        Ok(t) => t
+                        Err(e) => { return Err(e) }
+                    }
+                    if self.at(TokKind.LBracket) {
+                        let generic_ok = self.try_consume_generic_args_for_postfix(is_upper_ident(field_tok.text))
+                        if generic_ok && self.at(TokKind.LParen) {
+                            let args = match self.parse_call_args() {
+                                Ok(a) => a
+                                Err(e) => { return Err(e) }
+                            }
+                            let nid = self.arena.alloc_node_id()
+                            var node = ExprNode.make(nid, ExprKind.ExMethodCall, field_tok.text, q.span.merge(field_tok.span))
+                            node.lhs = expr_id
+                            node.args = args
+                            node.flag = true
+                            expr_id = self.arena.alloc_expr(node)
+                            continue
+                        }
+                    }
+                    if self.at(TokKind.LParen) {
+                        let args = match self.parse_call_args() {
+                            Ok(a) => a
+                            Err(e) => { return Err(e) }
+                        }
+                        let nid = self.arena.alloc_node_id()
+                        var node = ExprNode.make(nid, ExprKind.ExMethodCall, field_tok.text, q.span.merge(field_tok.span))
+                        node.lhs = expr_id
+                        node.args = args
+                        node.flag = true
+                        expr_id = self.arena.alloc_expr(node)
+                        continue
+                    }
+                    let nid = self.arena.alloc_node_id()
+                    var node = ExprNode.make(nid, ExprKind.ExField, field_tok.text, q.span.merge(field_tok.span))
+                    node.lhs = expr_id
+                    node.flag = true
+                    expr_id = self.arena.alloc_expr(node)
+                    continue
+                }
+                if nxt_q.span.start.raw() == q.span.end.raw() && nxt_q.is_kind(TokKind.LBracket) {
+                    let idx_expr = match self.parse_index_or_slice(expr_id) {
+                        Ok(e) => e
+                        Err(e) => { return Err(e) }
+                    }
+                    let eidx = idx_expr.raw() - 1
+                    if eidx >= 0 && eidx < len(self.arena.exprs) {
+                        var en = self.arena.exprs[eidx]
+                        if en.kind.tag() == ExprKind.ExIndex.tag() {
+                            en.flag = true
+                        } else {
+                            en.text = "?" ++ en.text
+                        }
+                        self.arena.exprs[eidx] = en
+                    }
+                    expr_id = idx_expr
+                    continue
+                }
                 let nid = self.arena.alloc_node_id()
                 var node = ExprNode.make(nid, ExprKind.ExTry, "?", q.span)
                 node.lhs = expr_id

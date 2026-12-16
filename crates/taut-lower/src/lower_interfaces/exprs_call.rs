@@ -269,6 +269,20 @@ impl LowerCtx {
                     }
                     // 2. Direct function call OR indirect closure variable call!
                     ExprKind::Ident(fname) => {
+                        if fname == "__opt_chain_wrap" {
+                            return self.lower_opt_chain_wrap(expr_id, args, var_types, ret_ty, sp);
+                        }
+                        if fname.starts_with('.') {
+                            return self.lower_dot_variant_call(
+                                expr_id,
+                                fname,
+                                args,
+                                var_types,
+                                ret_ty,
+                                expected_ty,
+                                sp,
+                            );
+                        }
                         if fname == "len"
                             && args.len() == 1
                             && !var_types.contains_key(fname)
@@ -604,6 +618,25 @@ impl LowerCtx {
                         } else {
                             let expected_ptys: Vec<TypeExpr> = if let Some(ef) = self.extern_fns.get(fname) {
                                 ef.params.iter().map(|p| p.ty.clone()).collect()
+                            } else if fname == "Some" && args.len() == 1 {
+                                match expected_ty.map(|t| self.resolve_alias(t)) {
+                                    Some(TypeExpr::Named { name, args: ea, .. })
+                                        if name == "Option" && !ea.is_empty() =>
+                                    {
+                                        vec![ea[0].clone()]
+                                    }
+                                    _ => Vec::new(),
+                                }
+                            } else if (fname == "Ok" || fname == "Err") && args.len() == 1 {
+                                match expected_ty.map(|t| self.resolve_alias(t)) {
+                                    Some(TypeExpr::Named { name, args: ea, .. }) if name == "Result" => {
+                                        let idx = if fname == "Ok" { 0 } else { 1 };
+                                        ea.get(idx).cloned().into_iter().collect()
+                                    }
+                                    _ => Vec::new(),
+                                }
+                            } else if let Some((_, ptys)) = self.enum_variants.get(fname) {
+                                ptys.clone()
                             } else if fname == "simd_f32x4_new" {
                                 vec![named_ty("Float32"); 4]
                             } else if fname == "simd_f32x4_splat" || fname == "f32_to_text" {
@@ -758,12 +791,32 @@ impl LowerCtx {
                                      id: Default::default() };
                                 }
                             }
-                            if self.enum_variants.contains_key(&format!("{}.{}", ename, field)) {
+                            if let Some((en, ptys)) =
+                                self.enum_variants.get(&format!("{}.{}", ename, field)).cloned()
+                            {
+                                let mut subst = BTreeMap::new();
+                                if let (Some(ge), Some(exp)) = (self.generic_enums.get(&en), expected_ty)
+                                    && let TypeExpr::Named { args: ea, .. } = self.resolve_alias(exp)
+                                {
+                                    for (tp, ta) in ge.type_params.iter().zip(ea.iter()) {
+                                        subst.insert(tp.clone(), ta.clone());
+                                    }
+                                }
                                 let lowered_args: Vec<CallArg> = args
                                     .iter()
-                                    .map(|a| CallArg {
-                                        name: a.name.clone(),
-                                        value: self.lower_expr(&a.value, var_types, ret_ty, None),
+                                    .enumerate()
+                                    .map(|(i, a)| {
+                                        let pty = ptys.get(i).map(|t| {
+                                            if subst.is_empty() {
+                                                t.clone()
+                                            } else {
+                                                subst_type(t, &subst)
+                                            }
+                                        });
+                                        CallArg {
+                                            name: a.name.clone(),
+                                            value: self.lower_expr(&a.value, var_types, ret_ty, pty.as_ref()),
+                                        }
                                     })
                                     .collect();
                                 return Expr {

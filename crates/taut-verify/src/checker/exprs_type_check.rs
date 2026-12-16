@@ -1197,9 +1197,19 @@ impl CheckerCtx {
                     } else {
                         subst_type_expr(&fdecl.ty, &rsubst)
                     };
+                    self.apply_expected_type_to_dot_variants(
+                        fval,
+                        Some(&expected_fty),
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                        var_types,
+                    );
                     let actual_ty =
                         self.infer_expr_type_expected(fval, Some(&expected_fty), var_types);
-                    if !self.types_compatible(&expected_fty, &actual_ty) {
+                    if !self.is_reported_dot_variant_expr(fval)
+                        && !self.types_compatible(&expected_fty, &actual_ty)
+                    {
                         self.acc.diagnostics.push(Diagnostic {
                             code: "E0205".into(),
                             message: format!(

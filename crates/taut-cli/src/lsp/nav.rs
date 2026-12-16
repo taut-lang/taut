@@ -377,6 +377,34 @@ impl LspServer {
                         return json!({ "contents": { "kind": "markdown", "value": md } });
                     }
                 }
+                // 1b. HIR-driven target-typed enum variant shorthand hover (`.Variant`)
+                if tok.qual_prefix.is_none()
+                    && let (Some(an), Some(rep)) = (analyzed, report)
+                {
+                    let fid = an.active_file_id;
+                    if let Some(dv) = rep
+                        .semantic
+                        .hir
+                        .lookup_dot_variant_at(fid, cursor_off)
+                        .or_else(|| rep.semantic.hir.lookup_dot_variant_at(0, cursor_off))
+                        && dv.variant_name == tok.word
+                    {
+                        for it in &prog.items {
+                            if let Item::Enum(e) = it
+                                && (e.name == dv.enum_name
+                                    || strip_pkg_mangle(&e.name) == strip_pkg_mangle(&dv.enum_name))
+                                && let Some(v) = e.variants.iter().find(|v| v.name == dv.variant_name)
+                            {
+                                return json!({
+                                    "contents": {
+                                        "kind": "markdown",
+                                        "value": format_enum_variant_hover(e, v)
+                                    }
+                                });
+                            }
+                        }
+                    }
+                }
                 // 2. HIR-driven authoritative method call hover (`x.foo(...)`, `Box[Int].new(...)`)
                 if let (Some(an), Some(rep)) = (analyzed, report) {
                     let fid = an.active_file_id;
@@ -752,6 +780,29 @@ impl LspServer {
                     .or_else(|| rep.semantic.hir.lookup_method_call_at(0, cursor_off))
                     .filter(|mc| mc.method_name == tok.word)
                     .and_then(|mc| mc.method_def_span)
+                    .or_else(|| {
+                        if tok.qual_prefix.is_some() {
+                            return None;
+                        }
+                        let dv = rep
+                            .semantic
+                            .hir
+                            .lookup_dot_variant_at(active_fid, cursor_off)
+                            .or_else(|| rep.semantic.hir.lookup_dot_variant_at(0, cursor_off))
+                            .filter(|dv| dv.variant_name == tok.word)?;
+                        prog.items.iter().find_map(|it| match it {
+                            Item::Enum(e)
+                                if e.name == dv.enum_name
+                                    || strip_pkg_mangle(&e.name) == strip_pkg_mangle(&dv.enum_name) =>
+                            {
+                                e.variants
+                                    .iter()
+                                    .find(|v| v.name == dv.variant_name)
+                                    .map(|v| v.span)
+                            }
+                            _ => None,
+                        })
+                    })
             } else {
                 rep.semantic
                     .hir
@@ -1067,7 +1118,9 @@ impl LspServer {
             let after_dot = &line_prefix[dot_idx + 1..];
             if after_dot.chars().all(|c| c.is_alphanumeric() || c == '_') {
                 let before_dot = &line_prefix[..dot_idx];
-                let receiver_ident: String = before_dot
+                let is_opt_chain = before_dot.ends_with('?');
+                let before_op = before_dot.strip_suffix('?').unwrap_or(before_dot);
+                let receiver_ident: String = before_op
                     .chars()
                     .rev()
                     .take_while(|c| c.is_alphanumeric() || *c == '_')
@@ -1075,7 +1128,8 @@ impl LspServer {
                     .chars()
                     .rev()
                     .collect();
-                let dot_byte_off = line_start_offset(&doc.text, line) + dot_idx;
+                let dot_byte_off = line_start_offset(&doc.text, line)
+                    + dot_idx.saturating_sub(if is_opt_chain { 1 } else { 0 });
                 let expr_recv_ty =
                     Self::semantic_receiver_type_before_dot(analyzed, &doc.text, dot_byte_off);
 
@@ -1183,6 +1237,17 @@ impl LspServer {
                                 Self::semantic_var_type(analyzed, &doc.text, line, ch, &receiver_ident)
                                     .or_else(|| infer_receiver_type(&doc.text, &receiver_ident, prog))
                                     .or_else(|| guess_var_type_in_source(&doc.text, &receiver_ident))
+                            }
+                        });
+                        let resolved_recv_ty = resolved_recv_ty.map(|ty| {
+                            if is_opt_chain {
+                                ty.trim()
+                                    .strip_prefix("Option[")
+                                    .and_then(|s| s.strip_suffix(']'))
+                                    .map(|inner| inner.trim().to_string())
+                                    .unwrap_or(ty)
+                            } else {
+                                ty
                             }
                         });
                         if let Some(var_ty) = resolved_recv_ty {

@@ -456,13 +456,35 @@ impl<'a> Parser<'a> {
         loop {
             match self.peek().kind {
                 TokenKind::Question => {
-                    let qspan = self.bump().span;
-                    let span = expr.span.merge(qspan);
-                    expr = Expr {
-                        kind: ExprKind::Try(Box::new(expr)),
-                        span,
-                        id: Default::default(),
-                    };
+                    let qspan = self.peek().span;
+                    let adjacent_next = self.tokens.get(self.pos + 1).and_then(|t| {
+                        if t.span.start == qspan.end {
+                            Some(&t.kind)
+                        } else {
+                            None
+                        }
+                    });
+                    match adjacent_next {
+                        Some(TokenKind::Dot) => {
+                            let (next_expr, stop) = self.parse_postfix_opt_chain_dot(expr)?;
+                            expr = next_expr;
+                            if stop {
+                                break;
+                            }
+                        }
+                        Some(TokenKind::LBracket) => {
+                            expr = self.parse_postfix_opt_chain_bracket(expr)?;
+                        }
+                        _ => {
+                            let qspan = self.bump().span;
+                            let span = expr.span.merge(qspan);
+                            expr = Expr {
+                                kind: ExprKind::Try(Box::new(expr)),
+                                span,
+                                id: Default::default(),
+                            };
+                        }
+                    }
                 }
                 TokenKind::Bang if self.peek_ahead_non_nl(1).kind == TokenKind::LParen => {
                     if let Some(next_expr) = self.parse_postfix_macro(&expr)? {
@@ -485,10 +507,23 @@ impl<'a> Parser<'a> {
                     expr = self.parse_postfix_bracket(expr)?;
                 }
                 _ => {
-                    // Allow fluent multiline `.method()` chaining across newlines
+                    // Allow fluent multiline `.method()` / `?.method()` / `?[idx]` chaining across newlines,
+                    // EXCEPT when `.` is followed by a PascalCase identifier (target-typed enum shorthand
+                    // like `foo()\n.Idle`, which MUST parse as a separate primary expression!).
                     let saved = self.pos;
                     self.skip_newlines();
-                    if self.peek().kind == TokenKind::Dot {
+                    let next_is_dot_chain = self.peek().kind == TokenKind::Dot
+                        && !matches!(
+                            &self.peek_ahead_non_nl(1).kind,
+                            TokenKind::Ident(s)
+                                if s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        );
+                    let next_is_opt_chain = self.peek().kind == TokenKind::Question
+                        && self.tokens.get(self.pos + 1).is_some_and(|t| {
+                            t.span.start == self.peek().span.end
+                                && matches!(t.kind, TokenKind::Dot | TokenKind::LBracket)
+                        });
+                    if next_is_dot_chain || next_is_opt_chain {
                         continue;
                     }
                     self.pos = saved;
@@ -497,6 +532,183 @@ impl<'a> Parser<'a> {
             }
         }
         Ok(expr)
+    }
+
+    fn build_opt_chain_match(
+        &self,
+        scrutinee: Expr,
+        oc_name: String,
+        inner: Expr,
+        span: Span,
+    ) -> Expr {
+        let inner_span = inner.span;
+        let wrapped_body = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident("__opt_chain_wrap".into()),
+                    span: inner_span,
+                    id: Default::default(),
+                }),
+                args: vec![CallArg {
+                    name: None,
+                    value: inner,
+                }],
+            },
+            span: inner_span,
+            id: Default::default(),
+        };
+        Expr {
+            kind: ExprKind::Match {
+                scrutinee: Box::new(scrutinee),
+                arms: vec![
+                    MatchArm {
+                        patterns: vec![Pattern::Variant {
+                            name: "Some".into(),
+                            binding: Some(oc_name),
+                            span: inner_span,
+                        }],
+                        guard: None,
+                        body: wrapped_body,
+                        span: inner_span,
+                    },
+                    MatchArm {
+                        patterns: vec![Pattern::Variant {
+                            name: "None".into(),
+                            binding: None,
+                            span,
+                        }],
+                        guard: None,
+                        body: Expr {
+                            kind: ExprKind::Ident("None".into()),
+                            span,
+                            id: Default::default(),
+                        },
+                        span,
+                    },
+                ],
+            },
+            span,
+            id: Default::default(),
+        }
+    }
+
+    #[inline(never)]
+    fn parse_postfix_opt_chain_dot(&mut self, expr: Expr) -> Result<(Expr, bool), ParseError> {
+        let qspan = self.bump().span; // `?`
+        let dot_span = self.bump().span; // `.`
+        let oc_name = self.fresh_synth_ident("__oc");
+        let base = Expr {
+            kind: ExprKind::Ident(oc_name.clone()),
+            span: expr.span,
+            id: Default::default(),
+        };
+        if let TokenKind::Int(idx) = self.peek().kind {
+            let ispan = self.bump().span;
+            let inner = Expr {
+                kind: ExprKind::TupleIndex {
+                    target: Box::new(base),
+                    index: idx.max(0) as usize,
+                },
+                span: qspan.merge(ispan),
+                id: Default::default(),
+            };
+            let span = expr.span.merge(ispan);
+            return Ok((self.build_opt_chain_match(expr, oc_name, inner, span), false));
+        }
+        if self.recover && !matches!(self.peek().kind, TokenKind::Ident(_) | TokenKind::Union) {
+            self.errors.push(ParseError {
+                message: format!(
+                    "expected identifier after `?.`, found {:?}",
+                    self.peek().kind
+                ),
+                span: dot_span,
+            });
+            let inner = Expr {
+                kind: ExprKind::Field {
+                    target: Box::new(base),
+                    field: String::new(),
+                },
+                span: qspan.merge(dot_span),
+                id: Default::default(),
+            };
+            let span = expr.span.merge(dot_span);
+            return Ok((self.build_opt_chain_match(expr, oc_name, inner, span), true));
+        }
+        let (field, fspan) = if self.peek().kind == TokenKind::Union {
+            ("union".to_string(), self.bump().span)
+        } else {
+            self.expect_ident()?
+        };
+        let mut inner = Expr {
+            kind: ExprKind::Field {
+                target: Box::new(base),
+                field,
+            },
+            span: qspan.merge(fspan),
+            id: Default::default(),
+        };
+        if self.peek().kind == TokenKind::LBracket {
+            let saved = self.pos;
+            self.bump();
+            let mut type_args = Vec::new();
+            let mut ok_generic = false;
+            let mut gen_end = fspan;
+            if self.peek().kind != TokenKind::RBracket {
+                let mut valid = true;
+                loop {
+                    match self.parse_type_expr() {
+                        Ok(t) => type_args.push(t),
+                        Err(_) => {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    if !self.eat(&TokenKind::Comma) {
+                        if self.peek().kind == TokenKind::RBracket {
+                            gen_end = self.bump().span;
+                        } else {
+                            valid = false;
+                        }
+                        break;
+                    }
+                }
+                if valid && self.peek().kind == TokenKind::LParen {
+                    ok_generic = true;
+                }
+            }
+            if ok_generic {
+                let gspan = inner.span.merge(gen_end);
+                inner = Expr {
+                    kind: ExprKind::GenericInst {
+                        expr: Box::new(inner),
+                        type_args,
+                    },
+                    span: gspan,
+                    id: Default::default(),
+                };
+            } else {
+                self.pos = saved;
+            }
+        }
+        if self.peek().kind == TokenKind::LParen {
+            inner = self.parse_postfix_call(inner)?;
+        }
+        let span = expr.span.merge(inner.span);
+        Ok((self.build_opt_chain_match(expr, oc_name, inner, span), false))
+    }
+
+    #[inline(never)]
+    fn parse_postfix_opt_chain_bracket(&mut self, expr: Expr) -> Result<Expr, ParseError> {
+        let _qspan = self.bump().span; // `?`
+        let oc_name = self.fresh_synth_ident("__oc");
+        let base = Expr {
+            kind: ExprKind::Ident(oc_name.clone()),
+            span: expr.span,
+            id: Default::default(),
+        };
+        let inner = self.parse_bracket_index_or_slice(base)?;
+        let span = expr.span.merge(inner.span);
+        Ok(self.build_opt_chain_match(expr, oc_name, inner, span))
     }
 
     #[inline(never)]
@@ -1166,12 +1378,93 @@ impl<'a> Parser<'a> {
             TokenKind::Label(_) => self.parse_labeled_expr(),
             TokenKind::Break => self.parse_break_expr(tok.span),
             TokenKind::Continue => self.parse_continue_expr(tok.span),
+            TokenKind::Dot => self.parse_primary_dot_variant(tok.span),
             TokenKind::Ident(s) => self.parse_primary_ident(s, tok.span),
             _ => Err(ParseError {
                 message: format!("expected expression, found {:?}", tok.kind),
                 span: tok.span,
             }),
         }
+    }
+
+    #[inline(never)]
+    fn parse_primary_dot_variant(&mut self, dot_span: Span) -> Result<Expr, ParseError> {
+        self.bump(); // `.`
+        if self.recover && !matches!(self.peek().kind, TokenKind::Ident(_)) {
+            self.errors.push(ParseError {
+                message: format!(
+                    "expected uppercase enum variant name after `.`, found {:?}",
+                    self.peek().kind
+                ),
+                span: dot_span,
+            });
+            return Ok(Expr {
+                kind: ExprKind::Ident(".".into()),
+                span: dot_span,
+                id: Default::default(),
+            });
+        }
+        let (vname, vspan) = self.expect_ident()?;
+        if !vname.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+            return Err(ParseError {
+                message: format!(
+                    "target-typed enum shorthand `.{}` must start with an uppercase variant name (e.g. `.Idle`)",
+                    vname
+                ),
+                span: dot_span.merge(vspan),
+            });
+        }
+        let dot_name = format!(".{}", vname);
+        if !self.no_struct_lit && self.peek().kind == TokenKind::LBrace {
+            self.bump(); // `{`
+            let mut fields = Vec::new();
+            let end = loop {
+                self.skip_newlines();
+                if self.peek().kind == TokenKind::RBrace {
+                    break self.bump().span;
+                }
+                if self.peek().kind == TokenKind::DotDot {
+                    let dd_span = self.bump().span;
+                    return Err(ParseError {
+                        message: "record update spread `..` is not supported on enum variant literals".into(),
+                        span: dd_span,
+                    });
+                }
+                let (fname, fspan) = self.expect_ident()?;
+                let fval = if self.peek().kind == TokenKind::Eq {
+                    self.bump();
+                    self.parse_expr()?
+                } else if matches!(
+                    self.peek().kind,
+                    TokenKind::Comma | TokenKind::RBrace | TokenKind::Semi | TokenKind::Newline
+                ) {
+                    Expr {
+                        kind: ExprKind::Ident(fname.clone()),
+                        span: fspan,
+                        id: Default::default(),
+                    }
+                } else {
+                    self.expect(TokenKind::Eq)?;
+                    unreachable!()
+                };
+                fields.push((fname, fval));
+                self.eat_sep();
+            };
+            return Ok(Expr {
+                kind: ExprKind::RecordLit {
+                    name: dot_name,
+                    version: None,
+                    fields,
+                },
+                span: dot_span.merge(end),
+                id: Default::default(),
+            });
+        }
+        Ok(Expr {
+            kind: ExprKind::Ident(dot_name),
+            span: dot_span.merge(vspan),
+            id: Default::default(),
+        })
     }
 
     #[inline(never)]

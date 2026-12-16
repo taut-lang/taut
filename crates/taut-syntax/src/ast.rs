@@ -415,10 +415,27 @@ pub struct EnumDecl {
 pub struct VariantDecl {
     pub name: String,
     pub fields: Vec<FieldDecl>,
+    /// `true` when declared with struct-like named fields (`Variant { a Int, b Bool }`),
+    /// `false` for unit (`Variant`) or positional tuple (`Variant(Int, Bool)`) variants.
+    #[serde(default)]
+    pub has_named_fields: bool,
     pub predicate: Option<Expr>,
     #[serde(default)]
     pub discriminant: Option<i64>,
     pub span: Span,
+}
+
+impl VariantDecl {
+    /// Returns `true` when this variant has struct-like named fields (`Variant { ... }`).
+    pub fn is_named_fields(&self) -> bool {
+        self.has_named_fields
+            || (!self.fields.is_empty()
+                && !self.fields.iter().all(|f| {
+                    f.name.starts_with('_')
+                        && f.name.len() > 1
+                        && f.name[1..].bytes().all(|b| b.is_ascii_digit())
+                }))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

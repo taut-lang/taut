@@ -2029,4 +2029,33 @@ pub type AlreadyHoisted = Int
         crate::parse_with_file_id(&once, 0)
             .unwrap_or_else(|e| panic!("hoisted formatted output failed to parse: {}\n{}", e, once));
     }
+
+    #[test]
+    fn formats_ergonomics_l2a_dot_variant_named_enum_and_opt_chain_idempotently() {
+        let src = "\
+pub enum EffectResolution {
+    DispatchDenied
+    CompletedOk { pub attempt Int, pub cost Int }
+    OutcomeUnknown { pub attempt Int, pub exited Bool, pub slot_held Bool }
+    where !exited || !slot_held
+}
+
+pub fn run(cfg Option[Int], s EffectResolution) EffectResolution {
+    let x = cfg?.to_text() ?? \"none\"
+    discard x
+    if s == .DispatchDenied {
+        return .OutcomeUnknown { attempt = 1, exited = false, slot_held = true }
+    }
+    .DispatchDenied
+}
+";
+        let once = format_taut_source(src);
+        let twice = format_taut_source(&once);
+        assert_eq!(once, twice, "Wave L-2a formatting must be strictly idempotent");
+        assert!(once.contains("    .DispatchDenied\n"), "got:\n{}", once);
+        assert!(once.contains("cfg?.to_text() ?? \"none\""), "got:\n{}", once);
+        crate::parse_with_file_id(&once, 0).unwrap_or_else(|e| {
+            panic!("formatted Wave L-2a source must re-parse cleanly: {}\n{}", e, once)
+        });
+    }
 }

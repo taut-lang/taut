@@ -764,3 +764,321 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ergonomics_l2a_four_backend_runtime_and_json_parity() {
+    let dir = fresh_tmp_dir("ergonomics_l2a");
+    let cache = dir.join("cache");
+    let src = dir.join("l2a.taut");
+    fs::write(
+        &src,
+        r#"
+import std.encoding.json.{JsonValue, JsonError, ToJson, FromJson, JsonSchema, encode, decode}
+
+pub enum CmpKind {
+    CmpEq
+    CmpUge
+}
+
+@derive(ToJson, FromJson, JsonSchema)
+pub enum EffectResolution {
+    DispatchDenied
+    CompletedOk { pub attempt Int, pub cost Int }
+    OutcomeUnknown { pub attempt Int, pub exited Bool, pub slot_held Bool }
+        where !exited || !slot_held
+}
+
+pub record TlsConfig {
+    pub cert Option[Text]
+    pub port Int
+}
+
+impl TlsConfig {
+    pub pure fn bumped_port(self, d Int) Int {
+        self.port + d
+    }
+}
+
+pub record AppCfg {
+    pub tls Option[TlsConfig]
+    pub nums Option[List[Int]]
+}
+
+fn emit_cmp(k CmpKind, a Int, b Int) Bool {
+    match k {
+        .CmpEq => a == b
+        .CmpUge => a >= b
+    }
+}
+
+fn touch(x Int) Int {
+    x + 1
+}
+
+fn pick_res(flag Bool) EffectResolution {
+    if flag {
+        touch(1)
+        .DispatchDenied
+    } else {
+        .OutcomeUnknown { slot_held = true, attempt = 7, exited = false }
+    }
+}
+
+fn fetch_tls(inout calls Int, present Bool) Option[TlsConfig] {
+    calls += 1
+    if present {
+        Some(TlsConfig { cert = Some("ok.pem"), port = 443 })
+    } else {
+        None
+    }
+}
+
+pub fn main() Int {
+    // 1. Target-typed `.Variant` + multiline `touch(1)\n.DispatchDenied`
+    assert emit_cmp(.CmpUge, 5, 3)
+    assert !emit_cmp(.CmpEq, 5, 3)
+    let r0 = pick_res(true)
+    let r1 = pick_res(false)
+    let s0 = match r0 {
+        .DispatchDenied => 10
+        .CompletedOk { attempt, cost } => attempt + cost
+        .OutcomeUnknown { attempt, .. } => attempt
+    }
+    let s1 = match r1 {
+        .DispatchDenied => 0
+        .CompletedOk { attempt: a, cost: c } => a + c
+        .OutcomeUnknown { slot_held = true, attempt: a, exited = false } => a
+        .OutcomeUnknown { .. } => -1
+    }
+    assert s0 == 10
+    assert s1 == 7
+
+    // 2. Named-field enum `@derive(ToJson, FromJson, JsonSchema)` + variant `where` runtime guard
+    let jv = r1.to_json()
+    assert jv.get_str("type") == Some("OutcomeUnknown")
+    assert jv.get_int("attempt") == Some(7)
+    assert jv.get_bool("exited") == Some(false)
+    assert jv.get_bool("slot_held") == Some(true)
+    let js = encode[EffectResolution](r1)
+    let rt = match decode[EffectResolution](js) {
+        Ok(.OutcomeUnknown { attempt, exited, slot_held }) => attempt == 7 && !exited && slot_held
+        _ => false
+    }
+    assert rt
+    let bad_json = "{\"type\":\"OutcomeUnknown\",\"attempt\":1,\"exited\":true,\"slot_held\":true}"
+    let rejected = match decode[EffectResolution](bad_json) {
+        Err(_) => true
+        Ok(_) => false
+    }
+    assert rejected
+    let sch = EffectResolution.json_schema().stringify()
+    assert sch.contains("OutcomeUnknown") && sch.contains("slot_held")
+
+    // 3. Optional chaining (`?.` / `?[`), auto-flattening, `??`, and STRICT single-evaluation!
+    let cfg_some Option[AppCfg] = .Some(AppCfg {
+        tls = Some(TlsConfig { cert = Some("prod.pem"), port = 8443 }),
+        nums = Some([11, 22, 33])
+    })
+    let cfg_none Option[AppCfg] = .None
+    let cert1 = cfg_some?.tls?.cert ?? "fallback.pem"
+    let cert2 = cfg_none?.tls?.cert ?? "fallback.pem"
+    assert cert1 == "prod.pem"
+    assert cert2 == "fallback.pem"
+    let p1 = cfg_some?.tls?.bumped_port(7) ?? 0
+    let p2 = cfg_none?.tls?.bumped_port(7) ?? -1
+    assert p1 == 8450
+    assert p2 == -1
+    let n1 = cfg_some?.nums?[1] ?? 0
+    let n2 = cfg_none?.nums?[1] ?? -1
+    assert n1 == 22
+    assert n2 == -1
+
+    var calls = 0
+    let c1 = fetch_tls(calls, true)?.port ?? 0
+    assert calls == 1 && c1 == 443
+    let c2 = fetch_tls(calls, false)?.port ?? 99
+    assert calls == 2 && c2 == 99
+
+    let total = s0 + s1 + n1 + 61
+    print(total)
+    total
+}
+"#,
+    )
+    .unwrap();
+
+    for backend in ["jit", "aot"] {
+        let out = Command::new(taut_bin())
+            .env("TAUT_CACHE_DIR", &cache)
+            .args(["run", "--backend", backend, src.to_str().unwrap()])
+            .output()
+            .expect("spawn taut run l2a");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            out.status.success(),
+            "l2a taut run --backend={} failed:\nstdout:\n{}\nstderr:\n{}",
+            backend,
+            stdout,
+            stderr
+        );
+        assert!(
+            stdout.lines().any(|l| l.trim() == "100") && stdout.contains("main() => 100"),
+            "l2a backend={} output mismatch:\n{}",
+            backend,
+            stdout
+        );
+        assert!(
+            !stdout.contains("live_objects=") || stdout.contains("live_objects=0"),
+            "l2a backend={} leaked Perceus objects:\n{}",
+            backend,
+            stdout
+        );
+    }
+
+    // Pure-MIR parity (without SIMD-using `std.encoding.json`) for `.Variant`, named enum, and `?.`/`?[`:
+    let mir_src = dir.join("l2a_mir.taut");
+    fs::write(
+        &mir_src,
+        r#"
+pub enum CmpKind {
+    CmpEq
+    CmpUge
+}
+
+pub enum EffectResolution {
+    DispatchDenied
+    CompletedOk { pub attempt Int, pub cost Int }
+    OutcomeUnknown { pub attempt Int, pub exited Bool, pub slot_held Bool }
+        where !exited || !slot_held
+}
+
+pub record TlsConfig {
+    pub cert Option[Text]
+    pub port Int
+}
+
+impl TlsConfig {
+    pub pure fn bumped_port(self, d Int) Int {
+        self.port + d
+    }
+}
+
+pub record AppCfg {
+    pub tls Option[TlsConfig]
+    pub nums Option[List[Int]]
+}
+
+fn emit_cmp(k CmpKind, a Int, b Int) Bool {
+    match k {
+        .CmpEq => a == b
+        .CmpUge => a >= b
+    }
+}
+
+fn touch(x Int) Int {
+    x + 1
+}
+
+fn pick_res(flag Bool) EffectResolution {
+    if flag {
+        touch(1)
+        .DispatchDenied
+    } else {
+        .OutcomeUnknown { slot_held = true, attempt = 7, exited = false }
+    }
+}
+
+fn fetch_tls(inout calls Int, present Bool) Option[TlsConfig] {
+    calls += 1
+    if present {
+        Some(TlsConfig { cert = Some("ok.pem"), port = 443 })
+    } else {
+        None
+    }
+}
+
+pub fn main() Int {
+    assert emit_cmp(.CmpUge, 5, 3)
+    let r0 = pick_res(true)
+    let r1 = pick_res(false)
+    let s0 = match r0 {
+        .DispatchDenied => 10
+        _ => 0
+    }
+    let s1 = match r1 {
+        .OutcomeUnknown { slot_held = true, attempt: a, exited = false } => a
+        _ => -1
+    }
+    let cfg_some Option[AppCfg] = .Some(AppCfg {
+        tls = Some(TlsConfig { cert = Some("prod.pem"), port = 8443 }),
+        nums = Some([11, 22, 33])
+    })
+    let cfg_none Option[AppCfg] = .None
+    assert (cfg_some?.tls?.cert ?? "x") == "prod.pem"
+    assert (cfg_none?.tls?.cert ?? "x") == "x"
+    assert (cfg_some?.tls?.bumped_port(7) ?? 0) == 8450
+    let n1 = cfg_some?.nums?[1] ?? 0
+    var calls = 0
+    let c1 = fetch_tls(calls, true)?.port ?? 0
+    assert calls == 1 && c1 == 443
+    let c2 = fetch_tls(calls, false)?.port ?? 99
+    assert calls == 2 && c2 == 99
+    let total = s0 + s1 + n1 + 61
+    print(total)
+    total
+}
+"#,
+    )
+    .unwrap();
+    let mir_out = Command::new(taut_bin())
+        .env("TAUT_CACHE_DIR", &cache)
+        .args(["run", "--backend", "mir", mir_src.to_str().unwrap()])
+        .output()
+        .expect("spawn taut run --backend mir l2a_mir");
+    let mir_stdout = String::from_utf8_lossy(&mir_out.stdout);
+    let mir_stderr = String::from_utf8_lossy(&mir_out.stderr);
+    assert!(
+        mir_out.status.success()
+            && mir_stdout.lines().any(|l| l.trim() == "100")
+            && mir_stdout.contains("main() => 100"),
+        "l2a backend=mir failed:\nstdout:\n{}\nstderr:\n{}",
+        mir_stdout,
+        mir_stderr
+    );
+
+    if taut_kova::is_kova_available() {
+        let kova_bin = dir.join("l2a_kova");
+        let build = Command::new(taut_bin())
+            .env("TAUT_CACHE_DIR", &cache)
+            .env("TAUT_KOVA_JOBS", "1")
+            .args([
+                "build",
+                "--backend",
+                "kova",
+                src.to_str().unwrap(),
+                "-o",
+                kova_bin.to_str().unwrap(),
+            ])
+            .output()
+            .expect("spawn taut build --backend kova l2a");
+        assert!(
+            build.status.success(),
+            "l2a kova build failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let run = Command::new(&kova_bin).output().expect("run l2a_kova");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        let stderr = String::from_utf8_lossy(&run.stderr);
+        assert!(
+            run.status.success() && stdout.lines().any(|l| l.trim() == "100"),
+            "l2a kova run mismatch:\nstatus={:?}\nstdout:\n{}\nstderr:\n{}",
+            run.status,
+            stdout,
+            stderr
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

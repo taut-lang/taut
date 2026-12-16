@@ -275,6 +275,21 @@ impl Parser {
             return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExContinue, lbl, sp)))
         }
 
+        // 7b. Target-typed enum variant shorthand: `.Variant`, `.Variant(args)`, `.Variant { ... }`
+        if tok.is_kind(TokKind.Dot) {
+            discard self.bump()
+            let vtok = match self.expect_ident() {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            let dot_name = "." ++ vtok.text
+            if !self.no_struct_lit && self.at(TokKind.LBrace) {
+                return self.parse_record_lit(dot_name, ExprId.none(), sp)
+            }
+            let nid = self.arena.alloc_node_id()
+            return Ok(self.arena.alloc_expr(ExprNode.make(nid, ExprKind.ExIdent, dot_name, sp.merge(vtok.span))))
+        }
+
         // 8. Contextual expression forms: `wrapping { ... }`, `old(...)`, `pack_bits[...]`, `quote ...`, `forall`/`exists`, `Ident`
         if tok.is_kind(TokKind.Ident) {
             if tok.text == "wrapping" && self.peek_ahead_non_nl(1).is_kind(TokKind.LBrace) {

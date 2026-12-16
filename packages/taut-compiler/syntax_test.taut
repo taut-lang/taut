@@ -362,3 +362,43 @@ fn test_negative_controls_lexer_and_retired_syntax() {
         }
     }
 }
+
+@test
+fn test_wave_l2a_ergonomics_syntax() {
+    let src = """
+pub enum EffectResolution {
+    DispatchDenied
+    CompletedOk { pub attempt Int, pub cost Int }
+    OutcomeUnknown { pub attempt Int, pub exited Bool, pub slot_held Bool }
+        where !exited || !slot_held
+}
+
+pub fn f(cfg Option[Int], s EffectResolution) EffectResolution {
+    let x = cfg?.to_text() ?? "none"
+    let y = cfg?[0]
+    discard x
+    discard y
+    if s == .DispatchDenied {
+        return .OutcomeUnknown { attempt = 1, exited = false, slot_held = true }
+    }
+    match s {
+        .DispatchDenied => {
+            touch(1)
+            .DispatchDenied
+        }
+        .OutcomeUnknown { attempt: a, exited = false, .. } => .CompletedOk { attempt = a, cost = 0 }
+        _ => .DispatchDenied
+    }
+}
+"""
+    match syntax.Parser.parse_source(src) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            assert len(out.program.decls) == 2
+            let d0 = out.arena.decls[out.program.decls[0].raw() - 1]
+            assert len(d0.variants) == 3
+            assert len(d0.variants[2].fields) == 3
+            assert len(d0.clauses) == 1
+        }
+    }
+}

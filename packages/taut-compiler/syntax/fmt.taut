@@ -206,7 +206,7 @@ impl SyntaxFmt {
             }
             ExMethodCall => {
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
-                b.push(".")
+                b.push(if e.flag { "?." } else { "." })
                 b.push(e.text)
                 b.push("(")
                 var i = 0
@@ -221,12 +221,12 @@ impl SyntaxFmt {
             }
             ExField | ExTupleIdx => {
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
-                b.push(".")
+                b.push(if e.flag { "?." } else { "." })
                 b.push(e.text)
             }
             ExIndex => {
                 SyntaxFmt.fmt_expr(arena, e.lhs, b, step_inc(depth))
-                b.push("[")
+                b.push(if e.flag { "?[" } else { "[" })
                 SyntaxFmt.fmt_expr(arena, e.rhs, b, step_inc(depth))
                 b.push("]")
             }

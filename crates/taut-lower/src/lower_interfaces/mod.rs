@@ -165,12 +165,21 @@ fn subst_pattern_types(pat: &Pattern, subst: &BTreeMap<String, TypeExpr>) -> Pat
                 name: new_name,
                 fields: fields
                     .iter()
-                    .map(|(f, b)| (f.clone(), b.clone()))
+                    .map(|(f, b)| (f.clone(), subst_pattern_types(b, subst)))
                     .collect(),
                 has_rest: *has_rest,
                 span: *span,
             }
         }
+        Pattern::VariantMulti {
+            name,
+            patterns,
+            span,
+        } => Pattern::VariantMulti {
+            name: name.clone(),
+            patterns: patterns.iter().map(|p| subst_pattern_types(p, subst)).collect(),
+            span: *span,
+        },
         Pattern::Bind { name, pat, span } => Pattern::Bind {
             name: name.clone(),
             pat: Box::new(subst_pattern_types(pat, subst)),
@@ -635,6 +644,7 @@ struct LowerCtx {
 }
 
 
+mod ergonomics;
 mod exprs;
 mod exprs_call;
 mod exprs_builtins;

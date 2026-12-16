@@ -273,6 +273,12 @@ pub(super) struct FnCheckState {
     /// Checker-resolved RHS `TypeExpr` for `Stmt::LetRecord` (keyed by valid `value.id`), so
     /// `mir_linear` inspects concrete instantiated generic args (e.g. `Box[Token]`).
     pub(super) cur_let_record_rhs_tys: HashMap<NodeId, TypeExpr>,
+    /// Target-typed `.Variant` expressions visited during the current function check;
+    /// any entry still unresolved at end-of-function fails closed (`E0205`).
+    pub(super) cur_pending_dot_variants: Vec<(NodeId, Span, String)>,
+    /// `.Variant` `NodeId`s for which a type-resolution diagnostic was already emitted
+    /// (prevents duplicate diagnostics from outer checks or end-of-fn sweep).
+    pub(super) cur_reported_dot_variants: BTreeSet<NodeId>,
 }
 
 impl FnCheckState {
@@ -308,6 +314,8 @@ impl FnCheckState {
         self.cur_inferred_ensures = Vec::new();
         self.expr_abs_ints.clear();
         self.cur_distinct_raw_origins.clear();
+        self.cur_pending_dot_variants.clear();
+        self.cur_reported_dot_variants.clear();
         self.cur_unproved_narrow_casts.clear();
         self.cur_let_record_rhs_tys.clear();
     }

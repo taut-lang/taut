@@ -635,6 +635,16 @@ impl ComptimeContext {
                                     .collect(),
                             ),
                         );
+                        vm.insert("has_named_fields".into(), CtVal::Bool(v.is_named_fields()));
+                        vm.insert(
+                            "predicate".into(),
+                            CtVal::Text(
+                                v.predicate
+                                    .as_ref()
+                                    .map(format_expr_src)
+                                    .unwrap_or_default(),
+                            ),
+                        );
                         CtVal::Record {
                             name: "VariantInfo".into(),
                             fields: vm,

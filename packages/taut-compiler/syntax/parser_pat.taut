@@ -169,6 +169,52 @@ impl Parser {
             let node = PatNode.make(nid, PatKind.PatWild, "_", tok.span)
             return Ok(self.arena.alloc_pat(node))
         }
+        // 5b. Target-typed enum variant pattern: `.Variant`, `.Variant(x, y)`, `.Variant { ... }`
+        if tok.is_kind(TokKind.Dot) {
+            discard self.bump()
+            let vtok = match self.expect_ident() {
+                Ok(t) => t
+                Err(e) => { return Err(e) }
+            }
+            let dot_name = "." ++ vtok.text
+            if self.eat(TokKind.LParen) {
+                self.paren_depth = step_inc(self.paren_depth)
+                self.skip_newlines()
+                var subs List[PatId] = []
+                while !self.at(TokKind.RParen) && !self.at_eof() {
+                    match self.parse_pattern() {
+                        Ok(p) => { subs.push(p) }
+                        Err(e) => {
+                            self.paren_depth = step_dec(self.paren_depth)
+                            return Err(e)
+                        }
+                    }
+                    self.skip_newlines()
+                    if !self.eat(TokKind.Comma) {
+                        break
+                    }
+                    self.skip_newlines()
+                }
+                let close = match self.expect(TokKind.RParen, "`)`") {
+                    Ok(t) => t
+                    Err(e) => {
+                        self.paren_depth = step_dec(self.paren_depth)
+                        return Err(e)
+                    }
+                }
+                self.paren_depth = step_dec(self.paren_depth)
+                let nid = self.arena.alloc_node_id()
+                var node = PatNode.make(nid, PatKind.PatVariant, dot_name, tok.span.merge(close.span))
+                node.sub_pats = subs
+                return Ok(self.arena.alloc_pat(node))
+            }
+            if self.at(TokKind.LBrace) {
+                return self.parse_record_pattern(dot_name, tok.span)
+            }
+            let nid = self.arena.alloc_node_id()
+            let node = PatNode.make(nid, PatKind.PatVariant, dot_name, tok.span.merge(vtok.span))
+            return Ok(self.arena.alloc_pat(node))
+        }
         // 6. Identifier, qualified variant, record destructuring, range, `@`-binding, or `unquote`
         if tok.is_kind(TokKind.Ident) {
             if (tok.text == "unquote" || tok.text == "unquote_ident") && self.peek_offset(1).is_kind(TokKind.LParen) {

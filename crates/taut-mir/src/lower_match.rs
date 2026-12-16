@@ -329,7 +329,45 @@ impl<'a> FnLowerer<'a> {
                     self.lower_pattern_test_and_bind(ev, sp, fail_bb);
                 }
             }
-            Pattern::Record { fields, .. } => {
+            Pattern::Record { name, fields, .. } => {
+                if let Some((_en, vn, fspecs)) = self
+                    .resolve_enum_variant_fields_mir(name, self.val_ast_types.get(&val))
+                    .cloned()
+                {
+                    let eq = self.fresh_val(MirType::Bool);
+                    self.emit(MirInst::EnumTagEq {
+                        dst: eq,
+                        target: val,
+                        variant: vn,
+                    });
+                    let ok_bb = self.new_block("pat_er_ok");
+                    self.set_term(MirTerminator::Branch {
+                        cond: eq,
+                        then_bb: ok_bb,
+                        then_args: Vec::new(),
+                        else_bb: fail_bb,
+                        else_args: Vec::new(),
+                    });
+                    self.switch_to(ok_bb);
+                    for (fname, sp) in fields {
+                        if let Some((idx, (_, fty, f_ast, _))) = fspecs
+                            .iter()
+                            .enumerate()
+                            .find(|(_, (fnm, _, _, _))| fnm == fname)
+                        {
+                            let fv = self.fresh_val(*fty);
+                            self.record_val_ast_type(fv, f_ast.clone());
+                            self.emit(MirInst::EnumFieldLoad {
+                                dst: fv,
+                                target: val,
+                                index: idx,
+                                ty: *fty,
+                            });
+                            self.lower_pattern_test_and_bind(fv, sp, fail_bb);
+                        }
+                    }
+                    return;
+                }
                 let rname = self.resolve_val_record_name(val);
                 for (fname, sp) in fields {
                     let fty = rname
@@ -1030,9 +1068,219 @@ impl<'a> FnLowerer<'a> {
                         .map(|(en, _)| (en.clone(), name.clone()))
                 }
             }
+            Pattern::Record { name, fields, .. } => {
+                if !fields.iter().all(|(_, p)| self.is_irrefutable_pattern(p)) {
+                    return None;
+                }
+                self.resolve_enum_variant_fields_mir(name, None)
+                    .map(|(en, vn, _)| (en.clone(), vn.clone()))
+            }
             Pattern::Bind { pat, .. } => self.enum_variant_head(pat),
             _ => None,
         }
+    }
+
+    pub(crate) fn resolve_enum_variant_fields_mir(
+        &self,
+        name: &str,
+        expected_ty: Option<&TypeExpr>,
+    ) -> Option<&crate::EnumVariantFieldSpec> {
+        if let Some(short) = name.strip_prefix('.') {
+            if let Some(exp) = expected_ty
+                && let TypeExpr::Named { name: en, .. } = self.resolve_alias_ast(exp)
+                && let Some(spec) = self.enum_variant_fields.get(&format!("{}.{}", en, short))
+            {
+                return Some(spec);
+            }
+            return self.enum_variant_fields.get(short);
+        }
+        if name.contains('.') {
+            return self.enum_variant_fields.get(name);
+        }
+        if self.known_records.contains(name) {
+            return None;
+        }
+        if let Some(exp) = expected_ty
+            && let TypeExpr::Named { name: en, .. } = self.resolve_alias_ast(exp)
+            && let Some(spec) = self.enum_variant_fields.get(&format!("{}.{}", en, name))
+        {
+            return Some(spec);
+        }
+        self.enum_variant_fields.get(name)
+    }
+
+    pub(crate) fn lower_dot_variant_ident_mir(&mut self, dot_name: &str) -> Option<MirVal> {
+        let short = dot_name.strip_prefix('.')?;
+        let (ename, vname) = if let Some(exp) = self.pending_expected_ast.clone()
+            && let TypeExpr::Named { name: en, .. } = self.resolve_alias_ast(&exp)
+        {
+            if en == "Option" && short == "None" {
+                ("Option".to_string(), "None".to_string())
+            } else if self.enum_variants.contains_key(&format!("{}.{}", en, short)) {
+                (en, short.to_string())
+            } else if let Some((en2, 0)) = self.enum_variants.get(short) {
+                (en2.clone(), short.to_string())
+            } else {
+                return None;
+            }
+        } else if short == "None" {
+            ("Option".to_string(), "None".to_string())
+        } else if let Some((en2, 0)) = self.enum_variants.get(short) {
+            (en2.clone(), short.to_string())
+        } else {
+            return None;
+        };
+        let d = self.fresh_val(MirType::Any);
+        self.emit(MirInst::AllocEnum {
+            dst: d,
+            enum_name: ename,
+            variant: vname,
+            fields: Vec::new(),
+        });
+        Some(d)
+    }
+
+    pub(crate) fn lower_dot_variant_call_mir(
+        &mut self,
+        dot_name: &str,
+        args: &[CallArg],
+        span: Span,
+    ) -> Option<MirVal> {
+        let short = dot_name.strip_prefix('.')?;
+        let ename = if let Some(exp) = self.pending_expected_ast.clone()
+            && let TypeExpr::Named { name: en, .. } = self.resolve_alias_ast(&exp)
+        {
+            if (en == "Option" && short == "Some")
+                || (en == "Result" && matches!(short, "Ok" | "Err"))
+                || self.enum_variants.contains_key(&format!("{}.{}", en, short))
+            {
+                en
+            } else {
+                self.enum_variants.get(short).map(|(e, _)| e.clone())?
+            }
+        } else {
+            self.enum_variants.get(short).map(|(e, _)| e.clone())?
+        };
+        let mut fvs = Vec::with_capacity(args.len());
+        for a in args {
+            fvs.push(self.lower_expr(&a.value, None)?);
+        }
+        let d = self.fresh_val(MirType::Any);
+        if ename == "Option" && short == "Some" && fvs.len() == 1 {
+            if let Some(ity) = self.val_ast_types.get(&fvs[0]).cloned() {
+                self.record_val_ast_type(
+                    d,
+                    TypeExpr::Named {
+                        name: "Option".into(),
+                        version: None,
+                        args: vec![ity],
+                        span,
+                    },
+                );
+            }
+        } else {
+            self.record_val_ast_type(
+                d,
+                TypeExpr::Named {
+                    name: ename.clone(),
+                    version: None,
+                    args: Vec::new(),
+                    span,
+                },
+            );
+        }
+        self.emit(MirInst::AllocEnum {
+            dst: d,
+            enum_name: ename,
+            variant: short.to_string(),
+            fields: fvs,
+        });
+        Some(d)
+    }
+
+    pub(crate) fn try_lower_enum_variant_record_lit_mir(
+        &mut self,
+        eff_name: &str,
+        fields: &[(String, Expr)],
+        span: Span,
+    ) -> Option<Option<MirVal>> {
+        let (ename, vname, fspecs) = self
+            .resolve_enum_variant_fields_mir(eff_name, self.pending_expected_ast.as_ref())?
+            .clone();
+        let provided: BTreeMap<&str, &Expr> = fields.iter().map(|(k, v)| (k.as_str(), v)).collect();
+        let mut fvs = Vec::with_capacity(fspecs.len());
+        for (fnm, fty, _fast, def_opt) in &fspecs {
+            let v_opt = if let Some(&fex) = provided.get(fnm.as_str()) {
+                self.lower_expr(fex, None)
+            } else if let Some(def_e) = def_opt {
+                let saved = std::mem::take(&mut self.var_map);
+                let r = self.lower_expr(def_e, None);
+                self.var_map = saved;
+                r
+            } else {
+                let z = self.fresh_val(MirType::Int);
+                self.emit(MirInst::ConstInt { dst: z, val: 0 });
+                Some(z)
+            };
+            let Some(mut fv) = v_opt else {
+                return Some(None);
+            };
+            if let Some(spec) = fty.int_spec() {
+                fv = self.maybe_normalize_int(fv, spec);
+            }
+            fvs.push(fv);
+        }
+        let d = self.fresh_val(MirType::Any);
+        self.record_val_ast_type(
+            d,
+            TypeExpr::Named {
+                name: ename.clone(),
+                version: None,
+                args: Vec::new(),
+                span,
+            },
+        );
+        self.emit(MirInst::AllocEnum {
+            dst: d,
+            enum_name: ename,
+            variant: vname,
+            fields: fvs,
+        });
+        Some(Some(d))
+    }
+
+    pub(crate) fn lower_opt_chain_wrap_mir(
+        &mut self,
+        args: &[CallArg],
+        span: Span,
+    ) -> Option<MirVal> {
+        let a0 = args.first()?;
+        let iv = self.lower_expr(&a0.value, None)?;
+        let inner_ast = self.val_ast_types.get(&iv).cloned();
+        if let Some(ref at) = inner_ast
+            && matches!(self.resolve_alias_ast(at), TypeExpr::Named { ref name, .. } if name == "Option")
+        {
+            return Some(iv);
+        }
+        let d = self.fresh_val(MirType::Any);
+        if let Some(at) = inner_ast {
+            self.record_val_ast_type(
+                d,
+                TypeExpr::Named {
+                    name: "Option".into(),
+                    version: None,
+                    args: vec![at],
+                    span,
+                },
+            );
+        }
+        self.emit(MirInst::AllocEnum {
+            dst: d,
+            enum_name: "Option".into(),
+            variant: "Some".into(),
+            fields: vec![iv],
+        });
+        Some(d)
     }
 
     pub(crate) fn all_variants_of_enum(&self, enum_name: &str) -> BTreeSet<String> {

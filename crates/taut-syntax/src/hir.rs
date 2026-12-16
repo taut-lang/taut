@@ -418,6 +418,16 @@ pub fn expr_references_ghost_field(
     }
 }
 
+/// Authoritative HIR record for a target-typed enum variant shorthand (`.Variant`,
+/// `.Variant(args)`, or `.Variant { ... }`) resolved by `taut-verify` from expected type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedDotVariant {
+    pub node_id: NodeId,
+    pub span: Span,
+    pub enum_name: String,
+    pub variant_name: String,
+}
+
 /// Typed HIR resolution side-table populated by `taut-verify` and consumed identically by
 /// `taut-lower`, `taut-mir`, `taut-llvm`, Cranelift JIT, and LSP.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -455,6 +465,14 @@ pub struct VerifiedHir {
     /// extractions on `@distinct` nominal type aliases (`DEF-58` single-source erasure contract).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub distinct_raw_nodes: BTreeSet<NodeId>,
+    /// Target-typed enum variant shorthands (`.Variant`, `.Variant(args)`, `.Variant { ... }`)
+    /// resolved from expected type to `(enum_name, variant_name)`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub dot_variants: BTreeMap<NodeId, ResolvedDotVariant>,
+    /// Optional-chaining `__opt_chain_wrap(inner)` `Call` `NodeId` -> `true` if `inner` must be
+    /// wrapped in `Some(inner)`, `false` if `inner` is already `Option[U]` (auto-flattened).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub opt_chain_wraps: BTreeMap<NodeId, bool>,
     /// Verified ghost field & spec-fn erasure plan (`Some` iff ghost non-interference passed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost_plan: Option<GhostErasurePlan>,
@@ -471,6 +489,8 @@ impl VerifiedHir {
             && self.wrapping_arith_nodes.is_empty()
             && self.const_if_conds.is_empty()
             && self.distinct_raw_nodes.is_empty()
+            && self.dot_variants.is_empty()
+            && self.opt_chain_wraps.is_empty()
             && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
     }
 
@@ -484,6 +504,8 @@ impl VerifiedHir {
         self.wrapping_arith_nodes.extend(other.wrapping_arith_nodes);
         self.const_if_conds.extend(other.const_if_conds);
         self.distinct_raw_nodes.extend(other.distinct_raw_nodes);
+        self.dot_variants.extend(other.dot_variants);
+        self.opt_chain_wraps.extend(other.opt_chain_wraps);
         if other.ghost_plan.is_some() {
             self.ghost_plan = other.ghost_plan;
         }
@@ -568,6 +590,22 @@ impl VerifiedHir {
                 }
             }
         }
+        for (k, v) in &self.dot_variants {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    let mut nv = v.clone();
+                    nv.node_id = nk;
+                    out.dot_variants.insert(nk, nv);
+                }
+            }
+        }
+        for (k, &v) in &self.opt_chain_wraps {
+            if let Some(&nk) = map.get(k) {
+                if nk.is_valid() {
+                    out.opt_chain_wraps.insert(nk, v);
+                }
+            }
+        }
         out
     }
 
@@ -603,6 +641,9 @@ impl VerifiedHir {
                 out.insert(ds.file_id);
             }
         }
+        for dv in self.dot_variants.values() {
+            out.insert(dv.span.file_id);
+        }
     }
 
     /// Remaps every span and cross-file definition span's `file_id` through `map`, failing closed
@@ -637,6 +678,9 @@ impl VerifiedHir {
             if let Some(ref mut ds) = oc.method_def_span {
                 ds.file_id = map(ds.file_id)?;
             }
+        }
+        for dv in self.dot_variants.values_mut() {
+            dv.span.file_id = map(dv.span.file_id)?;
         }
         Some(())
     }
@@ -740,6 +784,24 @@ impl VerifiedHir {
             }
             out.distinct_raw_nodes.insert(nk);
         }
+        for (k, v) in &self.dot_variants {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            let mut nv = v.clone();
+            nv.node_id = nk;
+            out.dot_variants.insert(nk, nv);
+        }
+        for (k, &v) in &self.opt_chain_wraps {
+            let idx = k.0.checked_sub(1)? as usize;
+            let nk = *live_ids.get(idx)?;
+            if !nk.is_valid() {
+                return None;
+            }
+            out.opt_chain_wraps.insert(nk, v);
+        }
         Some(out)
     }
 
@@ -801,6 +863,22 @@ impl VerifiedHir {
                     && byte_offset <= gc.span.end
             })
             .min_by_key(|gc| gc.span.end.saturating_sub(gc.span.start))
+    }
+
+    /// Look up the tightest `ResolvedDotVariant` covering `(file_id, byte_offset)` (for LSP).
+    pub fn lookup_dot_variant_at(
+        &self,
+        file_id: u32,
+        byte_offset: usize,
+    ) -> Option<&ResolvedDotVariant> {
+        self.dot_variants
+            .values()
+            .filter(|dv| {
+                dv.span.file_id == file_id
+                    && dv.span.start <= byte_offset
+                    && byte_offset <= dv.span.end
+            })
+            .min_by_key(|dv| dv.span.end.saturating_sub(dv.span.start))
     }
 }
 

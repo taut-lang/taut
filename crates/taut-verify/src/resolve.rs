@@ -147,7 +147,12 @@ impl Resolver {
                     enums.insert(en.name.clone());
                     for v in &en.variants {
                         enum_variants.insert(v.name.clone());
-                        enum_variants.insert(format!("{}.{}", en.name, v.name));
+                        let qname = format!("{}.{}", en.name, v.name);
+                        enum_variants.insert(qname.clone());
+                        if v.is_named_fields() {
+                            record_like.insert(v.name.clone());
+                            record_like.insert(qname);
+                        }
                     }
                 }
                 Item::TypeAlias(ta) => {
@@ -225,6 +230,8 @@ impl Resolver {
         locals.contains(name)
             || name == "None"
             || name == "_"
+            || name == "__opt_chain_wrap"
+            || name.starts_with('.')
             || self.consts.contains(name)
             || self.enum_variants.contains(name)
             || self.fns.contains(name)
@@ -306,8 +313,22 @@ impl Resolver {
                 Item::Enum(en) => {
                     let tp: BTreeSet<String> = en.type_params.iter().cloned().collect();
                     for v in &en.variants {
+                        let mut v_locals = BTreeSet::new();
+                        v_locals.insert("self".into());
                         for pty in &v.fields {
                             self.check_type_expr(&pty.ty, &tp, &en.name);
+                            v_locals.insert(pty.name.clone());
+                            if let Some(def) = &pty.default {
+                                let empty = BTreeSet::new();
+                                self.check_expr(def, &empty, &tp, en.span.file_id, &en.name);
+                            }
+                            if let Some(fpred) = &pty.predicate {
+                                self.check_expr(fpred, &v_locals, &tp, en.span.file_id, &en.name);
+                            }
+                        }
+                        if let Some(vpred) = &v.predicate {
+                            let ctx = format!("{}.{}", en.name, v.name);
+                            self.check_expr(vpred, &v_locals, &tp, en.span.file_id, &ctx);
                         }
                     }
                 }
@@ -826,7 +847,8 @@ impl Resolver {
                 }
             }
             ExprKind::RecordLit { name, fields, .. } => {
-                if !self.record_like.contains(name)
+                if !name.starts_with('.')
+                    && !self.record_like.contains(name)
                     && !self.known_types.contains(name)
                     && !(name == "Self" && tp.contains("Self"))
                 {
