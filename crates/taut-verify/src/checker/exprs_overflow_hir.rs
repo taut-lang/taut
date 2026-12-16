@@ -86,7 +86,12 @@ impl CheckerCtx {
         for (p, s) in smt_premises {
             let _ = q.add_premise_expr(p, s);
         }
-        let enc = q.encode_expr(expr, &BTreeMap::new()).ok()?;
+        let eff_expr = if !self.fn_state.cur_call_ret_syms.is_empty() {
+            self.replace_call_ret_syms(expr)
+        } else {
+            expr.clone()
+        };
+        let enc = q.encode_expr(&eff_expr, &BTreeMap::new()).ok()?;
         let goal_smt = format!(
             "(and (>= {} {}) (<= {} {}))",
             enc,

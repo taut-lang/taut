@@ -1935,6 +1935,29 @@ pub(in crate::smt) fn encode_match_arms(
 std::thread_local! {
     static ACTIVE_SMT_INT_KINDS: std::cell::RefCell<Option<*const BTreeMap<String, taut_syntax::ScalarKind>>> =
         const { std::cell::RefCell::new(None) };
+    static ACTIVE_SMT_CONST_INT_KINDS: std::cell::RefCell<Option<*const BTreeMap<String, taut_syntax::ScalarKind>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(in crate::smt) fn with_active_const_int_kinds<R>(
+    const_kinds: &BTreeMap<String, taut_syntax::ScalarKind>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeMap<String, taut_syntax::ScalarKind> = const_kinds;
+    ACTIVE_SMT_CONST_INT_KINDS.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(
+            &'a std::cell::RefCell<Option<*const BTreeMap<String, taut_syntax::ScalarKind>>>,
+            Option<*const BTreeMap<String, taut_syntax::ScalarKind>>,
+        );
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
 }
 
 pub(in crate::smt) fn with_active_int_var_kinds<R>(
@@ -1970,13 +1993,23 @@ pub(in crate::smt) fn clone_active_int_var_kinds() -> BTreeMap<String, taut_synt
 }
 
 fn active_int_var_kind(name: &str) -> Option<taut_syntax::ScalarKind> {
-    ACTIVE_SMT_INT_KINDS.with(|cell| {
-        cell.borrow().and_then(|ptr| {
-            // SAFETY: `with_active_int_var_kinds` restores the previous pointer via RAII guard before returning.
-            let map = unsafe { &*ptr };
-            map.get(name).copied()
+    ACTIVE_SMT_INT_KINDS
+        .with(|cell| {
+            cell.borrow().and_then(|ptr| {
+                // SAFETY: `with_active_int_var_kinds` restores the previous pointer via RAII guard before returning.
+                let map = unsafe { &*ptr };
+                map.get(name).copied()
+            })
         })
-    })
+        .or_else(|| {
+            ACTIVE_SMT_CONST_INT_KINDS.with(|cell| {
+                cell.borrow().and_then(|ptr| {
+                    // SAFETY: `with_active_const_int_kinds` restores the previous pointer via RAII guard before returning.
+                    let map = unsafe { &*ptr };
+                    map.get(name).copied()
+                })
+            })
+        })
 }
 
 pub(in crate::smt) fn resolve_smt_scalar_kind(

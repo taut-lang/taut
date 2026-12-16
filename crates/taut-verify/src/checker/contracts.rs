@@ -1198,7 +1198,7 @@ impl CheckerCtx {
         // Compute range-corrected L0 abstract integer interval ONCE and preserve it for BOTH
         // range predicate synthesis AND `__cast_v` predicate checking (never lose `[0, u64::MAX]`
         // for any `UInt64` identifier or compound expression!).
-        let mut corrected_abs = env.eval_abs_int(inner, None);
+        let mut corrected_abs = self.eval_checked_expr_abs_int(inner, env);
         if inner_is_u64 {
             if corrected_abs.interval == Interval::FULL_I64
                 || corrected_abs.interval == Interval::TOP
@@ -1325,7 +1325,8 @@ impl CheckerCtx {
             }
             L0Result::Unknown => {}
         }
-        if !self.expr_smt_encodable(inner) {
+        let inner_anf = self.replace_call_ret_syms(inner);
+        if !self.expr_smt_encodable(&inner_anf) {
             return CastVerdict::Fallible;
         }
         let mut q = self.new_smt_query();
@@ -1346,7 +1347,6 @@ impl CheckerCtx {
         for (p, s) in smt_premises {
             let _ = q.add_premise_expr(p, s);
         }
-        let inner_anf = self.replace_call_ret_syms(inner);
         if q.add_binding_eq("__cast_v", &inner_anf, &BTreeMap::new()).is_err()
             && q.add_binding_eq("__cast_v", inner, &BTreeMap::new()).is_err()
         {

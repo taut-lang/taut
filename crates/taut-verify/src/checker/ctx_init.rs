@@ -955,8 +955,11 @@ impl CheckerCtx {
             }
         }
 
-        // Flatten all pure function candidates by reference `(smt_key, orig_name, &FnDecl)`.
-        let mut pure_smt_candidates: Vec<(String, String, &FnDecl)> = Vec::new();
+        // Flatten all pure function & inherent pure method candidates `(smt_key, orig_name, method_key, FnDecl)`.
+        // Inherent pure methods (`impl Type { pure fn m(self, ...) }`, `DEF-191`) register under canonical
+        // mangled key `Type__m` (preserving refined parameter aliases per `DEF-185`).
+        let mut pure_smt_candidates: Vec<(String, String, Option<(String, String)>, FnDecl)> =
+            Vec::new();
         for (orig_name, f) in &pure_fns {
             if orig_name.contains("::") || pure_fn_overloads.contains_key(orig_name) {
                 continue;
@@ -968,7 +971,7 @@ impl CheckerCtx {
             } else {
                 orig_name.clone()
             };
-            pure_smt_candidates.push((smt_key, orig_name.clone(), f));
+            pure_smt_candidates.push((smt_key, orig_name.clone(), None, f.clone()));
         }
         for (orig_name, cands) in &pure_fn_overloads {
             let is_overloaded = fn_overloads.get(orig_name).is_some_and(|v| v.len() > 1);
@@ -979,17 +982,106 @@ impl CheckerCtx {
                 } else {
                     orig_name.clone()
                 };
-                pure_smt_candidates.push((smt_key, orig_name.clone(), f));
+                pure_smt_candidates.push((smt_key, orig_name.clone(), None, f.clone()));
+            }
+        }
+        for item in &program.items {
+            if let Item::Impl(imp) = item
+                && imp.interface.is_none()
+                && imp.type_params.is_empty()
+            {
+                let tname = type_head_name(&imp.target_ty);
+                for m in &imp.methods {
+                    if !m.is_pure
+                        || !m.type_params.is_empty()
+                        || m.params.iter().any(|p| p.is_inout)
+                    {
+                        continue;
+                    }
+                    let full_m = subst_fn_self(m, &imp.target_ty);
+                    let base_key = format!("{}__{}", tname, m.name);
+                    let is_overloaded = inherent_methods
+                        .get(&(tname.clone(), m.name.clone()))
+                        .is_some_and(|v| v.len() > 1);
+                    let smt_key = if is_overloaded {
+                        let sig =
+                            overload_sig_key(&full_m.params, &full_m.type_params, &type_aliases_arc);
+                        mangled_overload_name(&base_key, &sig)
+                    } else {
+                        base_key
+                    };
+                    if pure_fns.contains_key(&smt_key) {
+                        continue;
+                    }
+                    pure_smt_candidates.push((
+                        smt_key,
+                        m.name.clone(),
+                        Some((tname.clone(), m.name.clone())),
+                        full_m,
+                    ));
+                }
             }
         }
 
         let mut smt_pure_fns: BTreeMap<String, FnDecl> = BTreeMap::new();
         let mut smt_pure_overloads: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut smt_pure_methods: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+        let mut smt_pure_method_names: BTreeSet<String> = BTreeSet::new();
+        let mut smt_pure_span_to_key: HashMap<Span, String> = HashMap::new();
         let mut known_float_fns: BTreeMap<String, crate::smt::SmtSort> = BTreeMap::new();
         let mut known_fn_param_sorts: BTreeMap<String, Vec<crate::smt::SmtSort>> = BTreeMap::new();
+        fn expr_has_field_call(e: &Expr) -> bool {
+            match &e.kind {
+                ExprKind::Call { callee, args } => {
+                    matches!(&callee.kind, ExprKind::Field { .. })
+                        || expr_has_field_call(callee)
+                        || args.iter().any(|a| expr_has_field_call(&a.value))
+                }
+                ExprKind::Binary { left, right, .. } | ExprKind::Index { target: left, index: right } => {
+                    expr_has_field_call(left) || expr_has_field_call(right)
+                }
+                ExprKind::Unary { expr: i, .. }
+                | ExprKind::Cast { expr: i, .. }
+                | ExprKind::Field { target: i, .. }
+                | ExprKind::Old(i)
+                | ExprKind::MatchPred { scrutinee: i, .. } => expr_has_field_call(i),
+                ExprKind::If { cond, then_block, else_branch } => {
+                    expr_has_field_call(cond)
+                        || block_has_field_call(then_block)
+                        || else_branch.as_deref().is_some_and(expr_has_field_call)
+                }
+                ExprKind::Match { scrutinee, arms } => {
+                    expr_has_field_call(scrutinee)
+                        || arms.iter().any(|a| {
+                            a.guard.as_ref().is_some_and(expr_has_field_call)
+                                || expr_has_field_call(&a.body)
+                        })
+                }
+                ExprKind::Block(b) | ExprKind::Wrapping(b) => block_has_field_call(b),
+                ExprKind::Quantifier { lo, hi, body, triggers, .. } => {
+                    expr_has_field_call(lo)
+                        || expr_has_field_call(hi)
+                        || expr_has_field_call(body)
+                        || triggers.iter().any(expr_has_field_call)
+                }
+                _ => false,
+            }
+        }
+        fn block_has_field_call(b: &Block) -> bool {
+            b.stmts.iter().any(|s| match s {
+                Stmt::Let { value, .. } | Stmt::LetRecord { value, .. } => expr_has_field_call(value),
+                Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => {
+                    expr_has_field_call(e)
+                }
+                Stmt::Assert { cond, proof, .. } => {
+                    expr_has_field_call(cond) || proof.as_ref().is_some_and(block_has_field_call)
+                }
+                _ => false,
+            }) || b.tail.as_deref().is_some_and(expr_has_field_call)
+        }
         loop {
             let mut added = false;
-            for (smt_key, orig_name, f) in &pure_smt_candidates {
+            for (smt_key, orig_name, method_key, f) in &pure_smt_candidates {
                 if smt_pure_fns.contains_key(smt_key) {
                     continue;
                 }
@@ -1002,28 +1094,57 @@ impl CheckerCtx {
                 {
                     continue;
                 }
-                let mut f_inlined = (*f).clone();
+                let mut f_inlined = f.clone();
                 f_inlined.name = smt_key.clone();
                 let param_bound: BTreeSet<String> =
                     f_inlined.params.iter().map(|p| p.name.clone()).collect();
                 inline_int_consts_in_block(&mut f_inlined.body, &consts, &param_bound);
                 let mut callees = crate::smt::pure_fn_callees(&f_inlined);
-                // Rewrite calls ONLY if this function actually calls an overloaded SMT pure fn!
-                if !smt_pure_overloads.is_empty()
-                    && callees.iter().any(|c| smt_pure_overloads.contains_key(c))
-                {
-                    let mut tmp_q = crate::smt::SmtQuery::new(smt_pure_fns.clone())
+                let needs_overload_canon = !smt_pure_overloads.is_empty()
+                    && callees.iter().any(|c| smt_pure_overloads.contains_key(c));
+                let has_method_call = (!smt_pure_methods.is_empty() || method_key.is_some())
+                    && (block_has_field_call(&f_inlined.body)
+                        || f_inlined.requires.iter().any(expr_has_field_call)
+                        || f_inlined.ensures.iter().any(expr_has_field_call));
+                // Rewrite calls ONLY if this function actually calls an overloaded SMT pure fn or inherent pure method!
+                if needs_overload_canon || has_method_call {
+                    let mut tmp_fns = smt_pure_fns.clone();
+                    let mut tmp_methods = smt_pure_methods.clone();
+                    if let Some((tname, mname)) = method_key {
+                        tmp_fns.insert(smt_key.clone(), f_inlined.clone());
+                        tmp_methods
+                            .entry((tname.clone(), mname.clone()))
+                            .or_default()
+                            .push(smt_key.clone());
+                    }
+                    let mut tmp_q = crate::smt::SmtQuery::new(tmp_fns)
                         .with_type_aliases(Arc::clone(&type_aliases_arc))
-                        .with_pure_fn_overloads(smt_pure_overloads.clone());
+                        .with_pure_fn_overloads(smt_pure_overloads.clone())
+                        .with_pure_methods(tmp_methods)
+                        .with_adt_registry(Arc::clone(&adt_registry));
                     for p in &f_inlined.params {
-                        if let Ok(s) =
+                        if let Some(ename) = adt_registry.adt_name_for_type(&p.ty, &type_aliases_arc)
+                        {
+                            tmp_q.declare_adt(p.name.clone(), ename);
+                        } else if let Ok(s) =
                             crate::smt::type_to_smt_sort_enum_with_aliases(&p.ty, &type_aliases_arc)
                         {
                             tmp_q.vars.insert(p.name.clone(), s);
                         }
+                        if let TypeExpr::Named { name, args, .. } = &p.ty
+                            && args.is_empty()
+                        {
+                            tmp_q.declare_var_type_name(p.name.clone(), name.clone());
+                        }
                     }
                     f_inlined.body =
                         tmp_q.canonicalize_block_calls_with_subst(&f_inlined.body, &BTreeMap::new());
+                    for req in &mut f_inlined.requires {
+                        *req = tmp_q.canonicalize_expr_calls_with_subst(req, &BTreeMap::new());
+                    }
+                    for ens in &mut f_inlined.ensures {
+                        *ens = tmp_q.canonicalize_expr_calls_with_subst(ens, &BTreeMap::new());
+                    }
                     callees = crate::smt::pure_fn_callees(&f_inlined);
                 }
                 let mut bound: BTreeSet<String> = param_bound;
@@ -1092,8 +1213,15 @@ impl CheckerCtx {
                     }
                     continue;
                 }
+                smt_pure_span_to_key.insert(f_inlined.span, smt_key.clone());
                 smt_pure_fns.insert(smt_key.clone(), f_inlined);
-                if smt_key != orig_name {
+                if let Some((tname, mname)) = method_key {
+                    smt_pure_methods
+                        .entry((tname.clone(), mname.clone()))
+                        .or_default()
+                        .push(smt_key.clone());
+                    smt_pure_method_names.insert(mname.clone());
+                } else if smt_key != orig_name {
                     smt_pure_overloads
                         .entry(orig_name.clone())
                         .or_default()
@@ -1236,6 +1364,9 @@ impl CheckerCtx {
             smt: SmtConfigState {
                 smt_pure_fns: Arc::new(smt_pure_fns),
                 smt_pure_overloads: Arc::new(smt_pure_overloads),
+                smt_pure_methods: Arc::new(smt_pure_methods),
+                smt_pure_method_names: Arc::new(smt_pure_method_names),
+                smt_pure_span_to_key: Arc::new(smt_pure_span_to_key),
                 smt_float_fns: Arc::new(known_float_fns),
                 smt_fn_param_sorts: Arc::new(known_fn_param_sorts),
                 smt_const_ints: Arc::new(smt_const_ints),

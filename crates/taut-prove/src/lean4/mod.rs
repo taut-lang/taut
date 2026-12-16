@@ -183,6 +183,28 @@ pub(super) fn eval_layout_expr(expr: &Expr, layout: Option<&LayoutEngine>) -> Op
             blk.tail.as_deref().and_then(|t| eval_layout_expr(t, Some(layout)))
         }
         ExprKind::Call { callee, args } => {
+            if args.len() == 1
+                && let ExprKind::Field { target, field } = &callee.kind
+                && field == "offset_of"
+                && let ExprKind::Field { target: ty_e, field: f } = &target.kind
+                && f == "type"
+                && let Some(ty) = taut_syntax::comptime::expr_as_type_expr(ty_e)
+                && let Some(fname) = match &args[0].value.kind {
+                    ExprKind::Ident(s) | ExprKind::Str(s) => Some(s.as_str()),
+                    _ => None,
+                }
+            {
+                let resolved = layout.resolve_alias(&ty);
+                if let TypeExpr::Named { name, .. } = resolved {
+                    let off = layout.offset_of(&name, fname).or_else(|| {
+                        let short = name.rsplit('.').next()?;
+                        (short != name.as_str())
+                            .then(|| layout.offset_of(short, fname))
+                            .flatten()
+                    });
+                    return off.map(|v| v as i64);
+                }
+            }
             if let ExprKind::GenericInst { expr: inner, type_args } = &callee.kind
                 && let ExprKind::Ident(name) = &inner.kind
             {
@@ -194,7 +216,8 @@ pub(super) fn eval_layout_expr(expr: &Expr, layout: Option<&LayoutEngine>) -> Op
                         return Some(layout.size_and_align(&type_args[0]).1 as i64);
                     }
                     "offset_of" if type_args.len() == 2 && args.is_empty() => {
-                        if let TypeExpr::Named { name: tname, .. } = &type_args[0]
+                        let resolved = layout.resolve_alias(&type_args[0]);
+                        if let TypeExpr::Named { name: tname, .. } = resolved
                             && let TypeExpr::Named {
                                 name: field,
                                 args: fargs,
@@ -202,14 +225,15 @@ pub(super) fn eval_layout_expr(expr: &Expr, layout: Option<&LayoutEngine>) -> Op
                             } = &type_args[1]
                             && fargs.is_empty()
                         {
-                            return layout.offset_of(tname, field).map(|v| v as i64);
+                            return layout.offset_of(&tname, field).map(|v| v as i64);
                         }
                     }
                     "offset_of" if type_args.len() == 1 && args.len() == 1 => {
-                        if let TypeExpr::Named { name: tname, .. } = &type_args[0]
+                        let resolved = layout.resolve_alias(&type_args[0]);
+                        if let TypeExpr::Named { name: tname, .. } = resolved
                             && let ExprKind::Str(field) = &args[0].value.kind
                         {
-                            return layout.offset_of(tname, field).map(|v| v as i64);
+                            return layout.offset_of(&tname, field).map(|v| v as i64);
                         }
                     }
                     _ => {}

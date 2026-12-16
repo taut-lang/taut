@@ -105,6 +105,14 @@ cp "${UNPACKED}/bin/taut" "${INSTALL_DIR}/bin/"
 chmod +x "${INSTALL_DIR}/bin/taut"
 rm -rf "${INSTALL_DIR}/share/taut/std"
 cp -R "${UNPACKED}/share/taut/std" "${INSTALL_DIR}/share/taut/std"
+if [ -d "${UNPACKED}/share/taut/api" ]; then
+  rm -rf "${INSTALL_DIR}/share/taut/api"
+  cp -R "${UNPACKED}/share/taut/api" "${INSTALL_DIR}/share/taut/api"
+fi
+if [ -d "${UNPACKED}/share/taut/packages" ]; then
+  rm -rf "${INSTALL_DIR}/share/taut/packages"
+  cp -R "${UNPACKED}/share/taut/packages" "${INSTALL_DIR}/share/taut/packages"
+fi
 
 echo ""
 echo "Installed Taut to ${INSTALL_DIR}:"

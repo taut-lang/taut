@@ -29,29 +29,35 @@ pub(crate) fn sanitize_ident(s: &str) -> String {
     }
 }
 
-/// Locates `packages/<pkg_name>/main.taut` across env overrides, workspace ancestors,
-/// installed executable siblings, and compile-time source fallback.
-pub(crate) fn find_pure_tool_entry(pkg_name: &str) -> Result<PathBuf, String> {
+/// Pure path-resolution kernel for `find_pure_tool_entry`, parameterized over env/CWD/exe/manifest
+/// inputs so unit tests can verify installed prefix layouts without relying on `CARGO_MANIFEST_DIR`
+/// or mutating process-wide environment variables.
+fn find_pure_tool_entry_with(
+    pkg_name: &str,
+    pkgs_dir_env: Option<&str>,
+    std_dir_envs: &[&str],
+    cwd: Option<&Path>,
+    exe: Option<&Path>,
+    manifest_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
     let mut candidates: Vec<PathBuf> = Vec::new();
-    if let Ok(pdir) = env::var("TAUT_PACKAGES_DIR") {
+    if let Some(pdir) = pkgs_dir_env {
         let trimmed = pdir.trim();
         if !trimmed.is_empty() {
             candidates.push(PathBuf::from(trimmed).join(pkg_name).join("main.taut"));
         }
     }
-    for env_key in ["TAUT_STD_DIR", "TAUT_STD"] {
-        if let Ok(sdir) = env::var(env_key) {
-            let trimmed = sdir.trim();
-            if !trimmed.is_empty() {
-                let sp = PathBuf::from(trimmed);
-                if let Some(parent) = sp.parent() {
-                    candidates.push(parent.join("packages").join(pkg_name).join("main.taut"));
-                }
+    for sdir in std_dir_envs {
+        let trimmed = sdir.trim();
+        if !trimmed.is_empty() {
+            let sp = PathBuf::from(trimmed);
+            if let Some(parent) = sp.parent() {
+                candidates.push(parent.join("packages").join(pkg_name).join("main.taut"));
             }
         }
     }
-    if let Ok(cwd) = env::current_dir() {
-        let mut cur: Option<&Path> = Some(cwd.as_path());
+    if let Some(cwd_path) = cwd {
+        let mut cur: Option<&Path> = Some(cwd_path);
         for _ in 0..8 {
             if let Some(dir) = cur {
                 candidates.push(dir.join("packages").join(pkg_name).join("main.taut"));
@@ -61,8 +67,8 @@ pub(crate) fn find_pure_tool_entry(pkg_name: &str) -> Result<PathBuf, String> {
             }
         }
     }
-    if let Ok(exe) = env::current_exe() {
-        let mut cur = exe.parent();
+    if let Some(exe_path) = exe {
+        let mut cur = exe_path.parent();
         for _ in 0..8 {
             if let Some(dir) = cur {
                 candidates.push(dir.join("packages").join(pkg_name).join("main.taut"));
@@ -73,12 +79,9 @@ pub(crate) fn find_pure_tool_entry(pkg_name: &str) -> Result<PathBuf, String> {
             }
         }
     }
-    candidates.push(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../packages")
-            .join(pkg_name)
-            .join("main.taut"),
-    );
+    if let Some(mdir) = manifest_dir {
+        candidates.push(mdir.join("../../packages").join(pkg_name).join("main.taut"));
+    }
 
     for cand in candidates {
         if cand.is_file() {
@@ -88,6 +91,27 @@ pub(crate) fn find_pure_tool_entry(pkg_name: &str) -> Result<PathBuf, String> {
     Err(format!(
         "unable to locate Pure-Taut tool `packages/{pkg_name}/main.taut` (set `TAUT_PACKAGES_DIR` or run from a Taut checkout)"
     ))
+}
+
+/// Locates `packages/<pkg_name>/main.taut` across env overrides, workspace ancestors,
+/// installed executable siblings, and compile-time source fallback.
+pub(crate) fn find_pure_tool_entry(pkg_name: &str) -> Result<PathBuf, String> {
+    let pkgs_dir_env = env::var("TAUT_PACKAGES_DIR").ok();
+    let std_dir_owned: Vec<String> = ["TAUT_STD_DIR", "TAUT_STD"]
+        .into_iter()
+        .filter_map(|k| env::var(k).ok())
+        .collect();
+    let std_dir_refs: Vec<&str> = std_dir_owned.iter().map(|s| s.as_str()).collect();
+    let cwd = env::current_dir().ok();
+    let exe = env::current_exe().ok();
+    find_pure_tool_entry_with(
+        pkg_name,
+        pkgs_dir_env.as_deref(),
+        &std_dir_refs,
+        cwd.as_deref(),
+        exe.as_deref(),
+        Some(Path::new(env!("CARGO_MANIFEST_DIR"))),
+    )
 }
 
 #[cfg(test)]
@@ -848,6 +872,65 @@ mod tests {
         assert_ne!(h1, h2, "exe mtime change must bust pure_tools cache");
         assert_ne!(h1, h3, "exe byte-length change must bust pure_tools cache");
         assert_ne!(h2, h3, "distinct exe identities must hash distinctly");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn find_pure_tool_entry_resolves_installed_prefix_via_std_dir_and_exe() {
+        // DEF-195: installed archive layout `<prefix>/{bin/taut,share/taut/{std,packages/taut-kernel/main.taut}}`
+        // must resolve `taut-kernel` via `TAUT_STD_DIR=<prefix>/share/taut/std` OR `<exe>/../share/taut/packages`
+        // without relying on `CARGO_MANIFEST_DIR` or a repo checkout CWD.
+        let root = make_unique_temp_dir("taut_def195_pure_tool_prefix").expect("temp dir");
+        let prefix = root.join("prefix");
+        let std_dir = prefix.join("share/taut/std");
+        let kernel_main = prefix.join("share/taut/packages/taut-kernel/main.taut");
+        let fake_exe = prefix.join("bin/taut");
+        let isolated_cwd = root.join("unrelated_work");
+        fs::create_dir_all(&std_dir).unwrap();
+        fs::create_dir_all(kernel_main.parent().unwrap()).unwrap();
+        fs::create_dir_all(fake_exe.parent().unwrap()).unwrap();
+        fs::create_dir_all(&isolated_cwd).unwrap();
+        fs::write(&kernel_main, "pub fn main() Int { 0 }\n").unwrap();
+        fs::write(&fake_exe, "").unwrap();
+
+        let expected = kernel_main.canonicalize().unwrap_or(kernel_main.clone());
+
+        // 1. Resolution via `TAUT_STD_DIR=<prefix>/share/taut/std` alone (no exe, no manifest fallback).
+        let std_str = std_dir.to_string_lossy().to_string();
+        let via_std = find_pure_tool_entry_with(
+            "taut-kernel",
+            None,
+            &[std_str.as_str()],
+            Some(&isolated_cwd),
+            None,
+            None,
+        )
+        .expect("resolve taut-kernel via TAUT_STD_DIR");
+        assert_eq!(via_std, expected);
+
+        // 2. Resolution via installed executable sibling `<prefix>/bin/taut` -> `<prefix>/share/taut/packages`.
+        let via_exe = find_pure_tool_entry_with(
+            "taut-kernel",
+            None,
+            &[],
+            Some(&isolated_cwd),
+            Some(&fake_exe),
+            None,
+        )
+        .expect("resolve taut-kernel via installed exe sibling");
+        assert_eq!(via_exe, expected);
+
+        // 3. Negative check: missing tool in isolated layout fails closed cleanly.
+        let missing = find_pure_tool_entry_with(
+            "taut-nonexistent",
+            None,
+            &[std_str.as_str()],
+            Some(&isolated_cwd),
+            Some(&fake_exe),
+            None,
+        );
+        assert!(missing.is_err(), "missing tool should fail closed");
 
         let _ = fs::remove_dir_all(&root);
     }

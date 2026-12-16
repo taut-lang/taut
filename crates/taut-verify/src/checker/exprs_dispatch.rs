@@ -686,6 +686,7 @@ impl CheckerCtx {
                 }
             }
             let prev_adt_vars = self.fn_state.cur_adt_vars.clone();
+            let prev_var_type_names = self.fn_state.cur_var_type_names.clone();
             let prev_adt_subterms = self.fn_state.cur_adt_subterms.clone();
             let adt_scrutinee_shadowed = bound_names
                 .iter()
@@ -785,6 +786,7 @@ impl CheckerCtx {
                 }
             }
             self.fn_state.cur_adt_vars = prev_adt_vars;
+            self.fn_state.cur_var_type_names = prev_var_type_names;
             self.fn_state.cur_adt_subterms = prev_adt_subterms;
             self.restore_lexical_kind_maps(pre_arm_kinds, false);
             if !arm_diverges {

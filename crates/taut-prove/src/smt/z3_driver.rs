@@ -55,6 +55,11 @@ impl PersistentZ3 {
         self.stdin.flush().map_err(|e| e.to_string())?;
         Z3_RESET_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Z3_CHECK_SAT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        {
+            bump_thread_z3_reset();
+            bump_thread_z3_check_sat();
+        }
         self.query_count = self.query_count.saturating_add(1);
 
         let mut status_lines = Vec::new();
@@ -136,6 +141,8 @@ impl PersistentZ3 {
         writeln!(self.stdin, "\n(echo \"__TAUT_Z3_CTX_END__\")").map_err(|e| e.to_string())?;
         self.stdin.flush().map_err(|e| e.to_string())?;
         Z3_RESET_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        bump_thread_z3_reset();
         self.query_count = self.query_count.saturating_add(1);
 
         let mut lines = Vec::new();
@@ -216,6 +223,8 @@ impl PersistentZ3 {
         self.stdin.flush().map_err(|e| e.to_string())?;
         Z3_PUSH_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Z3_CHECK_SAT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(test)]
+        bump_thread_z3_check_sat();
         self.query_count = self.query_count.saturating_add(1);
 
         let mut status_lines = Vec::new();
@@ -417,6 +426,31 @@ pub fn z3_pool_stats() -> (usize, usize) {
 #[cfg(target_arch = "wasm32")]
 pub fn z3_pool_stats() -> (usize, usize) {
     (0, 0)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+thread_local! {
+    static THREAD_Z3_RESETS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static THREAD_Z3_CHECK_SATS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn bump_thread_z3_reset() {
+    THREAD_Z3_RESETS.with(|c| c.set(c.get() + 1));
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn bump_thread_z3_check_sat() {
+    THREAD_Z3_CHECK_SATS.with(|c| c.set(c.get() + 1));
+}
+
+/// Thread-local `(resets, check_sats)` counters for flake-free parallel unit tests.
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(super) fn thread_z3_query_stats() -> (usize, usize) {
+    (
+        THREAD_Z3_RESETS.with(|c| c.get()),
+        THREAD_Z3_CHECK_SATS.with(|c| c.get()),
+    )
 }
 
 /// Returns `(resets, check_sats, pushes, batch_conj_proved)` counters for Z3 query telemetry.

@@ -19,6 +19,7 @@ use taut_syntax::*;
 
 mod compile;
 mod mir_codegen;
+mod prune;
 
 use taut_lower::layout::{EnumVariantLayout, FnMeta, LayoutTable, RecordLayout};
 
@@ -1619,11 +1620,17 @@ pub pure fn test_wrapping_explicit() Int {
     if w == -9223372036854775808 { 1 } else { 0 }
 }
 
+@codegen.used
 pub fn trigger_add_ov(x Int) Int { x + 1 }
+@codegen.used
 pub fn trigger_sub_ov(x Int) Int { x - 1 }
+@codegen.used
 pub fn trigger_mul_ov(x Int) Int { x * 2 }
+@codegen.used
 pub fn trigger_neg_ov(x Int) Int { -x }
+@codegen.used
 pub fn trigger_div_ov(x Int, y Int where self != 0) Int { x / y }
+@codegen.used
 pub fn trigger_shl_oob(x Int, s Int) Int { x << s }
 
 pub fn main() Int {

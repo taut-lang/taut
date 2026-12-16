@@ -120,6 +120,12 @@ struct MirJitEmitter<'a, 'b, 'e> {
     clif_blocks: BTreeMap<u32, ClifBlock>,
     local_vars: BTreeMap<String, Variable>,
     addr_slots: BTreeMap<String, (StackSlot, u8, bool, bool)>,
+    /// Contiguous stack frame backing `rc.exit_drop_slots` (`(StackSlot, slot_count)`) so
+    /// shared return/abort epilogues drop all exit slots in O(1) code size with zero SSA phi blowup.
+    exit_slot_frame: Option<(StackSlot, usize)>,
+    exit_slot_offsets: BTreeMap<String, i32>,
+    shared_epilogue_blk: Option<ClifBlock>,
+    shared_abort_blk: Option<ClifBlock>,
     /// Stack-backed fixed-size `[T; N]` local slots: `name -> (StackSlot, meta, stride, data_off, is_composite)`.
     stack_array_slots:
         BTreeMap<String, (StackSlot, taut_mir::MirStackArrayMeta, usize, i32, bool)>,
@@ -282,40 +288,127 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             .ok_or_else(|| format!("unknown field `{}` in JIT function `{}`", field, self.f.name))
     }
 
-    pub(super) fn emit_cleanup_exit_slots(&mut self) {
-        let slots = self.rc.exit_drop_slots.clone();
-        for sname in slots {
+    pub(super) fn ensure_shared_epilogue_blk(&mut self) -> ClifBlock {
+        if let Some(ep) = self.shared_epilogue_blk {
+            return ep;
+        }
+        let ep = self.builder.create_block();
+        self.builder.append_block_param(ep, clif_types::I64);
+        self.shared_epilogue_blk = Some(ep);
+        ep
+    }
+
+    pub(super) fn ensure_shared_abort_blk(&mut self) -> ClifBlock {
+        if let Some(ab) = self.shared_abort_blk {
+            return ab;
+        }
+        let _ = self.ensure_shared_epilogue_blk();
+        let ab = self.builder.create_block();
+        self.shared_abort_blk = Some(ab);
+        ab
+    }
+
+    /// Emits the single shared normal-return / abnormal-abort cleanup epilogue per function,
+    /// eliminating quadratic `O(exit_slots * sites)` code-size blowup on large functions (`DEF-194`).
+    pub(super) fn emit_shared_epilogues(&mut self) {
+        if let Some(ab) = self.shared_abort_blk {
+            let ep = self.ensure_shared_epilogue_blk();
+            self.builder.switch_to_block(ab);
+            let zero = self.builder.ins().iconst(clif_types::I64, 0);
+            self.builder.ins().jump(ep, &[cranelift_codegen::ir::BlockArg::Value(zero)]);
+        }
+        let Some(ep) = self.shared_epilogue_blk else {
+            return;
+        };
+        self.builder.switch_to_block(ep);
+        let rv = self.builder.block_params(ep)[0];
+        let zero = self.builder.ins().iconst(clif_types::I64, 0);
+        if let Some((ss, count)) = self.exit_slot_frame {
+            if count <= 8 {
+                for i in 0..count {
+                    let off = (i * 8) as i32;
+                    let cur = self.builder.ins().stack_load(clif_types::I64, ss, off);
+                    self.builder.ins().stack_store(zero, ss, off);
+                    self.call_1_void(self.env.rt.rc_dec, cur);
+                }
+            } else {
+                let base = self.builder.ins().stack_addr(clif_types::I64, ss, 0);
+                let end_off = self.builder.ins().iconst(clif_types::I64, (count * 8) as i64);
+                let loop_hdr = self.builder.create_block();
+                self.builder.append_block_param(loop_hdr, clif_types::I64);
+                let loop_body = self.builder.create_block();
+                let loop_dec = self.builder.create_block();
+                let loop_step = self.builder.create_block();
+                let loop_done = self.builder.create_block();
+                self.builder
+                    .ins()
+                    .jump(loop_hdr, &[cranelift_codegen::ir::BlockArg::Value(zero)]);
+
+                self.builder.switch_to_block(loop_hdr);
+                let off = self.builder.block_params(loop_hdr)[0];
+                let done = self
+                    .builder
+                    .ins()
+                    .icmp(IntCC::UnsignedGreaterThanOrEqual, off, end_off);
+                self.builder.ins().brif(done, loop_done, &[], loop_body, &[]);
+
+                self.builder.switch_to_block(loop_body);
+                let ptr = self.builder.ins().iadd(base, off);
+                let cur = self.builder.ins().load(clif_types::I64, MemFlags::new(), ptr, 0);
+                let nz = self.builder.ins().icmp(IntCC::NotEqual, cur, zero);
+                self.builder.ins().brif(nz, loop_dec, &[], loop_step, &[]);
+
+                self.builder.switch_to_block(loop_dec);
+                self.builder.ins().store(MemFlags::new(), zero, ptr, 0);
+                self.call_1_void(self.env.rt.rc_dec, cur);
+                self.builder.ins().jump(loop_step, &[]);
+
+                self.builder.switch_to_block(loop_step);
+                let next = self.builder.ins().iadd_imm(off, 8);
+                self.builder
+                    .ins()
+                    .jump(loop_hdr, &[cranelift_codegen::ir::BlockArg::Value(next)]);
+
+                self.builder.switch_to_block(loop_done);
+            }
+        }
+        // Defensive fallback for any exit slot not backed by `exit_slot_frame`.
+        let extra_slots: Vec<String> = self
+            .rc
+            .exit_drop_slots
+            .iter()
+            .filter(|s| !self.exit_slot_offsets.contains_key(*s))
+            .cloned()
+            .collect();
+        for sname in extra_slots {
             if let Some(&var) = self.local_vars.get(&sname).or_else(|| self.spilled_vars.get(&sname)) {
                 let cur = self.builder.use_var(var);
-                let zero = self.builder.ins().iconst(clif_types::I64, 0);
                 self.builder.def_var(var, zero);
                 self.call_1_void(self.env.rt.rc_dec, cur);
             }
         }
-    }
-
-    /// Abnormal-exit cleanup (`emit_trap_unwind`, `emit_check_host_error_abort`, `MirInst::Trap`):
-    /// drops any live unspilled `FreshOwned` temporaries in the current block before exit slots.
-    pub(super) fn emit_cleanup_abort_slots(&mut self) {
-        let temps = self.live_unspilled_temps.clone();
-        for (_, tv) in temps.into_iter().rev() {
-            self.call_1_void(self.env.rt.rc_dec, tv);
-        }
-        self.emit_cleanup_exit_slots();
-    }
-
-    pub(super) fn emit_trap_unwind(&mut self, trap_fid: FuncId, line: i64) {
-        let lv = self.builder.ins().iconst(clif_types::I64, line);
-        self.call_1_void(trap_fid, lv);
-        self.emit_cleanup_abort_slots();
         if self.no_cow_active {
             self.call_0_void(self.env.rt.no_cow_exit);
         }
         if self.trace_active {
             self.call_0_void(self.env.rt.trace_pop);
         }
-        let z = self.builder.ins().iconst(clif_types::I64, 0);
-        self.builder.ins().return_(&[z]);
+        self.builder.ins().return_(&[rv]);
+    }
+
+    pub(super) fn emit_drop_live_unspilled_temps(&mut self) {
+        let temps = self.live_unspilled_temps.clone();
+        for (_, tv) in temps.into_iter().rev() {
+            self.call_1_void(self.env.rt.rc_dec, tv);
+        }
+    }
+
+    pub(super) fn emit_trap_unwind(&mut self, trap_fid: FuncId, line: i64) {
+        let lv = self.builder.ins().iconst(clif_types::I64, line);
+        self.call_1_void(trap_fid, lv);
+        self.emit_drop_live_unspilled_temps();
+        let ab = self.ensure_shared_abort_blk();
+        self.builder.ins().jump(ab, &[]);
     }
 
     pub(super) fn emit_check_host_error_abort(&mut self, ret: Value, ret_is_rc: bool) {
@@ -325,22 +418,22 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
         let has_err = self.call_0(self.env.rt.has_host_error);
         let zero = self.builder.ins().iconst(clif_types::I64, 0);
         let is_err = self.builder.ins().icmp(IntCC::NotEqual, has_err, zero);
-        let abort_blk = self.builder.create_block();
         let ok_blk = self.builder.create_block();
+        if !ret_is_rc && self.live_unspilled_temps.is_empty() {
+            let ab = self.ensure_shared_abort_blk();
+            self.builder.ins().brif(is_err, ab, &[], ok_blk, &[]);
+            self.builder.switch_to_block(ok_blk);
+            return;
+        }
+        let abort_blk = self.builder.create_block();
         self.builder.ins().brif(is_err, abort_blk, &[], ok_blk, &[]);
         self.builder.switch_to_block(abort_blk);
         if ret_is_rc {
             self.call_1_void(self.env.rt.rc_dec, ret);
         }
-        self.emit_cleanup_abort_slots();
-        if self.no_cow_active {
-            self.call_0_void(self.env.rt.no_cow_exit);
-        }
-        if self.trace_active {
-            self.call_0_void(self.env.rt.trace_pop);
-        }
-        let z = self.builder.ins().iconst(clif_types::I64, 0);
-        self.builder.ins().return_(&[z]);
+        self.emit_drop_live_unspilled_temps();
+        let ab = self.ensure_shared_abort_blk();
+        self.builder.ins().jump(ab, &[]);
         self.builder.switch_to_block(ok_blk);
     }
 }

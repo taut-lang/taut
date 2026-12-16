@@ -419,10 +419,18 @@ fn execute_program_tests_or_main(
 
     #[cfg(feature = "jit")]
     {
-    let jit = JitProgram::compile_with_hir(
+    let mut entry_roots: Vec<String> = test_fns.iter().map(|(name, _)| name.clone()).collect();
+    if main_info.is_some() {
+        entry_roots.push("main".to_string());
+    }
+    let jit = JitProgram::compile_with_proofs_and_roots(
         prog,
         Some(&rep.mir.infallible_casts),
         rep.verified_hir(),
+        Some(&rep.mir.proved_no_overflow),
+        Some(&rep.mir.proved_nonzero_divs),
+        std::env::var("TAUT_UNCHECKED_OVERFLOW").as_deref() != Ok("1"),
+        Some(&entry_roots),
     )
     .map_err(|e| format!("JIT compile failed: {}", e))?;
     for (tf, returns_int) in &test_fns {

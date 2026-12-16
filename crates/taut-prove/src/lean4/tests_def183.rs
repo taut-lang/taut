@@ -211,3 +211,73 @@ pub pure fn wrap_int_to_u8(x Int) UInt8
     );
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn lean4_def192_type_offset_of_folds_to_exact_int_constant_machine_check() {
+    let src = r#"
+@ffi.repr(C)
+pub record PyObjectHdr {
+    pub ob_tid UInt64,
+    pub ob_flags UInt16,
+    pub ob_mutex UInt8,
+    pub ob_gc_bits UInt8,
+    pub ob_ref_local UInt32,
+    pub ob_ref_shared Int64,
+    pub ob_type UInt64,
+}
+
+pub const ABI_PY_OBJ_HDR_SIZE Int = PyObjectHdr.type.size
+pub const ABI_PY_OBJ_HDR_ALIGN Int = PyObjectHdr.type.align
+pub const ABI_OFF_OB_TID Int = PyObjectHdr.type.offset_of(ob_tid)
+pub const ABI_OFF_OB_FLAGS Int = PyObjectHdr.type.offset_of(ob_flags)
+pub const ABI_OFF_OB_REF_LOCAL Int = PyObjectHdr.type.offset_of("ob_ref_local")
+pub const ABI_OFF_OB_TYPE Int = PyObjectHdr.type.offset_of(ob_type)
+
+pub pure fn hdr_type_field_offset() Int
+    ensures result == 24
+    ensures result == ABI_OFF_OB_TYPE
+    ensures ABI_OFF_OB_TID == 0
+    ensures ABI_OFF_OB_FLAGS == 8
+    ensures ABI_OFF_OB_REF_LOCAL == 12
+    ensures ABI_PY_OBJ_HDR_SIZE == 32
+    ensures ABI_PY_OBJ_HDR_ALIGN == 8
+{
+    PyObjectHdr.type.offset_of(ob_type)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse DEF-192 Lean 4 program");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def192_type_offset_of_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def192Spec").expect("export DEF-192");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+    assert!(
+        !spec.contains("offset_of") && !spec.contains("«type»"),
+        "DEF-192: `T.type.offset_of(...)` must fold to integer constants in Lean 4:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("def ABI_OFF_OB_TID : Int := 0")
+            && spec.contains("def ABI_OFF_OB_FLAGS : Int := 8")
+            && spec.contains("def ABI_OFF_OB_REF_LOCAL : Int := 12")
+            && spec.contains("def ABI_OFF_OB_TYPE : Int := 24")
+            && spec.contains("def ABI_PY_OBJ_HDR_SIZE : Int := 32"),
+        "DEF-192: expected exact folded C-ABI byte offsets in Lean 4:\n{}",
+        spec
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-192: expected 0 sorry/admit/axiom in Lean 4 export:\n{}",
+        spec
+    );
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-192");
+    assert!(
+        rep.ok && rep.verified == manifest.obligations.len() && manifest.obligations.len() == 7,
+        "DEF-192 live Lean 4 verification failed: {:?}\n--- SPEC ---\n{}",
+        rep.failed,
+        spec
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

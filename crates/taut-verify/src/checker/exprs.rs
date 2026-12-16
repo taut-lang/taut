@@ -11,7 +11,17 @@ impl CheckerCtx {
         {
             return AbsInt::exact(*n as i128);
         }
-        let direct = env.eval_abs_int(expr, None);
+        let mut direct = env.eval_abs_int(expr, None);
+        if !self.fn_state.in_wrapping && !self.fn_state.cur_call_ret_syms.is_empty() {
+            let eff = self.replace_call_ret_syms(expr);
+            let call_abs = env.eval_abs_int(&eff, None);
+            if !call_abs.interval.is_empty()
+                && call_abs != AbsInt::top()
+                && call_abs != AbsInt::unbounded()
+            {
+                direct = direct.meet_preserving_wide(call_abs);
+            }
+        }
         if !self.fn_state.in_wrapping
             && expr.id.is_valid()
             && let Some(&cached) = self.fn_state.expr_abs_ints.get(&expr.id)

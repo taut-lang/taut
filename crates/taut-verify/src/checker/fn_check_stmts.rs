@@ -470,6 +470,7 @@ impl CheckerCtx {
                         self.fn_state.cur_uint64_vars.remove(name);
                         self.fn_state.cur_float_sorts.remove(name);
                         self.fn_state.cur_bool_vars.remove(name);
+                        self.fn_state.cur_var_type_names.remove(name);
                         smt_int_vars.remove(name);
                         let dot_pfx = format!("{}.", name);
                         self.fn_state.cur_int_var_kinds.retain(|k, _| !k.starts_with(&dot_pfx));
@@ -477,6 +478,7 @@ impl CheckerCtx {
                         self.fn_state.cur_uint64_vars.retain(|k| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_float_sorts.retain(|k, _| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_bool_vars.retain(|k| !k.starts_with(&dot_pfx));
+                        self.fn_state.cur_var_type_names.retain(|k, _| !k.starts_with(&dot_pfx));
                         smt_int_vars.retain(|k| !k.starts_with(&dot_pfx));
                         let is_scalar_self_shadow = value_mentions_name
                             && self.expr_smt_encodable(value)

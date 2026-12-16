@@ -834,7 +834,9 @@ impl SmtQuery {
     /// 3. Never unfolds explicit `@verify.opaque` functions without `reveal(...)`, and never
     ///    unfolds deep/large/cyclic bodies on solver `Unknown` timeouts.
     pub(super) fn solve_with_auto_opaque(&self) -> SmtOutcome {
-        if !self.auto_opaque_fns.is_empty() {
+        if !self.auto_opaque_fns.is_empty()
+            || (self.speculative && self.premises.iter().any(|p| p.contains("int2bv")))
+        {
             return self.solve_direct();
         }
         let (summary_opaque, direct_unfoldable) = self.collect_auto_opaque_candidates();
@@ -852,6 +854,10 @@ impl SmtQuery {
         if s1 == SmtOutcome::Proved {
             AUTO_SUMMARY_PROVED.fetch_add(1, Ordering::Relaxed);
             return SmtOutcome::Proved;
+        }
+        // DEF-196: Never pay Stage-2 body unfolding after a speculative solver timeout/Unknown.
+        if self.speculative && matches!(s1, SmtOutcome::Unknown(_)) {
+            return s1;
         }
 
         // Stage 2: Strict bounded 1-level unfolding for direct small/acyclic non-`@verify.opaque` callees.
