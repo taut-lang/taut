@@ -420,16 +420,6 @@ impl CheckerCtx {
             });
         }
 
-        let allow_ensures_injection = if non_total_in_ghost || !layer3_bridge_ok {
-            false
-        } else if !is_rec_call {
-            true
-        } else if let Some(ok) = explicit_rec_ok {
-            ok
-        } else {
-            self.prove_recursive_call_decreases(fdecl, param_arg_map, env, smt_int_vars, smt_premises, span)
-        };
-
         let ret_has_refinement = ret_ty.is_some_and(|rt| match rt {
             TypeExpr::Named { name, .. } => {
                 self.defs.type_aliases
@@ -441,7 +431,18 @@ impl CheckerCtx {
             }
             _ => false,
         });
-        if arity_ok && allow_ensures_injection && (!fdecl.ensures.is_empty() || ret_has_refinement) {
+        let needs_post_injection = arity_ok && (!fdecl.ensures.is_empty() || ret_has_refinement);
+        let allow_ensures_injection = if !needs_post_injection || non_total_in_ghost || !layer3_bridge_ok {
+            false
+        } else if !is_rec_call {
+            true
+        } else if let Some(ok) = explicit_rec_ok {
+            ok
+        } else {
+            self.prove_recursive_call_decreases(fdecl, param_arg_map, env, smt_int_vars, smt_premises, span)
+        };
+
+        if allow_ensures_injection {
             let call_ret = self.fresh_internal_name("__call_ret");
             if let Some(rt) = ret_ty {
                 self.assume_type_facts(&call_ret, rt, env, smt_int_vars, smt_premises);
@@ -522,6 +523,86 @@ impl CheckerCtx {
                             Self::make_bind_eq(call_ret.clone(), anf_call, span),
                             BTreeMap::new(),
                         ));
+                    }
+                }
+                // For small non-recursive, non-opaque pure scalar helpers (e.g. `step_inc(i)`,
+                // `step_dec(i)`, `clamp(...)`), project L0-proved monotonicity / ordering facts
+                // (`call_ret >= x`, `call_ret < x`, `call_ret <= x`) onto `call_ret` so callers and
+                // recursive termination checks immediately know non-decreasing / decreasing order
+                // in L0 without invoking Z3.
+                if !is_rec_call
+                    && !is_layer3_proof_fn
+                    && fdecl.is_pure
+                    && fdecl.type_params.is_empty()
+                    && !fdecl.params.iter().any(|p| p.is_inout)
+                    && !fdecl.attrs.iter().any(|a| {
+                        let n = a.name.as_str();
+                        n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
+                    })
+                    && ret_ty.is_some_and(|rt| self.is_int_ty(rt))
+                    && fdecl.body.stmts.is_empty()
+                    && let Some(tail_e) = fdecl.body.tail.as_deref()
+                    && Self::is_small_pure_scalar_expr(tail_e, &mut 40usize)
+                {
+                    let fdecl_nc_body = non_callable_idents_from_fn_decl(fdecl);
+                    let inlined = substitute_expr_idents_with_non_callable_env(
+                        tail_e,
+                        &ens_map,
+                        &fdecl_nc_body,
+                        &caller_nc,
+                    );
+                    let iv = env.eval_abs_int(&inlined, None);
+                    if !iv.interval.is_empty() {
+                        let cur = env.get_int(&call_ret);
+                        let merged_iv = cur.interval.intersect(iv.interval);
+                        if !merged_iv.is_empty() {
+                            let mut merged = taut_prove::l0::AbsInt::from_interval(merged_iv);
+                            merged.non_zero = cur.non_zero || iv.non_zero || merged.non_zero;
+                            env.set_int(&call_ret, merged);
+                        }
+                    }
+                    for p in &fdecl.params {
+                        if !self.is_int_ty(&p.ty) {
+                            continue;
+                        }
+                        if let Some(arg_v) = ens_map.get(&p.name)
+                            && let ExprKind::Ident(arg_name) = &arg_v.kind
+                        {
+                            let mk_cmp = |lhs: Expr, op: BinOp, rhs_name: &str| Expr {
+                                kind: ExprKind::Binary {
+                                    op,
+                                    left: Box::new(lhs),
+                                    right: Box::new(Expr {
+                                        kind: ExprKind::Ident(rhs_name.to_string()),
+                                        span,
+                                        id: Default::default(),
+                                    }),
+                                },
+                                span,
+                                id: Default::default(),
+                            };
+                            let ret_id = Expr {
+                                kind: ExprKind::Ident(call_ret.clone()),
+                                span,
+                                id: Default::default(),
+                            };
+                            if matches!(
+                                env.check_predicate(&mk_cmp(inlined.clone(), BinOp::Ge, arg_name), None),
+                                L0Result::Proved
+                            ) {
+                                env.assume_expr(&mk_cmp(ret_id.clone(), BinOp::Ge, arg_name), None);
+                            } else if matches!(
+                                env.check_predicate(&mk_cmp(inlined.clone(), BinOp::Lt, arg_name), None),
+                                L0Result::Proved
+                            ) {
+                                env.assume_expr(&mk_cmp(ret_id.clone(), BinOp::Lt, arg_name), None);
+                            } else if matches!(
+                                env.check_predicate(&mk_cmp(inlined.clone(), BinOp::Le, arg_name), None),
+                                L0Result::Proved
+                            ) {
+                                env.assume_expr(&mk_cmp(ret_id, BinOp::Le, arg_name), None);
+                            }
+                        }
                     }
                 }
             }
@@ -641,6 +722,11 @@ impl CheckerCtx {
             if !is_direct_self && !smt_int_vars.contains(&p.name) {
                 continue;
             }
+            // Fast syntactic reject: passing `p` unchanged (`p < p`) can never decrease in any
+            // reachable state.
+            if matches!(&arg_e.kind, ExprKind::Ident(v) if v == &p.name) {
+                continue;
+            }
             let ge_zero = Expr {
                 kind: ExprKind::Binary {
                     op: BinOp::Ge,
@@ -676,11 +762,16 @@ impl CheckerCtx {
                 span,
                 id: Default::default(),
             };
-            if matches!(env.check_predicate(&descent, None), L0Result::Proved) {
-                return true;
+            match env.check_predicate(&descent, None) {
+                L0Result::Proved => return true,
+                // Provably non-decreasing in reachable states (e.g. `step_inc(depth) >= depth`);
+                // returning `false` on an IH injection gate is strictly sound (under-approximating).
+                L0Result::Disproved(_) => continue,
+                L0Result::Unknown => {}
             }
             let mut q = self.new_smt_query();
             q.need_model = false;
+            q.speculative = true;
             self.declare_query_vars(&mut q, smt_int_vars);
             for (pr, s) in smt_premises {
                 let _ = q.add_premise_expr(pr, s);
@@ -692,6 +783,41 @@ impl CheckerCtx {
             }
         }
         false
+    }
+
+    fn is_small_pure_scalar_expr(expr: &Expr, budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return false;
+        }
+        *budget -= 1;
+        match &expr.kind {
+            ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
+            ExprKind::Unary { expr: inner, .. } => Self::is_small_pure_scalar_expr(inner, budget),
+            ExprKind::Binary { left, right, .. } => {
+                Self::is_small_pure_scalar_expr(left, budget)
+                    && Self::is_small_pure_scalar_expr(right, budget)
+            }
+            ExprKind::If {
+                cond,
+                then_block,
+                else_branch: Some(eb),
+            } => {
+                then_block.stmts.is_empty()
+                    && then_block
+                        .tail
+                        .as_deref()
+                        .is_some_and(|t| Self::is_small_pure_scalar_expr(t, budget))
+                    && Self::is_small_pure_scalar_expr(cond, budget)
+                    && Self::is_small_pure_scalar_expr(eb, budget)
+            }
+            ExprKind::Block(b) => {
+                b.stmts.is_empty()
+                    && b.tail
+                        .as_deref()
+                        .is_some_and(|t| Self::is_small_pure_scalar_expr(t, budget))
+            }
+            _ => false,
+        }
     }
 
     /// Replaces subexpressions whose span matches a recorded call return symbol in
@@ -955,8 +1081,13 @@ impl CheckerCtx {
                 );
                 for ((a, b), dv) in old_len_diffs {
                     if b == lk {
-                        let nd = dv.saturating_sub(1);
-                        env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(nd)).or_insert(nd);
+                        if let Some(nd) = dv.checked_sub(1) {
+                            env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(nd)).or_insert(nd);
+                        }
+                    } else if a == lk {
+                        if let Some(nd) = dv.checked_add(1) {
+                            env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(nd)).or_insert(nd);
+                        }
                     }
                 }
                 let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
@@ -1020,8 +1151,13 @@ impl CheckerCtx {
                 );
                 for ((a, b), dv) in old_len_diffs {
                     if b == lk {
-                        let nd = dv.saturating_sub(width as i128);
-                        env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(nd)).or_insert(nd);
+                        if let Some(nd) = dv.checked_sub(width as i128) {
+                            env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(nd)).or_insert(nd);
+                        }
+                    } else if a == lk {
+                        if let Some(nd) = dv.checked_add(width as i128) {
+                            env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(nd)).or_insert(nd);
+                        }
                     }
                 }
                 let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));

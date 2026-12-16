@@ -57,6 +57,7 @@ fn cmd_check_with_artifact_tracker(
     let no_meta_cache = args.iter().any(|a| a == "--no-meta-cache")
         || taut_verify::meta_cache_disabled();
     let warn_redundant_checks = args.iter().any(|a| a == "--warn-redundant-checks");
+    let paranoid_mode = args.iter().any(|a| a == "--paranoid");
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -166,7 +167,7 @@ fn cmd_check_with_artifact_tracker(
                 autoharness = true;
                 i += 1;
             }
-            "--json" | "--profile-proofs" | "--profile-compile" | "--report-traps" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-wired" | "--no-meta-cache" | "--warn-redundant-checks" => i += 1,
+            "--json" | "--profile-proofs" | "--profile-compile" | "--report-traps" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-wired" | "--no-meta-cache" | "--warn-redundant-checks" | "--paranoid" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
                 i += 1;
@@ -324,8 +325,9 @@ fn cmd_check_with_artifact_tracker(
         && !formal_coverage
         && !trust_report
         && !spec_mutate
-        && !autoharness;
-    if emit_proofs.is_some() {
+        && !autoharness
+        && !paranoid_mode;
+    if emit_proofs.is_some() || paranoid_mode {
         taut_verify::begin_proof_recording();
     }
     let (fn_hits_before, fn_misses_before) = taut_verify::db::fn_cache_stats();
@@ -343,6 +345,11 @@ fn cmd_check_with_artifact_tracker(
         let rep = taut_verify::check_program_with_config(&prog, cfg);
         let all_hit = rep.meta_stats.all_packages_hit;
         (rep, all_hit)
+    } else if paranoid_mode {
+        let mut cfg = taut_verify::CheckConfig::for_cli();
+        cfg.bypass_fn_cache = true;
+        cfg.warn_redundant_checks = warn_redundant_checks;
+        (taut_verify::check_program_with_config(&prog, cfg), false)
     } else if strict_wired_mode {
         let mut cfg = taut_verify::CheckConfig::for_cli();
         cfg.strict_wired = true;
@@ -366,29 +373,72 @@ fn cmd_check_with_artifact_tracker(
     let fn_cache_misses_delta = fn_misses_after.saturating_sub(fn_misses_before);
     let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
     taut_verify::rss_profile::checkpoint("cli:after_verify");
-    if let Some(pdir) = emit_proofs {
+    let mut paranoid_audit_opt: Option<super::formal_tools::ParanoidAuditSummary> = None;
+    let mut paranoid_failed = false;
+    if emit_proofs.is_some() || paranoid_mode {
         let certs = taut_verify::end_proof_recording();
-        match taut_verify::export_proof_certificates(&pdir, &certs) {
-            Ok(n) => println!(
+        let temp_guard = if emit_proofs.is_none() {
+            match super::formal_tools::TempDirGuard::create("paranoid_proofs") {
+                Ok(g) => Some(g),
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    return ExitCode::from(1);
+                }
+            }
+        } else {
+            None
+        };
+        let pdir = emit_proofs
+            .as_deref()
+            .unwrap_or_else(|| temp_guard.as_ref().unwrap().path());
+        if let Err(e) = taut_verify::export_proof_certificates(pdir, &certs) {
+            if emit_proofs.is_some() {
+                eprintln!("warning: failed to export proof certificates: {}", e);
+            } else {
+                eprintln!("error: paranoid audit failed to export proof certificates: {}", e);
+                paranoid_failed = true;
+            }
+        } else if emit_proofs.is_some() {
+            println!(
                 "Exported {} independent SMT-LIB2 proof certificate(s) -> `{}`",
-                n,
+                certs.len(),
                 pdir.display()
-            ),
-            Err(e) => eprintln!("warning: failed to export proof certificates: {}", e),
+            );
         }
         match export_kernel_proof_bundle_with_witnesses(
-            &pdir,
+            pdir,
             &report.proofs,
             &certs,
             &report.kernel_witnesses,
         ) {
-            Ok(kn) => println!(
-                "Exported {} minimal-TCB kernel proof certificate(s) -> `{}`",
-                kn,
-                pdir.join("kernel_proofs.json").display()
-            ),
-            Err(e) => eprintln!("warning: failed to export kernel proof bundle: {}", e),
+            Ok(kn) => {
+                if emit_proofs.is_some() {
+                    println!(
+                        "Exported {} minimal-TCB kernel proof certificate(s) -> `{}`",
+                        kn,
+                        pdir.join("kernel_proofs.json").display()
+                    );
+                }
+            }
+            Err(e) => {
+                if emit_proofs.is_some() {
+                    eprintln!("warning: failed to export kernel proof bundle: {}", e);
+                } else {
+                    eprintln!("error: paranoid audit failed to export kernel proof bundle: {}", e);
+                    paranoid_failed = true;
+                }
+            }
         }
+        if paranoid_mode && report.ok && !paranoid_failed {
+            match super::formal_tools::run_paranoid_dual_kernel_audit_dir(pdir) {
+                Ok(sum) => paranoid_audit_opt = Some(sum),
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    paranoid_failed = true;
+                }
+            }
+        }
+        drop(temp_guard);
     }
     if let Some(ldir) = export_lean4 {
         let mod_name = Path::new(file)
@@ -640,6 +690,7 @@ fn cmd_check_with_artifact_tracker(
             || trust_report_opt.is_some()
             || spec_mutate_opt.is_some()
             || autoharness_opt.is_some()
+            || paranoid_audit_opt.is_some()
         {
             let mut obj = serde_json::Map::new();
             if let Some(ref dg) = dep_graph_opt {
@@ -661,6 +712,9 @@ fn cmd_check_with_artifact_tracker(
             if let Some(ref ah) = autoharness_opt {
                 obj.insert("autoharness".into(), serde_json::to_value(ah).unwrap());
             }
+            if let Some(ref pa) = paranoid_audit_opt {
+                obj.insert("paranoid_audit".into(), pa.to_json_value());
+            }
             obj.insert("report".into(), serde_json::to_value(&report).unwrap());
             println!(
                 "{}",
@@ -669,7 +723,7 @@ fn cmd_check_with_artifact_tracker(
         } else {
             println!("{}", serde_json::to_string_pretty(&report).unwrap());
         }
-        return if report.ok && !formal_cov_gate_failed && !formal_tool_gate_failed {
+        return if report.ok && !formal_cov_gate_failed && !formal_tool_gate_failed && !paranoid_failed {
             ExitCode::SUCCESS
         } else {
             ExitCode::from(1)
@@ -857,6 +911,9 @@ fn cmd_check_with_artifact_tracker(
     if let Some(ref ah) = autoharness_opt {
         print!("{}", ah.render_table());
     }
+    if let Some(ref pa) = paranoid_audit_opt {
+        println!("{}", pa.render_line());
+    }
 
     if let Some(m) = &report.manifest {
         println!("Derived DistributedAppManifest (Universal SyncKernel):");
@@ -928,7 +985,7 @@ fn cmd_check_with_artifact_tracker(
         println!("  total                 : {:>8.2} ms", total_ms);
     }
 
-    if report.ok && !formal_cov_gate_failed && !formal_tool_gate_failed {
+    if report.ok && !formal_cov_gate_failed && !formal_tool_gate_failed && !paranoid_failed {
         if use_disk_cache {
             taut_syntax::cache::maybe_spawn_async_gc(&taut_syntax::cache::cache_root());
         }
@@ -1480,6 +1537,7 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     let mut update_pins = false;
     let mut strict_wired = false;
     let mut require_lean_kernel = false;
+    let mut paranoid_mode = false;
     let mut report_json: Option<PathBuf> = None;
     let mut i = 0usize;
     while i < args.len() {
@@ -1514,6 +1572,10 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
             }
             "--require-lean-kernel" => {
                 require_lean_kernel = true;
+                i += 1;
+            }
+            "--paranoid" => {
+                paranoid_mode = true;
                 i += 1;
             }
             "--report-json" if i + 1 < args.len() => {
@@ -1571,6 +1633,15 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
             Err(e) => {
                 eprintln!("error: {}", e);
                 return ExitCode::from(1);
+            }
+        }
+        if paranoid_mode {
+            match super::formal_tools::run_paranoid_dual_kernel_audit_dir(Path::new(dir)) {
+                Ok(sum) => println!("{}", sum.render_line()),
+                Err(e) => {
+                    eprintln!("error: {}", e);
+                    all_ok = false;
+                }
             }
         }
     }
@@ -1850,6 +1921,7 @@ fn cmd_prewarm_std_cache(out_dir: &Path, target_spec: Option<&str>) -> ExitCode 
         "TAUT_NO_DISK_CACHE",
         "TAUT_NO_META_CACHE",
         "TAUT_STD_META_DIR",
+        "TAUT_NO_BUNDLED_STD_META",
     ]
     .into_iter()
     .map(|k| (k, std::env::var(k).ok()))
@@ -1878,6 +1950,7 @@ fn cmd_prewarm_std_cache(out_dir: &Path, target_spec: Option<&str>) -> ExitCode 
         std::env::remove_var("TAUT_NO_DISK_CACHE");
         std::env::remove_var("TAUT_NO_META_CACHE");
         std::env::remove_var("TAUT_STD_META_DIR");
+        std::env::set_var("TAUT_NO_BUNDLED_STD_META", "1");
     }
 
     let restore_env = || {
@@ -1965,39 +2038,15 @@ fn cmd_prewarm_std_cache(out_dir: &Path, target_spec: Option<&str>) -> ExitCode 
         }
     }
 
-    let meta_src_dir = tmp_cache.join(format!("pkg_meta_v{}", taut_verify::PKG_META_FORMAT_VERSION));
-    let mut copied = 0usize;
-    let mut total_bytes = 0u64;
-    if let Ok(rd) = fs::read_dir(&meta_src_dir) {
-        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
-        paths.sort();
-        for src_path in paths {
-            if src_path.extension().is_none_or(|e| e != "tautmeta") {
-                continue;
+    let (pkg_count, fn_count, pkg_bytes, fn_bytes) =
+        match taut_verify::pack_std_meta_bundle_from_cache(&tmp_cache, out_dir, &active_target_fp) {
+            Ok(res) => res,
+            Err(e) => {
+                eprintln!("error: {}", e);
+                restore_env();
+                return ExitCode::from(1);
             }
-            let Ok(meta) = taut_verify::read_pkg_meta_verified(&src_path) else {
-                continue;
-            };
-            if meta.package_name != "std" && !meta.package_name.starts_with("std.") {
-                continue;
-            }
-            let Some(fname) = src_path.file_name() else {
-                continue;
-            };
-            let dst = out_dir.join(fname);
-            match fs::copy(&src_path, &dst) {
-                Ok(n) => {
-                    copied += 1;
-                    total_bytes += n;
-                }
-                Err(e) => {
-                    eprintln!("error: failed to write `{}`: {}", dst.display(), e);
-                    restore_env();
-                    return ExitCode::from(1);
-                }
-            }
-        }
-    }
+        };
 
     let target_file = out_dir.join(taut_verify::STD_META_TARGET_FILE);
     if let Err(e) = fs::write(&target_file, format!("{}\n", active_target_fp)) {
@@ -2009,10 +2058,12 @@ fn cmd_prewarm_std_cache(out_dir: &Path, target_spec: Option<&str>) -> ExitCode 
     let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
     restore_env();
     println!(
-        "Prewarmed {} std/ .tautmeta package(s) ({} modules, {:.1} KB, target={}) -> {} ({:.1}ms)",
-        copied,
+        "Prewarmed {} std/ package(s) into `std_meta.bin` ({:.1} KB) + {} fn delta(s) into `std_fn_meta.bin` ({:.1} KB) ({} modules, target={}) -> {} ({:.1}ms)",
+        pkg_count,
+        (pkg_bytes as f64) / 1024.0,
+        fn_count,
+        (fn_bytes as f64) / 1024.0,
         checked,
-        (total_bytes as f64) / 1024.0,
         active_target_fp,
         out_dir.display(),
         elapsed_ms

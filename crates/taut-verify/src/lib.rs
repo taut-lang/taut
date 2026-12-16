@@ -1,4 +1,5 @@
 pub mod autoharness;
+pub mod bin_codec;
 pub mod checker;
 pub(crate) mod checker_builtins;
 pub mod completeness;
@@ -23,6 +24,7 @@ pub mod pkg_meta_plan;
 pub mod receipt;
 pub mod resolve;
 pub mod rss_profile;
+pub mod std_meta_bundle;
 pub mod trap_report;
 pub mod trust_report;
 pub mod verify_gate;
@@ -85,6 +87,13 @@ pub use pkg_meta::{
     write_pkg_meta,
 };
 pub use pkg_meta_plan::{PkgMetaCheckStats, meta_cache_disabled};
+pub use std_meta_bundle::{
+    STD_FN_META_BUNDLE_FILE, STD_FN_META_BUNDLE_MAGIC, STD_META_BUNDLE_FILE,
+    STD_META_BUNDLE_MAGIC, StdMetaBundle, decode_std_fn_bundle_verified,
+    decode_std_meta_bundle_verified, encode_std_fn_bundle, encode_std_meta_bundle,
+    load_std_fn_bundle_cached, load_std_meta_bundle_cached, pack_std_meta_bundle_from_cache,
+    write_std_meta_bundle,
+};
 pub use receipt::{
     AssumptionEntry, FunctionVerificationBreakdown, ModuleVerificationBreakdown, RECEIPT_FORMAT,
     RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff, ReceiptProofSummary, ReceiptVerdict,

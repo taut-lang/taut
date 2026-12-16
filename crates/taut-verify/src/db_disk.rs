@@ -33,6 +33,11 @@ pub fn bundled_std_meta_dir() -> Option<std::path::PathBuf> {
     if taut_syntax::cache::disk_cache_disabled() {
         return None;
     }
+    if std::env::var_os("TAUT_NO_BUNDLED_STD_META")
+        .is_some_and(|v| !v.is_empty() && v != "0")
+    {
+        return None;
+    }
     if let Ok(raw) = std::env::var("TAUT_STD_META_DIR") {
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
@@ -288,34 +293,54 @@ fn load_fn_delta_cached_with_opts_and_target(
     #[cfg(not(target_arch = "wasm32"))]
     if !fn_disk_cache_disabled() {
         let dir = fn_cache_dir();
-        let entry_path = dir
-            .join(format!("fn_{}", FN_VERIFY_CACHE_VERSION))
-            .join(format!("{}.json", key));
-        if let Ok(bytes) = std::fs::read(&entry_path) {
-            if let Ok(delta) = serde_json::from_slice::<ItemCheckDelta>(&bytes) {
-                taut_syntax::cache::touch_if_stale(&entry_path);
-                if retain_mem_cache {
-                    if let Ok(mut guard) = fn_mem_cache().lock() {
-                        if guard.len() >= MAX_FN_MEM_CACHE_ENTRIES {
-                            guard.clear();
-                        }
-                        guard.insert(key.to_string(), delta.clone());
+        let shard = dir.join(format!("fn_{}", FN_VERIFY_CACHE_VERSION));
+        let bin_path = shard.join(format!("{}.bin", key));
+        let decoded_user = if let Ok(bytes) = std::fs::read(&bin_path) {
+            crate::bin_codec::from_slice::<ItemCheckDelta>(&bytes)
+                .ok()
+                .map(|d| (d, bin_path))
+        } else {
+            let json_path = shard.join(format!("{}.json", key));
+            std::fs::read(&json_path).ok().and_then(|bytes| {
+                serde_json::from_slice::<ItemCheckDelta>(&bytes)
+                    .ok()
+                    .map(|d| (d, json_path))
+            })
+        };
+        if let Some((delta, entry_path)) = decoded_user {
+            taut_syntax::cache::touch_if_stale(&entry_path);
+            if retain_mem_cache {
+                if let Ok(mut guard) = fn_mem_cache().lock() {
+                    if guard.len() >= MAX_FN_MEM_CACHE_ENTRIES {
+                        guard.clear();
                     }
+                    guard.insert(key.to_string(), delta.clone());
                 }
-                FN_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
-                return Some(delta);
             }
+            FN_CACHE_HITS.fetch_add(1, Ordering::Relaxed);
+            return Some(delta);
         }
-        // Read-only fallback into target-validated bundled `std_meta/fn_<VER>/` for `std_` keys.
+        // Read-only fallback into target-validated bundled `std_fn_meta.bin` (or legacy `fn_<VER>/`) for `std_` keys.
         if key.starts_with("std_")
             && let Some(std_meta_dir) = bundled_std_meta_dir_for_target(target_fp)
         {
-            let ro_path = std_meta_dir
-                .join(format!("fn_{}", FN_VERIFY_CACHE_VERSION))
-                .join(format!("{}.json", key));
-            if let Ok(bytes) = std::fs::read(&ro_path)
-                && let Ok(delta) = serde_json::from_slice::<ItemCheckDelta>(&bytes)
-            {
+            let bundled_delta: Option<ItemCheckDelta> =
+                match crate::std_meta_bundle::load_std_fn_bundle_cached(&std_meta_dir, target_fp) {
+                    Ok(Some(bundle)) => bundle.get_fn_delta(key).ok().flatten(),
+                    Err(_) => None, // Fail closed when `std_fn_meta.bin` exists but is tampered/corrupted!
+                    Ok(None) => {
+                        let ro_shard = std_meta_dir.join(format!("fn_{}", FN_VERIFY_CACHE_VERSION));
+                        std::fs::read(ro_shard.join(format!("{}.bin", key)))
+                            .ok()
+                            .and_then(|b| crate::bin_codec::from_slice::<ItemCheckDelta>(&b).ok())
+                            .or_else(|| {
+                                std::fs::read(ro_shard.join(format!("{}.json", key)))
+                                    .ok()
+                                    .and_then(|b| serde_json::from_slice::<ItemCheckDelta>(&b).ok())
+                            })
+                    }
+                };
+            if let Some(delta) = bundled_delta {
                 if retain_mem_cache {
                     if let Ok(mut guard) = fn_mem_cache().lock() {
                         if guard.len() >= MAX_FN_MEM_CACHE_ENTRIES {
@@ -354,7 +379,7 @@ pub(crate) fn store_fn_delta_cached_with_opts(
         let cache_dir = fn_cache_dir();
         let dir_name = format!("fn_{}", FN_VERIFY_CACHE_VERSION);
         let shard_dir = cache_dir.join(&dir_name);
-        let target = shard_dir.join(format!("{}.json", key));
+        let target = shard_dir.join(format!("{}.bin", key));
         let write_id = FN_DISK_WRITES.fetch_add(1, Ordering::Relaxed);
         let tmp = shard_dir.join(format!(
             "{}.{}.{}.tmp",
@@ -368,9 +393,11 @@ pub(crate) fn store_fn_delta_cached_with_opts(
                 std::fs::File::create(&tmp)
             })
         };
-        if let Ok(f) = open_tmp() {
+        if let Ok(encoded) = crate::bin_codec::to_vec(delta)
+            && let Ok(f) = open_tmp()
+        {
             let mut bw = BufWriter::new(f);
-            let ok = serde_json::to_writer(&mut bw, delta).is_ok() && bw.flush().is_ok();
+            let ok = bw.write_all(&encoded).is_ok() && bw.flush().is_ok();
             drop(bw);
             if ok {
                 let _ = std::fs::rename(&tmp, &target);

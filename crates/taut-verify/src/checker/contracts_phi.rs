@@ -371,12 +371,87 @@ impl CheckerCtx {
         }
         let first = &branch_envs[0];
         let rest = &branch_envs[1..];
-        // Compute exact affine linear equalities that hold across ALL control-flow branches!
+        // Compute exact affine linear equalities, relational differences, EUF equalities,
+        // product lower bounds, and linear inequalities that hold across ALL control-flow branches!
         let joined_linear_eqs: Vec<BTreeMap<String, i128>> = first
             .linear_eqs
             .iter()
             .filter(|(_, row)| rest.iter().all(|b| b.linear_implies_zero(row)))
             .map(|(_, row)| row.clone())
+            .collect();
+        let joined_diffs: Vec<((String, String), i128)> = first
+            .diffs
+            .iter()
+            .filter(|((a, b), _)| {
+                mutated
+                    .iter()
+                    .any(|mv| crate::l0::key_matches_var(a, mv) || crate::l0::key_matches_var(b, mv))
+            })
+            .filter_map(|((a, b), &d0)| {
+                let mut worst = d0;
+                for b_env in rest {
+                    let (db, _) = b_env.diff_path_upper_bound(a, b, 3)?;
+                    if db > worst {
+                        worst = db;
+                    }
+                }
+                Some(((a.clone(), b.clone()), worst))
+            })
+            .collect();
+        let joined_euf_eqs: Vec<(String, String)> = first
+            .euf_eqs
+            .iter()
+            .filter(|pair| rest.iter().all(|b| b.euf_eqs.contains(pair)))
+            .cloned()
+            .collect();
+        let joined_product_lbs: Vec<(String, String, String)> = first
+            .product_lbs
+            .iter()
+            .flat_map(|(k, pairs)| {
+                pairs.iter().filter_map(move |(a, b)| {
+                    if rest.iter().all(|br| {
+                        br.product_lbs.get(k).is_some_and(|ps| {
+                            ps.iter()
+                                .any(|(x, y)| (x == a && y == b) || (x == b && y == a))
+                        })
+                    }) {
+                        Some((k.clone(), a.clone(), b.clone()))
+                    } else {
+                        None
+                    }
+                })
+            })
+            .collect();
+        let joined_linear_ineqs: Vec<BTreeMap<String, i128>> = first
+            .linear_ineqs
+            .iter()
+            .filter_map(|row0| {
+                let vc = row0.keys().filter(|k| !k.is_empty()).count();
+                if vc == 0 {
+                    return None;
+                }
+                let mut min_c0 = row0.get("").copied().unwrap_or(0);
+                for br in rest {
+                    let matched = br.linear_ineqs.iter().find(|r| {
+                        r.keys().filter(|k| !k.is_empty()).count() == vc
+                            && row0
+                                .iter()
+                                .filter(|(k, _)| !k.is_empty())
+                                .all(|(k, v)| r.get(k) == Some(v))
+                    })?;
+                    let c = matched.get("").copied().unwrap_or(0);
+                    if c < min_c0 {
+                        min_c0 = c;
+                    }
+                }
+                let mut out = row0.clone();
+                if min_c0 == 0 {
+                    out.remove("");
+                } else {
+                    out.insert(String::new(), min_c0);
+                }
+                Some(out)
+            })
             .collect();
         // Pre-pass: SSA-detach every active scalar mutated target BEFORE emitting any phi-node,
         // so conditions & RHS expressions referencing sibling mutated variables (e.g. `pos == 0 && cash >= px`)
@@ -612,6 +687,18 @@ impl CheckerCtx {
         }
         for row in joined_linear_eqs {
             env.add_linear_eq(row);
+        }
+        for ((a, b), d) in joined_diffs {
+            env.record_diff(a, b, d);
+        }
+        for (l, r) in joined_euf_eqs {
+            env.record_euf_eq(l, r);
+        }
+        for (k, a, b) in joined_product_lbs {
+            env.record_product_lb(k, a, b);
+        }
+        for row in joined_linear_ineqs {
+            env.record_linear_ineq(row);
         }
     }
 

@@ -307,3 +307,194 @@ pub(crate) fn run_spec_mutate_via_pure_taut(
 pub(crate) fn run_autoharness_cli(prog: &Program, opts: &AutoharnessOptions) -> AutoharnessReport {
     run_autoharness(prog, opts)
 }
+
+pub(crate) struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    pub(crate) fn create(prefix: &str) -> Result<Self, String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "taut_{}_{}_{}_{}",
+            prefix,
+            std::process::id(),
+            nanos,
+            seq,
+        ));
+        fs::create_dir_all(&path)
+            .map_err(|e| format!("failed to create temp dir `{}`: {}", path.display(), e))?;
+        Ok(Self(path))
+    }
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ParanoidAuditSummary {
+    pub(crate) kernel_total: usize,
+    pub(crate) kernel_verified: usize,
+    pub(crate) dep_total: usize,
+    pub(crate) dep_verified: usize,
+}
+
+impl ParanoidAuditSummary {
+    pub(crate) fn render_line(&self) -> String {
+        format!(
+            "Paranoid Dual-Kernel Audit: PASS (Rust `taut-kernel-v1` == Pure-Taut `taut-kernel`: {}/{} kernel cert(s), {}/{} dep cert(s))",
+            self.kernel_verified, self.kernel_total, self.dep_verified, self.dep_total
+        )
+    }
+
+    pub(crate) fn to_json_value(&self) -> serde_json::Value {
+        serde_json::json!({
+            "ok": true,
+            "rust_kernel": "taut-kernel-v1",
+            "pure_taut_kernel": "packages/taut-kernel",
+            "kernel_total": self.kernel_total,
+            "kernel_verified": self.kernel_verified,
+            "dep_total": self.dep_total,
+            "dep_verified": self.dep_verified,
+        })
+    }
+}
+
+fn verify_bundle_with_pure_taut_kernel(
+    bin: &Path,
+    bundle_path: &Path,
+    expected_total: usize,
+    expected_verified: usize,
+    label: &str,
+) -> Result<(), String> {
+    let p_str = bundle_path.to_string_lossy().to_string();
+    let stdout = run_kernel_tool(bin, &["verify", &p_str, "--json"]).map_err(|e| {
+        format!(
+            "paranoid dual-kernel disagreement on {} (`{}`): Pure-Taut `taut-kernel` rejected bundle accepted by Rust kernel: {}",
+            label,
+            bundle_path.display(),
+            e
+        )
+    })?;
+    let val: serde_json::Value = serde_json::from_str(&stdout).map_err(|e| {
+        format!(
+            "paranoid audit failed to parse Pure-Taut `taut-kernel --json` output for {}: {} (raw: {})",
+            label,
+            e,
+            stdout.trim()
+        )
+    })?;
+    let ok = val.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let total = val.get("total").and_then(|v| v.as_u64()).unwrap_or(usize::MAX as u64) as usize;
+    let verified = val
+        .get("verified")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(usize::MAX as u64) as usize;
+    if !ok || total != expected_total || verified != expected_verified {
+        return Err(format!(
+            "paranoid dual-kernel disagreement on {}: Rust verified {}/{} vs Pure-Taut ok={} {}/{} (error: {})",
+            label,
+            expected_verified,
+            expected_total,
+            ok,
+            verified,
+            total,
+            val.get("error").and_then(|v| v.as_str()).unwrap_or("")
+        ));
+    }
+    Ok(())
+}
+
+/// Runs S3 `--paranoid` Dual-Kernel Cross-Check on a proof directory:
+/// independently verifies every `kernel_proofs.json` and `dep_kernel_proofs.json` bundle
+/// through BOTH the Rust `taut-prove::proof_kernel` / `dep_kernel` AND the Pure-Taut
+/// `packages/taut-kernel/` reference kernel, failing closed on ANY rejection or count mismatch!
+pub(crate) fn run_paranoid_dual_kernel_audit_dir(dir: &Path) -> Result<ParanoidAuditSummary, String> {
+    let kp_path = dir.join("kernel_proofs.json");
+    let dp_path = dir.join("dep_kernel_proofs.json");
+    let has_kp = kp_path.is_file();
+    let has_dp = dp_path.is_file();
+    if !has_kp && !has_dp {
+        return Err(format!(
+            "paranoid audit: neither `kernel_proofs.json` nor `dep_kernel_proofs.json` found in `{}`",
+            dir.display()
+        ));
+    }
+
+    let mut summary = ParanoidAuditSummary {
+        kernel_total: 0,
+        kernel_verified: 0,
+        dep_total: 0,
+        dep_verified: 0,
+    };
+    let mut pure_bin: Option<PathBuf> = None;
+
+    if has_kp {
+        let rust_rep = taut_verify::verify_proof_certificates_dir(dir, "kernel")?;
+        if !rust_rep.ok {
+            return Err(format!(
+                "paranoid audit: Rust `taut-kernel-v1` rejected `kernel_proofs.json` ({}/{} verified): {}",
+                rust_rep.verified,
+                rust_rep.total,
+                rust_rep.failed.join("; ")
+            ));
+        }
+        summary.kernel_total = rust_rep.total;
+        summary.kernel_verified = rust_rep.verified;
+        if rust_rep.total > 0 {
+            let bin = match &pure_bin {
+                Some(b) => b.clone(),
+                None => {
+                    let b = ensure_pure_tool_bin("taut-kernel", "TAUT_KERNEL_BIN")?;
+                    pure_bin = Some(b.clone());
+                    b
+                }
+            };
+            verify_bundle_with_pure_taut_kernel(
+                &bin,
+                &kp_path,
+                rust_rep.total,
+                rust_rep.verified,
+                "kernel_proofs.json",
+            )?;
+        }
+    }
+
+    if has_dp {
+        let rust_dep = taut_verify::verify_proof_certificates_dir(dir, "dep-kernel")?;
+        if !rust_dep.ok {
+            return Err(format!(
+                "paranoid audit: Rust `dep-kernel` rejected `dep_kernel_proofs.json` ({}/{} verified): {}",
+                rust_dep.verified,
+                rust_dep.total,
+                rust_dep.failed.join("; ")
+            ));
+        }
+        summary.dep_total = rust_dep.total;
+        summary.dep_verified = rust_dep.verified;
+        if rust_dep.total > 0 {
+            let bin = match pure_bin.as_ref() {
+                Some(b) => b.clone(),
+                None => ensure_pure_tool_bin("taut-kernel", "TAUT_KERNEL_BIN")?,
+            };
+            verify_bundle_with_pure_taut_kernel(
+                &bin,
+                &dp_path,
+                rust_dep.total,
+                rust_dep.verified,
+                "dep_kernel_proofs.json",
+            )?;
+        }
+    }
+
+    Ok(summary)
+}

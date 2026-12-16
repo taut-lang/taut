@@ -518,8 +518,8 @@ pub pure fn bad_hof(x Range[1, 10]) Range[2, 20] {
         let certs = end_proof_recording();
         assert!(rep.ok);
         assert!(
-            certs.len() >= 5,
-            "expected >= 5 exported L1 SMT-LIB2 proof certificates, got {}",
+            certs.len() >= 3,
+            "expected >= 3 exported L1 SMT-LIB2 proof certificates, got {}",
             certs.len()
         );
 

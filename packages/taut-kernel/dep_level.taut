@@ -402,4 +402,22 @@ impl LevelArena {
             }
         }
     }
+
+    /// Returns `true` iff `id` is provably strictly greater than `Zero` (`Prop`) for ALL
+    /// instantiations of universe parameters (DEF-160 soundness guard).
+    pub pure fn is_definitely_nonzero(inout self, id LevelId, depth Int) Bool {
+        if depth > 64 {
+            return false
+        }
+        let norm = self.normalize(id, 0)
+        let nd = self.node(norm)
+        match nd.tag {
+            Succ => true
+            Max => self.is_definitely_nonzero(nd.a, step_inc(depth))
+                || self.is_definitely_nonzero(nd.b, step_inc(depth))
+            IMax => self.is_definitely_nonzero(nd.b, step_inc(depth))
+            Zero => false
+            Param => false
+        }
+    }
 }

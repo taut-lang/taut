@@ -360,6 +360,7 @@ impl CheckerCtx {
                 let prev_sub = self.fn_state.cur_adt_subterms.clone();
                 self.fn_state.cur_adt_vars = pre_body_adt_vars.clone();
                 self.fn_state.cur_adt_subterms.clear();
+                let proofs_before_branch = self.acc.proofs.len();
                 let ok_branch = self.try_prove_ensures_per_branch_block(
                     f_canon,
                     ens,
@@ -374,9 +375,17 @@ impl CheckerCtx {
                 self.fn_state.cur_adt_subterms = prev_sub;
                 if ok_branch {
                     self.acc.diagnostics.truncate(diag_before);
+                    let branch_all_l0 = self.acc.proofs.len() > proofs_before_branch
+                        && self.acc.proofs[proofs_before_branch..]
+                            .iter()
+                            .all(|p| matches!(p.tier, ProofTier::L0Fast));
                     self.acc.proofs.push(ProofRecord {
                         obligation: format!("path-sensitive branch induction for ensures on `{}`", f_canon.name),
-                        tier: ProofTier::L1Smt,
+                        tier: if branch_all_l0 {
+                            ProofTier::L0Fast
+                        } else {
+                            ProofTier::L1Smt
+                        },
                         span: ens.span,
                     });
                     return;

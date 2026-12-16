@@ -65,15 +65,11 @@ fn bundled_std_meta_prewarm_hits_on_empty_user_cache_and_matches_cold() {
         prewarm_out,
         String::from_utf8_lossy(&prewarm.stderr)
     );
-    let meta_files: Vec<_> = fs::read_dir(&std_meta_dir)
-        .unwrap()
-        .flatten()
-        .filter(|e| e.path().extension().is_some_and(|x| x == "tautmeta"))
-        .collect();
+    let bundle_file = std_meta_dir.join("std_meta.bin");
     assert!(
-        meta_files.len() >= 2,
-        "expected >= 2 prewarmed std .tautmeta files, got {}",
-        meta_files.len()
+        bundle_file.is_file() && fs::metadata(&bundle_file).unwrap().len() > 128,
+        "expected compact single-file `std_meta.bin` bundle in {}",
+        std_meta_dir.display()
     );
     assert!(
         std_meta_dir.join("std_meta_target.txt").is_file(),
@@ -193,18 +189,17 @@ fn bundled_std_meta_fails_closed_on_tampered_meta_and_modified_std_source() {
     )
     .unwrap();
 
-    // Negative Case A: Corrupt 1 byte in every bundled `.tautmeta` file -> must fail closed
-    // (MISS all bundled files, never hit `std_meta=`, and re-verify cleanly from source).
+    // Negative Case A: Corrupt 1 byte in bundled `std_meta.bin` -> must fail closed
+    // (MISS the entire tampered bundle, never hit `std_meta=`, and re-verify cleanly from source).
     let tampered_meta_dir = tmp.join("std_meta_tampered");
     copy_dir_recursive(&std_meta_dir, &tampered_meta_dir);
-    for ent in fs::read_dir(&tampered_meta_dir).unwrap().flatten() {
-        let p = ent.path();
-        if p.extension().is_some_and(|x| x == "tautmeta") {
-            let mut bytes = fs::read(&p).unwrap();
-            let last = bytes.len() - 1;
-            bytes[last] ^= 0x5A;
-            fs::write(&p, &bytes).unwrap();
-        }
+    let tampered_bundle = tampered_meta_dir.join("std_meta.bin");
+    assert!(tampered_bundle.is_file(), "expected std_meta.bin to tamper");
+    {
+        let mut bytes = fs::read(&tampered_bundle).unwrap();
+        let last = bytes.len() - 1;
+        bytes[last] ^= 0x5A;
+        fs::write(&tampered_bundle, &bytes).unwrap();
     }
     let cache_a = tmp.join("cache_a");
     fs::create_dir_all(&cache_a).unwrap();
@@ -421,6 +416,97 @@ fn bundled_std_meta_fails_closed_on_mismatched_or_missing_target_manifest() {
             fn_comb
         );
     }
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn paranoid_dual_kernel_check_passes_valid_and_rejects_tampered_bundle() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let pid = std::process::id();
+    let tmp = std::env::temp_dir().join(format!("taut_paranoid_e2e_{}", pid));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let src_file = tmp.join("paranoid_demo.taut");
+    fs::write(
+        &src_file,
+        r#"
+pub pure fn safe_mid(lo Int, hi Int) Int
+    requires 0 <= lo && lo < hi && hi <= 1000000
+    ensures lo <= result && result < hi
+{
+    lo + (hi - lo) / 2
+}
+
+pub pure fn mask_disjoint(x Int) Int
+    requires 0 <= x && x <= 255
+    ensures ((result & 240) & (result & 15)) == 0
+    ensures (result | 1) != 0
+{
+    x
+}
+"#,
+    )
+    .unwrap();
+
+    let proof_dir = tmp.join("proofs");
+    let out = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args([
+            "check",
+            "--paranoid",
+            "--emit-proofs",
+            proof_dir.to_str().unwrap(),
+            src_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut check --paranoid");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && stdout.contains("Paranoid Dual-Kernel Audit: PASS"),
+        "`taut check --paranoid` failed:\nstdout={}\nstderr={}",
+        stdout,
+        stderr
+    );
+    assert!(proof_dir.join("kernel_proofs.json").is_file());
+
+    let vp_ok = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args(["verify-proofs", proof_dir.to_str().unwrap(), "--paranoid"])
+        .output()
+        .expect("run verify-proofs --paranoid");
+    let vp_ok_out = String::from_utf8_lossy(&vp_ok.stdout);
+    assert!(
+        vp_ok.status.success() && vp_ok_out.contains("Paranoid Dual-Kernel Audit: PASS"),
+        "`taut verify-proofs --paranoid` failed:\nstdout={}\nstderr={}",
+        vp_ok_out,
+        String::from_utf8_lossy(&vp_ok.stderr)
+    );
+
+    let kp_path = proof_dir.join("kernel_proofs.json");
+    let raw = fs::read_to_string(&kp_path).unwrap();
+    let tampered = raw.replacen("mask_disjoint", "evil_disjoint", 1);
+    assert_ne!(raw, tampered, "expected obligation string to tamper");
+    fs::write(&kp_path, tampered).unwrap();
+
+    let vp_bad = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args(["verify-proofs", proof_dir.to_str().unwrap(), "--paranoid"])
+        .output()
+        .expect("run tampered verify-proofs --paranoid");
+    assert!(
+        !vp_bad.status.success(),
+        "tampered kernel_proofs.json MUST be rejected fail-closed by `--paranoid`!\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&vp_bad.stdout),
+        String::from_utf8_lossy(&vp_bad.stderr)
+    );
 
     let _ = fs::remove_dir_all(&tmp);
 }

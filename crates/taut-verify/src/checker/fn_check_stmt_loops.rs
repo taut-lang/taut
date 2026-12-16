@@ -41,9 +41,26 @@ impl CheckerCtx {
                             counterexample: BTreeMap::new(),
                         });
                     }
+                    // Merge any untrusted Z3 Spacer CHC candidate invariants for this loop during a
+                    // Spacer retry so BOTH Step 1 (Base Case) and Step 5 (Inductive Step) verify
+                    // them identically to user-written `invariant`s (Spacer stays 100% outside TCB!).
+                    let merged_invs_owned: Vec<Expr>;
+                    let effective_invs: &[Expr] = if let Some(sp_invs) =
+                        self.fn_state.spacer_loop_invs.get(&(span.start, span.end))
+                        && !sp_invs.is_empty()
+                    {
+                        let mut v = Vec::with_capacity(invariants.len() + sp_invs.len());
+                        v.extend(invariants.iter().cloned());
+                        v.extend(sp_invs.iter().cloned());
+                        merged_invs_owned = v;
+                        &merged_invs_owned
+                    } else {
+                        invariants
+                    };
+
                     // 1. Base Case: BEFORE widening loop-mutated variables, prove every `invariant` holds on loop entry!
                     let base_inv_ctx = format!("while invariant (base case) in `{}`", cur_fn.name);
-                    let base_inv_items: Vec<(Expr, String, Span)> = invariants
+                    let base_inv_items: Vec<(Expr, String, Span)> = effective_invs
                         .iter()
                         .map(|inv| (inv.clone(), base_inv_ctx.clone(), inv.span))
                         .collect();
@@ -63,12 +80,32 @@ impl CheckerCtx {
                     self.collect_mutated_targets_in_expr(cond, var_types, &mut cond_muts);
                     let mut mutated = cond_muts.clone();
                     self.collect_mutated_targets_in_block(body, var_types, &mut mutated);
+                    if !self.fn_state.in_spacer_retry
+                        && cond_muts.is_empty()
+                        && !mutated.is_empty()
+                        && mutated.len() <= 8
+                        && self.fn_state.spacer_loop_snapshots.len() < 4
+                        && !block_contains_break(body)
+                        && mutated.iter().all(|v| self.is_plain_int_var(v, var_types))
+                    {
+                        self.fn_state.spacer_loop_snapshots.push(
+                            super::helpers_loops_spacer::SpacerLoopSnapshot {
+                                span: *span,
+                                cond: cond.clone(),
+                                body: body.clone(),
+                                mutated: mutated.clone(),
+                                pre_env: env.clone(),
+                                pre_smt_premises: smt_premises.clone(),
+                                var_types: var_types.clone(),
+                            },
+                        );
+                    }
                     let mut auto_invariants = if cond_muts.is_empty() {
                         self.synthesize_canonical_loop_invariants(cond, body, &mutated, env, var_types)
                     } else {
                         Vec::new()
                     };
-                    if invariants.is_empty() && cond_muts.is_empty() {
+                    if effective_invs.is_empty() && cond_muts.is_empty() {
                         auto_invariants.extend(self.synthesize_houdini_loop_invariants(
                             cur_fn, cond, body, &mutated, env, smt_int_vars, smt_premises, &auto_invariants, var_types,
                         ));
@@ -95,7 +132,7 @@ impl CheckerCtx {
                     let pre_while_kinds = self.snapshot_lexical_kind_maps();
                     // 2b. Loop Header Invariants: by induction (proved in Step 1 base case and Step 5 inductive step),
                     // every `invariant` and sound `auto_invariant` holds BEFORE evaluating the loop condition `cond`.
-                    for inv in invariants.iter().chain(auto_invariants.iter()) {
+                    for inv in effective_invs.iter().chain(auto_invariants.iter()) {
                         body_env.assume_expr(inv, None);
                         body_env.assume_float_expr(inv, None);
                         body_premises.push((inv.clone(), BTreeMap::new()));
@@ -119,7 +156,7 @@ impl CheckerCtx {
                         body_premises.push((cond.clone(), BTreeMap::new()));
                     }
                     if cond_muts.is_empty() {
-                        for inv in invariants.iter().chain(auto_invariants.iter()) {
+                        for inv in effective_invs.iter().chain(auto_invariants.iter()) {
                             body_env.assume_expr(inv, None);
                             body_env.assume_float_expr(inv, None);
                         }
@@ -148,17 +185,19 @@ impl CheckerCtx {
                         );
                         let dname = self.fresh_internal_name("__dec_entry");
                         body_vars.insert(dname.clone());
-                        body_premises.push((
-                            Expr {
-                                kind: ExprKind::Binary {
-                                    op: BinOp::Eq,
-                                    left: Box::new(Expr { kind: ExprKind::Ident(dname.clone()), span: dec.span , id: Default::default() }),
-                                    right: Box::new(dec.clone()),
-                                },
-                                span: dec.span,
-                             id: Default::default() },
-                            BTreeMap::new(),
-                        ));
+                        let dec_eq = Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Eq,
+                                left: Box::new(Expr { kind: ExprKind::Ident(dname.clone()), span: dec.span , id: Default::default() }),
+                                right: Box::new(dec.clone()),
+                            },
+                            span: dec.span,
+                            id: Default::default(),
+                        };
+                        let dec_abs = body_env.eval_abs_int(dec, None);
+                        body_env.set_int(dname.clone(), dec_abs);
+                        body_env.assume_expr(&dec_eq, None);
+                        body_premises.push((dec_eq, BTreeMap::new()));
                         Some(dname)
                     } else {
                         None
@@ -196,7 +235,7 @@ impl CheckerCtx {
                     if !block_always_diverges(body) {
                         let step_inv_ctx =
                             format!("while invariant (inductive step) in `{}`", cur_fn.name);
-                        let step_inv_items: Vec<(Expr, String, Span)> = invariants
+                        let step_inv_items: Vec<(Expr, String, Span)> = effective_invs
                             .iter()
                             .map(|inv| (inv.clone(), step_inv_ctx.clone(), inv.span))
                             .collect();
@@ -247,12 +286,12 @@ impl CheckerCtx {
                     self.restore_lexical_kind_maps(pre_while_kinds, false);
 
                     // 6. Post-Loop Exit Propagation: assume all proved `invariants` & `auto_invariants`, plus `!cond` if no `break`!
-                    for inv in invariants.iter().chain(auto_invariants.iter()) {
+                    for inv in effective_invs.iter().chain(auto_invariants.iter()) {
                         env.assume_expr(inv, None);
                         env.assume_float_expr(inv, None);
                         smt_premises.push((inv.clone(), BTreeMap::new()));
                     }
-                    if (!invariants.is_empty() || !auto_invariants.is_empty())
+                    if (!effective_invs.is_empty() || !auto_invariants.is_empty())
                         && cond_muts.is_empty()
                         && !block_contains_break(body)
                     {

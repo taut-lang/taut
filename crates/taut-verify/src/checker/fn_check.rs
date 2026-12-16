@@ -3,6 +3,10 @@ use super::*;
 impl CheckerCtx {
     pub(super) fn check_fn(&mut self, f: &FnDecl) {
         let diag_start = self.acc.diagnostics.len();
+        let proof_start = self.acc.proofs.len();
+        let warn_start = self.acc.warnings.len();
+        let kw_start = self.acc.kernel_witnesses.len();
+        let farkas_start = self.acc.farkas_kernel_audited;
         let named = graph_calls::named_graph_calls(f, |op| self.defs.all_fns.get(op)
             .is_some_and(|d|d.is_pure && d.params.iter().all(|p|!p.is_inout)));
         if f.is_evolution_lens_fn() {
@@ -46,6 +50,7 @@ impl CheckerCtx {
         let prev_expr_abs_ints = std::mem::take(&mut self.fn_state.expr_abs_ints);
         let prev_pending_dots = std::mem::take(&mut self.fn_state.cur_pending_dot_variants);
         let prev_reported_dots = std::mem::take(&mut self.fn_state.cur_reported_dot_variants);
+        let prev_spacer_snapshots = std::mem::take(&mut self.fn_state.spacer_loop_snapshots);
         self.fn_state.ssa_counter = 0;
         self.fn_state.in_unsafe = f.is_unsafe;
         self.fn_state.in_ghost = f.is_ghost;
@@ -1633,6 +1638,7 @@ impl CheckerCtx {
             }
         }
         self.flush_unresolved_dot_variants();
+        let fn_spacer_snapshots = std::mem::take(&mut self.fn_state.spacer_loop_snapshots);
         self.fn_state.cur_type_params = prev_tp;
         self.fn_state.cur_type_param_bounds = prev_bounds;
         self.fn_state.in_unsafe = prev_unsafe;
@@ -1661,6 +1667,42 @@ impl CheckerCtx {
         self.fn_state.expr_abs_ints = prev_expr_abs_ints;
         self.fn_state.cur_pending_dot_variants = prev_pending_dots;
         self.fn_state.cur_reported_dot_variants = prev_reported_dots;
+        self.fn_state.spacer_loop_snapshots = prev_spacer_snapshots;
+
+        // S2 Fallback: If verification failed ONLY on contract/safety obligations in a function
+        // with pure-scalar `while` loops, query Z3 Spacer CHC as an UNTRUSTED invariant oracle
+        // and re-verify the entire function (including Base Case + Inductive Step) in a fresh worker!
+        if !self.fn_state.in_spacer_retry
+            && !fn_spacer_snapshots.is_empty()
+            && self.acc.diagnostics.len() > diag_start
+            && self.acc.diagnostics[diag_start..]
+                .iter()
+                .all(|d| super::helpers_loops_spacer::is_spacer_retryable_diag_code(&d.code))
+        {
+            let inv_map = self.synthesize_spacer_invs_for_fn(f, &fn_spacer_snapshots);
+            if !inv_map.is_empty() {
+                let mut worker = self.fork_worker();
+                worker.fn_state.cur_type_params = self.fn_state.cur_type_params.clone();
+                worker.fn_state.cur_type_param_bounds = self.fn_state.cur_type_param_bounds.clone();
+                worker.fn_state.cur_file_id = self.fn_state.cur_file_id;
+                worker.fn_state.cur_proof_inst = self.fn_state.cur_proof_inst.clone();
+                worker.fn_state.cur_allow_redundant_check = self.fn_state.cur_allow_redundant_check;
+                worker.fn_state.in_unsafe = self.fn_state.in_unsafe;
+                worker.fn_state.in_ghost = self.fn_state.in_ghost;
+                worker.fn_state.in_spacer_retry = true;
+                worker.fn_state.spacer_loop_invs = inv_map;
+                worker.check_fn(f);
+                if worker.acc.diagnostics.is_empty() {
+                    self.acc.diagnostics.truncate(diag_start);
+                    self.acc.proofs.truncate(proof_start);
+                    self.acc.warnings.truncate(warn_start);
+                    self.acc.kernel_witnesses.truncate(kw_start);
+                    self.acc.farkas_kernel_audited = farkas_start;
+                    let delta = worker.take_delta();
+                    self.apply_delta(delta);
+                }
+            }
+        }
     }
 
 }

@@ -1185,7 +1185,47 @@ impl L0Env {
     /// Check whether `pred` is statically proved or disproved by L0 (<1ms, zero Z3!).
     pub fn check_predicate(&self, pred: &Expr, self_var: Option<&str>) -> L0Result {
         let mut active_fns = Vec::new();
-        self.check_predicate_inner(pred, self_var, 0, &mut active_fns)
+        let res = self.check_predicate_inner(pred, self_var, 0, &mut active_fns);
+        if res != L0Result::Unknown {
+            return res;
+        }
+        // S3 Confluent `simp` normalization retry when direct L0 returned `Unknown`.
+        let simplified = self.simp_expr(pred, self_var);
+        if !simp::expr_struct_eq(&simplified, pred) {
+            let mut simp_fns = Vec::new();
+            let sres = self.check_predicate_inner(&simplified, self_var, 0, &mut simp_fns);
+            if sres != L0Result::Unknown {
+                return sres;
+            }
+        }
+        // S3 Bounded 1-level disjunction elimination over recorded `A || B` assumptions.
+        if !self.disj_facts.is_empty() {
+            let mut pred_vars = BTreeSet::new();
+            simp::collect_expr_ident_roots(&simplified, self_var, &mut pred_vars);
+            if !pred_vars.is_empty() {
+                for (a, b) in &self.disj_facts {
+                    let mut dvars = BTreeSet::new();
+                    simp::collect_expr_ident_roots(a, None, &mut dvars);
+                    simp::collect_expr_ident_roots(b, None, &mut dvars);
+                    if !pred_vars.iter().any(|v| dvars.contains(v)) {
+                        continue;
+                    }
+                    let mut e1 = self.clone();
+                    e1.disj_facts.clear();
+                    e1.assume_expr(a, None);
+                    if !matches!(e1.check_predicate(&simplified, self_var), L0Result::Proved) {
+                        continue;
+                    }
+                    let mut e2 = self.clone();
+                    e2.disj_facts.clear();
+                    e2.assume_expr(b, None);
+                    if matches!(e2.check_predicate(&simplified, self_var), L0Result::Proved) {
+                        return L0Result::Proved;
+                    }
+                }
+            }
+        }
+        L0Result::Unknown
     }
 
     fn check_predicate_inner(
@@ -1268,6 +1308,41 @@ impl L0Env {
                     },
                     L0Result::Unknown => match self.check_predicate_inner(right, self_var, depth, active_fns) {
                         L0Result::Proved => L0Result::Proved,
+                        _ if depth < 2 => {
+                            // Classical `A || B` <=> `!A => B` (safe even for floats because
+                            // `assume_expr(!A)` refuses to flip NaN-ambiguous float comparisons).
+                            let not_l = Expr::new(
+                                ExprKind::Unary {
+                                    op: UnOp::Not,
+                                    expr: left.clone(),
+                                },
+                                left.span,
+                            );
+                            let mut b1 = self.clone();
+                            b1.assume_expr(&not_l, self_var);
+                            if matches!(
+                                b1.check_predicate_inner(right, self_var, depth + 1, active_fns),
+                                L0Result::Proved
+                            ) {
+                                return L0Result::Proved;
+                            }
+                            let not_r = Expr::new(
+                                ExprKind::Unary {
+                                    op: UnOp::Not,
+                                    expr: right.clone(),
+                                },
+                                right.span,
+                            );
+                            let mut b2 = self.clone();
+                            b2.assume_expr(&not_r, self_var);
+                            if matches!(
+                                b2.check_predicate_inner(left, self_var, depth + 1, active_fns),
+                                L0Result::Proved
+                            ) {
+                                return L0Result::Proved;
+                            }
+                            L0Result::Unknown
+                        }
                         _ => L0Result::Unknown,
                     },
                 },
@@ -1277,7 +1352,49 @@ impl L0Env {
                     branch.check_predicate_inner(right, self_var, depth, active_fns)
                 }
                 BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                    self.check_cmp(*op, left, right, self_var)
+                    let res = self.check_cmp(*op, left, right, self_var);
+                    if res != L0Result::Unknown {
+                        return res;
+                    }
+                    // S3 bounded pure-`if` case split (`x == if c { a } else { b }`)
+                    if depth < 2
+                        && let Some((cond, p_then, p_else)) = simp::split_first_pure_if(pred, 0)
+                    {
+                        return match self.check_predicate_inner(&cond, self_var, depth + 1, active_fns) {
+                            L0Result::Proved => {
+                                self.check_predicate_inner(&p_then, self_var, depth + 1, active_fns)
+                            }
+                            L0Result::Disproved(_) => {
+                                self.check_predicate_inner(&p_else, self_var, depth + 1, active_fns)
+                            }
+                            L0Result::Unknown => {
+                                let mut et = self.clone();
+                                et.assume_expr(&cond, self_var);
+                                if matches!(
+                                    et.check_predicate_inner(&p_then, self_var, depth + 1, active_fns),
+                                    L0Result::Proved
+                                ) {
+                                    let not_c = Expr::new(
+                                        ExprKind::Unary {
+                                            op: UnOp::Not,
+                                            expr: Box::new(cond),
+                                        },
+                                        pred.span,
+                                    );
+                                    let mut ee = self.clone();
+                                    ee.assume_expr(&not_c, self_var);
+                                    if matches!(
+                                        ee.check_predicate_inner(&p_else, self_var, depth + 1, active_fns),
+                                        L0Result::Proved
+                                    ) {
+                                        return L0Result::Proved;
+                                    }
+                                }
+                                L0Result::Unknown
+                            }
+                        };
+                    }
+                    L0Result::Unknown
                 }
                 _ => L0Result::Unknown,
             },
@@ -1331,6 +1448,26 @@ impl L0Env {
                     }
                 }
                 L0Result::Unknown
+            }
+            ExprKind::Quantifier {
+                is_forall: true,
+                var_ty: None,
+                lo,
+                hi,
+                ..
+            } => {
+                // Bounded half-open `forall v in lo..hi: P` is vacuously true whenever `lo >= hi`.
+                if matches!(self.check_cmp(BinOp::Ge, lo, hi, self_var), L0Result::Proved) {
+                    return L0Result::Proved;
+                }
+                L0Result::Unknown
+            }
+            ExprKind::Block(b) if b.stmts.is_empty() => {
+                if let Some(t) = b.tail.as_deref() {
+                    self.check_predicate_inner(t, self_var, depth, active_fns)
+                } else {
+                    L0Result::Unknown
+                }
             }
             _ => L0Result::Unknown,
         }
@@ -1572,10 +1709,16 @@ impl L0Env {
                     }
                 }
             }
-            if op == BinOp::Lt && self.try_prove_2d_index_lt(left, right, self_var) {
+            if op == BinOp::Lt
+                && (self.try_prove_2d_index_lt(left, right, self_var)
+                    || self.try_prove_2d_index_lt_affine(left, right, self_var))
+            {
                 return L0Result::Proved;
             }
-            if op == BinOp::Gt && self.try_prove_2d_index_lt(right, left, self_var) {
+            if op == BinOp::Gt
+                && (self.try_prove_2d_index_lt(right, left, self_var)
+                    || self.try_prove_2d_index_lt_affine(right, left, self_var))
+            {
                 return L0Result::Proved;
             }
         }
@@ -1635,7 +1778,7 @@ impl L0Env {
         let li = l.interval;
         let ri = r.interval;
 
-        match op {
+        let iv_res = match op {
             BinOp::Lt => {
                 if !li.is_unbounded_max() && !ri.is_unbounded_min() && li.max < ri.min {
                     L0Result::Proved
@@ -1723,7 +1866,26 @@ impl L0Env {
                 }
             }
             _ => L0Result::Unknown,
+        };
+        if iv_res != L0Result::Unknown {
+            return iv_res;
         }
+        // 4. S3 In-Process `bv_decide` + `grind` (EUF + Rational Farkas + CutSat)
+        if let Some((bv_res, _)) = self.bv_decide_cmp(op, left, right, self_var)
+            && bv_res != L0Result::Unknown
+        {
+            return bv_res;
+        }
+        if op == BinOp::Eq && self.grind_prove_euf_eq(left, right, self_var).is_some() {
+            return L0Result::Proved;
+        }
+        if self.grind_prove_cmp_farkas(op, left, right, self_var).is_some() {
+            return L0Result::Proved;
+        }
+        if self.grind_prove_cmp_cutsat(op, left, right, self_var) {
+            return L0Result::Proved;
+        }
+        L0Result::Unknown
     }
 }
 

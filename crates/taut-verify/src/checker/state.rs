@@ -317,6 +317,13 @@ pub(super) struct FnCheckState {
     pub(super) cur_reported_dot_variants: BTreeSet<NodeId>,
     /// Branch-local L0/SMT/type snapshots captured when `check_expr` visits each `.Variant` leaf.
     pub(super) cur_dot_variant_envs: BTreeMap<NodeId, DotVariantSiteEnv>,
+    /// True during a speculative Z3 Spacer CHC invariant-synthesis retry (prevents recursion).
+    pub(super) in_spacer_retry: bool,
+    /// Candidate invariants synthesized by Z3 Spacer keyed by `(while_span.start, while_span.end)`.
+    /// Always independently verified by `check_stmt_while` Base Case + Inductive Step (zero-TCB).
+    pub(super) spacer_loop_invs: BTreeMap<(usize, usize), Vec<Expr>>,
+    /// Pre-loop snapshots of pure-scalar `while` loops visited in the current function.
+    pub(super) spacer_loop_snapshots: Vec<super::helpers_loops_spacer::SpacerLoopSnapshot>,
 }
 
 impl FnCheckState {
@@ -358,6 +365,9 @@ impl FnCheckState {
         self.cur_unproved_narrow_casts.clear();
         self.cur_let_record_rhs_tys.clear();
         self.pending_l1_safety.clear();
+        self.in_spacer_retry = false;
+        self.spacer_loop_invs.clear();
+        self.spacer_loop_snapshots.clear();
     }
 }
 
@@ -392,6 +402,10 @@ pub(super) struct ProofAccumState {
     pub(super) diagnostics: Vec<Diagnostic>,
     pub(super) warnings: Vec<Diagnostic>,
     pub(super) skipped_pkg_ids: BTreeSet<u32>,
+    /// Verified `public_interface_digest` for every real `std/` package skipped via `.tautmeta` /
+    /// `std_meta.bin`, allowing `compute_fn_env_index_with_opts` to bypass re-formatting hundreds
+    /// of skipped `std/` items.
+    pub(super) skipped_std_pub_digests: BTreeMap<u32, String>,
     pub(super) per_pkg_acc: BTreeMap<u32, crate::pkg_meta_plan::PkgProofAcc>,
     pub(super) meta_replayed_bounds_elided: usize,
     pub(super) meta_replayed_overflow_free: usize,

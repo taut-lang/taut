@@ -1,13 +1,17 @@
 mod bitpack;
+mod bv_decide;
 mod bytes;
 mod ctfe;
 mod domain;
 mod eval;
 mod float;
+mod grind;
 mod relational;
 mod rref;
+mod simp;
 
 pub use bitpack::{BitPackSpec, BitSegment, BitUnpackProof, BitUnpackWitness};
+pub use bv_decide::known_bits_add;
 pub use bytes::{
     BytesWriteEntry, bytes_length_preserving_root, is_bytes_read_expr, parse_bytes_read_call,
     parse_bytes_read_op_name, parse_bytes_write_call, parse_bytes_write_op_name,
@@ -183,6 +187,12 @@ pub struct L0Env {
     /// `row[""] + sum_{k != ""} row[k] * val(k) == 0` and `row[pivot] > 0`.
     /// Discharges conservation laws (`avail + reserved == total`) & `old(...)` equalities 100% in L0!
     pub linear_eqs: Vec<(String, BTreeMap<String, i128>)>,
+    /// Multi-variable linear inequalities `row[""] + sum row[k] * k <= 0` for in-process `grind` Farkas/CutSat.
+    pub linear_ineqs: Vec<BTreeMap<String, i128>>,
+    /// Ground EUF equalities `(lhs_term, rhs_term)` for in-process congruence closure (`EufUnsat`).
+    pub euf_eqs: Vec<(String, String)>,
+    /// Pure disjunction assumptions `(A, B)` for bounded 1-level disjunction elimination in `L0Fast`.
+    pub disj_facts: Vec<(Expr, Expr)>,
     /// Symbolic product lower bounds `var >= a * b` (used to prove 2D row-major `y * w + x < len(grid)` in L0!).
     pub product_lbs: BTreeMap<String, Vec<(String, String)>>,
     /// Element abstract integer intervals for refined `List[RefinedT]` / `[T; N]` bindings (`list_var -> AbsInt`).
@@ -1260,6 +1270,9 @@ impl L0Env {
             !key_matches_var(k, name) && !key_matches_var(a, name) && !key_matches_var(b, name)
         });
         self.eliminate_linear_var_matching(name);
+        self.eliminate_linear_ineq_var_matching(name);
+        self.invalidate_euf_var_matching(name);
+        self.invalidate_disj_var_matching(name);
         self.product_lbs.retain(|k, pairs| {
             if key_matches_var(k, name) {
                 return false;
@@ -1294,6 +1307,9 @@ impl L0Env {
         self.diff_aliases
             .retain(|k, (a, b, _)| k != name && a != name && b != name);
         self.eliminate_linear_exact_var(name);
+        self.eliminate_linear_ineq_exact_var(name);
+        self.invalidate_euf_exact_var(name);
+        self.invalidate_disj_var_matching(name);
         self.product_lbs.retain(|k, pairs| {
             if k == name {
                 return false;
@@ -1504,6 +1520,9 @@ impl L0Env {
                 self.add_linear_eq(nrow);
             }
         }
+        self.rename_linear_ineqs(old_sym, new_sym);
+        self.rename_euf_eqs(old_sym, new_sym);
+        self.invalidate_disj_var_matching(old_sym);
         let old_prods = std::mem::take(&mut self.product_lbs);
         for (k, pairs) in old_prods {
             let nk = rename_key_var(&k, old_sym, new_sym).unwrap_or(k);
@@ -1559,6 +1578,9 @@ impl L0Env {
                 BinOp::And => {
                     self.assume_expr(left, self_var);
                     self.assume_expr(right, self_var);
+                }
+                BinOp::Or => {
+                    self.assume_disj_fact(left, right, self_var);
                 }
                 BinOp::Gt | BinOp::Ge | BinOp::Lt | BinOp::Le | BinOp::Eq | BinOp::Ne => {
                     self.assume_cmp(*op, left, right, self_var);
@@ -1783,7 +1805,28 @@ impl L0Env {
                     self.add_linear_eq(diff);
                 }
             }
+            if let (Some(lt), Some(rt)) = (
+                self.expr_to_euf_term_str(left, self_var, 0),
+                self.expr_to_euf_term_str(right, self_var, 0),
+            ) {
+                self.record_euf_eq(lt, rt);
+            }
+            // Propagate 2D row-major index bounds through `let idx = r * cols + j` aliases!
+            if !self.product_lbs.is_empty() {
+                for (var_side, val_side) in [(left, right), (right, left)] {
+                    if let Some(var) = expr_var_name(var_side, self_var) {
+                        let prod_keys: Vec<String> = self.product_lbs.keys().cloned().collect();
+                        for pk in prod_keys {
+                            let pk_e = Expr::new(ExprKind::Ident(pk.clone()), val_side.span);
+                            if self.try_prove_2d_index_lt_affine(val_side, &pk_e, self_var) {
+                                self.record_diff(var.clone(), pk, -1);
+                            }
+                        }
+                    }
+                }
+            }
         }
+        self.assume_linear_ineq_cmp(op, left, right, self_var);
         // Pattern: `x % m == r` or `x % 2 != 0`
         if let ExprKind::Binary {
             op: BinOp::Mod,

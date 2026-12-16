@@ -193,7 +193,8 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --verbose-std               List individual `std/` proof lines & functions (folded by default)\n  \
                --profile-proofs            Show per-function L0/L1 proof and optimization breakdown\n  \
                --profile-compile           Show compiler phase timing breakdown (load/parse/verify/total)\n  \
-               --prewarm-std-cache <dir>   Verify all `std/` packages and emit bundled `.tautmeta` files to `<dir>`\n  \
+               --prewarm-std-cache <dir>   Verify all `std/` packages and emit compact binary `std_meta.bin` bundle to `<dir>`\n  \
+               --paranoid                  Dual-kernel cross-check: re-audit all kernel witnesses with Pure-Taut `packages/taut-kernel`\n  \
                --report-traps              Report residual (uneliminated) runtime trap check sites\n  \
                --trust-report              Emit 3D Trust-Cone Health Receipt (trap density, TCB surface, D-53 proof engine)\n  \
                --trust-report-json <file>  Write 3D Trust-Cone Health Receipt JSON to `<file>`\n  \
