@@ -872,12 +872,13 @@ impl CheckerCtx {
     }
 
     /// Propagates L0 & SMT equality + `where` refinement facts when binding `let name = expr`
-    /// for `@distinct` constructors (`T.from(x)`) and extractions (`u.raw()`).
+    /// for resolved intrinsic nominal-type constructors (`T.from(x)` / `T.new(x)`) and extractions (`u.raw()`).
     pub(super) fn bind_distinct_let_facts(
         &self,
         name: &str,
         value: &Expr,
         effective_ty: &TypeExpr,
+        resolved_distinct_ctor: Option<&TypeAliasDecl>,
         env: &mut L0Env,
         smt_int_vars: &mut BTreeSet<String>,
         smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
@@ -954,40 +955,30 @@ impl CheckerCtx {
                     Self::make_bind_eq(name.to_string(), value.clone(), value.span),
                     BTreeMap::new(),
                 ));
-            } else if (field == "from" || field == "new") && args.len() == 1 {
-                let dname = match &target.kind {
-                    ExprKind::Ident(n) => Some(n.as_str()),
-                    ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
-                        ExprKind::Ident(n) => Some(n.as_str()),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                if let Some(ta) = dname.and_then(|n| self.defs.type_aliases.get(n))
-                    && ta.is_distinct
-                {
-                    let resolved_arg = self.replace_call_ret_syms(&args[0].value);
-                    let arg_abs = env.eval_abs_int(&resolved_arg, None);
-                    env.set_int(name.to_string(), arg_abs);
-                    if self.is_repr_int_ty(&ta.base) {
-                        smt_int_vars.insert(name.to_string());
-                        smt_premises.push((
-                            Self::make_bind_eq(name.to_string(), resolved_arg, value.span),
-                            BTreeMap::new(),
-                        ));
-                    }
-                    if let Some(pred) = &ta.predicate {
-                        let inst = subst_expr_for_self(
-                            pred,
-                            &Expr {
-                                kind: ExprKind::Ident(name.to_string()),
-                                span: value.span,
-                                id: Default::default(),
-                            },
-                        );
-                        env.assume_expr(&inst, None);
-                        smt_premises.push((inst, BTreeMap::new()));
-                    }
+            } else if let Some(ta) = resolved_distinct_ctor
+                && args.len() == 1
+            {
+                let resolved_arg = self.replace_call_ret_syms(&args[0].value);
+                let arg_abs = env.eval_abs_int(&resolved_arg, None);
+                env.set_int(name.to_string(), arg_abs);
+                if self.is_repr_int_ty(&ta.base) {
+                    smt_int_vars.insert(name.to_string());
+                    smt_premises.push((
+                        Self::make_bind_eq(name.to_string(), resolved_arg, value.span),
+                        BTreeMap::new(),
+                    ));
+                }
+                if let Some(pred) = &ta.predicate {
+                    let inst = subst_expr_for_self(
+                        pred,
+                        &Expr {
+                            kind: ExprKind::Ident(name.to_string()),
+                            span: value.span,
+                            id: Default::default(),
+                        },
+                    );
+                    env.assume_expr(&inst, None);
+                    smt_premises.push((inst, BTreeMap::new()));
                 }
             }
         }

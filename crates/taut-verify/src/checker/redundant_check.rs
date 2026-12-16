@@ -230,6 +230,7 @@ impl CheckerCtx {
             pure_fns: self.defs.pure_fns.clone(),
             pure_fn_overloads: self.defs.pure_fn_overloads.clone(),
             type_aliases: self.defs.type_aliases.clone(),
+            overridden_distinct_ctors: self.defs.overridden_distinct_ctors.clone(),
             ..Default::default()
         };
         let mut inv_env = base_env.clone();

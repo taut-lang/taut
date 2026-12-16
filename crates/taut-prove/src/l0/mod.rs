@@ -198,6 +198,9 @@ pub struct L0Env {
     pub pure_fn_overloads: Arc<BTreeMap<String, Vec<FnDecl>>>,
     /// Refined type alias predicates available for callee return-type summaries (shared O(1) clone).
     pub type_aliases: Arc<BTreeMap<String, TypeAliasDecl>>,
+    /// Distinct `(type_name, ctor_name)` pairs (`from`/`new`) overridden by user-defined `impl`
+    /// methods so L0 never assumes `T.new(x) == x` for a custom constructor.
+    pub overridden_distinct_ctors: Arc<BTreeSet<(String, String)>>,
     /// Higher-order function parameter/local return types (`f -> RetTy`) for L0 refinement summaries.
     pub fn_var_ret_tys: BTreeMap<String, TypeExpr>,
     /// Functions explicitly revealed via `reveal(fn_name)` in the active proof scope,
@@ -780,6 +783,7 @@ impl L0Env {
                                 pure_fns: self.pure_fns.clone(),
                                 pure_fn_overloads: self.pure_fn_overloads.clone(),
                                 type_aliases: self.type_aliases.clone(),
+                                overridden_distinct_ctors: self.overridden_distinct_ctors.clone(),
                                 revealed_fns: self.revealed_fns.clone(),
                                 rec_cycle_fns: next_cycle,
                                 ..Default::default()

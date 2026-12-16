@@ -311,3 +311,100 @@ pub fn f() Int {
     let reparsed = parse_expanded(&once);
     assert_eq!(reparsed.items.len(), 6);
 }
+
+#[test]
+fn overridden_nominal_type_ctor_never_propagates_false_identity_fact() {
+    // Negative controls: custom `impl Foo { pub pure fn new(x Int) Foo { Foo.from(0) } }` and
+    // impure `impl Bar { pub fn new(x Int) Bar { Bar.from(0) } }` MUST NOT prove result == arg.
+    let bad_let_pure = r#"
+pub type Foo = Int
+impl Foo {
+    pub pure fn new(x Int) Foo { Foo.from(0) }
+}
+pub fn bad() Int
+    ensures result == 1
+{
+    let a = Foo.new(1)
+    a.raw()
+}
+"#;
+    let rep_let_pure = check_program(&parse_expanded(bad_let_pure));
+    assert!(
+        !rep_let_pure.ok,
+        "custom pure `Foo.new(1)` returning `Foo.from(0)` must NOT prove `ensures result == 1`!"
+    );
+
+    let bad_assert_by_pure = r#"
+pub type Foo = Int
+impl Foo {
+    pub pure fn new(x Int) Foo { Foo.from(0) }
+}
+pub fn bad() Int {
+    let a = Foo.new(1)
+    assert a.raw() == 1 by {}
+    a.raw()
+}
+"#;
+    let rep_assert_by_pure = check_program(&parse_expanded(bad_assert_by_pure));
+    assert!(
+        !rep_assert_by_pure.ok,
+        "custom pure `Foo.new(1)` must NOT prove `assert a.raw() == 1 by {{}}`!"
+    );
+
+    let bad_inline_pure = r#"
+pub type Foo = Int
+impl Foo {
+    pub pure fn new(x Int) Foo { Foo.from(0) }
+}
+pub fn bad() Int
+    ensures result == 1
+{
+    Foo.new(1).raw()
+}
+"#;
+    let rep_inline_pure = check_program(&parse_expanded(bad_inline_pure));
+    assert!(
+        !rep_inline_pure.ok,
+        "inline custom pure `Foo.new(1).raw()` must NOT prove `ensures result == 1`!"
+    );
+
+    let bad_impure = r#"
+pub type Bar = Int
+impl Bar {
+    pub fn new(x Int) Bar { Bar.from(0) }
+}
+pub fn bad() Int
+    ensures result == 1
+{
+    let b = Bar.new(1)
+    b.raw()
+}
+"#;
+    let rep_impure = check_program(&parse_expanded(bad_impure));
+    assert!(
+        !rep_impure.ok,
+        "custom impure `Bar.new(1)` must NOT prove `ensures result == 1`!"
+    );
+
+    // Positive control: intrinsic `Foo.from(1)` (not overridden) STILL proves `raw() == 1`!
+    let ok_intrinsic = r#"
+pub type Foo = Int
+impl Foo {
+    pub pure fn new(x Int) Foo { Foo.from(0) }
+}
+pub fn ok() Int
+    ensures result == 1
+{
+    let c = Foo.from(1)
+    assert c.raw() == 1 by {}
+    assert Foo.from(1).raw() == 1 by {}
+    c.raw()
+}
+"#;
+    let rep_ok = check_program(&parse_expanded(ok_intrinsic));
+    assert!(
+        rep_ok.ok && rep_ok.diagnostics.is_empty(),
+        "intrinsic `Foo.from(1)` must still prove `raw() == 1`, got: {:?}",
+        rep_ok.diagnostics
+    );
+}
