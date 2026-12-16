@@ -242,6 +242,19 @@ pub fn consume(tok Token) Int {
         "DEF-179b: `Err(_) => {{}}, _ => {{}}` leaking linear Ok must fail with E0821, got: {:?}",
         rep_neg2.diagnostics
     );
+
+    // Negative 3 (R1 soundness): nested alias inside `Result[Token, Option[TokAlias]]` MUST NOT
+    // misclassify `Err` as non-linear — `Err(_) => {}` MUST still fail with E0821!
+    let neg_nested_alias = format!(
+        "{}\npub type TokAlias = Token\n\n@verify.gate\npub fn make_res_alias(ok Bool) Result[Token, Option[TokAlias]] {{\n    if ok {{ Ok(Token {{ id = 1 }}) }} else {{ Err(Some(Token {{ id = 2 }})) }}\n}}\n\npub fn bad_nested_alias_err(flag Bool) Int {{\n    match make_res_alias(flag) {{\n        Ok(tok) => {{ discard consume(tok) }}\n        Err(_) => {{}}\n    }}\n    0\n}}\n",
+        common
+    );
+    let rep_neg3 = check_program(&parse_expanded(&neg_nested_alias));
+    assert!(
+        !rep_neg3.ok && rep_neg3.diagnostics.iter().any(|d| d.code == "E0821"),
+        "DEF-179b: `Result[Token, Option[TokAlias]]` with `Err(_) => {{}}` must fail with E0821, got: {:?}",
+        rep_neg3.diagnostics
+    );
 }
 
 // -------------------------------------------------------------------------

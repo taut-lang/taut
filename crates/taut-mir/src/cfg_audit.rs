@@ -156,6 +156,12 @@ impl CfgAuditSpec {
                         }
                     }
                 }
+                taut_syntax::Item::TypeAlias(ta) if !ta.is_distinct => {
+                    let short = ta.name.rsplit('.').next().unwrap_or(&ta.name).to_string();
+                    let entry = (ta.type_params.clone(), ta.base.display_name());
+                    spec.type_aliases.insert(ta.name.clone(), entry.clone());
+                    spec.type_aliases.entry(short).or_insert(entry);
+                }
                 _ => {}
             }
         }
@@ -171,6 +177,7 @@ impl CfgAuditSpec {
                         }
                         let has_lin = r.fields.iter().any(|f| {
                             type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                                || spec.is_linear_type_str(&f.ty.display_name())
                         });
                         if has_lin {
                             spec.linear_records.insert(r.name.clone());
@@ -184,6 +191,7 @@ impl CfgAuditSpec {
                         let has_lin = e.variants.iter().any(|v| {
                             v.fields.iter().any(|f| {
                                 type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                                    || spec.is_linear_type_str(&f.ty.display_name())
                             })
                         });
                         if has_lin {
@@ -198,41 +206,33 @@ impl CfgAuditSpec {
         // Record non-linear variants of linear enums so matching e.g. `TxWrap.Empty` or `Option.None`
         // consumes the scrutinee slot cleanly on the matching branch without requiring `EnumFieldLoad`.
         for item in &program.items {
-            match item {
-                taut_syntax::Item::Enum(e) => {
-                    let short = e.name.rsplit('.').next().unwrap_or(&e.name).to_string();
-                    let vdefs: Vec<(String, Vec<String>)> = e
-                        .variants
-                        .iter()
-                        .map(|v| {
-                            (
-                                v.name.clone(),
-                                v.fields.iter().map(|f| f.ty.display_name()).collect(),
-                            )
-                        })
-                        .collect();
-                    let entry = (e.type_params.clone(), vdefs);
-                    spec.enum_variant_defs.insert(e.name.clone(), entry.clone());
-                    spec.enum_variant_defs.entry(short).or_insert(entry);
-                    if spec.linear_enums.contains(&e.name) {
-                        for v in &e.variants {
-                            let has_lin = v.fields.iter().any(|f| {
-                                type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
-                            });
-                            if !has_lin {
-                                spec.non_linear_enum_variants
-                                    .insert((e.name.clone(), v.name.clone()));
-                            }
+            if let taut_syntax::Item::Enum(e) = item {
+                let short = e.name.rsplit('.').next().unwrap_or(&e.name).to_string();
+                let vdefs: Vec<(String, Vec<String>)> = e
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        (
+                            v.name.clone(),
+                            v.fields.iter().map(|f| f.ty.display_name()).collect(),
+                        )
+                    })
+                    .collect();
+                let entry = (e.type_params.clone(), vdefs);
+                spec.enum_variant_defs.insert(e.name.clone(), entry.clone());
+                spec.enum_variant_defs.entry(short).or_insert(entry);
+                if spec.linear_enums.contains(&e.name) {
+                    for v in &e.variants {
+                        let has_lin = v.fields.iter().any(|f| {
+                            type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                                || spec.is_linear_type_str(&f.ty.display_name())
+                        });
+                        if !has_lin {
+                            spec.non_linear_enum_variants
+                                .insert((e.name.clone(), v.name.clone()));
                         }
                     }
                 }
-                taut_syntax::Item::TypeAlias(ta) if !ta.is_distinct => {
-                    let short = ta.name.rsplit('.').next().unwrap_or(&ta.name).to_string();
-                    let entry = (ta.type_params.clone(), ta.base.display_name());
-                    spec.type_aliases.insert(ta.name.clone(), entry.clone());
-                    spec.type_aliases.entry(short).or_insert(entry);
-                }
-                _ => {}
             }
         }
         for item in &program.items {
@@ -249,7 +249,10 @@ impl CfgAuditSpec {
                 let lin_fields: BTreeSet<String> = r
                     .fields
                     .iter()
-                    .filter(|f| type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums))
+                    .filter(|f| {
+                        type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                            || spec.is_linear_type_str(&f.ty.display_name())
+                    })
                     .map(|f| f.name.clone())
                     .collect();
                 if !lin_fields.is_empty() {
@@ -265,8 +268,10 @@ impl CfgAuditSpec {
                 match item {
                     taut_syntax::Item::Fn(f) => {
                         if f.ret_ty.as_ref().is_some_and(|rt| {
+                            let disp = rt.display_name();
                             type_mentions_any(rt, &spec.linear_records, &spec.linear_enums)
-                                || spec.is_linear_record_type_str(&rt.display_name())
+                                || spec.is_linear_type_str(&disp)
+                                || spec.is_linear_record_type_str(&disp)
                         }) {
                             spec.linear_ret_fns.insert(f.name.clone());
                         }
@@ -276,8 +281,10 @@ impl CfgAuditSpec {
                         let base_tname = tname.split('[').next().unwrap_or(&tname).trim();
                         for m in &imp.methods {
                             if m.ret_ty.as_ref().is_some_and(|rt| {
+                                let disp = rt.display_name();
                                 type_mentions_any(rt, &spec.linear_records, &spec.linear_enums)
-                                    || spec.is_linear_record_type_str(&rt.display_name())
+                                    || spec.is_linear_type_str(&disp)
+                                    || spec.is_linear_record_type_str(&disp)
                             }) {
                                 spec.linear_ret_fns.insert(format!("{}.{}", tname, m.name));
                                 spec.linear_ret_fns
@@ -295,7 +302,8 @@ impl CfgAuditSpec {
     }
 
     fn concrete_record_linear_fields(&self, ty_str: &str) -> Option<BTreeSet<String>> {
-        let trimmed = ty_str.trim();
+        let resolved = self.resolve_ty_str_alias(ty_str);
+        let trimmed = resolved.trim();
         let (base, concrete_args) = if let Some(lb) = trimmed.find('[')
             && trimmed.ends_with(']')
         {
@@ -333,57 +341,145 @@ impl CfgAuditSpec {
     }
 
     fn is_linear_record_type_str(&self, ty_str: &str) -> bool {
-        let base = ty_str.split('[').next().unwrap_or(ty_str).trim();
+        let resolved = self.resolve_ty_str_alias(ty_str);
+        let base = resolved.split('[').next().unwrap_or(&resolved).trim();
         let short = base.rsplit('.').next().unwrap_or(base);
         if self.linear_records.contains(base) || self.linear_records.contains(short) {
             return true;
         }
         if self.record_fields.contains_key(base) || self.record_fields.contains_key(short) {
             return self
-                .concrete_record_linear_fields(ty_str)
+                .concrete_record_linear_fields(&resolved)
                 .is_some_and(|fs| !fs.is_empty());
         }
         false
     }
 
+    /// Recursively expands transparent type aliases across top-level names, generic type
+    /// arguments (`Option[TokAlias]`, `Result[Tok, Option[TokAlias]]`), tuples, arrays, and
+    /// function types, guarded against cycles via an active-stack `visited` set and depth cap.
     fn resolve_ty_str_alias(&self, ty_str: &str) -> String {
-        let mut cur = ty_str.trim().to_string();
-        for _ in 0..8 {
-            let (base, concrete_args) = if let Some(lb) = cur.find('[')
-                && cur.ends_with(']')
-            {
-                let b = cur[..lb].trim();
-                let inner = &cur[lb + 1..cur.len() - 1];
-                (b, split_balanced_type_args(inner))
-            } else {
-                (cur.as_str(), Vec::new())
-            };
+        if self.type_aliases.is_empty() {
+            return ty_str.trim().to_string();
+        }
+        let mut visited = BTreeSet::new();
+        self.resolve_ty_str_alias_rec(ty_str, &mut visited, 0)
+    }
+
+    fn resolve_ty_str_alias_rec(
+        &self,
+        ty_str: &str,
+        visited: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> String {
+        let trimmed = ty_str.trim();
+        if depth >= 16 || trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+        // Named type arg `K = V`
+        if let Some(eq_idx) = find_top_level_char(trimmed, '=') {
+            let lhs = trimmed[..eq_idx].trim();
+            let rhs = self.resolve_ty_str_alias_rec(&trimmed[eq_idx + 1..], visited, depth + 1);
+            return format!("{} = {}", lhs, rhs);
+        }
+        // Tuple `(A, B, ...)`
+        if trimmed.starts_with('(')
+            && matching_close_delim(trimmed, 0, '(', ')') == Some(trimmed.len() - 1)
+        {
+            let parts: Vec<String> = split_balanced_type_args(&trimmed[1..trimmed.len() - 1])
+                .into_iter()
+                .map(|p| self.resolve_ty_str_alias_rec(&p, visited, depth + 1))
+                .collect();
+            return format!("({})", parts.join(", "));
+        }
+        // Bracket array `[T; N]`
+        if trimmed.starts_with('[')
+            && matching_close_delim(trimmed, 0, '[', ']') == Some(trimmed.len() - 1)
+        {
+            let inner = &trimmed[1..trimmed.len() - 1];
+            if let Some(semi) = find_top_level_char(inner, ';') {
+                let elem = self.resolve_ty_str_alias_rec(&inner[..semi], visited, depth + 1);
+                let len = inner[semi + 1..].trim();
+                return format!("[{}; {}]", elem, len);
+            }
+            let inner_res = self.resolve_ty_str_alias_rec(inner, visited, depth + 1);
+            return format!("[{}]", inner_res);
+        }
+        // Function type `fn(A, B) Ret`
+        if trimmed.starts_with("fn(")
+            && let Some(close_idx) = matching_close_delim(trimmed, 2, '(', ')')
+        {
+            let params: Vec<String> = split_balanced_type_args(&trimmed[3..close_idx])
+                .into_iter()
+                .map(|p| self.resolve_ty_str_alias_rec(&p, visited, depth + 1))
+                .collect();
+            let rest = trimmed[close_idx + 1..].trim();
+            if rest.is_empty() {
+                return format!("fn({})", params.join(", "));
+            }
+            if let Some(slash) = find_top_level_char(rest, '/') {
+                let ret = rest[..slash].trim();
+                let eff = rest[slash + 1..].trim();
+                if ret.is_empty() {
+                    return format!("fn({}) / {}", params.join(", "), eff);
+                }
+                let ret_res = self.resolve_ty_str_alias_rec(ret, visited, depth + 1);
+                return format!("fn({}) {} / {}", params.join(", "), ret_res, eff);
+            }
+            let ret_res = self.resolve_ty_str_alias_rec(rest, visited, depth + 1);
+            return format!("fn({}) {}", params.join(", "), ret_res);
+        }
+        // Generic `Base[A, B, ...]` (including `Array[T, N]` and `dyn Trait[T]`)
+        if let Some(lb) = trimmed.find('[')
+            && lb > 0
+            && matching_close_delim(trimmed, lb, '[', ']') == Some(trimmed.len() - 1)
+        {
+            let base = trimmed[..lb].trim();
             let short = base.rsplit('.').next().unwrap_or(base);
-            let Some((tparams, target)) = self
+            let resolved_args: Vec<String> =
+                split_balanced_type_args(&trimmed[lb + 1..trimmed.len() - 1])
+                    .into_iter()
+                    .map(|a| self.resolve_ty_str_alias_rec(&a, visited, depth + 1))
+                    .collect();
+            let alias_lookup = self
                 .type_aliases
                 .get(base)
-                .or_else(|| self.type_aliases.get(short))
-            else {
-                break;
-            };
-            if !tparams.is_empty() && concrete_args.len() < tparams.len() {
-                break;
-            }
-            let next = if tparams.is_empty() {
-                target.clone()
-            } else {
+                .map(|e| (base, e))
+                .or_else(|| self.type_aliases.get(short).map(|e| (short, e)));
+            if let Some((alias_key, (tparams, target))) = alias_lookup
+                && !tparams.is_empty()
+                && resolved_args.len() >= tparams.len()
+                && !visited.contains(alias_key)
+            {
                 let mut subst: BTreeMap<&str, &str> = BTreeMap::new();
-                for (tp, arg) in tparams.iter().zip(concrete_args.iter()) {
+                for (tp, arg) in tparams.iter().zip(resolved_args.iter()) {
                     subst.insert(tp.as_str(), arg.as_str());
                 }
-                subst_type_str_idents(target, &subst)
-            };
-            if next == cur {
-                break;
+                let inst = subst_type_str_idents(target, &subst);
+                visited.insert(alias_key.to_string());
+                let out = self.resolve_ty_str_alias_rec(&inst, visited, depth + 1);
+                visited.remove(alias_key);
+                return out;
             }
-            cur = next;
+            return format!("{}[{}]", base, resolved_args.join(", "));
         }
-        cur
+        // Plain named or qualified alias
+        let short = trimmed.rsplit('.').next().unwrap_or(trimmed);
+        let alias_lookup = self
+            .type_aliases
+            .get(trimmed)
+            .map(|e| (trimmed, e))
+            .or_else(|| self.type_aliases.get(short).map(|e| (short, e)));
+        if let Some((alias_key, (tparams, target))) = alias_lookup
+            && tparams.is_empty()
+            && !visited.contains(alias_key)
+        {
+            visited.insert(alias_key.to_string());
+            let out = self.resolve_ty_str_alias_rec(target, visited, depth + 1);
+            visited.remove(alias_key);
+            return out;
+        }
+        trimmed.to_string()
     }
 
     /// Returns `true` iff matching `variant` on an enum of type `full_ty` is guaranteed to carry
@@ -531,23 +627,56 @@ impl CfgAuditSpec {
         false
     }
 
-    fn is_linear_type_str(&self, ty_str: &str) -> bool {
-        let direct = ty_str
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+    fn type_str_mentions_linear(&self, s: &str) -> bool {
+        s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
             .filter(|tok| !tok.is_empty())
-            .any(|tok| self.linear_records.contains(tok) || self.linear_enums.contains(tok));
-        if direct || self.type_aliases.is_empty() {
-            return direct;
+            .any(|tok| {
+                let short = tok.rsplit('.').next().unwrap_or(tok);
+                self.linear_records.contains(tok)
+                    || self.linear_enums.contains(tok)
+                    || self.linear_records.contains(short)
+                    || self.linear_enums.contains(short)
+            })
+    }
+
+    fn is_linear_type_str(&self, ty_str: &str) -> bool {
+        if self.type_str_mentions_linear(ty_str) {
+            return true;
         }
-        let resolved = self.resolve_ty_str_alias(ty_str);
-        if resolved == ty_str {
+        if self.type_aliases.is_empty() {
             return false;
         }
-        resolved
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .filter(|tok| !tok.is_empty())
-            .any(|tok| self.linear_records.contains(tok) || self.linear_enums.contains(tok))
+        let resolved = self.resolve_ty_str_alias(ty_str);
+        resolved != ty_str && self.type_str_mentions_linear(&resolved)
     }
+}
+
+fn matching_close_delim(s: &str, open_idx: usize, open: char, close: char) -> Option<usize> {
+    let mut depth = 0usize;
+    for (rel, ch) in s[open_idx..].char_indices() {
+        if ch == open {
+            depth += 1;
+        } else if ch == close {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(open_idx + rel);
+            }
+        }
+    }
+    None
+}
+
+fn find_top_level_char(s: &str, target: char) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            c if c == target && depth == 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn type_mentions_any(

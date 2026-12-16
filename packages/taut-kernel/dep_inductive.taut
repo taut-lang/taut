@@ -80,7 +80,8 @@ impl DepIndVerifier {
             let fv = kernel.fresh_fvar()
             var ctx2 = ctx
             ctx2.push_var(fv, nd.name, nd.t0)
-            let cod_f = kernel.terms.subst(nd.t1, 0, kernel.terms.mk_fvar(fv), 0)
+            let fv_t = kernel.terms.mk_fvar(fv)
+            let cod_f = kernel.terms.subst(nd.t1, 0, fv_t, 0)
             return DepIndVerifier.check_strict_positivity(kernel, ctx2, ind_name, cod_f, step_inc(depth))
         }
 
@@ -175,7 +176,8 @@ impl DepIndVerifier {
             } else {
                 index_fvs.push(ParamBinder { fv, name = cnd.name, ty = cnd.t0 })
             }
-            cur = kernel.terms.subst(cnd.t1, 0, kernel.terms.mk_fvar(fv), 0)
+            let fv_t = kernel.terms.mk_fvar(fv)
+            cur = kernel.terms.subst(cnd.t1, 0, fv_t, 0)
             arity_pos = step_inc(arity_pos)
             peel_guard = step_inc(peel_guard)
         }
@@ -264,7 +266,8 @@ impl DepIndVerifier {
                 var pk = 0
                 while pk < cparam_fvs.len() {
                     let abs_p = kernel.terms.abstract_fvar(expected_pdom, param_fvs[pk].fv, 0, 0)
-                    expected_pdom = kernel.terms.subst(abs_p, 0, kernel.terms.mk_fvar(cparam_fvs[pk]), 0)
+                    let cp_fv = kernel.terms.mk_fvar(cparam_fvs[pk])
+                    expected_pdom = kernel.terms.subst(abs_p, 0, cp_fv, 0)
                     pk = step_inc(pk)
                 }
                 let eq_p = match kernel.is_def_eq(
@@ -286,7 +289,8 @@ impl DepIndVerifier {
                 let cfv = kernel.fresh_fvar()
                 cctx.push_var(cfv, pnd.name, pnd.t0)
                 cparam_fvs.push(cfv)
-                ccur = kernel.terms.subst(pnd.t1, 0, kernel.terms.mk_fvar(cfv), 0)
+                let cfv_t = kernel.terms.mk_fvar(cfv)
+                ccur = kernel.terms.subst(pnd.t1, 0, cfv_t, 0)
                 pi = step_inc(pi)
             }
 
@@ -340,7 +344,8 @@ impl DepIndVerifier {
                 let ffv = kernel.fresh_fvar()
                 cctx.push_var(ffv, flnd.name, flnd.t0)
                 fields.push(CtorFieldInfo { fv = ffv, name = flnd.name, ty = flnd.t0, is_rec })
-                ccur = kernel.terms.subst(flnd.t1, 0, kernel.terms.mk_fvar(ffv), 0)
+                let ffv_t = kernel.terms.mk_fvar(ffv)
+                ccur = kernel.terms.subst(flnd.t1, 0, ffv_t, 0)
                 fguard = step_inc(fguard)
             }
 
@@ -437,7 +442,8 @@ impl DepIndVerifier {
                 var rpk = 0
                 while rpk < cparam_fvs.len() {
                     let abs_f = kernel.terms.abstract_fvar(fdom, cparam_fvs[rpk], 0, 0)
-                    fdom = kernel.terms.subst(abs_f, 0, kernel.terms.mk_fvar(param_fvs[rpk].fv), 0)
+                    let pfv_t = kernel.terms.mk_fvar(param_fvs[rpk].fv)
+                    fdom = kernel.terms.subst(abs_f, 0, pfv_t, 0)
                     rpk = step_inc(rpk)
                 }
                 remapped_fields.push(CtorFieldInfo {
@@ -455,7 +461,8 @@ impl DepIndVerifier {
                 var rpk2 = 0
                 while rpk2 < cparam_fvs.len() {
                     let abs_ix = kernel.terms.abstract_fvar(rix, cparam_fvs[rpk2], 0, 0)
-                    rix = kernel.terms.subst(abs_ix, 0, kernel.terms.mk_fvar(param_fvs[rpk2].fv), 0)
+                    let pfv_t2 = kernel.terms.mk_fvar(param_fvs[rpk2].fv)
+                    rix = kernel.terms.subst(abs_ix, 0, pfv_t2, 0)
                     rpk2 = step_inc(rpk2)
                 }
                 remapped_indices.push(rix)
@@ -548,29 +555,25 @@ impl DepIndVerifier {
         var ind_applied = ind_const
         var p_i = 0
         while p_i < param_fvs.len() {
-            ind_applied = kernel.terms.mk_app(ind_applied, kernel.terms.mk_fvar(param_fvs[p_i].fv))
+            let p_fv = kernel.terms.mk_fvar(param_fvs[p_i].fv)
+            ind_applied = kernel.terms.mk_app(ind_applied, p_fv)
             p_i = step_inc(p_i)
         }
         var ix_i = 0
         while ix_i < index_fvs.len() {
-            ind_applied = kernel.terms.mk_app(ind_applied, kernel.terms.mk_fvar(index_fvs[ix_i].fv))
+            let ix_fv = kernel.terms.mk_fvar(index_fvs[ix_i].fv)
+            ind_applied = kernel.terms.mk_app(ind_applied, ix_fv)
             ix_i = step_inc(ix_i)
         }
         let sort_elim = kernel.terms.mk_sort(elim_level)
-        var motive_ty = kernel.terms.mk_pi(
-            "t",
-            ind_applied,
-            kernel.terms.abstract_fvar(sort_elim, major_motive_fv, 0, 0)
-        )
+        let abs_motive_body = kernel.terms.abstract_fvar(sort_elim, major_motive_fv, 0, 0)
+        var motive_ty = kernel.terms.mk_pi("t", ind_applied, abs_motive_body)
         var ix_rev = index_fvs.len()
         while ix_rev > 0 {
             ix_rev = step_dec(ix_rev)
             let ib = index_fvs[ix_rev]
-            motive_ty = kernel.terms.mk_pi(
-                ib.name,
-                ib.ty,
-                kernel.terms.abstract_fvar(motive_ty, ib.fv, 0, 0)
-            )
+            let abs_ib = kernel.terms.abstract_fvar(motive_ty, ib.fv, 0, 0)
+            motive_ty = kernel.terms.mk_pi(ib.name, ib.ty, abs_ib)
         }
         let motive_fv = kernel.fresh_fvar()
 
@@ -583,15 +586,18 @@ impl DepIndVerifier {
             var ctor_term = kernel.terms.mk_ctor(pc.name, ind_levels)
             var cp = 0
             while cp < param_fvs.len() {
-                ctor_term = kernel.terms.mk_app(ctor_term, kernel.terms.mk_fvar(param_fvs[cp].fv))
+                let cp_fv = kernel.terms.mk_fvar(param_fvs[cp].fv)
+                ctor_term = kernel.terms.mk_app(ctor_term, cp_fv)
                 cp = step_inc(cp)
             }
             var cf = 0
             while cf < pc.fields.len() {
-                ctor_term = kernel.terms.mk_app(ctor_term, kernel.terms.mk_fvar(pc.fields[cf].fv))
+                let cf_fv = kernel.terms.mk_fvar(pc.fields[cf].fv)
+                ctor_term = kernel.terms.mk_app(ctor_term, cf_fv)
                 cf = step_inc(cf)
             }
-            var minor_body = kernel.terms.mk_apps(kernel.terms.mk_fvar(motive_fv), pc.ret_indices)
+            let motive_head = kernel.terms.mk_fvar(motive_fv)
+            var minor_body = kernel.terms.mk_apps(motive_head, pc.ret_indices)
             minor_body = kernel.terms.mk_app(minor_body, ctor_term)
 
             var rec_positions List[Int] = []
@@ -607,7 +613,8 @@ impl DepIndVerifier {
                         let rf_indices = slice_term_ids(fargs, decl.num_params, fargs.len())
                         ih_ty = kernel.terms.mk_apps(ih_ty, rf_indices)
                     }
-                    ih_ty = kernel.terms.mk_app(ih_ty, kernel.terms.mk_fvar(fld.fv))
+                    let fld_fv = kernel.terms.mk_fvar(fld.fv)
+                    ih_ty = kernel.terms.mk_app(ih_ty, fld_fv)
                     ih_fvs.push(ParamBinder {
                             fv = kernel.fresh_fvar(),
                             name = "ih_" ++ fld.name,
@@ -620,21 +627,15 @@ impl DepIndVerifier {
             while ihr > 0 {
                 ihr = step_dec(ihr)
                 let ihb = ih_fvs[ihr]
-                minor_body = kernel.terms.mk_pi(
-                    ihb.name,
-                    ihb.ty,
-                    kernel.terms.abstract_fvar(minor_body, ihb.fv, 0, 0)
-                )
+                let abs_ih = kernel.terms.abstract_fvar(minor_body, ihb.fv, 0, 0)
+                minor_body = kernel.terms.mk_pi(ihb.name, ihb.ty, abs_ih)
             }
             var fr = pc.fields.len()
             while fr > 0 {
                 fr = step_dec(fr)
                 let fb = pc.fields[fr]
-                minor_body = kernel.terms.mk_pi(
-                    fb.name,
-                    fb.ty,
-                    kernel.terms.abstract_fvar(minor_body, fb.fv, 0, 0)
-                )
+                let abs_fb = kernel.terms.abstract_fvar(minor_body, fb.fv, 0, 0)
+                minor_body = kernel.terms.mk_pi(fb.name, fb.ty, abs_fb)
             }
             minor_fvs.push(ParamBinder {
                     fv = kernel.fresh_fvar(),
@@ -654,30 +655,37 @@ impl DepIndVerifier {
         var full_ty = kernel.terms.mk_fvar(motive_fv)
         var ix_f = 0
         while ix_f < index_fvs.len() {
-            full_ty = kernel.terms.mk_app(full_ty, kernel.terms.mk_fvar(index_fvs[ix_f].fv))
+            let ix_fv2 = kernel.terms.mk_fvar(index_fvs[ix_f].fv)
+            full_ty = kernel.terms.mk_app(full_ty, ix_fv2)
             ix_f = step_inc(ix_f)
         }
-        full_ty = kernel.terms.mk_app(full_ty, kernel.terms.mk_fvar(major_fv))
-        full_ty = kernel.terms.mk_pi("t", ind_applied, kernel.terms.abstract_fvar(full_ty, major_fv, 0, 0))
+        let major_t = kernel.terms.mk_fvar(major_fv)
+        full_ty = kernel.terms.mk_app(full_ty, major_t)
+        let abs_major = kernel.terms.abstract_fvar(full_ty, major_fv, 0, 0)
+        full_ty = kernel.terms.mk_pi("t", ind_applied, abs_major)
 
         var ix_r2 = index_fvs.len()
         while ix_r2 > 0 {
             ix_r2 = step_dec(ix_r2)
             let ib2 = index_fvs[ix_r2]
-            full_ty = kernel.terms.mk_pi(ib2.name, ib2.ty, kernel.terms.abstract_fvar(full_ty, ib2.fv, 0, 0))
+            let abs_ib2 = kernel.terms.abstract_fvar(full_ty, ib2.fv, 0, 0)
+            full_ty = kernel.terms.mk_pi(ib2.name, ib2.ty, abs_ib2)
         }
         var mr = minor_fvs.len()
         while mr > 0 {
             mr = step_dec(mr)
             let mb = minor_fvs[mr]
-            full_ty = kernel.terms.mk_pi(mb.name, mb.ty, kernel.terms.abstract_fvar(full_ty, mb.fv, 0, 0))
+            let abs_mb = kernel.terms.abstract_fvar(full_ty, mb.fv, 0, 0)
+            full_ty = kernel.terms.mk_pi(mb.name, mb.ty, abs_mb)
         }
-        full_ty = kernel.terms.mk_pi("motive", motive_ty, kernel.terms.abstract_fvar(full_ty, motive_fv, 0, 0))
+        let abs_motive = kernel.terms.abstract_fvar(full_ty, motive_fv, 0, 0)
+        full_ty = kernel.terms.mk_pi("motive", motive_ty, abs_motive)
         var pr = param_fvs.len()
         while pr > 0 {
             pr = step_dec(pr)
             let pb = param_fvs[pr]
-            full_ty = kernel.terms.mk_pi(pb.name, pb.ty, kernel.terms.abstract_fvar(full_ty, pb.fv, 0, 0))
+            let abs_pb = kernel.terms.abstract_fvar(full_ty, pb.fv, 0, 0)
+            full_ty = kernel.terms.mk_pi(pb.name, pb.ty, abs_pb)
         }
 
         DepEnvEntry {
@@ -728,21 +736,12 @@ impl DepIndVerifier {
         let eq_c = kernel.terms.mk_const("Eq", [u_lv])
         let b0 = kernel.terms.mk_bvar(0)
         let b1 = kernel.terms.mk_bvar(1)
-        let eq_ty = kernel.terms.mk_pi(
-            "A",
-            type_u,
-            kernel.terms.mk_pi(
-                "a",
-                b0,
-                kernel.terms.mk_pi("b", b1, prop)
-            )
-        )
+        let eq_pi_b = kernel.terms.mk_pi("b", b1, prop)
+        let eq_pi_a = kernel.terms.mk_pi("a", b0, eq_pi_b)
+        let eq_ty = kernel.terms.mk_pi("A", type_u, eq_pi_a)
         let refl_ret = kernel.terms.mk_apps(eq_c, [b1, b0, b0])
-        let eq_refl_ty = kernel.terms.mk_pi(
-            "A",
-            type_u,
-            kernel.terms.mk_pi("a", b0, refl_ret)
-        )
+        let eq_refl_a = kernel.terms.mk_pi("a", b0, refl_ret)
+        let eq_refl_ty = kernel.terms.mk_pi("A", type_u, eq_refl_a)
         let eq_decl = DepIndInput.new(
             "Eq",
             ["u"],
@@ -774,19 +773,15 @@ impl DepIndVerifier {
 
         // 5. `And (P Q : Prop) : Prop` (1 ctor, both fields in Prop -> subsingleton!)
         let and_c = kernel.terms.mk_c("And")
-        let and_ty = kernel.terms.mk_pi("P", prop, kernel.terms.mk_pi("Q", prop, prop))
+        let and_pi_q = kernel.terms.mk_pi("Q", prop, prop)
+        let and_ty = kernel.terms.mk_pi("P", prop, and_pi_q)
         let b2 = kernel.terms.mk_bvar(2)
         let b3 = kernel.terms.mk_bvar(3)
         let and_intro_body = kernel.terms.mk_apps(and_c, [b3, b2])
-        let and_intro_ty = kernel.terms.mk_pi(
-            "P",
-            prop,
-            kernel.terms.mk_pi(
-                "Q",
-                prop,
-                kernel.terms.mk_pi("left", b1, kernel.terms.mk_pi("right", b1, and_intro_body))
-            )
-        )
+        let and_intro_r = kernel.terms.mk_pi("right", b1, and_intro_body)
+        let and_intro_l = kernel.terms.mk_pi("left", b1, and_intro_r)
+        let and_intro_q = kernel.terms.mk_pi("Q", prop, and_intro_l)
+        let and_intro_ty = kernel.terms.mk_pi("P", prop, and_intro_q)
         match DepIndVerifier.add_inductive(
             kernel,
             DepIndInput.new("And", empty_lp, 2, and_ty, [DepCtorInput.new("And.intro", and_intro_ty)])
@@ -797,18 +792,15 @@ impl DepIndVerifier {
 
         // 6. `Or (P Q : Prop) : Prop` (2 ctors -> NON-subsingleton Prop! `Or.rec` eliminates ONLY into Prop!)
         let or_c = kernel.terms.mk_c("Or")
-        let or_ty = kernel.terms.mk_pi("P", prop, kernel.terms.mk_pi("Q", prop, prop))
+        let or_pi_q = kernel.terms.mk_pi("Q", prop, prop)
+        let or_ty = kernel.terms.mk_pi("P", prop, or_pi_q)
         let or_ret = kernel.terms.mk_apps(or_c, [b2, b1])
-        let or_inl_ty = kernel.terms.mk_pi(
-            "P",
-            prop,
-            kernel.terms.mk_pi("Q", prop, kernel.terms.mk_pi("h", b1, or_ret))
-        )
-        let or_inr_ty = kernel.terms.mk_pi(
-            "P",
-            prop,
-            kernel.terms.mk_pi("Q", prop, kernel.terms.mk_pi("h", b0, or_ret))
-        )
+        let or_inl_h = kernel.terms.mk_pi("h", b1, or_ret)
+        let or_inl_q = kernel.terms.mk_pi("Q", prop, or_inl_h)
+        let or_inl_ty = kernel.terms.mk_pi("P", prop, or_inl_q)
+        let or_inr_h = kernel.terms.mk_pi("h", b0, or_ret)
+        let or_inr_q = kernel.terms.mk_pi("Q", prop, or_inr_h)
+        let or_inr_ty = kernel.terms.mk_pi("P", prop, or_inr_q)
         DepIndVerifier.add_inductive(
             kernel,
             DepIndInput.new(

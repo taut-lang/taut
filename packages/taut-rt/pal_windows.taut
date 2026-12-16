@@ -1282,16 +1282,27 @@ pub fn pal_random_bytes(dst MutPtr[UInt8], n Int, out_err MutPtr[Int]) Int {
         unsafe { ptr_write(out_err, 0) }
         return 1
     }
-    let lim = if n > 4294967295 { 4294967295 } else { n }
-    // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 0x2
-    let st = unsafe { BCryptGenRandom(0, dst, lim as UInt32, 2u32) }
-    if st == 0i32 {
-        unsafe { ptr_write(out_err, 0) }
-        1
-    } else {
-        unsafe { ptr_write(out_err, 5) } // EIO
-        0
+    var off = 0
+    var rem = n
+    unsafe {
+        while rem > 0
+            invariant off >= 0 && rem >= 0 && off + rem == n
+            decreases rem
+        {
+            let chunk = if rem > 0x7FFFFFFF { 0x7FFFFFFF } else { rem }
+            // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 0x2
+            let st = BCryptGenRandom(0, ptr_add(dst, off), chunk as UInt32, 2u32)
+            if st != 0i32 {
+                ptr_write(out_err, 5) // EIO
+                return 0
+            }
+            off += chunk
+            rem -= chunk
+        }
+        assert off == n
+        ptr_write(out_err, 0)
     }
+    1
 }
 
 @target(os = "windows")

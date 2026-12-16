@@ -12,7 +12,7 @@
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
 | **`Correct True` / `Correct False`** | **103** / **47** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **72.9%** (1542 L0 vs 574 L1-Z3) | Deterministic fast path |
+| **`L0Fast` Deterministic Offload Rate** | **72.9%** (1541 L0 vs 574 L1-Z3) | Deterministic fast path |
 | **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2496 certs) | 100% independent replay |
 | **MIR Reference Execution Parity (`main()`)** | **103/103 PASS** | 100% runtime oracle match |
 | **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.48:1** (mean 0.47:1) | Low-overhead ergonomics |
@@ -141,7 +141,7 @@
 | `vta14` | `verifythis_archive` | VT-2018 | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 9 | 0.02:1 | PASS | PASS |
 | `vta15` | `verifythis_archive` | VT-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 20 / 6 | 0.58:1 | PASS | PASS |
 | `vta16` | `verifythis_archive` | VT-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 24 / 14 | 0.80:1 | PASS | PASS |
-| `vta17` | `verifythis_archive` | VT-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 26 / 5 | 0.46:1 | PASS | PASS |
+| `vta17` | `verifythis_archive` | VT-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 25 / 5 | 0.46:1 | PASS | PASS |
 | `vta18` | `verifythis_archive` | VT-2020-LTC | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 2 | 0.38:1 | PASS | PASS |
 | `vta19` | `verifythis_archive` | VT-2021 | `SAFE` | `CORRECT_TRUE` | +2 | 33 / 4 | 0.48:1 | PASS | PASS |
 | `vta20` | `verifythis_archive` | VT-2021 | `SAFE` | `CORRECT_TRUE` | +2 | 8 / 7 | 0.42:1 | PASS | PASS |

@@ -866,6 +866,7 @@ pub fn main() Int { NEG_TAG }
             "pal_net_recv",
             "pal_net_connect",
             "pal_reactor_wait",
+            "pal_random_bytes",
         ] {
             let fn_hdr = kir
                 .lines()
@@ -890,7 +891,7 @@ pub fn main() Int { NEG_TAG }
                 "DEF-181: Windows PalHost `{sym}` must have zero checked-cast traps (`trap 3`):\n{joined}"
             );
         }
-        assert_eq!(checked, 6);
+        assert_eq!(checked, 7);
     }
 
     #[test]
