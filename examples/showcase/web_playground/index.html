@@ -143,7 +143,7 @@ pub fn nn_linear_relu_graph(x List[Float32], b List[Float32], total UInt32) List
       },
       verify: {
         title: 'Interprocedural Pure Summary Inference + Zero-Invariant Loops + Date Proofs',
-        code: `pub type Pct = Int where 0 <= self && self <= 100
+        code: `pub alias Pct = Int where 0 <= self && self <= 100
 
 // ZERO manual ensures — I4 automatically infers [0..=100]!
 pure fn clamp_pct(x Int) Int {
