@@ -52,6 +52,10 @@ pub type SlabPtr = Int
 @derive(Eq, Ord, Hash)
 pub type WorklistPtr = Int
 
+/// Pointer to an immutable 32-byte wait-free Perceus `DropNode` (`+0 tag, +8 fn_ptr, +16 is_inout, +24 next`).
+@derive(Eq, Ord, Hash)
+pub type DropNodePtr = Int
+
 pub const NULL_ADDR      RawAddr       = RawAddr.from(0)
 pub const NULL_OBJ       ObjPtr        = ObjPtr.from(0)
 pub const NULL_PAYLOAD   PayloadPtr    = PayloadPtr.from(0)
@@ -59,6 +63,7 @@ pub const NULL_BUF       BufHandle     = BufHandle.from(0)
 pub const NULL_WEAK_CB   WeakCbPtr     = WeakCbPtr.from(0)
 pub const NULL_FRAME     AsyncFramePtr = AsyncFramePtr.from(0)
 pub const NULL_SLAB      SlabPtr       = SlabPtr.from(0)
+pub const NULL_DROP_NODE DropNodePtr   = DropNodePtr.from(0)
 
 impl RawAddr {
     @inline
@@ -497,5 +502,67 @@ impl WorklistPtr {
     @mem.no_heap
     pub pure fn field_addr(self, off Int) RawAddr {
         RawAddr.from(self.raw() + off)
+    }
+}
+
+impl DropNodePtr {
+    @inline
+    @mem.no_heap
+    pub pure fn is_null(self) Bool {
+        self.raw() == 0
+    }
+
+    @inline
+    @mem.no_heap
+    pub pure fn field_addr(self, off Int) RawAddr {
+        RawAddr.from(self.raw() + off)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn tag(self) Int {
+        self.field_addr(0).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_tag(self, t Int) {
+        self.field_addr(0).wr_i64(t)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn fn_ptr(self) Int {
+        self.field_addr(8).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_fn_ptr(self, f Int) {
+        self.field_addr(8).wr_i64(f)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn is_inout(self) Int {
+        self.field_addr(16).rd_i64()
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_is_inout(self, io Int) {
+        self.field_addr(16).wr_i64(io)
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn next(self) DropNodePtr {
+        DropNodePtr.from(self.field_addr(24).rd_i64())
+    }
+
+    @inline
+    @mem.no_heap
+    pub fn set_next(self, nxt DropNodePtr) {
+        self.field_addr(24).wr_i64(nxt.raw())
     }
 }

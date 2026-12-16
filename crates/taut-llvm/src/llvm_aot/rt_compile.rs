@@ -725,6 +725,42 @@ fn sanitize_pure_rt_module_ir(
                 }
             }
         }
+        // FPD-012 fail-closed wait-free hot-path audit: `taut_rc_lookup_drop_abi` (and every
+        // internal callee reachable from it) MUST NEVER acquire any lock or allocate heap memory!
+        let mut wf_seen: HashSet<String> = HashSet::new();
+        let mut wf_work: Vec<String> = vec!["taut_rc_lookup_drop_abi".to_string()];
+        const FORBIDDEN_WAITFREE_DROP_CALLS: &[&str] = &[
+            "@taut_drops_lock_abi",
+            "@taut_drops_unlock_abi",
+            "@pthread_mutex_lock",
+            "@malloc",
+            "@calloc",
+            "@realloc",
+            "@free",
+            "@taut_rc_alloc",
+        ];
+        while let Some(cur) = wf_work.pop() {
+            if !wf_seen.insert(cur.clone()) {
+                continue;
+            }
+            if let Some(fblk) = by_sym.get(cur.as_str()) {
+                for bad in FORBIDDEN_WAITFREE_DROP_CALLS {
+                    if fblk.contains(bad) {
+                        return Err(format!(
+                            "[{}] FAIL-CLOSED FPD-012: wait-free drop lookup `{}` (reachable from `taut_rc_lookup_drop_abi`) must NOT reference `{}`",
+                            tag, cur, bad
+                        ));
+                    }
+                }
+                let mut refs = HashSet::new();
+                collect_at_refs(fblk, &mut refs);
+                for r in refs {
+                    if by_sym.contains_key(r.as_str()) && !wf_seen.contains(&r) {
+                        wf_work.push(r);
+                    }
+                }
+            }
+        }
     }
 
     let kept_raw_blocks: Vec<(&str, &str)> = fn_blocks

@@ -798,6 +798,35 @@ def sanitize_ir_module(
                     f"[{tag}] FAIL-CLOSED: `{fname}` must stack-promote scratch without heap alloc:\n{fblk}"
                 )
 
+    # FPD-012: verify `taut_rc_lookup_drop_abi` (and transitive callees) is strictly wait-free & no-alloc
+    if "taut_rc_lookup_drop_abi" in by_sym:
+        wf_seen: set[str] = set()
+        wf_work = ["taut_rc_lookup_drop_abi"]
+        wf_forbidden = (
+            "@taut_drops_lock_abi",
+            "@taut_drops_unlock_abi",
+            "@pthread_mutex_lock",
+            "@malloc",
+            "@calloc",
+            "@realloc",
+            "@free",
+            "@taut_rc_alloc",
+        )
+        while wf_work:
+            cur_fn = wf_work.pop()
+            if cur_fn in wf_seen or cur_fn not in by_sym:
+                continue
+            wf_seen.add(cur_fn)
+            fblk = "\n".join(by_sym[cur_fn])
+            for bad in wf_forbidden:
+                if bad in fblk:
+                    raise RuntimeError(
+                        f"[{tag}] FAIL-CLOSED FPD-012: wait-free `{cur_fn}` must NOT call `{bad}`:\n{fblk}"
+                    )
+            for ref in re.findall(r"@([A-Za-z0-9_.$]+)", fblk):
+                if ref in by_sym and ref not in wf_seen:
+                    wf_work.append(ref)
+
     # Verify zero-copy C-string & stack-buffer invariants on PAL IR
     if check_pal_zero_copy:
         if "@taut_cstruct_alloc" in body_text:

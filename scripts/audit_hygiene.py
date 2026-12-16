@@ -634,6 +634,79 @@ def check_c11_rt_ceiling(errors: list[str]) -> None:
                     )
 
 
+def check_waitfree_drop_hotpath(errors: list[str]) -> None:
+    """Enforce FPD-012 wait-free Perceus drop lookup hot-path across Pure-Taut, C11, and JIT (`H19`).
+
+    Fails closed if `rt_rc_lookup_drop_abi`, `taut_rc_lookup_drop_c11`, `taut_rc_free_slow`, or
+    `WaitFreeDropRegistry::lookup` ever acquires `taut_drops_lock_abi` / `pthread_mutex_lock` / `.lock(`.
+    """
+    def _extract_brace_body(src: str, anchor_rx: str) -> str | None:
+        m = re.search(anchor_rx, src, re.M)
+        if not m:
+            return None
+        brace_idx = src.find("{", m.end() - 1)
+        if brace_idx < 0:
+            return None
+        depth = 0
+        for i in range(brace_idx, len(src)):
+            ch = src[i]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return src[brace_idx : i + 1]
+        return None
+
+    taut_path = ROOT / "packages/taut-rt/core/perceus_core.taut"
+    taut_src = strip_line_comments(taut_path.read_text(encoding="utf-8"))
+    taut_body = _extract_brace_body(taut_src, r"\bpub\s+fn\s+rt_rc_lookup_drop_abi\s*\([^)]*\)[^{]*\{")
+    if taut_body is None:
+        errors.append("[H19:waitfree-drop-hotpath] missing `rt_rc_lookup_drop_abi` in packages/taut-rt/core/perceus_core.taut")
+    else:
+        for bad in ("taut_drops_lock_abi", "taut_drops_unlock_abi", "pthread_mutex_lock", "malloc(", "realloc(", "free("):
+            if bad in taut_body:
+                errors.append(
+                    f"[H19:waitfree-drop-hotpath] packages/taut-rt/core/perceus_core.taut: "
+                    f"`rt_rc_lookup_drop_abi` must stay wait-free and zero-alloc (found `{bad}`)"
+                )
+
+    c_path = ROOT / "crates/taut-rt-src/c/taut_perceus_core.c"
+    c_src = re.sub(r"/\*.*?\*/", "", strip_line_comments(c_path.read_text(encoding="utf-8")), flags=re.S)
+    c_lookup = _extract_brace_body(c_src, r"\btaut_rc_lookup_drop_c11\s*\([^)]*\)\s*\{")
+    if c_lookup is None:
+        errors.append("[H19:waitfree-drop-hotpath] missing `taut_rc_lookup_drop_c11` in crates/taut-rt-src/c/taut_perceus_core.c")
+    else:
+        for bad in ("taut_drops_lock_abi", "pthread_mutex_lock", "malloc(", "realloc(", "free("):
+            if bad in c_lookup:
+                errors.append(
+                    f"[H19:waitfree-drop-hotpath] crates/taut-rt-src/c/taut_perceus_core.c: "
+                    f"`taut_rc_lookup_drop_c11` must stay wait-free (found `{bad}`)"
+                )
+    c_free = _extract_brace_body(c_src, r"\bstatic\s+void\s+taut_rc_free_slow\s*\([^)]*\)\s*\{")
+    if c_free is None:
+        errors.append("[H19:waitfree-drop-hotpath] missing `taut_rc_free_slow` in crates/taut-rt-src/c/taut_perceus_core.c")
+    else:
+        for bad in ("taut_drops_lock_abi", "pthread_mutex_lock"):
+            if bad in c_free:
+                errors.append(
+                    f"[H19:waitfree-drop-hotpath] crates/taut-rt-src/c/taut_perceus_core.c: "
+                    f"`taut_rc_free_slow` must never directly acquire `{bad}`"
+                )
+
+    rs_path = ROOT / "crates/taut-rt/src/perceus.rs"
+    rs_src = strip_line_comments(rs_path.read_text(encoding="utf-8"))
+    rs_impl = _extract_brace_body(rs_src, r"\bimpl\s+WaitFreeDropRegistry\s*\{")
+    rs_lookup = _extract_brace_body(rs_impl, r"\bfn\s+lookup\s*\([^)]*\)[^{]*\{") if rs_impl else None
+    if rs_lookup is None:
+        errors.append("[H19:waitfree-drop-hotpath] missing `WaitFreeDropRegistry::lookup` in crates/taut-rt/src/perceus.rs")
+    elif ".lock(" in rs_lookup or "Mutex::" in rs_lookup:
+        errors.append(
+            "[H19:waitfree-drop-hotpath] crates/taut-rt/src/perceus.rs: "
+            "`WaitFreeDropRegistry::lookup` must stay wait-free (found lock call)"
+        )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -654,6 +727,7 @@ def main() -> int:
     check_tcb_boundary(errors)
     check_no_checked_in_generated_ll(errors)
     check_c11_rt_ceiling(errors)
+    check_waitfree_drop_hotpath(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -667,7 +741,8 @@ def main() -> int:
         "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
         "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
         "H15 modularity & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
-        "H17 0 checked-in generated .ll blobs, H18 0 std/*.c & C11 rt <= 7850 raw / <= 420 active LOC)"
+        "H17 0 checked-in generated .ll blobs, H18 0 std/*.c & C11 rt <= 7850 raw / <= 420 active LOC, "
+        "H19 wait-free Perceus drop lookup hot-path)"
     )
     return 0
 
