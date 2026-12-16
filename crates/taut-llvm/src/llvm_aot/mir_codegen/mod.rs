@@ -1289,8 +1289,8 @@ fn spilled_enum_borrowed_child(n Int, extra Bool) Int {
 }
 
 // Borrowed projection from a local slot kept live across a mutation of that slot (`retain_on_def`),
-// including both straight-line `b.pred_cnt = push(b.pred_cnt, mutate_summary(b))` and loop-carried
-// borrow across an inner-loop slot overwrite!
+// including both straight-line slot mutation + `push` and loop-carried borrow across an inner-loop
+// slot overwrite!
 fn mutate_summary(inout s Summary) Int32 {
     s = make_summary(2)
     99 as Int32
@@ -1298,7 +1298,8 @@ fn mutate_summary(inout s Summary) Int32 {
 
 fn borrow_across_slot_mutation() Int {
     var b = make_summary(3)
-    b.pred_cnt = push(b.pred_cnt, mutate_summary(b))
+    let mv = mutate_summary(b)
+    b.pred_cnt = push(b.pred_cnt, mv)
     let first_tag = b.tags[0]
     var i = 0
     var acc = 0

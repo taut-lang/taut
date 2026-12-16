@@ -678,6 +678,7 @@ impl CheckerCtx {
                             }
                         }
                     }
+                    self.check_nested_inout_exclusivity(fname, None, args);
                     if fname == "print" {
                         if args.is_empty() {
                             self.acc.diagnostics.push(Diagnostic {

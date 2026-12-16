@@ -311,12 +311,18 @@ pure fn skip_ws_and_comments(s Text, pos Int) (Int, Int) {
 
 pure fn trim_ascii_slice(s Text, start Int, end Int) (Int, Int) {
     let n = s.len()
-    var a = if start < 0 { 0 } else if start > n { n } else { start }
-    var b = if end < a { a } else if end > n { n } else { end }
-    while a < b && is_ws(s.byte_at(a)) {
+    let a0 = if start < 0 { 0 } else if start > n { n } else { start }
+    let b0 = if end < a0 { a0 } else if end > n { n } else { end }
+    var a = a0
+    var b = b0
+    while a < b && is_ws(s.byte_at(a))
+        invariant a >= 0
+    {
         a = step_inc(a)
     }
-    while b > a && is_ws(s.byte_at(step_dec(b))) {
+    while b > a && is_ws(s.byte_at(step_dec(b)))
+        invariant a >= 0 && b <= n
+    {
         b = step_dec(b)
     }
     (a, b)

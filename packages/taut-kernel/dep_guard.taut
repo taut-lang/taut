@@ -298,7 +298,8 @@ impl DepFixGuard {
                 let fv = kernel.fresh_fvar()
                 var ctx2 = ctx
                 ctx2.push_var(fv, nd.name, nd.t0)
-                let bf = kernel.terms.subst(nd.t1, 0, kernel.terms.mk_fvar(fv), 0)
+                let fv_term = kernel.terms.mk_fvar(fv)
+                let bf = kernel.terms.subst(nd.t1, 0, fv_term, 0)
                 DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
             }
             Pi => {
@@ -319,7 +320,8 @@ impl DepFixGuard {
                 let fv = kernel.fresh_fvar()
                 var ctx2 = ctx
                 ctx2.push_var(fv, nd.name, nd.t0)
-                let bf = kernel.terms.subst(nd.t1, 0, kernel.terms.mk_fvar(fv), 0)
+                let fv_term = kernel.terms.mk_fvar(fv)
+                let bf = kernel.terms.subst(nd.t1, 0, fv_term, 0)
                 DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
             }
             Let => {
@@ -354,7 +356,8 @@ impl DepFixGuard {
                 let fv = kernel.fresh_fvar()
                 var ctx2 = ctx
                 ctx2.push_let(fv, nd.name, nd.t0, nd.t1)
-                let bf = kernel.terms.subst(nd.t2, 0, kernel.terms.mk_fvar(fv), 0)
+                let fv_term = kernel.terms.mk_fvar(fv)
+                let bf = kernel.terms.subst(nd.t2, 0, fv_term, 0)
                 DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
             }
             Fix => {
@@ -375,7 +378,8 @@ impl DepFixGuard {
                 let fv = kernel.fresh_fvar()
                 var ctx2 = ctx
                 ctx2.push_var(fv, nd.name, nd.t0)
-                let bf = kernel.terms.subst(nd.t1, 0, kernel.terms.mk_fvar(fv), 0)
+                let fv_term = kernel.terms.mk_fvar(fv)
+                let bf = kernel.terms.subst(nd.t1, 0, fv_term, 0)
                 DepFixGuard.check_term(kernel, ctx2, fix_fv, rec_arg, target_fv, ind_name, smaller, bf, step_inc(depth))
             }
         }

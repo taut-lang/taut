@@ -267,24 +267,16 @@ fn test_dep_kernel_induction_eq_sym_iota_eta_and_proof_irrelevance() {
     let zero_lv = dk.levels.zero()
 
     // 1. Define `nat_add : Nat -> Nat -> Nat` via `Nat.rec.{1}`
-    let nat_add_val = dk.terms.mk_lam(
-        "m",
-        nat,
-        dk.terms.mk_lam(
-            "n",
-            nat,
-            dk.terms.mk_apps(
-                dk.terms.mk_rec("Nat.rec", [one_lv]),
-                [
-                    dk.terms.mk_lam("_", nat, nat),
-                    b0,
-                    dk.terms.mk_lam("_", nat, dk.terms.mk_lam("ih", nat, dk.terms.mk_app(succ, b0))),
-                    b1,
-                ]
-            )
-        )
-    )
-    let nat_add_ty = dk.terms.mk_arrow(nat, dk.terms.mk_arrow(nat, nat))
+    let nat_rec_1 = dk.terms.mk_rec("Nat.rec", [one_lv])
+    let nat_motive = dk.terms.mk_lam("_", nat, nat)
+    let succ_b0 = dk.terms.mk_app(succ, b0)
+    let nat_step_inner = dk.terms.mk_lam("ih", nat, succ_b0)
+    let nat_step = dk.terms.mk_lam("_", nat, nat_step_inner)
+    let nat_add_body = dk.terms.mk_apps(nat_rec_1, [nat_motive, b0, nat_step, b1])
+    let nat_add_inner = dk.terms.mk_lam("n", nat, nat_add_body)
+    let nat_add_val = dk.terms.mk_lam("m", nat, nat_add_inner)
+    let nat_to_nat = dk.terms.mk_arrow(nat, nat)
+    let nat_add_ty = dk.terms.mk_arrow(nat, nat_to_nat)
     match dk.add_def(DepDefInput.new("nat_add", empty_lp, nat_add_ty, nat_add_val, false)) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "nat_add failed: " ++ e.format())
@@ -294,7 +286,8 @@ fn test_dep_kernel_induction_eq_sym_iota_eta_and_proof_irrelevance() {
     let one = dk.terms.mk_app(succ, zero)
     let two = dk.terms.mk_app(succ, one)
     let three = dk.terms.mk_app(succ, two)
-    let add_2_1 = dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [two, one])
+    let nat_add_c = dk.terms.mk_c("nat_add")
+    let add_2_1 = dk.terms.mk_apps(nat_add_c, [two, one])
     match dk.is_def_eq(LocalCtx.new(), add_2_1, three, DEP_DEFAULT_FUEL) {
         Ok(eq) => testing.assert_true(eq, "nat_add 2 1 must reduce to 3 via iota")
         Err(e) => testing.assert_true(false, "is_def_eq failed: " ++ e.format())
@@ -303,12 +296,11 @@ fn test_dep_kernel_induction_eq_sym_iota_eta_and_proof_irrelevance() {
     // 3. Prove `nat_zero_add : Π n : Nat, Eq Nat (nat_add 0 n) n` by `Eq.refl`
     let eq0 = dk.terms.mk_const("Eq", [zero_lv])
     let refl0 = dk.terms.mk_const("Eq.refl", [zero_lv])
-    let nza_ty = dk.terms.mk_pi(
-        "n",
-        nat,
-        dk.terms.mk_apps(eq0, [nat, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [zero, b0]), b0])
-    )
-    let nza_val = dk.terms.mk_lam("n", nat, dk.terms.mk_apps(refl0, [nat, b0]))
+    let nza_lhs = dk.terms.mk_apps(nat_add_c, [zero, b0])
+    let nza_eq = dk.terms.mk_apps(eq0, [nat, nza_lhs, b0])
+    let nza_ty = dk.terms.mk_pi("n", nat, nza_eq)
+    let nza_body = dk.terms.mk_apps(refl0, [nat, b0])
+    let nza_val = dk.terms.mk_lam("n", nat, nza_body)
     match dk.add_def(DepDefInput.new("nat_zero_add", empty_lp, nza_ty, nza_val, true)) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "nat_zero_add failed: " ++ e.format())
@@ -321,51 +313,23 @@ fn test_dep_kernel_induction_eq_sym_iota_eta_and_proof_irrelevance() {
     let refl_u = dk.terms.mk_const("Eq.refl", [u_lv])
     let b4 = dk.terms.mk_bvar(4)
     let b5 = dk.terms.mk_bvar(5)
-    let eq_sym_ty = dk.terms.mk_pi(
-        "A",
-        type_u,
-        dk.terms.mk_pi(
-            "a",
-            b0,
-            dk.terms.mk_pi(
-                "b",
-                b1,
-                dk.terms.mk_arrow(
-                    dk.terms.mk_apps(eq_u, [b2, b1, b0]),
-                    dk.terms.mk_apps(eq_u, [b2, b0, b1])
-                )
-            )
-        )
-    )
-    let eq_sym_motive = dk.terms.mk_lam(
-        "x",
-        b3,
-        dk.terms.mk_lam(
-            "_",
-            dk.terms.mk_apps(eq_u, [b4, b3, b0]),
-            dk.terms.mk_apps(eq_u, [b5, b1, b4])
-        )
-    )
-    let eq_sym_val = dk.terms.mk_lam(
-        "A",
-        type_u,
-        dk.terms.mk_lam(
-            "a",
-            b0,
-            dk.terms.mk_lam(
-                "b",
-                b1,
-                dk.terms.mk_lam(
-                    "h",
-                    dk.terms.mk_apps(eq_u, [b2, b1, b0]),
-                    dk.terms.mk_apps(
-                        dk.terms.mk_rec("Eq.rec", [zero_lv, u_lv]),
-                        [b3, b2, eq_sym_motive, dk.terms.mk_apps(refl_u, [b3, b2]), b1, b0]
-                    )
-                )
-            )
-        )
-    )
+    let eq_ab = dk.terms.mk_apps(eq_u, [b2, b1, b0])
+    let eq_ba = dk.terms.mk_apps(eq_u, [b2, b0, b1])
+    let eq_sym_arr = dk.terms.mk_arrow(eq_ab, eq_ba)
+    let eq_sym_pi_b = dk.terms.mk_pi("b", b1, eq_sym_arr)
+    let eq_sym_pi_a = dk.terms.mk_pi("a", b0, eq_sym_pi_b)
+    let eq_sym_ty = dk.terms.mk_pi("A", type_u, eq_sym_pi_a)
+    let eq_sym_m_dom = dk.terms.mk_apps(eq_u, [b4, b3, b0])
+    let eq_sym_m_cod = dk.terms.mk_apps(eq_u, [b5, b1, b4])
+    let eq_sym_m_inner = dk.terms.mk_lam("_", eq_sym_m_dom, eq_sym_m_cod)
+    let eq_sym_motive = dk.terms.mk_lam("x", b3, eq_sym_m_inner)
+    let eq_rec_0u = dk.terms.mk_rec("Eq.rec", [zero_lv, u_lv])
+    let refl_u_a = dk.terms.mk_apps(refl_u, [b3, b2])
+    let eq_sym_body = dk.terms.mk_apps(eq_rec_0u, [b3, b2, eq_sym_motive, refl_u_a, b1, b0])
+    let eq_sym_h = dk.terms.mk_lam("h", eq_ab, eq_sym_body)
+    let eq_sym_b = dk.terms.mk_lam("b", b1, eq_sym_h)
+    let eq_sym_a = dk.terms.mk_lam("a", b0, eq_sym_b)
+    let eq_sym_val = dk.terms.mk_lam("A", type_u, eq_sym_a)
     match dk.add_def(DepDefInput.new("eq_sym", ["u"], eq_sym_ty, eq_sym_val, true)) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "eq_sym failed: " ++ e.format())
@@ -382,59 +346,46 @@ fn test_dep_kernel_induction_eq_sym_iota_eta_and_proof_irrelevance() {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "p2 failed: " ++ e.format())
     }
-    match dk.is_def_eq(LocalCtx.new(), dk.terms.mk_c("p1"), dk.terms.mk_c("p2"), DEP_DEFAULT_FUEL) {
+    let p1_c = dk.terms.mk_c("p1")
+    let p2_c = dk.terms.mk_c("p2")
+    match dk.is_def_eq(LocalCtx.new(), p1_c, p2_c, DEP_DEFAULT_FUEL) {
         Ok(eq) => testing.assert_true(eq, "proof irrelevance for True proofs")
         Err(e) => testing.assert_true(false, "proof irrelevance failed: " ++ e.format())
     }
-    let eta_lam = dk.terms.mk_lam("x", nat, dk.terms.mk_app(succ, b0))
+    let eta_body = dk.terms.mk_app(succ, b0)
+    let eta_lam = dk.terms.mk_lam("x", nat, eta_body)
     match dk.is_def_eq(LocalCtx.new(), eta_lam, succ, DEP_DEFAULT_FUEL) {
         Ok(eq) => testing.assert_true(eq, "eta conversion λ x. Nat.succ x ≡ Nat.succ")
         Err(e) => testing.assert_true(false, "eta failed: " ++ e.format())
     }
 
     // 6. Subsingleton large elimination on `False` (`False.rec.{1}` into `Nat`) succeeds!
-    let exfalso_val = dk.terms.mk_lam(
-        "h",
-        dk.terms.mk_c("False"),
-        dk.terms.mk_apps(
-            dk.terms.mk_rec("False.rec", [one_lv]),
-            [dk.terms.mk_lam("_", dk.terms.mk_c("False"), nat), b0]
-        )
-    )
-    let exfalso_ty = dk.terms.mk_arrow(dk.terms.mk_c("False"), nat)
+    let false_c = dk.terms.mk_c("False")
+    let false_rec_1 = dk.terms.mk_rec("False.rec", [one_lv])
+    let false_motive = dk.terms.mk_lam("_", false_c, nat)
+    let exfalso_body = dk.terms.mk_apps(false_rec_1, [false_motive, b0])
+    let exfalso_val = dk.terms.mk_lam("h", false_c, exfalso_body)
+    let exfalso_ty = dk.terms.mk_arrow(false_c, nat)
     match dk.add_def(DepDefInput.new("exfalso_nat", empty_lp, exfalso_ty, exfalso_val, false)) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "False large elim into Nat should succeed: " ++ e.format())
     }
 
     // 7. Guarded terminating `Fix` using `Nat.rec` structural subterm succeeds!
-    let guarded_fix = dk.terms.mk_fix(
-        "id_fix",
-        0,
-        dk.terms.mk_arrow(nat, nat),
-        dk.terms.mk_lam(
-            "n",
-            nat,
-            dk.terms.mk_apps(
-                dk.terms.mk_rec("Nat.rec", [one_lv]),
-                [
-                    dk.terms.mk_lam("_", nat, nat),
-                    zero,
-                    dk.terms.mk_lam(
-                        "k",
-                        nat,
-                        dk.terms.mk_lam("_", nat, dk.terms.mk_app(succ, dk.terms.mk_app(b3, b1)))
-                    ),
-                    b0,
-                ]
-            )
-        )
-    )
-    match dk.add_def(DepDefInput.new("id_fix", empty_lp, dk.terms.mk_arrow(nat, nat), guarded_fix, false)) {
+    let fix_rec_call = dk.terms.mk_app(b3, b1)
+    let fix_succ_call = dk.terms.mk_app(succ, fix_rec_call)
+    let fix_step_inner = dk.terms.mk_lam("_", nat, fix_succ_call)
+    let fix_step = dk.terms.mk_lam("k", nat, fix_step_inner)
+    let fix_rec_app = dk.terms.mk_apps(nat_rec_1, [nat_motive, zero, fix_step, b0])
+    let fix_body = dk.terms.mk_lam("n", nat, fix_rec_app)
+    let guarded_fix = dk.terms.mk_fix("id_fix", 0, nat_to_nat, fix_body)
+    match dk.add_def(DepDefInput.new("id_fix", empty_lp, nat_to_nat, guarded_fix, false)) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "guarded Fix should succeed: " ++ e.format())
     }
-    match dk.is_def_eq(LocalCtx.new(), dk.terms.mk_app(dk.terms.mk_c("id_fix"), two), two, DEP_DEFAULT_FUEL) {
+    let id_fix_c = dk.terms.mk_c("id_fix")
+    let id_fix_2 = dk.terms.mk_app(id_fix_c, two)
+    match dk.is_def_eq(LocalCtx.new(), id_fix_2, two, DEP_DEFAULT_FUEL) {
         Ok(eq) => testing.assert_true(eq, "guarded Fix must compute id_fix 2 ≡ 2")
         Err(e) => testing.assert_true(false, "guarded Fix whnf failed: " ++ e.format())
     }
@@ -442,28 +393,19 @@ fn test_dep_kernel_induction_eq_sym_iota_eta_and_proof_irrelevance() {
     // 8. Indexed family `Vec (A : Type 0) : Nat -> Type 0` succeeds!
     let type0 = dk.mk_type0()
     let vec_c = dk.terms.mk_c("Vec")
-    let vec_ty = dk.terms.mk_pi("A", type0, dk.terms.mk_arrow(nat, type0))
-    let vec_nil = DepCtorInput.new("Vec.nil", dk.terms.mk_pi("A", type0, dk.terms.mk_apps(vec_c, [b0, zero])))
-    let vec_cons = DepCtorInput.new(
-        "Vec.cons",
-        dk.terms.mk_pi(
-            "A",
-            type0,
-            dk.terms.mk_pi(
-                "n",
-                nat,
-                dk.terms.mk_pi(
-                    "hd",
-                    b1,
-                    dk.terms.mk_pi(
-                        "tl",
-                        dk.terms.mk_apps(vec_c, [b2, b1]),
-                        dk.terms.mk_apps(vec_c, [b3, dk.terms.mk_app(succ, b2)])
-                    )
-                )
-            )
-        )
-    )
+    let nat_to_t0 = dk.terms.mk_arrow(nat, type0)
+    let vec_ty = dk.terms.mk_pi("A", type0, nat_to_t0)
+    let vec_nil_ret = dk.terms.mk_apps(vec_c, [b0, zero])
+    let vec_nil_ty = dk.terms.mk_pi("A", type0, vec_nil_ret)
+    let vec_nil = DepCtorInput.new("Vec.nil", vec_nil_ty)
+    let vec_tl_ty = dk.terms.mk_apps(vec_c, [b2, b1])
+    let succ_b2 = dk.terms.mk_app(succ, b2)
+    let vec_cons_ret = dk.terms.mk_apps(vec_c, [b3, succ_b2])
+    let vec_cons_pi_tl = dk.terms.mk_pi("tl", vec_tl_ty, vec_cons_ret)
+    let vec_cons_pi_hd = dk.terms.mk_pi("hd", b1, vec_cons_pi_tl)
+    let vec_cons_pi_n = dk.terms.mk_pi("n", nat, vec_cons_pi_hd)
+    let vec_cons_ty = dk.terms.mk_pi("A", type0, vec_cons_pi_n)
+    let vec_cons = DepCtorInput.new("Vec.cons", vec_cons_ty)
     match DepIndVerifier.add_inductive(dk, DepIndInput.new("Vec", empty_lp, 1, vec_ty, [vec_nil, vec_cons])) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "indexed Vec family failed: " ++ e.format())
@@ -496,7 +438,9 @@ fn test_dep_kernel_adversarial_soundness_rejections() {
 
     // Adversarial 1: Non-positive inductive `Bad : Type 0` with `Bad.mk : (Bad -> False) -> Bad`
     let bad_c = dk.terms.mk_c("Bad")
-    let bad_ctor_ty = dk.terms.mk_arrow(dk.terms.mk_arrow(bad_c, dk.terms.mk_c("False")), bad_c)
+    let false_c = dk.terms.mk_c("False")
+    let bad_to_false = dk.terms.mk_arrow(bad_c, false_c)
+    let bad_ctor_ty = dk.terms.mk_arrow(bad_to_false, bad_c)
     let bad_ind = DepIndInput.new("Bad", empty_lp, 0, type0, [DepCtorInput.new("Bad.mk", bad_ctor_ty)])
     match DepIndVerifier.add_inductive(dk, bad_ind) {
         Ok(_) => testing.assert_true(false, "non-positive inductive MUST be rejected")
@@ -504,41 +448,32 @@ fn test_dep_kernel_adversarial_soundness_rejections() {
     }
 
     // Adversarial 2: Unguarded non-terminating `Fix`: `fix loop (n : Nat) : Nat := loop n`
-    let loop_fix = dk.terms.mk_fix(
-        "loop_inf",
-        0,
-        dk.terms.mk_arrow(nat, nat),
-        dk.terms.mk_lam("n", nat, dk.terms.mk_app(dk.terms.mk_bvar(1), dk.terms.mk_bvar(0)))
-    )
-    match dk.add_def(DepDefInput.new("loop_inf", empty_lp, dk.terms.mk_arrow(nat, nat), loop_fix, false)) {
+    let nat_to_nat = dk.terms.mk_arrow(nat, nat)
+    let adv_b0 = dk.terms.mk_bvar(0)
+    let adv_b1 = dk.terms.mk_bvar(1)
+    let loop_app = dk.terms.mk_app(adv_b1, adv_b0)
+    let loop_lam = dk.terms.mk_lam("n", nat, loop_app)
+    let loop_fix = dk.terms.mk_fix("loop_inf", 0, nat_to_nat, loop_lam)
+    match dk.add_def(DepDefInput.new("loop_inf", empty_lp, nat_to_nat, loop_fix, false)) {
         Ok(_) => testing.assert_true(false, "non-terminating Fix MUST be rejected")
         Err(e) => testing.assert_true(e.code == NonTerminatingFix, "expected NonTerminatingFix")
     }
 
     // Adversarial 3: Bare higher-order `Fix` escape (`fix esc (n : Nat) : Nat := (λ f. Nat.zero) esc`)
-    let escape_fix = dk.terms.mk_fix(
-        "esc",
-        0,
-        dk.terms.mk_arrow(nat, nat),
-        dk.terms.mk_lam(
-            "n",
-            nat,
-            dk.terms.mk_app(
-                dk.terms.mk_lam("f", dk.terms.mk_arrow(nat, nat), dk.terms.mk_c("Nat.zero")),
-                dk.terms.mk_bvar(1)
-            )
-        )
-    )
-    match dk.add_def(DepDefInput.new("esc", empty_lp, dk.terms.mk_arrow(nat, nat), escape_fix, false)) {
+    let nat_zero_c = dk.terms.mk_c("Nat.zero")
+    let esc_fn = dk.terms.mk_lam("f", nat_to_nat, nat_zero_c)
+    let esc_app = dk.terms.mk_app(esc_fn, adv_b1)
+    let esc_lam = dk.terms.mk_lam("n", nat, esc_app)
+    let escape_fix = dk.terms.mk_fix("esc", 0, nat_to_nat, esc_lam)
+    match dk.add_def(DepDefInput.new("esc", empty_lp, nat_to_nat, escape_fix, false)) {
         Ok(_) => testing.assert_true(false, "bare Fix escape MUST be rejected")
         Err(e) => testing.assert_true(e.code == NonTerminatingFix, "expected NonTerminatingFix on escape")
     }
 
     // Adversarial 4: Forged `Prop` large elimination on `Or` (`Or.rec.{1}` into `Type 0`)
-    let forged_or = dk.terms.mk_apps(
-        dk.terms.mk_rec("Or.rec", [one_lv]),
-        [dk.terms.mk_c("True"), dk.terms.mk_c("True")]
-    )
+    let or_rec_1 = dk.terms.mk_rec("Or.rec", [one_lv])
+    let true_c = dk.terms.mk_c("True")
+    let forged_or = dk.terms.mk_apps(or_rec_1, [true_c, true_c])
     match dk.infer_type(LocalCtx.new(), forged_or, DEP_DEFAULT_FUEL) {
         Ok(_) => testing.assert_true(false, "forged Or.rec large elimination MUST be rejected")
         Err(e) => testing.assert_true(e.code == PropLargeElim, "expected PropLargeElim")
@@ -551,7 +486,7 @@ fn test_dep_kernel_adversarial_soundness_rejections() {
     }
 
     // Adversarial 6: Unbound `BVar(0)` MUST be rejected (`UnboundBVar`)
-    match dk.infer_type(LocalCtx.new(), dk.terms.mk_bvar(0), DEP_DEFAULT_FUEL) {
+    match dk.infer_type(LocalCtx.new(), adv_b0, DEP_DEFAULT_FUEL) {
         Ok(_) => testing.assert_true(false, "unbound BVar MUST be rejected")
         Err(e) => testing.assert_true(e.code == UnboundBVar, "expected UnboundBVar")
     }
@@ -778,24 +713,17 @@ fn test_dep_kernel_structural_induction_nat_add_zero_and_cli_self_test() {
     let b2 = dk.terms.mk_bvar(2)
     let b3 = dk.terms.mk_bvar(3)
 
-    let nat_add_val = dk.terms.mk_lam(
-        "m",
-        nat,
-        dk.terms.mk_lam(
-            "n",
-            nat,
-            dk.terms.mk_apps(
-                dk.terms.mk_rec("Nat.rec", [one_lv]),
-                [
-                    dk.terms.mk_lam("_", nat, nat),
-                    b0,
-                    dk.terms.mk_lam("_", nat, dk.terms.mk_lam("ih", nat, dk.terms.mk_app(succ, b0))),
-                    b1,
-                ]
-            )
-        )
-    )
-    match dk.add_def(DepDefInput.new("nat_add", empty_lp, dk.terms.mk_arrow(nat, dk.terms.mk_arrow(nat, nat)), nat_add_val, false)) {
+    let nat_rec_1 = dk.terms.mk_rec("Nat.rec", [one_lv])
+    let nat_motive = dk.terms.mk_lam("_", nat, nat)
+    let succ_b0 = dk.terms.mk_app(succ, b0)
+    let nat_step_inner = dk.terms.mk_lam("ih", nat, succ_b0)
+    let nat_step = dk.terms.mk_lam("_", nat, nat_step_inner)
+    let nat_add_body = dk.terms.mk_apps(nat_rec_1, [nat_motive, b0, nat_step, b1])
+    let nat_add_inner = dk.terms.mk_lam("n", nat, nat_add_body)
+    let nat_add_val = dk.terms.mk_lam("m", nat, nat_add_inner)
+    let nat_to_nat = dk.terms.mk_arrow(nat, nat)
+    let nat_add_ty = dk.terms.mk_arrow(nat, nat_to_nat)
+    match dk.add_def(DepDefInput.new("nat_add", empty_lp, nat_add_ty, nat_add_val, false)) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "nat_add failed: " ++ e.format())
     }
@@ -803,59 +731,30 @@ fn test_dep_kernel_structural_induction_nat_add_zero_and_cli_self_test() {
     // Prove `∀ n : Nat, Eq Nat (nat_add n 0) n` by structural induction (`Nat.rec.{0}` + `Eq.rec.{0, 0}`)!
     let eq0 = dk.terms.mk_const("Eq", [zero_lv])
     let refl0 = dk.terms.mk_const("Eq.refl", [zero_lv])
-    let motive = dk.terms.mk_lam(
-        "k",
-        nat,
-        dk.terms.mk_apps(eq0, [nat, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b0, zero]), b0])
-    )
-    let inner_motive = dk.terms.mk_lam(
-        "r",
-        nat,
-        dk.terms.mk_lam(
-            "_",
-            dk.terms.mk_apps(eq0, [nat, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b2, zero]), b0]),
-            dk.terms.mk_apps(
-                eq0,
-                [
-                    nat,
-                    dk.terms.mk_app(succ, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b3, zero])),
-                    dk.terms.mk_app(succ, b1),
-                ]
-            )
-        )
-    )
-    let step = dk.terms.mk_lam(
-        "k",
-        nat,
-        dk.terms.mk_lam(
-            "ih",
-            dk.terms.mk_apps(eq0, [nat, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b0, zero]), b0]),
-            dk.terms.mk_apps(
-                dk.terms.mk_rec("Eq.rec", [zero_lv, zero_lv]),
-                [
-                    nat,
-                    dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b1, zero]),
-                    inner_motive,
-                    dk.terms.mk_apps(refl0, [nat, dk.terms.mk_app(succ, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b1, zero]))]),
-                    b1,
-                    b0,
-                ]
-            )
-        )
-    )
-    let naz_ty = dk.terms.mk_pi(
-        "n",
-        nat,
-        dk.terms.mk_apps(eq0, [nat, dk.terms.mk_apps(dk.terms.mk_c("nat_add"), [b0, zero]), b0])
-    )
-    let naz_val = dk.terms.mk_lam(
-        "n",
-        nat,
-        dk.terms.mk_apps(
-            dk.terms.mk_rec("Nat.rec", [zero_lv]),
-            [motive, dk.terms.mk_apps(refl0, [nat, zero]), step, b0]
-        )
-    )
+    let nat_add_c = dk.terms.mk_c("nat_add")
+    let add_b0_0 = dk.terms.mk_apps(nat_add_c, [b0, zero])
+    let eq_b0 = dk.terms.mk_apps(eq0, [nat, add_b0_0, b0])
+    let motive = dk.terms.mk_lam("k", nat, eq_b0)
+    let add_b2_0 = dk.terms.mk_apps(nat_add_c, [b2, zero])
+    let inner_dom = dk.terms.mk_apps(eq0, [nat, add_b2_0, b0])
+    let add_b3_0 = dk.terms.mk_apps(nat_add_c, [b3, zero])
+    let succ_add_b3 = dk.terms.mk_app(succ, add_b3_0)
+    let succ_b1 = dk.terms.mk_app(succ, b1)
+    let inner_cod = dk.terms.mk_apps(eq0, [nat, succ_add_b3, succ_b1])
+    let inner_m_lam = dk.terms.mk_lam("_", inner_dom, inner_cod)
+    let inner_motive = dk.terms.mk_lam("r", nat, inner_m_lam)
+    let eq_rec_00 = dk.terms.mk_rec("Eq.rec", [zero_lv, zero_lv])
+    let add_b1_0 = dk.terms.mk_apps(nat_add_c, [b1, zero])
+    let succ_add_b1 = dk.terms.mk_app(succ, add_b1_0)
+    let refl_succ = dk.terms.mk_apps(refl0, [nat, succ_add_b1])
+    let step_body = dk.terms.mk_apps(eq_rec_00, [nat, add_b1_0, inner_motive, refl_succ, b1, b0])
+    let step_ih = dk.terms.mk_lam("ih", eq_b0, step_body)
+    let step = dk.terms.mk_lam("k", nat, step_ih)
+    let naz_ty = dk.terms.mk_pi("n", nat, eq_b0)
+    let nat_rec_0 = dk.terms.mk_rec("Nat.rec", [zero_lv])
+    let refl_zero = dk.terms.mk_apps(refl0, [nat, zero])
+    let naz_body = dk.terms.mk_apps(nat_rec_0, [motive, refl_zero, step, b0])
+    let naz_val = dk.terms.mk_lam("n", nat, naz_body)
     match dk.add_def(DepDefInput.new("nat_add_zero", empty_lp, naz_ty, naz_val, true)) {
         Ok(_) => {}
         Err(e) => testing.assert_true(false, "nat_add_zero induction proof failed: " ++ e.format())

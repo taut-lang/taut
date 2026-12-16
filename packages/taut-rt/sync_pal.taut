@@ -888,7 +888,7 @@ fn pal_reactor_wait_raw(rfd Int, out_ptr Int, cap Int, timeout_ms Int) Int {
     }
     let f = win_ws2_fn(19)
     if f == 0 { return 0 }
-    let r = unsafe { (c_call_ptr(f, rfd, cnt, timeout_ms) as Int32) as Int }
+    let r = unsafe { (wrapping { c_call_ptr(f, rfd, cnt, timeout_ms) as Int32 }) as Int }
     if r <= 0 { return 0 }
     var n = 0
     var i = 0
@@ -946,7 +946,7 @@ fn win_cmd_push_byte(buf_p MutPtr[Int], len_p MutPtr[Int], cap_p MutPtr[Int], ch
     }
     if b != 0 {
         unsafe {
-            ptr_write((b + l) as MutPtr[UInt8], ch as UInt8)
+            ptr_write((b + l) as MutPtr[UInt8], (ch & 255) as UInt8)
             ptr_write((b + l + 1) as MutPtr[UInt8], 0u8)
             ptr_write(len_p, l + 1)
         }
@@ -1072,7 +1072,7 @@ fn pal_sys_exec_args(prog Int, args_list Int) Int {
         discard CloseHandle(hth)
         free(pi as MutPtr[UInt8])
     }
-    rt_sys_exec_set_exit_code_abi((code as Int32) as Int)
+    rt_sys_exec_set_exit_code_abi((wrapping { code as Int32 }) as Int)
     let ob = unsafe { ptr_read((octx + 8) as Ptr[Int]) }
     let olen = unsafe { ptr_read((octx + 16) as Ptr[Int]) }
     let eb = unsafe { ptr_read((ectx + 8) as Ptr[Int]) }

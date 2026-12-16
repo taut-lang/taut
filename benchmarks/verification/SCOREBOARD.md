@@ -12,8 +12,8 @@
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
 | **`Correct True` / `Correct False`** | **103** / **47** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **73.9%** (1564 L0 vs 552 L1-Z3) | Deterministic fast path |
-| **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2505 certs) | 100% independent replay |
+| **`L0Fast` Deterministic Offload Rate** | **73.9%** (1563 L0 vs 552 L1-Z3) | Deterministic fast path |
+| **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2504 certs) | 100% independent replay |
 | **MIR Reference Execution Parity (`main()`)** | **103/103 PASS** | 100% runtime oracle match |
 | **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.48:1** (mean 0.47:1) | Low-overhead ergonomics |
 
@@ -26,7 +26,7 @@
 | `systems` | 10 (6/4) | 16 / 16 | 0 | 89.1% | 0.47:1 |
 | `advanced` | 18 (12/6) | 30 / 30 | 0 | 85.2% | 0.51:1 |
 | `standards` | 32 (21/11) | 53 / 53 | 0 | 76.9% | 0.44:1 |
-| `verifythis_archive` | 38 (32/6) | 70 / 70 | 0 | 68.9% | 0.47:1 |
+| `verifythis_archive` | 38 (32/6) | 70 / 70 | 0 | 68.8% | 0.47:1 |
 | `svcomp_heap_wmm` | 20 (12/8) | 32 / 32 | 0 | 67.1% | 0.18:1 |
 
 ## Per-Task Matrix
@@ -141,7 +141,7 @@
 | `vta14` | `verifythis_archive` | VT-2018 | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 9 | 0.02:1 | PASS | PASS |
 | `vta15` | `verifythis_archive` | VT-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 21 / 5 | 0.58:1 | PASS | PASS |
 | `vta16` | `verifythis_archive` | VT-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 24 / 14 | 0.80:1 | PASS | PASS |
-| `vta17` | `verifythis_archive` | VT-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 26 / 5 | 0.46:1 | PASS | PASS |
+| `vta17` | `verifythis_archive` | VT-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 25 / 5 | 0.46:1 | PASS | PASS |
 | `vta18` | `verifythis_archive` | VT-2020-LTC | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 2 | 0.38:1 | PASS | PASS |
 | `vta19` | `verifythis_archive` | VT-2021 | `SAFE` | `CORRECT_TRUE` | +2 | 34 / 3 | 0.48:1 | PASS | PASS |
 | `vta20` | `verifythis_archive` | VT-2021 | `SAFE` | `CORRECT_TRUE` | +2 | 8 / 7 | 0.42:1 | PASS | PASS |

@@ -68,6 +68,12 @@ pub struct CfgAuditSpec {
     pub record_linear_fields: BTreeMap<String, BTreeSet<String>>,
     /// Per-record `(type_params, [(field_name, field_type_display)])` for concrete generic instantiation lookup.
     pub record_fields: BTreeMap<String, (Vec<String>, Vec<(String, String)>)>,
+    /// Per-enum `(type_params, [(variant_name, [field_type_display, ...])])` for concrete generic &
+    /// multi-variant non-linearity checks (`DEF-179b`).
+    pub enum_variant_defs: BTreeMap<String, (Vec<String>, Vec<(String, Vec<String>)>)>,
+    /// Transparent (non-`@distinct`) type aliases `(type_params, base_ty_display)` for resolving
+    /// aliased `Result`/`Option`/enum types in CFG linear audits.
+    pub type_aliases: BTreeMap<String, (Vec<String>, String)>,
 }
 
 impl CfgAuditSpec {
@@ -150,6 +156,12 @@ impl CfgAuditSpec {
                         }
                     }
                 }
+                taut_syntax::Item::TypeAlias(ta) if !ta.is_distinct => {
+                    let short = ta.name.rsplit('.').next().unwrap_or(&ta.name).to_string();
+                    let entry = (ta.type_params.clone(), ta.base.display_name());
+                    spec.type_aliases.insert(ta.name.clone(), entry.clone());
+                    spec.type_aliases.entry(short).or_insert(entry);
+                }
                 _ => {}
             }
         }
@@ -165,6 +177,7 @@ impl CfgAuditSpec {
                         }
                         let has_lin = r.fields.iter().any(|f| {
                             type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                                || spec.is_linear_type_str(&f.ty.display_name())
                         });
                         if has_lin {
                             spec.linear_records.insert(r.name.clone());
@@ -178,6 +191,7 @@ impl CfgAuditSpec {
                         let has_lin = e.variants.iter().any(|v| {
                             v.fields.iter().any(|f| {
                                 type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                                    || spec.is_linear_type_str(&f.ty.display_name())
                             })
                         });
                         if has_lin {
@@ -192,16 +206,31 @@ impl CfgAuditSpec {
         // Record non-linear variants of linear enums so matching e.g. `TxWrap.Empty` or `Option.None`
         // consumes the scrutinee slot cleanly on the matching branch without requiring `EnumFieldLoad`.
         for item in &program.items {
-            if let taut_syntax::Item::Enum(e) = item
-                && spec.linear_enums.contains(&e.name)
-            {
-                for v in &e.variants {
-                    let has_lin = v.fields.iter().any(|f| {
-                        type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
-                    });
-                    if !has_lin {
-                        spec.non_linear_enum_variants
-                            .insert((e.name.clone(), v.name.clone()));
+            if let taut_syntax::Item::Enum(e) = item {
+                let short = e.name.rsplit('.').next().unwrap_or(&e.name).to_string();
+                let vdefs: Vec<(String, Vec<String>)> = e
+                    .variants
+                    .iter()
+                    .map(|v| {
+                        (
+                            v.name.clone(),
+                            v.fields.iter().map(|f| f.ty.display_name()).collect(),
+                        )
+                    })
+                    .collect();
+                let entry = (e.type_params.clone(), vdefs);
+                spec.enum_variant_defs.insert(e.name.clone(), entry.clone());
+                spec.enum_variant_defs.entry(short).or_insert(entry);
+                if spec.linear_enums.contains(&e.name) {
+                    for v in &e.variants {
+                        let has_lin = v.fields.iter().any(|f| {
+                            type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                                || spec.is_linear_type_str(&f.ty.display_name())
+                        });
+                        if !has_lin {
+                            spec.non_linear_enum_variants
+                                .insert((e.name.clone(), v.name.clone()));
+                        }
                     }
                 }
             }
@@ -220,7 +249,10 @@ impl CfgAuditSpec {
                 let lin_fields: BTreeSet<String> = r
                     .fields
                     .iter()
-                    .filter(|f| type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums))
+                    .filter(|f| {
+                        type_mentions_any(&f.ty, &spec.linear_records, &spec.linear_enums)
+                            || spec.is_linear_type_str(&f.ty.display_name())
+                    })
                     .map(|f| f.name.clone())
                     .collect();
                 if !lin_fields.is_empty() {
@@ -236,8 +268,10 @@ impl CfgAuditSpec {
                 match item {
                     taut_syntax::Item::Fn(f) => {
                         if f.ret_ty.as_ref().is_some_and(|rt| {
+                            let disp = rt.display_name();
                             type_mentions_any(rt, &spec.linear_records, &spec.linear_enums)
-                                || spec.is_linear_record_type_str(&rt.display_name())
+                                || spec.is_linear_type_str(&disp)
+                                || spec.is_linear_record_type_str(&disp)
                         }) {
                             spec.linear_ret_fns.insert(f.name.clone());
                         }
@@ -247,8 +281,10 @@ impl CfgAuditSpec {
                         let base_tname = tname.split('[').next().unwrap_or(&tname).trim();
                         for m in &imp.methods {
                             if m.ret_ty.as_ref().is_some_and(|rt| {
+                                let disp = rt.display_name();
                                 type_mentions_any(rt, &spec.linear_records, &spec.linear_enums)
-                                    || spec.is_linear_record_type_str(&rt.display_name())
+                                    || spec.is_linear_type_str(&disp)
+                                    || spec.is_linear_record_type_str(&disp)
                             }) {
                                 spec.linear_ret_fns.insert(format!("{}.{}", tname, m.name));
                                 spec.linear_ret_fns
@@ -266,7 +302,8 @@ impl CfgAuditSpec {
     }
 
     fn concrete_record_linear_fields(&self, ty_str: &str) -> Option<BTreeSet<String>> {
-        let trimmed = ty_str.trim();
+        let resolved = self.resolve_ty_str_alias(ty_str);
+        let trimmed = resolved.trim();
         let (base, concrete_args) = if let Some(lb) = trimmed.find('[')
             && trimmed.ends_with(']')
         {
@@ -304,25 +341,342 @@ impl CfgAuditSpec {
     }
 
     fn is_linear_record_type_str(&self, ty_str: &str) -> bool {
-        let base = ty_str.split('[').next().unwrap_or(ty_str).trim();
+        let resolved = self.resolve_ty_str_alias(ty_str);
+        let base = resolved.split('[').next().unwrap_or(&resolved).trim();
         let short = base.rsplit('.').next().unwrap_or(base);
         if self.linear_records.contains(base) || self.linear_records.contains(short) {
             return true;
         }
         if self.record_fields.contains_key(base) || self.record_fields.contains_key(short) {
             return self
-                .concrete_record_linear_fields(ty_str)
+                .concrete_record_linear_fields(&resolved)
                 .is_some_and(|fs| !fs.is_empty());
         }
         false
     }
 
-    fn is_linear_type_str(&self, ty_str: &str) -> bool {
-        ty_str
-            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-            .filter(|tok| !tok.is_empty())
-            .any(|tok| self.linear_records.contains(tok) || self.linear_enums.contains(tok))
+    /// Recursively expands transparent type aliases across top-level names, generic type
+    /// arguments (`Option[TokAlias]`, `Result[Tok, Option[TokAlias]]`), tuples, arrays, and
+    /// function types, guarded against cycles via an active-stack `visited` set and depth cap.
+    fn resolve_ty_str_alias(&self, ty_str: &str) -> String {
+        if self.type_aliases.is_empty() {
+            return ty_str.trim().to_string();
+        }
+        let mut visited = BTreeSet::new();
+        self.resolve_ty_str_alias_rec(ty_str, &mut visited, 0)
     }
+
+    fn resolve_ty_str_alias_rec(
+        &self,
+        ty_str: &str,
+        visited: &mut BTreeSet<String>,
+        depth: usize,
+    ) -> String {
+        let trimmed = ty_str.trim();
+        if depth >= 16 || trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+        // Named type arg `K = V`
+        if let Some(eq_idx) = find_top_level_char(trimmed, '=') {
+            let lhs = trimmed[..eq_idx].trim();
+            let rhs = self.resolve_ty_str_alias_rec(&trimmed[eq_idx + 1..], visited, depth + 1);
+            return format!("{} = {}", lhs, rhs);
+        }
+        // Tuple `(A, B, ...)`
+        if trimmed.starts_with('(')
+            && matching_close_delim(trimmed, 0, '(', ')') == Some(trimmed.len() - 1)
+        {
+            let parts: Vec<String> = split_balanced_type_args(&trimmed[1..trimmed.len() - 1])
+                .into_iter()
+                .map(|p| self.resolve_ty_str_alias_rec(&p, visited, depth + 1))
+                .collect();
+            return format!("({})", parts.join(", "));
+        }
+        // Bracket array `[T; N]`
+        if trimmed.starts_with('[')
+            && matching_close_delim(trimmed, 0, '[', ']') == Some(trimmed.len() - 1)
+        {
+            let inner = &trimmed[1..trimmed.len() - 1];
+            if let Some(semi) = find_top_level_char(inner, ';') {
+                let elem = self.resolve_ty_str_alias_rec(&inner[..semi], visited, depth + 1);
+                let len = inner[semi + 1..].trim();
+                return format!("[{}; {}]", elem, len);
+            }
+            let inner_res = self.resolve_ty_str_alias_rec(inner, visited, depth + 1);
+            return format!("[{}]", inner_res);
+        }
+        // Function type `fn(A, B) Ret`
+        if trimmed.starts_with("fn(")
+            && let Some(close_idx) = matching_close_delim(trimmed, 2, '(', ')')
+        {
+            let params: Vec<String> = split_balanced_type_args(&trimmed[3..close_idx])
+                .into_iter()
+                .map(|p| self.resolve_ty_str_alias_rec(&p, visited, depth + 1))
+                .collect();
+            let rest = trimmed[close_idx + 1..].trim();
+            if rest.is_empty() {
+                return format!("fn({})", params.join(", "));
+            }
+            if let Some(slash) = find_top_level_char(rest, '/') {
+                let ret = rest[..slash].trim();
+                let eff = rest[slash + 1..].trim();
+                if ret.is_empty() {
+                    return format!("fn({}) / {}", params.join(", "), eff);
+                }
+                let ret_res = self.resolve_ty_str_alias_rec(ret, visited, depth + 1);
+                return format!("fn({}) {} / {}", params.join(", "), ret_res, eff);
+            }
+            let ret_res = self.resolve_ty_str_alias_rec(rest, visited, depth + 1);
+            return format!("fn({}) {}", params.join(", "), ret_res);
+        }
+        // Generic `Base[A, B, ...]` (including `Array[T, N]` and `dyn Trait[T]`)
+        if let Some(lb) = trimmed.find('[')
+            && lb > 0
+            && matching_close_delim(trimmed, lb, '[', ']') == Some(trimmed.len() - 1)
+        {
+            let base = trimmed[..lb].trim();
+            let short = base.rsplit('.').next().unwrap_or(base);
+            let resolved_args: Vec<String> =
+                split_balanced_type_args(&trimmed[lb + 1..trimmed.len() - 1])
+                    .into_iter()
+                    .map(|a| self.resolve_ty_str_alias_rec(&a, visited, depth + 1))
+                    .collect();
+            let alias_lookup = self
+                .type_aliases
+                .get(base)
+                .map(|e| (base, e))
+                .or_else(|| self.type_aliases.get(short).map(|e| (short, e)));
+            if let Some((alias_key, (tparams, target))) = alias_lookup
+                && !tparams.is_empty()
+                && resolved_args.len() >= tparams.len()
+                && !visited.contains(alias_key)
+            {
+                let mut subst: BTreeMap<&str, &str> = BTreeMap::new();
+                for (tp, arg) in tparams.iter().zip(resolved_args.iter()) {
+                    subst.insert(tp.as_str(), arg.as_str());
+                }
+                let inst = subst_type_str_idents(target, &subst);
+                visited.insert(alias_key.to_string());
+                let out = self.resolve_ty_str_alias_rec(&inst, visited, depth + 1);
+                visited.remove(alias_key);
+                return out;
+            }
+            return format!("{}[{}]", base, resolved_args.join(", "));
+        }
+        // Plain named or qualified alias
+        let short = trimmed.rsplit('.').next().unwrap_or(trimmed);
+        let alias_lookup = self
+            .type_aliases
+            .get(trimmed)
+            .map(|e| (trimmed, e))
+            .or_else(|| self.type_aliases.get(short).map(|e| (short, e)));
+        if let Some((alias_key, (tparams, target))) = alias_lookup
+            && tparams.is_empty()
+            && !visited.contains(alias_key)
+        {
+            visited.insert(alias_key.to_string());
+            let out = self.resolve_ty_str_alias_rec(target, visited, depth + 1);
+            visited.remove(alias_key);
+            return out;
+        }
+        trimmed.to_string()
+    }
+
+    /// Returns `true` iff matching `variant` on an enum of type `full_ty` is guaranteed to carry
+    /// NO linear payload (`DEF-179b`, fail-closed when generic arguments are unknown).
+    fn is_enum_variant_non_linear(&self, full_ty: Option<&str>, variant: &str) -> bool {
+        let Some(raw_ty) = full_ty else {
+            return variant == "None";
+        };
+        let resolved = self.resolve_ty_str_alias(raw_ty);
+        let trimmed = resolved.trim();
+        let (base, concrete_args) = if let Some(lb) = trimmed.find('[')
+            && trimmed.ends_with(']')
+        {
+            let b = trimmed[..lb].trim();
+            let inner = &trimmed[lb + 1..trimmed.len() - 1];
+            (b, split_balanced_type_args(inner))
+        } else {
+            (trimmed, Vec::new())
+        };
+        let short = base.rsplit('.').next().unwrap_or(base);
+        if short == "Option" {
+            return match variant {
+                "None" => true,
+                "Some" => concrete_args
+                    .first()
+                    .is_some_and(|t| !self.is_linear_type_str(t)),
+                _ => false,
+            };
+        }
+        if short == "Result" {
+            return match variant {
+                "Ok" => concrete_args
+                    .first()
+                    .is_some_and(|t| !self.is_linear_type_str(t)),
+                "Err" => concrete_args
+                    .get(1)
+                    .is_some_and(|e| !self.is_linear_type_str(e)),
+                _ => false,
+            };
+        }
+        if let Some((tparams, vdefs)) = self
+            .enum_variant_defs
+            .get(base)
+            .or_else(|| self.enum_variant_defs.get(short))
+        {
+            if !tparams.is_empty() && concrete_args.len() < tparams.len() {
+                return false;
+            }
+            let Some((_, vfields)) = vdefs.iter().find(|(vn, _)| vn == variant) else {
+                return false;
+            };
+            let mut subst: BTreeMap<&str, &str> = BTreeMap::new();
+            for (tp, arg) in tparams.iter().zip(concrete_args.iter()) {
+                subst.insert(tp.as_str(), arg.as_str());
+            }
+            return !vfields.iter().any(|fty| {
+                let inst = if subst.is_empty() {
+                    fty.clone()
+                } else {
+                    subst_type_str_idents(fty, &subst)
+                };
+                self.is_linear_type_str(&inst)
+            });
+        }
+        variant == "None"
+            || self
+                .non_linear_enum_variants
+                .contains(&(base.to_string(), variant.to_string()))
+            || self
+                .non_linear_enum_variants
+                .contains(&(short.to_string(), variant.to_string()))
+    }
+
+    /// Returns `true` iff knowing `target != excluded_variant` for an enum of type `full_ty`
+    /// guarantees that EVERY remaining variant carries NO linear payload (`DEF-179b`, fail-closed).
+    fn is_enum_other_variants_non_linear(
+        &self,
+        full_ty: Option<&str>,
+        excluded_variant: &str,
+    ) -> bool {
+        let Some(raw_ty) = full_ty else {
+            return false;
+        };
+        let resolved = self.resolve_ty_str_alias(raw_ty);
+        let trimmed = resolved.trim();
+        let (base, concrete_args) = if let Some(lb) = trimmed.find('[')
+            && trimmed.ends_with(']')
+        {
+            let b = trimmed[..lb].trim();
+            let inner = &trimmed[lb + 1..trimmed.len() - 1];
+            (b, split_balanced_type_args(inner))
+        } else {
+            (trimmed, Vec::new())
+        };
+        let short = base.rsplit('.').next().unwrap_or(base);
+        if short == "Option" {
+            return match excluded_variant {
+                "Some" => true,
+                "None" => concrete_args
+                    .first()
+                    .is_some_and(|t| !self.is_linear_type_str(t)),
+                _ => false,
+            };
+        }
+        if short == "Result" {
+            return match excluded_variant {
+                "Ok" => concrete_args
+                    .get(1)
+                    .is_some_and(|e| !self.is_linear_type_str(e)),
+                "Err" => concrete_args
+                    .first()
+                    .is_some_and(|t| !self.is_linear_type_str(t)),
+                _ => false,
+            };
+        }
+        if let Some((tparams, vdefs)) = self
+            .enum_variant_defs
+            .get(base)
+            .or_else(|| self.enum_variant_defs.get(short))
+        {
+            if !tparams.is_empty() && concrete_args.len() < tparams.len() {
+                return false;
+            }
+            if !vdefs.iter().any(|(vn, _)| vn == excluded_variant) {
+                return false;
+            }
+            let mut subst: BTreeMap<&str, &str> = BTreeMap::new();
+            for (tp, arg) in tparams.iter().zip(concrete_args.iter()) {
+                subst.insert(tp.as_str(), arg.as_str());
+            }
+            return vdefs
+                .iter()
+                .filter(|(vn, _)| vn != excluded_variant)
+                .all(|(_, vfields)| {
+                    !vfields.iter().any(|fty| {
+                        let inst = if subst.is_empty() {
+                            fty.clone()
+                        } else {
+                            subst_type_str_idents(fty, &subst)
+                        };
+                        self.is_linear_type_str(&inst)
+                    })
+                });
+        }
+        false
+    }
+
+    fn type_str_mentions_linear(&self, s: &str) -> bool {
+        s.split(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '.'))
+            .filter(|tok| !tok.is_empty())
+            .any(|tok| {
+                let short = tok.rsplit('.').next().unwrap_or(tok);
+                self.linear_records.contains(tok)
+                    || self.linear_enums.contains(tok)
+                    || self.linear_records.contains(short)
+                    || self.linear_enums.contains(short)
+            })
+    }
+
+    fn is_linear_type_str(&self, ty_str: &str) -> bool {
+        if self.type_str_mentions_linear(ty_str) {
+            return true;
+        }
+        if self.type_aliases.is_empty() {
+            return false;
+        }
+        let resolved = self.resolve_ty_str_alias(ty_str);
+        resolved != ty_str && self.type_str_mentions_linear(&resolved)
+    }
+}
+
+fn matching_close_delim(s: &str, open_idx: usize, open: char, close: char) -> Option<usize> {
+    let mut depth = 0usize;
+    for (rel, ch) in s[open_idx..].char_indices() {
+        if ch == open {
+            depth += 1;
+        } else if ch == close {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(open_idx + rel);
+            }
+        }
+    }
+    None
+}
+
+fn find_top_level_char(s: &str, target: char) -> Option<usize> {
+    let mut depth = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth = depth.saturating_sub(1),
+            c if c == target && depth == 0 => return Some(i),
+            _ => {}
+        }
+    }
+    None
 }
 
 fn type_mentions_any(
@@ -1502,23 +1856,37 @@ fn audit_linear_cfg(
             }
             MirTerminator::Unreachable => {}
             MirTerminator::Jump { .. } | MirTerminator::Branch { .. } => {
-                let branch_then_nonlin_target: Option<(BlockId, MirVal)> =
-                    if let MirTerminator::Branch { cond, then_bb, .. } = &bb.term
-                        && let Some((target_val, variant)) = enum_tag_eq_info.get(cond)
-                    {
-                        let tgt_ty = mf
-                            .val_type_names
-                            .get(target_val)
-                            .map(|s| s.split('[').next().unwrap_or(s).trim());
-                        let is_nonlin_var = variant == "None"
-                            || tgt_ty.is_some_and(|en| {
-                                spec.non_linear_enum_variants
-                                    .contains(&(en.to_string(), variant.clone()))
-                            });
-                        is_nonlin_var.then_some((*then_bb, *target_val))
-                    } else {
-                        None
-                    };
+                let (branch_then_nonlin_target, branch_else_nonlin_target): (
+                    Option<(BlockId, MirVal)>,
+                    Option<(BlockId, MirVal)>,
+                ) = if let MirTerminator::Branch {
+                    cond,
+                    then_bb,
+                    else_bb,
+                    ..
+                } = &bb.term
+                    && let Some((target_val, variant)) = enum_tag_eq_info.get(cond)
+                {
+                    let full_ty = mf
+                        .val_type_names
+                        .get(target_val)
+                        .or_else(|| {
+                            val_linear_src
+                                .get(target_val)
+                                .and_then(|opt| opt.as_ref())
+                                .and_then(|loc| mf.local_type_names.get(loc))
+                        })
+                        .map(|s| s.as_str());
+                    let then_nonlin = spec
+                        .is_enum_variant_non_linear(full_ty, variant)
+                        .then_some((*then_bb, *target_val));
+                    let else_nonlin = spec
+                        .is_enum_other_variants_non_linear(full_ty, variant)
+                        .then_some((*else_bb, *target_val));
+                    (then_nonlin, else_nonlin)
+                } else {
+                    (None, None)
+                };
                 let skip_branch_target: Option<BlockId> =
                     if let MirTerminator::Branch {
                         cond,
@@ -1546,6 +1914,14 @@ fn audit_linear_cfg(
                         let mut out_temps = live_temps.clone();
                         if let Some((then_bb, target_val)) = branch_then_nonlin_target
                             && tgt == then_bb
+                        {
+                            out_temps.remove(&target_val);
+                            if let Some(Some(src_slot)) = val_linear_src.get(&target_val).cloned() {
+                                out_slots.insert(src_slot, LinearSlotState::Consumed);
+                            }
+                        }
+                        if let Some((else_bb, target_val)) = branch_else_nonlin_target
+                            && tgt == else_bb
                         {
                             out_temps.remove(&target_val);
                             if let Some(Some(src_slot)) = val_linear_src.get(&target_val).cloned() {
@@ -1743,431 +2119,5 @@ fn audit_unsealed_escape_cfg(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{MirValue, eval_mir_fn, lower_program_to_mir, lower_program_to_mir_for_audit};
-    use taut_syntax::{expand_program, parse};
-
-    fn run_audit(src: &str) -> Vec<CfgAuditDiagnostic> {
-        let mut prog = parse(src).expect("parse");
-        expand_program(&mut prog).expect("expand");
-        let spec = CfgAuditSpec::from_program(&prog);
-        let mir = lower_program_to_mir_for_audit(&prog);
-        audit_program_cfg(&mir, &spec)
-    }
-
-    #[test]
-    fn mir_cfg_linear_audit_detects_branch_leak_and_accepts_balanced_consumption() {
-        let bad = r#"
-@linear pub record Token { id Int }
-pub fn consume(t Token) Int { t.id }
-pub fn leaky(flag Bool) Int {
-    let tok = Token { id = 1 }
-    if flag {
-        return consume(tok)
-    }
-    0
-}
-"#;
-        let diags = run_audit(bad);
-        assert!(
-            diags.iter().any(|d| d.code == "E0821" && d.fn_name == "leaky"),
-            "expected E0821 on leaky branch, got {:?}",
-            diags
-        );
-
-        let good = r#"
-@linear pub record Token { id Int }
-pub fn consume(t Token) Int { t.id }
-pub fn balanced(flag Bool) Int {
-    let tok = Token { id = 1 }
-    if flag {
-        consume(tok)
-    } else {
-        consume(tok)
-    }
-}
-"#;
-        let ok_diags = run_audit(good);
-        assert!(
-            ok_diags.iter().all(|d| d.fn_name != "balanced"),
-            "balanced linear consumption must produce 0 E0821 diagnostics, got {:?}",
-            ok_diags
-        );
-    }
-
-    #[test]
-    fn mir_cfg_totality_audit_rejects_unguarded_ghost_cycle_and_accepts_decreases() {
-        let bad = r#"
-pub ghost pure fn bad_ghost(n Int) Int {
-    var i = n
-    while i > 0 {
-        i -= 1
-    }
-    i
-}
-"#;
-        let diags = run_audit(bad);
-        assert!(
-            diags.iter().any(|d| d.code == "E0433" && d.fn_name == "bad_ghost"),
-            "expected E0433 on unguarded ghost CFG cycle, got {:?}",
-            diags
-        );
-
-        let good = r#"
-pub ghost pure fn good_ghost(n Int) Int {
-    var i = n
-    while i > 0 decreases i {
-        i -= 1
-    }
-    i
-}
-"#;
-        let ok_diags = run_audit(good);
-        assert!(
-            ok_diags.iter().all(|d| d.fn_name != "good_ghost"),
-            "decreases-guarded ghost loop must pass MIR CFG totality audit, got {:?}",
-            ok_diags
-        );
-    }
-
-    #[test]
-    fn mir_cfg_unsealed_escape_audit_rejects_call_inside_mutate() {
-        let bad = r#"
-pub record Pair { a Int, b Int } where a + b == 10
-pub fn observe(p Pair) Int { p.a + p.b }
-pub fn escape_unsealed(inout p Pair) Int {
-    p.a = 3
-    let bad = observe(p)
-    p.b = 7
-    bad
-}
-"#;
-        let diags = run_audit(bad);
-        assert!(
-            diags.iter().any(|d| d.code == "E0412" && d.fn_name == "escape_unsealed"),
-            "expected E0412 on unsealed record escape during multi-field mutation, got {:?}",
-            diags
-        );
-    }
-
-    #[test]
-    fn mir_native_u64_div_mod_shr_cmp_and_pure_local_closure_eval() {
-        let src = r#"
-pub pure fn test_u64_high_bit() Int {
-    let hi UInt64 = wrapping { (-1) as UInt64 }
-    let half UInt64 = hi / (2 as UInt64)
-    let rem UInt64 = hi % (10 as UInt64)
-    let shifted UInt64 = hi >> (63 as UInt64)
-    var mut_u UInt64 = hi
-    mut_u /= (2 as UInt64)
-    mut_u >>= (62 as UInt64)
-    let cmp_ok = hi > (0 as UInt64) && (0 as UInt64) < hi
-    if cmp_ok && half == (9223372036854775807 as UInt64) && rem == (5 as UInt64) && shifted == (1 as UInt64) && mut_u == (1 as UInt64) {
-        1
-    } else {
-        0
-    }
-}
-
-pub pure fn test_pure_closure(x Int) Int {
-    let bias = 10
-    let add_bias = |v Int| v + bias
-    add_bias(x) + (|z Int| z * 2)(x)
-}
-"#;
-        let mut prog = parse(src).expect("parse");
-        expand_program(&mut prog).expect("expand");
-        let mir = lower_program_to_mir(&prog);
-        for mf in &mir.functions {
-            assert!(
-                !mf.blocks.iter().any(|b| b.insts.iter().any(|i| matches!(i, MirInst::Unsupported { .. }))),
-                "unexpected MirInst::Unsupported in `{}`: {:?}",
-                mf.name,
-                mf.blocks
-            );
-        }
-        assert_eq!(eval_mir_fn(&mir, "test_u64_high_bit", &[]).unwrap(), MirValue::Int(1));
-        assert_eq!(
-            eval_mir_fn(&mir, "test_pure_closure", &[MirValue::Int(5)]).unwrap(),
-            MirValue::Int(25)
-        );
-    }
-
-    #[test]
-    fn mir_cfg_linear_destructuring_r2_soundness_hardening() {
-        // Finding #1: Generic record destructuring silently dropping linear field MUST fail E0821
-        let f1_bad = r#"
-@linear
-pub record Tok {
-    pub id Int
-}
-pub record Box[T] {
-    pub value T
-}
-pub fn drop_generic(b Box[Tok]) Int {
-    let Box { value = _ } = b
-    0
-}
-"#;
-        let d1 = run_audit(f1_bad);
-        assert!(
-            d1.iter().any(|d| d.code == "E0821" && d.fn_name == "drop_generic"),
-            "Finding #1: generic destructuring dropping linear field must fail closed with E0821, got {:?}",
-            d1
-        );
-
-        // Finding #2: Nested projected destructuring `let Inner { tok } = outer.inner` MUST fail E0821
-        let f2_bad = r#"
-@linear
-pub record Tok {
-    pub id Int
-}
-@linear
-pub record Inner {
-    pub tok Tok
-}
-@linear
-pub record Outer {
-    pub inner Inner
-}
-pub fn consume_tok(t Tok) Int {
-    let Tok { id } = t
-    id
-}
-pub fn consume_outer(o Outer) Int {
-    let Outer { inner } = o
-    let Inner { tok } = inner
-    consume_tok(tok)
-}
-pub fn double_consume_nested(o Outer) Int {
-    let Inner { tok } = o.inner
-    consume_tok(tok) + consume_outer(o)
-}
-"#;
-        let d2 = run_audit(f2_bad);
-        assert!(
-            d2.iter().any(|d| d.code == "E0821" && d.fn_name == "double_consume_nested"),
-            "Finding #2: nested projected destructuring must fail closed with E0821, got {:?}",
-            d2
-        );
-
-        // Finding #3: Destructuring borrowed `inout` linear record MUST fail E0821
-        let f3_bad = r#"
-@linear
-pub record Tok {
-    pub id Int
-}
-@linear
-pub record Holder {
-    pub tok Tok
-}
-pub fn steal_inout(inout h Holder) Int {
-    let Holder { tok } = h
-    let Tok { id } = tok
-    id
-}
-"#;
-        let d3 = run_audit(f3_bad);
-        assert!(
-            d3.iter().any(|d| d.code == "E0821" && d.fn_name == "steal_inout"),
-            "Finding #3: destructuring inout borrowed linear record must fail with E0821, got {:?}",
-            d3
-        );
-
-        // Finding #4: Destructuring MaybeLive linear record after partial branch consume MUST fail E0821
-        let f4_bad = r#"
-@linear
-pub record Tok {
-    pub id Int
-}
-pub fn consume_tok(t Tok) Int {
-    let Tok { id } = t
-    id
-}
-pub fn maybe_live_destr(flag Bool, t Tok) Int {
-    if flag {
-        discard consume_tok(t)
-    }
-    let Tok { id } = t
-    id
-}
-"#;
-        let d4 = run_audit(f4_bad);
-        assert!(
-            d4.iter().any(|d| d.code == "E0821" && d.fn_name == "maybe_live_destr"),
-            "Finding #4: destructuring MaybeLive linear record must fail with E0821, got {:?}",
-            d4
-        );
-
-        // R3 #5: Incomplete `LetRecord` destructuring followed by consuming `o` MUST fail immediately
-        let r3_5_bad = r#"
-@linear
-pub record Tok {
-    pub id Int
-}
-@linear
-pub record Outer {
-    pub tok Tok
-    pub count Int
-}
-pub fn consume_outer(o Outer) Int {
-    let Outer { tok, count } = o
-    let Tok { id } = tok
-    id + count
-}
-pub fn incomplete_then_consume(o Outer) Int {
-    let Outer { count, .. } = o
-    count + consume_outer(o)
-}
-"#;
-        let d5 = run_audit(r3_5_bad);
-        assert!(
-            d5.iter().any(|d| d.code == "E0821" && d.fn_name == "incomplete_then_consume"),
-            "R3 #5: incomplete LetRecord followed by consuming outer must fail immediately with E0821, got {:?}",
-            d5
-        );
-
-        // R3 #6: Intermediate `let tmp = o.inner` and `let tmp = h` MUST NOT bypass projected/borrow guards
-        let r3_6_proj = r#"
-@linear
-pub record Tok {
-    pub id Int
-}
-@linear
-pub record Inner {
-    pub tok Tok
-}
-@linear
-pub record Outer {
-    pub inner Inner
-}
-pub fn consume_tok(t Tok) Int {
-    let Tok { id } = t
-    id
-}
-pub fn consume_outer(o Outer) Int {
-    let Outer { inner } = o
-    let Inner { tok } = inner
-    consume_tok(tok)
-}
-pub fn bypass_proj_via_tmp(o Outer) Int {
-    let tmp = o.inner
-    let Inner { tok } = tmp
-    consume_tok(tok) + consume_outer(o)
-}
-"#;
-        let d6a = run_audit(r3_6_proj);
-        assert!(
-            d6a.iter().any(|d| d.code == "E0821" && d.fn_name == "bypass_proj_via_tmp"),
-            "R3 #6: intermediate `let tmp = o.inner` must fail with E0821 in MIR CFG audit, got {:?}",
-            d6a
-        );
-
-        let r3_6_borrow = r#"
-@linear
-pub record Tok {
-    pub id Int
-}
-@linear
-pub record Holder {
-    pub tok Tok
-}
-pub fn bypass_inout_via_tmp(inout h Holder) Int {
-    let tmp = h
-    let Holder { tok } = tmp
-    let Tok { id } = tok
-    id
-}
-"#;
-        let d6b = run_audit(r3_6_borrow);
-        assert!(
-            d6b.iter().any(|d| d.code == "E0821" && d.fn_name == "bypass_inout_via_tmp"),
-            "R3 #6: intermediate `let tmp = h` on inout linear param must fail with E0821 in MIR CFG audit, got {:?}",
-            d6b
-        );
-
-        // R4 #3: Linear-returning call `let o = make_outer()` tracked Live -> incomplete destructure fails E0821
-        let r4_3_bad = r#"
-@linear
-pub record Tok {
-    pub id Int
-}
-@linear
-pub record Outer {
-    pub tok Tok
-    pub count Int
-}
-pub fn make_outer() Outer {
-    Outer { tok = Tok { id = 1 }, count = 2 }
-}
-pub fn consume_outer(o Outer) Int {
-    let Outer { tok, count } = o
-    let Tok { id } = tok
-    id + count
-}
-pub fn call_return_incomplete_destr() Int {
-    let o = make_outer()
-    let Outer { count, .. } = o
-    count + consume_outer(o)
-}
-"#;
-        let d_r4_3 = run_audit(r4_3_bad);
-        assert!(
-            d_r4_3
-                .iter()
-                .any(|d| d.code == "E0821" && d.fn_name == "call_return_incomplete_destr"),
-            "R4 #3: linear-returning call stored in local must trigger E0821 on incomplete destructure, got {:?}",
-            d_r4_3
-        );
-
-        // R4 #4: Consuming call `pass(o.inner)` / `pass(h)` must fail E0821 in MIR CFG audit too
-        let r4_4_bad = r#"
-@linear
-pub record Tok {
-    pub id Int
-}
-@linear
-pub record Inner {
-    pub tok Tok
-}
-@linear
-pub record Outer {
-    pub inner Inner
-}
-pub fn pass_inner(i Inner) Inner {
-    i
-}
-pub fn consume_tok(t Tok) Int {
-    let Tok { id } = t
-    id
-}
-pub fn consume_outer(o Outer) Int {
-    let Outer { inner } = o
-    let Inner { tok } = inner
-    consume_tok(tok)
-}
-pub fn bypass_proj_call(o Outer) Int {
-    let tmp = pass_inner(o.inner)
-    let Inner { tok } = tmp
-    consume_tok(tok) + consume_outer(o)
-}
-pub fn bypass_inout_call(inout i Inner) Int {
-    let tmp = pass_inner(i)
-    let Inner { tok } = tmp
-    consume_tok(tok)
-}
-"#;
-        let d_r4_4 = run_audit(r4_4_bad);
-        assert!(
-            d_r4_4.iter().any(|d| d.code == "E0821" && d.fn_name == "bypass_proj_call"),
-            "R4 #4: `pass_inner(o.inner)` must fail E0821 in MIR CFG audit, got {:?}",
-            d_r4_4
-        );
-        assert!(
-            d_r4_4.iter().any(|d| d.code == "E0821" && d.fn_name == "bypass_inout_call"),
-            "R4 #4: `pass_inner(i)` on inout linear param must fail E0821 in MIR CFG audit, got {:?}",
-            d_r4_4
-        );
-    }
-}
+#[path = "cfg_audit_tests.rs"]
+mod tests;

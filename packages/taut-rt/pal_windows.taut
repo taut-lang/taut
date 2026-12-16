@@ -87,7 +87,8 @@ pub fn pal_has_reuseport_lb() Int { 0 }
 @mem.no_heap
 pub fn pal_write_fd(fd Int32, buf Ptr[UInt8], n Int) Int {
     if n <= 0 { return 0 }
-    unsafe { _write(fd, buf, n as UInt32) as Int }
+    let chunk = if n > 0x7FFFFFFF { 0x7FFFFFFF } else { n }
+    unsafe { _write(fd, buf, chunk as UInt32) as Int }
 }
 
 @target(os = "windows")
@@ -101,7 +102,8 @@ pub fn pal_set_env(name Ptr[UInt8], val Ptr[UInt8]) Int {
 @target(os = "windows")
 @mem.no_heap
 pub fn pal_getcwd(buf MutPtr[UInt8], sz Int) MutPtr[UInt8] {
-    unsafe { _getcwd(buf, sz as Int32) }
+    let clamped = if sz < 0 { 0 } else if sz > 0x7FFFFFFF { 0x7FFFFFFF } else { sz }
+    unsafe { _getcwd(buf, clamped as Int32) }
 }
 
 @target(os = "windows")
@@ -188,7 +190,8 @@ pub fn pal_close_fd(fd Int32) Int32 {
 @mem.no_heap
 pub fn pal_read_fd(fd Int32, buf MutPtr[UInt8], n Int) Int {
     if n <= 0 { return 0 }
-    unsafe { _read(fd, buf, n as UInt32) as Int }
+    let chunk = if n > 0x7FFFFFFF { 0x7FFFFFFF } else { n }
+    unsafe { _read(fd, buf, chunk as UInt32) as Int }
 }
 
 @target(os = "windows")
@@ -346,7 +349,7 @@ fn win_ws2_table() Int {
         // WSADATA is 408 bytes on x64/arm64 Windows; allocate 512 bytes once.
         let wd = calloc(64u64 as USize, 8u64 as USize)
         if (wd as Int) == 0 { return 0 }
-        let wsa_rc = (c_call_ptr(p_startup, 0x0202, wd as Int) as Int32) as Int
+        let wsa_rc = (wrapping { c_call_ptr(p_startup, 0x0202, wd as Int) as Int32 }) as Int
         free(wd)
         if wsa_rc != 0 { return 0 }
         let tbl = calloc(20u64 as USize, 8u64 as USize) as Int
@@ -393,7 +396,7 @@ fn win_ws2_fn(slot Int) Int {
 fn win_wsa_last_error() Int {
     let f = win_ws2_fn(12)
     if f == 0 { return 0 }
-    unsafe { (c_call_ptr(f) as Int32) as Int }
+    unsafe { (wrapping { c_call_ptr(f) as Int32 }) as Int }
 }
 
 @target(os = "windows")
@@ -421,7 +424,7 @@ pub fn pal_net_sockaddr_in_init(sa MutPtr[UInt8], port Int, ip0 Int, ip1 Int, ip
 fn win_resolve_ipv4_into(hints MutPtr[UInt8], host Ptr[UInt8], out_ip4 MutPtr[UInt8]) Int {
     let f_pton = win_ws2_fn(13)
     if f_pton != 0 {
-        let ok = unsafe { (c_call_ptr(f_pton, 2, host as Int, out_ip4 as Int) as Int32) as Int }
+        let ok = unsafe { (wrapping { c_call_ptr(f_pton, 2, host as Int, out_ip4 as Int) as Int32 }) as Int }
         if ok == 1 { return 1 }
     }
     let f_gai = win_ws2_fn(14)
@@ -432,7 +435,7 @@ fn win_resolve_ipv4_into(hints MutPtr[UInt8], host Ptr[UInt8], out_ip4 MutPtr[UI
         ptr_write((hints as Int + 4) as MutPtr[Int32], 2i32)
         var res Int = 0
         taut_sched_enter_blocking()
-        let rc = (c_call_ptr(f_gai, host as Int, 0, hints as Int, mut_ptr_of(res) as Int) as Int32) as Int
+        let rc = (wrapping { c_call_ptr(f_gai, host as Int, 0, hints as Int, mut_ptr_of(res) as Int) as Int32 }) as Int
         taut_sched_exit_blocking()
         if rc == 0 && res != 0 {
             // Windows 64-bit ADDRINFOA: ai_addr at offset +32; sin_addr at +4
@@ -490,7 +493,7 @@ pub fn pal_net_set_nodelay(fd Int, on Int) Int {
     if f == 0 { return 0 }
     var val Int32 = if on != 0 { 1i32 } else { 0i32 }
     // IPPROTO_TCP = 6, TCP_NODELAY = 1
-    let rc = unsafe { (c_call_ptr(f, fd, 6, 1, mut_ptr_of(val) as Int, 4) as Int32) as Int }
+    let rc = unsafe { (wrapping { c_call_ptr(f, fd, 6, 1, mut_ptr_of(val) as Int, 4) as Int32 }) as Int }
     if rc == 0 { 1 } else { 0 }
 }
 
@@ -504,7 +507,7 @@ pub fn pal_net_set_nosigpipe(fd Int) {
 pub fn pal_net_bind(fd Int, sa Ptr[UInt8], slen Int) Int {
     let f = win_ws2_fn(1)
     if f == 0 { return -1 }
-    unsafe { (c_call_ptr(f, fd, sa as Int, slen) as Int32) as Int }
+    unsafe { (wrapping { c_call_ptr(f, fd, sa as Int, slen) as Int32 }) as Int }
 }
 
 @target(os = "windows")
@@ -512,7 +515,7 @@ pub fn pal_net_listen(fd Int, backlog Int) Int {
     let f = win_ws2_fn(2)
     if f == 0 { return -1 }
     let bl = if backlog > 1024 { 1024 } else { backlog }
-    unsafe { (c_call_ptr(f, fd, bl) as Int32) as Int }
+    unsafe { (wrapping { c_call_ptr(f, fd, bl) as Int32 }) as Int }
 }
 
 @target(os = "windows")
@@ -538,7 +541,7 @@ pub fn pal_net_connect(fd Int, sa Ptr[UInt8], slen Int) Int {
     if f == 0 { return -1 }
     unsafe {
         taut_sched_enter_blocking()
-        let rc = (c_call_ptr(f, fd, sa as Int, slen) as Int32) as Int
+        let rc = (wrapping { c_call_ptr(f, fd, sa as Int, slen) as Int32 }) as Int
         taut_sched_exit_blocking()
         rc
     }
@@ -550,7 +553,7 @@ fn win_getsockname_port_into(sa MutPtr[UInt8], fd Int) Int {
     if f == 0 { return -1 }
     var slen Int32 = 16i32
     unsafe {
-        let rc = (c_call_ptr(f, fd, sa as Int, mut_ptr_of(slen) as Int) as Int32) as Int
+        let rc = (wrapping { c_call_ptr(f, fd, sa as Int, mut_ptr_of(slen) as Int) as Int32 }) as Int
         if rc < 0 { return -1 }
         let hi = ptr_read(ptr_add(sa as Ptr[UInt8], 2)) as Int
         let lo = ptr_read(ptr_add(sa as Ptr[UInt8], 3)) as Int
@@ -572,7 +575,7 @@ pub fn pal_net_socket_error(fd Int) Int {
     var slen Int32 = 4i32
     unsafe {
         // SOL_SOCKET = 65535, SO_ERROR = 4103
-        let rc = (c_call_ptr(f, fd, 65535, 4103, mut_ptr_of(err) as Int, mut_ptr_of(slen) as Int) as Int32) as Int
+        let rc = (wrapping { c_call_ptr(f, fd, 65535, 4103, mut_ptr_of(err) as Int, mut_ptr_of(slen) as Int) as Int32 }) as Int
         if rc < 0 { return -1 }
     }
     err as Int
@@ -585,7 +588,7 @@ pub fn pal_net_recv(fd Int, buf MutPtr[UInt8], cap Int, out_wb MutPtr[Int]) Int 
     let chunk = if cap > 0x7FFFFFFF { 0x7FFFFFFF } else { cap }
     unsafe {
         taut_sched_enter_blocking()
-        let n = (c_call_ptr(f, fd, buf as Int, chunk, 0) as Int32) as Int
+        let n = (wrapping { c_call_ptr(f, fd, buf as Int, chunk, 0) as Int32 }) as Int
         taut_sched_exit_blocking()
         if n < 0 && win_wsa_last_error() == 10035 {
             ptr_write(out_wb, 1)
@@ -603,7 +606,7 @@ pub fn pal_net_send_all(fd Int, buf Ptr[UInt8], total_n Int, out_wb MutPtr[Int])
     unsafe {
         while rem > 0 {
             let chunk = if rem > 0x7FFFFFFF { 0x7FFFFFFF } else { rem }
-            let n = (c_call_ptr(f, fd, ptr_add(buf, total) as Int, chunk, 0) as Int32) as Int
+            let n = (wrapping { c_call_ptr(f, fd, ptr_add(buf, total) as Int, chunk, 0) as Int32 }) as Int
             if n < 0 {
                 if win_wsa_last_error() == 10035 { ptr_write(out_wb, 1) }
                 return if total > 0 { total } else { -1 }
@@ -621,7 +624,7 @@ pub fn pal_net_sendto(fd Int, buf Ptr[UInt8], n Int, sa Ptr[UInt8], slen Int) In
     let f = win_ws2_fn(7)
     if f == 0 { return -1 }
     let chunk = if n > 0x7FFFFFFF { 0x7FFFFFFF } else { n }
-    unsafe { (c_call_ptr(f, fd, buf as Int, chunk, 0, sa as Int, slen) as Int32) as Int }
+    unsafe { (wrapping { c_call_ptr(f, fd, buf as Int, chunk, 0, sa as Int, slen) as Int32 }) as Int }
 }
 
 @target(os = "windows")
@@ -726,7 +729,7 @@ pub fn pal_net_recvfrom(fd Int, buf MutPtr[UInt8], cap Int, peer_sa MutPtr[UInt8
     var plen Int32 = 16i32
     unsafe {
         taut_sched_enter_blocking()
-        let n = (c_call_ptr(f, fd, buf as Int, chunk, 0, peer_sa as Int, mut_ptr_of(plen) as Int) as Int32) as Int
+        let n = (wrapping { c_call_ptr(f, fd, buf as Int, chunk, 0, peer_sa as Int, mut_ptr_of(plen) as Int) as Int32 }) as Int
         taut_sched_exit_blocking()
         if n < 0 && win_wsa_last_error() == 10035 {
             ptr_write(out_wb, 1)
@@ -742,7 +745,7 @@ pub fn pal_net_getaddrinfo(host Ptr[UInt8], hints Ptr[UInt8], out_res MutPtr[Int
     if f == 0 { return -1 }
     unsafe {
         taut_sched_enter_blocking()
-        let rc = (c_call_ptr(f, host as Int, 0, hints as Int, out_res as Int) as Int32) as Int
+        let rc = (wrapping { c_call_ptr(f, host as Int, 0, hints as Int, out_res as Int) as Int32 }) as Int
         taut_sched_exit_blocking()
         rc
     }
@@ -782,7 +785,7 @@ pub fn pal_net_set_nonblocking(fd Int, nb Int) Int {
     if f == 0 { return 0 }
     var mode UInt32 = if nb != 0 { 1u32 } else { 0u32 }
     // FIONBIO = 0x8004667E
-    let rc = unsafe { (c_call_ptr(f, fd, 0x8004667E, mut_ptr_of(mode) as Int) as Int32) as Int }
+    let rc = unsafe { (wrapping { c_call_ptr(f, fd, 0x8004667E, mut_ptr_of(mode) as Int) as Int32 }) as Int }
     if rc == 0 { 1 } else { 0 }
 }
 
@@ -802,14 +805,16 @@ pub fn pal_net_set_timeout(fd Int, recv_ms Int, send_ms Int) Int {
     var ok = 1
     unsafe {
         if recv_ms >= 0 {
-            var ms UInt32 = recv_ms as UInt32
+            let clamped = if recv_ms > 4294967295 { 4294967295 } else { recv_ms }
+            var ms UInt32 = clamped as UInt32
             // SOL_SOCKET = 65535, SO_RCVTIMEO = 4102 (DWORD milliseconds on Winsock)
-            if (c_call_ptr(f, fd, 65535, 4102, mut_ptr_of(ms) as Int, 4) as Int32) != 0i32 { ok = 0 }
+            if (wrapping { c_call_ptr(f, fd, 65535, 4102, mut_ptr_of(ms) as Int, 4) as Int32 }) != 0i32 { ok = 0 }
         }
         if send_ms >= 0 {
-            var ms UInt32 = send_ms as UInt32
+            let clamped = if send_ms > 4294967295 { 4294967295 } else { send_ms }
+            var ms UInt32 = clamped as UInt32
             // SOL_SOCKET = 65535, SO_SNDTIMEO = 4101
-            if (c_call_ptr(f, fd, 65535, 4101, mut_ptr_of(ms) as Int, 4) as Int32) != 0i32 { ok = 0 }
+            if (wrapping { c_call_ptr(f, fd, 65535, 4101, mut_ptr_of(ms) as Int, 4) as Int32 }) != 0i32 { ok = 0 }
         }
     }
     ok
@@ -832,7 +837,7 @@ fn win_poll_fd_into(pfd MutPtr[UInt8], fd Int, want_write Bool, timeout_ms Int) 
         ptr_write((pfd as Int + 8) as MutPtr[Int16], if want_write { 16i16 } else { 256i16 })
         ptr_write((pfd as Int + 10) as MutPtr[Int16], 0i16)
         taut_sched_enter_blocking()
-        let rc = (c_call_ptr(f, pfd as Int, 1, wait_ms) as Int32) as Int
+        let rc = (wrapping { c_call_ptr(f, pfd as Int, 1, wait_ms) as Int32 }) as Int
         taut_sched_exit_blocking()
         if rc < 0 { return -1 }
         if rc == 0 { return 0 }
@@ -859,7 +864,7 @@ pub fn pal_net_poll_fd(fd Int, want_write Bool, timeout_ms Int) Int {
 pub fn pal_net_inet_pton(af Int, src Ptr[UInt8], dst MutPtr[UInt8]) Int {
     let f = win_ws2_fn(13)
     if f == 0 { return 0 }
-    unsafe { (c_call_ptr(f, af, src as Int, dst as Int) as Int32) as Int }
+    unsafe { (wrapping { c_call_ptr(f, af, src as Int, dst as Int) as Int32 }) as Int }
 }
 
 @target(os = "windows")
@@ -881,7 +886,7 @@ pub fn pal_net_connect_nb(fd Int, sa Ptr[UInt8], slen Int, out_inprog MutPtr[Int
     let f = win_ws2_fn(4)
     if f == 0 { return -1 }
     unsafe {
-        let rc = (c_call_ptr(f, fd, sa as Int, slen) as Int32) as Int
+        let rc = (wrapping { c_call_ptr(f, fd, sa as Int, slen) as Int32 }) as Int
         if rc < 0 {
             let e = win_wsa_last_error()
             // WSAEWOULDBLOCK = 10035, WSAEINPROGRESS = 10036
@@ -974,14 +979,17 @@ pub fn pal_reactor_wait(rfd Int, timeout_ms Int, cap Int) Int {
     }
     let cnt = unsafe { ptr_read((rfd + 24576) as Ptr[Int]) }
     if cnt <= 0 {
-        if timeout_ms > 0 { unsafe { Sleep(timeout_ms as UInt32) } }
+        if timeout_ms > 0 {
+            let clamped = if timeout_ms > 4294967294 { 4294967294 } else { timeout_ms }
+            unsafe { Sleep(clamped as UInt32) }
+        }
         return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
     }
     let f = win_ws2_fn(19)
     if f == 0 {
         return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
     }
-    let r = unsafe { (c_call_ptr(f, rfd, cnt, timeout_ms) as Int32) as Int }
+    let r = unsafe { (wrapping { c_call_ptr(f, rfd, cnt, timeout_ms) as Int32 }) as Int }
     if r <= 0 {
         return unsafe { taut_rc_alloc_raw_abi(4, 0, 1) }
     }
@@ -1232,7 +1240,8 @@ pub fn pal_http_popen_read(cmd Ptr[UInt8]) MutPtr[UInt8] {
 @mem.no_heap
 pub fn pal_http_temp_dir(dst MutPtr[UInt8], cap Int) Int {
     if cap < 4 { return 0 }
-    let n = unsafe { GetTempPathA((cap - 1) as UInt32, dst) as Int }
+    let lim = if cap - 1 > 0x7FFFFFFF { 0x7FFFFFFF } else { cap - 1 }
+    let n = unsafe { GetTempPathA(lim as UInt32, dst) as Int }
     if n > 0 && n < cap {
         var cur = n
         while cur > 1 {
@@ -1269,15 +1278,31 @@ extern "C" fn __p___argv() Ptr[Int]
 @target(os = "windows")
 @mem.no_heap
 pub fn pal_random_bytes(dst MutPtr[UInt8], n Int, out_err MutPtr[Int]) Int {
-    // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 0x2
-    let st = unsafe { BCryptGenRandom(0, dst, n as UInt32, 2u32) }
-    if st == 0i32 {
+    if n <= 0 {
         unsafe { ptr_write(out_err, 0) }
-        1
-    } else {
-        unsafe { ptr_write(out_err, 5) } // EIO
-        0
+        return 1
     }
+    var off = 0
+    var rem = n
+    unsafe {
+        while rem > 0
+            invariant off >= 0 && rem >= 0 && off + rem == n
+            decreases rem
+        {
+            let chunk = if rem > 0x7FFFFFFF { 0x7FFFFFFF } else { rem }
+            // BCRYPT_USE_SYSTEM_PREFERRED_RNG = 0x2
+            let st = BCryptGenRandom(0, ptr_add(dst, off), chunk as UInt32, 2u32)
+            if st != 0i32 {
+                ptr_write(out_err, 5) // EIO
+                return 0
+            }
+            off += chunk
+            rem -= chunk
+        }
+        assert off == n
+        ptr_write(out_err, 0)
+    }
+    1
 }
 
 @target(os = "windows")
