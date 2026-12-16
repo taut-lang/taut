@@ -1308,7 +1308,7 @@ pub(crate) fn collect_refs_item(item: &Item, out: &mut BTreeSet<String>) {
 pub(crate) use crate::db_fn_index::*;
 
 pub use crate::db_disk::{
-    check_program_cached_on_disk, check_program_cached_on_disk_with_opts,
+    bundled_std_meta_dir, check_program_cached_on_disk, check_program_cached_on_disk_with_opts,
     check_program_cached_on_disk_with_warn_opts, check_program_protocols_cached_on_disk,
     check_program_summary_cached_on_disk,
 };

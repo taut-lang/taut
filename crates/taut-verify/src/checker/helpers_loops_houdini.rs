@@ -564,18 +564,15 @@ fn extract_symbolic_expr_paths(
 }
 
 impl CheckerCtx {
-    fn houdini_prove_z3(
+    fn houdini_build_base_query(
         &self,
         smt_int_vars: &BTreeSet<String>,
         extra_vars: &[String],
         premises: &[(Expr, BTreeMap<String, String>)],
-        goal: &Expr,
-    ) -> bool {
-        if !self.expr_smt_encodable(goal) {
-            return false;
-        }
+    ) -> SmtQuery {
         let mut q = self.new_smt_query();
         q.speculative = true;
+        q.need_model = false;
         q.rlimit = 60_000;
         self.declare_query_vars(&mut q, smt_int_vars);
         for ev in extra_vars {
@@ -586,10 +583,48 @@ impl CheckerCtx {
                 let _ = q.add_premise_expr(p, psubst);
             }
         }
-        if q.set_goal_expr(goal, &BTreeMap::new()).is_err() {
-            return false;
+        q
+    }
+
+    fn houdini_prove_z3_batch(
+        &self,
+        smt_int_vars: &BTreeSet<String>,
+        extra_vars: &[String],
+        premises: &[(Expr, BTreeMap<String, String>)],
+        goals: &[Expr],
+        conjunctive: bool,
+    ) -> Vec<bool> {
+        if goals.is_empty() {
+            return Vec::new();
         }
-        matches!(q.solve(), SmtOutcome::Proved)
+        let base_q = self.houdini_build_base_query(smt_int_vars, extra_vars, premises);
+        let mut enc_indices = Vec::with_capacity(goals.len());
+        let mut enc_goals = Vec::with_capacity(goals.len());
+        for (idx, g) in goals.iter().enumerate() {
+            if !self.expr_smt_encodable(g) {
+                continue;
+            }
+            let mut q_enc = base_q.clone();
+            if q_enc.set_goal_expr(g, &BTreeMap::new()).is_ok() {
+                enc_indices.push(idx);
+                enc_goals.push(q_enc.goal);
+            }
+        }
+        let mut proved = vec![false; goals.len()];
+        if enc_goals.is_empty() {
+            return proved;
+        }
+        let outcomes = base_q.solve_goals_batch(
+            &enc_goals,
+            taut_prove::smt::BatchSolveOpts {
+                conjunctive,
+                fetch_model: false,
+            },
+        );
+        for (idx, out) in enc_indices.into_iter().zip(outcomes) {
+            proved[idx] = out == SmtOutcome::Proved;
+        }
+        proved
     }
 
     /// Sound compiler-native Houdini inductive loop-invariant synthesis.
@@ -1015,15 +1050,32 @@ impl CheckerCtx {
             return Vec::new();
         }
 
-        // 3. Base-Case Filter: keep only candidates proved on loop entry (L0 fast path, then Z3).
-        let mut surviving: Vec<Expr> = Vec::new();
-        for c in cands {
-            if pre_env.check_predicate(&c, None) == L0Result::Proved
-                || self.houdini_prove_z3(pre_smt_vars, &[], pre_smt_premises, &c)
-            {
-                surviving.push(c);
+        // 3. Base-Case Filter: keep only candidates proved on loop entry (L0 fast path, then
+        // single batched Z3 `(push)/(pop)` session sharing `pre_smt_premises`).
+        let mut l0_ok = vec![false; cands.len()];
+        let mut z3_cands: Vec<(usize, Expr)> = Vec::new();
+        for (idx, c) in cands.iter().enumerate() {
+            if pre_env.check_predicate(c, None) == L0Result::Proved {
+                l0_ok[idx] = true;
+            } else {
+                z3_cands.push((idx, c.clone()));
             }
         }
+        if !z3_cands.is_empty() {
+            let z3_exprs: Vec<Expr> = z3_cands.iter().map(|(_, c)| c.clone()).collect();
+            let z3_res =
+                self.houdini_prove_z3_batch(pre_smt_vars, &[], pre_smt_premises, &z3_exprs, false);
+            for ((idx, _), ok) in z3_cands.into_iter().zip(z3_res) {
+                if ok {
+                    l0_ok[idx] = true;
+                }
+            }
+        }
+        let mut surviving: Vec<Expr> = cands
+            .into_iter()
+            .enumerate()
+            .filter_map(|(idx, c)| l0_ok[idx].then_some(c))
+            .collect();
         if surviving.is_empty() {
             return Vec::new();
         }
@@ -1042,42 +1094,54 @@ impl CheckerCtx {
             bg_premises.push((cinv.clone(), BTreeMap::new()));
         }
 
-        // 4. Greatest-Fixpoint Weakening (Houdini): drop any candidate not preserved on every path.
-        for _round in 0..MAX_HOUDINI_ROUNDS {
-            let mut next_surviving = Vec::with_capacity(surviving.len());
-            let mut dropped = 0usize;
-            for c in &surviving {
-                let mut all_paths_ok = true;
-                for p in &paths {
-                    let mut step_premises = bg_premises.clone();
-                    for s in &surviving {
-                        step_premises.push((s.clone(), BTreeMap::new()));
-                    }
-                    if cond_pure {
-                        step_premises.push((cond.clone(), BTreeMap::new()));
-                    }
-                    for pc in &p.conds {
-                        step_premises.push((pc.clone(), BTreeMap::new()));
-                    }
-                    let goal_post = subst_expr_map(c, &p.env);
-                    if !self.houdini_prove_z3(
-                        pre_smt_vars,
-                        &p.fresh_vars,
-                        &step_premises,
-                        &goal_post,
-                    ) {
-                        all_paths_ok = false;
-                        break;
-                    }
+        // 4. Greatest-Fixpoint Weakening (Houdini): batch all surviving candidates per symbolic
+        // path in one `(push)/(pop)` Z3 session (conjunctive on fixpoint rounds -> 1 Z3 call!).
+        for round in 0..MAX_HOUDINI_ROUNDS {
+            let mut alive = vec![true; surviving.len()];
+            for p in &paths {
+                let alive_indices: Vec<usize> = alive
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &ok)| ok.then_some(i))
+                    .collect();
+                if alive_indices.is_empty() {
+                    break;
                 }
-                if all_paths_ok {
-                    next_surviving.push(c.clone());
-                } else {
-                    dropped += 1;
+                let mut step_premises = bg_premises.clone();
+                for s in &surviving {
+                    step_premises.push((s.clone(), BTreeMap::new()));
+                }
+                if cond_pure {
+                    step_premises.push((cond.clone(), BTreeMap::new()));
+                }
+                for pc in &p.conds {
+                    step_premises.push((pc.clone(), BTreeMap::new()));
+                }
+                let post_goals: Vec<Expr> = alive_indices
+                    .iter()
+                    .map(|&i| subst_expr_map(&surviving[i], &p.env))
+                    .collect();
+                let use_conj = round > 0 || alive_indices.len() <= 4;
+                let res = self.houdini_prove_z3_batch(
+                    pre_smt_vars,
+                    &p.fresh_vars,
+                    &step_premises,
+                    &post_goals,
+                    use_conj,
+                );
+                for (cand_idx, ok) in alive_indices.into_iter().zip(res) {
+                    if !ok {
+                        alive[cand_idx] = false;
+                    }
                 }
             }
-            surviving = next_surviving;
-            if dropped == 0 {
+            let prev_len = surviving.len();
+            surviving = surviving
+                .into_iter()
+                .enumerate()
+                .filter_map(|(i, c)| alive[i].then_some(c))
+                .collect();
+            if surviving.len() == prev_len {
                 // Mathematical fixpoint reached: `surviving` is 100% Base + Step inductive!
                 return surviving;
             }

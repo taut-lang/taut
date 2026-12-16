@@ -125,6 +125,7 @@ fn infer_target_path_from_args(sub_args: &[String]) -> Option<PathBuf> {
                     | "--export-lean4"
                     | "--receipt-out"
                     | "--emit-meta"
+                    | "--prewarm-std-cache"
                     | "--lcov-out"
                     | "--sarif-out"
                     | "--md-out"

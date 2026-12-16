@@ -680,6 +680,7 @@ impl CheckerCtx {
                 return true;
             }
             let mut q = self.new_smt_query();
+            q.need_model = false;
             self.declare_query_vars(&mut q, smt_int_vars);
             for (pr, s) in smt_premises {
                 let _ = q.add_premise_expr(pr, s);

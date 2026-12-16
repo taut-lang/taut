@@ -65,6 +65,39 @@ impl CheckerCtx {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn build_smt_int_bounds_query(
+        &self,
+        expr: &Expr,
+        lo: i128,
+        hi: i128,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        speculative: bool,
+    ) -> Option<(SmtQuery, String)> {
+        let mut q = self.new_smt_query();
+        q.need_model = false;
+        if speculative {
+            q.speculative = true;
+            q.rlimit = 60_000;
+        }
+        self.declare_query_vars(&mut q, smt_int_vars);
+        self.push_l0_int_bounds(&mut q, env, smt_int_vars);
+        for (p, s) in smt_premises {
+            let _ = q.add_premise_expr(p, s);
+        }
+        let enc = q.encode_expr(expr, &BTreeMap::new()).ok()?;
+        let goal_smt = format!(
+            "(and (>= {} {}) (<= {} {}))",
+            enc,
+            fmt_smt_i128(lo),
+            enc,
+            fmt_smt_i128(hi)
+        );
+        Some((q, goal_smt))
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn smt_proves_int_bounds(
         &self,
         expr: &Expr,
@@ -75,26 +108,12 @@ impl CheckerCtx {
         smt_premises: &[(Expr, BTreeMap<String, String>)],
         speculative: bool,
     ) -> bool {
-        let mut q = self.new_smt_query();
-        if speculative {
-            q.speculative = true;
-            q.rlimit = 60_000;
-        }
-        self.declare_query_vars(&mut q, smt_int_vars);
-        self.push_l0_int_bounds(&mut q, env, smt_int_vars);
-        for (p, s) in smt_premises {
-            let _ = q.add_premise_expr(p, s);
-        }
-        let Ok(enc) = q.encode_expr(expr, &BTreeMap::new()) else {
+        let Some((mut q, goal_smt)) =
+            self.build_smt_int_bounds_query(expr, lo, hi, env, smt_int_vars, smt_premises, speculative)
+        else {
             return false;
         };
-        q.goal = format!(
-            "(and (>= {} {}) (<= {} {}))",
-            enc,
-            fmt_smt_i128(lo),
-            enc,
-            fmt_smt_i128(hi)
-        );
+        q.goal = goal_smt;
         matches!(q.solve(), SmtOutcome::Proved)
     }
 
@@ -169,8 +188,8 @@ impl CheckerCtx {
             return;
         }
         let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
-        if is_checkfree {
-            if self.smt_proves_int_bounds(
+        if is_checkfree
+            && let Some((base_q, goal_smt)) = self.build_smt_int_bounds_query(
                 right,
                 0,
                 bits - 1,
@@ -178,14 +197,17 @@ impl CheckerCtx {
                 smt_int_vars,
                 smt_premises,
                 false,
-            ) {
-                self.record_proved_no_overflow(node_id, ty_dep);
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!("shift count in 0..{} for `{}`", bits, binop_sym(op)),
-                    tier: ProofTier::L1Smt,
-                    span,
-                });
-            }
+            )
+        {
+            let ob = Self::make_pending_l1_no_overflow(
+                node_id,
+                ty_dep,
+                base_q,
+                goal_smt,
+                format!("shift count in 0..{} for `{}`", bits, binop_sym(op)),
+                span,
+            );
+            self.queue_or_solve_l1_safety(ob);
         }
     }
 
@@ -236,28 +258,31 @@ impl CheckerCtx {
         let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
         if is_checkfree {
             let mut q = self.new_smt_query();
+            q.need_model = false;
             self.declare_query_vars(&mut q, smt_int_vars);
             self.push_l0_int_bounds(&mut q, env, smt_int_vars);
             for (p, s) in smt_premises {
                 let _ = q.add_premise_expr(p, s);
             }
-            let proved = match (
+            if let (Ok(le), Ok(re)) = (
                 q.encode_expr(left, &BTreeMap::new()),
                 q.encode_expr(right, &BTreeMap::new()),
             ) {
-                (Ok(le), Ok(re)) => {
-                    q.goal = format!("(or (> {} {}) (not (= {} (- 1))))", le, fmt_smt_i128(ty_min), re);
-                    matches!(q.solve(), SmtOutcome::Proved)
-                }
-                _ => false,
-            };
-            if proved {
-                self.record_proved_no_overflow(node_id, ty_dep);
-                self.acc.proofs.push(ProofRecord {
-                    obligation: "signed division/modulo != MIN / -1".into(),
-                    tier: ProofTier::L1Smt,
+                let goal_smt = format!(
+                    "(or (> {} {}) (not (= {} (- 1))))",
+                    le,
+                    fmt_smt_i128(ty_min),
+                    re
+                );
+                let ob = Self::make_pending_l1_no_overflow(
+                    node_id,
+                    ty_dep,
+                    q,
+                    goal_smt,
+                    "signed division/modulo != MIN / -1".into(),
                     span,
-                });
+                );
+                self.queue_or_solve_l1_safety(ob);
             }
         }
     }
@@ -402,7 +427,7 @@ impl CheckerCtx {
         if !is_checkfree {
             return;
         }
-        if self.smt_proves_int_bounds(
+        if let Some((base_q, goal_smt)) = self.build_smt_int_bounds_query(
             &synth,
             ty_min,
             ty_max,
@@ -411,12 +436,15 @@ impl CheckerCtx {
             smt_premises,
             false,
         ) {
-            self.record_proved_no_overflow(node_id, ty_dep);
-            self.acc.proofs.push(ProofRecord {
-                obligation: format!("overflow-free `{}` within {}-bit bounds", binop_sym(op), bits),
-                tier: ProofTier::L1Smt,
+            let ob = Self::make_pending_l1_no_overflow(
+                node_id,
+                ty_dep,
+                base_q,
+                goal_smt,
+                format!("overflow-free `{}` within {}-bit bounds", binop_sym(op), bits),
                 span,
-            });
+            );
+            self.queue_or_solve_l1_safety(ob);
         }
     }
 

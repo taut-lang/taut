@@ -61,10 +61,11 @@ pub use checker_builtins::{
     is_firewalled_std_intrinsic, std_intrinsic_replacement_hint,
 };
 pub use db::{
-    IncrementalDb, QueryStats, canonical_std_rel_path, check_program_cached_on_disk,
-    check_program_cached_on_disk_with_opts, check_program_cached_on_disk_with_warn_opts,
-    check_program_protocols_cached_on_disk, check_program_summary_cached_on_disk,
-    clear_fn_mem_cache, program_full_hash, program_signature_hash,
+    IncrementalDb, QueryStats, bundled_std_meta_dir, canonical_std_rel_path,
+    check_program_cached_on_disk, check_program_cached_on_disk_with_opts,
+    check_program_cached_on_disk_with_warn_opts, check_program_protocols_cached_on_disk,
+    check_program_summary_cached_on_disk, clear_fn_mem_cache, program_full_hash,
+    program_signature_hash,
 };
 pub use formal_coverage::{
     FORMAL_COVERAGE_FORMAT, FORMAL_COVERAGE_SCHEMA_VERSION, FormalCoverageOptions,
@@ -77,10 +78,11 @@ pub use mir::{MirFnSummary, VerifiedMir};
 pub use pkg_meta::{
     CachedPkgProofEntry, ExportedConstMeta, ExportedEnumMeta, ExportedFieldMeta, ExportedFnMeta,
     ExportedParamMeta, ExportedRecordMeta, ExportedTypeMeta, ExportedVariantMeta,
-    PKG_META_FORMAT_VERSION, PKG_META_MAGIC, PackageMetaSummary, PkgProofSummary, build_pkg_meta,
-    decode_pkg_meta_verified, encode_pkg_meta, load_pkg_meta_by_key, load_pkg_meta_cached,
-    pkg_meta_cache_dir, pkg_meta_cache_path, read_pkg_meta_verified, store_pkg_meta_by_key,
-    store_pkg_meta_cached, write_pkg_meta,
+    PKG_META_FORMAT_VERSION, PKG_META_MAGIC, PackageMetaSummary, PkgProofSummary,
+    STD_META_TARGET_FILE, build_pkg_meta, decode_pkg_meta_verified, encode_pkg_meta,
+    load_pkg_meta_by_key, load_pkg_meta_by_key_readonly, load_pkg_meta_cached, pkg_meta_cache_dir,
+    pkg_meta_cache_path, read_pkg_meta_verified, store_pkg_meta_by_key, store_pkg_meta_cached,
+    write_pkg_meta,
 };
 pub use pkg_meta_plan::{PkgMetaCheckStats, meta_cache_disabled};
 pub use receipt::{

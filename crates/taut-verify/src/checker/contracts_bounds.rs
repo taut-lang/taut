@@ -473,6 +473,118 @@ impl CheckerCtx {
         }
     }
 
+    pub(super) fn try_prove_list_index_l0_or_build_l1(
+        &self,
+        list_expr: &Expr,
+        index: &Expr,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+    ) -> Result<Option<ProofTier>, (SmtQuery, String, Vec<(Expr, BTreeMap<String, String>)>)> {
+        let len_expr = Expr {
+            kind: ExprKind::Call {
+                callee: Box::new(Expr {
+                    kind: ExprKind::Ident("len".into()),
+                    span: index.span,
+                    id: Default::default(),
+                }),
+                args: vec![CallArg {
+                    name: None,
+                    value: list_expr.clone(),
+                }],
+            },
+            span: index.span,
+            id: Default::default(),
+        };
+        let goal = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::And,
+                left: Box::new(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Ge,
+                        left: Box::new(index.clone()),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Int(0),
+                            span: index.span,
+                            id: Default::default(),
+                        }),
+                    },
+                    span: index.span,
+                    id: Default::default(),
+                }),
+                right: Box::new(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Lt,
+                        left: Box::new(index.clone()),
+                        right: Box::new(len_expr),
+                    },
+                    span: index.span,
+                    id: Default::default(),
+                }),
+            },
+            span: index.span,
+            id: Default::default(),
+        };
+        if env.check_predicate(&goal, None) == L0Result::Proved {
+            return Ok(Some(ProofTier::L0Fast));
+        }
+        // Sound BitAnd mask reduction: handle eagerly so `x & m` tries `right`, `left`, and `index`.
+        if matches!(index.kind, ExprKind::Binary { op: BinOp::BitAnd, .. }) {
+            return Ok(self.try_prove_list_index_in_bounds(
+                list_expr,
+                index,
+                env,
+                smt_int_vars,
+                smt_premises,
+            ));
+        }
+        if !self.expr_smt_encodable(index) {
+            return Ok(None);
+        }
+        let mut q = self.new_smt_query();
+        q.speculative = true;
+        q.need_model = false;
+        q.rlimit = 60_000;
+        for v in smt_int_vars {
+            if v != "_"
+                && !self.fn_state.cur_float_sorts.contains_key(v)
+                && !self.fn_state.cur_bool_vars.contains(v)
+            {
+                q.declare_int(v.clone());
+            }
+        }
+        for bv in &self.fn_state.cur_bool_vars {
+            if bv != "_" {
+                q.declare_bool(bv.clone());
+            }
+        }
+        let len_sym = expr_simple_path(list_expr)
+            .map(|lpath| crate::smt::smt_ident(&format!("__len__{}", lpath.replace('.', "__"))));
+        if let Some(ls) = &len_sym {
+            q.declare_int(ls.clone());
+        }
+        let mut quantified_premises: Vec<(Expr, BTreeMap<String, String>)> = Vec::new();
+        for pair in smt_premises {
+            if expr_contains_quantifier(&pair.0) {
+                quantified_premises.push(pair.clone());
+            } else {
+                let _ = q.add_premise_expr(&pair.0, &pair.1);
+            }
+        }
+        if let Some(ls) = &len_sym {
+            let has_len_fact = q.premises.iter().any(|p| p.contains(ls.as_str()));
+            if !has_len_fact {
+                return Ok(None);
+            }
+        }
+        if q.set_goal_expr(&goal, &BTreeMap::new()).is_err() {
+            return Ok(None);
+        }
+        let goal_smt = q.goal.clone();
+        q.clear_raw_goal();
+        Err((q, goal_smt, quantified_premises))
+    }
+
     pub(super) fn try_prove_list_index_in_bounds(
         &self,
         list_expr: &Expr,
@@ -555,6 +667,7 @@ impl CheckerCtx {
         }
         let mut q = self.new_smt_query();
         q.speculative = true;
+        q.need_model = false;
         q.rlimit = 60_000;
         for v in smt_int_vars {
             if v != "_"
@@ -620,16 +733,16 @@ impl CheckerCtx {
     /// Detects statically guaranteed out-of-bounds `List`/`Bytes` indexing (`idx < 0` or
     /// `idx >= len(xs)`) in L0 (e.g. `xs[-1]`, `xs[len(xs)]`), skipping dead/contradictory
     /// branches and keeping unknown dynamic indices runtime-checked unless `@verify.checkfree` is active.
-    pub(super) fn check_list_index_guaranteed_oob(
-        &mut self,
+    pub(super) fn check_list_index_oob_diag(
+        &self,
         list_expr: &Expr,
         lpath: &str,
         index: &Expr,
         cur_fn: &FnDecl,
         env: &L0Env,
-    ) {
+    ) -> Option<Diagnostic> {
         if cur_fn.is_ghost || self.fn_state.in_ghost {
-            return;
+            return None;
         }
         let lk = format!("__len__{}", lpath.replace('.', "__"));
         let len_iv = env.get_int(&lk).interval;
@@ -638,7 +751,7 @@ impl CheckerCtx {
             || idx_iv.min > idx_iv.max
             || env.ints.values().any(|a| a.interval.min > a.interval.max)
         {
-            return;
+            return None;
         }
         let len_expr = Expr {
             kind: ExprKind::Call {
@@ -685,7 +798,7 @@ impl CheckerCtx {
             id: Default::default(),
         };
         if let L0Result::Disproved(reason) = env.check_predicate(&goal, None) {
-            self.acc.diagnostics.push(Diagnostic {
+            return Some(Diagnostic {
                 code: "E0410".into(),
                 message: format!(
                     "list/bytes index out of bounds on `{}` (provably violates `0 <= idx < len({})`)",
@@ -695,6 +808,20 @@ impl CheckerCtx {
                 notes: vec![reason],
                 counterexample: BTreeMap::new(),
             });
+        }
+        None
+    }
+
+    pub(super) fn check_list_index_guaranteed_oob(
+        &mut self,
+        list_expr: &Expr,
+        lpath: &str,
+        index: &Expr,
+        cur_fn: &FnDecl,
+        env: &L0Env,
+    ) {
+        if let Some(diag) = self.check_list_index_oob_diag(list_expr, lpath, index, cur_fn, env) {
+            self.acc.diagnostics.push(diag);
         }
     }
 

@@ -127,6 +127,8 @@ impl PersistentZ3 {
         )
         .map_err(|e| e.to_string())?;
         self.stdin.flush().map_err(|e| e.to_string())?;
+        Z3_PUSH_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Z3_CHECK_SAT_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 
         let mut status_lines = Vec::new();
         let mut line = String::new();

@@ -1,0 +1,647 @@
+//! Incremental Z3 `(push 1)` / `(pop 1)` Context Reuse & Conjunctive Safety-Obligation Batching.
+//!
+//! Soundness invariants:
+//! 1. **Conjunctive batching**: `UNSAT(Γ' ∧ ¬(g_1 ∧ ... ∧ g_k)) ⟺ ∀i. UNSAT(Γ' ∧ ¬g_i)`.
+//!    Combined with monotonicity (`Γ' ⊆ Γ`), a single `unsat` answer proves ALL `k` obligations
+//!    simultaneously in 1 Z3 `(check-sat)` call.
+//! 2. **Binary-split bisection & exact fallback**: Whenever a conjunctive batch returns `sat` or
+//!    `unknown`, the batch is recursively bisected in the same `(push)/(pop)` session to isolate
+//!    the failing goal(s), and any goal requiring full unsliced premises, exact `QF_BV`, tactics,
+//!    or shrunk counterexample models is re-verified via individual `SmtQuery::solve()`.
+//! 3. **Fail-Closed & Proof-Recording Fidelity**: When `is_proof_recording()` (`--emit-proofs` /
+//!    Alethe export) is active, conjunctive merging is bypassed so every individual standalone
+//!    `.smt2` proof certificate is recorded verbatim. Any Z3 error or EOF discards the daemon
+//!    immediately and falls back to fresh per-goal checks.
+
+use super::*;
+
+/// Controls conjunctive batching and counterexample model fetching for [`check_smt_batch`].
+#[derive(Debug, Clone, Copy)]
+pub struct BatchSolveOpts {
+    /// When `true`, attempt `(assert (not (and g_1 ... g_k)))` with binary-split bisection on
+    /// `sat`/`unknown`. Best when most or all goals are expected to be valid (safety obligations,
+    /// contract clauses, Houdini fixpoint round).
+    /// When `false`, evaluate each goal individually inside the shared `(push 1)/(pop 1)` session
+    /// (1 `(reset)` total, zero bisection overhead when many goals are expected to fail).
+    pub conjunctive: bool,
+    /// When `true`, any `Counterexample` outcome is returned with a full shrunk model (falling
+    /// back to individual `SmtQuery::solve()`). When `false`, callers only distinguish `Proved`
+    /// vs non-`Proved` and skip `(get-model)` + shrinking.
+    pub fetch_model: bool,
+}
+
+impl Default for BatchSolveOpts {
+    fn default() -> Self {
+        Self {
+            conjunctive: true,
+            fetch_model: false,
+        }
+    }
+}
+
+/// Incremental Z3 session backed by a checked-out `PersistentZ3` daemon.
+/// Loads a shared preamble ONCE (`(reset)` + decls + premises), then evaluates arbitrarily many
+/// goals via balanced `(push 1)` / `(pop 1)` frames without re-parsing declarations or axioms.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Z3BatchSession {
+    checkout: Z3Checkout,
+    preamble: String,
+    poisoned: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Z3BatchSession {
+    /// Checks out a persistent Z3 daemon from `Z3_POOL` and loads `preamble` once.
+    pub fn new(preamble: String) -> Result<Self, String> {
+        let mut checkout = Z3Checkout::checkout()?;
+        if let Err(err) = checkout.load_context(&preamble) {
+            let was_pooled = checkout.from_pool;
+            checkout.discard();
+            if was_pooled {
+                let mut fresh = Z3Checkout::spawn_fresh()?;
+                if let Err(err2) = fresh.load_context(&preamble) {
+                    fresh.discard();
+                    return Err(err2);
+                }
+                return Ok(Self {
+                    checkout: fresh,
+                    preamble,
+                    poisoned: false,
+                });
+            }
+            return Err(err);
+        }
+        Ok(Self {
+            checkout,
+            preamble,
+            poisoned: false,
+        })
+    }
+
+    /// Appends incremental declarations or assertions at stack depth 0 without resetting Z3.
+    pub fn assert_incremental(&mut self, stmts: &str) -> Result<(), String> {
+        if self.poisoned {
+            return Err("z3 batch session poisoned".into());
+        }
+        match self.checkout.assert_incremental(stmts) {
+            Ok(()) => {
+                self.preamble.push_str(stmts);
+                if !stmts.ends_with('\n') {
+                    self.preamble.push('\n');
+                }
+                Ok(())
+            }
+            Err(e) => {
+                self.poisoned = true;
+                self.checkout.discard();
+                Err(e)
+            }
+        }
+    }
+
+    /// Checks `(assert (not <goal_smt>))` inside `(push 1) ... (pop 1)`.
+    pub fn check_goal(
+        &mut self,
+        goal_smt: &str,
+        vars: &BTreeMap<String, SmtSort>,
+        fetch_model: bool,
+        shrink: bool,
+    ) -> Result<SmtOutcome, String> {
+        if self.poisoned {
+            return Err("z3 batch session poisoned".into());
+        }
+        match self
+            .checkout
+            .check_scoped_goal(&self.preamble, goal_smt, vars, fetch_model, shrink)
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(e) => {
+                self.poisoned = true;
+                self.checkout.discard();
+                Err(e)
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub struct Z3BatchSession;
+
+#[cfg(target_arch = "wasm32")]
+impl Z3BatchSession {
+    pub fn new(_preamble: String) -> Result<Self, String> {
+        Err("L1 SMT solver (z3) is unavailable in browser WASM (Fail-Closed)".into())
+    }
+
+    pub fn assert_incremental(&mut self, _stmts: &str) -> Result<(), String> {
+        Err("L1 SMT solver (z3) is unavailable in browser WASM (Fail-Closed)".into())
+    }
+
+    pub fn check_goal(
+        &mut self,
+        _goal_smt: &str,
+        _vars: &BTreeMap<String, SmtSort>,
+        _fetch_model: bool,
+        _shrink: bool,
+    ) -> Result<SmtOutcome, String> {
+        Err("L1 SMT solver (z3) is unavailable in browser WASM (Fail-Closed)".into())
+    }
+}
+
+fn solve_individual_goal(base: &SmtQuery, goal_smt: &str, fetch_model: bool) -> SmtOutcome {
+    let mut q = base.clone();
+    q.goal = goal_smt.to_string();
+    q.raw_goal = None;
+    q.need_model = fetch_model;
+    q.solve()
+}
+
+fn goal_is_special_theory(goal: &str) -> bool {
+    goal.contains("int2bv")
+        || goal.contains("fp.")
+        || goal.contains("(fp ")
+        || goal.contains("to_fp")
+        || goal.contains("abs_f")
+}
+
+fn goal_vc_hash(preamble: &str, goal: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(preamble.as_bytes());
+    hasher.update(b"(assert (not ");
+    hasher.update(goal.as_bytes());
+    hasher.update(b"))\n(check-sat)\n");
+    format!("{:x}", hasher.finalize())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct ConjCtx<'a> {
+    goals: &'a [String],
+    hashes: &'a [String],
+    vars: &'a BTreeMap<String, SmtSort>,
+    accept_sat_directly: bool,
+    results: &'a mut [Option<SmtOutcome>],
+    needs_fallback: &'a mut Vec<usize>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn solve_conj_slice(
+    session: &mut Z3BatchSession,
+    ctx: &mut ConjCtx<'_>,
+    slice: &[usize],
+) -> bool {
+    if slice.is_empty() {
+        return true;
+    }
+    if slice.len() == 1 {
+        let g_idx = slice[0];
+        match session.check_goal(&ctx.goals[g_idx], ctx.vars, false, false) {
+            Ok(SmtOutcome::Proved) => {
+                ctx.results[g_idx] = Some(SmtOutcome::Proved);
+                insert_vc_cache(ctx.hashes[g_idx].clone(), SmtOutcome::Proved);
+                return true;
+            }
+            Ok(SmtOutcome::Counterexample(_)) if ctx.accept_sat_directly => {
+                let ce = SmtOutcome::Counterexample(BTreeMap::new());
+                ctx.results[g_idx] = Some(ce.clone());
+                insert_vc_cache(format!("nm:{}", ctx.hashes[g_idx]), ce);
+                return true;
+            }
+            Ok(_) => {
+                ctx.needs_fallback.push(g_idx);
+                return true;
+            }
+            Err(_) => {
+                ctx.needs_fallback.push(g_idx);
+                return false;
+            }
+        }
+    }
+
+    let mut conj = String::with_capacity(slice.len() * 24 + 8);
+    conj.push_str("(and");
+    for &g_idx in slice {
+        conj.push(' ');
+        conj.push_str(&ctx.goals[g_idx]);
+    }
+    conj.push(')');
+
+    match session.check_goal(&conj, ctx.vars, false, false) {
+        Ok(SmtOutcome::Proved) => {
+            Z3_BATCH_CONJ_PROVED.fetch_add(slice.len(), std::sync::atomic::Ordering::Relaxed);
+            for &g_idx in slice {
+                ctx.results[g_idx] = Some(SmtOutcome::Proved);
+                insert_vc_cache(ctx.hashes[g_idx].clone(), SmtOutcome::Proved);
+            }
+            true
+        }
+        Ok(SmtOutcome::Counterexample(_)) | Ok(SmtOutcome::Unknown(_)) => {
+            let mid = slice.len() / 2;
+            if !solve_conj_slice(session, ctx, &slice[..mid]) {
+                ctx.needs_fallback.extend_from_slice(&slice[mid..]);
+                return false;
+            }
+            solve_conj_slice(session, ctx, &slice[mid..])
+        }
+        Err(_) => {
+            ctx.needs_fallback.extend_from_slice(slice);
+            false
+        }
+    }
+}
+
+/// Evaluates multiple independent `goals` against a shared `base` query using a single incremental
+/// Z3 `(push 1)` / `(pop 1)` session and (optionally) conjunctive batching with binary-split
+/// bisection.
+///
+/// Always returns a `Vec<SmtOutcome>` of length `goals.len()` matching `goals` in order.
+pub fn check_smt_batch(
+    base: &SmtQuery,
+    goals: &[String],
+    opts: BatchSolveOpts,
+) -> Vec<SmtOutcome> {
+    if goals.is_empty() {
+        return Vec::new();
+    }
+    // Preserve exact individual standalone `.smt2` certificates during proof recording / Alethe export.
+    if goals.len() == 1 || is_proof_recording() || cfg!(target_arch = "wasm32") {
+        return goals
+            .iter()
+            .map(|g| solve_individual_goal(base, g, opts.fetch_model))
+            .collect();
+    }
+
+    let mut fast_indices = Vec::with_capacity(goals.len());
+    let mut special_indices = Vec::new();
+    for (i, g) in goals.iter().enumerate() {
+        if goal_is_special_theory(g) {
+            special_indices.push(i);
+        } else {
+            fast_indices.push(i);
+        }
+    }
+
+    if fast_indices.len() < 2 {
+        return goals
+            .iter()
+            .map(|g| solve_individual_goal(base, g, opts.fetch_model))
+            .collect();
+    }
+
+    let uses_fp = base.uses_ieee_fp();
+    let fp_syms = if uses_fp {
+        base.collect_fp_symbols()
+    } else {
+        BTreeSet::new()
+    };
+
+    // If `base.premises` contains `int2bv`, partition `fast_indices` so linear goals whose own COI
+    // never touches `int2bv` discharge in a pure `QF_LIA` batch without being dragged into `ALL`
+    // by sibling bitwise goals (e.g. Houdini `i < blocks` vs `v0..v3` in SipHash)!
+    let mut bv_speculative_indices: Vec<usize> = Vec::new();
+    if base.premises.iter().any(|p| p.contains("int2bv")) {
+        let mut linear_indices = Vec::with_capacity(fast_indices.len());
+        for i in fast_indices {
+            let g_coi = slice::cone_of_influence_premises_for_goals(
+                base,
+                &[goals[i].as_str()],
+                uses_fp,
+                &fp_syms,
+            );
+            if g_coi.iter().any(|p| p.contains("int2bv")) {
+                if base.speculative {
+                    bv_speculative_indices.push(i);
+                } else {
+                    special_indices.push(i);
+                }
+            } else {
+                linear_indices.push(i);
+            }
+        }
+        fast_indices = linear_indices;
+    }
+
+    let mut results: Vec<Option<SmtOutcome>> = vec![None; goals.len()];
+    for group in [&fast_indices, &bv_speculative_indices] {
+        if group.is_empty() {
+            continue;
+        }
+        if group.len() == 1 {
+            special_indices.push(group[0]);
+            continue;
+        }
+        run_sliced_batch_group(
+            base,
+            goals,
+            group,
+            opts,
+            uses_fp,
+            &fp_syms,
+            &mut results,
+            &mut special_indices,
+        );
+    }
+
+    for g_idx in special_indices {
+        if results[g_idx].is_none() {
+            results[g_idx] = Some(solve_individual_goal(base, &goals[g_idx], opts.fetch_model));
+        }
+    }
+
+    results
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|| SmtOutcome::Unknown("batch slot unfilled (Fail-Closed)".into())))
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sliced_batch_group(
+    base: &SmtQuery,
+    goals: &[String],
+    group_indices: &[usize],
+    opts: BatchSolveOpts,
+    uses_fp: bool,
+    fp_syms: &BTreeSet<String>,
+    results: &mut [Option<SmtOutcome>],
+    special_indices: &mut Vec<usize>,
+) {
+    let group_goal_strs: Vec<&str> = group_indices.iter().map(|&i| goals[i].as_str()).collect();
+
+    // Union Cone-of-Influence slicing over this homogeneous group: strictly sound subset `Γ' ⊆ Γ`.
+    let mut sliced_premises = if base.premises.len() >= 2 {
+        slice::cone_of_influence_premises_for_goals(base, &group_goal_strs, uses_fp, fp_syms)
+    } else {
+        base.premises.clone()
+    };
+
+    // If all batched goals are quantifier-free, drop quantified premises from the fast batch
+    // session (strictly sound by monotonicity); any goal needing quantifiers falls back cleanly.
+    let all_qf = group_goal_strs
+        .iter()
+        .all(|g| !g.contains("(forall ") && !g.contains("(exists "));
+    if all_qf {
+        sliced_premises.retain(|p| !p.contains("(forall ") && !p.contains("(exists "));
+    }
+
+    let sliced_has_int2bv = sliced_premises.iter().any(|p| p.contains("int2bv"));
+    if sliced_has_int2bv && !base.speculative {
+        special_indices.extend_from_slice(group_indices);
+        return;
+    }
+
+    let dropped_any_premise = sliced_premises.len() < base.premises.len();
+    let mut sliced_base = base.clone();
+    sliced_base.premises = sliced_premises;
+    sliced_base.allow_concrete_probe = false;
+    sliced_base.need_model = false;
+    sliced_base.raw_goal = None;
+
+    // Apply Stage-1 Auto-Opaque summary abstraction across the union of batched goals when available.
+    if sliced_base.auto_opaque_fns.is_empty() {
+        let mut union_goal = String::new();
+        for g in &group_goal_strs {
+            union_goal.push_str(g);
+            union_goal.push(' ');
+        }
+        sliced_base.goal = union_goal;
+        let (summary_opaque, _) = sliced_base.collect_auto_opaque_candidates();
+        if !summary_opaque.is_empty() {
+            sliced_base.auto_opaque_fns = summary_opaque;
+        }
+    }
+    let abstracted = !sliced_base.auto_opaque_fns.is_empty();
+
+    let Ok(preamble) = sliced_base.render_smtlib_preamble_for_goals(&group_goal_strs) else {
+        special_indices.extend_from_slice(group_indices);
+        return;
+    };
+
+    let mut hashes: Vec<String> = vec![String::new(); goals.len()];
+    let mut todo: Vec<usize> = Vec::with_capacity(group_indices.len());
+    let accept_sat_directly =
+        !opts.fetch_model && !abstracted && (!dropped_any_premise || (base.speculative && !uses_fp));
+    let accept_unknown_directly =
+        base.speculative && !opts.fetch_model && !abstracted && !uses_fp;
+
+    // 1. Check VC cache for each goal before touching Z3.
+    {
+        let guard = cache().lock().unwrap();
+        for &g_idx in group_indices {
+            let h = goal_vc_hash(&preamble, &goals[g_idx]);
+            let nm_h = (!opts.fetch_model).then(|| format!("nm:{}", h));
+            let hit = guard
+                .get(&h)
+                .cloned()
+                .or_else(|| nm_h.as_ref().and_then(|k| guard.get(k).cloned()));
+            hashes[g_idx] = h;
+            match hit {
+                Some(SmtOutcome::Proved) => {
+                    results[g_idx] = Some(SmtOutcome::Proved);
+                }
+                Some(SmtOutcome::Counterexample(m)) if accept_sat_directly => {
+                    results[g_idx] = Some(SmtOutcome::Counterexample(m));
+                }
+                _ => {
+                    todo.push(g_idx);
+                }
+            }
+        }
+    }
+
+    let mut needs_fallback: Vec<usize> = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    if todo.len() == 1 {
+        needs_fallback.push(todo[0]);
+    } else if todo.len() >= 2 {
+        match Z3BatchSession::new(preamble) {
+            Ok(mut session) => {
+                if opts.conjunctive {
+                    let mut ctx = ConjCtx {
+                        goals,
+                        hashes: &hashes,
+                        vars: &sliced_base.vars,
+                        accept_sat_directly,
+                        results,
+                        needs_fallback: &mut needs_fallback,
+                    };
+                    solve_conj_slice(&mut session, &mut ctx, &todo);
+                } else {
+                    for (pos, &g_idx) in todo.iter().enumerate() {
+                        match session.check_goal(&goals[g_idx], &sliced_base.vars, false, false) {
+                            Ok(SmtOutcome::Proved) => {
+                                results[g_idx] = Some(SmtOutcome::Proved);
+                                insert_vc_cache(hashes[g_idx].clone(), SmtOutcome::Proved);
+                            }
+                            Ok(SmtOutcome::Counterexample(_)) if accept_sat_directly => {
+                                let ce = SmtOutcome::Counterexample(BTreeMap::new());
+                                results[g_idx] = Some(ce.clone());
+                                insert_vc_cache(format!("nm:{}", hashes[g_idx]), ce);
+                            }
+                            Ok(SmtOutcome::Unknown(msg)) if accept_unknown_directly => {
+                                results[g_idx] = Some(SmtOutcome::Unknown(msg));
+                            }
+                            Ok(_) => {
+                                needs_fallback.push(g_idx);
+                            }
+                            Err(_) => {
+                                needs_fallback.extend_from_slice(&todo[pos..]);
+                                break;
+                            }
+                        }
+                    }
+                }
+                // Drop `session` BEFORE fallback calls so the healthy daemon returns to `Z3_POOL`.
+                drop(session);
+            }
+            Err(_) => {
+                needs_fallback.extend(todo);
+            }
+        }
+    }
+
+    special_indices.extend(needs_fallback);
+}
+
+impl SmtQuery {
+    /// Evaluates multiple independent SMT-LIB2 `goals` sharing `self`'s declarations and premises
+    /// via [`check_smt_batch`].
+    pub fn solve_goals_batch(
+        &self,
+        goals: &[String],
+        opts: BatchSolveOpts,
+    ) -> Vec<SmtOutcome> {
+        check_smt_batch(self, goals, opts)
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conjunctive_batch_proves_eight_goals_in_one_reset_and_one_check_sat() {
+        let mut base = SmtQuery::new(BTreeMap::new());
+        base.declare_int("x_batch_all_ok");
+        base.declare_int("n_batch_all_ok");
+        base.premises.push("(>= x_batch_all_ok 0)".into());
+        base.premises.push("(< x_batch_all_ok n_batch_all_ok)".into());
+        base.premises.push("(<= n_batch_all_ok 10000)".into());
+        let goals: Vec<String> = (1..=8)
+            .map(|k| format!("(and (>= (+ x_batch_all_ok {}) {}) (< (+ x_batch_all_ok {}) (+ n_batch_all_ok {})))", k, k, k, k))
+            .collect();
+
+        let (r0, c0, p0, b0) = z3_query_stats();
+        let outcomes = base.solve_goals_batch(
+            &goals,
+            BatchSolveOpts {
+                conjunctive: true,
+                fetch_model: false,
+            },
+        );
+        let (r1, c1, p1, b1) = z3_query_stats();
+
+        assert_eq!(outcomes.len(), 8);
+        assert!(outcomes.iter().all(|o| *o == SmtOutcome::Proved));
+        assert!(
+            r1 - r0 <= 1,
+            "expected <= 1 Z3 reset for 8 conjunctive goals, got {}",
+            r1 - r0
+        );
+        assert!(
+            c1 - c0 <= 1 && p1 - p0 <= 1,
+            "expected <= 1 check-sat & push for 8 valid conjunctive goals, got checks={} pushes={}",
+            c1 - c0,
+            p1 - p0
+        );
+        // Either solved fresh in 1 conjunctive check (+8) or hit warm VC cache (+0).
+        assert!((b1 - b0) == 8 || (c1 - c0) == 0);
+    }
+
+    #[test]
+    fn conjunctive_batch_bisects_mixed_valid_and_invalid_goals_soundly() {
+        let mut base = SmtQuery::new(BTreeMap::new());
+        base.declare_int("x_mix_bisect");
+        base.declare_int("n_mix_bisect");
+        base.premises.push("(>= x_mix_bisect 0)".into());
+        base.premises.push("(< x_mix_bisect n_mix_bisect)".into());
+        let goals = vec![
+            "(>= x_mix_bisect 0)".to_string(),
+            "(< x_mix_bisect n_mix_bisect)".to_string(),
+            "(>= (+ x_mix_bisect 1) 1)".to_string(),
+            "(> x_mix_bisect 50)".to_string(), // INVALID!
+            "(> n_mix_bisect 0)".to_string(),
+            "(>= (+ n_mix_bisect 2) 3)".to_string(),
+        ];
+
+        let outcomes = base.solve_goals_batch(
+            &goals,
+            BatchSolveOpts {
+                conjunctive: true,
+                fetch_model: true,
+            },
+        );
+        assert_eq!(outcomes[0], SmtOutcome::Proved);
+        assert_eq!(outcomes[1], SmtOutcome::Proved);
+        assert_eq!(outcomes[2], SmtOutcome::Proved);
+        assert!(
+            matches!(&outcomes[3], SmtOutcome::Counterexample(m) if !m.is_empty()),
+            "failing goal must return concrete counterexample model, got {:?}",
+            outcomes[3]
+        );
+        assert_eq!(outcomes[4], SmtOutcome::Proved);
+        assert_eq!(outcomes[5], SmtOutcome::Proved);
+    }
+
+    #[test]
+    fn proof_recording_mode_bypasses_conjunctive_merge_and_emits_individual_certs() {
+        let mut base = SmtQuery::new(BTreeMap::new());
+        base.declare_int("x_rec_cert");
+        base.premises.push("(>= x_rec_cert 10)".into());
+        let goals = vec![
+            "(>= x_rec_cert 1)".to_string(),
+            "(>= x_rec_cert 2)".to_string(),
+            "(>= x_rec_cert 3)".to_string(),
+        ];
+
+        begin_proof_recording();
+        let outcomes = base.solve_goals_batch(
+            &goals,
+            BatchSolveOpts {
+                conjunctive: true,
+                fetch_model: false,
+            },
+        );
+        let certs = end_proof_recording();
+
+        assert!(outcomes.iter().all(|o| *o == SmtOutcome::Proved));
+        assert_eq!(
+            certs.len(),
+            3,
+            "proof recording must emit 1 standalone certificate per proved obligation"
+        );
+        assert!(certs.iter().all(|c| c.smtlib2.contains("(set-logic QF_LIA)")));
+    }
+
+    #[test]
+    fn batch_never_turns_unknown_into_proved_and_handles_contradictory_sliced_premises() {
+        // Disconnected contradictory premises `y == 1 && y == 2` must still prove `x > 999`
+        // when `speculative == false` (COI retries full unsliced premises on SAT)!
+        let mut base = SmtQuery::new(BTreeMap::new());
+        base.declare_int("x_vac_batch");
+        base.declare_int("y_vac_batch");
+        base.premises.push("(= y_vac_batch 1)".into());
+        base.premises.push("(= y_vac_batch 2)".into());
+        let goals = vec![
+            "(> x_vac_batch 999)".to_string(),
+            "(< x_vac_batch (- 999))".to_string(),
+        ];
+        let outcomes = base.solve_goals_batch(
+            &goals,
+            BatchSolveOpts {
+                conjunctive: true,
+                fetch_model: true,
+            },
+        );
+        assert_eq!(outcomes[0], SmtOutcome::Proved);
+        assert_eq!(outcomes[1], SmtOutcome::Proved);
+    }
+}

@@ -29,6 +29,7 @@ fn cmd_check_with_artifact_tracker(
     let mut emit_repro_test: Option<PathBuf> = None;
     let mut receipt_out: Option<PathBuf> = None;
     let mut emit_meta: Option<PathBuf> = None;
+    let mut prewarm_std_cache: Option<PathBuf> = None;
     let mut target_spec: Option<String> = None;
     let mut formal_coverage = false;
     let mut formal_coverage_format = "summary".to_string();
@@ -85,6 +86,10 @@ fn cmd_check_with_artifact_tracker(
             }
             "--emit-meta" if i + 1 < args.len() => {
                 emit_meta = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
+            "--prewarm-std-cache" if i + 1 < args.len() => {
+                prewarm_std_cache = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
             }
             "--format" if i + 1 < args.len() => {
@@ -172,6 +177,9 @@ fn cmd_check_with_artifact_tracker(
             }
         }
     }
+    if let Some(out_dir) = prewarm_std_cache {
+        return cmd_prewarm_std_cache(&out_dir, target_spec.as_deref());
+    }
     if workspace_mode {
         let start = Path::new(files.first().copied().unwrap_or("."));
         let members = match taut_pkg::resolve_workspace_member_dirs(start) {
@@ -242,7 +250,7 @@ fn cmd_check_with_artifact_tracker(
             cur_args.extend(args.iter().cloned());
             return cmd_check_with_artifact_tracker(&cur_args, seen_artifacts);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--trust-report] [--trust-report-json <out.json>] [--spec-mutate] [--autoharness] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--trust-report] [--trust-report-json <out.json>] [--spec-mutate] [--autoharness] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--prewarm-std-cache <out_dir>] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
 
@@ -690,11 +698,18 @@ fn cmd_check_with_artifact_tracker(
         } else {
             (report.meta_stats.user_pkg_hits, report.meta_stats.user_pkg_total)
         };
-        if mt > 0 {
+        let mut s = if mt > 0 {
             format!(", meta={}/{} pkgs", mh, mt)
         } else {
             String::new()
+        };
+        if !target_is_std && report.meta_stats.std_pkg_hits > 0 {
+            s.push_str(&format!(
+                ", std_meta={}/{} pkgs",
+                report.meta_stats.std_pkg_hits, report.meta_stats.std_pkg_total
+            ));
         }
+        s
     } else {
         String::new()
     };
@@ -1809,6 +1824,199 @@ pub(crate) fn cmd_audit_completeness(args: &[String]) -> ExitCode {
     } else if write_doc.is_none() && check_doc.is_none() {
         print!("{}", taut_verify::completeness::render_completeness_terminal(&report));
     }
+    ExitCode::SUCCESS
+}
+
+/// Verifies every `std/` package for the active target in an isolated scratch cache and exports
+/// their deterministic SHA-256-sealed `.tautmeta` files + `std_meta_target.txt` to `out_dir`
+/// for read-only bundling (`share/taut/std_meta` / `TAUT_STD_META_DIR`).
+fn cmd_prewarm_std_cache(out_dir: &Path, target_spec: Option<&str>) -> ExitCode {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let Some(std_root) = taut_pkg::discover_std_root(&cwd) else {
+        eprintln!(
+            "error: could not locate Taut `std/` directory (set `TAUT_STD_DIR` or run from a Taut workspace)"
+        );
+        return ExitCode::from(1);
+    };
+
+    if let Some(ts) = target_spec {
+        taut_syntax::set_active_target_cfg(Some(taut_syntax::TargetCfg::from_target_str(ts)));
+    }
+    let active_target_fp = taut_syntax::active_target_cfg().fingerprint();
+
+    let saved_env: Vec<(&'static str, Option<String>)> = [
+        "TAUT_CACHE_DIR",
+        "TAUT_NO_CACHE",
+        "TAUT_NO_DISK_CACHE",
+        "TAUT_NO_META_CACHE",
+        "TAUT_STD_META_DIR",
+    ]
+    .into_iter()
+    .map(|k| (k, std::env::var(k).ok()))
+    .collect();
+
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_cache = std::env::temp_dir().join(format!(
+        "taut_prewarm_std_cache_{}_{}",
+        std::process::id(),
+        nanos
+    ));
+    if let Err(e) = fs::create_dir_all(&tmp_cache) {
+        eprintln!("error: failed to create scratch cache dir `{}`: {}", tmp_cache.display(), e);
+        if target_spec.is_some() {
+            taut_syntax::set_active_target_cfg(None);
+        }
+        return ExitCode::from(1);
+    }
+
+    unsafe {
+        std::env::set_var("TAUT_CACHE_DIR", &tmp_cache);
+        std::env::remove_var("TAUT_NO_CACHE");
+        std::env::remove_var("TAUT_NO_DISK_CACHE");
+        std::env::remove_var("TAUT_NO_META_CACHE");
+        std::env::remove_var("TAUT_STD_META_DIR");
+    }
+
+    let restore_env = || {
+        for (k, v) in &saved_env {
+            unsafe {
+                match v {
+                    Some(val) => std::env::set_var(k, val),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+        if target_spec.is_some() {
+            taut_syntax::set_active_target_cfg(None);
+        }
+        let _ = fs::remove_dir_all(&tmp_cache);
+    };
+
+    let targets = super::pkg::collect_std_warmup_targets(&std_root);
+    if targets.is_empty() {
+        eprintln!("error: no `std/` packages found under `{}`", std_root.display());
+        restore_env();
+        return ExitCode::from(1);
+    }
+
+    let t_start = std::time::Instant::now();
+    let probe_path = tmp_cache.join("_taut_prewarm_std_probe.taut");
+    let mut failures: Vec<(String, String)> = Vec::new();
+    let mut checked = 0usize;
+
+    for (mod_path, is_dir) in &targets {
+        let src = format!(
+            "import {}\npub pure fn _taut_prewarm_std_probe() Int {{ 0 }}\n",
+            mod_path
+        );
+        let mut overlays = BTreeMap::new();
+        overlays.insert(probe_path.clone(), src);
+        let prog = match taut_pkg::load_package_with_overlays(
+            &probe_path,
+            taut_pkg::LoadMode::Production,
+            &BTreeMap::new(),
+            &overlays,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                if *is_dir {
+                    failures.push((mod_path.clone(), format!("load error: {}", e)));
+                }
+                continue;
+            }
+        };
+        let mut cfg = taut_verify::CheckConfig::for_cli_with_meta(true, true);
+        cfg.warn_redundant_checks = true;
+        let rep = taut_verify::check_program_with_config(&prog, cfg);
+        if rep.ok {
+            checked += 1;
+        } else if *is_dir {
+            let first = rep
+                .diagnostics
+                .first()
+                .map(|d| format!("[{}] {}", d.code, d.message))
+                .unwrap_or_else(|| "verification failed".into());
+            failures.push((mod_path.clone(), first));
+        }
+    }
+
+    if !failures.is_empty() {
+        for (m, err) in &failures {
+            eprintln!("error: prewarm failed for `{}`: {}", m, err);
+        }
+        restore_env();
+        return ExitCode::from(1);
+    }
+
+    if let Err(e) = fs::create_dir_all(out_dir) {
+        eprintln!("error: failed to create output dir `{}`: {}", out_dir.display(), e);
+        restore_env();
+        return ExitCode::from(1);
+    }
+    if let Ok(rd) = fs::read_dir(out_dir) {
+        for ent in rd.flatten() {
+            let p = ent.path();
+            if p.extension().is_some_and(|e| e == "tautmeta") {
+                let _ = fs::remove_file(&p);
+            }
+        }
+    }
+
+    let meta_src_dir = tmp_cache.join(format!("pkg_meta_v{}", taut_verify::PKG_META_FORMAT_VERSION));
+    let mut copied = 0usize;
+    let mut total_bytes = 0u64;
+    if let Ok(rd) = fs::read_dir(&meta_src_dir) {
+        let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+        paths.sort();
+        for src_path in paths {
+            if src_path.extension().is_none_or(|e| e != "tautmeta") {
+                continue;
+            }
+            let Ok(meta) = taut_verify::read_pkg_meta_verified(&src_path) else {
+                continue;
+            };
+            if meta.package_name != "std" && !meta.package_name.starts_with("std.") {
+                continue;
+            }
+            let Some(fname) = src_path.file_name() else {
+                continue;
+            };
+            let dst = out_dir.join(fname);
+            match fs::copy(&src_path, &dst) {
+                Ok(n) => {
+                    copied += 1;
+                    total_bytes += n;
+                }
+                Err(e) => {
+                    eprintln!("error: failed to write `{}`: {}", dst.display(), e);
+                    restore_env();
+                    return ExitCode::from(1);
+                }
+            }
+        }
+    }
+
+    let target_file = out_dir.join(taut_verify::STD_META_TARGET_FILE);
+    if let Err(e) = fs::write(&target_file, format!("{}\n", active_target_fp)) {
+        eprintln!("error: failed to write `{}`: {}", target_file.display(), e);
+        restore_env();
+        return ExitCode::from(1);
+    }
+
+    let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    restore_env();
+    println!(
+        "Prewarmed {} std/ .tautmeta package(s) ({} modules, {:.1} KB, target={}) -> {} ({:.1}ms)",
+        copied,
+        checked,
+        (total_bytes as f64) / 1024.0,
+        active_target_fp,
+        out_dir.display(),
+        elapsed_ms
+    );
     ExitCode::SUCCESS
 }
 

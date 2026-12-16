@@ -550,6 +550,10 @@ impl CheckerCtx {
         let m_decl_key = (mdecl.span.file_id, mdecl.span.start, mdecl.span.end);
         let is_layer3_method = super::purity_ghost::is_erased_layer3_proof_fn(mdecl)
             || self.defs.erased_layer3_proof_spans.contains(&m_decl_key);
+        let mdecl_nc = non_callable_idents_from_params(&mdecl.params);
+        let caller_nc = non_callable_idents_from_type_map(var_types);
+        let req_ctx = format!("precondition `requires` of `{}`", label);
+        let mut req_items: Vec<(Expr, String, Span)> = Vec::with_capacity(mdecl.requires.len());
         for req in &mdecl.requires {
             if is_layer3_method && Self::has_unsafe_peano_quantifier(req) {
                 self.acc.diagnostics.push(Diagnostic {
@@ -571,26 +575,22 @@ impl CheckerCtx {
             } else {
                 req.clone()
             };
-            let mdecl_nc = non_callable_idents_from_params(&mdecl.params);
-            let caller_nc = non_callable_idents_from_type_map(var_types);
             let instantiated = substitute_expr_idents_with_non_callable_env(
                 &norm_req,
                 &req_arg_map,
                 &mdecl_nc,
                 &caller_nc,
             );
-            self.check_predicate_obligation(
-                &instantiated,
-                None,
-                env,
-                smt_int_vars,
-                smt_premises,
-                &format!("precondition `requires` of `{}`", label),
-                "E0440",
-                "E0441",
-                span,
-            );
+            req_items.push((instantiated, req_ctx.clone(), span));
         }
+        self.check_predicate_obligations_batched(
+            &req_items,
+            env,
+            smt_int_vars,
+            smt_premises,
+            "E0440",
+            "E0441",
+        );
         let mut inout_param_names = BTreeSet::new();
         if has_self && mdecl.params[0].is_inout {
             inout_param_names.insert("self".to_string());

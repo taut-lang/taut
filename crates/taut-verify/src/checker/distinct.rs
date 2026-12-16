@@ -1060,27 +1060,46 @@ impl CheckerCtx {
                     tier: ProofTier::L0Fast,
                     span: index.span,
                 });
-            } else if let Some(tier) = self.try_prove_list_index_in_bounds(
-                target,
-                index,
-                env,
-                smt_int_vars,
-                smt_premises,
-            ) {
-                self.record_proved_safe_index(expr.id);
-                if let Some(op) = self.acc.hir.index_ops.get_mut(&expr.id)
-                    && let IndexTargetKind::Span { proved_safe, .. } = &mut op.kind
-                {
-                    *proved_safe = true;
+            } else {
+                let ob_text = format!(
+                    "span index `{}[...]` proved in bounds `0 <= idx < {}.len` (bounds-check elided)",
+                    lpath, lpath
+                );
+                match self.try_prove_list_index_l0_or_build_l1(
+                    target,
+                    index,
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                ) {
+                    Ok(Some(tier)) => {
+                        self.record_proved_safe_index(expr.id);
+                        if let Some(op) = self.acc.hir.index_ops.get_mut(&expr.id)
+                            && let IndexTargetKind::Span { proved_safe, .. } = &mut op.kind
+                        {
+                            *proved_safe = true;
+                        }
+                        self.acc.proofs.push(ProofRecord {
+                            obligation: ob_text,
+                            tier,
+                            span: index.span,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err((base_q, goal_smt, q_prems)) => {
+                        let ob = Self::make_pending_l1_safe_index(
+                            expr.id,
+                            true,
+                            None,
+                            base_q,
+                            goal_smt,
+                            q_prems,
+                            ob_text,
+                            index.span,
+                        );
+                        self.queue_or_solve_l1_safety(ob);
+                    }
                 }
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!(
-                        "span index `{}[...]` proved in bounds `0 <= idx < {}.len` (bounds-check elided)",
-                        lpath, lpath
-                    ),
-                    tier,
-                    span: index.span,
-                });
             }
         }
     }

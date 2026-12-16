@@ -278,6 +278,9 @@ pub(super) struct FnCheckState {
     /// Checker-resolved RHS `TypeExpr` for `Stmt::LetRecord` (keyed by valid `value.id`), so
     /// `mir_linear` inspects concrete instantiated generic args (e.g. `Box[Token]`).
     pub(super) cur_let_record_rhs_tys: HashMap<NodeId, TypeExpr>,
+    /// Deferred per-function L1 safety obligations (bounds-check elision & `@verify.checkfree`
+    /// overflow/shift/div checks) discharged conjunctively before Step 6.
+    pub(super) pending_l1_safety: Vec<super::smt_batch::PendingL1SafetyObligation>,
 }
 
 impl FnCheckState {
@@ -315,6 +318,7 @@ impl FnCheckState {
         self.cur_distinct_raw_origins.clear();
         self.cur_unproved_narrow_casts.clear();
         self.cur_let_record_rhs_tys.clear();
+        self.pending_l1_safety.clear();
     }
 }
 

@@ -1044,18 +1044,20 @@ impl CheckerCtx {
         }
         let mut subst = BTreeMap::new();
         subst.insert("self".into(), "__src".into());
-        if q.set_goal_expr(&pred, &subst).is_ok() && q.solve() == SmtOutcome::Proved {
-            return CastVerdict::Infallible;
-        }
-        // 3. L1 Z3 disjointness: `P_src(__src) => !P_dst(__src)`
         let neg_pred = Expr {
             kind: ExprKind::Unary {
                 op: UnOp::Not,
-                expr: Box::new(pred),
+                expr: Box::new(pred.clone()),
             },
             span: Span::default(),
-         id: Default::default() };
-        if q.set_goal_expr(&neg_pred, &subst).is_ok() && q.solve() == SmtOutcome::Proved {
+            id: Default::default(),
+        };
+        let (infallible, disjoint) =
+            self.eval_cast_subsumption_smt_pair(&mut q, &pred, &neg_pred, &subst, true);
+        if infallible {
+            return CastVerdict::Infallible;
+        }
+        if disjoint {
             return CastVerdict::Disjoint(format!(
                 "Z3 proved `{}` and `{}` have empty intersection",
                 sn, dn
@@ -1354,17 +1356,25 @@ impl CheckerCtx {
         }
         let mut subst = BTreeMap::new();
         subst.insert("self".into(), "__cast_v".into());
-        if q.set_goal_expr(&pred, &subst).is_ok() && q.solve() == SmtOutcome::Proved {
-            return CastVerdict::Infallible;
-        }
         let neg_pred = Expr {
             kind: ExprKind::Unary {
                 op: UnOp::Not,
-                expr: Box::new(pred),
+                expr: Box::new(pred.clone()),
             },
             span: inner.span,
-         id: Default::default() };
-        if has_explicit_refinement && q.set_goal_expr(&neg_pred, &subst).is_ok() && q.solve() == SmtOutcome::Proved {
+            id: Default::default(),
+        };
+        let (infallible, disjoint) = self.eval_cast_subsumption_smt_pair(
+            &mut q,
+            &pred,
+            &neg_pred,
+            &subst,
+            has_explicit_refinement,
+        );
+        if infallible {
+            return CastVerdict::Infallible;
+        }
+        if disjoint {
             return CastVerdict::Disjoint(format!(
                 "Z3 proved value can never satisfy `{}` under current constraints",
                 dst_ty.display_name()

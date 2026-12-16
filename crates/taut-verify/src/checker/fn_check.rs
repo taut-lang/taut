@@ -1184,6 +1184,11 @@ impl CheckerCtx {
                 );
             }
         }
+        // Flush all deferred per-function L1 safety obligations (bounds-check elision &
+        // `@verify.checkfree` overflow/shift/div checks) via conjunctive `(push)/(pop)` batching
+        // before pure-summary inference (`diag_start` check) and Step 6 (`@verify.checkfree`).
+        self.flush_pending_l1_safety_batch();
+
         // I4 + E1: Interprocedural Pure Return Summary Inference — automatically infer
         // `[lo, hi]` intervals, exact affine equalities, relational bounds (min/max/abs/clamp/div/mod/early-return),
         // and List/Text/Bytes/Span length summaries for unannotated pure / private pure helpers

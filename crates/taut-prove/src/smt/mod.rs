@@ -701,6 +701,11 @@ pub struct SmtQuery {
     /// When `true` (default), allows the zero-Z3 concrete counterexample probe on complete queries.
     /// Automatically disabled on premise-dropping fast-path clones (COI / QF).
     pub allow_concrete_probe: bool,
+    /// When `true` (default), requests `(get-model)` + counterexample shrinking when Z3 returns
+    /// `sat`. Callers that only inspect `== SmtOutcome::Proved` (and discard counterexample models)
+    /// should set `need_model = false` to avoid `(get-model)` and up to 24 incremental shrinking
+    /// probes per `sat` outcome.
+    pub need_model: bool,
     /// Set to `true` whenever any premise in `add_premise_expr` failed to encode and was dropped.
     /// Guarantees the concrete counterexample probe NEVER fires on incomplete premise sets.
     pub dropped_premise: bool,
@@ -813,6 +818,7 @@ impl SmtQuery {
             rlimit: 500_000,
             speculative: false,
             allow_concrete_probe: true,
+            need_model: true,
             dropped_premise: false,
         }
     }
@@ -903,6 +909,10 @@ impl SmtQuery {
         self.adt_vars.insert(name.into(), enum_name.into());
     }
 
+    pub fn clear_raw_goal(&mut self) {
+        self.raw_goal = None;
+    }
+
     pub fn set_elem_int_kind(&mut self, name: impl Into<String>, kind: taut_syntax::ScalarKind) {
         self.elem_int_kinds.insert(name.into(), kind);
     }
@@ -924,18 +934,23 @@ impl SmtQuery {
 
 mod adt;
 mod auto_opaque;
+mod batch;
 mod bv;
 mod encode;
 mod probe;
 mod query;
 mod real_abs;
 mod shrink;
+mod slice;
 mod vacuity;
 mod z3_driver;
 
 pub use adt::*;
 pub use auto_opaque::auto_summary_stats;
+pub use batch::{BatchSolveOpts, Z3BatchSession, check_smt_batch};
 pub use encode::*;
 pub use real_abs::try_prove_bounded_ieee_real_abstraction;
-pub use z3_driver::{run_z3_oneshot, shutdown_z3_pool, solve_raw_smtlib, z3_pool_stats};
+pub use z3_driver::{
+    run_z3_oneshot, shutdown_z3_pool, solve_raw_smtlib, z3_pool_stats, z3_query_stats,
+};
 use z3_driver::*;

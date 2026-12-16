@@ -1642,19 +1642,35 @@ impl CheckerCtx {
                             span: index.span,
                         });
                     } else if expr_simple_path(target).is_some() {
-                        if let Some(tier) = self.try_prove_list_index_in_bounds(
+                        match self.try_prove_list_index_l0_or_build_l1(
                             target,
                             index,
                             env,
                             smt_int_vars,
                             smt_premises,
                         ) {
-                            self.record_proved_safe_index(expr.id);
-                            self.acc.proofs.push(ProofRecord {
-                                obligation: format!("array index in bounds 0..{} (elided)", len),
-                                tier,
-                                span: index.span,
-                            });
+                            Ok(Some(tier)) => {
+                                self.record_proved_safe_index(expr.id);
+                                self.acc.proofs.push(ProofRecord {
+                                    obligation: format!("array index in bounds 0..{} (elided)", len),
+                                    tier,
+                                    span: index.span,
+                                });
+                            }
+                            Ok(None) => {}
+                            Err((base_q, goal_smt, q_prems)) => {
+                                let ob = Self::make_pending_l1_safe_index(
+                                    expr.id,
+                                    false,
+                                    None,
+                                    base_q,
+                                    goal_smt,
+                                    q_prems,
+                                    format!("array index in bounds 0..{} (elided)", len),
+                                    index.span,
+                                );
+                                self.queue_or_solve_l1_safety(ob);
+                            }
                         }
                     }
                 } else if matches!(&target.kind, ExprKind::ByteStr(_))
@@ -1670,34 +1686,59 @@ impl CheckerCtx {
                     );
                 } else if matches!(&tty, TypeExpr::Named { name, .. } if name == "List" || name == "Bytes") {
                     if let Some(lpath) = expr_simple_path(target) {
-                        if let Some(tier) = self.try_prove_list_index_in_bounds(
+                        let ob_text = format!(
+                            "list index `{}[...]` proved in bounds `0 <= idx < len({})` (bounds-check elided)",
+                            lpath, lpath
+                        );
+                        match self.try_prove_list_index_l0_or_build_l1(
                             target,
                             index,
                             env,
                             smt_int_vars,
                             smt_premises,
                         ) {
-                            self.record_proved_safe_index(expr.id);
-                            let ob = format!(
-                                "list index `{}[...]` proved in bounds `0 <= idx < len({})` (bounds-check elided)",
-                                lpath, lpath
-                            );
-                            if let Some(rule) = self.try_audit_list_bounds_farkas(&lpath, index, env) {
-                                self.record_farkas_audit(ob.clone(), rule);
+                            Ok(Some(tier)) => {
+                                self.record_proved_safe_index(expr.id);
+                                if let Some(rule) =
+                                    self.try_audit_list_bounds_farkas(&lpath, index, env)
+                                {
+                                    self.record_farkas_audit(ob_text.clone(), rule);
+                                }
+                                self.acc.proofs.push(ProofRecord {
+                                    obligation: ob_text,
+                                    tier,
+                                    span: index.span,
+                                });
                             }
-                            self.acc.proofs.push(ProofRecord {
-                                obligation: ob,
-                                tier,
-                                span: index.span,
-                            });
-                        } else {
-                            self.check_list_index_guaranteed_oob(
-                                target,
-                                &lpath,
-                                index,
-                                cur_fn,
-                                env,
-                            );
+                            Ok(None) => {
+                                self.check_list_index_guaranteed_oob(
+                                    target,
+                                    &lpath,
+                                    index,
+                                    cur_fn,
+                                    env,
+                                );
+                            }
+                            Err((base_q, goal_smt, q_prems)) => {
+                                let oob_diag = self.check_list_index_oob_diag(
+                                    target,
+                                    &lpath,
+                                    index,
+                                    cur_fn,
+                                    env,
+                                );
+                                let ob = Self::make_pending_l1_safe_index(
+                                    expr.id,
+                                    false,
+                                    oob_diag,
+                                    base_q,
+                                    goal_smt,
+                                    q_prems,
+                                    ob_text,
+                                    index.span,
+                                );
+                                self.queue_or_solve_l1_safety(ob);
+                            }
                         }
                     }
                 }

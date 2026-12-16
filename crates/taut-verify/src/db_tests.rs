@@ -291,7 +291,10 @@ pub pure fn beta(n Int where self >= 1 && self <= 32) Int {
         let h2: std::collections::BTreeSet<String> = c2.iter().map(|c| c.sha256.clone()).collect();
         let beta_certs_v1: Vec<&crate::smt::ExportedProofCert> = c1
             .iter()
-            .filter(|c| c.smtlib2.contains("(declare-const s Int)"))
+            .filter(|c| {
+                c.smtlib2.contains("(declare-const s Int)")
+                    || c.smtlib2.contains("(declare-const n Int)")
+            })
             .collect();
         assert!(
             !beta_certs_v1.is_empty(),
