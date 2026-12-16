@@ -689,15 +689,12 @@ impl JitProgram {
                 .iter()
                 .map(|vt| (vt.sym_name.as_str(), vt.fn_names.as_slice()))
                 .collect();
-            let dyn_method_names: BTreeSet<String> = prepared
-                .dyn_interfaces
-                .values()
-                .flat_map(|di| di.methods.iter().map(|dm| dm.name.clone()))
-                .collect();
+            let dyn_interface_names: BTreeSet<String> =
+                prepared.dyn_interfaces.keys().cloned().collect();
             let reach = prune::compute_reachable_jit_fns(
                 &prepared_ssa_mir,
                 &vtable_by_sym,
-                &dyn_method_names,
+                &dyn_interface_names,
                 &prepared.c_callbacks,
                 roots,
             );

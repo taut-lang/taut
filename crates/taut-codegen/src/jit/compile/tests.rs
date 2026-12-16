@@ -833,4 +833,52 @@ pub fn main() Int {
         assert_eq!(st.live_objects, 0, "DEF-194 JIT leaked objects: {:?}", st);
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
+
+    #[test]
+    fn r1_p1_jit_shared_epilogue_drops_addr_taken_rc_local_zero_leaks() {
+        let _guard = crate::jit::tests::PERCEUS_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let src = r#"
+pub record Boxed {
+    pub tag Int,
+    pub msg Text,
+}
+
+fn exercise(early Bool) Int {
+    var b = Boxed { tag = 10, msg = "first" ++ "_heap" }
+    let p = unsafe { Ptr.of(b) }
+    let p_ok = if !p.is_null() { 1 } else { 0 }
+    b = Boxed { tag = 20, msg = "second" ++ "_heap" }
+    if early {
+        return b.tag + p_ok
+    }
+    b = Boxed { tag = 30, msg = "third" ++ "_heap" }
+    b.tag + p_ok
+}
+
+pub fn main() Int {
+    exercise(true) + exercise(false)
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse addr-taken RC test");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "R1 P1 addr-taken RC verify failed: {:?}", rep.diagnostics);
+
+        taut_rt::perceus::reset_stats();
+        let jit = crate::JitProgram::compile_with_hir(
+            &prog,
+            Some(&rep.mir.infallible_casts),
+            rep.verified_hir(),
+        )
+        .expect("R1 P1 addr-taken RC JIT compile");
+        let res = jit.call_0("main").expect("R1 P1 addr-taken RC JIT exec");
+        assert_eq!(res, 21 + 31, "addr-taken RC result mismatch");
+        let st = taut_rt::perceus::snapshot_stats();
+        assert_eq!(
+            st.live_objects, 0,
+            "R1 P1 addr-taken RC local leaked or double-freed in shared epilogue: {:?}",
+            st
+        );
+    }
 }

@@ -1510,3 +1510,98 @@ pub fn bad_cast_maybe_neg(dp Int) UInt64 {
             bad_rep.diagnostics
         );
     }
+
+    #[test]
+    fn r1_p1_def191_shadowed_nominal_param_and_enum_variant_receiver_soundness() {
+        // 1. Caller variable `x: TypeA` MUST NOT hijack callee `callee_b(x: TypeB)` contract `x.val()`.
+        let ok_and_bad = r#"
+import std.verify
+
+pub type TypeA = Int
+pub type TypeB = Int
+
+impl TypeA {
+    pub pure fn val(self) Int { 1 }
+}
+
+impl TypeB {
+    pub pure fn val(self) Int { 2 }
+}
+
+@verify.opaque
+pub pure fn callee_b(x TypeB) Int
+    ensures result == x.val()
+{
+    2
+}
+
+pub pure fn ok_caller(x TypeA, y TypeB) Int
+    ensures result == 2
+{
+    callee_b(y)
+}
+
+pub pure fn bad_caller(x TypeA, y TypeB) Int
+    ensures result == 1
+{
+    callee_b(y)
+}
+"#;
+        let rep = check_program(&parse(ok_and_bad).expect("parse shadowed nominal param"));
+        assert!(!rep.ok, "R1 P1: `bad_caller` (`ensures result == 1`) MUST fail closed");
+        assert!(
+            rep.diagnostics
+                .iter()
+                .all(|d| d.message.contains("bad_caller") || d.span.line >= 28),
+            "R1 P1: only `bad_caller` should fail, got: {:?}",
+            rep.diagnostics
+        );
+
+        // 2. Qualified enum value `State.Ready.code()` MUST dispatch to `State.code(State.Ready)`
+        //    (== 10), NEVER stripping `State.` to an unrelated static `Ready.code()` (== 99).
+        let enum_src = r#"
+pub enum State {
+    Ready,
+    Busy,
+}
+
+pub type Ready = Int
+
+impl Ready {
+    pub pure fn code() Int { 99 }
+}
+
+impl State {
+    pub pure fn code(self) Int {
+        match self {
+            State.Ready => 10
+            State.Busy => 20
+        }
+    }
+}
+
+pub pure fn ok_enum_method() Int
+    ensures result == 10
+{
+    State.Ready.code()
+}
+
+pub pure fn bad_enum_method() Int
+    ensures result == 99
+{
+    State.Ready.code()
+}
+"#;
+        let erep = check_program(&parse(enum_src).expect("parse State.Ready.code()"));
+        assert!(
+            !erep.ok,
+            "R1 P1: `bad_enum_method` (`State.Ready.code() == 99`) MUST fail closed"
+        );
+        assert!(
+            erep.diagnostics
+                .iter()
+                .all(|d| d.message.contains("bad_enum_method") || d.span.line >= 28),
+            "R1 P1: only `bad_enum_method` should fail, got: {:?}",
+            erep.diagnostics
+        );
+    }

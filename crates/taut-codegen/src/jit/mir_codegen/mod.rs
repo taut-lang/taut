@@ -372,7 +372,9 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                 self.builder.switch_to_block(loop_done);
             }
         }
-        // Defensive fallback for any exit slot not backed by `exit_slot_frame`.
+        // Defensive fallback for any exit slot not backed by `exit_slot_frame`
+        // (e.g., address-taken RC locals stored in `addr_slots`): delegate to
+        // `emit_drop_slot_now` so we load & zero the authoritative slot backing.
         let extra_slots: Vec<String> = self
             .rc
             .exit_drop_slots
@@ -381,11 +383,7 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             .cloned()
             .collect();
         for sname in extra_slots {
-            if let Some(&var) = self.local_vars.get(&sname).or_else(|| self.spilled_vars.get(&sname)) {
-                let cur = self.builder.use_var(var);
-                self.builder.def_var(var, zero);
-                self.call_1_void(self.env.rt.rc_dec, cur);
-            }
+            self.emit_drop_slot_now(&sname);
         }
         if self.no_cow_active {
             self.call_0_void(self.env.rt.no_cow_exit);

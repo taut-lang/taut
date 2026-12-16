@@ -552,17 +552,37 @@ impl SmtQuery {
         }
 
         let mut param_adt_vars: BTreeMap<String, String> = BTreeMap::new();
+        let mut callee_sorts: BTreeMap<String, SmtSort> = BTreeMap::new();
+        let mut callee_type_names: BTreeMap<String, Option<String>> = BTreeMap::new();
         for p in &f.params {
+            if let Ok(sr) = type_to_smt_sort_enum_with_aliases(&p.ty, &self.type_aliases) {
+                callee_sorts.insert(p.name.clone(), sr);
+            }
+            let p_ty_name = call_canon::named_type_head(&p.ty).or_else(|| {
+                self.adt_registry
+                    .adt_name_for_type(&p.ty, &self.type_aliases)
+            });
+            callee_type_names.insert(p.name.clone(), p_ty_name);
             if let Some(ename) = self.adt_registry.adt_name_for_type(&p.ty, &self.type_aliases) {
                 param_adt_vars.insert(p.name.clone(), ename);
             }
         }
         let mut ens_adt_vars = param_adt_vars.clone();
-        if let Some(rt) = f.ret_ty.as_ref()
-            && let Some(ename) = self.adt_registry.adt_name_for_type(rt, &self.type_aliases)
-        {
-            ens_adt_vars.insert("result".into(), ename.clone());
-            ens_adt_vars.insert(call_term.clone(), ename);
+        let mut ens_sorts = callee_sorts.clone();
+        let mut ens_type_names = callee_type_names.clone();
+        if let Some(rt) = f.ret_ty.as_ref() {
+            if let Ok(sr) = type_to_smt_sort_enum_with_aliases(rt, &self.type_aliases) {
+                ens_sorts.insert("result".into(), sr);
+                ens_sorts.insert(call_term.clone(), sr);
+            }
+            let rt_name = call_canon::named_type_head(rt)
+                .or_else(|| self.adt_registry.adt_name_for_type(rt, &self.type_aliases));
+            ens_type_names.insert("result".into(), rt_name.clone());
+            ens_type_names.insert(call_term.clone(), rt_name);
+            if let Some(ename) = self.adt_registry.adt_name_for_type(rt, &self.type_aliases) {
+                ens_adt_vars.insert("result".into(), ename.clone());
+                ens_adt_vars.insert(call_term.clone(), ename);
+            }
         }
 
         let param_bound_vars: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
@@ -574,15 +594,20 @@ impl SmtQuery {
                 with_active_int_var_kinds(&fn_int_kinds, || {
                     with_active_elem_int_kinds(&fn_elem_kinds, || {
                         for (pname, pred) in &param_refinements {
-                            if expr_mentions_fn_or_old(pred, &f.name)
-                                || self.find_undefined_callee(pred).is_some()
+                            let mut psub = BTreeMap::new();
+                            psub.insert("self".into(), pname.clone());
+                            let canon = self.canonicalize_expr_calls_scoped(
+                                pred,
+                                &psub,
+                                &callee_sorts,
+                                &callee_type_names,
+                            );
+                            if expr_mentions_fn_or_old(&canon, &f.name)
+                                || self.find_undefined_callee(&canon).is_some()
                             {
                                 all_reqs_ok = false;
                                 return;
                             }
-                            let mut psub = BTreeMap::new();
-                            psub.insert("self".into(), pname.clone());
-                            let canon = self.canonicalize_expr_calls_with_subst(pred, &psub);
                             if !self.expr_uses_only_scope_vars(&canon, &scope_vars, &psub, emitted_fns) {
                                 all_reqs_ok = false;
                                 return;
@@ -605,13 +630,18 @@ impl SmtQuery {
                         }
                         let empty_subst = BTreeMap::new();
                         for req in &f.requires {
-                            if expr_mentions_fn_or_old(req, &f.name)
-                                || self.find_undefined_callee(req).is_some()
+                            let canon = self.canonicalize_expr_calls_scoped(
+                                req,
+                                &empty_subst,
+                                &callee_sorts,
+                                &callee_type_names,
+                            );
+                            if expr_mentions_fn_or_old(&canon, &f.name)
+                                || self.find_undefined_callee(&canon).is_some()
                             {
                                 all_reqs_ok = false;
                                 return;
                             }
-                            let canon = self.canonicalize_expr_calls_with_subst(req, &empty_subst);
                             if !self.expr_uses_only_scope_vars(&canon, &scope_vars, &empty_subst, emitted_fns) {
                                 all_reqs_ok = false;
                                 return;
@@ -655,12 +685,17 @@ impl SmtQuery {
                 with_active_int_var_kinds(&ens_int_kinds, || {
                     with_active_elem_int_kinds(&fn_elem_kinds, || {
                         for ens in &f.ensures {
-                            if expr_mentions_fn_or_old(ens, &f.name)
-                                || self.find_undefined_callee(ens).is_some()
+                            let canon = self.canonicalize_expr_calls_scoped(
+                                ens,
+                                &ens_subst,
+                                &ens_sorts,
+                                &ens_type_names,
+                            );
+                            if expr_mentions_fn_or_old(&canon, &f.name)
+                                || self.find_undefined_callee(&canon).is_some()
                             {
                                 continue;
                             }
-                            let canon = self.canonicalize_expr_calls_with_subst(ens, &ens_subst);
                             if !self.expr_uses_only_scope_vars(&canon, &scope_vars, &ens_subst, emitted_fns) {
                                 continue;
                             }

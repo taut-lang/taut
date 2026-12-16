@@ -651,9 +651,16 @@ impl CheckerCtx {
                 }
                 if let ExprKind::Field { target, field } = &callee.kind {
                     if let Some(tpath) = expr_simple_path(target) {
-                        let short = tpath.rsplit('.').next().unwrap_or(tpath.as_str());
+                        let short_ok = tpath.rsplit_once('.').is_some_and(|(prefix, short)| {
+                            !self.smt.adt_registry.enums.contains_key(prefix)
+                                && self.smt.adt_registry.lookup_qualified(prefix, short).is_none()
+                                && !prefix
+                                    .split('.')
+                                    .any(|seg| seg.starts_with(|c: char| c.is_ascii_uppercase()))
+                                && self.smt.smt_pure_methods.contains_key(&(short.to_string(), field.clone()))
+                        });
                         if (self.smt.smt_pure_methods.contains_key(&(tpath.clone(), field.clone()))
-                            || self.smt.smt_pure_methods.contains_key(&(short.to_string(), field.clone())))
+                            || short_ok)
                             && args.iter().all(|a| self.expr_smt_encodable(&a.value))
                         {
                             return true;

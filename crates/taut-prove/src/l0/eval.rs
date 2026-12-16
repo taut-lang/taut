@@ -48,7 +48,35 @@ impl L0Env {
     pub(super) fn extract_type_target_name(target: &Expr) -> Option<&str> {
         match &target.kind {
             ExprKind::Ident(n) => Some(n.as_str()),
-            ExprKind::Field { field, .. } => Some(field.as_str()),
+            ExprKind::Field {
+                target: inner,
+                field,
+            } => {
+                // Only lowercase module-qualified paths (`mod.Type` / `a.b.Type`) refer to a type;
+                // uppercase prefixes (`State.Ready`) are enum variants / associated values.
+                let mut cur = inner.as_ref();
+                loop {
+                    match &cur.kind {
+                        ExprKind::Ident(seg) => {
+                            if seg.starts_with(|c: char| c.is_ascii_uppercase()) {
+                                return None;
+                            }
+                            break;
+                        }
+                        ExprKind::Field {
+                            target: t,
+                            field: seg,
+                        } => {
+                            if seg.starts_with(|c: char| c.is_ascii_uppercase()) {
+                                return None;
+                            }
+                            cur = t.as_ref();
+                        }
+                        _ => return None,
+                    }
+                }
+                Some(field.as_str())
+            }
             ExprKind::GenericInst { expr: inner, .. } => Self::extract_type_target_name(inner),
             _ => None,
         }

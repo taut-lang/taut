@@ -81,12 +81,28 @@ impl SmtQuery {
                 })
                 .collect();
             let fn_bound_vars: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+            let mut fn_scoped_sorts: BTreeMap<String, SmtSort> = BTreeMap::new();
+            let mut fn_scoped_tys: BTreeMap<String, Option<String>> = BTreeMap::new();
+            for p in &f.params {
+                if let Ok(sr) = type_to_smt_sort_enum_with_aliases(&p.ty, &self.type_aliases) {
+                    fn_scoped_sorts.insert(p.name.clone(), sr);
+                }
+                let tn = call_canon::named_type_head(&p.ty)
+                    .or_else(|| self.adt_registry.adt_name_for_type(&p.ty, &self.type_aliases));
+                fn_scoped_tys.insert(p.name.clone(), tn);
+            }
+            let canon_body = self.canonicalize_block_calls_scoped(
+                &f.body,
+                &empty_subst,
+                &fn_scoped_sorts,
+                &fn_scoped_tys,
+            );
             let body_smt = with_active_adt_vars(&fn_adt_vars, || {
                 with_active_bound_vars(&fn_bound_vars, || {
                     with_active_int_var_kinds(&fn_int_kinds, || {
                         with_active_elem_int_kinds(&fn_elem_kinds, || {
                             encode_block_with_float_env_and_aliases(
-                                &f.body, &empty_subst, &param_vars, &ffns, &fps, &self.type_aliases, default_fp,
+                                &canon_body, &empty_subst, &param_vars, &ffns, &fps, &self.type_aliases, default_fp,
                             )
                         })
                     })
@@ -504,11 +520,12 @@ impl SmtQuery {
             .and_then(|e| self.find_undefined_callee(e))
     }
 
-    pub(super) fn guess_expr_smt_sort(
+    pub(super) fn guess_expr_smt_sort_with_scope(
         &self,
         expr: &Expr,
         subst: &BTreeMap<String, String>,
         local_sorts: &BTreeMap<String, SmtSort>,
+        inherit_outer_vars: bool,
     ) -> Option<SmtSort> {
         match &expr.kind {
             ExprKind::Int(_) => Some(SmtSort::Int),
@@ -519,11 +536,13 @@ impl SmtQuery {
                     return Some(*s);
                 }
                 let mapped = subst.get(v).unwrap_or(v);
-                local_sorts
-                    .get(mapped)
-                    .or_else(|| self.vars.get(mapped))
-                    .or_else(|| self.vars.get(v))
-                    .copied()
+                if let Some(s) = local_sorts.get(mapped) {
+                    return Some(*s);
+                }
+                if inherit_outer_vars {
+                    return self.vars.get(mapped).or_else(|| self.vars.get(v)).copied();
+                }
+                None
             }
             ExprKind::Field { target, field } => {
                 if let Some((key, _)) = resolve_smt_field_path(
@@ -536,7 +555,10 @@ impl SmtQuery {
                      id: Default::default() },
                     subst,
                 ) {
-                    if let Some(s) = local_sorts.get(&key).or_else(|| self.vars.get(&key)) {
+                    if let Some(s) = local_sorts
+                        .get(&key)
+                        .or_else(|| inherit_outer_vars.then(|| self.vars.get(&key)).flatten())
+                    {
                         return Some(*s);
                     }
                 }
@@ -547,7 +569,7 @@ impl SmtQuery {
             }
             ExprKind::Unary { op: UnOp::Not, .. } => Some(SmtSort::Bool),
             ExprKind::Unary { op: UnOp::Neg, expr: inner } => {
-                self.guess_expr_smt_sort(inner, subst, local_sorts)
+                self.guess_expr_smt_sort_with_scope(inner, subst, local_sorts, inherit_outer_vars)
             }
             ExprKind::Binary { op, left, right } => match op {
                 BinOp::Eq
@@ -560,8 +582,18 @@ impl SmtQuery {
                 | BinOp::Or
                 | BinOp::Implies => Some(SmtSort::Bool),
                 BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div => {
-                    let ls = self.guess_expr_smt_sort(left, subst, local_sorts);
-                    let rs = self.guess_expr_smt_sort(right, subst, local_sorts);
+                    let ls = self.guess_expr_smt_sort_with_scope(
+                        left,
+                        subst,
+                        local_sorts,
+                        inherit_outer_vars,
+                    );
+                    let rs = self.guess_expr_smt_sort_with_scope(
+                        right,
+                        subst,
+                        local_sorts,
+                        inherit_outer_vars,
+                    );
                     if ls.is_some_and(|s| s.is_float_like()) {
                         ls
                     } else if rs.is_some_and(|s| s.is_float_like()) {
@@ -597,6 +629,7 @@ impl SmtQuery {
                                     subst,
                                     local_sorts,
                                     &empty_tys,
+                                    inherit_outer_vars,
                                     expr.span,
                                 )?;
                                 self.pure_fns.get(&mangled).and_then(|f| {
@@ -613,16 +646,22 @@ impl SmtQuery {
             ExprKind::If { then_block, else_branch, .. } => then_block
                 .tail
                 .as_deref()
-                .and_then(|e| self.guess_expr_smt_sort(e, subst, local_sorts))
+                .and_then(|e| {
+                    self.guess_expr_smt_sort_with_scope(e, subst, local_sorts, inherit_outer_vars)
+                })
                 .or_else(|| {
-                    else_branch
-                        .as_deref()
-                        .and_then(|e| self.guess_expr_smt_sort(e, subst, local_sorts))
+                    else_branch.as_deref().and_then(|e| {
+                        self.guess_expr_smt_sort_with_scope(
+                            e,
+                            subst,
+                            local_sorts,
+                            inherit_outer_vars,
+                        )
+                    })
                 }),
-            ExprKind::Block(b) | ExprKind::Wrapping(b) => b
-                .tail
-                .as_deref()
-                .and_then(|e| self.guess_expr_smt_sort(e, subst, local_sorts)),
+            ExprKind::Block(b) | ExprKind::Wrapping(b) => b.tail.as_deref().and_then(|e| {
+                self.guess_expr_smt_sort_with_scope(e, subst, local_sorts, inherit_outer_vars)
+            }),
             _ => None,
         }
     }

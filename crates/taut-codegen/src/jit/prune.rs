@@ -1,13 +1,13 @@
 //! Pure MIR reachability (dead-function) pruning for Cranelift JIT (`DEF-194`).
 //!
 //! Operates strictly over `taut_mir::MirProgram` (zero AST traversal, zero `taut-verify`
-//! dependency) using BFS from entry roots (`main`, `@test`, `@ffi.export`, `@codegen.used`,
-//! and `Drop` impls). Conservatively retains all transitively referenced direct calls,
-//! method calls, closures, async poll state machines, C callback trampolines, and `dyn`
-//! trait vtable methods.
+//! dependency) using BFS from entry roots (`main`, `@test`, root `@ffi.export`,
+//! `@codegen.used`, and `Drop` impls). Conservatively retains all transitively referenced
+//! direct calls, method calls, closures, async poll state machines, C callback trampolines,
+//! and `dyn` trait vtable methods.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use taut_mir::{MirFunction, MirInst, MirProgram, MirVal};
+use taut_mir::{MirFunction, MirInst, MirProgram, MirType, MirVal};
 
 pub(super) struct JitReachability {
     pub(super) reachable_fns: BTreeSet<String>,
@@ -15,10 +15,14 @@ pub(super) struct JitReachability {
     pub(super) used_c_callbacks: BTreeSet<String>,
 }
 
+fn strip_generic_args(ty: &str) -> &str {
+    ty.split('[').next().unwrap_or(ty).trim()
+}
+
 pub(super) fn compute_reachable_jit_fns(
     mir: &MirProgram,
     vtable_by_sym: &BTreeMap<&str, &[String]>,
-    dyn_method_names: &BTreeSet<String>,
+    dyn_interface_names: &BTreeSet<String>,
     all_c_callbacks: &BTreeSet<String>,
     roots: BTreeSet<String>,
 ) -> JitReachability {
@@ -56,11 +60,87 @@ pub(super) fn compute_reachable_jit_fns(
         let Some(&mfn) = fn_map.get(cur.as_str()) else {
             continue;
         };
+        let param_ty_map: BTreeMap<&str, &str> = mfn
+            .params
+            .iter()
+            .map(|(n, t)| (n.as_str(), t.as_str()))
+            .collect();
         let mut const_texts: BTreeMap<MirVal, &str> = BTreeMap::new();
+        let mut known_exact_type: BTreeMap<MirVal, &str> = BTreeMap::new();
+        let mut known_builtin_or_dyn: BTreeSet<MirVal> = BTreeSet::new();
         for bb in &mfn.blocks {
             for inst in &bb.insts {
-                if let MirInst::ConstText { dst, val } = inst {
-                    const_texts.insert(*dst, val.as_str());
+                match inst {
+                    MirInst::ConstText { dst, val } => {
+                        const_texts.insert(*dst, val.as_str());
+                        known_exact_type.insert(*dst, "Text");
+                    }
+                    MirInst::ConstInt { dst, .. }
+                    | MirInst::ConstFloat { dst, .. }
+                    | MirInst::ConstBool { dst, .. }
+                    | MirInst::CastInt { dst, .. }
+                    | MirInst::EnumTagEq { dst, .. } => {
+                        known_builtin_or_dyn.insert(*dst);
+                    }
+                    MirInst::BinOp { dst, ty, .. } | MirInst::UnaryOp { dst, ty, .. } => {
+                        if *ty == MirType::Text {
+                            known_exact_type.insert(*dst, "Text");
+                        } else if ty.is_int_like()
+                            || matches!(ty, MirType::Bool | MirType::Float | MirType::Float32)
+                        {
+                            known_builtin_or_dyn.insert(*dst);
+                        }
+                    }
+                    MirInst::AllocRecord { dst, record, .. } => {
+                        known_exact_type.insert(*dst, record.as_str());
+                    }
+                    MirInst::AllocEnum { dst, enum_name, .. } => {
+                        known_exact_type.insert(*dst, enum_name.as_str());
+                    }
+                    MirInst::AllocList { dst, .. } => {
+                        known_builtin_or_dyn.insert(*dst);
+                    }
+                    MirInst::LoadLocal { dst, name, ty, .. } => {
+                        if let Some(&pty) = param_ty_map.get(name.as_str()) {
+                            let head = strip_generic_args(pty);
+                            if head.starts_with("dyn ") || dyn_interface_names.contains(head) {
+                                known_builtin_or_dyn.insert(*dst);
+                            } else if !head.is_empty() && head != "Any" {
+                                known_exact_type.insert(*dst, head);
+                            }
+                        } else if *ty == MirType::Text {
+                            known_exact_type.insert(*dst, "Text");
+                        } else if ty.is_int_like()
+                            || matches!(ty, MirType::Bool | MirType::Float | MirType::Float32)
+                        {
+                            known_builtin_or_dyn.insert(*dst);
+                        }
+                    }
+                    MirInst::Call {
+                        dst, callee, ty, ..
+                    } => {
+                        if callee == "__box_dyn" {
+                            known_builtin_or_dyn.insert(*dst);
+                        } else if *ty == MirType::Text {
+                            known_exact_type.insert(*dst, "Text");
+                        } else if ty.is_int_like()
+                            || matches!(ty, MirType::Bool | MirType::Float | MirType::Float32)
+                        {
+                            known_builtin_or_dyn.insert(*dst);
+                        }
+                    }
+                    MirInst::FieldLoad { dst, ty, .. }
+                    | MirInst::EnumFieldLoad { dst, ty, .. }
+                    | MirInst::TupleLoad { dst, ty, .. } => {
+                        if *ty == MirType::Text {
+                            known_exact_type.insert(*dst, "Text");
+                        } else if ty.is_int_like()
+                            || matches!(ty, MirType::Bool | MirType::Float | MirType::Float32)
+                        {
+                            known_builtin_or_dyn.insert(*dst);
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -132,41 +212,32 @@ pub(super) fn compute_reachable_jit_fns(
                     MirInst::MethodCall {
                         receiver, method, ..
                     } => {
-                        let is_builtin_method = matches!(
-                            method.as_str(),
-                            "wrapping_add"
-                                | "wrapping_sub"
-                                | "wrapping_mul"
-                                | "saturating_add"
-                                | "saturating_sub"
-                                | "saturating_mul"
-                                | "rotl"
-                                | "rotr"
-                                | "len"
-                                | "is_empty"
-                                | "byte_at"
-                                | "to_bytes"
-                                | "get"
-                                | "to_text"
-                        );
-                        if let Some(tn) = mfn.val_type_names.get(receiver) {
-                            let mangled = format!("__m__{}__{}", tn, method);
-                            if fn_map.contains_key(mangled.as_str()) {
-                                enqueue(mangled, &mut visited, &mut queue);
-                            }
-                            // Also check overloaded variants for the known receiver type.
-                            let ov_prefix = format!("__m__{}__{}__ov__", tn, method);
-                            for &cand in &mangled_method_fns {
-                                if cand.starts_with(&ov_prefix) {
-                                    enqueue(cand.to_string(), &mut visited, &mut queue);
+                        let resolved_ty = mfn
+                            .val_type_names
+                            .get(receiver)
+                            .map(|s| strip_generic_args(s.as_str()))
+                            .filter(|s| !s.is_empty() && *s != "Any")
+                            .or_else(|| known_exact_type.get(receiver).copied());
+                        if let Some(tn) = resolved_ty {
+                            if !tn.starts_with("dyn ") && !dyn_interface_names.contains(tn) {
+                                let mangled = format!("__m__{}__{}", tn, method);
+                                if fn_map.contains_key(mangled.as_str()) {
+                                    enqueue(mangled, &mut visited, &mut queue);
+                                }
+                                let ov_prefix = format!("__m__{}__{}__ov__", tn, method);
+                                for &cand in &mangled_method_fns {
+                                    if cand.starts_with(&ov_prefix) {
+                                        enqueue(cand.to_string(), &mut visited, &mut queue);
+                                    }
                                 }
                             }
-                        } else if !is_builtin_method
-                            && !dyn_method_names.contains(method.as_str())
-                            && expanded_wildcard_methods.insert(method.clone())
-                        {
-                            // Receiver type unknown in MIR and not a builtin/dyn method:
-                            // fail-safe conservative fallback over inherent methods with this name.
+                        } else if known_builtin_or_dyn.contains(receiver) {
+                            // Receiver is positively known to be a primitive, List, or `dyn`
+                            // interface box (vtable impls are already enqueued via `__box_dyn`).
+                        } else if expanded_wildcard_methods.insert(method.clone()) {
+                            // Receiver type is genuinely unknown in MIR: fail-safe conservative
+                            // fallback retains ALL inherent impls with this method name (even
+                            // names like `get`/`len` or names shared with `dyn` trait methods).
                             let suffix = format!("__{}", method);
                             let ov_marker = format!("__{}__ov__", method);
                             for &cand in &mangled_method_fns {
@@ -186,5 +257,94 @@ pub(super) fn compute_reachable_jit_fns(
         reachable_fns: visited,
         used_vtables,
         used_c_callbacks,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn r1_p1_unknown_receiver_retains_inherent_get_and_dyn_named_methods() {
+        let src = r#"
+pub fn main(x Int) Int { x }
+pub fn __m__MyMap__get(x Int) Int { x }
+pub fn __m__MyBox__score(x Int) Int { x }
+pub fn __m__DeadVec__len(x Int) Int { x }
+"#;
+        let parsed = taut_syntax::parse(src).expect("parse stub");
+        let mut prog = taut_mir::lower_program_to_ssa_mir(&parsed, &Default::default());
+        let main_fn = prog
+            .functions
+            .iter_mut()
+            .find(|f| f.name == "main")
+            .expect("main fn");
+        main_fn.params = vec![("x".into(), "Any".into())];
+        main_fn.param_types = vec![MirType::Any];
+        main_fn.val_type_names.clear();
+        let v_unk = MirVal(100);
+        let v_txt = MirVal(101);
+        main_fn.blocks[0].insts = vec![
+            MirInst::LoadLocal {
+                dst: v_unk,
+                name: "x".into(),
+                ty: MirType::Any,
+                is_last_use_move: false,
+                node_id: taut_syntax::NodeId::DUMMY,
+            },
+            MirInst::MethodCall {
+                dst: MirVal(102),
+                receiver: v_unk,
+                method: "get".into(),
+                args: Vec::new(),
+                ty: MirType::Int,
+                inout_slot: None,
+                inout_field: None,
+            },
+            MirInst::MethodCall {
+                dst: MirVal(103),
+                receiver: v_unk,
+                method: "score".into(),
+                args: Vec::new(),
+                ty: MirType::Int,
+                inout_slot: None,
+                inout_field: None,
+            },
+            MirInst::ConstText {
+                dst: v_txt,
+                val: "hi".into(),
+            },
+            MirInst::MethodCall {
+                dst: MirVal(104),
+                receiver: v_txt,
+                method: "len".into(),
+                args: Vec::new(),
+                ty: MirType::Int,
+                inout_slot: None,
+                inout_field: None,
+            },
+        ];
+
+        let dyn_ifaces: BTreeSet<String> = ["Scorer".to_string()].into_iter().collect();
+        let roots: BTreeSet<String> = ["main".to_string()].into_iter().collect();
+        let reach = compute_reachable_jit_fns(
+            &prog,
+            &BTreeMap::new(),
+            &dyn_ifaces,
+            &BTreeSet::new(),
+            roots,
+        );
+        assert!(
+            reach.reachable_fns.contains("__m__MyMap__get"),
+            "R1 P1: unknown receiver `.get()` must conservatively retain `__m__MyMap__get`"
+        );
+        assert!(
+            reach.reachable_fns.contains("__m__MyBox__score"),
+            "R1 P1: unknown receiver `.score()` must conservatively retain `__m__MyBox__score`"
+        );
+        assert!(
+            !reach.reachable_fns.contains("__m__DeadVec__len"),
+            "positively-known `Text` receiver `.len()` must NOT pull in unrelated `__m__DeadVec__len`"
+        );
     }
 }
