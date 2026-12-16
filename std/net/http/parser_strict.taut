@@ -647,7 +647,8 @@ pub pure fn parse_http_request_bytes_strict(raw Bytes) HttpParseResult {
     if sp2 == sp1 + 1 || sp2 >= line0_end {
         return BadRequest("missing HTTP version")
     }
-    let method = if sp1 == 3 && byte_at(hdr_text, 0) == b'G' && byte_at(hdr_text, 1) == b'E' && byte_at(hdr_text, 2) == b'T' {
+    let method = if sp1 == 3 && byte_at(hdr_text, 0) == b'G' && byte_at(hdr_text, 1) == b'E'
+        && byte_at(hdr_text, 2) == b'T' {
         "GET"
     } else if sp1 == 4 && byte_at(hdr_text, 0) == b'P' && byte_at(hdr_text, 1) == b'O' && byte_at(hdr_text, 2) == b'S'
         && byte_at(hdr_text, 3) == b'T' {

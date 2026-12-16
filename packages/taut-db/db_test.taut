@@ -436,11 +436,17 @@ fn test_postgres_all_15_oids_binary_and_text_codecs() {
     assert match pg_decode_value_text(PgOid.OidTimestamptz, "1999-12-31 23:59:59.500000Z") { Ok(PgValue.PgTimestamptz(v)) => v == -500000 _ => false }
     let ts_utc = match pg_decode_value_text(PgOid.OidTimestamp, "2026-12-16 12:34:56.789012") {
         Ok(PgValue.PgTimestamp(v)) => v
-        _ => { assert false; 0 }
+        _ => {
+            assert false
+            0
+        }
     }
     let ts_tz_plus2 = match pg_decode_value_text(PgOid.OidTimestamptz, "2026-12-16 14:34:56.789012+02:00") {
         Ok(PgValue.PgTimestamptz(v)) => v
-        _ => { assert false; -1 }
+        _ => {
+            assert false
+            -1
+        }
     }
     assert ts_utc == ts_tz_plus2
     assert pg_format_timestamp(ts_utc, false) == "2026-12-16 12:34:56.789012"
@@ -798,63 +804,73 @@ fn test_postgres_r1_p1_parse_oids_stale_tx_gen_and_write_deadline() {
     let release_wr = AtomicInt.new(0)
 
     let srv = sync.thread_start(|| {
-        // Conn 1: typed Parse OIDs + Tx A / Tx B generation isolation
-        let c1 = net_tcp_accept(lfd)
-        if c1 < 0 { return -1 }
-        discard mock_pg_scram_handshake(c1, "pw", 0)
+            // Conn 1: typed Parse OIDs + Tx A / Tx B generation isolation
+            let c1 = net_tcp_accept(lfd)
+            if c1 < 0 { return -1 }
+            discard mock_pg_scram_handshake(c1, "pw", 0)
 
-        // Expect query_typed("SELECT $1, $2", [PgInt4(1065353216i32), PgNull], true)
-        let qt = net_read(c1, 2048)
-        match pg_decode_frame(qt, 0) {
-            Ok(pf) => {
-                if pf.tag == 80 && pf.payload.len() >= 25 {
-                    let cnt = bytes_read_u16_be(pf.payload, 15).as(Int)
-                    let o0 = bytes_read_u32_be(pf.payload, 17).as(Int)
-                    let o1 = bytes_read_u32_be(pf.payload, 21).as(Int)
-                    if cnt == 2 && o0 == 23 && o1 == 0 {
-                        parsed_oid_ok.store(1, sync.ORDER_SEQ_CST)
+            // Expect query_typed("SELECT $1, $2", [PgInt4(1065353216i32), PgNull], true)
+            let qt = net_read(c1, 2048)
+            match pg_decode_frame(qt, 0) {
+                Ok(pf) => {
+                    if pf.tag == 80 && pf.payload.len() >= 25 {
+                        let cnt = bytes_read_u16_be(pf.payload, 15).as(Int)
+                        let o0 = bytes_read_u32_be(pf.payload, 17).as(Int)
+                        let o1 = bytes_read_u32_be(pf.payload, 21).as(Int)
+                        if cnt == 2 && o0 == 23 && o1 == 0 {
+                            parsed_oid_ok.store(1, sync.ORDER_SEQ_CST)
+                        }
                     }
                 }
+                Err(_) => {}
             }
-            Err(_) => {}
-        }
-        discard net_write(c1, pg_encode_ready_for_query(73))
+            discard net_write(c1, pg_encode_ready_for_query(73))
 
-        // BEGIN (Tx A, gen=1) -> 'T'
-        discard net_read(c1, 1024)
-        discard net_write(c1, pg_encode_ready_for_query(84))
-        // Manual ROLLBACK of Tx A -> 'I' (clears active_tx_gen!)
-        discard net_read(c1, 1024)
-        discard net_write(c1, pg_encode_ready_for_query(73))
-        // BEGIN (Tx B, gen=2) -> 'T'
-        discard net_read(c1, 1024)
-        discard net_write(c1, pg_encode_ready_for_query(84))
-        // Stale Tx A commit/query MUST NOT send anything on wire! Next wire msg MUST be Tx B's COMMIT!
-        let last_q = net_read(c1, 1024)
-        let got_commit = match pg_decode_frame(last_q, 0) {
-            Ok(f) => f.tag == 81 && bytes_to_text(f.payload).starts_with("COMMIT")
-            Err(_) => false
-        }
-        discard net_write(c1, pg_encode_ready_for_query(73))
-        discard net_read(c1, 64)
-        net_close(c1)
+            // BEGIN (Tx A, gen=1) -> 'T'
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_ready_for_query(84))
+            // Manual ROLLBACK of Tx A -> 'I' (clears active_tx_gen!)
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_ready_for_query(73))
+            // BEGIN (Tx B, gen=2) -> 'T'
+            discard net_read(c1, 1024)
+            discard net_write(c1, pg_encode_ready_for_query(84))
+            // Stale Tx A commit/query MUST NOT send anything on wire! Next wire msg MUST be Tx B's COMMIT!
+            let last_q = net_read(c1, 1024)
+            let got_commit = match pg_decode_frame(last_q, 0) {
+                Ok(f) => f.tag == 81 && bytes_to_text(f.payload).starts_with("COMMIT")
+                Err(_) => false
+            }
+            discard net_write(c1, pg_encode_ready_for_query(73))
+            discard net_read(c1, 64)
+            net_close(c1)
 
-        // Conn 2 (PG-5): accept & authenticate, then STOP reading so client's large write saturates kernel buffer!
-        let c2 = net_tcp_accept(lfd)
-        if c2 < 0 { return -2 }
-        discard mock_pg_scram_handshake(c2, "pw", 0)
-        var spins = 0
-        while release_wr.load(sync.ORDER_ACQUIRE) == 0 && spins < 500 {
-            sync.sleep_ms(2)
-            spins += 1
-        }
-        net_close(c2)
-        if got_commit { 1 } else { -3 }
+            // Conn 2 (PG-5): accept & authenticate, then STOP reading so client's large write saturates kernel buffer!
+            let c2 = net_tcp_accept(lfd)
+            if c2 < 0 { return -2 }
+            discard mock_pg_scram_handshake(c2, "pw", 0)
+            var spins = 0
+            while release_wr.load(sync.ORDER_ACQUIRE) == 0 && spins < 500 {
+                sync.sleep_ms(2)
+                spins += 1
+            }
+            net_close(c2)
+            if got_commit { 1 } else { -3 }
     })
 
-    var cli = match PgClient.connect_with_timeouts(addr, "u", "pw", "db", PgTimeoutMs.from(2000), PgTimeoutMs.from(2000)) {
+    var cli = match PgClient.connect_with_timeouts(
+        addr,
+        "u",
+        "pw",
+        "db",
+        PgTimeoutMs.from(2000),
+        PgTimeoutMs.from(2000)
+    ) {
         Ok(c) => c
-        Err(_) => { assert false; PgClient.invalid() }
+        Err(_) => {
+            assert false
+            PgClient.invalid()
+        }
     }
     assert match cli.query_typed("SELECT $1, $2", [PgValue.PgInt4(1065353216i32), PgValue.PgNull], true) {
         Ok(_) => true
@@ -865,12 +881,27 @@ fn test_postgres_r1_p1_parse_oids_stale_tx_gen_and_write_deadline() {
     // Begin Tx A (gen=1), end Tx A via manual ROLLBACK, begin Tx B (gen=2)
     var tx_a = match cli.begin() {
         Ok(t) => t
-        Err(_) => { assert false; cli.close(); release_wr.store(1, sync.ORDER_RELEASE); discard srv.join(); net_close(lfd); return }
+        Err(_) => {
+            assert false
+            cli.close()
+            release_wr.store(1, sync.ORDER_RELEASE)
+            discard srv.join()
+            net_close(lfd)
+            return
+        }
     }
     assert match cli.query_pg("ROLLBACK") { Ok(_) => true Err(_) => false }
     var tx_b = match cli.begin() {
         Ok(t) => t
-        Err(_) => { assert false; discard tx_a.rollback(cli); cli.close(); release_wr.store(1, sync.ORDER_RELEASE); discard srv.join(); net_close(lfd); return }
+        Err(_) => {
+            assert false
+            discard tx_a.rollback(cli)
+            cli.close()
+            release_wr.store(1, sync.ORDER_RELEASE)
+            discard srv.join()
+            net_close(lfd)
+            return
+        }
     }
     // Stale `tx_a` MUST fail closed on BOTH `query` and `commit` without touching Tx B!
     assert match tx_a.query(cli, "SELECT 'should_not_send'") { Err(PgError.TxStateError(_)) => true _ => false }
@@ -882,9 +913,19 @@ fn test_postgres_r1_p1_parse_oids_stale_tx_gen_and_write_deadline() {
     cli.close()
 
     // PG-5: Non-blocking write deadline against non-reading peer times out promptly and poisons client!
-    var cli_wr = match PgClient.connect_with_timeouts(addr, "u", "pw", "db", PgTimeoutMs.from(500), PgTimeoutMs.from(30)) {
+    var cli_wr = match PgClient.connect_with_timeouts(
+        addr,
+        "u",
+        "pw",
+        "db",
+        PgTimeoutMs.from(500),
+        PgTimeoutMs.from(30)
+    ) {
         Ok(c) => c
-        Err(_) => { assert false; PgClient.invalid() }
+        Err(_) => {
+            assert false
+            PgClient.invalid()
+        }
     }
     let big_sql = Bytes.filled(524288, b'a').to_text()
     var hit_write_timeout = false

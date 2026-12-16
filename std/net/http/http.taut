@@ -581,25 +581,25 @@ pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Optio
     // RFC 9112 §6.3: HEAD responses and 1xx / 204 / 304 responses never carry a message body.
     if is_head || (status >= 100 && status < 200) || status == 204 || status == 304 {
         return Some((HttpResponse {
-            status
-            reason
-            headers
-            body = ""
-            keep_alive
-            body_bytes = Some(Bytes.new(0))
-        }, body_start))
+                    status
+                    reason
+                    headers
+                    body = ""
+                    keep_alive
+                    body_bytes = Some(Bytes.new(0))
+                }, body_start))
     }
     if is_chunked {
         return match decode_chunked_bytes_strict(raw, body_start) {
             ChunkBytesComplete(body_raw, consumed) => {
                 Some((HttpResponse {
-                    status
-                    reason
-                    headers
-                    body = bytes_to_text(body_raw)
-                    keep_alive
-                    body_bytes = Some(body_raw)
-                }, consumed))
+                            status
+                            reason
+                            headers
+                            body = bytes_to_text(body_raw)
+                            keep_alive
+                            body_bytes = Some(body_raw)
+                        }, consumed))
             }
             ChunkBytesIncomplete => None
             ChunkBytesBad(_) => None
@@ -617,13 +617,13 @@ pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Optio
         }
         let body_txt = if content_len > 0 { bytes_to_text(body_raw) } else { "" }
         return Some((HttpResponse {
-            status
-            reason
-            headers
-            body = body_txt
-            keep_alive
-            body_bytes = Some(body_raw)
-        }, total))
+                    status
+                    reason
+                    headers
+                    body = body_txt
+                    keep_alive
+                    body_bytes = Some(body_raw)
+                }, total))
     }
     // RFC 9112 §6.3: Close-delimited HTTP/1.x response (neither chunked nor Content-Length):
     // MUST wait for peer EOF before completing so multi-packet bodies are never truncated.
@@ -638,13 +638,13 @@ pure fn parse_http_response_bytes_ex(raw Bytes, at_eof Bool, is_head Bool) Optio
     }
     let body_txt = if rem > 0 { bytes_to_text(body_raw) } else { "" }
     Some((HttpResponse {
-        status
-        reason
-        headers
-        body = body_txt
-        keep_alive = false
-        body_bytes = Some(body_raw)
-    }, raw_len))
+                status
+                reason
+                headers
+                body = body_txt
+                keep_alive = false
+                body_bytes = Some(body_raw)
+            }, raw_len))
 }
 
 pub pure fn encode_http_request(
@@ -1119,28 +1119,28 @@ pub fn http_serve_graceful(
     var wi = 0
     while wi < nworkers {
         let th = sync.thread_start(|| {
-            var count = 0
-            var running = true
-            while running {
-                match conn_ch.recv() {
-                    Some(cfd) => {
-                        if draining.load(sync.ORDER_ACQUIRE) != 0 {
-                            let dl = drain_deadline.load(sync.ORDER_ACQUIRE)
-                            if dl > 0 && time_now_ms() >= dl {
-                                net_close(cfd)
-                                continue
+                var count = 0
+                var running = true
+                while running {
+                    match conn_ch.recv() {
+                        Some(cfd) => {
+                            if draining.load(sync.ORDER_ACQUIRE) != 0 {
+                                let dl = drain_deadline.load(sync.ORDER_ACQUIRE)
+                                if dl > 0 && time_now_ms() >= dl {
+                                    net_close(cfd)
+                                    continue
+                                }
                             }
+                            let n = http_serve_conn_draining(cfd, handler, draining, drain_deadline, in_flight)
+                            count = wrapping_add(count, n)
                         }
-                        let n = http_serve_conn_draining(cfd, handler, draining, drain_deadline, in_flight)
-                        count = wrapping_add(count, n)
-                    }
-                    None => {
-                        running = false
+                        None => {
+                            running = false
+                        }
                     }
                 }
-            }
-            discard total_reqs.fetch_add(count, sync.ORDER_SEQ_CST)
-            count
+                discard total_reqs.fetch_add(count, sync.ORDER_SEQ_CST)
+                count
         })
         threads = push(threads, th)
         wi += 1
@@ -1381,7 +1381,11 @@ pub fn http_serve_multiplexed(
                                 }
                             }
                             BadRequest(reason) => {
-                                discard http_write_all_bytes_bounded(tok, text_to_bytes(http_bad_request_wire(reason)), 200)
+                                discard http_write_all_bytes_bounded(
+                                    tok,
+                                    text_to_bytes(http_bad_request_wire(reason)),
+                                    200
+                                )
                                 should_close = true
                             }
                             Incomplete => {
@@ -1515,7 +1519,11 @@ fn http_reuseport_worker(
                                 }
                             }
                             BadRequest(reason) => {
-                                discard http_write_all_bytes_bounded(tok, text_to_bytes(http_bad_request_wire(reason)), 200)
+                                discard http_write_all_bytes_bounded(
+                                    tok,
+                                    text_to_bytes(http_bad_request_wire(reason)),
+                                    200
+                                )
                                 should_close = true
                             }
                             Incomplete => {
@@ -1692,7 +1700,11 @@ pub fn http_serve_sharded(
                                         }
                                     }
                                     BadRequest(reason) => {
-                                        discard http_write_all_bytes_bounded(tok, text_to_bytes(http_bad_request_wire(reason)), 200)
+                                        discard http_write_all_bytes_bounded(
+                                            tok,
+                                            text_to_bytes(http_bad_request_wire(reason)),
+                                            200
+                                        )
                                         should_close = true
                                     }
                                     Incomplete => {
@@ -1827,7 +1839,11 @@ pub fn http_serve_multiplexed_hardened(
                     let cfd = net_tcp_accept(lfd)
                     if cfd >= 0 {
                         if len(conn_fds) >= limits.max_connections {
-                            discard http_write_all_bytes_bounded(cfd, text_to_bytes("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"), 200)
+                            discard http_write_all_bytes_bounded(
+                                cfd,
+                                text_to_bytes("HTTP/1.1 503 Service Unavailable\r\nContent-Length: 4\r\nConnection: close\r\n\r\nbusy"),
+                                200
+                            )
                             net_close(cfd)
                             evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                         } else {
@@ -1862,11 +1878,19 @@ pub fn http_serve_multiplexed_hardened(
                             conn_last_ms[slot] = now_ms
                             let blen = conn_bufs[slot].len()
                             if blen > limits.max_buf_bytes {
-                                discard http_write_all_bytes_bounded(tok, text_to_bytes("HTTP/1.1 413 Content Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large"), 200)
+                                discard http_write_all_bytes_bounded(
+                                    tok,
+                                    text_to_bytes("HTTP/1.1 413 Content Too Large\r\nContent-Length: 9\r\nConnection: close\r\n\r\ntoo large"),
+                                    200
+                                )
                                 evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                                 should_close = true
                             } else if find_header_end_bytes(conn_bufs[slot]) < 0 && blen > limits.max_header_bytes {
-                                discard http_write_all_bytes_bounded(tok, text_to_bytes("HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhdr limit!"), 200)
+                                discard http_write_all_bytes_bounded(
+                                    tok,
+                                    text_to_bytes("HTTP/1.1 431 Request Header Fields Too Large\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhdr limit!"),
+                                    200
+                                )
                                 evicted_out.fetch_add(1, sync.ORDER_SEQ_CST)
                                 should_close = true
                             }
@@ -1897,7 +1921,11 @@ pub fn http_serve_multiplexed_hardened(
                                 }
                             }
                             BadRequest(reason) => {
-                                discard http_write_all_bytes_bounded(tok, text_to_bytes(http_bad_request_wire(reason)), 200)
+                                discard http_write_all_bytes_bounded(
+                                    tok,
+                                    text_to_bytes(http_bad_request_wire(reason)),
+                                    200
+                                )
                                 should_close = true
                             }
                             Incomplete => {

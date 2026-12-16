@@ -312,16 +312,16 @@ fn test_web_binary_bytes_and_graceful_serve() {
     raw.push(0x42u8)
 
     let app = WebApp.new()
-        .post("/bin-echo", |ctx| ctx.octet_stream(200, ctx.body_bytes()))
-        .get("/health", |ctx| ctx.ok("alive"))
+    .post("/bin-echo", |ctx| ctx.octet_stream(200, ctx.body_bytes()))
+    .get("/health", |ctx| ctx.ok("alive"))
 
     let port_box = AtomicInt.new(0)
     let stop_flag = AtomicInt.new(0)
     let cfg = http.GracefulShutdownConfig.with_drain_timeout(http.DrainTimeoutMs.from(2000), false)
 
     let srv = sync.thread_start(|| {
-        let stats = app.serve_graceful("127.0.0.1:0", 2, port_box, stop_flag, cfg)
-        if !stats.bind_failed && !stats.stopped_by_signal { stats.served } else { -1 }
+            let stats = app.serve_graceful("127.0.0.1:0", 2, port_box, stop_flag, cfg)
+            if !stats.bind_failed && !stats.stopped_by_signal { stats.served } else { -1 }
     })
 
     var port = 0

@@ -434,11 +434,11 @@ fn test_async_blocking_pool_shutdown_timeout_returns_promptly_without_hanging() 
     let release = atomic_new(0)
     let started = atomic_new(0)
     let h = match pool.submit(|| {
-        started.store(1, ORDER_RELEASE)
-        while release.load(ORDER_ACQUIRE) == 0 {
-            sleep_ms(2)
-        }
-        123
+            started.store(1, ORDER_RELEASE)
+            while release.load(ORDER_ACQUIRE) == 0 {
+                sleep_ms(2)
+            }
+            123
     }) {
         Ok(hd) => hd
         Err(_) => {

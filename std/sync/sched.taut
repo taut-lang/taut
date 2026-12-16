@@ -149,27 +149,27 @@ impl AsyncBlockingPool {
         var wi = 0
         while wi < max_workers.raw() {
             let th = thread_start(|| {
-                var done = 0
-                var running = true
-                while running {
-                    match jobs.recv() {
-                        Some(job) => {
-                            discard queued_cnt.fetch_sub(1, ORDER_SEQ_CST)
-                            discard in_flight_cnt.fetch_add(1, ORDER_SEQ_CST)
-                            let f = job.work
-                            let rv = f()
-                            discard job.reply_ch.send(rv)
-                            job.reply_ch.close()
-                            discard in_flight_cnt.fetch_sub(1, ORDER_SEQ_CST)
-                            discard completed_cnt.fetch_add(1, ORDER_SEQ_CST)
-                            done = wrapping_add(done, 1)
-                        }
-                        None => {
-                            running = false
+                    var done = 0
+                    var running = true
+                    while running {
+                        match jobs.recv() {
+                            Some(job) => {
+                                discard queued_cnt.fetch_sub(1, ORDER_SEQ_CST)
+                                discard in_flight_cnt.fetch_add(1, ORDER_SEQ_CST)
+                                let f = job.work
+                                let rv = f()
+                                discard job.reply_ch.send(rv)
+                                job.reply_ch.close()
+                                discard in_flight_cnt.fetch_sub(1, ORDER_SEQ_CST)
+                                discard completed_cnt.fetch_add(1, ORDER_SEQ_CST)
+                                done = wrapping_add(done, 1)
+                            }
+                            None => {
+                                running = false
+                            }
                         }
                     }
-                }
-                done
+                    done
             })
             threads = push(threads, th)
             wi += 1
@@ -262,7 +262,8 @@ impl AsyncBlockingPool {
             }
             thread_sleep_ms(1)
         }
-        let clean = drained_in_time && self.queued_cnt.load(ORDER_SEQ_CST) <= 0 && self.in_flight_cnt.load(ORDER_SEQ_CST) <= 0
+        let clean = drained_in_time && self.queued_cnt.load(ORDER_SEQ_CST) <= 0
+            && self.in_flight_cnt.load(ORDER_SEQ_CST) <= 0
         if clean {
             if self.joined.swap(1, ORDER_SEQ_CST) == 0 {
                 var i = 0

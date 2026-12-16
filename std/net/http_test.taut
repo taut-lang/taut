@@ -363,10 +363,10 @@ fn http_binary_bytes_lossless_with_nul_and_non_utf8_loopback() {
     let port_box = atomic_new(0)
     let stop_flag = atomic_new(0)
     let srv = sync.thread_start(|| {
-        http_serve_reactor("127.0.0.1:0", 1, port_box, stop_flag, |req| {
-            let b = req.body_as_bytes()
-            HttpResponse.bytes(200, "application/octet-stream", b)
-        })
+            http_serve_reactor("127.0.0.1:0", 1, port_box, stop_flag, |req| {
+                    let b = req.body_as_bytes()
+                    HttpResponse.bytes(200, "application/octet-stream", b)
+            })
     })
     var port = 0
     while port == 0 {
@@ -437,33 +437,42 @@ fn http_linear_sse_stream_writer_buffered_and_live_tcp() {
     assert lfd >= 0
     let port = net_tcp_local_port(lfd)
     let srv = sync.thread_start(|| {
-        let cfd = net_tcp_accept(lfd)
-        let sfd = match os_net.SocketFd.try_from(cfd) {
-            Some(v) => v
-            None => { return -1 }
-        }
-        match SseStreamWriter.accept_conn(sfd) {
-            Ok((req, w_in)) => {
-                var w = w_in
-                match w.send_comment("connected:" ++ req.path) {
-                    Ok(_) => {}
-                    Err(_) => { discard w.abort(); return -1 }
-                }
-                match w.send_event("msg", "hello\nworld", "1") {
-                    Ok(_) => {}
-                    Err(_) => { discard w.abort(); return -1 }
-                }
-                match w.send_event("done", "ok", "2") {
-                    Ok(_) => {}
-                    Err(_) => { discard w.abort(); return -1 }
-                }
-                match w.finish() {
-                    Ok(s) => s.events_sent
-                    Err(_) => -1
-                }
+            let cfd = net_tcp_accept(lfd)
+            let sfd = match os_net.SocketFd.try_from(cfd) {
+                Some(v) => v
+                None => { return -1 }
             }
-            Err(_) => -1
-        }
+            match SseStreamWriter.accept_conn(sfd) {
+                Ok((req, w_in)) => {
+                    var w = w_in
+                    match w.send_comment("connected:" ++ req.path) {
+                        Ok(_) => {}
+                        Err(_) => {
+                            discard w.abort()
+                            return -1
+                        }
+                    }
+                    match w.send_event("msg", "hello\nworld", "1") {
+                        Ok(_) => {}
+                        Err(_) => {
+                            discard w.abort()
+                            return -1
+                        }
+                    }
+                    match w.send_event("done", "ok", "2") {
+                        Ok(_) => {}
+                        Err(_) => {
+                            discard w.abort()
+                            return -1
+                        }
+                    }
+                    match w.finish() {
+                        Ok(s) => s.events_sent
+                        Err(_) => -1
+                    }
+                }
+                Err(_) => -1
+            }
     })
     let host = f"127.0.0.1:{text.from_int(port)}"
     let cfd = net_tcp_connect(host)
@@ -503,12 +512,12 @@ fn http_graceful_shutdown_sigterm_drains_inflight_request() {
     let cfg = GracefulShutdownConfig.with_drain_timeout(DrainTimeoutMs.from(3000), true)
 
     let srv = sync.thread_start(|| {
-        let stats = http_serve_graceful("127.0.0.1:0", 2, port_box, stop_flag, cfg, |req| {
-            in_handler.store(1, sync.ORDER_SEQ_CST)
-            thread_sleep_ms(60)
-            http_ok("drained:" ++ req.path)
-        })
-        if stats.stopped_by_signal && !stats.bind_failed { stats.served } else { -1 }
+            let stats = http_serve_graceful("127.0.0.1:0", 2, port_box, stop_flag, cfg, |req| {
+                    in_handler.store(1, sync.ORDER_SEQ_CST)
+                    thread_sleep_ms(60)
+                    http_ok("drained:" ++ req.path)
+            })
+            if stats.stopped_by_signal && !stats.bind_failed { stats.served } else { -1 }
     })
 
     var port = 0
@@ -524,17 +533,17 @@ fn http_graceful_shutdown_sigterm_drains_inflight_request() {
     // Start an in-flight HTTP request in a client thread
     let cli_ok = atomic_new(0)
     let cli = sync.thread_start(|| {
-        match http_get(host, "/slow-work") {
-            Ok(res) => {
-                if res.status == 200 && res.body == "drained:/slow-work" {
-                    cli_ok.store(1, sync.ORDER_SEQ_CST)
-                    1
-                } else {
-                    0
+            match http_get(host, "/slow-work") {
+                Ok(res) => {
+                    if res.status == 200 && res.body == "drained:/slow-work" {
+                        cli_ok.store(1, sync.ORDER_SEQ_CST)
+                        1
+                    } else {
+                        0
+                    }
                 }
+                Err(_) => 0
             }
-            Err(_) => 0
-        }
     })
 
     // Wait until handler is actively executing the in-flight request, then deliver real OS SIGTERM!
@@ -581,14 +590,14 @@ fn http_r1_p1_regressions_sse_cr_close_delimited_pipelined_and_drain_timeout() {
     assert lfd_cd >= 0
     let port_cd = net_tcp_local_port(lfd_cd)
     let srv_cd = sync.thread_start(|| {
-        let cfd = net_tcp_accept(lfd_cd)
-        if cfd < 0 { return -1 }
-        discard net_read(cfd, 1024)
-        discard net_write_text(cfd, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npart1-")
-        thread_sleep_ms(15)
-        discard net_write_text(cfd, "part2-eof")
-        net_close(cfd)
-        1
+            let cfd = net_tcp_accept(lfd_cd)
+            if cfd < 0 { return -1 }
+            discard net_read(cfd, 1024)
+            discard net_write_text(cfd, "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\npart1-")
+            thread_sleep_ms(15)
+            discard net_write_text(cfd, "part2-eof")
+            net_close(cfd)
+            1
     })
     let host_cd = f"127.0.0.1:{text.from_int(port_cd)}"
     match http_get(host_cd, "/close-delim") {
@@ -609,18 +618,18 @@ fn http_r1_p1_regressions_sse_cr_close_delimited_pipelined_and_drain_timeout() {
     assert lfd_pl >= 0
     let port_pl = net_tcp_local_port(lfd_pl)
     let srv_pl = sync.thread_start(|| {
-        let cfd = net_tcp_accept(lfd_pl)
-        if cfd < 0 { return -1 }
-        discard net_read(cfd, 1024)
-        // Deliberately coalesce two full responses in a single TCP segment so response #2 sits in tail buffer!
-        discard net_write_text(
-            cfd,
-            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp1"
-            ++ "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp2"
-        )
-        discard net_read(cfd, 1024)
-        net_close(cfd)
-        1
+            let cfd = net_tcp_accept(lfd_pl)
+            if cfd < 0 { return -1 }
+            discard net_read(cfd, 1024)
+            // Deliberately coalesce two full responses in a single TCP segment so response #2 sits in tail buffer!
+            discard net_write_text(
+                cfd,
+                "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp1"
+                ++ "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: keep-alive\r\n\r\nresp2"
+            )
+            discard net_read(cfd, 1024)
+            net_close(cfd)
+            1
     })
     let host_pl = f"127.0.0.1:{text.from_int(port_pl)}"
     var pconn = match http_connect(host_pl) {
@@ -647,8 +656,8 @@ fn http_r1_p1_regressions_sse_cr_close_delimited_pipelined_and_drain_timeout() {
     let stop_gd = atomic_new(0)
     let cfg_gd = GracefulShutdownConfig.with_drain_timeout(DrainTimeoutMs.from(60), false)
     let srv_gd = sync.thread_start(|| {
-        let st = http_serve_graceful("127.0.0.1:0", 1, port_gd, stop_gd, cfg_gd, |req| http_ok(req.path))
-        if st.bind_failed { -1 } else { st.served }
+            let st = http_serve_graceful("127.0.0.1:0", 1, port_gd, stop_gd, cfg_gd, |req| http_ok(req.path))
+            if st.bind_failed { -1 } else { st.served }
     })
     var p_gd = 0
     while p_gd == 0 {
@@ -673,13 +682,13 @@ fn http_r1_p1_regressions_sse_cr_close_delimited_pipelined_and_drain_timeout() {
     let stop_bw = atomic_new(0)
     let big_body = Bytes.filled(4194304, b'X')
     let srv_bw = sync.thread_start(|| {
-        http_serve_multiplexed("127.0.0.1:0", port_bw, stop_bw, |req| {
-            if req.path == "/big" {
-                HttpResponse.bytes(200, "application/octet-stream", big_body)
-            } else {
-                http_ok("healthy")
-            }
-        })
+            http_serve_multiplexed("127.0.0.1:0", port_bw, stop_bw, |req| {
+                    if req.path == "/big" {
+                        HttpResponse.bytes(200, "application/octet-stream", big_body)
+                    } else {
+                        http_ok("healthy")
+                    }
+            })
     })
     var p_bw = 0
     while p_bw == 0 {

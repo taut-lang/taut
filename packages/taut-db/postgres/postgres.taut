@@ -191,8 +191,8 @@ pub pure fn pg_scram_client_final_checked(
         k += 1
     }
     Ok(ScramClientFinal {
-        message = cf_no_proof ++ ",p=" ++ pg_base64_encode(proof),
-        expected_server_sig,
+            message = cf_no_proof ++ ",p=" ++ pg_base64_encode(proof),
+            expected_server_sig,
     })
 }
 
@@ -759,7 +759,11 @@ fn pg_connect_impl(
                 // AuthenticationSASL (SCRAM-SHA-256)
                 scram_started = true
                 let cf = pg_scram_client_first(user, nonce)
-                match pg_send_bytes_deadline(cli.fd, pg_encode_sasl_initial("SCRAM-SHA-256", cf), cli.write_timeout_ms) {
+                match pg_send_bytes_deadline(
+                    cli.fd,
+                    pg_encode_sasl_initial("SCRAM-SHA-256", cf),
+                    cli.write_timeout_ms
+                ) {
                     Ok(_) => {}
                     Err(e) => {
                         if atomic_swap(cli.open_state, 0, 3) != 0 {
