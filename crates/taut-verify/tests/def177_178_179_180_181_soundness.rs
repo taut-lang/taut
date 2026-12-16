@@ -3,7 +3,7 @@
 
 use taut_mir::{MirInst, MirValue, eval_mir_fn, lower_program_to_ssa_mir};
 use taut_syntax::{expand_program, parse};
-use taut_verify::check_program;
+use taut_verify::{CheckConfig, check_program, check_program_with_config};
 
 fn parse_expanded(src: &str) -> taut_syntax::Program {
     let mut prog = parse(src).unwrap_or_else(|e| panic!("parse failed: {}\n{}", e, src));
@@ -115,7 +115,7 @@ fn def178_if_and_match_refinement_join_pos_and_neg() {
     // Negative control (soundness): mixing `Pow2Align` with unbounded `Int` MUST widen to `Int`,
     // emit zero `W0451`, and NOT fold away `if sz > 65535` in MIR!
     let src_mixed = r#"
-pub type Pow2Align = Int where self >= 1 && self <= 65535
+pub alias Pow2Align = Int where self >= 1 && self <= 65535
 
 pub fn compute_if(is_ref Bool, ptr_size Pow2Align, pt_size Int) Int {
     let sz = if is_ref {
@@ -137,8 +137,12 @@ pub fn compute_match(tag Int, ptr_size Pow2Align, pt_size Int) Int {
     if sz > 65535 { 1 } else { 0 }
 }
 "#;
+    let warn_cfg = CheckConfig {
+        warn_redundant_checks: true,
+        ..CheckConfig::default()
+    };
     let prog_mixed = parse_expanded(src_mixed);
-    let rep_mixed = check_program(&prog_mixed);
+    let rep_mixed = check_program_with_config(&prog_mixed, warn_cfg.clone());
     assert!(
         rep_mixed.ok && rep_mixed.warnings.iter().all(|w| w.code != "W0451"),
         "DEF-178: mixed Pow2Align + Int branch join must NOT emit W0451, diags={:?}, warnings={:?}",
@@ -168,18 +172,21 @@ pub fn compute_match(tag Int, ptr_size Pow2Align, pt_size Int) Int {
 
     // Positive control: identical `Pow2Align` on all arms STILL keeps `Pow2Align` (W0451 + fold)
     let src_same = r#"
-pub type Pow2Align = Int where self >= 1 && self <= 65535
+pub alias Pow2Align = Int where self >= 1 && self <= 65535
 
 pub fn compute_same(c Bool, a Pow2Align, b Pow2Align) Int {
     let sz = if c { a } else { b }
     if sz > 65535 { 1 } else { 0 }
 }
 "#;
-    let rep_same = check_program(&parse_expanded(src_same));
+    let rep_same = check_program_with_config(&parse_expanded(src_same), warn_cfg);
     assert!(
-        rep_same.ok && rep_same.warnings.iter().any(|w| w.code == "W0451"),
-        "DEF-178: homogeneous Pow2Align branches must still keep Pow2Align and emit W0451, warnings={:?}",
-        rep_same.warnings
+        rep_same.ok
+            && rep_same.warnings.iter().any(|w| w.code == "W0451")
+            && !rep_same.mir.hir.const_if_conds.is_empty(),
+        "DEF-178: homogeneous Pow2Align branches must still keep Pow2Align (W0451 + fold), warnings={:?}, const_if_conds={:?}",
+        rep_same.warnings,
+        rep_same.mir.hir.const_if_conds
     );
 }
 
@@ -246,7 +253,7 @@ pub fn consume(tok Token) Int {
     // Negative 3 (R1 soundness): nested alias inside `Result[Token, Option[TokAlias]]` MUST NOT
     // misclassify `Err` as non-linear — `Err(_) => {}` MUST still fail with E0821!
     let neg_nested_alias = format!(
-        "{}\npub type TokAlias = Token\n\n@verify.gate\npub fn make_res_alias(ok Bool) Result[Token, Option[TokAlias]] {{\n    if ok {{ Ok(Token {{ id = 1 }}) }} else {{ Err(Some(Token {{ id = 2 }})) }}\n}}\n\npub fn bad_nested_alias_err(flag Bool) Int {{\n    match make_res_alias(flag) {{\n        Ok(tok) => {{ discard consume(tok) }}\n        Err(_) => {{}}\n    }}\n    0\n}}\n",
+        "{}\npub alias TokAlias = Token\n\n@verify.gate\npub fn make_res_alias(ok Bool) Result[Token, Option[TokAlias]] {{\n    if ok {{ Ok(Token {{ id = 1 }}) }} else {{ Err(Some(Token {{ id = 2 }})) }}\n}}\n\npub fn bad_nested_alias_err(flag Bool) Int {{\n    match make_res_alias(flag) {{\n        Ok(tok) => {{ discard consume(tok) }}\n        Err(_) => {{}}\n    }}\n    0\n}}\n",
         common
     );
     let rep_neg3 = check_program(&parse_expanded(&neg_nested_alias));

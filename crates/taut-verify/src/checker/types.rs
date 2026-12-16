@@ -1435,22 +1435,31 @@ impl CheckerCtx {
                     let then_ty = self.infer_block_type_expected(then_block, expected, var_types);
                     let else_ty = self.infer_expr_type_expected(eb, expected, var_types);
                     if expected.is_none() {
-                        // Untyped literal arm adopts the other arm's concrete scalar width ONLY
-                        // after widening any `type ... where` refinement alias to its base scalar
-                        // (`DEF-178`: never unsoundly inherit a stricter refinement onto a literal).
+                        // Untyped literal arm adopts the other arm's concrete scalar width,
+                        // stripping any `alias ... where` refinement predicate (`DEF-178`: never
+                        // unsoundly inherit a stricter refinement onto an unproved literal) while
+                        // preserving unrefined transparent aliases for 4-way backend parity.
                         if (then_untyped_int && !else_untyped_int && self.is_int_ty(&else_ty))
                             || (then_untyped_float
                                 && !else_untyped_float
                                 && self.is_float_ty(&else_ty))
                         {
-                            return self.resolve_base_type(&else_ty);
+                            return if self.type_has_refined_alias(&else_ty) {
+                                self.resolve_base_type(&else_ty)
+                            } else {
+                                else_ty
+                            };
                         }
                         if (else_untyped_int && !then_untyped_int && self.is_int_ty(&then_ty))
                             || (else_untyped_float
                                 && !then_untyped_float
                                 && self.is_float_ty(&then_ty))
                         {
-                            return self.resolve_base_type(&then_ty);
+                            return if self.type_has_refined_alias(&then_ty) {
+                                self.resolve_base_type(&then_ty)
+                            } else {
+                                then_ty
+                            };
                         }
                     }
                     return self.join_branch_types(&then_ty, &else_ty);
@@ -1492,14 +1501,26 @@ impl CheckerCtx {
                 }
                 let typed_int_base = if expected.is_none() {
                     surviving.iter().find_map(|(t, ui, _)| {
-                        (!ui && self.is_int_ty(t)).then(|| self.resolve_base_type(t))
+                        (!ui && self.is_int_ty(t)).then(|| {
+                            if self.type_has_refined_alias(t) {
+                                self.resolve_base_type(t)
+                            } else {
+                                t.clone()
+                            }
+                        })
                     })
                 } else {
                     None
                 };
                 let typed_float_base = if expected.is_none() {
                     surviving.iter().find_map(|(t, _, uf)| {
-                        (!uf && self.is_float_ty(t)).then(|| self.resolve_base_type(t))
+                        (!uf && self.is_float_ty(t)).then(|| {
+                            if self.type_has_refined_alias(t) {
+                                self.resolve_base_type(t)
+                            } else {
+                                t.clone()
+                            }
+                        })
                     })
                 } else {
                     None
@@ -1572,13 +1593,44 @@ impl CheckerCtx {
         chain
     }
 
+    /// Returns `true` iff `ty` itself (along its transparent alias chain) or any nested type
+    /// argument/element carries a transparent refinement alias (`where` predicate).
+    fn type_has_refined_alias(&self, ty: &TypeExpr) -> bool {
+        let mut cur = ty.clone();
+        for _ in 0..16 {
+            match &cur {
+                TypeExpr::Named { name, args, .. } => {
+                    if let Some(alias) = self.defs.type_aliases.get(name)
+                        && !alias.is_distinct
+                    {
+                        if alias.predicate.is_some() {
+                            return true;
+                        }
+                        let next = instantiate_alias_base(alias, args);
+                        if next.display_name() == cur.display_name() {
+                            return args.iter().any(|a| self.type_has_refined_alias(a));
+                        }
+                        cur = next;
+                        continue;
+                    }
+                    return args.iter().any(|a| self.type_has_refined_alias(a));
+                }
+                TypeExpr::Tuple(es, _) => return es.iter().any(|e| self.type_has_refined_alias(e)),
+                TypeExpr::Array { elem, .. } => return self.type_has_refined_alias(elem),
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// Soundly joins two surviving branch types (`DEF-178`):
     /// - Identical types stay identical (`Pow2Align` ⊔ `Pow2Align` = `Pow2Align`);
-    /// - Different transparent refinement aliases of a common base widen to their lowest common
-    ///   ancestor (`Pow2Align` ⊔ `Int` = `Int`, `Pow2Align` ⊔ `PosInt` = `Int`), NEVER keeping
-    ///   arm 0's stricter refinement predicate;
-    /// - Recurses structurally into generic type arguments (`Option`, `Result`, `List`), tuples,
-    ///   and fixed arrays.
+    /// - Different transparent *refinement* aliases (`where` predicate) of a common base widen to
+    ///   their lowest common ancestor (`Pow2Align` ⊔ `Int` = `Int`, `Pow2Align` ⊔ `PosInt` = `Int`),
+    ///   NEVER keeping arm 0's stricter refinement predicate;
+    /// - Non-refined types (unrefined aliases like `alias RR = R`, `Result[Int, Any]` vs
+    ///   `Result[Int, Int64]`, etc.) keep exact first-non-`Any`-arm parity with Cranelift JIT,
+    ///   LLVM AOT, and MIR (`evolve_round7..16`).
     pub(super) fn join_branch_types(&self, t1: &TypeExpr, t2: &TypeExpr) -> TypeExpr {
         let d1 = t1.display_name();
         let d2 = t2.display_name();
@@ -1589,6 +1641,9 @@ impl CheckerCtx {
             return t1.clone();
         }
         if d1 == d2 {
+            return t1.clone();
+        }
+        if !self.type_has_refined_alias(t1) && !self.type_has_refined_alias(t2) {
             return t1.clone();
         }
         let c1 = self.transparent_alias_chain(t1);
