@@ -60,9 +60,9 @@ pub use checker_builtins::{
 };
 pub use db::{
     IncrementalDb, QueryStats, canonical_std_rel_path, check_program_cached_on_disk,
-    check_program_cached_on_disk_with_opts, check_program_protocols_cached_on_disk,
-    check_program_summary_cached_on_disk, clear_fn_mem_cache, program_full_hash,
-    program_signature_hash,
+    check_program_cached_on_disk_with_opts, check_program_cached_on_disk_with_warn_opts,
+    check_program_protocols_cached_on_disk, check_program_summary_cached_on_disk,
+    clear_fn_mem_cache, program_full_hash, program_signature_hash,
 };
 pub use formal_coverage::{
     FORMAL_COVERAGE_FORMAT, FORMAL_COVERAGE_SCHEMA_VERSION, FormalCoverageOptions,
@@ -164,7 +164,14 @@ pub fn audit_ast_mir_differential(program: &taut_syntax::Program) -> Differentia
 pub fn verify_program_hybrid(
     program: &taut_syntax::Program,
 ) -> (CheckReport, HybridVerifySummary) {
-    let mut report = checker::check_program(program);
+    verify_program_hybrid_with_config(program, CheckConfig::default())
+}
+
+pub fn verify_program_hybrid_with_config(
+    program: &taut_syntax::Program,
+    cfg: CheckConfig,
+) -> (CheckReport, HybridVerifySummary) {
+    let mut report = checker::check_program_with_config(program, cfg);
     let (mir_diags, summary) = taut_prove::mir_verify::run_mir_hybrid_pass(program);
     if !mir_diags.is_empty() {
         report.ok = false;

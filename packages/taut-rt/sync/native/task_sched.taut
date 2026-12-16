@@ -11,13 +11,13 @@
 import std.ffi
 import std.mem
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type TaskId = Int
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type WorkerId = Int
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type SchedId = Int
 
 @ffi.repr(UInt8)

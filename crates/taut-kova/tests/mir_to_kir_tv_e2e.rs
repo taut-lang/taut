@@ -54,7 +54,6 @@ fn assert_mutation_caught(
 #[test]
 fn mir_to_kir_tv_positive_suite_checked_and_wrapping_16_functions() {
     let src = r#"
-@distinct
 pub type Score = Int where self >= 0
 
 pub fn checked_i64_arith(a Int, b Int) Int {

@@ -20,8 +20,8 @@ fn verify_and_prepare(src: &str) -> (taut_mir::MirProgram, taut_kova::prep::Kova
 #[test]
 fn phase_c3_emits_precond_assumes_encodes_kbc_and_folds_dead_branches() {
     let src = r#"
-pub type Percent = Int where 0 <= self && self <= 100
-pub type NonZero = Int where self != 0
+pub alias Percent = Int where 0 <= self && self <= 100
+pub alias NonZero = Int where self != 0
 
 pure fn clamped_eval(p Percent, d NonZero, k Int) Int
     requires k >= 10 && k <= 50

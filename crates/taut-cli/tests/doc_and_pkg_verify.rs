@@ -20,7 +20,7 @@ fn taut_doc_generates_html_markdown_contracts_and_c_abi_layout() {
         r#"import std.ffi
 
 /// Strictly positive 64-bit integer.
-pub type Positive = Int where self >= 1
+pub alias Positive = Int where self >= 1
 
 /// C-ABI network packet header with verified alignment.
 @ffi.repr(C)

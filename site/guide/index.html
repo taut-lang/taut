@@ -178,7 +178,7 @@ cargo build --release --bin taut
               <button class="copy-button" type="button" data-copy="cmd-first" hidden>Copy</button>
             </div>
           </div>
-          <pre><code id="cmd-first">pub type Percent = Int where 0 &lt;= self &amp;&amp; self &lt;= 100
+          <pre><code id="cmd-first">pub alias Percent = Int where 0 &lt;= self &amp;&amp; self &lt;= 100
 
 pub pure fn remaining(used Percent) Percent {
     100 - used

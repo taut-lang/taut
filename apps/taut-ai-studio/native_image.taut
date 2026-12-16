@@ -13,7 +13,7 @@ import std.text
 import std.encoding.compress
 import taut_ai.bpe
 
-pub type ImageDim = Int where self >= 64 && self <= 512
+pub alias ImageDim = Int where self >= 64 && self <= 512
 
 // =========================================================================
 // 1. Pure-Taut Portable Math & Deterministic Prompt Seeding

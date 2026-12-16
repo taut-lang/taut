@@ -129,7 +129,13 @@ impl Parser {
         }
 
         if tok.is_kind(TokKind.KwType) {
-            return self.parse_type_alias(vis, attrs, start_sp)
+            return self.parse_type_alias(vis, attrs, false, start_sp)
+        }
+        if tok.is_kind(TokKind.Ident) && tok.text == "alias"
+            && self.peek_ahead_non_nl(1).is_kind(TokKind.Ident)
+            && (self.peek_ahead_non_nl(2).is_kind(TokKind.Eq)
+            || self.peek_ahead_non_nl(2).is_kind(TokKind.LBracket)) {
+            return self.parse_type_alias(vis, attrs, true, start_sp)
         }
         if tok.is_kind(TokKind.KwRecord) {
             return self.parse_record_decl(vis, attrs, false, start_sp)

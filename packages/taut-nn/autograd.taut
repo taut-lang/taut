@@ -1011,7 +1011,7 @@ pub record GradTensor {
 }
 
 /// Compile-time shape-refined autograd tensor (`nn.Tensor[R, C]`).
-pub type Tensor[R Int, C Int] = GradTensor where self.rows == R && self.cols == C
+pub alias Tensor[R Int, C Int] = GradTensor where self.rows == R && self.cols == C
 
 fn ag_new_graph() Mutex[AutogradGraph] {
     mutex_new(AutogradGraph {

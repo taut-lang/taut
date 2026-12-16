@@ -300,7 +300,8 @@ pub struct TypeAliasDecl {
     pub is_pub: bool,
     #[serde(default)]
     pub is_pub_pkg: bool,
-    /// `true` when declared with `@distinct` (`D-54`): zero-cost nominal type with 0 implicit inheritance.
+    /// `true` for nominal distinct `type Name = Base [where ...]` (default, `D-54`: zero-cost nominal
+    /// type with 0 implicit inheritance); `false` for transparent `alias Name = Target [where ...]`.
     #[serde(default)]
     pub is_distinct: bool,
     pub name: String,

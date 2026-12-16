@@ -169,7 +169,7 @@ impl PartialOrd for {ty} {{
         }
 
         /// Generic non-negative refinement alias parameterized by `Zero + PartialOrd` (ADR-0004).
-        pub type NonNegativeOf[T Zero + PartialOrd] = T where self >= 0
+        pub alias NonNegativeOf[T Zero + PartialOrd] = T where self >= 0
 
         /// Total ordering trait: returns `< 0` if `self < other`, `0` if equal, `> 0` if `self > other`.
         pub trait Ord: Eq {

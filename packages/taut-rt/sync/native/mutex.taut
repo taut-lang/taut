@@ -9,7 +9,7 @@
 
 import std.ffi
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type MutexId = Int
 
 @ffi.repr(UInt8)

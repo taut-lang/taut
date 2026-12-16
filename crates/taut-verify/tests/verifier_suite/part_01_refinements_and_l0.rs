@@ -4,8 +4,8 @@ use super::*;
     #[test]
     fn proves_odd_plus_odd_and_date_in_l0_without_z3() {
         let src = r#"
-pub type Odd  = Int64 where self % 2 != 0
-pub type Even = Int64 where self % 2 == 0
+pub alias Odd  = Int64 where self % 2 != 0
+pub alias Even = Int64 where self % 2 == 0
 
 pub pure fn add_odds(a Odd, b Odd) Even {
     a + b
@@ -132,7 +132,7 @@ pub fn shift_safe(inout d Date)
     #[test]
     fn incremental_db_memoizes_and_invalidates_on_change() {
         let db = IncrementalDb::new();
-        let src = "pub type Odd = Int64 where self % 2 != 0\npub pure fn id_odd(x Odd) Odd { x }\n";
+        let src = "pub alias Odd = Int64 where self % 2 != 0\npub pure fn id_odd(x Odd) Odd { x }\n";
         assert!(db.set_file("a.taut", src));
         let r1 = db.check_file("a.taut").unwrap();
         assert!(r1.ok);
@@ -142,7 +142,7 @@ pub fn shift_safe(inout d Date)
         assert_eq!(st.check_misses, 1);
         assert_eq!(st.check_hits, 1);
         assert!(!db.set_file("a.taut", src)); // unchanged -> early cutoff
-        assert!(db.set_file("a.taut", "pub type Even = Int64 where self % 2 == 0\n"));
+        assert!(db.set_file("a.taut", "pub alias Even = Int64 where self % 2 == 0\n"));
         let _ = db.check_file("a.taut").unwrap();
         assert_eq!(db.stats().check_misses, 2);
     }
@@ -499,7 +499,7 @@ pub fn bad_alloc(v Int) Point { Point { x = v, y = v } }
         // 1. Positive: exhaustive enum/Option/Result match + diverging-if narrowing + call-site requires + pure fn!
         let good = parse(r#"
 import std.mem
-pub type NonNegative = Int where self >= 0
+pub alias NonNegative = Int where self >= 0
 
 pub enum JsonVal {
     JNull
@@ -549,7 +549,7 @@ pub fn ok_caller(x Int) NonNegative {
         // 2. Negative: missing variant in match (E0301), violated call-site requires (E0440),
         //    impure syscall in pure fn (E0610), immutable assign (E0203), type mismatch (E0205), undefined fn (E0201)!
         let bad = parse(r#"
-pub type NonNegative = Int where self >= 0
+pub alias NonNegative = Int where self >= 0
 pub enum JsonVal { JNull, JInt(Int), JStr(Text) }
 
 pub pure fn slice_len(start NonNegative, end NonNegative) NonNegative
@@ -590,9 +590,9 @@ pub fn bad_checks(v JsonVal) Int {
     fn rejects_stdlib_v2_contract_violations() {
         let bad = parse(r#"
 import std.mem
-pub type NonNegative = Int where self >= 0
-pub type HexNibble   = Int where 0 <= self && self <= 15
-pub type MaxBytes    = Int where self >= 64
+pub alias NonNegative = Int where self >= 0
+pub alias HexNibble   = Int where 0 <= self && self <= 15
+pub alias MaxBytes    = Int where self >= 64
 
 pub record SliceRange {
     start NonNegative
@@ -645,7 +645,7 @@ pub fn bad_uses(opt Option[Int]) Int {
     fn verifies_interfaces_impls_liskov_contracts_static_bounds_and_dyn_object_safety() {
         // 1. Positive: interface with `ensures`, `pure`, static `[T Scorer]` AND `dyn Scorer`!
         let good = parse(r#"
-pub type NonNegative = Int where self >= 0
+pub alias NonNegative = Int where self >= 0
 
 pub trait Scorer {
     pure fn score(self, bonus NonNegative) Int
@@ -927,7 +927,7 @@ pub fn bad_usage() Int {
         // 1. Positive suite: Float, closures + untyped param inference, for loops, `?`, tuples,
         //    generic enum + nested exhaustive match, f-strings, compound ops, @derive(Eq, Hash) + `==`
         let good = parse(r#"
-pub type NonNegative = Int where self >= 0
+pub alias NonNegative = Int where self >= 0
 
 pub trait Display {
     pure fn display(self) Text
@@ -1104,7 +1104,7 @@ pub fn bad_eq_and_tuple() Int {
         let good = parse(r#"
 import std.ffi
 pub const MAX_N USize = 4
-pub type UnitFloat = Float where 0.0 <= self && self <= 1.0
+pub alias UnitFloat = Float where 0.0 <= self && self <= 1.0
 
 @ffi.repr(C)
 pub record CPoint {
@@ -1187,7 +1187,7 @@ pub fn ok_systems() Int {
         //    - Unknown field in `offset_of` (E0206)
         let bad = parse(r#"
 import std.ffi
-pub type UnitFloat = Float where 0.0 <= self && self <= 1.0
+pub alias UnitFloat = Float where 0.0 <= self && self <= 1.0
 
 @ffi.repr(C)
 pub record CPoint {

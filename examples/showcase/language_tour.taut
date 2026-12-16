@@ -23,7 +23,7 @@ import taut_nn.gpu
 // 1. Refined Types & Zero-Boilerplate `@verify.checkfree` Loops (No Bounds/Div Checks!)
 // =========================================================================
 
-pub type Percentage = Int where 0 <= self && self <= 100
+pub alias Percentage = Int where 0 <= self && self <= 100
 
 /// Notice: ZERO manual `invariant` needed — Taut auto-synthesizes `0 <= i <= len(scores)`
 /// AND `0 <= sum <= 100 * i` from `List[Percentage]`, eliminates every bounds check, and proves

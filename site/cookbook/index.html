@@ -1033,8 +1033,8 @@ pub enum RvOp {
     Op = 51
 }
 
-pub type Reg5 = Int where 0 &lt;= self &amp;&amp; self &lt;= 31
-pub type Imm12 = Int where -2048 &lt;= self &amp;&amp; self &lt;= 2047
+pub alias Reg5 = Int where 0 &lt;= self &amp;&amp; self &lt;= 31
+pub alias Imm12 = Int where -2048 &lt;= self &amp;&amp; self &lt;= 2047
 
 // 100% L0Fast mutual-inverse bitfield proof (0 Z3, compiles to shift/OR/mask):
 pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32

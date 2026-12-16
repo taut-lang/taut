@@ -392,7 +392,7 @@ impl GhostPredEnv {
         for item in &program.items {
             if let Item::TypeAlias(ta) = item {
                 aliases.insert(ta.name.clone(), (ta.type_params.clone(), ta.base.clone()));
-                if ta.is_distinct || ta.attrs.iter().any(|a| a.name == "distinct") {
+                if ta.is_distinct {
                     distinct_types.insert(ta.name.clone());
                 }
             }
@@ -2179,9 +2179,9 @@ ghost pure fn sum_list(xs List[Int]) Bool {
 
     #[test]
     fn r3_3_ghost_alias_depth_cap_fails_closed() {
-        let mut src = String::from("pub type A0 = UInt64\n");
+        let mut src = String::from("pub alias A0 = UInt64\n");
         for i in 1..=17 {
-            src.push_str(&format!("pub type A{} = A{}\n", i, i - 1));
+            src.push_str(&format!("pub alias A{} = A{}\n", i, i - 1));
         }
         src.push_str("ghost pure fn check_deep(x A17) Bool { x >= 0 }\n");
         let prog = taut_syntax::parse(&src).expect("parse deep alias");

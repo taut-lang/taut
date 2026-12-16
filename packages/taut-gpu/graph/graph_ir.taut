@@ -11,19 +11,19 @@ import taut_gpu.tile
 // 1. Nominal `@distinct` Arena IDs & `@ffi.repr(UInt8)` Tag Enums
 // =========================================================================
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type GraphNodeId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type TensorId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type ShapeDim = Int where self >= 1 && self <= 1048576
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type StageId = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type ArenaSlotId = Int where self >= 0
 
 pub const GRAPH_IR_SCHEMA_VERSION Int = 1

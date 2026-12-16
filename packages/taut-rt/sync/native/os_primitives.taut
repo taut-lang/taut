@@ -8,7 +8,7 @@
 import std.ffi
 import std.mem
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type ThreadHandle = Int
 
 pub const NULL_THREAD ThreadHandle = ThreadHandle.from(0)

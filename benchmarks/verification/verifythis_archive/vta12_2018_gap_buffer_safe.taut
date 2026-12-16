@@ -2,8 +2,8 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2018 Challenge 1 (`GapBuffer`).
 // License: MIT
 
-pub type CapBound = Int where 1 <= self && self <= 4096
-pub type CursorIdx = Int where 0 <= self && self <= 4096
+pub alias CapBound = Int where 1 <= self && self <= 4096
+pub alias CursorIdx = Int where 0 <= self && self <= 4096
 
 pub record GapBuf {
     buf List[Int]

@@ -12,8 +12,8 @@ pub enum RvOp {
     Op = 51
 }
 
-pub type Reg5 = Int where 0 <= self && self <= 31
-pub type Imm12 = Int where -2048 <= self && self <= 2047
+pub alias Reg5 = Int where 0 <= self && self <= 31
+pub alias Imm12 = Int where -2048 <= self && self <= 2047
 
 pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32
     ensures (((result as Int) >> 20) & 4095) == (imm & 4095)

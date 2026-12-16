@@ -6,7 +6,7 @@ import std.core as types
 import std.text
 
 /// Opaque host HTTP stream handle, nominally distinct from bare `Int` and file descriptors.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type HttpHandle = Int
 
 pub record HttpStream {

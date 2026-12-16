@@ -1,4 +1,4 @@
-type Percent = Int where 0 <= self && self <= 100
+alias Percent = Int where 0 <= self && self <= 100
 
 pure fn remaining(used Percent) Percent {
     100 - used

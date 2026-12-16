@@ -12,35 +12,35 @@ import std.ffi
 import std.mem
 
 /// Arbitrary byte address inside synchronization runtime structures.
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type SyncAddr = Int
 
 /// Pointer to a Perceus `TautObj` header (`Mutex` / `Channel` / `Option` / boxed value).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type SyncObjPtr = Int
 
 /// Opaque OS mutex pointer allocated by `taut_os_mu_alloc` (`pthread_mutex_t*` / `SRWLOCK*`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type OsMutexPtr = Int
 
 /// Opaque OS condvar pointer allocated by `taut_os_cv_alloc` (`pthread_cond_t*` / `CONDITION_VARIABLE*`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type OsCondvarPtr = Int
 
 /// Pointer to a 24-byte entry in the 64-bucket sharded futex table.
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type FutexBucketPtr = Int
 
 /// Pointer to a 40-byte intrusive `FutexWaiter` queue node.
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type FutexWaiterPtr = Int
 
 /// Pointer to an M:N green-thread task control block (`TautTask`).
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type TaskPtr = Int
 
 /// Futex bucket index (`0..=63`), nominally distinct from raw addresses and counts.
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type FutexBucketIdx = Int where self >= 0 && self <= 63
 
 pub const NULL_SYNC_ADDR SyncAddr = SyncAddr.from(0)

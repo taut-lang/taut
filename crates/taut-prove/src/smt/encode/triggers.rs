@@ -1702,23 +1702,23 @@ mod tests {
     fn r26_quantifier_alias_named_args_if_subst_and_container_arity_fail_closed() {
         // 1. Named arg `self = 1` or duplicate positional/named `N` MUST fail closed in SMT encoding!
         for bad_src in [
-            "type At[N] = Int where self == N\nfn g() Bool { exists x At[1, self = 1] { x == 2 } }",
-            "type At[N] = Int where self == N\nfn g() Bool { exists x At[1, N = 2] { x == 2 } }",
-            "type At[N] = Int where self == N\nfn g() Bool { exists x At[N = 1, N = 2] { x == 2 } }",
-            "type At[N] = Int where self == N\nfn g() Bool { exists x At[1, Bogus = 2] { x == 2 } }",
-            "type At[N] = Int where self == N\nfn g() Bool { forall self Int { exists x At[N = self] { x == 2 } } }",
-            "type At[N] = Int where self == N\nfn g() Bool { forall self Int { exists x At[self] { x == 2 } } }",
-            "type CastT[T] = Int where self == ((16777217 as T) as Int)\nfn g() Bool { exists x CastT[Float32] { x == 16777217 } }",
-            "type CastProj[T] = Int where self == ((16777217 as T.Output) as Int)\nfn g() Bool { exists x CastProj[Float32] { x == 16777217 } }",
-            "type CastProj[T] = Int where self == ((16777217 as T.Output) as Int)\nfn g() Bool { exists x CastProj[T] { x == 16777217 } }",
-            "type DynProj[T] = Int where self == ((1 as dyn T.Tr) as Int)\nfn g() Bool { exists x DynProj[Float32] { x == 1 } }",
-            "type At[N] = Int where self == N\ntype Forward[T] = At[T.Output]\nfn g() Bool { exists x Forward[Float32] { x == 1 } }",
-            "type At[N] = Int where self == N\ntype Forward[T] = At[T.Output]\nfn g() Bool { exists x Forward[T] { x == 1 } }",
-            "type At[N] = Int where self == N\ntype F[...S Int] = At[S]\nfn g() Bool { exists x F[1, 2] { x == 1 } }",
-            "type Id[X] = X\ntype CastAlias[T] = Int where self == ((16777217 as Id[T]) as Int)\nfn g() Bool { exists x CastAlias[Float32] { x == 16777217 } }",
+            "alias At[N] = Int where self == N\nfn g() Bool { exists x At[1, self = 1] { x == 2 } }",
+            "alias At[N] = Int where self == N\nfn g() Bool { exists x At[1, N = 2] { x == 2 } }",
+            "alias At[N] = Int where self == N\nfn g() Bool { exists x At[N = 1, N = 2] { x == 2 } }",
+            "alias At[N] = Int where self == N\nfn g() Bool { exists x At[1, Bogus = 2] { x == 2 } }",
+            "alias At[N] = Int where self == N\nfn g() Bool { forall self Int { exists x At[N = self] { x == 2 } } }",
+            "alias At[N] = Int where self == N\nfn g() Bool { forall self Int { exists x At[self] { x == 2 } } }",
+            "alias CastT[T] = Int where self == ((16777217 as T) as Int)\nfn g() Bool { exists x CastT[Float32] { x == 16777217 } }",
+            "alias CastProj[T] = Int where self == ((16777217 as T.Output) as Int)\nfn g() Bool { exists x CastProj[Float32] { x == 16777217 } }",
+            "alias CastProj[T] = Int where self == ((16777217 as T.Output) as Int)\nfn g() Bool { exists x CastProj[T] { x == 16777217 } }",
+            "alias DynProj[T] = Int where self == ((1 as dyn T.Tr) as Int)\nfn g() Bool { exists x DynProj[Float32] { x == 1 } }",
+            "alias At[N] = Int where self == N\nalias Forward[T] = At[T.Output]\nfn g() Bool { exists x Forward[Float32] { x == 1 } }",
+            "alias At[N] = Int where self == N\nalias Forward[T] = At[T.Output]\nfn g() Bool { exists x Forward[T] { x == 1 } }",
+            "alias At[N] = Int where self == N\nalias F[...S Int] = At[S]\nfn g() Bool { exists x F[1, 2] { x == 1 } }",
+            "alias Id[X] = X\nalias CastAlias[T] = Int where self == ((16777217 as Id[T]) as Int)\nfn g() Bool { exists x CastAlias[Float32] { x == 16777217 } }",
             "fn g() Bool { exists s GhostSeq { true } }",
             "fn g() Bool { exists m GhostMap[Int] { true } }",
-            "type Small = UInt8 where self <= 100\nfn g() Bool { exists x Option[Small] { true } }",
+            "alias Small = UInt8 where self <= 100\nfn g() Bool { exists x Option[Small] { true } }",
         ] {
             let (aliases, goal) = parse_aliases_and_goal(bad_src);
             let mut q = SmtQuery::new(BTreeMap::new()).with_type_aliases(aliases);
@@ -1731,7 +1731,7 @@ mod tests {
 
         // 2. `type AtIf[N] = Int where self == (if true { N } else { 0 })` substitutes `N -> 1` cleanly!
         let (aliases, bad_goal) = parse_aliases_and_goal(
-            "type AtIf[N] = Int where self == (if true { N } else { 0 })\nfn g(N Int) Bool { exists x AtIf[1] { x == 2 } }",
+            "alias AtIf[N] = Int where self == (if true { N } else { 0 })\nfn g(N Int) Bool { exists x AtIf[1] { x == 2 } }",
         );
         let mut q_bad = SmtQuery::new(BTreeMap::new()).with_type_aliases(aliases.clone());
         q_bad.declare_int("N");

@@ -515,9 +515,9 @@ mod tests {
     #[test]
     fn parses_date_and_refinements() {
         let src = r#"
-pub type Amount = Int64 where self > 0
-pub type Odd = Int64 where self % 2 != 0
-pub type Even = Int64 where self % 2 == 0
+pub alias Amount = Int64 where self > 0
+pub alias Odd = Int64 where self % 2 != 0
+pub alias Even = Int64 where self % 2 == 0
 
 pub pure fn is_leap_year(y Int) Bool {
     (y % 4 == 0 && y % 100 != 0) || (y % 400 == 0)
@@ -1094,7 +1094,6 @@ pub fn use_ident() Int {
     linear
 }
 
-@distinct
 @derive(Eq)
 pub type Port = Int where self >= 1 && self <= 65535
 "#;
@@ -1368,9 +1367,9 @@ pub type ShadowLet[N] = Int where self == (if true {
     fn comptime_is_subtype_unwraps_generic_alias_chains_and_predicates() {
         let mut prog = parse(
             r#"
-pub type Id[T] = T
-pub type Positive = Int where self > 0
-pub type SmallPos = Int where self >= 1 && self <= 10
+pub alias Id[T] = T
+pub alias Positive = Int where self > 0
+pub alias SmallPos = Int where self >= 1 && self <= 10
 
 pub fn check_sub() (Bool, Bool, Bool, Bool) {
     let a = comptime { is_subtype[Id[Int], Id[Positive]]() }
@@ -1400,10 +1399,10 @@ pub fn check_sub() (Bool, Bool, Bool, Bool) {
         // Distinct nominal types MUST NOT be unwrapped by `is_subtype`!
         let mut prog_distinct = parse(
             r#"
-pub type Id[T] = T
-@distinct pub type UserId = Int
-@distinct pub type OrderId = Int
-pub type PosUserId = UserId where self > 0
+pub alias Id[T] = T
+pub type UserId = Int
+pub type OrderId = Int
+pub alias PosUserId = UserId where self > 0
 
 pub fn check_distinct() (Bool, Bool, Bool, Bool, Bool) {
     let a = comptime { is_subtype[UserId, Id[OrderId]]() }

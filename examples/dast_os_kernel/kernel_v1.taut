@@ -4,8 +4,8 @@
 import std.sync as sync
 import taut_evolve.evolve
 
-pub type Epoch    = Int64 where self >= 0
-pub type BranchId = Int64 where self >= 1
+pub alias Epoch    = Int64 where self >= 0
+pub alias BranchId = Int64 where self >= 1
 
 @evolve.schema("dast.AttemptBudget")
 @evolve.supports_cap("reconcile", "fenced_epoch_v1")

@@ -491,7 +491,7 @@ pub fn main() Int / io {
 fn implicit_discard_and_must_use_jit_aot_zero_leak_parity() {
     let src = r#"
 @must_use("check error code")
-pub type Errno = Int
+pub alias Errno = Int
 
 pub fn alloc_text(tag Text) Text {
     "heap-" ++ tag ++ "-value"

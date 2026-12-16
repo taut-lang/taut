@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2018 Challenge 2 (valid red-block>=3 / black tile rows).
 // License: MIT
 
-pub type TileCount = Int where 1 <= self && self <= 1000000000000
+pub alias TileCount = Int where 1 <= self && self <= 1000000000000
 
 pub pure fn count_valid_tilings(n Int) Int
     requires 0 <= n && n <= 40

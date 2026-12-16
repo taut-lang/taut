@@ -1635,12 +1635,12 @@ pub pure fn int_helper(n Int) Int {
         // 1. `@` operator with `requires`/`ensures` compile-time shape verification + chained `(x @ w1) @ w2`
         //    + `X @ W` uppercase ident disambiguation alongside versioned record literal `Order@v1 { ... }`
         let matmul_ok = parse(r#"
-pub type Positive = Int where self >= 1
+pub alias Positive = Int where self >= 1
 pub record Mat {
     rows Positive
     cols Positive
 }
-pub type Matrix[R Int, C Int] = Mat where self.rows == R && self.cols == C
+pub alias Matrix[R Int, C Int] = Mat where self.rows == R && self.cols == C
 
 impl Mat {
     pub pure fn matmul(self, rhs Mat) Mat
@@ -1673,12 +1673,12 @@ pub pure fn make_order() Order@v1 {
 
         // 2. Mismatched `Matrix[4, 8] @ Matrix[6, 2]` MUST fail closed with E0440
         let matmul_bad = parse(r#"
-pub type Positive = Int where self >= 1
+pub alias Positive = Int where self >= 1
 pub record Mat {
     rows Positive
     cols Positive
 }
-pub type Matrix[R Int, C Int] = Mat where self.rows == R && self.cols == C
+pub alias Matrix[R Int, C Int] = Mat where self.rows == R && self.cols == C
 
 impl Mat {
     pub pure fn matmul(self, rhs Mat) Mat
@@ -1711,7 +1711,7 @@ pub pure fn bad_proj(x Matrix[4, 8], w Matrix[6, 2]) Matrix[4, 2] {
 
         // 4. Named call args, default param values, record ctor `Type(...)`, and callable `obj(...)` + `self.field(...)`
         let pythonic_ok = parse(r#"
-pub type Pos = Int where self >= 1
+pub alias Pos = Int where self >= 1
 
 pub pure fn sub_pair(a Int, b Int = 5) Int
     ensures result == a - b
@@ -1744,8 +1744,8 @@ impl Pipeline {
     }
 }
 
-pub type Seven = Int where self == 7
-pub type Five  = Int where self == 5
+pub alias Seven = Int where self == 7
+pub alias Five  = Int where self == 5
 
 pub pure fn driver() Int {
     let r1 Seven = sub_pair(b=3, a=10)
@@ -1766,7 +1766,7 @@ pub pure fn driver() Int {
             ("positional after named", "pub pure fn f(a Int, b Int = 1) Int { a + b }\npub pure fn g() Int { f(a=1, 2) }\n", "E0202"),
             ("missing required arg", "pub pure fn f(a Int, b Int = 1) Int { a + b }\npub pure fn g() Int { f(b=2) }\n", "E0202"),
             ("inout param with default", "pub pure fn f(inout a Int = 1) Int { a }\n", "E0202"),
-            ("default violates refinement", "pub type Pos = Int where self >= 1\npub pure fn f(x Pos = 0) Int { x }\n", "E0410"),
+            ("default violates refinement", "pub alias Pos = Int where self >= 1\npub pure fn f(x Pos = 0) Int { x }\n", "E0410"),
         ] {
             let p = parse(bad_src).unwrap();
             let r = check_program(&p);
@@ -1886,8 +1886,8 @@ impl Scaler {
     }
 }
 
-pub type NonNeg = Int where self >= 0
-pub type Clamped010 = Int where 0 <= self && self <= 10
+pub alias NonNeg = Int where self >= 0
+pub alias Clamped010 = Int where 0 <= self && self <= 10
 
 pub fn driver() Int {
     let a NonNeg = abs(-7)
@@ -1948,7 +1948,7 @@ pub pure fn bad() Int {
             ),
             (
                 "exact duplicate refinement-erased signature",
-                "pub type Pos = Int where self >= 1\npub pure fn dup(x Int) Int { x }\npub pure fn dup(x Pos) Int { x }\n",
+                "pub alias Pos = Int where self >= 1\npub pure fn dup(x Int) Int { x }\npub pure fn dup(x Pos) Int { x }\n",
                 "E0202",
             ),
             (
@@ -2017,7 +2017,7 @@ pub pure fn bad() Int {
 
         // 2. Variadic functions, methods, overload priority, multi-arg print, and per-element Z3 refinement proofs!
         let variadic_ok = r#"
-pub type Positive = Int where self > 0
+pub alias Positive = Int where self > 0
 
 pub pure fn total(...xs Int) Int {
     var acc = 0
@@ -2082,7 +2082,7 @@ pub fn demo() Int / io {
         // 3. Negative controls for variadics:
         //    (a) Refinement check MUST fire on EVERY variadic element (2nd arg `0` violates `Positive`!)
         let bad_ref = r#"
-pub type Positive = Int where self > 0
+pub alias Positive = Int where self > 0
 pub pure fn pos_sum(...xs Positive) Int { len(xs) }
 pub pure fn bad() Int { pos_sum(1, 0, 3) }
 "#;
@@ -2139,7 +2139,7 @@ pub pure fn bad() Int { total(1, "nope", 3) }
         std::fs::create_dir_all(tmp.join("helpers")).unwrap();
         std::fs::write(
             tmp.join("helpers/helpers.taut"),
-            r#"pub type Positive = Int where self > 0
+            r#"pub alias Positive = Int where self > 0
 pub pure fn double_pos(x Positive) Positive { x + x }
 pub const BASE Positive = 10
 pub record Pair { pub a Positive, pub b Int }

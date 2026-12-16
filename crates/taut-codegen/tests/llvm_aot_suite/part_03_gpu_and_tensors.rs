@@ -15,7 +15,7 @@ fn evolve_round13_jit_aot_verifier_parity_for_some_first_let_tuple_ann_arity_and
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(k Bool, a RR, t Option[R]) Int {
@@ -39,7 +39,7 @@ pub pure fn compute() Int {
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(k Bool, a RR, t Option[R]) Int {
@@ -63,7 +63,7 @@ pub pure fn compute() Int {
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(p Option[R]) Int {
@@ -87,7 +87,7 @@ pub pure fn compute() Int { pick(None) }
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(p Option[R]) Int {
@@ -251,7 +251,7 @@ pub pure fn compute() Int {
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(k Bool, t Result[Int, RR]) Int {
@@ -275,7 +275,7 @@ pub pure fn compute() Int {
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(k Bool, t Result[Int, RR]) Int {
@@ -298,7 +298,7 @@ pub pure fn compute() Int {
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(k Bool, t Result[Int, RR]) Int {
@@ -322,7 +322,7 @@ pub pure fn compute() Int {
             r#"
 trait Eq { fn eq(self, other Self) Bool }
 pub record R { x Int }
-pub type RR = R
+pub alias RR = R
 impl Eq for R { pure fn eq(self, other R) Bool { false } }
 impl Eq for RR { pure fn eq(self, other RR) Bool { true } }
 pub pure fn pick(k Bool, t Result[Int, RR]) Int {
@@ -821,7 +821,7 @@ impl PartialOrd for Int {
     }
 }
 
-type NonNegative[T Zero + PartialOrd] = T where self >= 0
+alias NonNegative[T Zero + PartialOrd] = T where self >= 0
 
 record RetryPolicy {
     retries NonNegative[Int]
@@ -925,7 +925,7 @@ pub fn main() Int {
         r#"
 trait Zero { pure fn zero() Self }
 trait PartialOrd { pure fn partial_cmp(self, other Self) Option[Int] }
-type NonNegative[T Zero + PartialOrd] = T where self >= 0
+alias NonNegative[T Zero + PartialOrd] = T where self >= 0
 record Bad { x NonNegative[Bool] }
 "#,
     )

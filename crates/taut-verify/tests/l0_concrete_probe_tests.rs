@@ -9,7 +9,7 @@ fn check_src(src: &str) -> taut_verify::CheckReport {
 #[test]
 fn l0_probe_refutes_remaining_unconstrained_int_without_z3() {
     let src = r#"
-pub type Percent = Int where 0 <= self && self <= 100
+pub alias Percent = Int where 0 <= self && self <= 100
 pub pure fn remaining(used Int) Percent { 100 - used }
 pub fn main() Int {
     let left Percent = remaining(110)
@@ -43,7 +43,7 @@ pub fn main() Int {
 #[test]
 fn l0_probe_allows_valid_percent_param_and_refutes_bad_call_site() {
     let src = r#"
-pub type Percent = Int where 0 <= self && self <= 100
+pub alias Percent = Int where 0 <= self && self <= 100
 pub pure fn remaining(used Percent) Percent { 100 - used }
 pub fn main() Int {
     let left Percent = remaining(110)
@@ -74,7 +74,7 @@ pub fn main() Int {
 #[test]
 fn l0_probe_refutes_symbolic_call_arg_without_z3() {
     let src = r#"
-pub type Percent = Int where 0 <= self && self <= 100
+pub alias Percent = Int where 0 <= self && self <= 100
 pub pure fn remaining(used Percent) Percent { 100 - used }
 pub pure fn caller(n Int) Percent { remaining(n) }
 "#;
@@ -103,7 +103,7 @@ pub pure fn caller(n Int) Percent { remaining(n) }
 #[test]
 fn l0_probe_refutes_invalid_ensures_inside_bounded_interval_without_z3() {
     let src = r#"
-pub type Small = Int where 10 <= self && self <= 20
+pub alias Small = Int where 10 <= self && self <= 20
 pub pure fn bad_min(x Small) Int
     ensures result >= 15
 {

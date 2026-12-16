@@ -877,6 +877,7 @@ impl CheckerCtx {
             pure_fns: base_env.pure_fns.clone(),
             pure_fn_overloads: base_env.pure_fn_overloads.clone(),
             type_aliases: base_env.type_aliases.clone(),
+            overridden_distinct_ctors: base_env.overridden_distinct_ctors.clone(),
             ..Default::default()
         };
         let mut cur = elem_ty.clone();
@@ -1005,6 +1006,7 @@ impl CheckerCtx {
             pure_fns: self.defs.pure_fns.clone(),
             pure_fn_overloads: self.defs.pure_fn_overloads.clone(),
             type_aliases: self.defs.type_aliases.clone(),
+            overridden_distinct_ctors: self.defs.overridden_distinct_ctors.clone(),
             ..Default::default()
         };
         let mut smt_int_vars = BTreeSet::new();

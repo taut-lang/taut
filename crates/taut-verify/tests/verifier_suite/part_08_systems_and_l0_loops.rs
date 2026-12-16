@@ -230,7 +230,7 @@ pub fn bad_dec(n Int where self >= 1) Int {
         // 3. Unsound `ghost { assert ... }` -> E0434
         // 4. Symbolic Float refinement violation (`a + b` can be 2.0 > 1.0) -> E0410 with Z3 counterexample
         let bad = parse(r#"
-pub type UnitFloat = Float where self >= 0.0 && self <= 1.0
+pub alias UnitFloat = Float where self >= 0.0 && self <= 1.0
 
 pub fn bad_bump(inout x Int)
     ensures x == old(x) + 2
@@ -265,9 +265,9 @@ pub pure fn bad_float_sum(a UnitFloat, b UnitFloat) UnitFloat {
     #[test]
     fn verifies_refinement_casts_as_try_cast_refine_cast_and_is_subtype() {
         let good = parse(r#"
-pub type Range3to5 = Int where self >= 3 && self <= 5
-pub type Range2to6 = Int where self >= 2 && self <= 6
-pub type Range2to4 = Int where self >= 2 && self <= 4
+pub alias Range3to5 = Int where self >= 3 && self <= 5
+pub alias Range2to6 = Int where self >= 2 && self <= 6
+pub alias Range2to4 = Int where self >= 2 && self <= 4
 
 pub pure fn ok_casts(x Range3to5) Int {
     let w1 Range2to6 = x as Range2to6
@@ -296,9 +296,9 @@ pub pure fn ok_casts(x Range3to5) Int {
         // 1. Narrowing `Range3to5 as Range2to4` without `as?` or `refine_cast` -> E0410
         // 2. Disjoint `Range3to5 -> Range10to20` rejected with E0416 on `as`, `as?`, and `refine_cast`!
         let bad = parse(r#"
-pub type Range3to5   = Int where self >= 3 && self <= 5
-pub type Range2to4   = Int where self >= 2 && self <= 4
-pub type Range10to20 = Int where self >= 10 && self <= 20
+pub alias Range3to5   = Int where self >= 3 && self <= 5
+pub alias Range2to4   = Int where self >= 2 && self <= 4
+pub alias Range10to20 = Int where self >= 10 && self <= 20
 
 pub pure fn bad_casts(x Range3to5) Int {
     let a Range2to4 = x as Range2to4
@@ -331,7 +331,7 @@ pub pure fn bad_casts(x Range3to5) Int {
     fn verifies_mir_overflow_proofs_escape_analysis_and_fip_contract() {
         let good = parse(r#"
 import std.mem
-pub type Small = Int where self >= 0 && self <= 1000
+pub alias Small = Int where self >= 0 && self <= 1000
 pub record Pair { a Int  b Int }
 
 @mem.fip
@@ -393,7 +393,7 @@ pub pure fn bad_fip_alloc(x Int) Pair {
     fn verifies_const_param_refinements_quantifiers_arrays_and_higher_order_contracts() {
         // 1. Const-parameterized `Range[LO, HI]` + `refine_cast` + `is_subtype` + Z3 `forall`/`exists` Array invariants + HOF contracts
         let good = parse(r#"
-pub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI
+pub alias Range[LO Int, HI Int] = Int where self >= LO && self <= HI
 
 pub pure fn widen_range(x Range[3, 5]) Range[2, 6] {
     let w = refine_cast[Range[2, 6]](x)
@@ -461,7 +461,7 @@ pub pure fn use_hof(x Range[1, 10]) Range[2, 20] {
         //    - Bad HOF lambda return (`|v| v - 5` violates `Range[2, 20]`) -> E0410
         //    - Bad indirect HOF call (`f(0)` violates `Range[1, 10]`) -> E0410
         let bad = parse(r#"
-pub type Range[LO Int, HI Int] = Int where self >= LO && self <= HI
+pub alias Range[LO Int, HI Int] = Int where self >= LO && self <= HI
 
 pub pure fn bad_disjoint(x Range[3, 5]) Int {
     discard refine_cast[Range[10, 20]](x)
@@ -1104,7 +1104,7 @@ pub fn bad_use_after_end() Int {
         // 3. 2D grid bounds (`0 <= y < h && 0 <= x < w => 0 <= y * w + x < len(grid)`) + canonical loop auto-invariants + `List[RefinedT]`
         let grid_prog = parse(
             r#"
-pub type PosInt = Int where self > 0
+pub alias PosInt = Int where self > 0
 
 pub record Grid2D {
     width Int where self > 0

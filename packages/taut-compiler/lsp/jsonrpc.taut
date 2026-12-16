@@ -82,23 +82,18 @@ pub pure fn utf16_pos_step_monotone(cur_col Int, units Int) Int
 // Nominal @distinct IDs & @ffi.repr(UInt8) LSP Protocol Tags
 // ============================================================================
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type FrameLen = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type Utf8Off = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type Utf16Col = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type LineNum = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type DocVersion = Int where self >= 0
 

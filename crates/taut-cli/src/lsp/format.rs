@@ -439,7 +439,11 @@ pub(super) fn item_completion_info(item: &Item) -> Option<(String, u32, String)>
         )),
         Item::Enum(e) => Some((e.name.clone(), 13, format!("enum {}", e.name))),
         Item::Interface(i) => Some((i.name.clone(), 8, format!("trait {}", i.name))),
-        Item::TypeAlias(t) => Some((t.name.clone(), 22, format!("type {}", t.name))),
+        Item::TypeAlias(t) => Some((
+            t.name.clone(),
+            22,
+            format!("{} {}", if t.is_distinct { "type" } else { "alias" }, t.name),
+        )),
         Item::Const(c) => Some((c.name.clone(), 21, format!("const {}", c.name))),
         Item::Macro(m) => Some((format!("{}!", m.name), 15, format!("macro {}", m.name))),
         _ => None,
@@ -823,21 +827,23 @@ fn format_bitfield_hover(b: &BitfieldDecl, layout: &LayoutEngine) -> String {
 fn format_type_alias_hover(t: &TypeAliasDecl) -> String {
     let mut out = String::from("```taut\n");
     if t.is_distinct {
-        out.push_str("@distinct");
         let derives = t.distinct_derives();
         if !derives.is_empty() {
-            out.push_str(&format!(" @derive({})", derives.join(", ")));
+            out.push_str(&format!("@derive({})\n", derives.join(", ")));
         }
-        out.push('\n');
     }
     if t.is_pub {
         out.push_str("pub ");
+    } else if t.is_pub_pkg {
+        out.push_str("pub(pkg) ");
     }
+    let kw = if t.is_distinct { "type" } else { "alias" };
     if t.type_params.is_empty() {
-        out.push_str(&format!("type {} = {}", t.name, t.base.display_name()));
+        out.push_str(&format!("{} {} = {}", kw, t.name, t.base.display_name()));
     } else {
         out.push_str(&format!(
-            "type {}[{}] = {}",
+            "{} {}[{}] = {}",
+            kw,
             t.name,
             t.type_params.join(", "),
             t.base.display_name()
@@ -1027,7 +1033,8 @@ pub(super) fn builtin_hover(word: &str) -> Option<String> {
         "size_of" => "`size_of[T]() USize`: Compile-time byte size of type `T`.",
         "align_of" => "`align_of[T]() USize`: Compile-time byte alignment of type `T`.",
         "offset_of" => "`offset_of[T, field]() USize` / `offset_of[T](\"field\") USize`: Compile-time target-accurate byte offset of `field` in a `@ffi.repr(C)`/`@ffi.packed`/POD record (`D-56`).",
-        "distinct" => "`@distinct pub type Name = Base [where ...]`: Nominal zero-cost distinct type with 0 implicit inheritance, explicit `.from(x)`/`.raw()` boundary conversions, and opt-in `@derive(Eq, Ord, Hash, Display, Json, Add, Sub)` (`D-54`).",
+        "alias" => "`alias Name[T...] = Target [where ...]`: Contextual transparent type or refinement alias (zero runtime overhead; implicitly compatible with `Target`). Use `type` for nominal distinct types (`D-54`).",
+        "distinct" => "`@distinct` (deprecated transitional attribute, `W0452`): `type Name = Base [where ...]` is nominal distinct by default with 0 implicit inheritance, explicit `.from(x)`/`.try_from(x)`/`.raw()` conversions, and opt-in `@derive(Eq, Ord, Hash, Display, Json, Add, Sub)` (`D-54`). Use `alias` for transparent aliases.",
         "refine_cast" => "`refine_cast[T](x)`: Subtype-dependent refinement cast — returns `T` (zero-cost) when `S <: T` is proved, `Result[T, Text]` when `S ∩ T ≠ ∅`, or compile error `E0416` when disjoint.",
         "is_subtype" => "`is_subtype[S, T]() Bool`: Compile-time predicate (in `comptime if`) testing whether refinement type `S` statically implies `T`.",
         "ghost" => "`ghost`: Statically verified proof modifier on record fields (`ghost x Int`), functions (`ghost pure fn`), and blocks (`ghost { ... }`), erased completely before codegen (zero runtime overhead).",

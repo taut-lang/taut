@@ -54,7 +54,7 @@ fn gate1_d08_three_way_runtime_parity_traps_elision_wrapping_and_try_cast() {
         &ok_file,
         r#"import std.verify
 
-@distinct pub type Port = Int where self >= 0 && self <= 65535
+pub type Port = Int where self >= 0 && self <= 65535
 
 @verify.checkfree
 pub pure fn mask_u8(x Int) Int {
@@ -209,11 +209,12 @@ pub async fn bad(l Lease) Int {
         String::from_utf8_lossy(&chk_e0862.stderr)
     );
 
-    // 2. W0451 prints warning[W0451] on stderr, exits 0 (PASS), survives warm `.tautmeta` hit & SARIF!
+    // 2. W0451 is OPT-IN via `--warn-redundant-checks` (default OFF, dead branches still folded);
+    //    when enabled, prints warning[W0451] on stderr, exits 0 (PASS), survives warm `.tautmeta` hit & SARIF!
     let w0451_file = dir.join("w0451_demo.taut");
     fs::write(
         &w0451_file,
-        r#"@distinct pub type Port = Int where self >= 0 && self <= 65535
+        r#"pub type Port = Int where self >= 0 && self <= 65535
 
 pub fn warn_port(p Port) Int {
     if p.raw() < 0 { -1 } else { p.raw() }
@@ -233,8 +234,53 @@ pub fn suppressed(p Port) Int {
     )
     .unwrap();
 
-    // Cold run
-    let w_cold = run_taut(&dir, &cache, &["check", w0451_file.to_str().unwrap()]);
+    // Default run (no `--warn-redundant-checks`): 0 warning[W0451], exits 0!
+    let w_def = run_taut(&dir, &cache, &["check", w0451_file.to_str().unwrap()]);
+    let w_def_err = String::from_utf8_lossy(&w_def.stderr);
+    assert!(
+        w_def.status.success(),
+        "default taut check must exit 0, got stderr:\n{}",
+        w_def_err
+    );
+    assert_eq!(
+        w_def_err.matches("warning[W0451]").count(),
+        0,
+        "default taut check (without --warn-redundant-checks) must emit 0 W0451 warnings, got:\n{}",
+        w_def_err
+    );
+
+    // Opt-in run (`--warn-redundant-checks`, hits warm `.tautmeta` cache from default run!)
+    let w_opt = run_taut(
+        &dir,
+        &cache,
+        &["check", "--warn-redundant-checks", w0451_file.to_str().unwrap()],
+    );
+    let w_opt_out = String::from_utf8_lossy(&w_opt.stdout);
+    let w_opt_err = String::from_utf8_lossy(&w_opt.stderr);
+    assert!(
+        w_opt.status.success() && w_opt_out.contains("cache=HIT"),
+        "--warn-redundant-checks must exit 0 and hit warm cache, got:\n{}\n{}",
+        w_opt_out,
+        w_opt_err
+    );
+    assert_eq!(
+        w_opt_err.matches("warning[W0451]").count(),
+        1,
+        "expected exactly 1 warning[W0451] with --warn-redundant-checks (policy_silent & suppressed must be silent), got:\n{}",
+        w_opt_err
+    );
+
+    // Cold opt-in run (`--no-meta-cache --warn-redundant-checks`)
+    let w_cold = run_taut(
+        &dir,
+        &cache,
+        &[
+            "check",
+            "--no-meta-cache",
+            "--warn-redundant-checks",
+            w0451_file.to_str().unwrap(),
+        ],
+    );
     let w_cold_err = String::from_utf8_lossy(&w_cold.stderr);
     assert!(
         w_cold.status.success(),
@@ -244,39 +290,28 @@ pub fn suppressed(p Port) Int {
     assert_eq!(
         w_cold_err.matches("warning[W0451]").count(),
         1,
-        "expected exactly 1 warning[W0451] (policy_silent & suppressed must be silent), got:\n{}",
+        "cold --warn-redundant-checks must emit exactly 1 warning[W0451], got:\n{}",
         w_cold_err
     );
 
-    // Warm `.tautmeta` hit run
-    let w_warm = run_taut(&dir, &cache, &["check", w0451_file.to_str().unwrap()]);
-    let w_warm_out = String::from_utf8_lossy(&w_warm.stdout);
-    let w_warm_err = String::from_utf8_lossy(&w_warm.stderr);
-    assert!(
-        w_warm.status.success() && w_warm_out.contains("cache=HIT"),
-        "warm check must succeed with cache=HIT, got:\n{}\n{}",
-        w_warm_out,
-        w_warm_err
-    );
-    assert_eq!(
-        w_warm_err.matches("warning[W0451]").count(),
-        1,
-        "warm .tautmeta hit must still emit warning[W0451], got:\n{}",
-        w_warm_err
-    );
-
-    // SARIF output
+    // SARIF output with `--warn-redundant-checks`
     let w_sarif = run_taut(
         &dir,
         &cache,
-        &["check", "--format", "sarif", w0451_file.to_str().unwrap()],
+        &[
+            "check",
+            "--warn-redundant-checks",
+            "--format",
+            "sarif",
+            w0451_file.to_str().unwrap(),
+        ],
     );
     let sarif_out = String::from_utf8_lossy(&w_sarif.stdout);
     assert!(
         w_sarif.status.success()
             && sarif_out.contains("\"ruleId\": \"W0451\"")
             && sarif_out.contains("\"level\": \"warning\""),
-        "SARIF must contain W0451 at level=warning and exit 0, got:\n{}",
+        "SARIF with --warn-redundant-checks must contain W0451 at level=warning and exit 0, got:\n{}",
         sarif_out
     );
 
@@ -307,8 +342,8 @@ pub pure fn u64_expr_try_int(u UInt64) Int {
     }
 }
 
-pub type Pos = Int where self > 0
-pub type AliasPos = Pos
+pub alias Pos = Int where self > 0
+pub alias AliasPos = Pos
 
 pub pure fn try_alias_pos(x Int) Int {
     match x as? AliasPos {
@@ -409,7 +444,7 @@ pub fn main() Int {
         ),
         (
             "finding15_w0451_neg_min_not_folded_traps",
-            r#"@distinct pub type Port = Int where self >= 0 && self <= 65535
+            r#"pub type Port = Int where self >= 0 && self <= 65535
 pub pure fn check_neg_or_port(x Int, p Port) Int {
     if (-x == 0) || p.raw() >= 0 { 1 } else { 0 }
 }

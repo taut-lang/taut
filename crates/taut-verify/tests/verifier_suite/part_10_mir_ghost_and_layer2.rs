@@ -3,7 +3,7 @@ use super::*;
     #[test]
     fn mir_verify_milestone3_casts_records_and_pure_calls_suite() {
         let src = r#"
-pub type Pos = Int where self > 0
+pub alias Pos = Int where self > 0
 
 pub record Point {
     x Int
@@ -413,7 +413,7 @@ pub fn caller_impure_unsupported(x Int) Int
             ("", "inout out List[Float32]", "let x = 16777217.0; out[gpu_global_id_x()] = x as Float32"),
             ("", "inout out List[Float32]", "out[gpu_global_id_x()] = (16777217.0 - 16777216.0) as Float32"),
             ("", "inout out List[Float32]", "let v Float64 = 2.0; out[gpu_global_id_x()] = v as Float32"),
-            ("type Wide = Float", "input List[Wide], inout out List[Float32]", "let i = gpu_global_id_x(); out[i] = input[i] as Float32"),
+            ("alias Wide = Float", "input List[Wide], inout out List[Float32]", "let i = gpu_global_id_x(); out[i] = input[i] as Float32"),
             ("@gpu.struct(\"std430\")\npub record Cell { value Float64 }", "input List[Cell], inout out List[Float32]", "let i = gpu_global_id_x(); out[i] = input[i].value as Float32"),
         ];
         for (declarations, params, body) in fixtures {

@@ -134,8 +134,8 @@ fn test_full_taut_07_declarations_and_expressions() {
 import std.ffi
 import std.verify
 
-@distinct
 pub type RegId = Int where self >= 0 && self < 32
+pub alias Percent = Int where self >= 0 && self <= 100
 
 @ffi.repr(UInt8)
 @derive(EnumName)
@@ -215,7 +215,9 @@ proof fn lemma_id(x Int)
             assert out.is_ok()
             assert out.program.id.is_valid()
             assert out.program.span.is_ordered()
-            assert len(out.program.decls) == 12
+            assert len(out.program.decls) == 13
+            assert out.arena.decls[2].is_distinct
+            assert !out.arena.decls[3].is_distinct
             // Verify EVERY allocated AST node has a valid non-dummy NodeId >= 1
             var di = 0
             while di < len(out.arena.decls) {

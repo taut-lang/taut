@@ -343,8 +343,8 @@ pub enum Op_{cid} {{
     Xor = 9
 }}
 
-pub type FieldA_{cid} = Int where 0 <= self && self <= {mask_a}
-pub type FieldB_{cid} = Int where 0 <= self && self <= {mask_b}
+pub alias FieldA_{cid} = Int where 0 <= self && self <= {mask_a}
+pub alias FieldB_{cid} = Int where 0 <= self && self <= {mask_b}
 
 const OP_WEIGHTS_{cid} List[(Text, Int)] = [
     ("Add", {rng.randint(1, 5)}),

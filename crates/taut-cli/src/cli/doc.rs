@@ -355,11 +355,13 @@ pub(crate) fn cmd_doc(args: &[String]) -> ExitCode {
                 } else {
                     format!("[{}]", ta.type_params.join(", "))
                 };
+                let kw = if ta.is_distinct { "type" } else { "alias" };
                 entries.push(DocEntry {
-                    kind: "type",
+                    kind: kw,
                     name: ta.name.clone(),
                     signature: format!(
-                        "pub type {}{} = {}{}",
+                        "pub {} {}{} = {}{}",
+                        kw,
                         ta.name,
                         tp,
                         ta.base.display_name(),

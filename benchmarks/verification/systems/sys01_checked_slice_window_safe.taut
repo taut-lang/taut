@@ -2,7 +2,7 @@
 // Provenance: Clean-room Taut port inspired by MIT/Apache-2.0 Rust std slice bounds challenges.
 // License: MIT
 
-pub type SmallBufElem = Int where 0 <= self && self <= 1000
+pub alias SmallBufElem = Int where 0 <= self && self <= 1000
 
 pub pure fn sum_slice_window(buf List[SmallBufElem], off Int, win Int) Int
     requires len(buf) <= 100000

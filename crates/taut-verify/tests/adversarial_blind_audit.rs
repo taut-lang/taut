@@ -512,7 +512,7 @@ pub pure fn swap(x Int, y Int) Pair { Pair { x = y, y = x } }
     let r4 = check_program(
         &parse(
             r#"
-pub type NonNeg = Int where self >= 0
+pub alias NonNeg = Int where self >= 0
 pub fn bad_for_shadow(x UInt8) Int {
     var acc = 0
     for x in -5..5 {
@@ -1896,7 +1896,7 @@ pub fn ok_u8_trig_forall() Unit {
     let gen_alias_bad = check_program(
         &parse(
             r#"
-pub type Id[T] = T
+pub alias Id[T] = T
 
 pub fn bad_gen_alias() Unit {
     assert { exists x Id[UInt8] { x > 255 } }
@@ -1914,7 +1914,7 @@ pub fn bad_gen_alias() Unit {
     let gen_alias_ok = check_program(
         &parse(
             r#"
-pub type Id[T] = T
+pub alias Id[T] = T
 
 pub fn ok_gen_alias() Unit {
     assert { forall x Id[UInt8] { 0 <= x && x <= 255 } }
@@ -1934,7 +1934,7 @@ pub fn ok_gen_alias() Unit {
     let refined_alias_bad = check_program(
         &parse(
             r#"
-pub type Small = UInt8 where self <= 100
+pub alias Small = UInt8 where self <= 100
 
 pub fn bad_refined_alias() Unit {
     assert { exists x Small { x == 101 } }
@@ -1952,7 +1952,7 @@ pub fn bad_refined_alias() Unit {
     let refined_alias_ok = check_program(
         &parse(
             r#"
-pub type Small = UInt8 where self <= 100
+pub alias Small = UInt8 where self <= 100
 
 pub fn ok_refined_alias() Unit {
     assert { forall x Small { 0 <= x && x <= 100 } }
@@ -1972,15 +1972,15 @@ pub fn ok_refined_alias() Unit {
     let deep9_alias_bad = check_program(
         &parse(
             r#"
-pub type A1 = UInt8
-pub type A2 = A1
-pub type A3 = A2
-pub type A4 = A3
-pub type A5 = A4
-pub type A6 = A5
-pub type A7 = A6
-pub type A8 = A7
-pub type A9 = A8
+pub alias A1 = UInt8
+pub alias A2 = A1
+pub alias A3 = A2
+pub alias A4 = A3
+pub alias A5 = A4
+pub alias A6 = A5
+pub alias A7 = A6
+pub alias A8 = A7
+pub alias A9 = A8
 
 pub fn bad_deep9_alias() Unit {
     assert { exists x A9 { x > 255 } }
@@ -1998,15 +1998,15 @@ pub fn bad_deep9_alias() Unit {
     let deep9_alias_ok = check_program(
         &parse(
             r#"
-pub type A1 = UInt8
-pub type A2 = A1
-pub type A3 = A2
-pub type A4 = A3
-pub type A5 = A4
-pub type A6 = A5
-pub type A7 = A6
-pub type A8 = A7
-pub type A9 = A8
+pub alias A1 = UInt8
+pub alias A2 = A1
+pub alias A3 = A2
+pub alias A4 = A3
+pub alias A5 = A4
+pub alias A6 = A5
+pub alias A7 = A6
+pub alias A8 = A7
+pub alias A9 = A8
 
 pub fn ok_deep9_alias() Unit {
     assert { forall x A9 { 0 <= x && x <= 255 } }
@@ -2024,23 +2024,23 @@ pub fn ok_deep9_alias() Unit {
     let deep17_alias_fail_closed = check_program(
         &parse(
             r#"
-pub type B1 = UInt8
-pub type B2 = B1
-pub type B3 = B2
-pub type B4 = B3
-pub type B5 = B4
-pub type B6 = B5
-pub type B7 = B6
-pub type B8 = B7
-pub type B9 = B8
-pub type B10 = B9
-pub type B11 = B10
-pub type B12 = B11
-pub type B13 = B12
-pub type B14 = B13
-pub type B15 = B14
-pub type B16 = B15
-pub type B17 = B16
+pub alias B1 = UInt8
+pub alias B2 = B1
+pub alias B3 = B2
+pub alias B4 = B3
+pub alias B5 = B4
+pub alias B6 = B5
+pub alias B7 = B6
+pub alias B8 = B7
+pub alias B9 = B8
+pub alias B10 = B9
+pub alias B11 = B10
+pub alias B12 = B11
+pub alias B13 = B12
+pub alias B14 = B13
+pub alias B15 = B14
+pub alias B16 = B15
+pub alias B17 = B16
 
 pub fn bad_deep17_alias() Unit {
     assert { exists x B17 { x > 255 } }
@@ -2060,7 +2060,7 @@ pub fn bad_deep17_alias() Unit {
     let incomplete_gen_alias = check_program(
         &parse(
             r#"
-pub type Limit[N] = Int where self <= N
+pub alias Limit[N] = Int where self <= N
 
 pub fn bad_incomplete_gen(N Int) Unit
     requires N == 50
@@ -2082,7 +2082,7 @@ pub fn bad_incomplete_gen(N Int) Unit
     let gen_pred_capture = check_program(
         &parse(
             r#"
-pub type At[N] = Int where forall i in 0..1 { self == N }
+pub alias At[N] = Int where forall i in 0..1 { self == N }
 
 pub fn bad_gen_pred_capture(i Int) Unit
     requires i == 99
@@ -2104,7 +2104,7 @@ pub fn bad_gen_pred_capture(i Int) Unit
     let option_small_bad = check_program(
         &parse(
             r#"
-pub type Small = UInt8 where self <= 100
+pub alias Small = UInt8 where self <= 100
 
 pub fn bad_option_small() Unit {
     assert { exists x Option[Small] { x == Some(101) } }
@@ -2122,7 +2122,7 @@ pub fn bad_option_small() Unit {
     let ghost_seq_small_bad = check_program(
         &parse(
             r#"
-pub type Small = UInt8 where self <= 100
+pub alias Small = UInt8 where self <= 100
 
 pub fn bad_ghost_seq_small() Unit {
     assert { exists s GhostSeq[Small] { len(s) >= 0 } }
@@ -2142,7 +2142,7 @@ pub fn bad_ghost_seq_small() Unit {
     let recursive_alias_pred = check_program(
         &parse(
             r#"
-pub type RecA = Int where exists y RecA { y == self }
+pub alias RecA = Int where exists y RecA { y == self }
 
 pub fn bad_recursive_alias_pred() Unit {
     assert { exists x RecA { x == 0 } }
@@ -2162,7 +2162,7 @@ pub fn bad_recursive_alias_pred() Unit {
     let named_self_arg = check_program(
         &parse(
             r#"
-pub type At[N] = Int where self == N
+pub alias At[N] = Int where self == N
 
 pub fn bad_named_self_arg() Unit {
     assert { exists x At[1, self = 1] { x == 2 } }
@@ -2182,7 +2182,7 @@ pub fn bad_named_self_arg() Unit {
     let at_if_bad = check_program(
         &parse(
             r#"
-pub type AtIf[N] = Int where self == (if true { N } else { 0 })
+pub alias AtIf[N] = Int where self == (if true { N } else { 0 })
 
 pub fn bad_at_if(N Int) Unit
     requires N == 2
@@ -2202,7 +2202,7 @@ pub fn bad_at_if(N Int) Unit
     let at_if_ok = check_program(
         &parse(
             r#"
-pub type AtIf[N] = Int where self == (if true { N } else { 0 })
+pub alias AtIf[N] = Int where self == (if true { N } else { 0 })
 
 pub fn ok_at_if() Unit {
     assert { forall x AtIf[1] { x == 1 } }
@@ -2237,10 +2237,10 @@ pub fn bad_bare_ghost_seq() Unit {
     // 17. Codex R27–R29: `Cast`/`TryCast`/`GenericInst` retaining generic `T` or `T.Output` in
     //     predicate, forwarded `At[T.Output]`, AND generic arg referencing `self` MUST fail closed!
     for bad_src in [
-        "pub type CastT[T] = Int where self == ((16777217 as T) as Int)\npub fn bad() Unit { assert { exists x CastT[Float32] { x == 16777217 } } }\n",
-        "pub type CastProj[T] = Int where self == ((16777217 as T.Output) as Int)\npub fn bad() Unit { assert { exists x CastProj[Float32] { x == 16777217 } } }\n",
-        "pub type At[N] = Int where self == N\npub type Forward[T] = At[T.Output]\npub fn bad() Unit { assert { exists x Forward[Float32] { x == 1 } } }\n",
-        "pub type At[N] = Int where self == N\npub fn bad() Unit { assert { forall self Int { exists x At[N = self] { x == 2 } } } }\n",
+        "pub alias CastT[T] = Int where self == ((16777217 as T) as Int)\npub fn bad() Unit { assert { exists x CastT[Float32] { x == 16777217 } } }\n",
+        "pub alias CastProj[T] = Int where self == ((16777217 as T.Output) as Int)\npub fn bad() Unit { assert { exists x CastProj[Float32] { x == 16777217 } } }\n",
+        "pub alias At[N] = Int where self == N\npub alias Forward[T] = At[T.Output]\npub fn bad() Unit { assert { exists x Forward[Float32] { x == 1 } } }\n",
+        "pub alias At[N] = Int where self == N\npub fn bad() Unit { assert { forall self Int { exists x At[N = self] { x == 2 } } } }\n",
     ] {
         let rep = check_program(&parse(bad_src).expect("parse r27-28 case"));
         assert!(!rep.ok, "R27-28 case MUST fail closed:\n{}\ndiags: {:?}", bad_src, rep.diagnostics);

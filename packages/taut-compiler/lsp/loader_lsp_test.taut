@@ -193,7 +193,7 @@ fn test_jsonrpc_framing_positive_and_negative_controls() {
 @test
 fn test_full_lsp_session_replay_all_methods_and_cross_file_def() {
     let helper_uri = "file:///ws/helper.taut"
-    let helper_src = "@distinct\npub type Weight = Int where self >= 0\n\n@verify.pin(\"proofs/Weight.lean#thm_double\")\npub pure fn double_weight(w Int) Int\n    requires w >= 0\n    ensures result == w + w\n{\n    w + w\n}\n"
+    let helper_src = "pub type Weight = Int where self >= 0\n\n@verify.pin(\"proofs/Weight.lean#thm_double\")\npub pure fn double_weight(w Int) Int\n    requires w >= 0\n    ensures result == w + w\n{\n    w + w\n}\n"
 
     let main_uri = "file:///ws/main.taut"
     let main_src = "import helper\n\npub record Box {\n    pub val Int\n}\n\nimpl Box {\n    pub pure fn get(self) Int {\n        self.val\n    }\n}\n\npub fn run() Int {\n    double_weight(21)\n}\n"
@@ -237,16 +237,16 @@ fn test_full_lsp_session_replay_all_methods_and_cross_file_def() {
     let r_def = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/main.taut\"},\"position\":{\"line\":13,\"character\":6}}}")
     assert len(r_def) == 1 && r_def[0].contains(helper_uri)
 
-    // 5. Hover on `@distinct pub type Weight = Int where self >= 0` in helper.taut
-    let r_hov_w = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/helper.taut\"},\"position\":{\"line\":1,\"character\":10}}}")
-    assert len(r_hov_w) == 1 && r_hov_w[0].contains("@distinct") && r_hov_w[0].contains("where")
+    // 5. Hover on `pub type Weight = Int where self >= 0` in helper.taut
+    let r_hov_w = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/helper.taut\"},\"position\":{\"line\":0,\"character\":10}}}")
+    assert len(r_hov_w) == 1 && r_hov_w[0].contains("distinct") && r_hov_w[0].contains("where")
 
     // 6. textDocument/formatting delegated to SyntaxFmt
     let r_fmt = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":6,\"method\":\"textDocument/formatting\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/helper.taut\"}}}")
     assert len(r_fmt) == 1 && r_fmt[0].contains("newText") && r_fmt[0].contains("double_weight")
 
     // 7. taut/proofGoals inside double_weight
-    let r_pg = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/helper.taut\"},\"position\":{\"line\":5,\"character\":4}}}")
+    let r_pg = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"taut/proofGoals\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/helper.taut\"},\"position\":{\"line\":4,\"character\":4}}}")
     assert len(r_pg) == 1 && r_pg[0].contains("\"inProof\":true") && r_pg[0].contains("double_weight")
         && r_pg[0].contains("pinned")
 

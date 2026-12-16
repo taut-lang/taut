@@ -1774,9 +1774,9 @@ mod tests {
     fn ext_mir_verifier_proves_lists_floats_refined_records_bitwise_and_catches_bugs() {
         let ok_prog = parse(
             r#"
-pub type Positive = Int where self >= 1
-pub type NonNegative = Int where self >= 0
-pub type FiniteFloat = Float where is_finite(self)
+pub alias Positive = Int where self >= 1
+pub alias NonNegative = Int where self >= 0
+pub alias FiniteFloat = Float where is_finite(self)
 
 pub record Box2D {
     min_x FiniteFloat where -1000.0 <= self && self <= 1000.0

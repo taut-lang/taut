@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT negative control modeled after CWE-191 / CWE-125 packet header length underflow.
 // License: MIT
 
-pub type ByteVal = Int where 0 <= self && self <= 255
+pub alias ByteVal = Int where 0 <= self && self <= 255
 
 // BUG: fails to check `frame_len >= 4`, so `payload_len = frame_len - 4` can be negative!
 pub pure fn tlv_payload_len_underflow_bug(buf List[ByteVal], frame_len Int) Int

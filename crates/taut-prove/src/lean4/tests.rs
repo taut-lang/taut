@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn lean4_export_and_fail_closed_certificate_replay() {
     let src = r#"
-type Positive = Int where value > 0
+alias Positive = Int where value > 0
 
 record Account {
     balance Int
@@ -98,11 +98,11 @@ ensures result > a
 #[test]
 fn lean4_export_refined_self_bytes_field_and_multifield_bitpack_machine_checks() {
     let src = r#"
-pub type Reg5 = Int where 0 <= self && self <= 31
-pub type Imm12 = Int where -2048 <= self && self <= 2047
-pub type Rel19 = Int where -262144 <= self && self <= 262143
-pub type Rel26 = Int where -33554432 <= self && self <= 33554431
-pub type Bit1 = Int where 0 <= self && self <= 1
+pub alias Reg5 = Int where 0 <= self && self <= 31
+pub alias Imm12 = Int where -2048 <= self && self <= 2047
+pub alias Rel19 = Int where -262144 <= self && self <= 262143
+pub alias Rel26 = Int where -33554432 <= self && self <= 33554431
+pub alias Bit1 = Int where 0 <= self && self <= 1
 
 pub enum DataKind {
     Rodata
@@ -226,7 +226,7 @@ pub pure fn rv64_addw(rd Reg5, rs1 Reg5, rs2 Reg5) UInt32
 #[test]
 fn lean4_loop_invariant_hoare_vcs_zero_sorry_and_machine_checked() {
     let src = r#"
-pub type SmallElem = Int where 0 <= self && self <= 100000
+pub alias SmallElem = Int where 0 <= self && self <= 100000
 
 pub pure fn sum_and_max(xs List[SmallElem]) (Int, Int)
     requires len(xs) <= 10000
@@ -406,7 +406,7 @@ pub record Handle {
     kind HandleKind
 }
 
-pub type HandleAlias = Handle
+pub alias HandleAlias = Handle
 
 pub record UnusedStdBlob {
     raw Int
@@ -683,7 +683,6 @@ ensures result == a.wrapping_mul(31).wrapping_add(b)
 #[test]
 fn lean4_def71_bitfield_raw_coexists_with_distinct_types() {
     let src = r#"
-@distinct
 pub type PhysAddr = UInt64
 
 @ffi.repr(UInt64)
@@ -1046,7 +1045,7 @@ pub pure fn sshr_param_neg(x Int64) Int64
 #[test]
 fn lean4_def89_transitive_pure_callee_unfolding_and_lemma_reuse_machine_check() {
     let src = r#"
-@distinct pub type PyValBits = Int
+pub type PyValBits = Int
 
 pub pure fn abi_val_hi16(v Int) Int
     ensures 0 <= result && result <= 65535
@@ -1235,8 +1234,8 @@ pub pure fn rejects_negated_disjunction(a Int, b Int) Bool
 #[test]
 fn lean4_def132_distinct_uint64_raw_shr_emits_taut_ushr_machine_check() {
     let src = r#"
-@distinct pub type PhysAddr = UInt64
-@distinct pub type SignedOff = Int64
+pub type PhysAddr = UInt64
+pub type SignedOff = Int64
 
 pub pure fn phys_to_ppn(p PhysAddr) UInt64
     requires p.raw() == 0x8000000000001000u64

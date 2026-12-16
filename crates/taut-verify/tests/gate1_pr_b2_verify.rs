@@ -157,10 +157,8 @@ pub enum PrivLevel {
     Admin = 3,
 }
 
-@distinct
 pub type VirtAddr = UInt64
 
-@distinct
 pub type TaggedAddr[Tag] = UInt64
 
 pub record PageTag {}
@@ -358,7 +356,6 @@ fn d6_gate_only_raw_enforces_e0764_outside_verify_gate() {
     let ok_src = r#"
 import std.verify
 
-@distinct
 @verify.gate_only_raw
 pub type UntrustedPrompt = Text
 
@@ -390,7 +387,6 @@ pub fn main() Int {
     let bad_call_src = r#"
 import std.verify
 
-@distinct
 @verify.gate_only_raw
 pub type UntrustedPrompt = Text
 
@@ -409,7 +405,7 @@ pub fn bypass(raw UntrustedPrompt) Text {
 import std.verify
 
 @verify.gate_only_raw
-pub type PlainAlias = Text
+pub alias PlainAlias = Text
 
 pub fn main() Int { 0 }
 "#;
@@ -584,7 +580,7 @@ fn d7_fn_info_params_and_return_type_reflection() {
     let src = r#"
 pub attr endpoint(path Text)
 
-pub type PosInt = Int where self > 0
+pub alias PosInt = Int where self > 0
 
 @endpoint("/orders")
 pub fn create_order(user_id PosInt, amount Int where self > 0, inout seq Int) Result[Text, Text] {
@@ -956,7 +952,6 @@ pub pure fn good_match_shadow(e Outer, w Wrap) Bool
 
     // Finding #9: Lean 4 postconditions must include `"result"` in `local_types` so `result.raw() >> 63` emits `tautUshr`
     let f9_src = r#"
-@distinct
 pub type VirtAddr = UInt64
 
 pub pure fn identity_addr(x VirtAddr) VirtAddr

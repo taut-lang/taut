@@ -154,10 +154,10 @@ pub pure fn op_is_ret(op ir.KirOp) Int {
 // =========================================================================
 // 3: Declarative `pack_bits[UInt32](...)` with 100% L0Fast (0 Z3) proofs!
 // =========================================================================
-pub type RvReg = Int where 0 <= self && self <= 31
-pub type RvFunct3 = Int where 0 <= self && self <= 7
-pub type RvFunct7 = Int where 0 <= self && self <= 127
-pub type ArmImm19 = Int where -262144 <= self && self <= 262143
+pub alias RvReg = Int where 0 <= self && self <= 31
+pub alias RvFunct3 = Int where 0 <= self && self <= 7
+pub alias RvFunct7 = Int where 0 <= self && self <= 127
+pub alias ArmImm19 = Int where -262144 <= self && self <= 262143
 
 pub pure fn enc_rv32_r(funct7 RvFunct7, rs2 RvReg, rs1 RvReg, funct3 RvFunct3, rd RvReg) UInt32
     ensures ((result as Int) & 127) == 51

@@ -6,23 +6,18 @@ import std.encoding.serde
 import std.encoding.wire
 import std.ffi
 
-@distinct
 @derive(Eq, Json)
 pub type AttemptSeq = Int where self >= 1
 
-@distinct
 @derive(Eq, Json)
 pub type MicroUSD = Int where 0 <= self && self <= 1000000
 
-@distinct
 @derive(Eq, Json)
 pub type UntrustedPayload = Text
 
-@distinct
 @derive(Eq, Json)
 pub type EnumOnlyScore = Int where 1 <= self && self <= 100
 
-@distinct
 @derive(Eq, Json)
 pub type CustomInherentTag = Text
 
@@ -35,8 +30,8 @@ impl CustomInherentTag {
     }
 }
 
-pub type MinTen = Int where self >= 10
-pub type MaxFifty = Int where self <= 50
+pub alias MinTen = Int where self >= 10
+pub alias MaxFifty = Int where self <= 50
 
 @derive(Eq, ToJson, FromJson, JsonSchema)
 pub record BoundedNumericRecord {

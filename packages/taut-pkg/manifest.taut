@@ -9,10 +9,10 @@ import std.os.fs
 import std.os.path
 import std.text
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type PkgIdx = Int where self >= 0
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type DepIdx = Int where self >= 0
 
 @ffi.repr(UInt8)

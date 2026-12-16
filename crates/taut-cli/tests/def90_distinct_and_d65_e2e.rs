@@ -84,7 +84,7 @@ fn def90_flat_pod_list_copy_width_aware_four_backend_parity() {
     let dir = unique_tmp("def90");
     let src = r#"import std.os.io
 
-@distinct @derive(Eq, Ord)
+@derive(Eq, Ord)
 pub type RegId = Int32 where self >= -1
 
 // Packed 24-byte flat-POD record (6 x Int32, mixing raw Int32 + @distinct Int32)
@@ -181,7 +181,7 @@ fn def96_distinct_inherent_arith_methods_never_hijack_primitives_four_backend_pa
     let dir = unique_tmp("def96");
     let src = r#"import std.os.io
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type Off = Int
 
 impl Off {
@@ -202,7 +202,7 @@ impl Off {
     }
 }
 
-@distinct @derive(Eq, Ord, Add)
+@derive(Eq, Ord, Add)
 pub type Delta = Int
 
 impl Delta {
@@ -238,16 +238,16 @@ fn def87_through_def99_distinct_verifier_positive_and_negative_controls() {
 
     // 1. Positive suite covering ALL 9 verifier defects (DEF-87, 88, 91, 92, 94, 95, 97, 98, 99)
     let pos_src = r#"
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type BlockId = Int32 where self >= -1
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type Port = Int where self >= 1 && self <= 65535
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type DwarfVer = Int where self >= 2 && self <= 5
 
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type Amd64GprId = Int where self >= -1 && self <= 15
 
 // DEF-87: method/fn `requires` calling `self.raw()` and param `bb.raw()`
@@ -381,7 +381,7 @@ pub pure fn test_def99_match_return(name Text) Amd64GprId {
         (
             "neg_def87.taut",
             r#"
-@distinct @derive(Eq)
+@derive(Eq)
 pub type BlockId = Int32 where self >= -1
 pub pure fn need_nonneg(bb BlockId) Int32 requires bb.raw() >= 0i32 { bb.raw() }
 pub pure fn bad() Int32 { need_nonneg(BlockId.from(-1i32)) }
@@ -391,7 +391,7 @@ pub pure fn bad() Int32 { need_nonneg(BlockId.from(-1i32)) }
         (
             "neg_def94.taut",
             r#"
-@distinct @derive(Eq)
+@derive(Eq)
 pub type BlockId = Int32 where self >= -1
 pub record SealedBlockToken { block_id BlockId } where block_id.raw() >= 0i32
 pub pure fn bad() SealedBlockToken { SealedBlockToken { block_id = BlockId.from(-1i32) } }
@@ -401,7 +401,7 @@ pub pure fn bad() SealedBlockToken { SealedBlockToken { block_id = BlockId.from(
         (
             "neg_def97.taut",
             r#"
-@distinct @derive(Eq)
+@derive(Eq)
 pub type Amd64GprId = Int where self >= -1 && self <= 15
 pub pure fn unbounded(k Int) Int { k }
 pub pure fn bad(k Int) Amd64GprId { Amd64GprId.from(unbounded(k)) }
@@ -411,7 +411,7 @@ pub pure fn bad(k Int) Amd64GprId { Amd64GprId.from(unbounded(k)) }
         (
             "neg_def98.taut",
             r#"
-@distinct @derive(Eq)
+@derive(Eq)
 pub type Amd64GprId = Int where self >= -1 && self <= 15
 pub record GprInfo { idx Amd64GprId }
 pub pure fn bad(flag Bool) GprInfo
@@ -425,7 +425,7 @@ pub pure fn bad(flag Bool) GprInfo
         (
             "neg_def95_nominal_isolation.taut",
             r#"
-@distinct @derive(Eq)
+@derive(Eq)
 pub type BlockId = Int32 where self >= -1
 pub pure fn use_block(b BlockId) Int32 { b.raw() }
 pub pure fn bad() Int32 { use_block(-5i32) }

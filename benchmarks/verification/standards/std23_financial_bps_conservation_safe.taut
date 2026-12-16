@@ -2,8 +2,8 @@
 // Provenance: Clean-room MIT Taut port of FIX/settlement integer basis-point (1 bps = 1/10000) fee conservation.
 // License: MIT
 
-pub type Cents = Int where 0 <= self && self <= 1000000000000
-pub type BasisPoints = Int where 0 <= self && self <= 10000
+pub alias Cents = Int where 0 <= self && self <= 1000000000000
+pub alias BasisPoints = Int where 0 <= self && self <= 10000
 
 pub record SettlementSplit {
     gross Cents

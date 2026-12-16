@@ -83,27 +83,21 @@ pub pure fn try_epilogue_exits(try_sites Int, base_exits Int) Int
 // Nominal @distinct IDs (0 bytes runtime overhead)
 // ============================================================================
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type MirFuncId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type MirBlockId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type MirValId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type MirLocalId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type KirValId = Int where self >= 0
 
-@distinct
 @derive(Eq, Ord, Hash, Display)
 pub type KirBlockId = Int where self >= 0
 

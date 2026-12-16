@@ -13,11 +13,11 @@ extern "C" fn taut_net_read_ptr(fd Int, dst MutPtr[UInt8], max_bytes Int) Int
 extern "C" fn taut_net_write_ptr(fd Int, src Ptr[UInt8], count Int) Int
 
 /// Valid non-negative OS socket descriptor (`>= 0`), nominally distinct from file descriptors and bare `Int`.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type SocketFd = Int where self >= 0
 
 /// Valid TCP/UDP network port (`0..=65535`), nominally distinct from bare `Int`.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type Port = Int where self >= 0 && self <= 65535
 
 impl SocketFd {

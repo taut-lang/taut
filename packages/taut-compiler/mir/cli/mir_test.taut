@@ -370,7 +370,6 @@ pub fn main() Int {
 @test
 fn test_distinct_zero_overhead_and_ffi_repr_roundtrip() {
     let src = """
-@distinct
 pub type Port = Int where self >= 1 && self <= 65535
 
 @ffi.repr(UInt8)

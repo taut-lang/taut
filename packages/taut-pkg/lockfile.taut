@@ -8,7 +8,7 @@ import std.os.fs
 import std.os.path
 import std.text
 
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type LockEntryIdx = Int where self >= 0
 
 pub const LOCKFILE_VERSION Int = 1

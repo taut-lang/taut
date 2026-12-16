@@ -252,7 +252,7 @@ pub pure fn deflate_compress(data Bytes) Bytes {
     bw.finish()
 }
 
-type Bits24 = Int where self >= 0 && self <= 16777215
+alias Bits24 = Int where self >= 0 && self <= 16777215
 
 record BitReader {
     data     Bytes

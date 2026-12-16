@@ -195,19 +195,19 @@ pub fn gpu_dispatch_typed(
 }
 
 /// Opaque GPU device buffer handle, nominally distinct from kernel pipelines, libraries, and byte offsets.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type GpuBufHandle = Int
 
 /// Opaque GPU compute pipeline/kernel handle, nominally distinct from buffer handles and offsets.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type GpuKernelHandle = Int
 
 /// Opaque compiled GPU shader library handle, nominally distinct from buffers and pipelines.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type GpuLibHandle = Int
 
 /// Opaque GPU memory-mapped file handle, nominally distinct from device buffers.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type GpuMmapHandle = Int
 
 pub const NULL_GPU_BUF    GpuBufHandle    = GpuBufHandle.from(0)

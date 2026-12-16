@@ -13,9 +13,9 @@ import std.text as builder
 // 1. Formally Verified Refined Types & Constants
 // =========================================================================
 
-pub type ArenaId = Int where 1 <= self && self <= 5
-pub type HealthPts = Int where 0 <= self && self <= 10
-pub type AmmoPts = Int where 0 <= self && self <= 8
+pub alias ArenaId = Int where 1 <= self && self <= 5
+pub alias HealthPts = Int where 0 <= self && self <= 10
+pub alias AmmoPts = Int where 0 <= self && self <= 8
 
 pub const TOTAL_ARENAS types.Positive = 5
 

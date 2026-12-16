@@ -35,7 +35,7 @@ fn emit_kir(src: &str) -> String {
 #[test]
 fn d54_distinct_int32_list_uses_kova_4byte_flat_scalar_packing() {
     let src = r#"
-@distinct @derive(Eq, Ord, Hash)
+@derive(Eq, Ord, Hash)
 pub type BlockId = Int32 where self >= 0
 
 pub fn build_and_sum(n Int) Int

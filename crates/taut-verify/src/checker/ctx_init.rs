@@ -679,7 +679,16 @@ impl CheckerCtx {
         // their deterministic mangled overload name (`abs__ov__Int`, `abs__ov__Float`) in `smt_pure_fns` and
         // indexed via `smt_pure_overloads` so Z3 gets distinct `define-fun` symbols with zero sort collisions!
         let type_aliases_arc = Arc::new(type_aliases);
-        let adt_registry = crate::smt::SmtAdtRegistry::from_enums(&enums, &type_aliases_arc);
+        let mut overridden_distinct_ctors: BTreeSet<(String, String)> = BTreeSet::new();
+        for (tname, mname) in inherent_methods.keys().chain(impl_methods.keys()) {
+            if (mname == "from" || mname == "new")
+                && type_aliases_arc.get(tname).is_some_and(|ta| ta.is_distinct)
+            {
+                overridden_distinct_ctors.insert((tname.clone(), mname.clone()));
+            }
+        }
+        let adt_registry = crate::smt::SmtAdtRegistry::from_enums(&enums, &type_aliases_arc)
+            .with_overridden_distinct_ctors(overridden_distinct_ctors.clone());
         let all_fn_names: BTreeSet<String> = all_fns.keys().cloned().collect();
         let recursive_sccs = Arc::new(compute_recursive_fn_sccs(program, &all_fn_names));
         let non_total_fns = Arc::new(compute_non_total_fns(program, &all_fn_names, &recursive_sccs));
@@ -959,6 +968,7 @@ impl CheckerCtx {
         Self {
             defs: TypeDefsState {
                 type_aliases: type_aliases_arc,
+                overridden_distinct_ctors: Arc::new(overridden_distinct_ctors),
                 records: Arc::new(records),
                 enums: Arc::new(enums),
                 enum_variants: Arc::new(enum_variants),

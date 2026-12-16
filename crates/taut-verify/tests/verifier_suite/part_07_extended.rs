@@ -246,7 +246,7 @@ pub fn bad_if_let_req_inout(inout x Int) Int
 
         // 5. P1-5: Side effects in a failed `match` arm guard must propagate to subsequent arms!
         let bad_p1_5 = r#"
-type PosF = Float where self > 0.0
+alias PosF = Float where self > 0.0
 
 pub fn bad_match_guard_effect_int(k Int) Int
     ensures result == 1
@@ -685,7 +685,7 @@ pub fn ok_scalar_div_mod_neg(x Int) Int
         //    - Contextual `discard` does NOT reserve `discard` as an identifier or function name.
         let ok_src = r#"
 @must_use("check OS error code")
-pub type Errno = Int
+pub alias Errno = Int
 
 @must_use("status must be inspected")
 pub record Status { code Int }
@@ -693,7 +693,7 @@ pub record Status { code Int }
 @must_use
 pub enum IoFlag { Good, Bad }
 
-pub type MyRes = Result[Int, Text]
+pub alias MyRes = Result[Int, Text]
 
 @must_use("write count matters")
 pub fn write_bytes(n Int) Int { n }
@@ -827,7 +827,7 @@ pub fn main() Int {
             (
                 "bare_result_alias",
                 r#"
-type MyRes = Result[Int, Text]
+alias MyRes = Result[Int, Text]
 fn f() MyRes { Ok(1) }
 pub fn main() Int { f(); 0 }
 "#,
@@ -837,7 +837,7 @@ pub fn main() Int { f(); 0 }
                 "must_use_type_alias_errno",
                 r#"
 @must_use("must check errno")
-type Errno = Int
+alias Errno = Int
 fn sysc() Errno { 0 }
 pub fn main() Int { sysc(); 0 }
 "#,

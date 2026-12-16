@@ -9,12 +9,12 @@ pub const EVENT_WRITE Int = 2
 pub const EVENT_EOF   Int = 4
 
 /// Opaque OS event-reactor handle (`kqueue`/`epoll`/`WSAPoll`), nominally distinct from sockets and bare `Int`.
-@distinct @derive(Eq, Ord, Hash, Display)
+@derive(Eq, Ord, Hash, Display)
 pub type ReactorHandle = Int
 
 /// Re-exported nominal `SocketFd` (`>= 0`) and `Port` (`0..=65535`) shared with `std.os.net`.
-pub type SocketFd = os_net.SocketFd
-pub type Port = os_net.Port
+pub alias SocketFd = os_net.SocketFd
+pub alias Port = os_net.Port
 
 impl ReactorHandle {
     pub pure fn is_valid(self) Bool {

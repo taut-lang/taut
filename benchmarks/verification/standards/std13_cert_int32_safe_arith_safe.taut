@@ -2,8 +2,8 @@
 // Provenance: Clean-room MIT Taut port of SEI CERT C Coding Standard INT30-C (unsigned) & INT32-C (signed).
 // License: MIT
 
-pub type CertU32 = Int where 0 <= self && self <= 4294967295
-pub type CertI32 = Int where -2147483648 <= self && self <= 2147483647
+pub alias CertU32 = Int where 0 <= self && self <= 4294967295
+pub alias CertI32 = Int where -2147483648 <= self && self <= 2147483647
 
 // SEI CERT INT30-C: saturating unsigned 32-bit addition without wraparound.
 pub pure fn cert_u32_sat_add(a CertU32, b CertU32) CertU32

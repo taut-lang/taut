@@ -17,11 +17,32 @@ impl L0Env {
             return None;
         }
         let dname = Self::extract_type_target_name(target)?;
-        if self.is_distinct_type_name(dname) {
+        if self.is_distinct_type_name(dname) && !self.is_distinct_ctor_overridden(dname, field) {
             Some(&args[0].value)
         } else {
             None
         }
+    }
+
+    pub(super) fn is_distinct_ctor_overridden(&self, name: &str, field: &str) -> bool {
+        if self
+            .overridden_distinct_ctors
+            .contains(&(name.to_string(), field.to_string()))
+            || self.pure_fns.contains_key(&format!("{}.{}", name, field))
+        {
+            return true;
+        }
+        if !self.type_aliases.contains_key(name) {
+            let suffix = format!("__{}", name);
+            if self
+                .overridden_distinct_ctors
+                .iter()
+                .any(|(k, f)| f == field && k.starts_with("__p") && k.ends_with(&suffix))
+            {
+                return true;
+            }
+        }
+        false
     }
 
     pub(super) fn extract_type_target_name(target: &Expr) -> Option<&str> {
@@ -145,6 +166,7 @@ impl L0Env {
             pure_fns: self.pure_fns.clone(),
             pure_fn_overloads: self.pure_fn_overloads.clone(),
             type_aliases: self.type_aliases.clone(),
+            overridden_distinct_ctors: self.overridden_distinct_ctors.clone(),
             revealed_fns: self.revealed_fns.clone(),
             ..Default::default()
         };
@@ -189,6 +211,7 @@ impl L0Env {
                 pure_fns: self.pure_fns.clone(),
                 pure_fn_overloads: self.pure_fn_overloads.clone(),
                 type_aliases: self.type_aliases.clone(),
+                overridden_distinct_ctors: self.overridden_distinct_ctors.clone(),
                 revealed_fns: self.revealed_fns.clone(),
                 rec_cycle_fns: next_cycle,
                 ..Default::default()
@@ -819,6 +842,7 @@ impl L0Env {
                                     pure_fns: self.pure_fns.clone(),
                                     pure_fn_overloads: self.pure_fn_overloads.clone(),
                                     type_aliases: self.type_aliases.clone(),
+                                    overridden_distinct_ctors: self.overridden_distinct_ctors.clone(),
                                     ..Default::default()
                                 };
                                 summary_env.assume_expr(&pred, Some("result"));
@@ -1669,7 +1693,6 @@ mod def101_l0_tests {
     #[test]
     fn def101_text_match_with_diverging_guard_and_distinct_ctor_eval_in_l0() {
         let src = r#"
-@distinct
 pub type RegId = Int where self >= -1 && self <= 31
 
 pub pure fn f(name Text) Int {

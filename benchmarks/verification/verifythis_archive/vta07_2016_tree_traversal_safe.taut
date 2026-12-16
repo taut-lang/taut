@@ -2,7 +2,7 @@
 // Provenance: Clean-room MIT Taut port of VerifyThis 2016 Challenge 2 (iterative parent-pointer traversal).
 // License: MIT
 
-pub type NodeLink = Int where -1 <= self && self <= 255
+pub alias NodeLink = Int where -1 <= self && self <= 255
 
 pub pure fn tree_dfs_visit_count(left List[NodeLink], right List[NodeLink], root Int) Int
     requires len(left) >= 1 && len(left) <= 256 && len(right) == len(left)

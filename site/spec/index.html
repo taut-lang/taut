@@ -130,11 +130,11 @@
 
       <section class="guide-section" id="refinements">
         <h2>3. Refinement Types &amp; Function Contracts</h2>
-        <p>Any type alias, parameter, return type, or record field may carry a boolean refinement predicate using <code>where</code> (with <code>self</code> referring to the constrained value). Generic refinement aliases such as <code>type Range[Lo, Hi] = Int where Lo &lt;= self &amp;&amp; self &lt;= Hi</code> are monomorphized and checked per instantiation.</p>
+        <p>Any type alias, parameter, return type, or record field may carry a boolean refinement predicate using <code>where</code> (with <code>self</code> referring to the constrained value). Generic refinement aliases such as <code>alias Range[Lo, Hi] = Int where Lo &lt;= self &amp;&amp; self &lt;= Hi</code> are monomorphized and checked per instantiation.</p>
         <div class="command-card">
           <div class="command-header"><span>Refinement, Dependent Field, and Contract Syntax</span></div>
-          <pre><code>pub type NonZero = Int where self != 0
-pub type Percent = Int where 0 &lt;= self &amp;&amp; self &lt;= 100
+          <pre><code>pub alias NonZero = Int where self != 0
+pub alias Percent = Int where 0 &lt;= self &amp;&amp; self &lt;= 100
 
 pub record SliceWindow {
     start Int where 0 &lt;= self

@@ -90,13 +90,11 @@ pub fn run_test() Int {
     #[test]
     fn def58_distinct_const_field_index_call_tuple_and_alias_raw_erasure() {
         let src = r#"
-@distinct
 @derive(Eq, Ord)
 pub type HeaderTypeId = Int
 
-pub type AliasHeaderId = HeaderTypeId
+pub alias AliasHeaderId = HeaderTypeId
 
-@distinct
 pub type PairId = (Int, Int)
 
 pub const NO_HEADER_TYPE HeaderTypeId = HeaderTypeId.new(-1)
@@ -169,8 +167,8 @@ pub fn run_def58() Int {
     #[test]
     fn r30_generic_alias_refinement_try_cast_collects_inner_predicates() {
         let src = r#"
-pub type Id[T] = T
-pub type Positive = Int where self > 0
+pub alias Id[T] = T
+pub alias Positive = Int where self > 0
 
 pub fn check_cast(x Int) Int {
     match x as? Id[Positive] {

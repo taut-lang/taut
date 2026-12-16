@@ -47,7 +47,7 @@ uint64_t dirty_ret_bool_true(void)  { return 0xFFFFFFFFFFFF0101ULL; } /* low 8 =
 import std.ffi
 import std.os.io
 
-type MyI16 = Int16
+alias MyI16 = Int16
 
 @ffi.c_src("dirty_abi.c")
 extern "C" fn dirty_ret_i32_pos() Int32

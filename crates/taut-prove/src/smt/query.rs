@@ -352,9 +352,9 @@ impl SmtQuery {
                             },
                             _ => None,
                         };
-                        if dname
-                            .and_then(|n| self.type_aliases.get(n))
-                            .is_some_and(|ta| ta.is_distinct)
+                        if let Some(n) = dname
+                            && self.type_aliases.get(n).is_some_and(|ta| ta.is_distinct)
+                            && !self.adt_registry.is_distinct_ctor_overridden(n, field)
                         {
                             return self.find_undefined_callee(&args[0].value);
                         }
@@ -1401,9 +1401,9 @@ impl SmtQuery {
                             },
                             _ => None,
                         };
-                        if dname
-                            .and_then(|n| self.type_aliases.get(n))
-                            .is_some_and(|ta| ta.is_distinct)
+                        if let Some(n) = dname
+                            && self.type_aliases.get(n).is_some_and(|ta| ta.is_distinct)
+                            && !self.adt_registry.is_distinct_ctor_overridden(n, field)
                         {
                             return self.expr_vars_declared(&args[0].value, subst, bound);
                         }

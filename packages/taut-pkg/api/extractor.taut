@@ -208,13 +208,17 @@ pub pure fn ext_extract_source_entries(
             }
             DkTypeAlias => {
                 if ext_is_pub_export(d.vis) {
-                    let kw_ti = ext_find_kw_in_decl(tokens, d.span.start.raw(), syntax.TokKind.KwType)
+                    let is_dist = d.is_distinct
+                    let kw_ti = if is_dist {
+                        ext_find_kw_in_decl(tokens, d.span.start.raw(), syntax.TokKind.KwType)
+                    } else {
+                        ext_find_ident_in_decl(tokens, d.span.start.raw(), "alias")
+                    }
                     let (tps, _) = if kw_ti >= 0 {
                         ext_parse_tparams_at(tokens, api_step_inc(api_step_inc(kw_ti)), aliases)
                     } else {
                         (d.type_params, 0)
                     }
-                    let is_dist = ext_has_attr(d.attrs, ["distinct", "core.distinct", "std.core.distinct"])
                     let derives = if is_dist { ext_extract_derives(arena, tokens, d.attrs) } else { [] }
                     let base = ext_format_type(arena, tokens, d.ret_ty, aliases)
                     var wcs List[Text] = []
