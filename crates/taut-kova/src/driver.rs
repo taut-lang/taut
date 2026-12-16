@@ -12,7 +12,7 @@ pub(crate) use super::driver_split::{
 use super::driver_split::{
     GIANT_KOVA_SPLIT_KBC_BYTES, GIANT_KOVA_SPLIT_KIR_BYTES, KovaSplitExecMode,
     MAX_INMEM_KBC_BUDGET_BYTES, is_giant_kova_split_unit, resolve_kova_split_workers_for_mode,
-    resolve_kova_split_workers_with_override, should_keep_kbc_in_memory,
+    resolve_kova_split_workers_with_override, should_keep_kbc_in_memory, unique_cache_tmp_obj_path,
 };
 use super::ffi_bridge::{
     explicit_kova_lib_override, try_build_exe_from_file_in_process,

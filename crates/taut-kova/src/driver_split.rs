@@ -170,17 +170,12 @@ pub(crate) fn compile_split_kir_units_to_objs(
 
                 let unit_tag = unit.unit_tag;
                 let bucket = unit.bucket;
-                let tmp_obj_path = if let Some(pcd) = &pkg_cache_dir {
-                    pcd.join(format!(
-                        "tmp_{}_{}_{}.{}",
-                        unit_tag,
-                        std::process::id(),
-                        unit_idx,
-                        target.obj_ext
-                    ))
-                } else {
-                    unique_temp_path(&unit_tag, target.obj_ext)
-                };
+                let tmp_obj_path = unique_cache_tmp_obj_path(
+                    pkg_cache_dir.as_deref(),
+                    &unit_tag,
+                    unit_idx,
+                    target.obj_ext,
+                );
 
                 if exec_mode == KovaSplitExecMode::IsolatedSubproc {
                     let bin_ref = kova_bin.ok_or_else(|| {
@@ -332,14 +327,8 @@ pub(crate) fn compile_split_kir_units_to_objs(
                 }
 
                 if let Some(cp) = unit_cache_path {
-                    if fs::rename(&tmp_obj_path, &cp).is_ok() {
-                        Ok((unit_idx, cp, false, false))
-                    } else if fs::copy(&tmp_obj_path, &cp).is_ok() {
-                        let _ = fs::remove_file(&tmp_obj_path);
-                        Ok((unit_idx, cp, false, false))
-                    } else {
-                        Ok((unit_idx, tmp_obj_path, true, false))
-                    }
+                    let (final_path, is_tmp) = publish_cached_obj(tmp_obj_path, cp);
+                    Ok((unit_idx, final_path, is_tmp, false))
                 } else {
                     Ok((unit_idx, tmp_obj_path, true, false))
                 }
@@ -508,17 +497,12 @@ pub(crate) fn compile_split_kir_units_to_objs(
                 let (wp, rm) = write_kir_or_kbc_wire_owned(unit.kir_text, &unit_tag, None)?;
                 (0, None, Some(wp), rm)
             };
-            let tmp_obj_path = if let Some(pcd) = &pkg_cache_dir {
-                pcd.join(format!(
-                    "tmp_{}_{}_{}.{}",
-                    unit_tag,
-                    std::process::id(),
-                    idx,
-                    target.obj_ext
-                ))
-            } else {
-                unique_temp_path(&unit_tag, target.obj_ext)
-            };
+            let tmp_obj_path = unique_cache_tmp_obj_path(
+                pkg_cache_dir.as_deref(),
+                &unit_tag,
+                idx,
+                target.obj_ext,
+            );
             pending_jobs.push(PendingSplitJob {
                 idx,
                 bucket: unit.bucket,
@@ -642,14 +626,9 @@ pub(crate) fn compile_split_kir_units_to_objs(
             return Err(format!("split unit `{}` failed: {}", job.bucket, err));
         }
         if let Some(cp) = job.cache_path.take() {
-            if fs::rename(&job.tmp_obj_path, &cp).is_ok() {
-                Ok((job.idx, cp, false))
-            } else if fs::copy(&job.tmp_obj_path, &cp).is_ok() {
-                let _ = fs::remove_file(&job.tmp_obj_path);
-                Ok((job.idx, cp, false))
-            } else {
-                Ok((job.idx, std::mem::take(&mut job.tmp_obj_path), true))
-            }
+            let (final_path, is_tmp) =
+                publish_cached_obj(std::mem::take(&mut job.tmp_obj_path), cp);
+            Ok((job.idx, final_path, is_tmp))
         } else {
             Ok((job.idx, std::mem::take(&mut job.tmp_obj_path), true))
         }
@@ -735,6 +714,48 @@ pub(crate) fn compile_split_kir_units_to_objs(
         hits: cache_hits,
         total: total_units,
     })
+}
+
+/// Generate a globally unique temporary object path inside `pkg_cache_dir` (same filesystem as
+/// the content-addressed cache destination for atomic `fs::rename`) using a monotonic process-wide
+/// `AtomicU64` sequence counter so concurrent in-process builds sharing a cache directory NEVER
+/// collide on the same temp `.o` file (`FPD-009` R1 P1-2).
+pub(crate) fn unique_cache_tmp_obj_path(
+    pkg_cache_dir: Option<&Path>,
+    unit_tag: &str,
+    unit_idx: usize,
+    obj_ext: &str,
+) -> PathBuf {
+    static TMP_OBJ_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TMP_OBJ_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    if let Some(pcd) = pkg_cache_dir {
+        pcd.join(format!(
+            "tmp_{}_{}_{}_{}.{}",
+            unit_tag,
+            std::process::id(),
+            unit_idx,
+            seq,
+            obj_ext
+        ))
+    } else {
+        unique_temp_path(unit_tag, obj_ext)
+    }
+}
+
+/// Atomically publish `tmp_obj_path` to content-addressed cache destination `cp`, tolerating
+/// concurrent publication of the identical immutable cache entry without clobbering it.
+fn publish_cached_obj(tmp_obj_path: PathBuf, cp: PathBuf) -> (PathBuf, bool) {
+    if fs::rename(&tmp_obj_path, &cp).is_ok() {
+        (cp, false)
+    } else if cp.is_file() {
+        let _ = fs::remove_file(&tmp_obj_path);
+        (cp, false)
+    } else if fs::copy(&tmp_obj_path, &cp).is_ok() {
+        let _ = fs::remove_file(&tmp_obj_path);
+        (cp, false)
+    } else {
+        (tmp_obj_path, true)
+    }
 }
 
 /// Threshold above which a legacy Kova split unit is scheduled sequentially so two giant compiler

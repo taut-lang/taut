@@ -563,3 +563,45 @@ fn compute_exact_dominators_chk_matches_naive_reference() {
         );
     }
 }
+
+#[test]
+fn fpd009_concurrent_in_process_builds_allocate_unique_cache_tmp_obj_paths() {
+    let shared_dir = std::env::temp_dir().join(format!(
+        "taut_fpd009_tmp_unique_{}",
+        std::process::id()
+    ));
+    let n_threads = 8usize;
+    let per_thread = 64usize;
+    let all_paths: std::sync::Mutex<Vec<PathBuf>> =
+        std::sync::Mutex::new(Vec::with_capacity(n_threads * per_thread));
+
+    std::thread::scope(|s| {
+        let dir_ref = shared_dir.as_path();
+        let out_ref = &all_paths;
+        for _ in 0..n_threads {
+            s.spawn(move || {
+                let mut local = Vec::with_capacity(per_thread);
+                for _ in 0..per_thread {
+                    // Identical `(unit_tag, unit_idx, obj_ext)` across concurrent in-process builds
+                    // sharing the same cache directory MUST produce strictly distinct temp `.o` paths.
+                    local.push(unique_cache_tmp_obj_path(Some(dir_ref), "u1234abcd", 0, "o"));
+                }
+                out_ref.lock().unwrap().extend(local);
+            });
+        }
+    });
+
+    let paths = all_paths.into_inner().unwrap();
+    let expected = n_threads * per_thread;
+    assert_eq!(paths.len(), expected);
+    let unique: std::collections::HashSet<PathBuf> = paths.iter().cloned().collect();
+    assert_eq!(
+        unique.len(),
+        expected,
+        "concurrent in-process builds MUST NOT collide on cache temp object filenames"
+    );
+    for p in &paths {
+        assert_eq!(p.parent(), Some(shared_dir.as_path()));
+        assert_eq!(p.extension().and_then(|e| e.to_str()), Some("o"));
+    }
+}

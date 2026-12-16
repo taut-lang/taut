@@ -450,10 +450,36 @@ fn scan_body_symbols<'a>(body: &'a str) -> (Vec<&'a str>, Vec<&'a str>, Vec<&'a 
     (direct_calls, sym_addr_refs, all_refs, inst_count)
 }
 
+/// Strip optional leading visibility/linkage modifiers (`local`, `hidden`, `weak`, `used`)
+/// from a top-level KIR global declaration, returning `(leading_prefix_with_space, rest)`.
+fn strip_global_vis_prefixes(trimmed: &str) -> (&str, &str) {
+    let bytes = trimmed.as_bytes();
+    let mut pos = 0usize;
+    loop {
+        while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let tok_start = pos;
+        while pos < bytes.len() && !bytes[pos].is_ascii_whitespace() {
+            pos += 1;
+        }
+        let tok = &trimmed[tok_start..pos];
+        if matches!(tok, "local" | "hidden" | "weak" | "used") {
+            while pos < bytes.len() && bytes[pos].is_ascii_whitespace() {
+                pos += 1;
+            }
+            continue;
+        }
+        return (&trimmed[..tok_start], &trimmed[tok_start..]);
+    }
+}
+
 /// Extract the `@name` symbol from a top-level global data/bss/tls declaration line
-/// (skipping any quoted `section "..."` attribute before `@name`).
+/// (accepting optional leading visibility/linkage prefixes such as `hidden `, `local `, `weak `
+/// and skipping any quoted `section "..."` attribute before `@name`).
 fn parse_global_decl_sym(trimmed: &str) -> Option<&str> {
-    let first_tok = trimmed.split_whitespace().next()?;
+    let (_, decl_rest) = strip_global_vis_prefixes(trimmed);
+    let first_tok = decl_rest.split_whitespace().next()?;
     let is_global_kw = matches!(
         first_tok,
         "data" | "data.used" | "data.mut" | "data.mut.used" | "bss" | "bss.used" | "tls" | "tls.used"
@@ -461,7 +487,7 @@ fn parse_global_decl_sym(trimmed: &str) -> Option<&str> {
     if !is_global_kw {
         return None;
     }
-    let after_kw = &trimmed[first_tok.len()..];
+    let after_kw = &decl_rest[first_tok.len()..];
     let mut in_str = false;
     let mut esc = false;
     for (idx, b) in after_kw.bytes().enumerate() {
@@ -528,12 +554,12 @@ fn collect_global_reloc_targets<'a>(decl_line: &'a str, out: &mut Vec<&'a str>) 
 fn parse_monolithic_kir<'a>(
     kir_text: &'a str,
 ) -> (
-    HashMap<&'a str, &'a str>,
+    HashMap<&'a str, (&'a str, &'a str)>,
     HashMap<&'a str, &'a str>,
     HashMap<&'a str, &'a str>,
     Vec<ParsedKirFn<'a>>,
 ) {
-    let mut data_decls: HashMap<&'a str, &'a str> = HashMap::new();
+    let mut data_decls: HashMap<&'a str, (&'a str, &'a str)> = HashMap::new();
     let mut verbatim_globals: HashMap<&'a str, &'a str> = HashMap::new();
     let mut extern_decls: HashMap<&'a str, &'a str> = HashMap::new();
     let mut fns: Vec<ParsedKirFn<'a>> = Vec::new();
@@ -556,12 +582,13 @@ fn parse_monolithic_kir<'a>(
         if trimmed.is_empty() || trimmed.starts_with("module ") || trimmed.starts_with(';') {
             continue;
         }
-        if let Some(rest) = trimmed.strip_prefix("data @") {
+        let (vis_prefix, decl_rest) = strip_global_vis_prefixes(trimmed);
+        if let Some(rest) = decl_rest.strip_prefix("data @") {
             if let Some(name) = parse_at_symbol(rest) {
                 if name.starts_with("__kova_static_cstr_") {
                     verbatim_globals.insert(name, trimmed);
                 } else if let Some(eq_idx) = rest.find('=') {
-                    data_decls.insert(name, rest[eq_idx + 1..].trim());
+                    data_decls.insert(name, (vis_prefix, rest[eq_idx + 1..].trim()));
                 }
             }
             continue;
@@ -760,7 +787,7 @@ fn assemble_kir_unit<'a>(
     cloned_leaves: &[(&'a str, usize)],
     fns: &[ParsedKirFn<'a>],
     fn_by_name: &HashMap<&'a str, usize>,
-    data_decls: &HashMap<&'a str, &'a str>,
+    data_decls: &HashMap<&'a str, (&'a str, &'a str)>,
     verbatim_globals: &HashMap<&'a str, &'a str>,
     extern_decls: &HashMap<&'a str, &'a str>,
 ) -> KirUnit {
@@ -804,15 +831,15 @@ fn assemble_kir_unit<'a>(
     // 3. Canonical per-unit `data` blob renumbering in deterministic order of first appearance.
     //    Ensures editing a string in Package A never shifts `@str_*` hashes in Packages B..Z!
     let mut data_renames: HashMap<&'a str, String> = HashMap::new();
-    let mut ordered_data: Vec<(String, &'a str)> = Vec::new();
+    let mut ordered_data: Vec<(&'a str, String, &'a str)> = Vec::new();
     let mut collect_data = |fi: usize| {
         for &r in &fns[fi].all_refs {
-            if let Some(&payload) = data_decls.get(r)
+            if let Some(&(vis_prefix, payload)) = data_decls.get(r)
                 && !data_renames.contains_key(r)
             {
                 let canon_name = format!("str_{}_{}", unit_tag, ordered_data.len());
                 data_renames.insert(r, canon_name.clone());
-                ordered_data.push((canon_name, payload));
+                ordered_data.push((vis_prefix, canon_name, payload));
             }
         }
     };
@@ -947,8 +974,8 @@ fn assemble_kir_unit<'a>(
     for decl_line in unit_verbatim_globals.values() {
         let _ = writeln!(kir_text, "{}", decl_line);
     }
-    for (dname, payload) in &ordered_data {
-        let _ = writeln!(kir_text, "data @{} = {}", dname, payload);
+    for (vis_prefix, dname, payload) in &ordered_data {
+        let _ = writeln!(kir_text, "{}data @{} = {}", vis_prefix, dname, payload);
     }
     for decl in unit_externs.values() {
         let _ = writeln!(kir_text, "{}", decl);
@@ -978,7 +1005,7 @@ pub(crate) struct PlannedSplitUnit<'a> {
 /// encode `.kbc`, and compile independent package units concurrently without duplicating KIR.
 pub(crate) struct SplitKirPlan<'a> {
     module_name: &'a str,
-    data_decls: HashMap<&'a str, &'a str>,
+    data_decls: HashMap<&'a str, (&'a str, &'a str)>,
     verbatim_globals: HashMap<&'a str, &'a str>,
     extern_decls: HashMap<&'a str, &'a str>,
     fns: Vec<ParsedKirFn<'a>>,
@@ -1335,12 +1362,8 @@ pub(crate) fn scope_static_lib_internal_symbols(
                 vis_syms.insert(ns.clone());
                 renames.insert(sym.to_string(), ns);
             }
-        } else if (trimmed.starts_with("data @")
-            || trimmed.starts_with("data.mut @")
-            || trimmed.starts_with("bss @")
-            || trimmed.starts_with("tls @"))
-            && let Some(at_pos) = trimmed.find('@')
-            && let Some(sym) = parse_at_symbol(&trimmed[at_pos + 1..])
+        } else if let Some(sym) = parse_global_decl_sym(trimmed)
+            && !trimmed.contains(".used")
         {
             if sym.starts_with("str_")
                 || sym.starts_with("__kova_enum_")
@@ -1422,12 +1445,10 @@ pub(crate) fn scope_static_lib_internal_symbols(
             vis_syms.contains(sym)
                 && !trimmed.starts_with("local ")
                 && !trimmed.starts_with("hidden ")
-        } else if (trimmed.starts_with("data @")
-            || trimmed.starts_with("data.mut @")
-            || trimmed.starts_with("bss @")
-            || trimmed.starts_with("tls @"))
-            && let Some(at_pos) = trimmed.find('@')
-            && let Some(sym) = parse_at_symbol(&trimmed[at_pos + 1..])
+        } else if let Some(sym) = parse_global_decl_sym(trimmed)
+            && !trimmed.contains(".used")
+            && !trimmed.starts_with("local ")
+            && !trimmed.starts_with("hidden ")
         {
             vis_syms.contains(sym)
         } else {
@@ -2016,5 +2037,80 @@ entry(ptr<as0> %p):
         assert_eq!(map_a.fn_packages["fn_140"], 2);
         assert_eq!(map_a.fn_packages["fn_170"], 3);
         assert_eq!(map_a.fn_packages["fn_200"], 4);
+    }
+
+    #[test]
+    fn split_kir_preserves_hidden_local_weak_global_storage_under_sharding() {
+        let kir = "\
+module \"staticlib_hidden_globals\"
+hidden data @__ksl_aa11_str_0 = \"shared_ro\\00\", align 8
+hidden bss @__ksl_aa11_g_buf = 64, align 8
+hidden data.mut @__ksl_aa11_g_state = \"\\01\\00\\00\\00\\00\\00\\00\\00\", align 8
+hidden tls @__ksl_aa11_g_tls = \"\\07\\00\\00\\00\\00\\00\\00\\00\", align 8
+local bss @__ksl_aa11_g_local = 16, align 8
+weak data.mut @__ksl_aa11_g_weak = \"\\02\\00\\00\\00\\00\\00\\00\\00\", align 8
+
+hidden fn @__ksl_aa11_f_bss() -> (ptr<as0>) cc(c) {
+entry():
+    %s = sym_addr.ptr<as0> @__ksl_aa11_str_0
+    %p = sym_addr.ptr<as0> @__ksl_aa11_g_buf
+    ret %p
+}
+
+hidden fn @__ksl_aa11_f_mut_tls() -> (ptr<as0>) cc(c) {
+entry():
+    %s = sym_addr.ptr<as0> @__ksl_aa11_str_0
+    %m = sym_addr.ptr<as0> @__ksl_aa11_g_state
+    %t = sym_addr.ptr<as0> @__ksl_aa11_g_tls
+    %l = sym_addr.ptr<as0> @__ksl_aa11_g_local
+    %w = sym_addr.ptr<as0> @__ksl_aa11_g_weak
+    ret %m
+}
+";
+        let mut fn_to_pkg = BTreeMap::new();
+        fn_to_pkg.insert("__ksl_aa11_f_bss".to_string(), encode_kova_cgu_uid(1, 1));
+        fn_to_pkg.insert("__ksl_aa11_f_mut_tls".to_string(), encode_kova_cgu_uid(1, 2));
+        let mut buckets = BTreeMap::new();
+        buckets.insert(encode_kova_cgu_uid(1, 1), "shard_bss".to_string());
+        buckets.insert(encode_kova_cgu_uid(1, 2), "shard_mut_tls".to_string());
+
+        let units = split_kir_by_package(kir, "staticlib_hidden_globals", &fn_to_pkg, &buckets, 0)
+            .expect("sharded split must preserve hidden/local/weak globals");
+        assert_eq!(units.len(), 2);
+
+        let u_bss = units.iter().find(|u| u.bucket == "shard_bss").unwrap();
+        let u_mut = units.iter().find(|u| u.bucket == "shard_mut_tls").unwrap();
+
+        assert!(
+            u_bss.kir_text.contains("hidden bss @__ksl_aa11_g_buf = 64, align 8"),
+            "hidden bss must be preserved:\n{}",
+            u_bss.kir_text
+        );
+        assert!(
+            !u_bss.kir_text.contains("hidden data.mut @__ksl_aa11_g_state"),
+            "unreferenced globals must not leak across shards:\n{}",
+            u_bss.kir_text
+        );
+        assert!(
+            u_mut.kir_text.contains("hidden data.mut @__ksl_aa11_g_state =")
+                && u_mut.kir_text.contains("hidden tls @__ksl_aa11_g_tls =")
+                && u_mut.kir_text.contains("local bss @__ksl_aa11_g_local = 16, align 8")
+                && u_mut.kir_text.contains("weak data.mut @__ksl_aa11_g_weak ="),
+            "hidden/local/weak data.mut/tls/bss must all be preserved:\n{}",
+            u_mut.kir_text
+        );
+        // Shared `hidden data` blobs must be unit-scoped with preserved `hidden ` visibility (no duplicate symbols).
+        let expected_u_bss_ro = format!("hidden data @str_{}_0 =", u_bss.unit_tag);
+        let expected_u_mut_ro = format!("hidden data @str_{}_0 =", u_mut.unit_tag);
+        assert!(
+            u_bss.kir_text.contains(&expected_u_bss_ro) && u_mut.kir_text.contains(&expected_u_mut_ro),
+            "hidden data blobs must remain unit-scoped & hidden:\n{}\n---\n{}",
+            u_bss.kir_text,
+            u_mut.kir_text
+        );
+        for u in &units {
+            crate::encode_kir_text_to_kbc(&u.kir_text)
+                .unwrap_or_else(|e| panic!("unit `{}` failed KBC encode: {}\n{}", u.bucket, e, u.kir_text));
+        }
     }
 }
