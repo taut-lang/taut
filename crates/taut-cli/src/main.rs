@@ -100,6 +100,7 @@ fn run_main() -> ExitCode {
         "targets" => cli::build::cmd_targets(sub_args),
         "build-wasm" => cli::build::cmd_build_wasm(sub_args),
         "verify-proofs" => cli::check::cmd_verify_proofs(sub_args),
+        "lean" => cli::lean_sync::cmd_lean(sub_args),
         "prove" => cli::prove_lean::cmd_prove(sub_args),
         "receipt" => cli::receipt::cmd_receipt(sub_args),
         "skill" => cli::skill::cmd_skill(sub_args),
@@ -335,6 +336,18 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --report-json <path>        Emit strict D-53 non-conflating verification receipt JSON\n  \
                -h, --help                  Print this help message",
         ),
+        "lean" => Some(
+            "taut lean — Seamless bidirectional Lean 4 workspace sync, kernel audit & receipt sealing\n\n\
+             USAGE:\n  \
+               taut lean sync   [file.taut|pkg_dir]... [--dir proofs/lean4] [--workspace] [--check] [--fn <name>]\n  \
+               taut lean status [file.taut|pkg_dir]... [--workspace]\n\n\
+             OPTIONS:\n  \
+               --dir <dir>                 Lean 4 workspace directory (default: `proofs/lean4`)\n  \
+               --workspace                 Discover targets across all workspace members\n  \
+               --check                     Fail closed without modifying files or scaffolding stubs (CI mode)\n  \
+               --fn <name>                 Filter to a specific `@verify.lean` / `@verify.pin` function\n  \
+               -h, --help                  Print this help message",
+        ),
         "prove" => Some(
             "taut prove — Scaffold & incrementally verify `@verify.lean(...)` proofs with Lean 4\n\n\
              USAGE:\n  \
@@ -441,8 +454,10 @@ fn print_usage() {
 USAGE:
   taut check <file.taut>... [--mir-verify] [--report-traps] [--trust-report] [--spec-mutate] [--autoharness] [--warn-redundant-checks] [--json] [--profile-proofs] [--profile-compile] [--verbose-std] [--emit-proofs <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--receipt-out <receipt.json>]
                                                   Run L0 + L1 (Z3/cvc5) Fail-Closed verification, MIR verifier, Lean 4 export & Receipts
-  taut verify-proofs <dir> [--solver kernel|lean4|z3|cvc5|auto]
+  taut verify-proofs <dir|target> [--solver kernel|lean4|z3|cvc5|auto]
                                                   Independently audit exported SMT-LIB2, kernel, or Lean 4 proof certificates
+  taut lean <sync|status> [file|pkg_dir]... [--dir proofs/lean4] [--workspace] [--check]
+                                                  Sync `proofs/lean4/TautSpecDefs.lean`, audit proofs in Lean 4 kernel & seal `.taut/lean4_receipt.json`
   taut prove --lean [file|pkg_dir]... [--workspace] [--fn <name>]
                                                   Scaffold `.taut/lean/*/TautSpec.lean` & incrementally prove `@verify.lean` obligations
   taut receipt <inspect|diff> ... [--fail-on-spec-or-assumption-change] [--json]

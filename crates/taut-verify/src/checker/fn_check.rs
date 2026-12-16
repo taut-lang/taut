@@ -965,6 +965,15 @@ impl CheckerCtx {
         let pre_body_var_types = var_types.clone();
         let pre_body_mut_vars = mutable_vars.clone();
         let pre_body_adt_vars = self.fn_state.cur_adt_vars.clone();
+        let lean_action = self.try_verify_fn_via_lean4(f);
+        let handled_by_lean = matches!(lean_action, lean_bridge::LeanVerifyAction::Handled);
+        let prev_handled_by_lean = self.fn_state.cur_fn_handled_by_lean;
+        let prev_lean_fallback = self.fn_state.cur_fn_lean_fallback_active;
+        let prev_early_ret_diags =
+            std::mem::take(&mut self.fn_state.cur_fn_early_return_ensures_diags);
+        self.fn_state.cur_fn_handled_by_lean = handled_by_lean;
+        self.fn_state.cur_fn_lean_fallback_active =
+            matches!(lean_action, lean_bridge::LeanVerifyAction::FallbackAfterL0L1 { .. });
         let mut saw_return = false;
         let tail_expr = self.check_block(
             &alpha_body,
@@ -977,6 +986,12 @@ impl CheckerCtx {
             &mut active_mutate,
             &mut saw_return,
         );
+        let early_return_ensures_diags = std::mem::replace(
+            &mut self.fn_state.cur_fn_early_return_ensures_diags,
+            prev_early_ret_diags,
+        );
+        self.fn_state.cur_fn_handled_by_lean = prev_handled_by_lean;
+        self.fn_state.cur_fn_lean_fallback_active = prev_lean_fallback;
         self.fn_state.in_ghost = prev_in_ghost;
         self.fn_state.cur_ghost_local_vars = prev_ghost_locals;
         if !saw_return {
@@ -1113,7 +1128,6 @@ impl CheckerCtx {
             }
         }
 
-        let handled_by_lean = self.try_verify_fn_via_lean4(f);
         // 5. Verify return type & refinement on final tail expression (early `Stmt::Return` paths were already checked!)
         if let Some(ret_expr) = &tail_expr {
             let is_unit_fn = match &f_canon.ret_ty {
@@ -1170,6 +1184,7 @@ impl CheckerCtx {
                 n == "verify.induct" || n == "induct" || n.ends_with(".induct")
             });
             if !handled_by_lean && !vacuous_preconditions {
+                let diag_before_ensures = self.acc.diagnostics.len();
                 for ens in &f_canon.ensures {
                     self.check_ensures_with_auto_induction(
                         &f_canon,
@@ -1189,12 +1204,32 @@ impl CheckerCtx {
                         &pre_body_adt_vars,
                     );
                 }
+                if let lean_bridge::LeanVerifyAction::FallbackAfterL0L1 {
+                    attr_span,
+                    ref proof_path,
+                    ref theorem,
+                    is_pin,
+                    ref receipt_reason,
+                } = lean_action
+                {
+                    self.finalize_lean4_fallback_failure(
+                        f,
+                        early_return_ensures_diags,
+                        diag_before_ensures,
+                        attr_span,
+                        proof_path,
+                        theorem.as_deref(),
+                        is_pin,
+                        receipt_reason,
+                    );
+                }
             }
         } else if !saw_return && !handled_by_lean && !vacuous_preconditions {
             let has_induct_attr = f.attrs.iter().any(|a| {
                 let n = a.name.as_str();
                 n == "verify.induct" || n == "induct" || n.ends_with(".induct")
             });
+            let diag_before_ensures = self.acc.diagnostics.len();
             for ens in &f_canon.ensures {
                 self.check_ensures_with_auto_induction(
                     &f_canon,
@@ -1212,6 +1247,46 @@ impl CheckerCtx {
                     &pre_body_var_types,
                     &pre_body_mut_vars,
                     &pre_body_adt_vars,
+                );
+            }
+            if let lean_bridge::LeanVerifyAction::FallbackAfterL0L1 {
+                attr_span,
+                ref proof_path,
+                ref theorem,
+                is_pin,
+                ref receipt_reason,
+            } = lean_action
+            {
+                self.finalize_lean4_fallback_failure(
+                    f,
+                    early_return_ensures_diags,
+                    diag_before_ensures,
+                    attr_span,
+                    proof_path,
+                    theorem.as_deref(),
+                    is_pin,
+                    receipt_reason,
+                );
+            }
+        } else if !handled_by_lean && !vacuous_preconditions && !early_return_ensures_diags.is_empty() {
+            if let lean_bridge::LeanVerifyAction::FallbackAfterL0L1 {
+                attr_span,
+                ref proof_path,
+                ref theorem,
+                is_pin,
+                ref receipt_reason,
+            } = lean_action
+            {
+                let diag_now = self.acc.diagnostics.len();
+                self.finalize_lean4_fallback_failure(
+                    f,
+                    early_return_ensures_diags,
+                    diag_now,
+                    attr_span,
+                    proof_path,
+                    theorem.as_deref(),
+                    is_pin,
+                    receipt_reason,
                 );
             }
         }

@@ -17,9 +17,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const LEAN4_BRIDGE_CERT_FORMAT: &str = "taut-lean4-bridge-cert-v1";
 
-static ALLOWED_LEAN4_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
+pub(super) static ALLOWED_LEAN4_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 
-static BRIDGE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+pub(super) static BRIDGE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifyLeanSpec {
@@ -31,6 +31,8 @@ pub enum VerifyLeanSpec {
         proof_path: String,
         theorem: Option<String>,
         span: Span,
+        /// True when authored with unified positional syntax `@verify.lean("path/to/File.lean#thm")`.
+        positional: bool,
     },
 }
 
@@ -77,8 +79,78 @@ pub fn is_verify_lean_attr_name(name: &str) -> bool {
     name == "verify.lean" || name == "lean" || name.ends_with(".verify.lean")
 }
 
+pub fn is_verify_pin_attr_name(name: &str) -> bool {
+    name == "verify.pin" || name.ends_with(".verify.pin")
+}
+
 pub fn has_verify_lean_attr(f: &FnDecl) -> bool {
     f.attrs.iter().any(|a| is_verify_lean_attr_name(&a.name))
+}
+
+/// Parses `@verify.pin("path/to/File.lean#thm")` or `@verify.pin(proof = "path/to/File.lean", theorem = "thm")`
+/// when it references a `.lean` proof file, returning `None` for non-Lean pin references.
+pub fn parse_verify_pin_lean_spec(f: &FnDecl) -> Option<VerifyLeanSpec> {
+    for attr in &f.attrs {
+        if !is_verify_pin_attr_name(&attr.name) {
+            continue;
+        }
+        if attr.args.len() == 1 && attr.args[0].key.is_none() {
+            if let ExprKind::Str(ref raw) = attr.args[0].value.kind {
+                let trimmed = raw.trim();
+                let (file_part, thm_part) = match trimmed.split_once('#') {
+                    Some((fp, tp)) => (fp.trim(), Some(tp.trim())),
+                    None => (trimmed, None),
+                };
+                if file_part.ends_with(".lean") {
+                    let theorem = thm_part
+                        .filter(|t| !t.is_empty())
+                        .map(ToString::to_string);
+                    return Some(VerifyLeanSpec::External {
+                        proof_path: file_part.to_string(),
+                        theorem,
+                        span: attr.span,
+                        positional: true,
+                    });
+                }
+            }
+            continue;
+        }
+        let mut proof_val: Option<String> = None;
+        let mut theorem_val: Option<String> = None;
+        for arg in &attr.args {
+            let Some(ref key) = arg.key else {
+                continue;
+            };
+            let ExprKind::Str(ref s) = arg.value.kind else {
+                continue;
+            };
+            match key.as_str() {
+                "proof" => proof_val = Some(s.trim().to_string()),
+                "theorem" => {
+                    let t = s.trim();
+                    if !t.is_empty() {
+                        theorem_val = Some(t.to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(proof_path) = proof_val
+            && proof_path.ends_with(".lean")
+        {
+            return Some(VerifyLeanSpec::External {
+                proof_path,
+                theorem: theorem_val,
+                span: attr.span,
+                positional: false,
+            });
+        }
+    }
+    None
+}
+
+pub fn has_lean_verify_pin_attr(f: &FnDecl) -> bool {
+    parse_verify_pin_lean_spec(f).is_some()
 }
 
 pub fn program_has_verify_lean(program: &Program) -> bool {
@@ -89,8 +161,20 @@ pub fn program_has_verify_lean(program: &Program) -> bool {
     })
 }
 
+pub fn program_has_verify_lean_or_pin(program: &Program) -> bool {
+    program.items.iter().any(|it| match it {
+        Item::Fn(f) => has_verify_lean_attr(f) || has_lean_verify_pin_attr(f),
+        Item::Impl(imp) => imp
+            .methods
+            .iter()
+            .any(|m| has_verify_lean_attr(m) || has_lean_verify_pin_attr(m)),
+        _ => false,
+    })
+}
+
 /// Parses and validates `@verify.lean(...)` on a function declaration.
-/// Accepts either:
+/// Accepts:
+/// - `@verify.lean("proofs/lean4/Foo.lean#theorem_name")` (unified shorthand matching `@verify.pin`)
 /// - `@verify.lean(by = "<tactic>")`
 /// - `@verify.lean(proof = "<rel_path>", theorem = "<opt_name>")`
 pub fn parse_verify_lean_attr(f: &FnDecl) -> Result<Option<VerifyLeanSpec>, (String, Span)> {
@@ -108,13 +192,54 @@ pub fn parse_verify_lean_attr(f: &FnDecl) -> Result<Option<VerifyLeanSpec>, (Str
                 attr.span,
             ));
         }
+        if attr.args.len() == 1 && attr.args[0].key.is_none() {
+            let ExprKind::Str(ref raw) = attr.args[0].value.kind else {
+                return Err((
+                    "`@verify.lean(...)` positional argument must be a string literal (e.g. `@verify.lean(\"proofs/lean4/Foo.lean#thm\")`)".to_string(),
+                    attr.args[0].value.span,
+                ));
+            };
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err((
+                    "`@verify.lean(...)` proof reference cannot be empty".to_string(),
+                    attr.args[0].value.span,
+                ));
+            }
+            let (proof_path, theorem) = if let Some((fp, tp)) = trimmed.split_once('#') {
+                let fp = fp.trim();
+                let tp = tp.trim();
+                if fp.is_empty() {
+                    return Err((
+                        "`@verify.lean(\"...#...\")` requires a `.lean` file path before `#`".to_string(),
+                        attr.args[0].value.span,
+                    ));
+                }
+                if tp.is_empty() {
+                    return Err((
+                        "`@verify.lean(\"...#...\")` requires a theorem name after `#`".to_string(),
+                        attr.args[0].value.span,
+                    ));
+                }
+                (fp.to_string(), Some(tp.to_string()))
+            } else {
+                (trimmed.to_string(), None)
+            };
+            found = Some(VerifyLeanSpec::External {
+                proof_path,
+                theorem,
+                span: attr.span,
+                positional: true,
+            });
+            continue;
+        }
         let mut by_val: Option<String> = None;
         let mut proof_val: Option<String> = None;
         let mut theorem_val: Option<String> = None;
         for arg in &attr.args {
             let Some(ref key) = arg.key else {
                 return Err((
-                    "`@verify.lean` requires named arguments: `by = \"...\"` or `proof = \"...\", theorem = \"...\"`".to_string(),
+                    "`@verify.lean` accepts either a single positional `\"path/to/File.lean#thm\"` string or named arguments (`by = \"...\"` or `proof = \"...\", theorem = \"...\"`)".to_string(),
                     arg.value.span,
                 ));
             };
@@ -204,11 +329,12 @@ pub fn parse_verify_lean_attr(f: &FnDecl) -> Result<Option<VerifyLeanSpec>, (Str
                     proof_path,
                     theorem,
                     span: attr.span,
+                    positional: false,
                 });
             }
             (None, None, _) => {
                 return Err((
-                    "`@verify.lean` requires either `by = \"<tactic>\"` or `proof = \"<path.lean>\"`".to_string(),
+                    "`@verify.lean` requires `\"path/to/File.lean#thm\"`, `by = \"<tactic>\"`, or `proof = \"<path.lean>\"`".to_string(),
                     attr.span,
                 ));
             }
@@ -249,7 +375,18 @@ pub fn resolve_lean_proof_path(program: &Program, file_id: u32, rel_proof: &str)
     let src_path = program
         .source_files
         .get(file_id as usize)
-        .map(PathBuf::from);
+        .filter(|s| !s.is_empty() && !s.starts_with('<'))
+        .map(|s| {
+            let pb = PathBuf::from(s);
+            if pb.is_absolute() {
+                pb
+            } else {
+                std::env::current_dir()
+                    .ok()
+                    .map(|cwd| cwd.join(&pb))
+                    .unwrap_or(pb)
+            }
+        });
     let src_dir = src_path
         .as_deref()
         .and_then(|sp| sp.parent())
@@ -603,6 +740,18 @@ pub fn scaffold_external_proof_file(
     thm_name: &str,
     obl_prop_name: &str,
 ) -> Result<bool, String> {
+    scaffold_external_proof_file_with_import(proof_path, "TautSpec", mod_ident, thm_name, obl_prop_name)
+}
+
+/// Non-destructively creates or appends a missing theorem skeleton importing `import_mod`
+/// (e.g. `TautSpecDefs` for `taut lean sync` or `TautSpec` for `taut prove --lean`).
+pub fn scaffold_external_proof_file_with_import(
+    proof_path: &Path,
+    import_mod: &str,
+    mod_ident: &str,
+    thm_name: &str,
+    obl_prop_name: &str,
+) -> Result<bool, String> {
     if proof_path.is_file() {
         let existing = fs::read_to_string(proof_path)
             .map_err(|e| format!("failed to read `{}`: {}", proof_path.display(), e))?;
@@ -641,11 +790,11 @@ pub fn scaffold_external_proof_file(
     }
     let skeleton = format!(
         "-- Lean 4 proofs for Taut `@verify.lean` obligations.\n\
-         -- Edit freely; `taut prove --lean` never overwrites existing proofs.\n\
-         import TautSpec\n\
+         -- Edit freely; `taut lean sync` / `taut prove --lean` never overwrites existing proofs.\n\
+         import {}\n\
          open {}\n\n\
          theorem {} : TautObligation.{} := by\n  sorry\n",
-        mod_ident, thm_name, obl_prop_name
+        import_mod, mod_ident, thm_name, obl_prop_name
     );
     fs::write(proof_path, skeleton)
         .map_err(|e| format!("failed to create `{}`: {}", proof_path.display(), e))?;
@@ -653,29 +802,84 @@ pub fn scaffold_external_proof_file(
 }
 
 /// Splits user `.lean` proof source into `(hoisted_non_tautspec_imports, body_without_imports)`.
+/// Supports multi-module lines (`import TautSpecDefs HelperA`), Lean 4.22+/4.36 module-system
+/// prefixes (`public`/`private`/`meta`/`import all`), and header block comments (`/- ... -/`).
 fn split_user_lean_imports(user_src: &str) -> (Vec<String>, String) {
     let mut hoisted = Vec::new();
     let mut body_lines = Vec::new();
     let mut in_header = true;
+    let mut block_comment_depth = 0usize;
     for line in user_src.lines() {
         let trimmed = line.trim();
-        if in_header && trimmed.starts_with("import ") {
-            let target = trimmed.trim_start_matches("import ").trim();
-            if target == "TautSpec" || target.ends_with(".TautSpec") {
+        if in_header && block_comment_depth == 0 {
+            let code_part = trimmed.split("--").next().unwrap_or("").trim();
+            let mut toks = code_part.split_whitespace().peekable();
+            let mut prefixes: Vec<&str> = Vec::new();
+            while let Some(&tok) = toks.peek() {
+                if matches!(tok, "public" | "private" | "meta") {
+                    prefixes.push(tok);
+                    toks.next();
+                } else {
+                    break;
+                }
+            }
+            if toks.next() == Some("import") {
+                if toks.peek() == Some(&"all") {
+                    prefixes.push("import");
+                    prefixes.push("all");
+                    toks.next();
+                } else {
+                    prefixes.push("import");
+                }
+                let kept: Vec<&str> = toks
+                    .filter(|t| {
+                        let m = t.trim_end_matches(';');
+                        !(m == "TautSpec"
+                            || m.ends_with(".TautSpec")
+                            || m == "TautSpecDefs"
+                            || m.ends_with(".TautSpecDefs"))
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    hoisted.push(format!("{} {}", prefixes.join(" "), kept.join(" ")));
+                }
                 continue;
             }
-            hoisted.push(line.to_string());
-            continue;
         }
-        if !trimmed.is_empty() && !trimmed.starts_with("--") {
-            in_header = false;
+        // Track nested `/- ... -/` header comments so imports after a doc header are still hoisted.
+        if in_header {
+            let bytes = trimmed.as_bytes();
+            let mut i = 0;
+            let mut saw_code = false;
+            while i < bytes.len() {
+                if block_comment_depth == 0 && i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
+                    break;
+                }
+                if i + 1 < bytes.len() && bytes[i] == b'/' && bytes[i + 1] == b'-' {
+                    block_comment_depth += 1;
+                    i += 2;
+                    continue;
+                }
+                if block_comment_depth > 0 && i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'/' {
+                    block_comment_depth -= 1;
+                    i += 2;
+                    continue;
+                }
+                if block_comment_depth == 0 && !bytes[i].is_ascii_whitespace() {
+                    saw_code = true;
+                }
+                i += 1;
+            }
+            if saw_code {
+                in_header = false;
+            }
         }
         body_lines.push(line);
     }
     (hoisted, body_lines.join("\n"))
 }
 
-fn find_lake_project_root(start: &Path) -> Option<PathBuf> {
+pub(super) fn find_lake_project_root(start: &Path) -> Option<PathBuf> {
     let mut cur = if start.is_dir() { start } else { start.parent()? };
     loop {
         if cur.join("lakefile.toml").is_file() || cur.join("lakefile.lean").is_file() {
@@ -692,7 +896,7 @@ fn find_lake_project_root(start: &Path) -> Option<PathBuf> {
 /// Builds the complete anti-split-brain Lean 4 verification file combining the authoritative
 /// compiler-generated `TautSpec.lean`, the inline tactic or external proof, and the kernel
 /// `#print axioms _taut_audit_check` audit stub.
-fn assemble_audit_lean_file(
+pub(super) fn assemble_audit_lean_file(
     spec_out: &Lean4BridgeSpecOutput,
     info: &Lean4FnObligationInfo,
     spec: &VerifyLeanSpec,

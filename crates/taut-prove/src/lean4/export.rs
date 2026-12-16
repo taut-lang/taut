@@ -1190,13 +1190,15 @@ pub(super) fn export_verify_lean_bridge_spec(
         }
     }
 
-    // Identify root `@verify.lean` function indices.
+    // Identify root `@verify.lean` / Lean-pinned `@verify.pin` function indices.
     let root_indices: Vec<usize> = (0..fn_list.len())
         .filter(|&i| {
             if let Some(targets) = target_fns {
                 targets.contains(&fn_list[i].name) || targets.contains(&fn_keys[i])
             } else {
                 bridge::has_verify_lean_attr(fn_list[i])
+                    || (bridge::has_lean_verify_pin_attr(fn_list[i])
+                        && !fn_list[i].ensures.is_empty())
             }
         })
         .collect();
@@ -1885,6 +1887,34 @@ pub(super) fn export_verify_lean_bridge_spec(
     }
 
     lean.push_str("end TautObligation\n");
+
+    // Emit reducible top-level `taut_obl_<fn>_ensures*` aliases definitionally equal to
+    // `TautObligation.<fn>_ensures*` so user Lean proofs may reference either form interchangeably.
+    let mut emitted_obl_aliases: BTreeSet<String> = BTreeSet::new();
+    let mut alias_block = String::new();
+    for info in fn_obligations.values() {
+        if !info.emitted_def || info.has_unsafe_or_extern_dep || info.clause_prop_names.is_empty() {
+            continue;
+        }
+        for cname in &info.clause_prop_names {
+            if emitted_obl_aliases.insert(cname.clone()) {
+                alias_block.push_str(&format!(
+                    "abbrev taut_obl_{} : Prop := TautObligation.{}\n",
+                    cname, cname
+                ));
+            }
+        }
+        if emitted_obl_aliases.insert(info.combined_prop_name.clone()) {
+            alias_block.push_str(&format!(
+                "abbrev taut_obl_{} : Prop := TautObligation.{}\n",
+                info.combined_prop_name, info.combined_prop_name
+            ));
+        }
+    }
+    if !alias_block.is_empty() {
+        lean.push('\n');
+        lean.push_str(&alias_block);
+    }
 
     let needs_bytes_prelude = ast_needs_bytes_prelude || rendered_lean_uses_bytes_prelude(&lean);
     let needs_bitwise_prelude =

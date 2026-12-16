@@ -1,38 +1,183 @@
-//! `@verify.lean(...)` Verification Integration & Reverse-Feedback Bridge (`taut-verify`).
+//! Bidirectional `@verify.lean(...)` & `@verify.pin("...lean#...")` Verification Bridge (`taut-verify`).
 //!
-//! Discharges `@verify.lean(by = "...")` and `@verify.lean(proof = "...", theorem = "...")`
-//! postconditions automatically during `taut check` / `taut build` / `taut test` via
-//! `taut_prove::lean4::verify_fn_with_lean4_bridge` with 0 ms content-addressed disk caching
-//! and zero-cost reverse feedback of verified `ensures` into `L0Fast` / `L1-Z3` callers.
+//! Discharges `ensures` postconditions via the Lean 4 kernel (`ProofTier::Lean4Verified` / `[OK:Lean4]`):
+//! 1. **Cryptographic Receipt Path (`.taut/lean4_receipt.json`, `"taut-lean4-receipt-v1"`)**:
+//!    - Consumed live by `@verify.lean("path/to/File.lean#thm")`, `@verify.lean(proof = ..., theorem = ...)`,
+//!      and `@verify.pin("path/to/File.lean#thm")` with zero `lean` subprocess overhead and live re-hashing
+//!      of the Taut fn+contract, exported spec cone, on-disk `.lean` file, and `TautSpecDefs.lean`
+//!      (zero TOCTOU, zero staleness, zero tampering).
+//!    - Fails closed with `E0766` whenever a receipt is stale, drifted, tampered, or missing on a
+//!      Lean-annotated obligation that L0/L1 cannot discharge.
+//! 2. **Live Incremental Bridge Path (`<cache_root>/lean_certs/`)**:
+//!    - Preserves 100% backwards-compatibility for `@verify.lean(by = "...")` and named
+//!      `@verify.lean(proof = "...", theorem = "...")` when `.taut/lean4_receipt.json` is not in use.
+//! 3. **Reverse Feedback**:
+//!    - Every `ProofTier::Lean4Verified` function feeds its verified `ensures` into `L0Fast` and `L1-Z3`
+//!      at all call sites with zero extra assumptions or receipt taint.
 
 use super::*;
 use taut_prove::lean4::{
-    VerifyLeanSpec, has_verify_lean_attr, parse_verify_lean_attr, verify_fn_with_lean4_bridge,
+    Lean4ReceiptVerdict, VerifyLeanSpec, has_verify_lean_attr, parse_verify_lean_attr,
+    parse_verify_pin_lean_spec, verify_fn_against_lean4_receipt, verify_fn_with_lean4_bridge,
 };
 
+pub(super) enum LeanVerifyAction {
+    /// Function does not carry `@verify.lean` or a `.lean`-targeting `@verify.pin`.
+    NotAnnotated,
+    /// `ensures` were already discharged as `ProofTier::Lean4Verified` or failed closed (`E0766`/`E0752`).
+    Handled,
+    /// Try standard L0/L1 `ensures` verification first; if L0/L1 fails/returns `Unknown`,
+    /// fail closed with `E0766` explaining the receipt status and suggesting `taut lean sync`.
+    FallbackAfterL0L1 {
+        attr_span: Span,
+        proof_path: String,
+        theorem: Option<String>,
+        is_pin: bool,
+        receipt_reason: String,
+    },
+}
+
 impl CheckerCtx {
-    /// Checks whether `f` carries `@verify.lean(...)`. If so, validates the safety boundary and
-    /// verifies `f`'s postconditions via Lean 4 (with persistent `lean_certs` caching).
-    /// Returns `true` if `@verify.lean` handled `f`'s `ensures` (either certified or failed closed),
-    /// or `false` if `f` does not carry `@verify.lean`.
-    pub(super) fn try_verify_fn_via_lean4(&mut self, f: &FnDecl) -> bool {
-        if !has_verify_lean_attr(f) {
-            return false;
+    fn emit_e0766_receipt_failure(
+        &mut self,
+        fn_name: &str,
+        span: Span,
+        proof_path: &str,
+        theorem: Option<&str>,
+        reason: &str,
+        extra_note: Option<String>,
+    ) {
+        let target = match theorem {
+            Some(thm) if !thm.trim().is_empty() => format!("{}#{}", proof_path, thm.trim()),
+            _ => proof_path.to_string(),
+        };
+        let mut notes = vec![
+            format!("pinned Lean 4 target: `{}`", target),
+            "run `taut lean sync` to verify the proof in the Lean 4 kernel and update `.taut/lean4_receipt.json`".into(),
+        ];
+        if let Some(ex) = extra_note {
+            notes.push(ex);
         }
+        self.acc.diagnostics.push(Diagnostic {
+            code: "E0766".into(),
+            message: format!(
+                "Lean 4 proof receipt check failed for `{}`: {}",
+                fn_name, reason
+            ),
+            span,
+            notes,
+            counterexample: BTreeMap::new(),
+        });
+    }
+
+    fn record_lean4_verified_ensures(&mut self, f: &FnDecl, mode: &str, target: &str) {
+        for ens in &f.ensures {
+            self.acc.proofs.push(ProofRecord {
+                obligation: format!(
+                    "Lean4 certified ({}): ensures on `{}` [{}]",
+                    mode, f.name, target
+                ),
+                tier: ProofTier::Lean4Verified,
+                span: ens.span,
+            });
+        }
+    }
+
+    /// Evaluates `@verify.lean(...)` and `.lean`-targeting `@verify.pin(...)` obligations.
+    pub(super) fn try_verify_fn_via_lean4(&mut self, f: &FnDecl) -> LeanVerifyAction {
+        let has_lean = has_verify_lean_attr(f);
+        let pin_spec = if !has_lean {
+            parse_verify_pin_lean_spec(f)
+        } else {
+            None
+        };
+
+        if !has_lean && pin_spec.is_none() {
+            return LeanVerifyAction::NotAnnotated;
+        }
+
+        // Case A: `@verify.pin("path/to/File.lean#thm")` — opt-in receipt discharge when pure & safe;
+        // 100% backwards-compatible fallback to L0/L1 when no receipt is active!
+        if let Some(VerifyLeanSpec::External {
+            proof_path,
+            theorem,
+            span,
+            ..
+        }) = pin_spec
+        {
+            if f.ensures.is_empty()
+                || f.is_unsafe
+                || !(f.is_pure || self.defs.inferred_pure_fns.contains(&f.name))
+                || f.params.iter().any(|p| p.is_inout)
+            {
+                return LeanVerifyAction::NotAnnotated;
+            }
+            let Some(prog_arc) = self.defs.lean_bridge_program.as_ref().map(Arc::clone) else {
+                return LeanVerifyAction::NotAnnotated;
+            };
+            return match verify_fn_against_lean4_receipt(
+                &prog_arc,
+                f,
+                &proof_path,
+                theorem.as_deref(),
+            ) {
+                Lean4ReceiptVerdict::Verified { entry, .. } => {
+                    let target = format!("{}#{}", entry.lean_file, entry.theorem);
+                    self.record_lean4_verified_ensures(f, "receipt", &target);
+                    LeanVerifyAction::Handled
+                }
+                Lean4ReceiptVerdict::Drifted { reason, .. } => {
+                    LeanVerifyAction::FallbackAfterL0L1 {
+                        attr_span: span,
+                        proof_path,
+                        theorem,
+                        is_pin: true,
+                        receipt_reason: reason,
+                    }
+                }
+                Lean4ReceiptVerdict::MissingReceipt { receipt_path } => {
+                    let hint = receipt_path
+                        .map(|p| format!("Lean 4 receipt `{}` is missing", p.display()))
+                        .unwrap_or_else(|| "Lean 4 receipt `.taut/lean4_receipt.json` is missing".into());
+                    LeanVerifyAction::FallbackAfterL0L1 {
+                        attr_span: span,
+                        proof_path,
+                        theorem,
+                        is_pin: true,
+                        receipt_reason: hint,
+                    }
+                }
+                Lean4ReceiptVerdict::UncoveredFn { receipt_path } => {
+                    LeanVerifyAction::FallbackAfterL0L1 {
+                        attr_span: span,
+                        proof_path,
+                        theorem,
+                        is_pin: true,
+                        receipt_reason: format!(
+                            "`{}` is not certified in `{}`",
+                            f.name,
+                            receipt_path.display()
+                        ),
+                    }
+                }
+            };
+        }
+
+        // Case B: `@verify.lean(...)`
         let spec = match parse_verify_lean_attr(f) {
             Ok(Some(s)) => s,
-            Ok(None) => return false,
+            Ok(None) => return LeanVerifyAction::NotAnnotated,
             Err((msg, span)) => {
                 self.acc.diagnostics.push(Diagnostic {
                     code: "E0752".into(),
                     message: msg,
                     span,
                     notes: vec![
-                        "use `@verify.lean(by = \"<tactic>\")` or `@verify.lean(proof = \"proofs/lemmas.lean\", theorem = \"<name>\")`".into(),
+                        "use `@verify.lean(\"proofs/lean4/Foo.lean#thm\")`, `@verify.lean(by = \"<tactic>\")`, or `@verify.lean(proof = \"proofs/lemmas.lean\", theorem = \"<name>\")`".into(),
                     ],
                     counterexample: BTreeMap::new(),
                 });
-                return true;
+                return LeanVerifyAction::Handled;
             }
         };
 
@@ -54,7 +199,7 @@ impl CheckerCtx {
                 ],
                 counterexample: BTreeMap::new(),
             });
-            return true;
+            return LeanVerifyAction::Handled;
         }
         if !(f.is_pure || self.defs.inferred_pure_fns.contains(&f.name)) {
             self.acc.diagnostics.push(Diagnostic {
@@ -69,7 +214,7 @@ impl CheckerCtx {
                 ],
                 counterexample: BTreeMap::new(),
             });
-            return true;
+            return LeanVerifyAction::Handled;
         }
 
         let Some(prog_arc) = self.defs.lean_bridge_program.as_ref().map(Arc::clone) else {
@@ -83,22 +228,97 @@ impl CheckerCtx {
                 notes: vec![],
                 counterexample: BTreeMap::new(),
             });
-            return true;
+            return LeanVerifyAction::Handled;
         };
+
+        if let VerifyLeanSpec::External {
+            ref proof_path,
+            ref theorem,
+            span,
+            positional,
+        } = spec
+        {
+            if f.ensures.is_empty() {
+                self.emit_e0766_receipt_failure(
+                    &f.name,
+                    span,
+                    proof_path,
+                    theorem.as_deref(),
+                    "`@verify.lean` requires at least one `ensures` postcondition to prove",
+                    None,
+                );
+                return LeanVerifyAction::Handled;
+            }
+            if f.params.iter().any(|p| p.is_inout) {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0752".into(),
+                    message: format!(
+                        "`@verify.lean` on `{}` does not support `inout` parameters; extract a pure kernel helper",
+                        f.name
+                    ),
+                    span,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+                return LeanVerifyAction::Handled;
+            }
+
+            // Always check `.taut/lean4_receipt.json` live first!
+            match verify_fn_against_lean4_receipt(&prog_arc, f, proof_path, theorem.as_deref()) {
+                Lean4ReceiptVerdict::Verified { entry, .. } => {
+                    let target = format!("{}#{}", entry.lean_file, entry.theorem);
+                    self.record_lean4_verified_ensures(f, "receipt", &target);
+                    return LeanVerifyAction::Handled;
+                }
+                Lean4ReceiptVerdict::Drifted { reason, .. } => {
+                    // Fail closed immediately with E0766 whenever an active receipt drifted/tampered!
+                    self.emit_e0766_receipt_failure(
+                        &f.name,
+                        span,
+                        proof_path,
+                        theorem.as_deref(),
+                        &reason,
+                        None,
+                    );
+                    return LeanVerifyAction::Handled;
+                }
+                Lean4ReceiptVerdict::MissingReceipt { receipt_path } if positional => {
+                    let reason = receipt_path
+                        .map(|p| format!("receipt `{}` is missing", p.display()))
+                        .unwrap_or_else(|| "receipt `.taut/lean4_receipt.json` is missing".into());
+                    return LeanVerifyAction::FallbackAfterL0L1 {
+                        attr_span: span,
+                        proof_path: proof_path.clone(),
+                        theorem: theorem.clone(),
+                        is_pin: false,
+                        receipt_reason: reason,
+                    };
+                }
+                Lean4ReceiptVerdict::UncoveredFn { receipt_path } if positional => {
+                    return LeanVerifyAction::FallbackAfterL0L1 {
+                        attr_span: span,
+                        proof_path: proof_path.clone(),
+                        theorem: theorem.clone(),
+                        is_pin: false,
+                        receipt_reason: format!(
+                            "function `{}` is not certified in `{}`",
+                            f.name,
+                            receipt_path.display()
+                        ),
+                    };
+                }
+                Lean4ReceiptVerdict::MissingReceipt { .. }
+                | Lean4ReceiptVerdict::UncoveredFn { .. } => {
+                    // Named `@verify.lean(proof = "...", theorem = "...")` without `.taut/lean4_receipt.json`:
+                    // preserve 100% backwards-compatible D-46 live bridge (`<cache_root>/lean_certs/`).
+                }
+            }
+        }
 
         match verify_fn_with_lean4_bridge(&prog_arc, f, &spec) {
             Ok(outcome) => {
                 let mode = if outcome.cached { "cached" } else { "fresh" };
-                for ens in &f.ensures {
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!(
-                            "Lean4 certified ({}): ensures on `{}` [{}]",
-                            mode, f.name, outcome.proof_target
-                        ),
-                        tier: ProofTier::L1Smt,
-                        span: ens.span,
-                    });
-                }
+                self.record_lean4_verified_ensures(f, mode, &outcome.proof_target);
             }
             Err(err_msg) => {
                 let mut notes = vec![err_msg];
@@ -108,11 +328,9 @@ impl CheckerCtx {
                     ..
                 } = &spec
                 {
-                    let thm_hint = theorem
-                        .as_deref()
-                        .unwrap_or("<fn>_ensures");
+                    let thm_hint = theorem.as_deref().unwrap_or("<fn>_ensures");
                     notes.push(format!(
-                        "external proof target: `{}` (theorem `{}`); run `taut prove --lean` to scaffold/refresh `.taut/lean/*/TautSpec.lean`",
+                        "external proof target: `{}` (theorem `{}`); run `taut lean sync` or `taut prove --lean`",
                         proof_path, thm_hint
                     ));
                 }
@@ -125,12 +343,73 @@ impl CheckerCtx {
                 });
             }
         }
-        true
+        LeanVerifyAction::Handled
+    }
+
+    /// Invoked after L0/L1 `ensures` checking (covering BOTH early `return`s and tail expressions)
+    /// when a Lean-annotated function fell back to L0/L1 and L0/L1 failed to discharge `ensures` ->
+    /// replaces/augments failure with fail-closed `E0766`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finalize_lean4_fallback_failure(
+        &mut self,
+        f: &FnDecl,
+        early_return_diags: Vec<Diagnostic>,
+        diag_before_tail: usize,
+        attr_span: Span,
+        proof_path: &str,
+        theorem: Option<&str>,
+        is_pin: bool,
+        receipt_reason: &str,
+    ) {
+        let has_tail_diags = self.acc.diagnostics.len() > diag_before_tail;
+        if early_return_diags.is_empty() && !has_tail_diags {
+            return;
+        }
+        let mut all_diags = early_return_diags.clone();
+        if has_tail_diags {
+            all_diags.extend(self.acc.diagnostics[diag_before_tail..].iter().cloned());
+        }
+        let has_concrete_ce = all_diags.iter().any(|d| !d.counterexample.is_empty());
+        // Preserve concrete refutations on `@verify.pin` (backwards-compatible when Z3 actually disproves a bug),
+        // while ALWAYS emitting fail-closed `E0766` for `@verify.lean("...")` and for any `Unknown` / drifted pin.
+        if is_pin
+            && has_concrete_ce
+            && !receipt_reason.contains("drifted")
+            && !receipt_reason.contains("modified")
+        {
+            // Restore drained early-return refutations alongside any tail diagnostics.
+            if !early_return_diags.is_empty() {
+                self.acc.diagnostics.extend(early_return_diags);
+            }
+            return;
+        }
+        let l0_summary = all_diags
+            .first()
+            .map(|d| format!("L0/L1 solver could not discharge ensures ([{}] {})", d.code, d.message));
+        let ce = all_diags
+            .into_iter()
+            .find_map(|d| (!d.counterexample.is_empty()).then_some(d.counterexample))
+            .unwrap_or_default();
+        self.acc.diagnostics.truncate(diag_before_tail);
+        self.emit_e0766_receipt_failure(
+            &f.name,
+            attr_span,
+            proof_path,
+            theorem,
+            receipt_reason,
+            l0_summary,
+        );
+        if !ce.is_empty()
+            && let Some(last) = self.acc.diagnostics.last_mut()
+        {
+            last.counterexample = ce;
+        }
     }
 }
 
-/// Inspects the content-addressed `<cache_root>/lean_certs/<vc_key>.json` certificate cache
-/// for a `@verify.lean(...)` function WITHOUT spawning `lean` (except memoized `lean --version`).
+/// Inspects `.taut/lean4_receipt.json` AND the content-addressed `<cache_root>/lean_certs/<vc_key>.json`
+/// certificate cache for a `@verify.lean(...)` / `@verify.pin("...lean#...")` function WITHOUT spawning
+/// `lean` (except memoized `lean --version`).
 /// Returns `Some((theorem_name, is_valid_cached_cert))` when the function is exportable.
 pub fn check_cached_verify_lean_cert(
     program: &Program,
@@ -145,6 +424,19 @@ pub fn check_cached_verify_lean_cert(
     };
 
     const ALLOWED_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
+
+    if let VerifyLeanSpec::External {
+        proof_path,
+        theorem,
+        ..
+    } = spec
+    {
+        if let Lean4ReceiptVerdict::Verified { entry, .. } =
+            verify_fn_against_lean4_receipt(program, f, proof_path, theorem.as_deref())
+        {
+            return Some((entry.theorem, true));
+        }
+    }
 
     fn sha256_hex(input: &str) -> String {
         let mut h = Sha256::new();

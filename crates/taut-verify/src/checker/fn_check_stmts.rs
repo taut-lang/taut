@@ -1197,9 +1197,17 @@ impl CheckerCtx {
                                 e.span,
                             );
                         }
-                        if !taut_prove::lean4::has_verify_lean_attr(cur_fn) {
+                        if !self.fn_state.cur_fn_handled_by_lean {
+                            let diag_before_ret_ens = self.acc.diagnostics.len();
                             for ens in &cur_fn.ensures {
                                 self.check_ensures(cur_fn, ens, Some(e), env, smt_int_vars, smt_premises, var_types);
+                            }
+                            if self.fn_state.cur_fn_lean_fallback_active
+                                && self.acc.diagnostics.len() > diag_before_ret_ens
+                            {
+                                let drained: Vec<_> =
+                                    self.acc.diagnostics.drain(diag_before_ret_ens..).collect();
+                                self.fn_state.cur_fn_early_return_ensures_diags.extend(drained);
                             }
                         }
                     }

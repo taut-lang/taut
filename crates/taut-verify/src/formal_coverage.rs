@@ -762,7 +762,7 @@ pub fn build_formal_coverage_report(
                 let bucket = fn_safety
                     .entry(cat.to_string())
                     .or_insert_with(SafetyCategoryCounts::default);
-                if p.obligation.starts_with("Lean4 certified") {
+                if p.tier == ProofTier::Lean4Verified || p.obligation.starts_with("Lean4 certified") {
                     bucket.proved_lean4 += 1;
                     fn_has_lean4 = true;
                     push_line_badge(&mut fn_line_badges, p.span.line, "Lean");

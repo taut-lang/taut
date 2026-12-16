@@ -215,12 +215,15 @@ pub(super) fn semantic_display_type(ty: &TypeExpr) -> Option<String> {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct VerificationSummary {
-    /// Total formal obligations recorded in `proofs` (`l0_fast_proofs + l1_smt_proofs`).
+    /// Total formal obligations recorded in `proofs` (`l0_fast_proofs + l1_smt_proofs + lean4_verified_proofs`).
     pub total_proofs: usize,
     /// Obligations discharged instantaneously by L0 abstract interpretation (0 SMT calls).
     pub l0_fast_proofs: usize,
     /// Obligations discharged by L1 Z3 SMT solver.
     pub l1_smt_proofs: usize,
+    /// Obligations cryptographically discharged by the Lean 4 kernel (`ProofTier::Lean4Verified`).
+    #[serde(default)]
+    pub lean4_verified_proofs: usize,
     /// Automatic safety facts proved on ordinary code with ZERO user annotations
     /// (`bounds_checks_elided + overflow_free_ops + nonzero_divs_proved + infallible_casts`).
     pub zero_annotation_proofs: usize,
@@ -903,6 +906,12 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     crate::smt::flush_vc_disk_cache();
 
     let l0_fast_proofs = ctx.acc.proofs.iter().filter(|p| p.tier == ProofTier::L0Fast).count();
+    let lean4_verified_proofs = ctx
+        .acc
+        .proofs
+        .iter()
+        .filter(|p| p.tier == ProofTier::Lean4Verified)
+        .count();
     let l1_smt_proofs = ctx.acc.proofs.iter().filter(|p| p.tier == ProofTier::L1Smt).count();
     let bounds_checks_elided = ctx.acc.proved_safe_indices.len() + ctx.acc.meta_replayed_bounds_elided;
     let overflow_free_ops = ctx.acc.proved_no_overflow.len() + ctx.acc.meta_replayed_overflow_free;
@@ -921,6 +930,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         total_proofs: ctx.acc.proofs.len(),
         l0_fast_proofs,
         l1_smt_proofs,
+        lean4_verified_proofs,
         zero_annotation_proofs: bounds_checks_elided
             + overflow_free_ops
             + nonzero_divs_proved

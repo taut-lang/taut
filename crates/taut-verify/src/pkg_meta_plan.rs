@@ -1422,7 +1422,8 @@ impl PkgMetaPlan {
             if let Some((meta, reanchored, reanchored_warnings)) = self.cached_hits.remove(&pid) {
                 let ps = &meta.proof_summary;
                 summary.l0_fast_proofs += ps.l0_count;
-                summary.l1_smt_proofs += ps.l1_count + ps.lean4_count;
+                summary.l1_smt_proofs += ps.l1_count;
+                summary.lean4_verified_proofs += ps.lean4_count;
                 summary.bounds_checks_elided += ps.bounds_checks_elided;
                 summary.overflow_free_ops += ps.overflow_free_ops;
                 summary.nonzero_divs_proved += ps.nonzero_divs_proved;
@@ -1434,7 +1435,8 @@ impl PkgMetaPlan {
                 fn_summaries.extend(meta.pub_fn_summaries);
             }
         }
-        summary.total_proofs = summary.l0_fast_proofs + summary.l1_smt_proofs;
+        summary.total_proofs =
+            summary.l0_fast_proofs + summary.l1_smt_proofs + summary.lean4_verified_proofs;
         summary.zero_annotation_proofs = summary.bounds_checks_elided
             + summary.overflow_free_ops
             + summary.nonzero_divs_proved

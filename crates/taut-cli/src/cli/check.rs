@@ -738,7 +738,7 @@ fn cmd_check_with_artifact_tracker(
     let lean4_count = report
         .proofs
         .iter()
-        .filter(|p| p.obligation.starts_with("Lean4 certified"))
+        .filter(|p| p.tier == ProofTier::Lean4Verified || p.obligation.starts_with("Lean4 certified"))
         .count();
     let l1_count = report
         .proofs
@@ -829,7 +829,7 @@ fn cmd_check_with_artifact_tracker(
                         if p.span.file_id == fid && p.span.start >= s && p.span.start <= e {
                             match p.tier {
                                 ProofTier::L0Fast => fl0 += 1,
-                                ProofTier::L1Smt => fl1 += 1,
+                                ProofTier::L1Smt | ProofTier::Lean4Verified => fl1 += 1,
                             }
                         }
                     }
@@ -871,7 +871,12 @@ fn cmd_check_with_artifact_tracker(
                     std_folded += 1;
                     continue;
                 }
-                println!("  [OK:{:?}] {} (line {})", p.tier, p.obligation, p.span.line);
+                let tier_label = match p.tier {
+                    ProofTier::L0Fast => "L0Fast",
+                    ProofTier::L1Smt => "L1Smt",
+                    ProofTier::Lean4Verified => "Lean4",
+                };
+                println!("  [OK:{}] {} (line {})", tier_label, p.obligation, p.span.line);
             }
             if std_folded > 0 {
                 println!(
@@ -1602,12 +1607,38 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     let mut all_ok = true;
     let mut cert_report: Option<taut_verify::ProofAuditReport> = None;
     if let Some(dir) = dir_arg {
+        let dir_path = Path::new(dir);
+        // When `--solver lean4|lean4-kernel` targets a `.taut` source file or package directory
+        // (not an `--export-lean4` manifest directory), run the Lean 4 kernel audit & seal
+        // `.taut/lean4_receipt.json` directly!
+        let is_taut_target = dir_path.is_file()
+            && dir_path.extension().and_then(|e| e.to_str()) == Some("taut")
+            || (dir_path.is_dir()
+                && !dir_path.join("lean4_manifest.json").is_file()
+                && (dir_path.join("taut.toml").is_file()
+                    || std::fs::read_dir(dir_path)
+                        .ok()
+                        .into_iter()
+                        .flatten()
+                        .flatten()
+                        .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("taut"))));
+        if matches!(solver, "lean4" | "lean4-kernel") && is_taut_target {
+            let code = super::lean_sync::run_lean_sync_targets(
+                &[dir_path.to_path_buf()],
+                None,
+                &std::collections::BTreeSet::new(),
+                false,
+            );
+            if code != ExitCode::SUCCESS {
+                all_ok = false;
+            }
+        } else {
         let effective_solver = if require_lean_kernel && matches!(solver, "lean4" | "auto") {
             "lean4-kernel"
         } else {
             solver
         };
-        match taut_verify::verify_proof_certificates_dir(Path::new(dir), effective_solver) {
+        match taut_verify::verify_proof_certificates_dir(dir_path, effective_solver) {
             Ok(rep) => {
                 println!(
                     "Taut Independent Proof Auditor (`{}` via `{}`): {} ({}/{} certificates proved unsat)",
@@ -1636,13 +1667,14 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
             }
         }
         if paranoid_mode {
-            match super::formal_tools::run_paranoid_dual_kernel_audit_dir(Path::new(dir)) {
+            match super::formal_tools::run_paranoid_dual_kernel_audit_dir(dir_path) {
                 Ok(sum) => println!("{}", sum.render_line()),
                 Err(e) => {
                     eprintln!("error: {}", e);
                     all_ok = false;
                 }
             }
+        }
         }
     }
 
