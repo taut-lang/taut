@@ -339,6 +339,8 @@ pub(crate) struct FnCheckState {
     pub(crate) cur_expr_types: HashMap<NodeId, TypeExpr>,
     /// True when the enclosing `impl` block carries `@allow(redundant_check)` (`W0451`).
     pub(crate) cur_allow_redundant_check: bool,
+    /// True when the enclosing `impl` block carries `@deny(wildcard_match)` (`E0302`).
+    pub(crate) cur_deny_wildcard_match: bool,
     /// True when the enclosing `impl` or `fn` carries `@allow(unreachable_branch)` (`W0463`).
     pub(crate) cur_allow_unreachable_branch: bool,
     /// True while actively recording `W0463` unreachable-branch findings in the current branch.

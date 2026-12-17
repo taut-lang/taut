@@ -23,7 +23,7 @@ pub const DEP_KERNEL_CERT_FORMAT  Text = "taut-dep-kernel-cert-v1"
 // =========================================================================
 
 /// Pinned predicate validating canonical 64-character lowercase SHA-256 hex digest length.
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_receipt_sha256_len")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_receipt_sha256_len")
 pub pure fn receipt_sha256_len_valid(n Int) Bool
     requires n >= 0
     ensures result == (n == 64)

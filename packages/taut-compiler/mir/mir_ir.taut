@@ -22,7 +22,7 @@ pub pure fn mir_inc(i Int) Int
 }
 
 /// Pinned kernel: intra-block SSA def-before-use ordering invariant (`0 <= def_pos < use_pos`).
-@verify.pin("proofs/lean4/MirMetatheory.lean#thm_ssa_def_before_use_sound")
+@verify.lean("proofs/lean4/MirMetatheory.lean#thm_ssa_def_before_use_sound")
 pub pure fn ssa_def_before_use(def_pos Int, use_pos Int) Bool
     ensures result == (def_pos >= 0 && def_pos < use_pos)
 {
@@ -30,7 +30,7 @@ pub pure fn ssa_def_before_use(def_pos Int, use_pos Int) Bool
 }
 
 /// Pinned kernel: CFG edge block-argument count must match target block-parameter arity.
-@verify.pin("proofs/lean4/MirMetatheory.lean#thm_ssa_block_param_arity_sound")
+@verify.lean("proofs/lean4/MirMetatheory.lean#thm_ssa_block_param_arity_sound")
 pub pure fn ssa_block_param_arity_ok(arg_count Int, param_count Int) Bool
     ensures result == (arg_count >= 0 && arg_count == param_count)
 {
@@ -38,7 +38,7 @@ pub pure fn ssa_block_param_arity_ok(arg_count Int, param_count Int) Bool
 }
 
 /// Pinned kernel: CFG target block index must stay strictly within `[0, block_count)`.
-@verify.pin("proofs/lean4/MirMetatheory.lean#thm_ssa_target_valid_sound")
+@verify.lean("proofs/lean4/MirMetatheory.lean#thm_ssa_target_valid_sound")
 pub pure fn ssa_target_valid(target_bb Int, block_count Int) Bool
     ensures result == (0 <= target_bb && target_bb < block_count)
 {
@@ -46,7 +46,7 @@ pub pure fn ssa_target_valid(target_bb Int, block_count Int) Bool
 }
 
 /// Pinned kernel (`D-54`): `@distinct` erasure preserves exact machine word width (0-byte overhead).
-@verify.pin("proofs/lean4/MirContainersMetatheory.lean#thm_distinct_zero_overhead_erasure")
+@verify.lean("proofs/lean4/MirContainersMetatheory.lean#thm_distinct_zero_overhead_erasure")
 pub pure fn distinct_erase_word_size(base_words Int) Int
     requires base_words >= 0
     ensures result == base_words && result >= 0
@@ -55,7 +55,7 @@ pub pure fn distinct_erase_word_size(base_words Int) Int
 }
 
 /// Pinned kernel (`D-64`): `@distinct` `T.try_from(v)` range check matches `where` lower/upper bounds.
-@verify.pin("proofs/lean4/MirContainersMetatheory.lean#thm_distinct_try_from_range_sound")
+@verify.lean("proofs/lean4/MirContainersMetatheory.lean#thm_distinct_try_from_range_sound")
 pub pure fn distinct_range_valid(v Int, has_lo Bool, lo Int, has_hi Bool, hi Int) Bool
     ensures result == ((!has_lo || v >= lo) && (!has_hi || v <= hi))
 {
@@ -63,7 +63,7 @@ pub pure fn distinct_range_valid(v Int, has_lo Bool, lo Int, has_hi Bool, hi Int
 }
 
 /// Pinned kernel (`D-60`): `@ffi.repr` unit enum tag range soundness for `.tag()` / `from_tag()`.
-@verify.pin("proofs/lean4/MirContainersMetatheory.lean#thm_ffi_repr_tag_bounds_sound")
+@verify.lean("proofs/lean4/MirContainersMetatheory.lean#thm_ffi_repr_tag_bounds_sound")
 pub pure fn ffi_repr_tag_roundtrip_ok(tag Int, min_tag Int, max_tag Int) Bool
     ensures result == (min_tag <= tag && tag <= max_tag)
 {
@@ -71,7 +71,7 @@ pub pure fn ffi_repr_tag_roundtrip_ok(tag Int, min_tag Int, max_tag Int) Bool
 }
 
 /// Pinned kernel: `?` early-return sites compose additively onto shared `%__mir_ret_epilogue` exits.
-@verify.pin("proofs/lean4/MirContainersMetatheory.lean#thm_try_epilogue_shared_cost")
+@verify.lean("proofs/lean4/MirContainersMetatheory.lean#thm_try_epilogue_shared_cost")
 pub pure fn try_epilogue_exits(try_sites Int, base_exits Int) Int
     requires try_sites >= 0 && base_exits >= 0 && try_sites <= 100000 && base_exits <= 100000
     ensures result == base_exits + try_sites && result >= base_exits

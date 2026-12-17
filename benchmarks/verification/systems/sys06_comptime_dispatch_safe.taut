@@ -1,8 +1,6 @@
-// Track: Systems / Metaprogramming — Comptime Table Match Dispatch With `@verify.strict_match` (SAFE)
+// Track: Systems / Metaprogramming — Comptime Table Match Dispatch With `@deny(wildcard_match)` (SAFE)
 // Provenance: Clean-room Taut port of verified compiler opcode table dispatch (`D-27`).
 // License: MIT
-
-import std.verify
 
 pub enum AluOp {
     Add
@@ -18,7 +16,7 @@ const ALU_CYCLES List[(Text, Int)] = [
     ("Div", 8),
 ]
 
-@verify.strict_match
+@deny(wildcard_match)
 pub pure fn alu_latency(op AluOp) Int
     ensures result >= 1 && result <= 8
 {

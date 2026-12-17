@@ -17,7 +17,7 @@ import std.verify
 
 /// Pinned congruence guard: two applications are congruent candidates only when
 /// their function symbols match and their argument arities are identical and positive.
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_euf_congruence_arity_sound")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_euf_congruence_arity_sound")
 pub pure fn euf_congruence_arity_ok(same_sym Bool, arity_a Int, arity_b Int) Bool
     requires arity_a >= 0 && arity_b >= 0
     ensures result == (same_sym && arity_a > 0 && arity_a == arity_b)

@@ -4,7 +4,7 @@
 //   - D-72 E0763 (DEF-130): `@verify.gate` / `@verify.requires_gate` outcome-polarity CFG dominance
 //   - D-72 E0823 (DEF-131): N-hop anti-mint-and-consume `@linear` provenance enforcement
 //   - E0703: Ghost non-interference (zero ghost-to-runtime data/control leaks)
-// Every core decision predicate is pinned via `@verify.pin` to Lean 4 theorems (`0 sorry`).
+// Every core decision predicate is pinned via `@verify.lean` to Lean 4 theorems (`0 sorry`).
 
 import std.text
 import std.verify
@@ -15,37 +15,37 @@ import taut_compiler.syntax
 // ============================================================================
 
 /// Returns true iff a `@linear` binding in `state` (`0=Uninit, 1=Live, 2=Consumed`) may be consumed.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_lin_can_consume_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_lin_can_consume_sound")
 pub pure fn lin_can_consume(state Int) Bool {
     state == 1
 }
 
 /// Computes the next linear state after consuming a binding (`Live(1) -> Consumed(2)`).
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_lin_consume_next_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_lin_consume_next_sound")
 pub pure fn lin_consume_next(state Int) Int {
     if state == 1 { 2 } else { state }
 }
 
 /// Returns true iff a `@linear` binding is legally discharged at scope exit (`Uninit` or `Consumed`).
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_lin_must_be_consumed_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_lin_must_be_consumed_sound")
 pub pure fn lin_must_be_consumed(state Int) Bool {
     state == 0 || state == 2
 }
 
 /// Returns true iff two control-flow join branches agree on a `@linear` binding's state.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_lin_branch_consistent_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_lin_branch_consistent_sound")
 pub pure fn lin_branch_consistent(s1 Int, s2 Int) Bool {
     s1 == s2
 }
 
 /// Returns true iff a gate's dominating polarity (`0=None, 1=Positive, 2=Negative`) allows a sink.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_gate_allows_sink_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_gate_allows_sink_sound")
 pub pure fn gate_allows_sink(pol Int) Bool {
     pol == 1
 }
 
 /// Negates a gate outcome polarity across boolean negation / `else` branches (`1 <-> 2`, `0 -> 0`).
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_gate_negate_polarity_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_gate_negate_polarity_sound")
 pub pure fn gate_negate_polarity(pol Int) Int {
     if pol == 1 {
         2
@@ -57,7 +57,7 @@ pub pure fn gate_negate_polarity(pol Int) Int {
 }
 
 /// Ghost non-interference kernel: a ghost expression may flow only into a ghost context.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_ghost_flow_allowed_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_ghost_flow_allowed_sound")
 pub pure fn ghost_flow_allowed(in_ghost_ctx Bool, expr_is_ghost Bool) Bool {
     in_ghost_ctx || !expr_is_ghost
 }

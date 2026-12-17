@@ -655,18 +655,18 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         }
     }
 
-    // D-67 / DEF-86b: Wired `@verify.pin` reachability gate (fail closed on 0-call-site dead spec pins).
+    // D-67 / DEF-86b: Wired `@verify.lean("...#thm")` / `@verify.pin` reachability gate (fail closed on 0-call-site dead spec pins).
     for unwired in crate::pins::find_unwired_verify_pins(program, cfg.strict_wired) {
         ctx.acc.diagnostics.push(Diagnostic {
             code: "E0762".into(),
             message: format!(
-                "`@verify.pin` function `{}` (pinned to `{}`) has 0 runtime call sites reachable from entrypoints",
-                unwired.fn_name, unwired.proof_ref
+                "`@{}` function `{}` (pinned to `{}`) has 0 runtime call sites reachable from entrypoints",
+                unwired.attr_name, unwired.fn_name, unwired.proof_ref
             ),
             span: unwired.span,
             notes: vec![format!(
-                "call `{}` from a live runtime entrypoint (`main`, `@ffi.export`, `@codegen.used`, or `@gpu.kernel`) or remove dead `@verify.pin` theatre (D-67 / DEF-86b)",
-                unwired.fn_name
+                "call `{}` from a live runtime entrypoint (`main`, `@ffi.export`, `@codegen.used`, or `@gpu.kernel`) or remove dead `@{}` theatre (D-67 / DEF-86b)",
+                unwired.fn_name, unwired.attr_name
             )],
             counterexample: BTreeMap::new(), counterexample_kind: None,
         });

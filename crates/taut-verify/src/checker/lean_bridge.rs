@@ -247,6 +247,13 @@ impl CheckerCtx {
         } = spec
         {
             if f.ensures.is_empty() {
+                // Positional `@verify.lean("path/to/File.lean#thm")` on a function with 0 local
+                // `ensures` acts as an external Lean 4 domain-theorem pin (full parity with
+                // `@verify.pin("path/to/File.lean#thm")`), audited by `taut verify-proofs --pins`
+                // and D-67 reachability.
+                if positional {
+                    return LeanVerifyAction::NotAnnotated;
+                }
                 self.emit_e0766_receipt_failure(
                     &f.name,
                     span,

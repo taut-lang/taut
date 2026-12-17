@@ -3,10 +3,8 @@
 // 2. Closed-loop `while` verification (`invariant` Base + Inductive Step + Exit Propagation + `decreases`)
 // 3. Proved in-bounds `List` reads & writes -> LLVM `@__tn_list_get_unchecked` / `@__tn_list_set_prim_unchecked`
 // 4. General `old(expr)` on `inout` parameters + caller postcondition injection
-// 5. Zero-overhead `lemma` and `ghost { ... }` blocks (verified statically, erased before codegen)
+// 5. Zero-overhead `ghost pure fn` lemmas and `ghost { ... }` blocks (verified statically, erased before codegen)
 // 6. Symbolic `Float` refinements (`SmtSort::Real`), BitVector bitwise proofs, and recursive `pure fn` fuel unrolling
-
-import std.verify
 
 pub alias Range3to5 = Int where self >= 3 && self <= 5
 pub alias Range2to6 = Int where self >= 2 && self <= 6
@@ -94,10 +92,9 @@ pub fn bump(inout x NonNeg)
     x += 1
 }
 
-// --- 4. Zero-overhead `lemma` & `ghost { ... }` ---
+// --- 4. Zero-overhead `ghost pure fn` lemma & `ghost { ... }` ---
 
-@verify.lemma
-pure fn nonneg_product(a Int, b Int)
+ghost pure fn nonneg_product(a Int, b Int)
     requires a >= 0 && b >= 0
     ensures a * b >= 0
 {

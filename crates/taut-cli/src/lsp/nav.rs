@@ -1121,6 +1121,8 @@ impl LspServer {
                 for (attr, detail) in [
                     ("test", "Unit test function discovered by `taut test`"),
                     ("bench", "Benchmark function discovered by `taut bench`"),
+                    ("allow(redundant_check)", "Suppress opt-in compiler lint warnings (`W0451`, `W0455`, `W0463`, `W0465`)"),
+                    ("deny(wildcard_match)", "Forbid catch-all `_` wildcard arms in `match` expressions (`E0302`)"),
                     ("must_use", "Require callers to consume or explicitly `discard` return value"),
                     ("linear", "Must-consume linear resource handle (compile-time leak/use-after-free check)"),
                     ("derive(Eq, Hash, Serialize, Deserialize)", "Compile-time trait derivation"),

@@ -57,7 +57,15 @@ fn collect_lean_target_fns<'a>(
         if !(target_is_std || !is_std_fid(f.span.file_id)) {
             return false;
         }
-        let annotated = has_verify_lean_attr(f)
+        let is_pos_lean_domain_pin = f.ensures.is_empty()
+            && matches!(
+                parse_verify_lean_attr(f),
+                Ok(Some(VerifyLeanSpec::External {
+                    positional: true,
+                    ..
+                }))
+            );
+        let annotated = (has_verify_lean_attr(f) && !is_pos_lean_domain_pin)
             || (has_lean_verify_pin_attr(f) && !f.ensures.is_empty());
         if !annotated {
             return false;

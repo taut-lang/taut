@@ -702,3 +702,137 @@ pub fn buggy_untouched_field(inout p Pair)
         d_field.notes
     );
 }
+
+#[test]
+fn verify_lean_positional_receipt_discharge_and_zero_ensures_domain_pin() {
+    use taut_prove::lean4::{
+        self, LEAN4_RECEIPT_FORMAT, Lean4Receipt, Lean4ReceiptEntry,
+        compute_canonical_fn_contract_sha256, export_verify_lean_bridge_spec,
+        module_ident_for_program_file, seal_lean4_receipt, write_lean4_receipt_atomic,
+    };
+    use taut_prove::{LeanReceiptState, ProofTier};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_verify_lean_receipt_parity_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let proofs_dir = tmp.join("proofs").join("lean4");
+    std::fs::create_dir_all(&proofs_dir).unwrap();
+    std::fs::write(
+        tmp.join("taut.toml"),
+        "[package]\nname = \"lean_pin_parity\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let lean_src = "theorem cube_div6_thm : True := trivial\ntheorem domain_ok_thm : True := trivial\n";
+    let lean_path = proofs_dir.join("Foo.lean");
+    std::fs::write(&lean_path, lean_src).unwrap();
+
+    // 1. Positive: `@verify.lean("proofs/lean4/Foo.lean#...")` discharges nonlinear `ensures`
+    //    via `.taut/lean4_receipt.json` (`ProofTier::Lean4Verified`) AND accepts 0-`ensures`
+    //    wired pure domain-theorem pins cleanly (parity with `@verify.pin`)!
+    let src = r#"import std.verify
+
+@verify.lean("proofs/lean4/Foo.lean#cube_div6_thm")
+pub pure fn cube_div6(n Int) Int
+    requires n >= 0
+    ensures result % 6 == 0
+{
+    n * (n + 1) * (n + 2)
+}
+
+@verify.lean("proofs/lean4/Foo.lean#domain_ok_thm")
+pub pure fn domain_flag(x Int) Bool {
+    x >= 0
+}
+
+pub fn main() Int {
+    let v = cube_div6(3)
+    if domain_flag(v) { v } else { 0 }
+}
+"#;
+    let src_path = tmp.join("main.taut");
+    std::fs::write(&src_path, src).unwrap();
+    let prog = taut_pkg::load_program_with_imports(&src_path).expect("load main.taut");
+
+    let target_fn = prog
+        .items
+        .iter()
+        .find_map(|it| match it {
+            taut_syntax::Item::Fn(f) if f.name == "cube_div6" => Some(f.clone()),
+            _ => None,
+        })
+        .expect("find cube_div6");
+    let mod_name = module_ident_for_program_file(&prog, target_fn.span.file_id);
+    let mut only = BTreeSet::new();
+    only.insert(target_fn.name.clone());
+    let spec_out = export_verify_lean_bridge_spec(&prog, &mod_name, Some(&only));
+    let info = spec_out.fn_obligations.get(&target_fn.name).unwrap();
+    let mut receipt = Lean4Receipt {
+        format: LEAN4_RECEIPT_FORMAT.into(),
+        lean_version: "4.36.0".into(),
+        spec_defs_path: String::new(),
+        spec_defs_sha256: String::new(),
+        entries: vec![Lean4ReceiptEntry {
+            fn_name: target_fn.name.clone(),
+            source_file: "main.taut".into(),
+            taut_fn_sha256: compute_canonical_fn_contract_sha256(&target_fn),
+            obligation_prop: format!("TautObligation.{}", info.combined_prop_name),
+            obligation_spec_sha256: lean4::sha256_hex(&spec_out.spec_lean),
+            lean_file: "proofs/lean4/Foo.lean".into(),
+            lean_file_sha256: lean4::sha256_hex(lean_src),
+            imported_lean_files: vec![],
+            theorem: "cube_div6_thm".into(),
+            axioms_used: vec!["propext".into(), "Quot.sound".into()],
+            extra_axioms: vec![],
+            axioms_clean: true,
+            kernel_type_checked: true,
+            state: LeanReceiptState::Verified,
+            entry_sha256: String::new(),
+        }],
+        theorem_axioms: BTreeMap::new(),
+        receipt_sha256: String::new(),
+    };
+    seal_lean4_receipt(&mut receipt);
+    write_lean4_receipt_atomic(&tmp.join(".taut").join("lean4_receipt.json"), &receipt).unwrap();
+
+    let rep_ok = check_program(&prog);
+    assert!(
+        rep_ok.ok,
+        "wired @verify.lean with valid receipt + 0-ensures domain pin must pass: {:?}",
+        rep_ok.diagnostics
+    );
+    assert!(
+        rep_ok
+            .proofs
+            .iter()
+            .any(|p| p.tier == ProofTier::Lean4Verified && p.obligation.contains("cube_div6")),
+        "expected ProofTier::Lean4Verified for cube_div6, got: {:?}",
+        rep_ok.proofs
+    );
+
+    // 2. Tampering the on-disk `.lean` file MUST fail closed with E0766!
+    std::fs::write(&lean_path, "-- tampered\ntheorem cube_div6_thm : True := trivial\n").unwrap();
+    let rep_tampered = check_program(&prog);
+    assert!(
+        !rep_tampered.ok && rep_tampered.diagnostics.iter().any(|d| d.code == "E0766"),
+        "tampering Foo.lean must fail closed with E0766: {:?}",
+        rep_tampered.diagnostics
+    );
+
+    // 3. Unwired `@verify.lean("...#thm")` in a binary with `main` MUST fail closed with E0762!
+    let dead_src = format!(
+        "{src}\n@verify.lean(\"proofs/lean4/Foo.lean#domain_ok_thm\")\npub pure fn unwired_domain(x Int) Bool {{ x == 0 }}\n"
+    );
+    std::fs::write(&src_path, &dead_src).unwrap();
+    std::fs::write(&lean_path, lean_src).unwrap();
+    let dead_prog = taut_pkg::load_program_with_imports(&src_path).expect("load dead");
+    let rep_dead = check_program(&dead_prog);
+    assert!(
+        !rep_dead.ok && rep_dead.diagnostics.iter().any(|d| d.code == "E0762"),
+        "unwired @verify.lean pin must fail closed with E0762: {:?}",
+        rep_dead.diagnostics
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

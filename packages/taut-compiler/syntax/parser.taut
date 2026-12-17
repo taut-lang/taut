@@ -6,7 +6,7 @@ import std.text
 import std.verify
 
 /// Pinned kernel: exact Taut 0.7 Pratt binary operator binding powers (`1..9`, or `0` for non-binop).
-@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_pratt_binop_prec_bounded")
+@verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_pratt_binop_prec_bounded")
 pub pure fn pratt_binop_prec(op_tag Int) Int
     ensures result >= 0 && result <= 9
 {
@@ -34,7 +34,7 @@ pub pure fn pratt_binop_prec(op_tag Int) Int
 }
 
 /// Pinned kernel: Pratt operator binds iff `bp > 0 && bp >= min_bp`.
-@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_pratt_should_bind_sound")
+@verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_pratt_should_bind_sound")
 pub pure fn pratt_should_bind(bp Int, min_bp Int) Bool
     ensures result == (bp > 0 && bp >= min_bp)
 {
@@ -43,7 +43,7 @@ pub pure fn pratt_should_bind(bp Int, min_bp Int) Bool
 
 /// Pinned kernel: left-associative Pratt climbing strictly increases `min_bp`,
 /// bounding precedence recursion depth to at most 9 levels.
-@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_pratt_next_min_bp_strict")
+@verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_pratt_next_min_bp_strict")
 pub pure fn pratt_next_min_bp(bp Int) Int
     requires bp >= 1 && bp <= 9
     ensures result == bp + 1 && result > bp

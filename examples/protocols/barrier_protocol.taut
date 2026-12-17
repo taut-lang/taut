@@ -131,7 +131,7 @@ impl ops.StateMachine for BarrierProtocol {
     type Event = BarrierEvent
     type Rejection = BarrierReject
 
-    @verify.strict_match
+    @deny(wildcard_match)
     pub pure fn step(self, event BarrierEvent) Result[BarrierProtocol, BarrierReject] {
         match event {
             ToolCompletes(tid) => {

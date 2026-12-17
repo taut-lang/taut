@@ -122,7 +122,7 @@ impl ops.StateMachine for LeaseFence {
     type Event = LeaseEvent
     type Rejection = LeaseReject
 
-    @verify.strict_match
+    @deny(wildcard_match)
     pub pure fn step(self, event LeaseEvent) Result[LeaseFence, LeaseReject] {
         match event {
             Expire => {

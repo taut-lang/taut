@@ -65,7 +65,7 @@ pub const MK_JMP       Int = 5
 pub const MK_BR        Int = 6
 
 /// Pinned kernel: packs `(lo, hi)` 16-bit header/instruction words into an exact 32-bit word.
-@verify.pin("proofs/lean4/MirMetatheory.lean#thm_kbc_pack_u16_roundtrip")
+@verify.lean("proofs/lean4/MirMetatheory.lean#thm_kbc_pack_u16_roundtrip")
 pub pure fn kbc_pack_u16_pair(lo Int, hi Int) Int
     requires lo >= 0 && lo <= 65535 && hi >= 0 && hi <= 65535
     ensures result == lo + hi * 65536 && result >= 0
@@ -74,7 +74,7 @@ pub pure fn kbc_pack_u16_pair(lo Int, hi Int) Int
 }
 
 /// Pinned kernel: minimum valid `.kbc` v1 binary module envelope size for `fn_count` functions.
-@verify.pin("proofs/lean4/MirMetatheory.lean#thm_kbc_header_min_bytes_sound")
+@verify.lean("proofs/lean4/MirMetatheory.lean#thm_kbc_header_min_bytes_sound")
 pub pure fn kbc_header_min_bytes(fn_count Int) Int
     requires fn_count >= 0 && fn_count <= 1048576
     ensures result == 20 + fn_count * 4 && result >= 20
@@ -83,7 +83,7 @@ pub pure fn kbc_header_min_bytes(fn_count Int) Int
 }
 
 /// Pinned kernel: identifies KBC v1 basic-block terminator opcodes (`jmp`, `br`, `switch`, `tailcall`, `ret`, `trap`, `unreachable`).
-@verify.pin("proofs/lean4/MirMetatheory.lean#thm_kbc_is_terminator_op_sound")
+@verify.lean("proofs/lean4/MirMetatheory.lean#thm_kbc_is_terminator_op_sound")
 pub pure fn kbc_is_terminator_op(op Int) Bool
     ensures result == (op == 60 || op == 61 || op == 62 || op == 63 || op == 64 || op == 65 || op == 66)
 {

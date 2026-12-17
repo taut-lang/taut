@@ -30,7 +30,7 @@ pub pure fn step_dec(i Int) Int
 }
 
 /// Pinned kernel: `NodeId::DUMMY` (0) is NEVER valid; every valid AST node has `id >= 1`.
-@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_node_id_dummy_excluded")
+@verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_node_id_dummy_excluded")
 pub pure fn node_id_is_valid(raw Int) Bool
     ensures result == (raw >= 1)
 {
@@ -38,7 +38,7 @@ pub pure fn node_id_is_valid(raw Int) Bool
 }
 
 /// Pinned kernel: monotonic arena `NodeId` allocator strictly increases and never returns `0`.
-@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_node_id_next_valid")
+@verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_node_id_next_valid")
 pub pure fn node_id_next(cur Int) Int
     requires cur >= 0 && cur < MAX_SYNTAX_INT
     ensures result == cur + 1 && result >= 1
@@ -47,7 +47,7 @@ pub pure fn node_id_next(cur Int) Int
 }
 
 /// Pinned kernel: span ordering invariant `0 <= start <= end`.
-@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_span_ordered_sound")
+@verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_span_ordered_sound")
 pub pure fn span_ordered(start Int, end Int) Bool
     ensures result == (0 <= start && start <= end)
 {
@@ -55,7 +55,7 @@ pub pure fn span_ordered(start Int, end Int) Bool
 }
 
 /// Pinned kernel: lower bound of merged source span.
-@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_span_merge_start_le")
+@verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_span_merge_start_le")
 pub pure fn span_merge_start(a_start Int, b_start Int) Int
     ensures result <= a_start && result <= b_start
 {
@@ -63,7 +63,7 @@ pub pure fn span_merge_start(a_start Int, b_start Int) Int
 }
 
 /// Pinned kernel: upper bound of merged source span.
-@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_span_merge_end_ge")
+@verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_span_merge_end_ge")
 pub pure fn span_merge_end(a_end Int, b_end Int) Int
     ensures result >= a_end && result >= b_end
 {

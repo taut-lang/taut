@@ -11,7 +11,7 @@ import std.verify
 // ============================================================================
 
 /// Pinned kernel: an interval `[lo, hi]` is non-empty iff `lo <= hi`.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_valid_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_valid_sound")
 pub pure fn iv_is_valid(lo Int, hi Int) Bool
     ensures result == (lo <= hi)
 {
@@ -19,7 +19,7 @@ pub pure fn iv_is_valid(lo Int, hi Int) Bool
 }
 
 /// Pinned kernel: membership `x in [lo, hi]`.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_contains_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_contains_sound")
 pub pure fn iv_contains(lo Int, hi Int, x Int) Bool
     ensures result == (lo <= x && x <= hi)
 {
@@ -27,7 +27,7 @@ pub pure fn iv_contains(lo Int, hi Int, x Int) Bool
 }
 
 /// Pinned kernel: interval containment `[a_lo, a_hi] <= [b_lo, b_hi]`.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_subset_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_subset_sound")
 pub pure fn iv_subset(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool
     ensures result == (a_lo <= a_hi && b_lo <= b_hi && a_lo >= b_lo && a_hi <= b_hi)
 {
@@ -35,7 +35,7 @@ pub pure fn iv_subset(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool
 }
 
 /// Pinned kernel: lower bound of lattice join `min(a_lo, b_lo)`.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_join_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_join_sound")
 pub pure fn iv_join_lo(a_lo Int, b_lo Int) Int
     ensures result <= a_lo && result <= b_lo
 {
@@ -43,7 +43,7 @@ pub pure fn iv_join_lo(a_lo Int, b_lo Int) Int
 }
 
 /// Pinned kernel: upper bound of lattice join `max(a_hi, b_hi)`.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_join_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_join_sound")
 pub pure fn iv_join_hi(a_hi Int, b_hi Int) Int
     ensures result >= a_hi && result >= b_hi
 {
@@ -51,7 +51,7 @@ pub pure fn iv_join_hi(a_hi Int, b_hi Int) Int
 }
 
 /// Pinned kernel: lower bound of lattice intersection `max(a_lo, b_lo)`.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_inter_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_inter_sound")
 pub pure fn iv_inter_lo(a_lo Int, b_lo Int) Int
     ensures result >= a_lo && result >= b_lo
 {
@@ -59,7 +59,7 @@ pub pure fn iv_inter_lo(a_lo Int, b_lo Int) Int
 }
 
 /// Pinned kernel: upper bound of lattice intersection `min(a_hi, b_hi)`.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_inter_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_inter_sound")
 pub pure fn iv_inter_hi(a_hi Int, b_hi Int) Int
     ensures result <= a_hi && result <= b_hi
 {
@@ -67,7 +67,7 @@ pub pure fn iv_inter_hi(a_hi Int, b_hi Int) Int
 }
 
 /// Pinned kernel: minimum of 4 corner products for interval multiplication.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_mul_corners_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_mul_corners_sound")
 pub pure fn iv_mul_min4(p1 Int, p2 Int, p3 Int, p4 Int) Int
     ensures result <= p1 && result <= p2 && result <= p3 && result <= p4
 {
@@ -77,7 +77,7 @@ pub pure fn iv_mul_min4(p1 Int, p2 Int, p3 Int, p4 Int) Int
 }
 
 /// Pinned kernel: maximum of 4 corner products for interval multiplication.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_mul_corners_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_mul_corners_sound")
 pub pure fn iv_mul_max4(p1 Int, p2 Int, p3 Int, p4 Int) Int
     ensures result >= p1 && result >= p2 && result >= p3 && result >= p4
 {
@@ -87,7 +87,7 @@ pub pure fn iv_mul_max4(p1 Int, p2 Int, p3 Int, p4 Int) Int
 }
 
 /// Pinned kernel: interval excludes zero iff `lo > 0 || hi < 0`.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_div_nonzero_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_div_nonzero_sound")
 pub pure fn iv_div_nonzero(lo Int, hi Int) Bool
     ensures result == (lo <= hi && (lo > 0 || hi < 0))
 {
@@ -95,7 +95,7 @@ pub pure fn iv_div_nonzero(lo Int, hi Int) Bool
 }
 
 /// Pinned kernel: index interval `[idx_lo, idx_hi]` is strictly in bounds `[0, len_lo)`.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_bounds_safe_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_bounds_safe_sound")
 pub pure fn iv_bounds_safe(idx_lo Int, idx_hi Int, len_lo Int) Bool
     ensures result == (idx_lo <= idx_hi && idx_lo >= 0 && idx_hi < len_lo)
 {
@@ -103,7 +103,7 @@ pub pure fn iv_bounds_safe(idx_lo Int, idx_hi Int, len_lo Int) Bool
 }
 
 /// Pinned kernel: exact 64-bit signed addition overflow safety across intervals.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_add_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_add_sound")
 pub pure fn iv_overflow_add_safe(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
     a_lo <= a_hi
         && b_lo <= b_hi
@@ -112,7 +112,7 @@ pub pure fn iv_overflow_add_safe(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
 }
 
 /// Pinned kernel: exact 64-bit signed subtraction overflow safety across intervals.
-@verify.pin("proofs/lean4/VerifyMetatheory.lean#thm_iv_sub_sound")
+@verify.lean("proofs/lean4/VerifyMetatheory.lean#thm_iv_sub_sound")
 pub pure fn iv_overflow_sub_safe(a_lo Int, a_hi Int, b_lo Int, b_hi Int) Bool {
     a_lo <= a_hi
         && b_lo <= b_hi

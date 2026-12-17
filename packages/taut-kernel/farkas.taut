@@ -18,7 +18,7 @@ import std.verify
 // =========================================================================
 
 /// Pinned predicate: a Farkas weight is valid iff strictly non-negative (`w >= 0`).
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_weight_nonneg")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_weight_nonneg")
 pub pure fn farkas_weight_nonneg(w Int) Bool
     ensures result == (w >= 0)
 {
@@ -26,7 +26,7 @@ pub pure fn farkas_weight_nonneg(w Int) Bool
 }
 
 /// Pinned predicate: combined Farkas RHS proves contradiction iff strictly negative (`rhs_sum < 0`).
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_rhs_contradiction")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_rhs_contradiction")
 pub pure fn farkas_rhs_contradiction(rhs_sum Int) Bool
     ensures result == (rhs_sum < 0)
 {
@@ -34,7 +34,7 @@ pub pure fn farkas_rhs_contradiction(rhs_sum Int) Bool
 }
 
 /// Pinned 1-variable 2-row Farkas kernel predicate (bounded for overflow-free execution).
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_1var_2row_sound")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_1var_2row_sound")
 pub pure fn farkas_1var_2row_valid(
     a1 Int,
     b1 Int,
@@ -55,7 +55,7 @@ pub pure fn farkas_1var_2row_valid(
 }
 
 /// Pinned verdict predicate summarizing multi-variable Farkas acceptance conditions.
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_summary_sound")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_farkas_summary_sound")
 pub pure fn farkas_summary_valid(
     all_weights_nonneg Bool,
     nonzero_residuals Int,

@@ -16,7 +16,7 @@ pub const MAX_DRIVER_INT Int = 9223372036854775807
 
 /// Pinned kernel: fail-closed verification gate — emitting `.kbc` is allowed iff
 /// verification succeeded OR the user explicitly passed `--skip-verify`.
-@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_verify_gate_allows_emit")
+@verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_verify_gate_allows_emit")
 pub pure fn verify_gate_allows_emit(verify_ok Bool, skip_verify Bool) Bool
     ensures result == (verify_ok || skip_verify)
 {
@@ -24,7 +24,7 @@ pub pure fn verify_gate_allows_emit(verify_ok Bool, skip_verify Bool) Bool
 }
 
 /// Pinned kernel: strict fail-closed emission invariant (`!verify_ok -> !emit_kbc`).
-@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_verify_gate_fail_closed")
+@verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_verify_gate_fail_closed")
 pub pure fn verify_gate_fail_closed(verify_ok Bool) Bool
     ensures result == verify_ok
 {
@@ -34,7 +34,7 @@ pub pure fn verify_gate_fail_closed(verify_ok Bool) Bool
 /// Pinned kernel: Stage-1 Diverse Double-Compiling (DDC) artifact equivalence —
 /// both independent Stage-1 builds (`S1_kova` and `S1_llvm`) succeeded with valid
 /// 64-char SHA-256 digests and produced bit-identical outputs.
-@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_ddc_hashes_match")
+@verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_ddc_hashes_match")
 pub pure fn ddc_hashes_match(h_kova_ok Bool, h_llvm_ok Bool, hashes_eq Bool) Bool
     ensures result == (h_kova_ok && h_llvm_ok && hashes_eq)
 {
@@ -44,7 +44,7 @@ pub pure fn ddc_hashes_match(h_kova_ok Bool, h_llvm_ok Bool, hashes_eq Bool) Boo
 /// Pinned kernel: Thompson Trusting Trust 3-Stage DDC Theorem —
 /// cross-compiler Stage-1 equivalence AND Stage-2 fixed-point (`S2A == S2B`)
 /// jointly establish trusted self-hosting artifact equivalence.
-@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_ddc_fixed_point_holds")
+@verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_ddc_fixed_point_holds")
 pub pure fn ddc_fixed_point_holds(s1_equiv Bool, s2a_eq_s2b Bool) Bool
     ensures result == (s1_equiv && s2a_eq_s2b)
 {
@@ -52,7 +52,7 @@ pub pure fn ddc_fixed_point_holds(s1_equiv Bool, s2a_eq_s2b Bool) Bool
 }
 
 /// Pinned kernel: monotonic 3-stage bootstrap progression (`S0(0) -> S1(1) -> S2A(2) -> S2B(3)`).
-@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
+@verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_stage_monotonic_advance")
 pub pure fn stage_monotonic_advance(stage Int) Int
     requires stage >= 0 && stage <= 3
     ensures result >= stage && result <= 3
@@ -65,7 +65,7 @@ pub pure fn stage_monotonic_advance(stage Int) Int
 }
 
 /// Pinned kernel: canonical 64-character lowercase SHA-256 hex digest length check.
-@verify.pin("proofs/lean4/DriverDdcMetatheory.lean#thm_sha256_hex_len_ok")
+@verify.lean("proofs/lean4/DriverDdcMetatheory.lean#thm_sha256_hex_len_ok")
 pub pure fn sha256_hex_len_ok(n Int) Bool
     ensures result == (n == 64)
 {

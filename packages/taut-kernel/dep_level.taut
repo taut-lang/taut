@@ -11,7 +11,7 @@ import std.verify
 // =========================================================================
 
 /// Pinned concrete universe-level ordering (`a <= b`).
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_dep_level_nat_leq_trans")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_dep_level_nat_leq_trans")
 pub pure fn dep_level_nat_leq(a Int, b Int) Bool
     requires a >= 0 && b >= 0
     ensures result == (a <= b)
@@ -20,7 +20,7 @@ pub pure fn dep_level_nat_leq(a Int, b Int) Bool
 }
 
 /// Pinned impredicative `IMax(a, b)` over concrete universe levels (`IMax(a, 0) = 0`, else `max(a, b)`).
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_dep_level_imax_zero_right")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_dep_level_imax_zero_right")
 pub pure fn dep_level_imax_nat(a Int, b Int) Int
     requires a >= 0 && b >= 0
     ensures result >= 0
@@ -41,7 +41,7 @@ pub pure fn dep_level_imax_nat(a Int, b Int) Int
 ///     * 0 constructors (`False`), or
 ///     * 1 constructor whose non-param fields all live in `Prop` (`True`, `Eq`, `And`).
 ///   - `Prop` inductives with `>= 2` constructors (`Or`) or non-`Prop` fields (`Exists`) MUST return `false`.
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_prop_non_subsingleton_rejects_large_elim")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_prop_non_subsingleton_rejects_large_elim")
 pub pure fn dep_prop_large_elim_allowed(is_prop Bool, ctor_count Int, non_prop_fields Int) Bool
     requires ctor_count >= 0 && non_prop_fields >= 0
     ensures result == (!is_prop || ctor_count == 0 || (ctor_count == 1 && non_prop_fields == 0))

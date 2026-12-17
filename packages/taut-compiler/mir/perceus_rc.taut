@@ -8,7 +8,7 @@ import std.text
 import std.verify
 
 /// Pinned kernel (`DEF-134`): parent's effective liveness must cover every borrowed child's last use.
-@verify.pin("proofs/lean4/MirMetatheory.lean#thm_def134_parent_dominates_child")
+@verify.lean("proofs/lean4/MirMetatheory.lean#thm_def134_parent_dominates_child")
 pub pure fn perceus_parent_covers_child(parent_last Int, child_last Int) Bool
     ensures result == (parent_last >= child_last)
 {
@@ -16,7 +16,7 @@ pub pure fn perceus_parent_covers_child(parent_last Int, child_last Int) Bool
 }
 
 /// Pinned kernel (`DEF-134`): monotone liveness extension across a `child -> parent` borrow edge.
-@verify.pin("proofs/lean4/MirMetatheory.lean#thm_def134_extend_liveness_monotone")
+@verify.lean("proofs/lean4/MirMetatheory.lean#thm_def134_extend_liveness_monotone")
 pub pure fn perceus_extend_liveness(parent_last Int, child_last Int) Int
     ensures result >= parent_last && result >= child_last
 {
@@ -24,7 +24,7 @@ pub pure fn perceus_extend_liveness(parent_last Int, child_last Int) Int
 }
 
 /// Pinned kernel: shared return epilogue reduces multi-exit drop ops from `O(exits * locals)` to `O(exits + locals)`.
-@verify.pin("proofs/lean4/MirMetatheory.lean#thm_perceus_epilogue_cost_linear")
+@verify.lean("proofs/lean4/MirMetatheory.lean#thm_perceus_epilogue_cost_linear")
 pub pure fn perceus_epilogue_ops(exits Int, managed_locals Int) Int
     requires exits >= 0 && managed_locals >= 0 && exits <= 1000000 && managed_locals <= 1000000
     ensures result == exits + managed_locals && result >= 0
@@ -33,7 +33,7 @@ pub pure fn perceus_epilogue_ops(exits Int, managed_locals Int) Int
 }
 
 /// Pinned kernel: every scheduled `RcDec` position must occur at or after effective last use (`drop_pos >= eff_last`).
-@verify.pin("proofs/lean4/MirMetatheory.lean#thm_perceus_rc_drop_safe")
+@verify.lean("proofs/lean4/MirMetatheory.lean#thm_perceus_rc_drop_safe")
 pub pure fn perceus_drop_after_last_use(drop_pos Int, eff_last_use Int) Bool
     ensures result == (drop_pos >= eff_last_use)
 {

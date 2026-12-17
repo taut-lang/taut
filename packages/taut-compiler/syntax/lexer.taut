@@ -11,7 +11,7 @@ import std.text
 import std.verify
 
 /// Pinned kernel: every lexer iteration strictly advances `pos` without exceeding `limit`.
-@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_lex_step_progress")
+@verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_lex_step_progress")
 pub pure fn lex_step_progress(pos Int, next_pos Int, limit Int) Bool
     ensures result == (pos >= 0 && next_pos > pos && next_pos <= limit)
 {
@@ -19,7 +19,7 @@ pub pure fn lex_step_progress(pos Int, next_pos Int, limit Int) Bool
 }
 
 /// Pinned kernel: emitted token span stays ordered and inside `[0, limit]`.
-@verify.pin("proofs/lean4/SyntaxMetatheory.lean#thm_lex_span_within")
+@verify.lean("proofs/lean4/SyntaxMetatheory.lean#thm_lex_span_within")
 pub pure fn lex_span_within(start Int, end Int, limit Int) Bool
     ensures result == (0 <= start && start <= end && end <= limit)
 {
