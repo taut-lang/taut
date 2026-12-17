@@ -1,0 +1,928 @@
+//! Zero-Z3 Certified LIA/BV/UFLIA SMT Fast-Path via Persistent `taut-lean worker` (`M5.3c`).
+//!
+//! Routes eligible single-`check-sat` SMT-LIB2 scripts (`QF_LIA`, `QF_BV`, `QF_UFLIA`, `QF_IDL`,
+//! `QF_UF`, `QF_UFBV`, or quantifier-/float-/array-/ADT-free `ALL`) to `taut-lean`'s
+//! self-certifying `formal_core` solver BEFORE touching Z3.
+//!
+//! ## Engine Selection (`TAUT_SMT_ENGINE`)
+//! - `auto` (**default**): try persistent `taut-lean worker` `solve_smt2` first when discoverable
+//!   and supported; fall back 100% transparently to Z3 on `unknown`, unsupported theories, or
+//!   missing/legacy `taut-lean` binaries.
+//! - `z3`: pure Z3 baseline (bypasses `taut-lean` completely for A/B benchmarking & CI parity).
+//! - `taut-lean`: strict Zero-Z3 mode — never invokes Z3; fails closed to `SmtOutcome::Unknown`
+//!   if `taut-lean` cannot discharge or refute the obligation.
+//! - `both`: dual-oracle soundness audit mode — runs BOTH `taut-lean` AND Z3 on every eligible
+//!   query and panics fail-closed on ANY soundness contradiction (`unsat` vs `sat`).
+
+use super::*;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::lean4::TautLeanSmtOutcome;
+#[cfg(not(target_arch = "wasm32"))]
+use std::ffi::OsString;
+#[cfg(not(target_arch = "wasm32"))]
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Active L1 SMT solving engine mode controlled by `TAUT_SMT_ENGINE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SmtEngineMode {
+    /// Default: `taut-lean` certified fast-path first, transparent Z3 fallback.
+    #[default]
+    Auto,
+    /// Pure Z3 baseline (bypass `taut-lean`).
+    Z3,
+    /// Strict Zero-Z3 mode: `taut-lean` only, fail closed to `Unknown` (never spawns Z3).
+    TautLean,
+    /// Dual-oracle soundness audit: run BOTH `taut-lean` and Z3 and assert zero contradictions.
+    Both,
+}
+
+impl SmtEngineMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Z3 => "z3",
+            Self::TautLean => "taut-lean",
+            Self::Both => "both",
+        }
+    }
+
+    pub fn parse_env_value(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "z3" => Self::Z3,
+            "taut-lean" | "taut_lean" => Self::TautLean,
+            "both" => Self::Both,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Returns the active SMT engine mode from `TAUT_SMT_ENGINE` (default: `Auto`).
+pub fn active_smt_engine() -> SmtEngineMode {
+    #[cfg(target_arch = "wasm32")]
+    {
+        SmtEngineMode::Auto
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match std::env::var("TAUT_SMT_ENGINE") {
+            Ok(raw) if !raw.trim().is_empty() => SmtEngineMode::parse_env_value(&raw),
+            _ => SmtEngineMode::Auto,
+        }
+    }
+}
+
+/// Process-global L1 SMT engine dispatch statistics (`TAUT_SMT_STATS=1` / `--profile-proofs`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SmtEngineStats {
+    pub taut_lean_proved: usize,
+    pub taut_lean_sat: usize,
+    pub taut_lean_unknown_fallback: usize,
+    pub taut_lean_prefilter_skipped: usize,
+    pub taut_lean_unavailable: usize,
+    pub z3_calls: usize,
+    pub dual_oracle_checked: usize,
+    pub dual_oracle_agreements: usize,
+}
+
+impl SmtEngineStats {
+    pub fn delta_since(self, before: Self) -> Self {
+        Self {
+            taut_lean_proved: self.taut_lean_proved.saturating_sub(before.taut_lean_proved),
+            taut_lean_sat: self.taut_lean_sat.saturating_sub(before.taut_lean_sat),
+            taut_lean_unknown_fallback: self
+                .taut_lean_unknown_fallback
+                .saturating_sub(before.taut_lean_unknown_fallback),
+            taut_lean_prefilter_skipped: self
+                .taut_lean_prefilter_skipped
+                .saturating_sub(before.taut_lean_prefilter_skipped),
+            taut_lean_unavailable: self
+                .taut_lean_unavailable
+                .saturating_sub(before.taut_lean_unavailable),
+            z3_calls: self.z3_calls.saturating_sub(before.z3_calls),
+            dual_oracle_checked: self
+                .dual_oracle_checked
+                .saturating_sub(before.dual_oracle_checked),
+            dual_oracle_agreements: self
+                .dual_oracle_agreements
+                .saturating_sub(before.dual_oracle_agreements),
+        }
+    }
+
+    pub fn taut_lean_hits(self) -> usize {
+        self.taut_lean_proved + self.taut_lean_sat
+    }
+
+    pub fn z3_elimination_pct(self) -> f64 {
+        let hits = self.taut_lean_hits();
+        let total = hits + self.z3_calls;
+        if total == 0 {
+            0.0
+        } else {
+            (hits as f64) * 100.0 / (total as f64)
+        }
+    }
+
+    pub fn format_stats_line(self, z3_check_sats: usize, z3_spawns: usize) -> String {
+        format!(
+            "[taut-smt-stats] engine={} taut_lean_proved={} taut_lean_sat={} taut_lean_fallback={} prefilter_skipped={} taut_lean_unavailable={} z3_calls={} z3_check_sats={} z3_spawns={} dual_checked={} dual_agreements={} z3_eliminated={:.1}%",
+            active_smt_engine().as_str(),
+            self.taut_lean_proved,
+            self.taut_lean_sat,
+            self.taut_lean_unknown_fallback,
+            self.taut_lean_prefilter_skipped,
+            self.taut_lean_unavailable,
+            self.z3_calls,
+            z3_check_sats,
+            z3_spawns,
+            self.dual_oracle_checked,
+            self.dual_oracle_agreements,
+            self.z3_elimination_pct(),
+        )
+    }
+
+    pub fn format_profile_line(self) -> Option<String> {
+        if self.taut_lean_hits() + self.z3_calls == 0 {
+            return None;
+        }
+        Some(format!(
+            "  SMT Engine [{}]: taut-lean={} ({} unsat, {} sat), z3={} ({:.1}% Z3 eliminated; fallback={}, skipped={})",
+            active_smt_engine().as_str(),
+            self.taut_lean_hits(),
+            self.taut_lean_proved,
+            self.taut_lean_sat,
+            self.z3_calls,
+            self.z3_elimination_pct(),
+            self.taut_lean_unknown_fallback,
+            self.taut_lean_prefilter_skipped,
+        ))
+    }
+}
+
+static TL_SMT_PROVED: AtomicUsize = AtomicUsize::new(0);
+static TL_SMT_SAT: AtomicUsize = AtomicUsize::new(0);
+static TL_SMT_UNKNOWN_FALLBACK: AtomicUsize = AtomicUsize::new(0);
+static TL_SMT_PREFILTER_SKIPPED: AtomicUsize = AtomicUsize::new(0);
+static TL_SMT_UNAVAILABLE: AtomicUsize = AtomicUsize::new(0);
+static Z3_SOLVE_CALLS: AtomicUsize = AtomicUsize::new(0);
+static DUAL_ORACLE_CHECKED: AtomicUsize = AtomicUsize::new(0);
+static DUAL_ORACLE_AGREEMENTS: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns a snapshot of process-global L1 SMT engine telemetry counters.
+pub fn smt_engine_stats() -> SmtEngineStats {
+    SmtEngineStats {
+        taut_lean_proved: TL_SMT_PROVED.load(Ordering::Relaxed),
+        taut_lean_sat: TL_SMT_SAT.load(Ordering::Relaxed),
+        taut_lean_unknown_fallback: TL_SMT_UNKNOWN_FALLBACK.load(Ordering::Relaxed),
+        taut_lean_prefilter_skipped: TL_SMT_PREFILTER_SKIPPED.load(Ordering::Relaxed),
+        taut_lean_unavailable: TL_SMT_UNAVAILABLE.load(Ordering::Relaxed),
+        z3_calls: Z3_SOLVE_CALLS.load(Ordering::Relaxed),
+        dual_oracle_checked: DUAL_ORACLE_CHECKED.load(Ordering::Relaxed),
+        dual_oracle_agreements: DUAL_ORACLE_AGREEMENTS.load(Ordering::Relaxed),
+    }
+}
+
+pub(super) fn record_z3_call() {
+    Z3_SOLVE_CALLS.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Extracts the logic identifier from a `(set-logic <LOGIC>)` header when present.
+fn extract_set_logic(script: &str) -> Option<&str> {
+    let idx = script.find("(set-logic ")?;
+    let rest = script[idx + "(set-logic ".len()..].trim_start();
+    let end = rest.find(|c: char| c == ')' || c.is_ascii_whitespace())?;
+    let logic = &rest[..end];
+    (!logic.is_empty()).then_some(logic)
+}
+
+fn is_unsupported_logic(logic: &str) -> bool {
+    matches!(
+        logic,
+        "QF_FP"
+            | "QF_LRA"
+            | "QF_NRA"
+            | "QF_NIA"
+            | "QF_UFNIA"
+            | "QF_AUFLIA"
+            | "QF_AUFNIA"
+            | "QF_ABV"
+            | "QF_S"
+            | "QF_SLIA"
+            | "AUFLIA"
+            | "AUFNIA"
+            | "NIA"
+            | "NRA"
+            | "LRA"
+            | "FP"
+    )
+}
+
+/// Cheap O(n) substring pre-filter rejecting SMT-LIB2 theories/commands outside `taut-lean`'s
+/// certified `QF_LIA`/`QF_BV`/`QF_UFLIA` fragment so unsupported queries skip IPC immediately.
+fn has_unsupported_smt2_markers(s: &str) -> bool {
+    s.contains("(forall ")
+        || s.contains("(forall(")
+        || s.contains("(forall\n")
+        || s.contains("(exists ")
+        || s.contains("(exists(")
+        || s.contains("(exists\n")
+        || s.contains("(declare-datatypes")
+        || s.contains("(declare-datatype ")
+        || s.contains("FloatingPoint")
+        || s.contains(" Float64")
+        || s.contains(" Float32")
+        || s.contains(" Real)")
+        || s.contains("(fp.")
+        || s.contains("(fp ")
+        || s.contains("to_fp")
+        || s.contains("to_real")
+        || s.contains("(Array ")
+        || s.contains("(Seq ")
+        || s.contains(" String)")
+        || s.contains("(str.")
+        || s.contains("(seq.")
+        || s.contains("(select ")
+        || s.contains("(store ")
+        || s.contains("int2bv")
+        || s.contains("bv2int")
+        || s.contains("bv2nat")
+        || s.contains("get-unsat-core")
+        || s.contains("(push ")
+        || s.contains("(push)")
+        || s.contains("(pop ")
+        || s.contains("(pop)")
+        || s.contains("(check-sat-using")
+}
+
+/// Returns `true` if a shared SMT-LIB2 preamble (without `(check-sat)`) is eligible for
+/// `taut-lean`'s certified LIA/BV/UFLIA fast-path.
+pub(super) fn is_preamble_eligible_for_taut_lean(preamble: &str) -> bool {
+    !extract_set_logic(preamble).is_some_and(is_unsupported_logic)
+        && !has_unsupported_smt2_markers(preamble)
+}
+
+/// Returns `true` if a single SMT-LIB2 goal formula is eligible for `taut-lean`.
+pub(super) fn is_goal_eligible_for_taut_lean(goal: &str) -> bool {
+    !has_unsupported_smt2_markers(goal)
+}
+
+/// Upper bound for automatic fast-path routing under `TAUT_SMT_ENGINE=auto`: keeps `taut-lean`
+/// in its sub-millisecond sweet spot and routes giant multi-hundred-assertion / wide-BV / heavy
+/// disjunctive scripts directly to Z3 (never applied in strict `TAUT_SMT_ENGINE=taut-lean` or
+/// dual-oracle `both` mode!).
+const AUTO_FASTPATH_MAX_SCRIPT_BYTES: usize = 4_096;
+const AUTO_FASTPATH_MAX_DECLS: usize = 36;
+const AUTO_FASTPATH_MAX_BV_DECLS: usize = 8;
+const AUTO_FASTPATH_MAX_ASSERTS: usize = 36;
+const AUTO_FASTPATH_MAX_BRANCHES: usize = 2;
+
+fn within_auto_fastpath_budget(script: &str) -> bool {
+    if script.len() > AUTO_FASTPATH_MAX_SCRIPT_BYTES {
+        return false;
+    }
+    let decls = script.matches("(declare-").count();
+    if decls > AUTO_FASTPATH_MAX_DECLS {
+        return false;
+    }
+    if script.contains("(_ BitVec") && decls > AUTO_FASTPATH_MAX_BV_DECLS {
+        return false;
+    }
+    if script.matches("(assert ").count() > AUTO_FASTPATH_MAX_ASSERTS {
+        return false;
+    }
+    let branches = script.matches("(ite ").count() + script.matches("(or ").count();
+    branches <= AUTO_FASTPATH_MAX_BRANCHES
+}
+
+/// Returns `true` if a complete standalone SMT-LIB2 script is a single-`check-sat` query inside
+/// `taut-lean`'s certified `QF_LIA`/`QF_BV`/`QF_UFLIA` fragment.
+pub(crate) fn is_script_eligible_for_taut_lean(script: &str) -> bool {
+    is_preamble_eligible_for_taut_lean(script) && script.matches("(check-sat)").count() == 1
+}
+
+/// Returns `true` if a script is eligible for `taut-lean` under the given `mode` (applying
+/// fast-path complexity bounds only in `Auto` mode so `TautLean` and `Both` never skip eligible queries).
+pub(super) fn is_script_eligible_for_mode(script: &str, mode: SmtEngineMode) -> bool {
+    if !is_script_eligible_for_taut_lean(script) {
+        return false;
+    }
+    if mode == SmtEngineMode::Auto && !within_auto_fastpath_budget(script) {
+        return false;
+    }
+    true
+}
+
+/// Applies mode-specific VC cache segregation:
+/// - `Both`: bypasses cache lookup so dual-oracle mode genuinely cross-checks EVERY query!
+/// - `TautLean`: prefixes keys with `"tl:"` so strict Zero-Z3 mode never silently reuses a
+///   previously cached Z3-only entry.
+/// - `Auto` / `Z3`: uses the canonical `hash` key.
+pub(super) fn vc_cache_key_for_mode(base_hash: &str, mode: SmtEngineMode) -> Option<String> {
+    match mode {
+        SmtEngineMode::Both => None,
+        SmtEngineMode::TautLean => Some(format!("tl:{}", base_hash)),
+        SmtEngineMode::Auto | SmtEngineMode::Z3 => Some(base_hash.to_string()),
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn discover_taut_lean_smt_bin() -> Option<PathBuf> {
+    if crate::lean4::lean_worker_disabled() {
+        return None;
+    }
+
+    struct CachedDiscovery {
+        env_bin: Option<OsString>,
+        path_env: Option<OsString>,
+        resolved: Option<PathBuf>,
+    }
+
+    static DISCOVERY_CACHE: OnceLock<Mutex<Option<CachedDiscovery>>> = OnceLock::new();
+    let env_bin = std::env::var_os("TAUT_LEAN_BIN");
+    let path_env = std::env::var_os("PATH");
+
+    let bin = {
+        let mut guard = DISCOVERY_CACHE
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(cached) = guard.as_ref()
+            && cached.env_bin == env_bin
+            && cached.path_env == path_env
+        {
+            cached.resolved.clone()
+        } else {
+            let resolved = resolve_taut_lean_bin_respecting_explicit_env(
+                env_bin.as_deref(),
+                path_env.as_deref(),
+            );
+            *guard = Some(CachedDiscovery {
+                env_bin,
+                path_env,
+                resolved: resolved.clone(),
+            });
+            resolved
+        }
+    }?;
+
+    if crate::lean4::is_taut_lean_smt2_unsupported(&bin) {
+        return None;
+    }
+    Some(bin)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn resolve_taut_lean_bin_respecting_explicit_env(
+    env_bin: Option<&std::ffi::OsStr>,
+    path_env: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
+    if let Some(raw) = env_bin
+        && !raw.is_empty()
+    {
+        let pb = PathBuf::from(raw);
+        let is_official_lean = pb
+            .file_name()
+            .and_then(|s| s.to_str())
+            .is_some_and(|n| n.eq_ignore_ascii_case("lean") || n.eq_ignore_ascii_case("lean.exe"));
+        if !is_official_lean {
+            if pb.is_file() {
+                return Some(pb);
+            }
+            if pb.components().count() == 1
+                && let Some(pe) = path_env
+                && let Some(name) = pb.to_str()
+            {
+                for dir in std::env::split_paths(pe) {
+                    let cand = dir.join(name);
+                    if cand.is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+            // Explicit `TAUT_LEAN_BIN` override was set to a nonexistent path: do NOT silently
+            // fall through to `PATH` (keeps tests and explicit disables 100% deterministic).
+            return None;
+        }
+    }
+    crate::lean4::find_taut_lean_bin()
+}
+
+/// Returns `true` when `taut-lean` is discoverable and has not been marked unsupported for `solve_smt2`.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn taut_lean_smt_available() -> bool {
+    discover_taut_lean_smt_bin().is_some()
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn taut_lean_smt_available() -> bool {
+    false
+}
+
+/// Normalizes raw `taut-lean` `Smt2Model` bindings into the exact user-facing `Counterexample`
+/// map format produced by `parse_z3_model` (original Taut variable names, internal SSA temp
+/// filtering, `__len__* -> len(...)`, `#x.../#b... -> signed i64` decimal for `SmtSort::Int`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn format_taut_lean_model(
+    raw: &BTreeMap<String, String>,
+    vars: &BTreeMap<String, SmtSort>,
+) -> BTreeMap<String, String> {
+    let mut result = BTreeMap::new();
+    for (sym, raw_val) in raw {
+        let (orig, sort): (String, SmtSort) =
+            if let Some((k, &s)) = vars.iter().find(|(k, _)| smt_ident(k) == *sym) {
+                if k.starts_with("__ssa_")
+                    || k.starts_with("__up_")
+                    || k.starts_with("__uc_")
+                    || k.starts_with("__sh_")
+                    || k.starts_with("__dec_entry")
+                    || k.starts_with("__call_ret_")
+                {
+                    continue;
+                }
+                if let Some(rest) = k.strip_prefix("__len__") {
+                    (format!("len({})", rest.replace("__", ".")), s)
+                } else {
+                    (k.clone(), s)
+                }
+            } else if let Some(rest) = sym.strip_prefix("__len__") {
+                (format!("len({})", rest.replace("__", ".")), SmtSort::Int)
+            } else {
+                continue;
+            };
+
+        let trimmed = raw_val.trim();
+        let val = if sort == SmtSort::Int
+            && let Some(bits) = z3_driver::parse_smt_bitvec_u64(trimmed)
+        {
+            (bits as i64).to_string()
+        } else if let Some(neg) = trimmed
+            .strip_prefix("(- ")
+            .and_then(|s| s.strip_suffix(')'))
+        {
+            format!("-{}", neg.trim())
+        } else {
+            trimmed.to_string()
+        };
+        result.insert(orig, val);
+    }
+    result
+}
+
+/// Lightweight counterexample shrinking directly on persistent `taut-lean worker` (`~0.1ms`, 0 Z3!):
+/// tries `0`, `1`, `-1` for user integer/BV64 variables whose initial counterexample magnitude is `> 1`.
+#[cfg(not(target_arch = "wasm32"))]
+fn shrink_taut_lean_sat_model(
+    bin: &Path,
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    initial_model: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    if initial_model.is_empty() {
+        return initial_model;
+    }
+    let Some(check_pos) = script.rfind("(check-sat)") else {
+        return initial_model;
+    };
+    let prefix = &script[..check_pos];
+    let suffix = &script[check_pos..];
+
+    let mut targets: Vec<(String, String, bool)> = Vec::new();
+    for (k, v_str) in &initial_model {
+        if targets.len() >= 8 {
+            break;
+        }
+        if k.starts_with("old__") || k.starts_with("__") {
+            continue;
+        }
+        let Ok(v) = v_str.parse::<i128>() else {
+            continue;
+        };
+        if v == 0 {
+            continue;
+        }
+        let smt_sym = if let Some(inner) = k.strip_prefix("len(").and_then(|s| s.strip_suffix(')')) {
+            format!("__len__{}", inner.replace('.', "__"))
+        } else if let Some((orig_k, sort)) = vars.iter().find(|(vk, _)| vk.as_str() == k.as_str()) {
+            if *sort != SmtSort::Int {
+                continue;
+            }
+            smt_ident(orig_k)
+        } else {
+            continue;
+        };
+        let is_bv64 = prefix.contains(&format!("(declare-const {} (_ BitVec 64))", smt_sym));
+        let is_int = prefix.contains(&format!("(declare-const {} Int)", smt_sym));
+        if !is_bv64 && !is_int {
+            continue;
+        }
+        targets.push((k.clone(), smt_sym, is_bv64));
+    }
+    if targets.is_empty() {
+        return initial_model;
+    }
+
+    let mut best = initial_model;
+    let mut pinned = String::new();
+    let mut probes = 0usize;
+
+    let fmt_eq = |sym: &str, val: i128, is_bv64: bool| -> Option<String> {
+        if is_bv64 {
+            let v64 = i64::try_from(val).ok()?;
+            Some(format!("(assert (= {} #x{:016x}))\n", sym, v64 as u64))
+        } else if val < 0 {
+            Some(format!("(assert (= {} (- {})))\n", sym, val.unsigned_abs()))
+        } else {
+            Some(format!("(assert (= {} {}))\n", sym, val))
+        }
+    };
+
+    for (model_key, smt_sym, is_bv64) in &targets {
+        if probes >= 16 {
+            break;
+        }
+        let Some(mut cur) = best.get(model_key).and_then(|s| s.parse::<i128>().ok()) else {
+            continue;
+        };
+        if cur != 0 {
+            let mut cands = vec![0i128];
+            if cur.unsigned_abs() > 1 {
+                cands.push(1);
+                cands.push(-1);
+            } else if cur == -1 {
+                cands.push(1);
+            }
+            for cand in cands {
+                if probes >= 16 {
+                    break;
+                }
+                let Some(eq_assert) = fmt_eq(smt_sym, cand, *is_bv64) else {
+                    continue;
+                };
+                probes += 1;
+                let probe_script = format!("{}{}{}{}", prefix, pinned, eq_assert, suffix);
+                if let TautLeanSmtOutcome::Sat { model: raw_m, .. } =
+                    crate::lean4::run_taut_lean_solve_smt2(bin, &probe_script, None)
+                {
+                    let fm = format_taut_lean_model(&raw_m, vars);
+                    if !fm.is_empty() {
+                        best = fm;
+                        cur = cand;
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(pin) = fmt_eq(smt_sym, cur, *is_bv64) {
+            pinned.push_str(&pin);
+        }
+    }
+
+    best
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn assert_no_dual_oracle_contradiction(
+    tl: &TautLeanSmtOutcome,
+    z3: &SmtOutcome,
+    script: &str,
+) {
+    let contradiction = matches!(
+        (tl, z3),
+        (TautLeanSmtOutcome::Unsat { .. }, SmtOutcome::Counterexample(_))
+            | (TautLeanSmtOutcome::Sat { .. }, SmtOutcome::Proved)
+    );
+    if contradiction {
+        panic!(
+            "TAUT_SMT_ENGINE=both SOUNDNESS CONTRADICTION (FAIL-CLOSED): taut-lean returned `{:?}` while Z3 returned `{:?}`!\n--- SMT-LIB2 ---\n{}",
+            tl, z3, script
+        );
+    }
+}
+
+/// Attempts to discharge/refute a single SMT-LIB2 script via `taut-lean` alone (used by `batch.rs`
+/// and `Z3BatchSession` before lazily opening a Z3 daemon).
+///
+/// Returns `Some(SmtOutcome::Proved | SmtOutcome::Counterexample(_))` when `taut-lean` produced a
+/// definitive certified/model-verified answer, or `None` when the caller should fall back to Z3
+/// (or fail closed in `SmtEngineMode::TautLean`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn try_solve_script_with_taut_lean_only(
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    fetch_model: bool,
+    shrink: bool,
+) -> Option<SmtOutcome> {
+    let mode = active_smt_engine();
+    if !is_script_eligible_for_mode(script, mode) {
+        TL_SMT_PREFILTER_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        return None;
+    }
+    let Some(bin) = discover_taut_lean_smt_bin() else {
+        TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
+        return None;
+    };
+    match crate::lean4::run_taut_lean_solve_smt2(&bin, script, None) {
+        TautLeanSmtOutcome::Unsat { .. } => {
+            TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
+            Some(SmtOutcome::Proved)
+        }
+        TautLeanSmtOutcome::Sat { model, .. } => {
+            TL_SMT_SAT.fetch_add(1, Ordering::Relaxed);
+            if !fetch_model {
+                Some(SmtOutcome::Counterexample(BTreeMap::new()))
+            } else {
+                let mut formatted = format_taut_lean_model(&model, vars);
+                if shrink && !formatted.is_empty() {
+                    formatted = shrink_taut_lean_sat_model(&bin, script, vars, formatted);
+                }
+                Some(SmtOutcome::Counterexample(formatted))
+            }
+        }
+        TautLeanSmtOutcome::Unknown(_) => {
+            TL_SMT_UNKNOWN_FALLBACK.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+        TautLeanSmtOutcome::Unavailable(_) => {
+            TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
+            None
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn try_solve_script_with_taut_lean_only(
+    _script: &str,
+    _vars: &BTreeMap<String, SmtSort>,
+    _fetch_model: bool,
+    _shrink: bool,
+) -> Option<SmtOutcome> {
+    None
+}
+
+/// Dual-oracle cross-check for a single SMT-LIB2 script against an already-computed Z3 outcome
+/// (used by `Z3BatchSession::check_goal` under `TAUT_SMT_ENGINE=both`).
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn cross_check_script_with_taut_lean_both(script: &str, z3_outcome: &SmtOutcome) {
+    if !is_script_eligible_for_taut_lean(script) {
+        TL_SMT_PREFILTER_SKIPPED.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    let Some(bin) = discover_taut_lean_smt_bin() else {
+        TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
+        return;
+    };
+    let tl = crate::lean4::run_taut_lean_solve_smt2(&bin, script, None);
+    assert_no_dual_oracle_contradiction(&tl, z3_outcome, script);
+    match &tl {
+        TautLeanSmtOutcome::Unsat { .. } => {
+            TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
+            DUAL_ORACLE_CHECKED.fetch_add(1, Ordering::Relaxed);
+            if *z3_outcome == SmtOutcome::Proved {
+                DUAL_ORACLE_AGREEMENTS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        TautLeanSmtOutcome::Sat { .. } => {
+            TL_SMT_SAT.fetch_add(1, Ordering::Relaxed);
+            DUAL_ORACLE_CHECKED.fetch_add(1, Ordering::Relaxed);
+            if matches!(z3_outcome, SmtOutcome::Counterexample(_)) {
+                DUAL_ORACLE_AGREEMENTS.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        TautLeanSmtOutcome::Unknown(_) => {
+            TL_SMT_UNKNOWN_FALLBACK.fetch_add(1, Ordering::Relaxed);
+        }
+        TautLeanSmtOutcome::Unavailable(_) => {
+            TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Central L1 SMT-LIB2 solver chokepoint (`M5.3c`):
+/// dispatches according to `TAUT_SMT_ENGINE` (`auto` | `z3` | `taut-lean` | `both`).
+pub(super) fn solve_smt_script(
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    fetch_model: bool,
+    shrink: bool,
+) -> SmtOutcome {
+    #[cfg(target_arch = "wasm32")]
+    {
+        record_z3_call();
+        run_z3_with_options(script, vars, fetch_model, shrink)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        match active_smt_engine() {
+            SmtEngineMode::Z3 => {
+                record_z3_call();
+                run_z3_with_options(script, vars, fetch_model, shrink)
+            }
+            SmtEngineMode::Auto => {
+                if let Some(out) =
+                    try_solve_script_with_taut_lean_only(script, vars, fetch_model, shrink)
+                {
+                    return out;
+                }
+                record_z3_call();
+                run_z3_with_options(script, vars, fetch_model, shrink)
+            }
+            SmtEngineMode::TautLean => {
+                if !is_script_eligible_for_taut_lean(script) {
+                    TL_SMT_PREFILTER_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                    return SmtOutcome::Unknown(
+                        "query uses theory/feature unsupported by `taut-lean` (`TAUT_SMT_ENGINE=taut-lean`, no Z3 fallback)"
+                            .to_string(),
+                    );
+                }
+                let Some(bin) = discover_taut_lean_smt_bin() else {
+                    TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
+                    return SmtOutcome::Unknown(
+                        "`taut-lean` binary unavailable or lacks `solve_smt2` (`TAUT_SMT_ENGINE=taut-lean`, no Z3 fallback)"
+                            .to_string(),
+                    );
+                };
+                match crate::lean4::run_taut_lean_solve_smt2(&bin, script, None) {
+                    TautLeanSmtOutcome::Unsat { .. } => {
+                        TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
+                        SmtOutcome::Proved
+                    }
+                    TautLeanSmtOutcome::Sat { model, .. } => {
+                        TL_SMT_SAT.fetch_add(1, Ordering::Relaxed);
+                        if !fetch_model {
+                            SmtOutcome::Counterexample(BTreeMap::new())
+                        } else {
+                            let mut formatted = format_taut_lean_model(&model, vars);
+                            if shrink && !formatted.is_empty() {
+                                formatted =
+                                    shrink_taut_lean_sat_model(&bin, script, vars, formatted);
+                            }
+                            SmtOutcome::Counterexample(formatted)
+                        }
+                    }
+                    TautLeanSmtOutcome::Unknown(reason) => {
+                        TL_SMT_UNKNOWN_FALLBACK.fetch_add(1, Ordering::Relaxed);
+                        SmtOutcome::Unknown(format!(
+                            "`taut-lean` returned `unknown` (`TAUT_SMT_ENGINE=taut-lean`, no Z3 fallback): {}",
+                            reason
+                        ))
+                    }
+                    TautLeanSmtOutcome::Unavailable(reason) => {
+                        TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
+                        SmtOutcome::Unknown(format!(
+                            "`taut-lean` unavailable (`TAUT_SMT_ENGINE=taut-lean`, no Z3 fallback): {}",
+                            reason
+                        ))
+                    }
+                }
+            }
+            SmtEngineMode::Both => {
+                record_z3_call();
+                let z3_out = run_z3_with_options(script, vars, fetch_model, shrink);
+                if !is_script_eligible_for_taut_lean(script) {
+                    TL_SMT_PREFILTER_SKIPPED.fetch_add(1, Ordering::Relaxed);
+                    return z3_out;
+                }
+                let Some(bin) = discover_taut_lean_smt_bin() else {
+                    TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
+                    return z3_out;
+                };
+                let tl_out = crate::lean4::run_taut_lean_solve_smt2(&bin, script, None);
+                assert_no_dual_oracle_contradiction(&tl_out, &z3_out, script);
+                match tl_out {
+                    TautLeanSmtOutcome::Unsat { .. } => {
+                        TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
+                        DUAL_ORACLE_CHECKED.fetch_add(1, Ordering::Relaxed);
+                        if z3_out == SmtOutcome::Proved {
+                            DUAL_ORACLE_AGREEMENTS.fetch_add(1, Ordering::Relaxed);
+                        }
+                        SmtOutcome::Proved
+                    }
+                    TautLeanSmtOutcome::Sat { model, .. } => {
+                        TL_SMT_SAT.fetch_add(1, Ordering::Relaxed);
+                        DUAL_ORACLE_CHECKED.fetch_add(1, Ordering::Relaxed);
+                        if matches!(z3_out, SmtOutcome::Counterexample(_)) {
+                            DUAL_ORACLE_AGREEMENTS.fetch_add(1, Ordering::Relaxed);
+                            return z3_out;
+                        }
+                        if !fetch_model {
+                            SmtOutcome::Counterexample(BTreeMap::new())
+                        } else {
+                            let mut formatted = format_taut_lean_model(&model, vars);
+                            if shrink && !formatted.is_empty() {
+                                formatted =
+                                    shrink_taut_lean_sat_model(&bin, script, vars, formatted);
+                            }
+                            SmtOutcome::Counterexample(formatted)
+                        }
+                    }
+                    TautLeanSmtOutcome::Unknown(_) => {
+                        TL_SMT_UNKNOWN_FALLBACK.fetch_add(1, Ordering::Relaxed);
+                        z3_out
+                    }
+                    TautLeanSmtOutcome::Unavailable(_) => {
+                        TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
+                        z3_out
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prefilter_accepts_lia_bv_uflia_and_rejects_unsupported_theories() {
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic QF_LIA)\n(declare-const x Int)\n(assert (>= x 0))\n(check-sat)\n"
+        ));
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic QF_BV)\n(declare-const a (_ BitVec 64))\n(assert (= a #x0000000000000000))\n(check-sat)\n"
+        ));
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic QF_UFLIA)\n(declare-fun f (Int) Int)\n(declare-const x Int)\n(assert (= (f x) 1))\n(check-sat)\n"
+        ));
+        // Pure function named `push_item` must NOT be falsely rejected as `(push)`!
+        assert!(is_script_eligible_for_taut_lean(
+            "(set-logic QF_LIA)\n(define-fun push_item ((x Int)) Int (+ x 1))\n(declare-const a Int)\n(assert (= (push_item a) 1))\n(check-sat)\n"
+        ));
+        // Unsupported constructs MUST be rejected cheaply
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic ALL)\n(assert (forall ((x Int)) (>= x 0)))\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic ALL)\n(assert (exists ((x Int)) (= x 0)))\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic QF_FP)\n(declare-const f Float64)\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic QF_AUFLIA)\n(declare-const a (Array Int Int))\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic ALL)\n(declare-datatypes ((Opt 0)) (((None) (Some (v Int)))))\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic ALL)\n(declare-const x Int)\n(assert (= (bv2int ((_ int2bv 64) x)) 0))\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic QF_LIA)\n(push 1)\n(check-sat)\n(pop 1)\n(check-sat)\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic QF_LIA)\n(assert true)\n(check-sat-using (then simplify smt))\n"
+        ));
+        assert!(!is_script_eligible_for_taut_lean(
+            "(set-logic QF_NIA)\n(declare-const x Int)\n(assert (= (* x x) 4))\n(check-sat)\n"
+        ));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn model_formatter_matches_z3_model_conventions_for_int_bv_len_and_temps() {
+        let mut vars = BTreeMap::new();
+        vars.insert("p.a".to_string(), SmtSort::Int);
+        vars.insert("mask".to_string(), SmtSort::Int);
+        vars.insert("flag".to_string(), SmtSort::Bool);
+        vars.insert("__ssa_tmp_1".to_string(), SmtSort::Int);
+
+        let mut raw = BTreeMap::new();
+        raw.insert(smt_ident("p.a"), "-5".to_string());
+        raw.insert("mask".to_string(), "#xffffffffffffffff".to_string());
+        raw.insert("flag".to_string(), "true".to_string());
+        raw.insert("__ssa_tmp_1".to_string(), "99".to_string());
+        raw.insert("__len__xs".to_string(), "3".to_string());
+
+        let formatted = format_taut_lean_model(&raw, &vars);
+        assert_eq!(formatted.get("p.a").map(String::as_str), Some("-5"));
+        assert_eq!(formatted.get("mask").map(String::as_str), Some("-1"));
+        assert_eq!(formatted.get("flag").map(String::as_str), Some("true"));
+        assert_eq!(formatted.get("len(xs)").map(String::as_str), Some("3"));
+        assert!(!formatted.contains_key("__ssa_tmp_1"));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[should_panic(expected = "TAUT_SMT_ENGINE=both SOUNDNESS CONTRADICTION")]
+    fn dual_oracle_panics_fail_closed_on_unsat_vs_sat_contradiction() {
+        let tl = TautLeanSmtOutcome::Unsat {
+            cert_kind: "omega".to_string(),
+            elapsed_ms: Some(0),
+        };
+        let z3 = SmtOutcome::Counterexample(BTreeMap::from([("x".to_string(), "0".to_string())]));
+        assert_no_dual_oracle_contradiction(&tl, &z3, "(check-sat)");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[should_panic(expected = "TAUT_SMT_ENGINE=both SOUNDNESS CONTRADICTION")]
+    fn dual_oracle_panics_fail_closed_on_sat_vs_unsat_contradiction() {
+        let tl = TautLeanSmtOutcome::Sat {
+            model: BTreeMap::from([("x".to_string(), "0".to_string())]),
+            elapsed_ms: Some(0),
+        };
+        let z3 = SmtOutcome::Proved;
+        assert_no_dual_oracle_contradiction(&tl, &z3, "(check-sat)");
+    }
+}

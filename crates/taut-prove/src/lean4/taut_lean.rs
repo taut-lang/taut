@@ -27,6 +27,7 @@ use super::receipt::{
     verify_external_theorem_with_kernel, write_lean4_receipt_atomic,
 };
 pub use super::taut_lean_worker::{
+    TautLeanSmtOutcome, is_taut_lean_smt2_unsupported, run_taut_lean_solve_smt2,
     run_taut_lean_verify_file, run_taut_lean_verify_file_oneshot, run_taut_lean_verify_source,
     run_taut_lean_verify_source_oneshot, shutdown_taut_lean_worker,
 };

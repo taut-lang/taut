@@ -588,11 +588,6 @@ pub(super) fn run_z3(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutco
 }
 
 #[cfg(target_arch = "wasm32")]
-pub(super) fn run_z3_check_sat_only(script: &str) -> SmtOutcome {
-    run_z3_with_options(script, &BTreeMap::new(), false, false)
-}
-
-#[cfg(target_arch = "wasm32")]
 pub fn run_z3_oneshot(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutcome {
     run_z3(script, vars)
 }
@@ -600,11 +595,6 @@ pub fn run_z3_oneshot(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutc
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) fn run_z3(script: &str, vars: &BTreeMap<String, SmtSort>) -> SmtOutcome {
     run_z3_with_options(script, vars, true, true)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) fn run_z3_check_sat_only(script: &str) -> SmtOutcome {
-    run_z3_with_options(script, &BTreeMap::new(), false, false)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -654,6 +644,9 @@ pub(super) fn run_z3_with_fallback_retries(
     goal: &str,
     initial_outcome: SmtOutcome,
 ) -> (SmtOutcome, String) {
+    if taut_lean_smt::active_smt_engine() == taut_lean_smt::SmtEngineMode::TautLean {
+        return (initial_outcome, script.to_string());
+    }
     let mut proved_script = script.to_string();
     let mut outcome = initial_outcome;
     let is_nia_logic = script.starts_with("(set-logic QF_NIA)\n")
@@ -663,6 +656,7 @@ pub(super) fn run_z3_with_fallback_retries(
         && (!speculative || goal.contains("(* ") || is_nia_logic)
         && let Some(retry) = super::simplified_z3_check(script)
     {
+        taut_lean_smt::record_z3_call();
         outcome = run_z3_with_options(&retry, vars, fetch_model, shrink);
         if outcome == SmtOutcome::Proved {
             proved_script = retry;
@@ -674,6 +668,7 @@ pub(super) fn run_z3_with_fallback_retries(
         && let Some(rest) = script.find('\n').map(|idx| &script[idx + 1..])
     {
         let all_script = format!("(set-logic ALL)\n{}", rest);
+        taut_lean_smt::record_z3_call();
         let all_out = run_z3_with_options(&all_script, vars, fetch_model, shrink);
         if all_out == SmtOutcome::Proved {
             outcome = all_out;
@@ -682,6 +677,7 @@ pub(super) fn run_z3_with_fallback_retries(
             && (script.contains("(* ") || is_nia_logic)
             && let Some(retry_all) = super::simplified_z3_check(&all_script)
         {
+            taut_lean_smt::record_z3_call();
             let retry_out = run_z3_with_options(&retry_all, vars, fetch_model, shrink);
             if retry_out == SmtOutcome::Proved {
                 outcome = retry_out;
@@ -694,6 +690,7 @@ pub(super) fn run_z3_with_fallback_retries(
         && (script.contains("(forall ") || script.contains("(exists "))
         && let Some(retry) = super::snf_z3_check(script)
     {
+        taut_lean_smt::record_z3_call();
         outcome = run_z3_with_options(&retry, vars, fetch_model, shrink);
         if outcome == SmtOutcome::Proved {
             proved_script = retry;
@@ -976,12 +973,17 @@ pub(super) fn solve_raw_smtlib_with_options(
     let mut hasher = Sha256::new();
     hasher.update(script.as_bytes());
     let hash = format!("{:x}", hasher.finalize());
-    let nm_hash = (!fetch_model).then(|| format!("nm:{}", hash));
+    let mode = taut_lean_smt::active_smt_engine();
+    let cache_key = taut_lean_smt::vc_cache_key_for_mode(&hash, mode);
+    let nm_hash = cache_key
+        .as_ref()
+        .filter(|_| !fetch_model)
+        .map(|ck| format!("nm:{}", ck));
 
-    {
+    if let Some(ref ck) = cache_key {
         let guard = cache().lock().unwrap();
         if let Some(hit) = guard
-            .get(&hash)
+            .get(ck)
             .cloned()
             .or_else(|| nm_hash.as_ref().and_then(|k| guard.get(k).cloned()))
         {
@@ -992,17 +994,19 @@ pub(super) fn solve_raw_smtlib_with_options(
             return hit;
         }
     }
-    let outcome = run_z3_with_options(script, vars, fetch_model, shrink);
+    let outcome = taut_lean_smt::solve_smt_script(script, vars, fetch_model, shrink);
     if outcome == SmtOutcome::Proved {
         maybe_record_proved_cert(&hash, script);
     }
-    match &outcome {
-        SmtOutcome::Proved => insert_vc_cache(hash, outcome.clone()),
-        SmtOutcome::Counterexample(_) => {
-            let key = nm_hash.unwrap_or(hash);
-            insert_vc_cache(key, outcome.clone());
+    if let Some(ck) = cache_key {
+        match &outcome {
+            SmtOutcome::Proved => insert_vc_cache(ck, outcome.clone()),
+            SmtOutcome::Counterexample(_) => {
+                let key = nm_hash.unwrap_or(ck);
+                insert_vc_cache(key, outcome.clone());
+            }
+            SmtOutcome::Unknown(_) => {}
         }
-        SmtOutcome::Unknown(_) => {}
     }
     outcome
 }
