@@ -327,180 +327,87 @@ struct FnAstScan {
     max_line: usize,
 }
 
-fn scan_block_ast(block: &Block, extern_names: &BTreeSet<String>, out: &mut FnAstScan) {
-    out.max_line = out.max_line.max(block.span.line);
-    for s in &block.stmts {
-        scan_stmt_ast(s, extern_names, out);
-    }
-    if let Some(tail) = &block.tail {
-        scan_expr_ast(tail, extern_names, out);
-    }
-}
-
-fn scan_stmt_ast(stmt: &Stmt, extern_names: &BTreeSet<String>, out: &mut FnAstScan) {
+fn stmt_span(stmt: &Stmt) -> taut_syntax::Span {
     match stmt {
-        Stmt::Let { value, span, .. }
-        | Stmt::LetTuple { value, span, .. }
-        | Stmt::LetRecord { value, span, .. } => {
-            out.max_line = out.max_line.max(span.line);
-            scan_expr_ast(value, extern_names, out);
-        }
-        Stmt::Assign {
-            target,
-            value,
-            span,
-            ..
-        } => {
-            out.max_line = out.max_line.max(span.line);
-            scan_expr_ast(target, extern_names, out);
-            scan_expr_ast(value, extern_names, out);
-        }
-        Stmt::Return { value, span } => {
-            out.max_line = out.max_line.max(span.line);
-            if let Some(v) = value {
-                scan_expr_ast(v, extern_names, out);
-            }
-        }
-        Stmt::Assert { cond, span, .. } => {
-            out.max_line = out.max_line.max(span.line);
-            scan_expr_ast(cond, extern_names, out);
-        }
-        Stmt::Phase { body, span, .. }
-        | Stmt::Defer { body, span } => {
-            out.max_line = out.max_line.max(span.line);
-            scan_block_ast(body, extern_names, out);
-        }
-        Stmt::While {
-            cond, body, span, ..
-        } => {
-            out.max_line = out.max_line.max(span.line);
-            scan_expr_ast(cond, extern_names, out);
-            scan_block_ast(body, extern_names, out);
-        }
-        Stmt::For {
-            iter,
-            step,
-            body,
-            span,
-            ..
-        } => {
-            out.max_line = out.max_line.max(span.line);
-            scan_expr_ast(iter, extern_names, out);
-            if let Some(st) = step {
-                scan_expr_ast(st, extern_names, out);
-            }
-            scan_block_ast(body, extern_names, out);
-        }
-        Stmt::Break { value, span, .. } => {
-            out.max_line = out.max_line.max(span.line);
-            if let Some(v) = value {
-                scan_expr_ast(v, extern_names, out);
-            }
-        }
-        Stmt::Continue { span, .. } => {
-            out.max_line = out.max_line.max(span.line);
-        }
-        Stmt::Ghost { span, .. } => {
-            out.max_line = out.max_line.max(span.line);
-        }
-        Stmt::Expr { expr, span, .. } => {
-            out.max_line = out.max_line.max(span.line);
-            scan_expr_ast(expr, extern_names, out);
-        }
+        Stmt::Let { span, .. }
+        | Stmt::LetTuple { span, .. }
+        | Stmt::LetRecord { span, .. }
+        | Stmt::Assign { span, .. }
+        | Stmt::Return { span, .. }
+        | Stmt::Assert { span, .. }
+        | Stmt::Phase { span, .. }
+        | Stmt::Defer { span, .. }
+        | Stmt::While { span, .. }
+        | Stmt::For { span, .. }
+        | Stmt::Break { span, .. }
+        | Stmt::Continue { span, .. }
+        | Stmt::Ghost { span, .. }
+        | Stmt::Expr { span, .. } => *span,
     }
 }
 
-fn scan_expr_ast(expr: &Expr, extern_names: &BTreeSet<String>, out: &mut FnAstScan) {
-    out.max_line = out.max_line.max(expr.span.line);
-    match &expr.kind {
-        ExprKind::Index { target, index } => {
-            out.index_nodes.push(expr.id);
-            scan_expr_ast(target, extern_names, out);
-            scan_expr_ast(index, extern_names, out);
-        }
-        ExprKind::Binary { op, left, right } => {
-            if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
-                out.arith_nodes.push(expr.id);
-            } else if matches!(op, BinOp::Div | BinOp::Mod) {
-                out.div_nodes.push(expr.id);
-            }
-            scan_expr_ast(left, extern_names, out);
-            scan_expr_ast(right, extern_names, out);
-        }
-        ExprKind::TryCast { expr: inner, .. } => {
-            out.try_cast_nodes.push(expr.id);
-            scan_expr_ast(inner, extern_names, out);
-        }
-        ExprKind::Unsafe(blk) => {
-            out.unsafe_block_spans.push(expr.span);
-            scan_block_ast(blk, extern_names, out);
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            out.match_count += 1;
-            scan_expr_ast(scrutinee, extern_names, out);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    scan_expr_ast(g, extern_names, out);
-                }
-                scan_expr_ast(&a.body, extern_names, out);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            scan_expr_ast(cond, extern_names, out);
-            scan_block_ast(then_block, extern_names, out);
-            if let Some(eb) = else_branch {
-                scan_expr_ast(eb, extern_names, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Wrapping(b) => scan_block_ast(b, extern_names, out),
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(cname) = &callee.kind
-                && extern_names.contains(cname)
-            {
-                out.extern_call_sites.push((cname.clone(), expr.span));
-            }
-            scan_expr_ast(callee, extern_names, out);
-            for a in args {
-                scan_expr_ast(&a.value, extern_names, out);
-            }
-        }
-        ExprKind::Lambda { body, .. } => scan_expr_ast(body, extern_names, out),
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. } => {
-            scan_expr_ast(inner, extern_names, out);
-        }
-        ExprKind::Range { start, end } => {
-            scan_expr_ast(start, extern_names, out);
-            scan_expr_ast(end, extern_names, out);
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                scan_expr_ast(v, extern_names, out);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            scan_expr_ast(base, extern_names, out);
-            for (_, v) in fields {
-                scan_expr_ast(v, extern_names, out);
-            }
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                scan_expr_ast(e, extern_names, out);
-            }
-        }
-        _ => {}
+fn scan_block_ast(block: &Block, extern_names: &BTreeSet<String>, out: &mut FnAstScan) {
+    struct FnAstScanner<'a> {
+        extern_names: &'a BTreeSet<String>,
+        out: &'a mut FnAstScan,
     }
+    impl<'ast> taut_syntax::AstVisitor<'ast> for FnAstScanner<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+        fn visit_block(&mut self, b: &'ast Block) {
+            self.out.max_line = self.out.max_line.max(b.span.line);
+            taut_syntax::walk_block(self, b);
+        }
+
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            self.out.max_line = self.out.max_line.max(stmt_span(stmt).line);
+            match stmt {
+                Stmt::Ghost { .. } => {}
+                Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
+                }
+                Stmt::For { iter, step, body, .. } => {
+                    self.visit_expr(iter);
+                    if let Some(st) = step {
+                        self.visit_expr(st);
+                    }
+                    self.visit_block(body);
+                }
+                _ => taut_syntax::walk_stmt(self, stmt),
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            self.out.max_line = self.out.max_line.max(expr.span.line);
+            match &expr.kind {
+                ExprKind::Comptime(_) | ExprKind::Quantifier { .. } | ExprKind::Old(_) => return,
+                ExprKind::Index { .. } => self.out.index_nodes.push(expr.id),
+                ExprKind::Binary { op, .. } => {
+                    if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+                        self.out.arith_nodes.push(expr.id);
+                    } else if matches!(op, BinOp::Div | BinOp::Mod) {
+                        self.out.div_nodes.push(expr.id);
+                    }
+                }
+                ExprKind::TryCast { .. } => self.out.try_cast_nodes.push(expr.id),
+                ExprKind::Unsafe(_) => self.out.unsafe_block_spans.push(expr.span),
+                ExprKind::Match { .. } => self.out.match_count += 1,
+                ExprKind::Call { callee, .. } => {
+                    if let ExprKind::Ident(cname) = &callee.kind
+                        && self.extern_names.contains(cname)
+                    {
+                        self.out.extern_call_sites.push((cname.clone(), expr.span));
+                    }
+                }
+                _ => {}
+            }
+            taut_syntax::walk_expr(self, expr);
+        }
+    }
+    taut_syntax::AstVisitor::visit_block(&mut FnAstScanner { extern_names, out }, block);
 }
 
 fn push_line_badge(map: &mut BTreeMap<usize, BTreeSet<String>>, line: usize, badge: &str) {

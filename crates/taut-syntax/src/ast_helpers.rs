@@ -177,8 +177,8 @@ pub fn infer_expr_display_type(
 
 struct CallSitesVisitor<'a>(&'a mut Vec<(String, Span)>);
 
-impl AstVisitor for CallSitesVisitor<'_> {
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+impl<'ast> AstVisitor<'ast> for CallSitesVisitor<'_> {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
             Stmt::While { cond, body, .. } => {
                 self.visit_expr(cond);
@@ -194,7 +194,7 @@ impl AstVisitor for CallSitesVisitor<'_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         match &expr.kind {
             ExprKind::Call { callee, args } => {
                 match &callee.kind {
@@ -361,172 +361,80 @@ pub fn pattern_binds_name(pat: &Pattern, name: &str) -> bool {
     vars.iter().any(|b| b == name)
 }
 
-/// Visits direct child expressions/blocks of standard compound expression forms.
-///
-/// - Returns `Ok(true)` if all children satisfied `on_expr`/`on_block`.
-/// - Returns `Ok(false)` on short-circuit failure.
-/// - Returns `Err(())` for leaf or specialized forms (`Ident`, `Call`, `Field`, `Index`, `Match`,
-///   `Lambda`, `Try`, etc.) so callers handle domain-specific semantics explicitly.
-pub fn visit_std_compound_expr_children<FExpr, FBlock>(
-    expr: &Expr,
-    mut on_expr: FExpr,
-    mut on_block: FBlock,
-) -> Result<bool, ()>
-where
-    FExpr: FnMut(&Expr) -> bool,
-    FBlock: FnMut(&Block) -> bool,
-{
-    match &expr.kind {
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::UnitValue { .. } => Ok(true),
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::Await(e)
-        | ExprKind::MatchPred { scrutinee: e, .. } => Ok(on_expr(e)),
-        ExprKind::Binary { left, right, .. } => Ok(on_expr(left) && on_expr(right)),
-        ExprKind::RecordLit { fields, .. } => Ok(fields.iter().all(|(_, e)| on_expr(e))),
-        ExprKind::List(es) | ExprKind::Tuple(es) => Ok(es.iter().all(on_expr)),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => Ok(on_expr(cond)
-            && on_block(then_block)
-            && else_branch.as_deref().is_none_or(on_expr)),
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => Ok(on_block(b)),
-        _ => Err(()),
-    }
+struct IdentCountVisitor<'a> {
+    name: &'a str,
+    count: usize,
 }
 
-/// Extended variant of `visit_std_compound_expr_children` that also traverses `TupleIndex`,
-/// `Try`, `GenericInst`, `Old`, `Range`, `MacroCall`, `ComptimeIf`, and `Comptime`.
-pub fn visit_ext_compound_expr_children<FExpr, FBlock>(
-    expr: &Expr,
-    mut on_expr: FExpr,
-    mut on_block: FBlock,
-) -> Result<bool, ()>
-where
-    FExpr: FnMut(&Expr) -> bool,
-    FBlock: FnMut(&Block) -> bool,
-{
-    match &expr.kind {
-        ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::Old(e) => Ok(on_expr(e)),
-        ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => Ok(on_expr(left) && on_expr(right)),
-        ExprKind::MacroCall { args: es, .. } => Ok(es.iter().all(on_expr)),
-        ExprKind::ComptimeIf {
-            cond,
-            then_block,
-            else_branch,
-        } => Ok(on_expr(cond)
-            && on_block(then_block)
-            && else_branch.as_deref().is_none_or(on_expr)),
-        ExprKind::Comptime(b) => Ok(on_block(b)),
-        _ => visit_std_compound_expr_children(expr, on_expr, on_block),
+impl<'ast> AstVisitor<'ast> for IdentCountVisitor<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, body, .. } => {
+                self.visit_expr(iter);
+                self.visit_block(body);
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Ident(s) => {
+                if s == self.name {
+                    self.count += 1;
+                }
+            }
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::TryCast { .. }
+            | ExprKind::ArrayRepeat { .. }
+            | ExprKind::Await(_)
+            | ExprKind::MatchPred { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::RecordLit { .. }
+            | ExprKind::List(_)
+            | ExprKind::Tuple(_)
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_) => walk_expr(self, expr),
+            _ => {
+                self.count += 1;
+            }
+        }
     }
 }
 
 /// Counts identifier occurrences of `name` inside `e` (conservatively returns `1` on unknown forms).
 pub fn count_ident_occurrences_expr(e: &Expr, name: &str) -> usize {
-    match &e.kind {
-        ExprKind::Ident(s) => usize::from(s == name),
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => 0,
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::MatchPred { scrutinee: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. } => count_ident_occurrences_expr(inner, name),
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right } => {
-            count_ident_occurrences_expr(left, name) + count_ident_occurrences_expr(right, name)
-        }
-        ExprKind::Call { callee, args } => {
-            count_ident_occurrences_expr(callee, name)
-                + args
-                    .iter()
-                    .map(|a| count_ident_occurrences_expr(&a.value, name))
-                    .sum::<usize>()
-        }
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .map(|(_, v)| count_ident_occurrences_expr(v, name))
-            .sum(),
-        ExprKind::List(es) | ExprKind::Tuple(es) => es
-            .iter()
-            .map(|v| count_ident_occurrences_expr(v, name))
-            .sum(),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            count_ident_occurrences_expr(cond, name)
-                + count_ident_occurrences_block(then_block, name)
-                + else_branch
-                    .as_deref()
-                    .map_or(0, |eb| count_ident_occurrences_expr(eb, name))
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            count_ident_occurrences_expr(scrutinee, name)
-                + arms
-                    .iter()
-                    .map(|a| {
-                        a.guard
-                            .as_ref()
-                            .map_or(0, |g| count_ident_occurrences_expr(g, name))
-                            + count_ident_occurrences_expr(&a.body, name)
-                    })
-                    .sum::<usize>()
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => count_ident_occurrences_block(b, name),
-        _ => 1,
-    }
+    let mut v = IdentCountVisitor { name, count: 0 };
+    v.visit_expr(e);
+    v.count
 }
 
 /// Counts identifier occurrences of `name` inside `blk`.
 pub fn count_ident_occurrences_block(blk: &Block, name: &str) -> usize {
-    let mut n = 0;
-    for s in &blk.stmts {
-        n += match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Assert { cond: value, .. } => count_ident_occurrences_expr(value, name),
-            Stmt::Assign { target, value, .. } => {
-                count_ident_occurrences_expr(target, name)
-                    + count_ident_occurrences_expr(value, name)
-            }
-            Stmt::Return { value: Some(v), .. } => count_ident_occurrences_expr(v, name),
-            Stmt::While { cond, body, .. } => {
-                count_ident_occurrences_expr(cond, name)
-                    + count_ident_occurrences_block(body, name)
-            }
-            Stmt::For { iter, body, .. } => {
-                count_ident_occurrences_expr(iter, name)
-                    + count_ident_occurrences_block(body, name)
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => count_ident_occurrences_block(body, name),
-            _ => 0,
-        };
-    }
-    if let Some(t) = &blk.tail {
-        n += count_ident_occurrences_expr(t, name);
-    }
-    n
+    let mut v = IdentCountVisitor { name, count: 0 };
+    v.visit_block(blk);
+    v.count
 }
 
 struct IdentMentionVisitor<'a> {
@@ -534,8 +442,8 @@ struct IdentMentionVisitor<'a> {
     found: bool,
 }
 
-impl AstVisitor for IdentMentionVisitor<'_> {
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+impl<'ast> AstVisitor<'ast> for IdentMentionVisitor<'_> {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         if self.found {
             return;
         }
@@ -561,7 +469,7 @@ impl AstVisitor for IdentMentionVisitor<'_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         if self.found {
             return;
         }
@@ -592,197 +500,178 @@ pub fn block_mentions_ident(name: &str, blk: &Block) -> bool {
     v.found
 }
 
+struct NoReturnOrBreakVisitor(bool);
+
+impl<'ast> AstVisitor<'ast> for NoReturnOrBreakVisitor {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if !self.0 {
+            return;
+        }
+        match stmt {
+            Stmt::Return { .. }
+            | Stmt::Break { .. }
+            | Stmt::For { .. }
+            | Stmt::Defer { .. }
+            | Stmt::Ghost { .. } => self.0 = false,
+            Stmt::Continue { .. } => {}
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if !self.0 {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Ident(_)
+            | ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::Unary { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::TryCast { .. }
+            | ExprKind::ArrayRepeat { .. }
+            | ExprKind::Await(_)
+            | ExprKind::MatchPred { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Binary { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::RecordLit { .. }
+            | ExprKind::List(_)
+            | ExprKind::Tuple(_)
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_) => walk_expr(self, expr),
+            _ => self.0 = false,
+        }
+    }
+}
+
 /// Returns true iff `e` contains no `return` or `break` control transfer (fail-closed on exotic forms).
 pub fn expr_has_no_return_or_break(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Ident(_)
-        | ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_) => true,
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::MatchPred { scrutinee: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. } => expr_has_no_return_or_break(inner),
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right } => {
-            expr_has_no_return_or_break(left) && expr_has_no_return_or_break(right)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_has_no_return_or_break(callee)
-                && args.iter().all(|a| expr_has_no_return_or_break(&a.value))
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().all(|(_, v)| expr_has_no_return_or_break(v))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().all(expr_has_no_return_or_break),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_has_no_return_or_break(cond)
-                && block_has_no_return_or_break(then_block)
-                && else_branch
-                    .as_deref()
-                    .is_none_or(expr_has_no_return_or_break)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_has_no_return_or_break(scrutinee)
-                && arms.iter().all(|a| {
-                    a.guard.as_ref().is_none_or(expr_has_no_return_or_break)
-                        && expr_has_no_return_or_break(&a.body)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_has_no_return_or_break(b),
-        _ => false,
-    }
+    let mut v = NoReturnOrBreakVisitor(true);
+    v.visit_expr(e);
+    v.0
 }
 
 /// Returns true iff `blk` contains no `return` or `break` control transfer.
 pub fn block_has_no_return_or_break(blk: &Block) -> bool {
-    blk.stmts.iter().all(|s| match s {
-        Stmt::Return { .. } | Stmt::Break { .. } => false,
-        Stmt::Continue { .. } => true,
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assert { cond: value, .. } => expr_has_no_return_or_break(value),
-        Stmt::Assign { target, value, .. } => {
-            expr_has_no_return_or_break(target) && expr_has_no_return_or_break(value)
-        }
-        Stmt::While { cond, body, .. } => {
-            expr_has_no_return_or_break(cond) && block_has_no_return_or_break(body)
-        }
-        Stmt::Phase { body, .. } => block_has_no_return_or_break(body),
-        Stmt::For { .. } | Stmt::Defer { .. } | Stmt::Ghost { .. } => false,
-    }) && blk.tail.as_deref().is_none_or(expr_has_no_return_or_break)
+    let mut v = NoReturnOrBreakVisitor(true);
+    v.visit_block(blk);
+    v.0
 }
 
 /// Collects every explicit `return` expression inside `blk` (descending into blocks/ifs/matches).
 pub fn collect_fn_return_exprs<'a>(blk: &'a Block, out: &mut Vec<Option<&'a Expr>>) {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Return { value, .. } => out.push(value.as_ref()),
-            Stmt::While { body, .. }
-            | Stmt::For { body, .. }
-           
-            | Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. } => collect_fn_return_exprs(body, out),
-            Stmt::Expr { expr, .. } => collect_expr_return_exprs(expr, out),
-            _ => {}
-        }
-    }
-    if let Some(t) = &blk.tail {
-        collect_expr_return_exprs(t, out);
-    }
-}
-
-fn collect_expr_return_exprs<'a>(e: &'a Expr, out: &mut Vec<Option<&'a Expr>>) {
-    match &e.kind {
-        ExprKind::If {
-            then_block,
-            else_branch,
-            ..
-        } => {
-            collect_fn_return_exprs(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_expr_return_exprs(eb, out);
+    struct ReturnExprCollector<'b, 'ast>(&'b mut Vec<Option<&'ast Expr>>);
+    impl<'ast> AstVisitor<'ast> for ReturnExprCollector<'_, 'ast> {
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            match stmt {
+                Stmt::Return { value, .. } => self.0.push(value.as_ref()),
+                Stmt::While { body, .. }
+                | Stmt::For { body, .. }
+                | Stmt::Phase { body, .. }
+                | Stmt::Defer { body, .. } => self.visit_block(body),
+                Stmt::Expr { expr, .. } => self.visit_expr(expr),
+                _ => {}
             }
         }
-        ExprKind::Match { arms, .. } => {
-            for a in arms {
-                collect_expr_return_exprs(&a.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => collect_fn_return_exprs(b, out),
-        _ => {}
-    }
-}
-
-/// Returns true iff `f` has <= 32 AST nodes, no loops/defers, and no direct self-recursion.
-pub fn fn_is_small_non_recursive_leaf(f: &FnDecl) -> bool {
-    fn count_block(b: &Block, fname: &str, count: &mut usize) -> bool {
-        for s in &b.stmts {
-            *count += 1;
-            if *count > 32 {
-                return false;
-            }
-            match s {
-                Stmt::While { .. } | Stmt::For { .. } | Stmt::Defer { .. } => return false,
-                Stmt::Let { value, .. }
-                | Stmt::LetTuple { value, .. }
-                | Stmt::LetRecord { value, .. }
-                | Stmt::Return { value: Some(value), .. }
-                | Stmt::Expr { expr: value, .. }
-                | Stmt::Assert { cond: value, .. } => {
-                    if !count_expr(value, fname, count) {
-                        return false;
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            match &expr.kind {
+                ExprKind::If { then_block, else_branch, .. } => {
+                    self.visit_block(then_block);
+                    if let Some(eb) = else_branch {
+                        self.visit_expr(eb);
                     }
                 }
-                Stmt::Assign { target, value, .. } => {
-                    if !count_expr(target, fname, count) || !count_expr(value, fname, count) {
-                        return false;
+                ExprKind::Match { arms, .. } => {
+                    for a in arms {
+                        self.visit_expr(&a.body);
                     }
                 }
-                Stmt::Phase { body, .. } => {
-                    if !count_block(body, fname, count) {
-                        return false;
-                    }
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+                    self.visit_block(b);
                 }
                 _ => {}
             }
         }
-        if let Some(t) = &b.tail {
-            return count_expr(t, fname, count);
-        }
-        true
     }
-    fn count_expr(e: &Expr, fname: &str, count: &mut usize) -> bool {
-        *count += 1;
-        if *count > 32 {
-            return false;
+    ReturnExprCollector(out).visit_block(blk);
+}
+
+/// Returns true iff `f` has <= 32 AST nodes, no loops/defers, and no direct self-recursion.
+pub fn fn_is_small_non_recursive_leaf(f: &FnDecl) -> bool {
+    struct SmallLeafVisitor<'a> {
+        fname: &'a str,
+        count: usize,
+        ok: bool,
+    }
+    impl<'ast> AstVisitor<'ast> for SmallLeafVisitor<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if !self.ok {
+                return;
+            }
+            self.count += 1;
+            if self.count > 32 {
+                self.ok = false;
+                return;
+            }
+            match stmt {
+                Stmt::While { .. } | Stmt::For { .. } | Stmt::Defer { .. } => self.ok = false,
+                Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                Stmt::Break { .. } | Stmt::Continue { .. } | Stmt::Ghost { .. } => {}
+                _ => walk_stmt(self, stmt),
+            }
         }
-        match &e.kind {
-            ExprKind::Call { callee, args } => {
-                if matches!(&callee.kind, ExprKind::Ident(c) if c == fname) {
-                    return false;
+
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if !self.ok {
+                return;
+            }
+            self.count += 1;
+            if self.count > 32 {
+                self.ok = false;
+                return;
+            }
+            match &expr.kind {
+                ExprKind::Call { callee, .. } => {
+                    if matches!(&callee.kind, ExprKind::Ident(c) if c == self.fname) {
+                        self.ok = false;
+                        return;
+                    }
+                    walk_expr(self, expr);
                 }
-                count_expr(callee, fname, count)
-                    && args.iter().all(|a| count_expr(&a.value, fname, count))
+                ExprKind::Binary { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::TupleIndex { .. }
+                | ExprKind::RecordLit { .. }
+                | ExprKind::If { .. }
+                | ExprKind::Block(_) => walk_expr(self, expr),
+                _ => {}
             }
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Index { target: left, index: right } => {
-                count_expr(left, fname, count) && count_expr(right, fname, count)
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. } => count_expr(inner, fname, count),
-            ExprKind::RecordLit { fields, .. } => {
-                fields.iter().all(|(_, v)| count_expr(v, fname, count))
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                count_expr(cond, fname, count)
-                    && count_block(then_block, fname, count)
-                    && else_branch
-                        .as_deref()
-                        .is_none_or(|eb| count_expr(eb, fname, count))
-            }
-            ExprKind::Block(b) => count_block(b, fname, count),
-            _ => true,
         }
     }
-    let mut c = 0usize;
-    count_block(&f.body, &f.name, &mut c)
+    let mut v = SmallLeafVisitor { fname: &f.name, count: 0, ok: true };
+    v.visit_block(&f.body);
+    v.ok
 }
 
 /// Shared zero-sprawl AST accessors used by backends (`H15:ast-sprawl`).
@@ -1042,23 +931,6 @@ pub fn attr_str_list(expr: &Expr) -> Option<Vec<String>> {
     }
 }
 
-/// Formats a constant field default expression as a SQL literal (or empty string if non-constant).
-pub fn default_expr_to_sql(expr: &Expr) -> String {
-    match &expr.kind {
-        ExprKind::Int(v) => v.to_string(),
-        ExprKind::Unary { op: UnOp::Neg, expr } => match &expr.kind {
-            ExprKind::Int(v) => format!("-{}", v),
-            ExprKind::Float(v) => format!("-{}", v),
-            _ => String::new(),
-        },
-        ExprKind::Float(v) => format!("{}", v),
-        ExprKind::Bool(b) => if *b { "1".into() } else { "0".into() },
-        ExprKind::Str(s) => format!("'{}'", s.replace('\'', "''")),
-        ExprKind::Ident(s) if s == "None" => "NULL".into(),
-        _ => String::new(),
-    }
-}
-
 /// Integer interval bounds extracted from simple `where` refinement predicates.
 #[derive(Default, Clone, Copy, Debug)]
 pub struct IntRangeBounds {
@@ -1132,850 +1004,6 @@ pub fn extract_int_bounds_for_var(expr: &Expr, var_name: &str, out: &mut IntRang
     }
 }
 
-/// Builds a synthetic `@derive(Eq)` attribute node.
-pub fn make_derive_eq_attr() -> Attr {
-    Attr {
-        name: "derive".into(),
-        source_name: None,
-        args: vec![AttrArg {
-            key: None,
-            value: Expr::new(ExprKind::Ident("Eq".into()), Span::default()),
-        }],
-        span: Span::default(),
-    }
-}
-
-/// Rewrites versioned type annotations (`Entity@v1` -> `v1_name`, `Entity@v2` -> `v2_name`).
-pub fn rewrite_versioned_ty(
-    ty: &mut TypeExpr,
-    entity_rec: &str,
-    from_ver: &str,
-    to_ver: &str,
-    v1_name: &str,
-    v2_name: &str,
-) {
-    match ty {
-        TypeExpr::Named { name, version, args, .. } => {
-            if name == entity_rec {
-                if let Some(v) = version.as_deref() {
-                    if v == from_ver {
-                        *name = v1_name.to_string();
-                        *version = None;
-                    } else if v == to_ver {
-                        *name = v2_name.to_string();
-                        *version = None;
-                    }
-                }
-            }
-            for a in args {
-                rewrite_versioned_ty(a, entity_rec, from_ver, to_ver, v1_name, v2_name);
-            }
-        }
-        TypeExpr::Dyn { args, .. } => {
-            for a in args {
-                rewrite_versioned_ty(a, entity_rec, from_ver, to_ver, v1_name, v2_name);
-            }
-        }
-        TypeExpr::Tuple(ts, _) => {
-            for t in ts {
-                rewrite_versioned_ty(t, entity_rec, from_ver, to_ver, v1_name, v2_name);
-            }
-        }
-        TypeExpr::Fn { params, ret, .. } => {
-            for p in params {
-                rewrite_versioned_ty(p, entity_rec, from_ver, to_ver, v1_name, v2_name);
-            }
-            if let Some(r) = ret {
-                rewrite_versioned_ty(r, entity_rec, from_ver, to_ver, v1_name, v2_name);
-            }
-        }
-        TypeExpr::Array { elem, .. } => {
-            rewrite_versioned_ty(elem, entity_rec, from_ver, to_ver, v1_name, v2_name);
-        }
-    }
-}
-
-/// Rewrites versioned record types/literals and optional function renames inside a block.
-pub fn rewrite_versioned_block(
-    blk: &mut Block,
-    entity_rec: &str,
-    from_ver: &str,
-    to_ver: &str,
-    v1_name: &str,
-    v2_name: &str,
-    fn_rename: &BTreeMap<String, String>,
-) {
-    for stmt in &mut blk.stmts {
-        match stmt {
-            Stmt::Let { ty, value, .. } | Stmt::LetTuple { ty, value, .. } => {
-                if let Some(t) = ty {
-                    rewrite_versioned_ty(t, entity_rec, from_ver, to_ver, v1_name, v2_name);
-                }
-                rewrite_versioned_expr(value, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-            Stmt::LetRecord { ty, value, .. } => {
-                rewrite_versioned_ty(ty, entity_rec, from_ver, to_ver, v1_name, v2_name);
-                rewrite_versioned_expr(value, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-            Stmt::Assign { target, value, .. } => {
-                rewrite_versioned_expr(target, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                rewrite_versioned_expr(value, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                rewrite_versioned_expr(v, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-            Stmt::Assert { cond, proof, .. } => {
-                rewrite_versioned_expr(cond, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                if let Some(pb) = proof {
-                    rewrite_versioned_block(pb, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                }
-            }
-            Stmt::While { cond, invariants, decreases, body, .. } => {
-                rewrite_versioned_expr(cond, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                for inv in invariants {
-                    rewrite_versioned_expr(inv, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                }
-                if let Some(dec) = decreases {
-                    rewrite_versioned_expr(dec, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                }
-                rewrite_versioned_block(body, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-            Stmt::For { iter, step, invariants, decreases, body, .. } => {
-                rewrite_versioned_expr(iter, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                if let Some(st) = step {
-                    rewrite_versioned_expr(st, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                }
-                for inv in invariants {
-                    rewrite_versioned_expr(inv, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                }
-                if let Some(dec) = decreases {
-                    rewrite_versioned_expr(dec, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                }
-                rewrite_versioned_block(body, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
-                rewrite_versioned_block(body, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-            Stmt::Break { value: Some(v), .. } => {
-                rewrite_versioned_expr(v, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-            Stmt::Expr { expr, .. } => {
-                rewrite_versioned_expr(expr, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-            _ => {}
-        }
-    }
-    if let Some(t) = &mut blk.tail {
-        rewrite_versioned_expr(t, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-    }
-}
-
-/// Rewrites versioned record types/literals and optional function renames inside an expression.
-pub fn rewrite_versioned_expr(
-    expr: &mut Expr,
-    entity_rec: &str,
-    from_ver: &str,
-    to_ver: &str,
-    v1_name: &str,
-    v2_name: &str,
-    fn_rename: &BTreeMap<String, String>,
-) {
-    match &mut expr.kind {
-        ExprKind::Ident(s) => {
-            if let Some(rep) = fn_rename.get(s) {
-                *s = rep.clone();
-            }
-        }
-        ExprKind::Binary { left, right, .. } => {
-            rewrite_versioned_expr(left, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            rewrite_versioned_expr(right, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => {
-            rewrite_versioned_expr(e, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-        }
-        ExprKind::Call { callee, args } => {
-            rewrite_versioned_expr(callee, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            for a in args {
-                rewrite_versioned_expr(&mut a.value, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-        }
-        ExprKind::GenericInst { expr: e, type_args } => {
-            rewrite_versioned_expr(e, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            for t in type_args {
-                rewrite_versioned_ty(t, entity_rec, from_ver, to_ver, v1_name, v2_name);
-            }
-        }
-        ExprKind::Index { target, index } => {
-            rewrite_versioned_expr(target, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            rewrite_versioned_expr(index, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-        }
-        ExprKind::Range { start, end } => {
-            rewrite_versioned_expr(start, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            rewrite_versioned_expr(end, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-        }
-        ExprKind::RecordLit { name, version, fields } => {
-            if name == entity_rec {
-                if let Some(v) = version.as_deref() {
-                    if v == from_ver {
-                        *name = v1_name.to_string();
-                        *version = None;
-                    } else if v == to_ver {
-                        *name = v2_name.to_string();
-                        *version = None;
-                    }
-                }
-            }
-            for (_, fexpr) in fields {
-                rewrite_versioned_expr(fexpr, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-        }
-        ExprKind::RecordUpdate { name, version, base, fields } => {
-            if name == entity_rec {
-                if let Some(v) = version.as_deref() {
-                    if v == from_ver {
-                        *name = v1_name.to_string();
-                        *version = None;
-                    } else if v == to_ver {
-                        *name = v2_name.to_string();
-                        *version = None;
-                    }
-                }
-            }
-            rewrite_versioned_expr(base, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            for (_, fexpr) in fields {
-                rewrite_versioned_expr(fexpr, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) | ExprKind::MacroCall { args: es, .. } => {
-            for e in es {
-                rewrite_versioned_expr(e, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-        }
-        ExprKind::Cast { expr: e, ty, .. } | ExprKind::TryCast { expr: e, ty, .. } => {
-            rewrite_versioned_expr(e, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            rewrite_versioned_ty(ty, entity_rec, from_ver, to_ver, v1_name, v2_name);
-        }
-        ExprKind::MatchPred { scrutinee, .. } => {
-            rewrite_versioned_expr(scrutinee, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            rewrite_versioned_expr(cond, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            rewrite_versioned_block(then_block, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            if let Some(eb) = else_branch {
-                rewrite_versioned_expr(eb, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            rewrite_versioned_expr(scrutinee, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            for arm in arms {
-                if let Some(g) = &mut arm.guard {
-                    rewrite_versioned_expr(g, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-                }
-                rewrite_versioned_expr(&mut arm.body, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            rewrite_versioned_block(b, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-        }
-        ExprKind::Lambda { params, ret_ty, body } => {
-            for p in params {
-                if let Some(t) = &mut p.ty {
-                    rewrite_versioned_ty(t, entity_rec, from_ver, to_ver, v1_name, v2_name);
-                }
-            }
-            if let Some(r) = ret_ty {
-                rewrite_versioned_ty(r, entity_rec, from_ver, to_ver, v1_name, v2_name);
-            }
-            rewrite_versioned_expr(body, entity_rec, from_ver, to_ver, v1_name, v2_name, fn_rename);
-        }
-        _ => {}
-    }
-}
-
-#[derive(Clone, Debug)]
-enum LensSymVal {
-    Scalar(Expr),
-    Record(String, BTreeMap<String, LensSymVal>),
-    Tuple(Vec<LensSymVal>),
-    OptionSome(Box<LensSymVal>),
-    OptionNone,
-}
-
-fn lens_expr_not(e: Expr) -> Expr {
-    Expr::new(
-        ExprKind::Unary {
-            op: UnOp::Not,
-            expr: Box::new(e),
-        },
-        Span::default(),
-    )
-}
-
-fn lens_expr_bin(op: BinOp, l: Expr, r: Expr) -> Expr {
-    Expr::new(
-        ExprKind::Binary {
-            op,
-            left: Box::new(l),
-            right: Box::new(r),
-        },
-        Span::default(),
-    )
-}
-
-fn lens_expr_bool(b: bool) -> Expr {
-    Expr::new(ExprKind::Bool(b), Span::default())
-}
-
-fn lens_val_to_expr(v: &LensSymVal) -> Option<Expr> {
-    match v {
-        LensSymVal::Scalar(e) => Some(e.clone()),
-        LensSymVal::OptionNone => Some(Expr::new(ExprKind::Ident("None".into()), Span::default())),
-        LensSymVal::OptionSome(inner) => Some(Expr::new(
-            ExprKind::Call {
-                callee: Box::new(Expr::new(ExprKind::Ident("Some".into()), Span::default())),
-                args: vec![CallArg {
-                    name: None,
-                    value: lens_val_to_expr(inner)?,
-                }],
-            },
-            Span::default(),
-        )),
-        LensSymVal::Record(name, fields) => {
-            let mut fs = Vec::with_capacity(fields.len());
-            for (k, fv) in fields {
-                fs.push((k.clone(), lens_val_to_expr(fv)?));
-            }
-            Some(Expr::new(
-                ExprKind::RecordLit {
-                    name: name.clone(),
-                    version: None,
-                    fields: fs,
-                },
-                Span::default(),
-            ))
-        }
-        LensSymVal::Tuple(es) => {
-            let mut out = Vec::with_capacity(es.len());
-            for e in es {
-                out.push(lens_val_to_expr(e)?);
-            }
-            Some(Expr::new(ExprKind::Tuple(out), Span::default()))
-        }
-    }
-}
-
-fn lens_eval_single_scalar(expr: &Expr, env: &BTreeMap<String, LensSymVal>) -> Option<Expr> {
-    let mut bs = Vec::new();
-    lens_eval_expr(expr, env, &[], &mut bs);
-    if bs.len() == 1 && bs[0].0.is_empty() {
-        lens_val_to_expr(&bs[0].1)
-    } else {
-        None
-    }
-}
-
-fn lens_eval_block(
-    blk: &Block,
-    env: &BTreeMap<String, LensSymVal>,
-    conds: &[Expr],
-    out: &mut Vec<(Vec<Expr>, LensSymVal)>,
-) {
-    let mut cur_env = env.clone();
-    for stmt in &blk.stmts {
-        match stmt {
-            Stmt::Let { name, value, .. } => {
-                let mut bs = Vec::new();
-                lens_eval_expr(value, &cur_env, conds, &mut bs);
-                if bs.len() == 1 {
-                    cur_env.insert(name.clone(), bs.pop().unwrap().1);
-                } else {
-                    return;
-                }
-            }
-            Stmt::LetTuple { names, value, .. } => {
-                let mut bs = Vec::new();
-                lens_eval_expr(value, &cur_env, conds, &mut bs);
-                if bs.len() == 1 {
-                    if let LensSymVal::Tuple(es) = bs.pop().unwrap().1 {
-                        for (nm, ev) in names.iter().zip(es.into_iter()) {
-                            cur_env.insert(nm.clone(), ev);
-                        }
-                        continue;
-                    }
-                }
-                return;
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                let mut bs = Vec::new();
-                lens_eval_expr(value, &cur_env, conds, &mut bs);
-                if bs.len() == 1 {
-                    if let LensSymVal::Record(_, fmap) = bs.pop().unwrap().1 {
-                        for (fname, bname, _) in fields {
-                            if bname == "_" {
-                                continue;
-                            }
-                            if let Some(fv) = fmap.get(fname).cloned() {
-                                cur_env.insert(bname.clone(), fv);
-                            }
-                        }
-                        continue;
-                    }
-                }
-                return;
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                lens_eval_expr(v, &cur_env, conds, out);
-                return;
-            }
-            _ => {}
-        }
-    }
-    if let Some(tail) = &blk.tail {
-        lens_eval_expr(tail, &cur_env, conds, out);
-    }
-}
-
-fn lens_eval_expr(
-    expr: &Expr,
-    env: &BTreeMap<String, LensSymVal>,
-    conds: &[Expr],
-    out: &mut Vec<(Vec<Expr>, LensSymVal)>,
-) {
-    match &expr.kind {
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => {
-            out.push((conds.to_vec(), LensSymVal::Scalar(expr.clone())));
-        }
-        ExprKind::Ident(s) => {
-            if s == "None" {
-                out.push((conds.to_vec(), LensSymVal::OptionNone));
-            } else if let Some(v) = env.get(s) {
-                out.push((conds.to_vec(), v.clone()));
-            } else {
-                out.push((conds.to_vec(), LensSymVal::Scalar(expr.clone())));
-            }
-        }
-        ExprKind::Field { target, field } => {
-            let mut tbs = Vec::new();
-            lens_eval_expr(target, env, conds, &mut tbs);
-            for (c, tv) in tbs {
-                match tv {
-                    LensSymVal::Record(_, fs) => {
-                        if let Some(fv) = fs.get(field) {
-                            out.push((c, fv.clone()));
-                        }
-                    }
-                    LensSymVal::Scalar(te) => {
-                        out.push((
-                            c,
-                            LensSymVal::Scalar(Expr::new(
-                                ExprKind::Field {
-                                    target: Box::new(te),
-                                    field: field.clone(),
-                                },
-                                expr.span,
-                            )),
-                        ));
-                    }
-                    _ => {}
-                }
-            }
-        }
-        ExprKind::TupleIndex { target, index } => {
-            let mut tbs = Vec::new();
-            lens_eval_expr(target, env, conds, &mut tbs);
-            for (c, tv) in tbs {
-                if let LensSymVal::Tuple(es) = tv {
-                    if let Some(ev) = es.get(*index) {
-                        out.push((c, ev.clone()));
-                    }
-                }
-            }
-        }
-        ExprKind::Unary { op, expr: inner } => {
-            if let Some(ie) = lens_eval_single_scalar(inner, env) {
-                out.push((
-                    conds.to_vec(),
-                    LensSymVal::Scalar(Expr::new(
-                        ExprKind::Unary { op: *op, expr: Box::new(ie) },
-                        expr.span,
-                    )),
-                ));
-            }
-        }
-        ExprKind::Binary { op, left, right } => {
-            if let (Some(le), Some(re)) = (
-                lens_eval_single_scalar(left, env),
-                lens_eval_single_scalar(right, env),
-            ) {
-                out.push((conds.to_vec(), LensSymVal::Scalar(lens_expr_bin(*op, le, re))));
-            }
-        }
-        ExprKind::RecordLit { name, fields, .. } => {
-            let mut cur_branches: Vec<(Vec<Expr>, BTreeMap<String, LensSymVal>)> =
-                vec![(conds.to_vec(), BTreeMap::new())];
-            for (fname, fexpr) in fields {
-                let mut next = Vec::new();
-                for (bc, bmap) in cur_branches {
-                    let mut fbs = Vec::new();
-                    lens_eval_expr(fexpr, env, &bc, &mut fbs);
-                    for (fc, fv) in fbs {
-                        let mut m = bmap.clone();
-                        m.insert(fname.clone(), fv);
-                        next.push((fc, m));
-                    }
-                }
-                cur_branches = next;
-            }
-            for (bc, bmap) in cur_branches {
-                out.push((bc, LensSymVal::Record(name.clone(), bmap)));
-            }
-        }
-        ExprKind::Tuple(es) => {
-            let mut cur_branches: Vec<(Vec<Expr>, Vec<LensSymVal>)> = vec![(conds.to_vec(), Vec::new())];
-            for e in es {
-                let mut next = Vec::new();
-                for (bc, bvec) in cur_branches {
-                    let mut ebs = Vec::new();
-                    lens_eval_expr(e, env, &bc, &mut ebs);
-                    for (ec, ev) in ebs {
-                        let mut v = bvec.clone();
-                        v.push(ev);
-                        next.push((ec, v));
-                    }
-                }
-                cur_branches = next;
-            }
-            for (bc, bvec) in cur_branches {
-                out.push((bc, LensSymVal::Tuple(bvec)));
-            }
-        }
-        ExprKind::Call { callee, args } => {
-            if matches!(&callee.kind, ExprKind::Ident(s) if s == "Some") && args.len() == 1 {
-                let mut abs = Vec::new();
-                lens_eval_expr(&args[0].value, env, conds, &mut abs);
-                for (c, av) in abs {
-                    out.push((c, LensSymVal::OptionSome(Box::new(av))));
-                }
-            } else if let Some(ce) = lens_eval_single_scalar(callee, env) {
-                let mut cargs = Vec::with_capacity(args.len());
-                for a in args {
-                    if let Some(av) = lens_eval_single_scalar(&a.value, env) {
-                        cargs.push(CallArg { name: a.name.clone(), value: av });
-                    } else {
-                        return;
-                    }
-                }
-                out.push((
-                    conds.to_vec(),
-                    LensSymVal::Scalar(Expr::new(
-                        ExprKind::Call { callee: Box::new(ce), args: cargs },
-                        expr.span,
-                    )),
-                ));
-            }
-        }
-        ExprKind::Block(b) => lens_eval_block(b, env, conds, out),
-        ExprKind::If { cond, then_block, else_branch } => {
-            let Some(ce) = lens_eval_single_scalar(cond, env) else { return };
-            let mut then_c = conds.to_vec();
-            then_c.push(ce.clone());
-            lens_eval_block(then_block, env, &then_c, out);
-            if let Some(eb) = else_branch {
-                let mut else_c = conds.to_vec();
-                else_c.push(lens_expr_not(ce));
-                lens_eval_expr(eb, env, &else_c, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            let mut sbs = Vec::new();
-            lens_eval_expr(scrutinee, env, conds, &mut sbs);
-            for (sc, sv) in sbs {
-                let mut rem_conds = sc;
-                for arm in arms {
-                    let mut matched_env: Option<BTreeMap<String, LensSymVal>> = None;
-                    for pat in &arm.patterns {
-                        match (pat, &sv) {
-                            (Pattern::Wildcard(_), _) => {
-                                matched_env = Some(env.clone());
-                                break;
-                            }
-                            (Pattern::Ident(nm, _), _) if nm == "None" => {
-                                if matches!(sv, LensSymVal::OptionNone) {
-                                    matched_env = Some(env.clone());
-                                    break;
-                                }
-                            }
-                            (Pattern::Ident(nm, _), _) => {
-                                let mut m = env.clone();
-                                m.insert(nm.clone(), sv.clone());
-                                matched_env = Some(m);
-                                break;
-                            }
-                            (Pattern::Variant { name, binding, .. }, LensSymVal::OptionSome(inner))
-                                if name == "Some" =>
-                            {
-                                let mut m = env.clone();
-                                if let Some(b) = binding {
-                                    m.insert(b.clone(), (**inner).clone());
-                                }
-                                matched_env = Some(m);
-                                break;
-                            }
-                            (Pattern::Variant { name, .. }, LensSymVal::OptionNone) if name == "None" => {
-                                matched_env = Some(env.clone());
-                                break;
-                            }
-                            _ => {}
-                        }
-                    }
-                    let Some(arm_env) = matched_env else { continue };
-                    if let Some(g) = &arm.guard {
-                        let Some(ge) = lens_eval_single_scalar(g, &arm_env) else { return };
-                        let mut hit_c = rem_conds.clone();
-                        hit_c.push(ge.clone());
-                        lens_eval_expr(&arm.body, &arm_env, &hit_c, out);
-                        rem_conds.push(lens_expr_not(ge));
-                    } else {
-                        lens_eval_expr(&arm.body, &arm_env, &rem_conds, out);
-                        break;
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-fn lens_vals_eq_expr(a: &LensSymVal, b: &LensSymVal) -> Option<Expr> {
-    match (a, b) {
-        (LensSymVal::OptionNone, LensSymVal::OptionNone) => Some(lens_expr_bool(true)),
-        (LensSymVal::OptionSome(_), LensSymVal::OptionNone)
-        | (LensSymVal::OptionNone, LensSymVal::OptionSome(_)) => Some(lens_expr_bool(false)),
-        (LensSymVal::OptionSome(x), LensSymVal::OptionSome(y)) => lens_vals_eq_expr(x, y),
-        (LensSymVal::Scalar(x), LensSymVal::Scalar(y)) => {
-            if x.kind == y.kind {
-                Some(lens_expr_bool(true))
-            } else {
-                Some(lens_expr_bin(BinOp::Eq, x.clone(), y.clone()))
-            }
-        }
-        (LensSymVal::Record(_, fa), LensSymVal::Record(_, fb)) => {
-            let mut parts = Vec::new();
-            for (k, va) in fa {
-                let vb = fb.get(k)?;
-                let eq = lens_vals_eq_expr(va, vb)?;
-                if !matches!(eq.kind, ExprKind::Bool(true)) {
-                    parts.push(eq);
-                }
-            }
-            Some(lens_conjoin(parts))
-        }
-        _ => None,
-    }
-}
-
-fn lens_conjoin(parts: Vec<Expr>) -> Expr {
-    let mut it = parts.into_iter();
-    let Some(first) = it.next() else {
-        return lens_expr_bool(true);
-    };
-    it.fold(first, |acc, e| lens_expr_bin(BinOp::And, acc, e))
-}
-
-fn lens_implication(conds: Vec<Expr>, concl: Expr) -> Expr {
-    if matches!(concl.kind, ExprKind::Bool(true)) {
-        return lens_expr_bool(true);
-    }
-    if conds.is_empty() {
-        return concl;
-    }
-    lens_expr_bin(BinOp::Or, lens_expr_not(lens_conjoin(conds)), concl)
-}
-
-fn lens_make_record_sym(param_name: &str, rec: &RecordDecl) -> LensSymVal {
-    let mut fields = BTreeMap::new();
-    for f in &rec.fields {
-        if f.is_ghost {
-            continue;
-        }
-        fields.insert(
-            f.name.clone(),
-            LensSymVal::Scalar(Expr::new(
-                ExprKind::Field {
-                    target: Box::new(Expr::new(ExprKind::Ident(param_name.into()), Span::default())),
-                    field: f.name.clone(),
-                },
-                Span::default(),
-            )),
-        );
-    }
-    LensSymVal::Record(rec.name.clone(), fields)
-}
-
-fn lens_make_bool_theorem(fn_name: &str, params: Vec<ParamDecl>, body_expr: Expr) -> FnDecl {
-    FnDecl {
-        attrs: Vec::new(),
-        is_pub: true,
-        is_pub_pkg: false,
-        is_pure: true,
-        is_async: false,
-        is_test: false,
-        is_unsafe: false,
-        is_comptime: false,
-        is_ghost: false,
-        name: fn_name.into(),
-        type_params: Vec::new(),
-        type_param_bounds: BTreeMap::new(),
-        type_param_where: BTreeMap::new(),
-        params,
-        ret_ty: Some(TypeExpr::Named {
-            name: "Bool".into(),
-            version: None,
-            args: Vec::new(),
-            span: Span::default(),
-        }),
-        effects: Vec::new(),
-        requires: Vec::new(),
-        ensures: vec![Expr::new(ExprKind::Ident("result".into()), Span::default())],
-        decreases: Vec::new(),
-        body: Block {
-            stmts: Vec::new(),
-            tail: Some(Box::new(body_expr)),
-            span: Span::default(),
-        },
-        span: Span::default(),
-    }
-}
-
-/// Beta-reduces pure `@evolve.migration` lenses (`up`, `down`, optional `reup`) into scalar
-/// Z3-verifiable `Bool ensures result` theorem functions suitable for `taut_verify::check_program`.
-pub fn synthesize_lens_law_theorems(
-    rec1: &RecordDecl,
-    rec2: &RecordDecl,
-    up_fn: &FnDecl,
-    down_fn: &FnDecl,
-    reup_fn: Option<&FnDecl>,
-    retained_fields: &[String],
-) -> Option<Vec<FnDecl>> {
-    let old_param_name = up_fn.params.first()?.name.as_str();
-    let old_sym = lens_make_record_sym("old", rec1);
-    let mut up_env = BTreeMap::new();
-    up_env.insert(old_param_name.to_string(), old_sym.clone());
-
-    let mut up_branches = Vec::new();
-    lens_eval_block(&up_fn.body, &up_env, &[], &mut up_branches);
-    if up_branches.is_empty() {
-        return None;
-    }
-
-    let up_returns_tuple = matches!(up_fn.ret_ty, Some(TypeExpr::Tuple(ref ts, _)) if ts.len() == 2);
-    let mut rt_clauses = Vec::new();
-    let mut reup_clauses = Vec::new();
-
-    for (up_conds, up_val) in &up_branches {
-        let (v2_val, arch_opt) = if up_returns_tuple {
-            match up_val {
-                LensSymVal::Tuple(es) if es.len() == 2 => (es[0].clone(), Some(es[1].clone())),
-                _ => return None,
-            }
-        } else {
-            (up_val.clone(), None)
-        };
-
-        let mut dn_env = BTreeMap::new();
-        dn_env.insert(down_fn.params.first()?.name.clone(), v2_val.clone());
-        if let (Some(ap), Some(av)) = (down_fn.params.get(1), &arch_opt) {
-            dn_env.insert(ap.name.clone(), av.clone());
-        }
-        let mut dn_branches = Vec::new();
-        lens_eval_block(&down_fn.body, &dn_env, up_conds, &mut dn_branches);
-        if dn_branches.is_empty() {
-            return None;
-        }
-        for (dn_conds, back_val) in dn_branches {
-            let eq = lens_vals_eq_expr(&back_val, &old_sym)?;
-            rt_clauses.push(lens_implication(dn_conds.clone(), eq));
-
-            if let Some(rf) = reup_fn {
-                let mut re_args = vec![back_val];
-                if let LensSymVal::Record(_, ref v2fs) = v2_val {
-                    for rfld in retained_fields {
-                        if let Some(rv) = v2fs.get(rfld) {
-                            re_args.push(rv.clone());
-                        }
-                    }
-                }
-                if let Some(av) = &arch_opt {
-                    if rf.params.len() == re_args.len() + 1 {
-                        re_args.push(av.clone());
-                    }
-                }
-                if rf.params.len() == re_args.len() {
-                    let mut re_env = BTreeMap::new();
-                    for (p, av) in rf.params.iter().zip(re_args.into_iter()) {
-                        re_env.insert(p.name.clone(), av);
-                    }
-                    let mut re_branches = Vec::new();
-                    lens_eval_block(&rf.body, &re_env, &dn_conds, &mut re_branches);
-                    if re_branches.is_empty() {
-                        return None;
-                    }
-                    let re_tup = matches!(rf.ret_ty, Some(TypeExpr::Tuple(ref ts, _)) if ts.len() == 2);
-                    for (re_conds, re_val_raw) in re_branches {
-                        let re_v2 = if re_tup {
-                            match re_val_raw {
-                                LensSymVal::Tuple(es) if !es.is_empty() => es[0].clone(),
-                                _ => return None,
-                            }
-                        } else {
-                            re_val_raw
-                        };
-                        let eq2 = lens_vals_eq_expr(&re_v2, &v2_val)?;
-                        reup_clauses.push(lens_implication(re_conds, eq2));
-                    }
-                }
-            }
-        }
-    }
-
-    let old_param = ParamDecl {
-        is_inout: false,
-        is_comptime: false,
-        is_variadic: false,
-        name: "old".into(),
-        ty: TypeExpr::Named {
-            name: rec1.name.clone(),
-            version: None,
-            args: Vec::new(),
-            span: Span::default(),
-        },
-        predicate: None,
-        default: None,
-        span: Span::default(),
-    };
-    let mut out = vec![lens_make_bool_theorem(
-        "__ev_check_roundtrip",
-        vec![old_param.clone()],
-        lens_conjoin(rt_clauses),
-    )];
-    if reup_fn.is_some() && !reup_clauses.is_empty() {
-        out.push(lens_make_bool_theorem(
-            "__ev_check_reup",
-            vec![old_param],
-            lens_conjoin(reup_clauses),
-        ));
-    }
-    let _ = rec2;
-    Some(out)
-}
-
 /// Collects all named type and `dyn` interface identifiers referenced inside `ty`.
 pub fn collect_type_expr_names(ty: &TypeExpr, out: &mut std::collections::BTreeSet<String>) {
     match ty {
@@ -2004,12 +1032,12 @@ struct SymbolRefsVisitor<'a> {
     ty_names: &'a mut std::collections::BTreeSet<String>,
 }
 
-impl AstVisitor for SymbolRefsVisitor<'_> {
-    fn visit_type_expr(&mut self, ty: &TypeExpr) {
+impl<'ast> AstVisitor<'ast> for SymbolRefsVisitor<'_> {
+    fn visit_type_expr(&mut self, ty: &'ast TypeExpr) {
         collect_type_expr_names(ty, self.ty_names);
     }
 
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
             Stmt::LetRecord { fields, .. } => {
                 for (fname, _, _) in fields {
@@ -2034,7 +1062,7 @@ impl AstVisitor for SymbolRefsVisitor<'_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         match &expr.kind {
             ExprKind::Ident(s) => {
                 self.idents.insert(s.clone());

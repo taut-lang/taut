@@ -4,8 +4,8 @@
 //! structured JSON consumed by the Pure-Taut GPU compiler (`packages/taut-gpu/{shader,tile,graph}/`).
 //! Contains ZERO shader syntax or backend codegen strings (`D-75` Stage 1 Wave 1D).
 
-use crate::ast::*;
-use crate::gpu_ir::{self, GpuProgramAnalysis};
+use taut_syntax::ast::*;
+use taut_syntax::gpu_ir::{self, GpuProgramAnalysis};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 
@@ -622,7 +622,7 @@ fn extract_tensor_graphs_json(out: &mut String, program: &Program) {
         if !all_matrix {
             continue;
         }
-        let named = crate::graph_calls::named_graph_calls(f, |_| true);
+        let named = taut_syntax::graph_calls::named_graph_calls(f, |_| true);
         let f = named.as_ref().unwrap_or(f);
         let mut nodes: Vec<ExtractedGraphNode> = Vec::new();
 
@@ -971,7 +971,7 @@ pub fn export_gpu_bundle_json(
     let mut first_st = true;
     for item in &prepared.items {
         if let Item::Record(r) = item {
-            if crate::has_gpu_struct(&r.attrs) {
+            if taut_syntax::has_gpu_struct(&r.attrs) {
                 if !first_st {
                     out.push(',');
                 }

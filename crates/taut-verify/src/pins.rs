@@ -527,146 +527,115 @@ fn has_runtime_entrypoint_attr(attrs: &[Attr]) -> bool {
     })
 }
 
+struct RuntimeCallCollector<'a> {
+    known_fns: &'a BTreeSet<String>,
+    known_methods: &'a BTreeSet<String>,
+    out_edges: &'a mut BTreeSet<String>,
+}
+
+impl RuntimeCallCollector<'_> {
+    fn collect_callee_targets(&mut self, callee: &Expr) {
+        match &callee.kind {
+            ExprKind::Ident(name) => {
+                self.out_edges.insert(name.clone());
+                if let Some(short) = name.rsplit('.').next()
+                    && short != name
+                {
+                    self.out_edges.insert(short.to_string());
+                }
+            }
+            ExprKind::GenericInst { expr: inner, .. } => {
+                self.collect_callee_targets(inner);
+            }
+            ExprKind::Field { target, field } => {
+                if let ExprKind::Ident(t) = &target.kind {
+                    self.out_edges.insert(format!("{}::{}", t, field));
+                    self.out_edges.insert(format!("{}.{}", t, field));
+                } else if let ExprKind::GenericInst { expr: inner, .. } = &target.kind
+                    && let ExprKind::Ident(t) = &inner.kind
+                {
+                    self.out_edges.insert(format!("{}::{}", t, field));
+                }
+                if self.known_methods.contains(field) || self.known_fns.contains(field) {
+                    self.out_edges.insert(field.clone());
+                }
+                taut_syntax::AstVisitor::visit_expr(self, target);
+            }
+            _ => taut_syntax::AstVisitor::visit_expr(self, callee),
+        }
+    }
+}
+
+impl<'ast> taut_syntax::AstVisitor<'ast> for RuntimeCallCollector<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast taut_syntax::Pattern) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
+            // Deliberately ignore `Stmt::Ghost` and `Stmt::Assert` — ghost/spec-only references
+            // are NOT runtime call sites and must never satisfy `@verify.pin` reachability!
+            Stmt::Ghost { .. } | Stmt::Assert { .. } => {}
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, step, body, .. } => {
+                self.visit_expr(iter);
+                if let Some(st) = step {
+                    self.visit_expr(st);
+                }
+                self.visit_block(body);
+            }
+            _ => taut_syntax::walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                self.collect_callee_targets(callee);
+                for a in args {
+                    self.visit_expr(&a.value);
+                }
+            }
+            ExprKind::Ident(name) => {
+                if self.known_fns.contains(name) {
+                    self.out_edges.insert(name.clone());
+                }
+            }
+            ExprKind::Field { target, field } => {
+                if let ExprKind::Ident(t) = &target.kind {
+                    let qual_dot = format!("{}.{}", t, field);
+                    let qual_col = format!("{}::{}", t, field);
+                    if self.known_fns.contains(&qual_dot) {
+                        self.out_edges.insert(qual_dot);
+                    }
+                    if self.known_fns.contains(&qual_col) {
+                        self.out_edges.insert(qual_col);
+                    }
+                }
+                self.visit_expr(target);
+            }
+            ExprKind::Quantifier { .. } => {}
+            _ => taut_syntax::walk_expr(self, expr),
+        }
+    }
+}
+
 fn collect_runtime_calls_expr(
     expr: &Expr,
     known_fns: &BTreeSet<String>,
     known_methods: &BTreeSet<String>,
     out_edges: &mut BTreeSet<String>,
 ) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            collect_callee_targets(callee, known_fns, known_methods, out_edges);
-            for a in args {
-                collect_runtime_calls_expr(&a.value, known_fns, known_methods, out_edges);
-            }
-        }
-        ExprKind::Ident(name) => {
-            if known_fns.contains(name) {
-                out_edges.insert(name.clone());
-            }
-        }
-        ExprKind::Field { target, field } => {
-            if let ExprKind::Ident(t) = &target.kind {
-                let qual_dot = format!("{}.{}", t, field);
-                let qual_col = format!("{}::{}", t, field);
-                if known_fns.contains(&qual_dot) {
-                    out_edges.insert(qual_dot);
-                }
-                if known_fns.contains(&qual_col) {
-                    out_edges.insert(qual_col);
-                }
-            }
-            collect_runtime_calls_expr(target, known_fns, known_methods, out_edges);
-        }
-        ExprKind::GenericInst { expr: inner, .. } => {
-            collect_runtime_calls_expr(inner, known_fns, known_methods, out_edges);
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_runtime_calls_expr(left, known_fns, known_methods, out_edges);
-            collect_runtime_calls_expr(right, known_fns, known_methods, out_edges);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::TupleIndex { target: inner, .. } => {
-            collect_runtime_calls_expr(inner, known_fns, known_methods, out_edges);
-        }
-        ExprKind::Index { target, index } => {
-            collect_runtime_calls_expr(target, known_fns, known_methods, out_edges);
-            collect_runtime_calls_expr(index, known_fns, known_methods, out_edges);
-        }
-        ExprKind::List(xs) | ExprKind::Tuple(xs) => {
-            for e in xs {
-                collect_runtime_calls_expr(e, known_fns, known_methods, out_edges);
-            }
-        }
-        ExprKind::ArrayRepeat { value, .. } => {
-            collect_runtime_calls_expr(value, known_fns, known_methods, out_edges);
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_runtime_calls_expr(v, known_fns, known_methods, out_edges);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_runtime_calls_expr(base, known_fns, known_methods, out_edges);
-            for (_, v) in fields {
-                collect_runtime_calls_expr(v, known_fns, known_methods, out_edges);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_runtime_calls_expr(cond, known_fns, known_methods, out_edges);
-            collect_runtime_calls_block(then_block, known_fns, known_methods, out_edges);
-            if let Some(eb) = else_branch {
-                collect_runtime_calls_expr(eb, known_fns, known_methods, out_edges);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_runtime_calls_expr(scrutinee, known_fns, known_methods, out_edges);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_runtime_calls_expr(g, known_fns, known_methods, out_edges);
-                }
-                collect_runtime_calls_expr(&arm.body, known_fns, known_methods, out_edges);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_runtime_calls_block(b, known_fns, known_methods, out_edges);
-        }
-        ExprKind::Lambda { body, .. } => {
-            collect_runtime_calls_expr(body, known_fns, known_methods, out_edges);
-        }
-        ExprKind::Range { start, end } => {
-            collect_runtime_calls_expr(start, known_fns, known_methods, out_edges);
-            collect_runtime_calls_expr(end, known_fns, known_methods, out_edges);
-        }
-        _ => {}
-    }
-}
-
-fn collect_callee_targets(
-    callee: &Expr,
-    known_fns: &BTreeSet<String>,
-    known_methods: &BTreeSet<String>,
-    out_edges: &mut BTreeSet<String>,
-) {
-    match &callee.kind {
-        ExprKind::Ident(name) => {
-            out_edges.insert(name.clone());
-            if let Some(short) = name.rsplit('.').next() {
-                if short != name {
-                    out_edges.insert(short.to_string());
-                }
-            }
-        }
-        ExprKind::GenericInst { expr: inner, .. } => {
-            collect_callee_targets(inner, known_fns, known_methods, out_edges);
-        }
-        ExprKind::Field { target, field } => {
-            if let ExprKind::Ident(t) = &target.kind {
-                out_edges.insert(format!("{}::{}", t, field));
-                out_edges.insert(format!("{}.{}", t, field));
-            } else if let ExprKind::GenericInst { expr: inner, .. } = &target.kind {
-                if let ExprKind::Ident(t) = &inner.kind {
-                    out_edges.insert(format!("{}::{}", t, field));
-                }
-            }
-            if known_methods.contains(field) || known_fns.contains(field) {
-                out_edges.insert(field.clone());
-            }
-            collect_runtime_calls_expr(target, known_fns, known_methods, out_edges);
-        }
-        _ => {
-            collect_runtime_calls_expr(callee, known_fns, known_methods, out_edges);
-        }
-    }
+    taut_syntax::AstVisitor::visit_expr(
+        &mut RuntimeCallCollector {
+            known_fns,
+            known_methods,
+            out_edges,
+        },
+        expr,
+    );
 }
 
 fn collect_runtime_calls_block(
@@ -675,49 +644,14 @@ fn collect_runtime_calls_block(
     known_methods: &BTreeSet<String>,
     out_edges: &mut BTreeSet<String>,
 ) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Let { value, .. } => {
-                collect_runtime_calls_expr(value, known_fns, known_methods, out_edges);
-            }
-            Stmt::LetTuple { value, .. } | Stmt::LetRecord { value, .. } => {
-                collect_runtime_calls_expr(value, known_fns, known_methods, out_edges);
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_runtime_calls_expr(target, known_fns, known_methods, out_edges);
-                collect_runtime_calls_expr(value, known_fns, known_methods, out_edges);
-            }
-            Stmt::Expr { expr, .. } => {
-                collect_runtime_calls_expr(expr, known_fns, known_methods, out_edges);
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                collect_runtime_calls_expr(v, known_fns, known_methods, out_edges);
-            }
-            Stmt::Break { value: Some(v), .. } => {
-                collect_runtime_calls_expr(v, known_fns, known_methods, out_edges);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_runtime_calls_expr(cond, known_fns, known_methods, out_edges);
-                collect_runtime_calls_block(body, known_fns, known_methods, out_edges);
-            }
-            Stmt::For { iter, step, body, .. } => {
-                collect_runtime_calls_expr(iter, known_fns, known_methods, out_edges);
-                if let Some(st) = step {
-                    collect_runtime_calls_expr(st, known_fns, known_methods, out_edges);
-                }
-                collect_runtime_calls_block(body, known_fns, known_methods, out_edges);
-            }
-            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                collect_runtime_calls_block(body, known_fns, known_methods, out_edges);
-            }
-            // Deliberately ignore `Stmt::Ghost` and `Stmt::Assert` — ghost/spec-only references
-            // are NOT runtime call sites and must never satisfy `@verify.pin` reachability!
-            Stmt::Ghost { .. } | Stmt::Assert { .. } | Stmt::Return { value: None, .. } | Stmt::Break { value: None, .. } | Stmt::Continue { .. } => {}
-        }
-    }
-    if let Some(tail) = &block.tail {
-        collect_runtime_calls_expr(tail, known_fns, known_methods, out_edges);
-    }
+    taut_syntax::AstVisitor::visit_block(
+        &mut RuntimeCallCollector {
+            known_fns,
+            known_methods,
+            out_edges,
+        },
+        block,
+    );
 }
 
 fn is_std_file(program: &Program, fid: u32) -> bool {

@@ -18,6 +18,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use taut_prove::ObligationClassCounts;
 use taut_syntax::ast::*;
+use taut_syntax::{AstVisitor, walk_expr, walk_stmt, walk_type_expr};
 
 pub const RECEIPT_SCHEMA_VERSION: u32 = 1;
 pub const RECEIPT_FORMAT: &str = "taut-receipt-v1";
@@ -252,315 +253,92 @@ fn display_file(prog: &Program, file_id: u32) -> String {
         .unwrap_or_else(|| "<memory>".into())
 }
 
-fn collect_type_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
-    match ty {
-        TypeExpr::Named { name, args, .. } => {
-            out.insert(name.clone());
-            for a in args {
-                collect_type_refs(a, out);
-            }
-        }
-        TypeExpr::Dyn { interface, args, .. } => {
-            out.insert(interface.clone());
-            for a in args {
-                collect_type_refs(a, out);
-            }
-        }
-        TypeExpr::Tuple(ts, _) => {
-            for t in ts {
-                collect_type_refs(t, out);
-            }
-        }
-        TypeExpr::Fn { params, ret, contract, .. } => {
-            for p in params {
-                collect_type_refs(p, out);
-            }
-            if let Some(r) = ret {
-                collect_type_refs(r, out);
-            }
-            if let Some(c) = contract {
-                for req in &c.requires {
-                    collect_expr_refs(req, out);
-                }
-                for ens in &c.ensures {
-                    collect_expr_refs(ens, out);
-                }
-            }
-        }
-        TypeExpr::Array { elem, .. } => collect_type_refs(elem, out),
-    }
-}
+struct SymbolRefCollector<'a>(&'a mut BTreeSet<String>);
 
-fn collect_expr_refs(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Ident(s) => {
-            out.insert(s.clone());
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => {
-            collect_expr_refs(left, out);
-            collect_expr_refs(right, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => collect_expr_refs(e, out),
-        ExprKind::Cast { expr: e, ty, .. } | ExprKind::TryCast { expr: e, ty, .. } => {
-            collect_expr_refs(e, out);
-            collect_type_refs(ty, out);
-        }
-        ExprKind::MatchPred { scrutinee: e, .. } => collect_expr_refs(e, out),
-        ExprKind::GenericInst { expr: e, type_args } => {
-            collect_expr_refs(e, out);
-            for t in type_args {
-                collect_type_refs(t, out);
-            }
-        }
-        ExprKind::Field { target, field } => {
-            collect_expr_refs(target, out);
-            if let ExprKind::Ident(root) = &target.kind {
-                out.insert(format!("{}.{}", root, field));
-                out.insert(format!("{}::{}", root, field));
-            }
-        }
-        ExprKind::Call { callee, args } => {
-            collect_expr_refs(callee, out);
-            for a in args {
-                collect_expr_refs(&a.value, out);
-            }
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                collect_expr_refs(e, out);
-            }
-        }
-        ExprKind::RecordLit { name, fields, .. } => {
-            out.insert(name.clone());
-            for (_, v) in fields {
-                collect_expr_refs(v, out);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_expr_refs(base, out);
-            for (_, v) in fields {
-                collect_expr_refs(v, out);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_expr_refs(cond, out);
-            collect_block_refs(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_expr_refs(eb, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_expr_refs(scrutinee, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_expr_refs(g, out);
-                }
-                collect_expr_refs(&arm.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_block_refs(b, out);
-        }
-        ExprKind::Lambda {
-            params,
-            ret_ty,
-            body,
-        } => {
-            for p in params {
-                if let Some(t) = &p.ty {
-                    collect_type_refs(t, out);
-                }
-            }
-            if let Some(rt) = ret_ty {
-                collect_type_refs(rt, out);
-            }
-            collect_expr_refs(body, out);
-        }
-        ExprKind::Quantifier {
-            var_ty,
-            triggers,
-            lo,
-            hi,
-            body,
-            ..
-        } => {
-            if let Some(vt) = var_ty {
-                collect_type_refs(vt, out);
-            }
-            for tr in triggers {
-                collect_expr_refs(tr, out);
-            }
-            collect_expr_refs(lo, out);
-            collect_expr_refs(hi, out);
-            collect_expr_refs(body, out);
-        }
-        _ => {}
-    }
-}
+impl<'ast> AstVisitor<'ast> for SymbolRefCollector<'_> {
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
 
-fn collect_block_refs(blk: &Block, out: &mut BTreeSet<String>) {
-    for stmt in &blk.stmts {
-        match stmt {
-            Stmt::Let { ty, value, .. } => {
-                if let Some(t) = ty {
-                    collect_type_refs(t, out);
-                }
-                collect_expr_refs(value, out);
+    fn visit_type_expr(&mut self, ty: &'ast TypeExpr) {
+        match ty {
+            TypeExpr::Named { name, .. } => {
+                self.0.insert(name.clone());
             }
-            Stmt::LetTuple { value, .. } => collect_expr_refs(value, out),
-            Stmt::LetRecord { ty, value, .. } => {
-                collect_type_refs(ty, out);
-                collect_expr_refs(value, out);
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_expr_refs(target, out);
-                collect_expr_refs(value, out);
-            }
-            Stmt::Expr { expr, .. } => collect_expr_refs(expr, out),
-            Stmt::Return { value: Some(v), .. } => collect_expr_refs(v, out),
-            Stmt::Break { value: Some(v), .. } => collect_expr_refs(v, out),
-            Stmt::Assert { cond, proof, .. } => {
-                collect_expr_refs(cond, out);
-                if let Some(pb) = proof {
-                    collect_block_refs(pb, out);
-                }
-            }
-            Stmt::While {
-                cond,
-                invariants,
-                decreases,
-                body,
-                ..
-            } => {
-                collect_expr_refs(cond, out);
-                for inv in invariants {
-                    collect_expr_refs(inv, out);
-                }
-                if let Some(d) = decreases {
-                    collect_expr_refs(d, out);
-                }
-                collect_block_refs(body, out);
-            }
-            Stmt::For {
-                iter,
-                step,
-                invariants,
-                body,
-                ..
-            } => {
-                collect_expr_refs(iter, out);
-                if let Some(st) = step {
-                    collect_expr_refs(st, out);
-                }
-                for inv in invariants {
-                    collect_expr_refs(inv, out);
-                }
-                collect_block_refs(body, out);
-            }
-            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                collect_block_refs(body, out);
+            TypeExpr::Dyn { interface, .. } => {
+                self.0.insert(interface.clone());
             }
             _ => {}
         }
+        walk_type_expr(self, ty);
     }
-    if let Some(t) = &blk.tail {
-        collect_expr_refs(t, out);
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Ident(s) => {
+                self.0.insert(s.clone());
+            }
+            ExprKind::Field { target, field } => {
+                if let ExprKind::Ident(root) = &target.kind {
+                    self.0.insert(format!("{}.{}", root, field));
+                    self.0.insert(format!("{}::{}", root, field));
+                }
+            }
+            ExprKind::RecordLit { name, .. } => {
+                self.0.insert(name.clone());
+            }
+            _ => {}
+        }
+        walk_expr(self, expr);
     }
+}
+
+fn collect_type_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
+    SymbolRefCollector(out).visit_type_expr(ty);
+}
+
+fn collect_expr_refs(expr: &Expr, out: &mut BTreeSet<String>) {
+    SymbolRefCollector(out).visit_expr(expr);
+}
+
+fn collect_block_refs(blk: &Block, out: &mut BTreeSet<String>) {
+    SymbolRefCollector(out).visit_block(blk);
 }
 
 fn block_has_unsafe(blk: &Block) -> bool {
-    for stmt in &blk.stmts {
-        let hit = match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => expr_has_unsafe(value),
-            Stmt::Assign { target, value, .. } => expr_has_unsafe(target) || expr_has_unsafe(value),
-            Stmt::Expr { expr, .. } => expr_has_unsafe(expr),
-            Stmt::Return { value: Some(v), .. } => expr_has_unsafe(v),
-            Stmt::Break { value: Some(v), .. } => expr_has_unsafe(v),
-            Stmt::Assert { cond, proof, .. } => {
-                expr_has_unsafe(cond) || proof.as_ref().is_some_and(block_has_unsafe)
+    struct UnsafeFinder(bool);
+    impl<'ast> AstVisitor<'ast> for UnsafeFinder {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if self.0 {
+                return;
             }
-            Stmt::While { cond, body, .. } => expr_has_unsafe(cond) || block_has_unsafe(body),
-            Stmt::For { iter, body, .. } => expr_has_unsafe(iter) || block_has_unsafe(body),
-            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                block_has_unsafe(body)
+            match stmt {
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
+                }
+                Stmt::For { iter, body, .. } => {
+                    self.visit_expr(iter);
+                    self.visit_block(body);
+                }
+                Stmt::Ghost { .. } | Stmt::Continue { .. } => {}
+                _ => walk_stmt(self, stmt),
             }
-            _ => false,
-        };
-        if hit {
-            return true;
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            if matches!(expr.kind, ExprKind::Unsafe(_)) {
+                self.0 = true;
+                return;
+            }
+            walk_expr(self, expr);
         }
     }
-    blk.tail.as_deref().is_some_and(expr_has_unsafe)
-}
-
-fn expr_has_unsafe(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Unsafe(_) => true,
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => expr_has_unsafe(left) || expr_has_unsafe(right),
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::ArrayRepeat { value: e, .. } => expr_has_unsafe(e),
-        ExprKind::Call { callee, args } => {
-            expr_has_unsafe(callee) || args.iter().any(|a| expr_has_unsafe(&a.value))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_has_unsafe),
-        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_has_unsafe(v)),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_has_unsafe(base) || fields.iter().any(|(_, v)| expr_has_unsafe(v))
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_has_unsafe(cond)
-                || block_has_unsafe(then_block)
-                || else_branch.as_deref().is_some_and(expr_has_unsafe)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_has_unsafe(scrutinee)
-                || arms
-                    .iter()
-                    .any(|a| a.guard.as_ref().is_some_and(expr_has_unsafe) || expr_has_unsafe(&a.body))
-        }
-        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_has_unsafe(b),
-        ExprKind::Lambda { body, .. } => expr_has_unsafe(body),
-        _ => false,
-    }
+    let mut v = UnsafeFinder(false);
+    v.visit_block(blk);
+    v.0
 }
 
 fn collect_fn_spec_seed_refs(f: &FnDecl, out: &mut BTreeSet<String>) {

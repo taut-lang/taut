@@ -72,6 +72,7 @@ pub(crate) use modifies::{ParamModifies, compute_program_fn_modifies};
 
 use helpers::*;
 use helpers_idents::*;
+use helpers_idents::{collect_all_idents_block, collect_all_idents_expr};
 use helpers_loops_analysis::*;
 use subst::*;
 

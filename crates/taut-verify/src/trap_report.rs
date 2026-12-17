@@ -375,8 +375,8 @@ struct FnTrapVisitor<'a, 'b> {
     in_wrapping: bool,
 }
 
-impl AstVisitor for FnTrapVisitor<'_, '_> {
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+impl<'ast> AstVisitor<'ast> for FnTrapVisitor<'_, '_> {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
             Stmt::Assign {
                 id,
@@ -499,7 +499,7 @@ impl AstVisitor for FnTrapVisitor<'_, '_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         if let Some(gc) = self.ctx.hir.generic_calls.get(&expr.id) {
             let sub_args: Vec<TypeExpr> = gc
                 .type_args

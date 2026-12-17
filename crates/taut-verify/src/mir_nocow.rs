@@ -485,122 +485,56 @@ fn no_cow_root_ident(expr: &Expr) -> Option<&str> {
     }
 }
 
+struct IdentReadsCollector<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> AstVisitor<'ast> for IdentReadsCollector<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
+            Stmt::Assign { target, value, .. } => {
+                if !matches!(target.kind, ExprKind::Ident(_)) {
+                    self.visit_expr(target);
+                }
+                self.visit_expr(value);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, step, body, .. } => {
+                self.visit_expr(iter);
+                if let Some(st) = step {
+                    self.visit_expr(st);
+                }
+                self.visit_block(body);
+            }
+            Stmt::Assert { .. } | Stmt::Ghost { .. } => {}
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Ident(s) => {
+                self.0.insert(s.clone());
+            }
+            ExprKind::Comptime(_) | ExprKind::Quantifier { .. } => {}
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
 fn collect_ident_reads_block(blk: &Block, out: &mut BTreeSet<String>) {
-    for s in &blk.stmts {
-        collect_ident_reads_stmt(s, out);
-    }
-    if let Some(t) = &blk.tail {
-        collect_ident_reads_expr(t, out);
-    }
+    IdentReadsCollector(out).visit_block(blk);
 }
 
 fn collect_ident_reads_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
-    match stmt {
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. }
-        | Stmt::Expr { expr: value, .. } => collect_ident_reads_expr(value, out),
-        Stmt::Assign { target, value, .. } => {
-            if !matches!(target.kind, ExprKind::Ident(_)) {
-                collect_ident_reads_expr(target, out);
-            }
-            collect_ident_reads_expr(value, out);
-        }
-        Stmt::Return { value: Some(v), .. } => collect_ident_reads_expr(v, out),
-        Stmt::Break { value: Some(v), .. } => collect_ident_reads_expr(v, out),
-        Stmt::While { cond, body, .. } => {
-            collect_ident_reads_expr(cond, out);
-            collect_ident_reads_block(body, out);
-        }
-        Stmt::For { iter, step, body, .. } => {
-            collect_ident_reads_expr(iter, out);
-            if let Some(st) = step {
-                collect_ident_reads_expr(st, out);
-            }
-            collect_ident_reads_block(body, out);
-        }
-        Stmt::Phase { body, .. }
-        | Stmt::Defer { body, .. } => collect_ident_reads_block(body, out),
-        Stmt::Assert { .. }
-        | Stmt::Ghost { .. }
-        | Stmt::Return { value: None, .. }
-        | Stmt::Break { value: None, .. }
-        | Stmt::Continue { .. } => {}
-    }
+    IdentReadsCollector(out).visit_stmt(stmt);
 }
 
 fn collect_ident_reads_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Ident(s) => {
-            out.insert(s.clone());
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => {
-            collect_ident_reads_expr(left, out);
-            collect_ident_reads_expr(right, out);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner) => collect_ident_reads_expr(inner, out),
-        ExprKind::Call { callee, args } => {
-            collect_ident_reads_expr(callee, out);
-            for a in args {
-                collect_ident_reads_expr(&a.value, out);
-            }
-        }
-        ExprKind::Lambda { body, .. } => collect_ident_reads_expr(body, out),
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_ident_reads_expr(v, out);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_ident_reads_expr(base, out);
-            for (_, v) in fields {
-                collect_ident_reads_expr(v, out);
-            }
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                collect_ident_reads_expr(e, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => collect_ident_reads_block(b, out),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_ident_reads_expr(cond, out);
-            collect_ident_reads_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_ident_reads_expr(eb, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_ident_reads_expr(scrutinee, out);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    collect_ident_reads_expr(g, out);
-                }
-                collect_ident_reads_expr(&a.body, out);
-            }
-        }
-        _ => {}
-    }
+    IdentReadsCollector(out).visit_expr(expr);
 }
 

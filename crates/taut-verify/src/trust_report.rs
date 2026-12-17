@@ -97,101 +97,55 @@ fn is_in_scope(prog: &Program, file_id: u32, opts: &TrustReportOptions) -> bool 
     true
 }
 
-fn count_unwrap_expr(e: &Expr) -> usize {
-    match &e.kind {
-        ExprKind::Call { callee, args } => {
-            let mut n = match &callee.kind {
-                ExprKind::Field { target, field } => {
-                    let hit = usize::from(matches!(field.as_str(), "unwrap" | "expect"));
-                    hit + count_unwrap_expr(target)
-                }
-                ExprKind::Ident(name) => usize::from(matches!(name.as_str(), "unwrap" | "expect")),
-                _ => count_unwrap_expr(callee),
-            };
-            for a in args {
-                n += count_unwrap_expr(&a.value);
-            }
-            n
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        } => count_unwrap_expr(left) + count_unwrap_expr(right),
-        ExprKind::Unary { expr: i, .. }
-        | ExprKind::Try(i)
-        | ExprKind::Await(i)
-        | ExprKind::Cast { expr: i, .. }
-        | ExprKind::TryCast { expr: i, .. }
-        | ExprKind::Field { target: i, .. }
-        | ExprKind::TupleIndex { target: i, .. }
-        | ExprKind::GenericInst { expr: i, .. }
-        | ExprKind::Old(i) => count_unwrap_expr(i),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            count_unwrap_expr(cond)
-                + count_unwrap_block(then_block)
-                + else_branch.as_deref().map_or(0, count_unwrap_expr)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            let mut n = count_unwrap_expr(scrutinee);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    n += count_unwrap_expr(g);
-                }
-                n += count_unwrap_expr(&a.body);
-            }
-            n
-        }
-        ExprKind::Block(b)
-        | ExprKind::Unsafe(b)
-        | ExprKind::Wrapping(b)
-        | ExprKind::Comptime(b) => count_unwrap_block(b),
-        ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().map(count_unwrap_expr).sum(),
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().map(|(_, v)| count_unwrap_expr(v)).sum()
-        }
-        ExprKind::Lambda { body, .. } => count_unwrap_expr(body),
-        _ => 0,
-    }
-}
-
 fn count_unwrap_block(b: &Block) -> usize {
-    let mut n = 0usize;
-    for s in &b.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => n += count_unwrap_expr(value),
-            Stmt::Assign { target, value, .. } => {
-                n += count_unwrap_expr(target) + count_unwrap_expr(value);
+    struct UnwrapCounter(usize);
+    impl<'ast> taut_syntax::AstVisitor<'ast> for UnwrapCounter {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            match stmt {
+                Stmt::Assert { .. } | Stmt::Ghost { .. } => {}
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
+                }
+                Stmt::For { iter, step, body, .. } => {
+                    self.visit_expr(iter);
+                    if let Some(st) = step {
+                        self.visit_expr(st);
+                    }
+                    self.visit_block(body);
+                }
+                _ => taut_syntax::walk_stmt(self, stmt),
             }
-            Stmt::Return { value: Some(v), .. } | Stmt::Expr { expr: v, .. } => {
-                n += count_unwrap_expr(v);
+        }
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if let ExprKind::Call { callee, args } = &e.kind {
+                match &callee.kind {
+                    ExprKind::Field { target, field } => {
+                        if matches!(field.as_str(), "unwrap" | "expect") {
+                            self.0 += 1;
+                        }
+                        self.visit_expr(target);
+                    }
+                    ExprKind::Ident(name) => {
+                        if matches!(name.as_str(), "unwrap" | "expect") {
+                            self.0 += 1;
+                        }
+                    }
+                    _ => self.visit_expr(callee),
+                }
+                for a in args {
+                    self.visit_expr(&a.value);
+                }
+                return;
             }
-            Stmt::While { cond, body, .. } => {
-                n += count_unwrap_expr(cond) + count_unwrap_block(body);
-            }
-            Stmt::For { iter, body, .. } => {
-                n += count_unwrap_expr(iter) + count_unwrap_block(body);
-            }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                n += count_unwrap_block(body);
-            }
-            _ => {}
+            taut_syntax::walk_expr(self, e);
         }
     }
-    if let Some(t) = &b.tail {
-        n += count_unwrap_expr(t);
-    }
-    n
+    let mut counter = UnwrapCounter(0);
+    taut_syntax::AstVisitor::visit_block(&mut counter, b);
+    counter.0
 }
 
 fn fn_has_attr(attrs: &[Attr], target: &str) -> bool {

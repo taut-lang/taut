@@ -10,11 +10,13 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 use taut_syntax::ast_helpers::{
-    IntRangeBounds, attr_int, attr_str_list, attr_str_or_ident, default_expr_to_sql,
-    extract_int_bounds_for_var, make_derive_eq_attr, rewrite_versioned_block,
-    rewrite_versioned_expr, rewrite_versioned_ty, synthesize_lens_law_theorems,
+    IntRangeBounds, attr_int, attr_str_list, attr_str_or_ident, extract_int_bounds_for_var,
 };
 use taut_syntax::*;
+use taut_verify::evolve_lens::{
+    default_expr_to_sql, make_derive_eq_attr, rewrite_versioned_block, rewrite_versioned_expr,
+    rewrite_versioned_ty, synthesize_lens_law_theorems,
+};
 
 fn is_user_file(prog: &Program, file_id: u32) -> bool {
     if file_id == 0 {

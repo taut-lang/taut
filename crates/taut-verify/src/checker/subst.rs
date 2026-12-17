@@ -38,244 +38,41 @@ pub(crate) fn subst_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>)
     taut_syntax::subst_type_expr(ty, subst)
 }
 
+struct SelfSubstituter<'a>(&'a BTreeMap<String, TypeExpr>);
+
+impl AstMutVisitor for SelfSubstituter<'_> {
+    fn visit_type_expr_mut(&mut self, ty: &mut TypeExpr) {
+        *ty = subst_type_expr(ty, self.0);
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match &mut expr.kind {
+            ExprKind::Ident(s) => {
+                if let Some(rep) = self.0.get(s.as_str()) {
+                    *s = type_head_name(rep);
+                }
+            }
+            ExprKind::RecordLit { name, .. } | ExprKind::RecordUpdate { name, .. } => {
+                if let Some(rep) = self.0.get(name.as_str()) {
+                    *name = type_head_name(rep);
+                }
+            }
+            _ => {}
+        }
+        walk_expr_mut(self, expr);
+    }
+}
+
 pub(super) fn subst_expr_self(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
-    let sp = expr.span;
-    let kind = match &expr.kind {
-        ExprKind::Ident(s) => {
-            if let Some(rep) = subst.get(s) {
-                ExprKind::Ident(type_head_name(rep))
-            } else {
-                ExprKind::Ident(s.clone())
-            }
-        }
-        ExprKind::RecordLit { name, version, fields } => {
-            let new_name = subst
-                .get(name)
-                .map(type_head_name)
-                .unwrap_or_else(|| name.clone());
-            ExprKind::RecordLit {
-                name: new_name,
-                version: version.clone(),
-                fields: fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), subst_expr_self(v, subst)))
-                    .collect(),
-            }
-        }
-        ExprKind::RecordUpdate { name, base, fields, version } => {
-            let new_name = subst
-                .get(name)
-                .map(type_head_name)
-                .unwrap_or_else(|| name.clone());
-            ExprKind::RecordUpdate {
-                name: new_name,
-                base: Box::new(subst_expr_self(base, subst)),
-                fields: fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), subst_expr_self(v, subst)))
-                    .collect(),
-                version: version.clone(),
-            }
-        }
-        ExprKind::Field { target, field } => ExprKind::Field {
-            target: Box::new(subst_expr_self(target, subst)),
-            field: field.clone(),
-        },
-        ExprKind::GenericInst { expr: inner, type_args } => ExprKind::GenericInst {
-            expr: Box::new(subst_expr_self(inner, subst)),
-            type_args: type_args.iter().map(|t| subst_type_expr(t, subst)).collect(),
-        },
-        ExprKind::Call { callee, args } => ExprKind::Call {
-            callee: Box::new(subst_expr_self(callee, subst)),
-            args: args
-                .iter()
-                .map(|a| CallArg {
-                    name: a.name.clone(),
-                    value: subst_expr_self(&a.value, subst),
-                })
-                .collect(),
-        },
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(subst_expr_self(left, subst)),
-            right: Box::new(subst_expr_self(right, subst)),
-        },
-        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
-            op: *op,
-            expr: Box::new(subst_expr_self(inner, subst)),
-        },
-        ExprKind::Index { target, index } => ExprKind::Index {
-            target: Box::new(subst_expr_self(target, subst)),
-            index: Box::new(subst_expr_self(index, subst)),
-        },
-        ExprKind::Tuple(es) => ExprKind::Tuple(es.iter().map(|e| subst_expr_self(e, subst)).collect()),
-        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
-            target: Box::new(subst_expr_self(target, subst)),
-            index: *index,
-        },
-        ExprKind::List(es) => ExprKind::List(es.iter().map(|e| subst_expr_self(e, subst)).collect()),
-        ExprKind::ArrayRepeat { value, len } => ExprKind::ArrayRepeat {
-            value: Box::new(subst_expr_self(value, subst)),
-            len: *len,
-        },
-        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
-            expr: Box::new(subst_expr_self(inner, subst)),
-            ty: subst_type_expr(ty, subst),
-            mode: *mode,
-        },
-        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
-            expr: Box::new(subst_expr_self(inner, subst)),
-            ty: subst_type_expr(ty, subst),
-        },
-        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
-            scrutinee: Box::new(subst_expr_self(scrutinee, subst)),
-            patterns: patterns.clone(),
-        },
-        ExprKind::Try(inner) => ExprKind::Try(Box::new(subst_expr_self(inner, subst))),
-        ExprKind::Range { start, end } => ExprKind::Range {
-            start: Box::new(subst_expr_self(start, subst)),
-            end: Box::new(subst_expr_self(end, subst)),
-        },
-        ExprKind::Lambda { params, ret_ty, body } => ExprKind::Lambda {
-            params: params
-                .iter()
-                .map(|p| LambdaParam {
-                    is_inout: p.is_inout,
-                    name: p.name.clone(),
-                    ty: p.ty.as_ref().map(|t| subst_type_expr(t, subst)),
-                    span: p.span,
-                })
-                .collect(),
-            ret_ty: ret_ty.as_ref().map(|t| subst_type_expr(t, subst)),
-            body: Box::new(subst_expr_self(body, subst)),
-        },
-        ExprKind::If { cond, then_block, else_branch } => ExprKind::If {
-            cond: Box::new(subst_expr_self(cond, subst)),
-            then_block: subst_block_self(then_block, subst),
-            else_branch: else_branch.as_deref().map(|e| Box::new(subst_expr_self(e, subst))),
-        },
-        ExprKind::Match { scrutinee, arms } => ExprKind::Match {
-            scrutinee: Box::new(subst_expr_self(scrutinee, subst)),
-            arms: arms
-                .iter()
-                .map(|a| MatchArm {
-                    patterns: a.patterns.clone(),
-                    guard: a.guard.as_ref().map(|g| subst_expr_self(g, subst)),
-                    body: subst_expr_self(&a.body, subst),
-                    span: a.span,
-                })
-                .collect(),
-        },
-        ExprKind::Block(b) => ExprKind::Block(subst_block_self(b, subst)),
-        ExprKind::Unsafe(b) => ExprKind::Unsafe(subst_block_self(b, subst)),
-        ExprKind::Wrapping(b) => ExprKind::Wrapping(subst_block_self(b, subst)),
-        ExprKind::Await(inner) => ExprKind::Await(Box::new(subst_expr_self(inner, subst))),
-        ExprKind::Old(inner) => ExprKind::Old(Box::new(subst_expr_self(inner, subst))),
-        other => other.clone(),
-    };
-    Expr { kind, span: sp, id: expr.id }
+    let mut out = expr.clone();
+    SelfSubstituter(subst).visit_expr_mut(&mut out);
+    out
 }
 
 pub(super) fn subst_block_self(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
-    let stmts = blk
-        .stmts
-        .iter()
-        .map(|s| match s {
-            Stmt::Let { name, ty, value, is_mut, span } => Stmt::Let {
-                name: name.clone(),
-                ty: ty.as_ref().map(|t| subst_type_expr(t, subst)),
-                value: subst_expr_self(value, subst),
-                is_mut: *is_mut,
-                span: *span,
-            },
-            Stmt::LetTuple { names, ty, value, is_mut, span } => Stmt::LetTuple {
-                names: names.clone(),
-                ty: ty.as_ref().map(|t| subst_type_expr(t, subst)),
-                value: subst_expr_self(value, subst),
-                is_mut: *is_mut,
-                span: *span,
-            },
-            Stmt::LetRecord { ty, fields, has_rest, value, is_mut, span } => Stmt::LetRecord {
-                ty: subst_type_expr(ty, subst),
-                fields: fields.clone(),
-                has_rest: *has_rest,
-                value: subst_expr_self(value, subst),
-                is_mut: *is_mut,
-                span: *span,
-            },
-            Stmt::Assign { id, target, op, value, span } => Stmt::Assign {
-                id: *id,
-                target: subst_expr_self(target, subst),
-                op: *op,
-                value: subst_expr_self(value, subst),
-                span: *span,
-            },
-            Stmt::Return { value, span } => Stmt::Return {
-                value: value.as_ref().map(|e| subst_expr_self(e, subst)),
-                span: *span,
-            },
-            Stmt::Assert { cond, proof, span } => Stmt::Assert {
-                cond: subst_expr_self(cond, subst),
-                proof: proof.as_ref().map(|b| subst_block_self(b, subst)),
-                span: *span,
-            },
-            Stmt::Phase { target, body, span } => Stmt::Phase {
-                target: target.clone(),
-                body: subst_block_self(body, subst),
-                span: *span,
-            },
-            Stmt::While { label, cond, invariants, decreases, body, span } => Stmt::While {
-                label: label.clone(),
-                cond: subst_expr_self(cond, subst),
-                invariants: invariants.iter().map(|e| subst_expr_self(e, subst)).collect(),
-                decreases: decreases
-                    .as_deref()
-                    .map(|e| Box::new(subst_expr_self(e, subst))),
-                body: subst_block_self(body, subst),
-                span: *span,
-            },
-            Stmt::For { label, binding, iter, step, invariants, decreases, body, span } => Stmt::For {
-                label: label.clone(),
-                binding: binding.clone(),
-                iter: subst_expr_self(iter, subst),
-                step: step.as_deref().map(|e| Box::new(subst_expr_self(e, subst))),
-                invariants: invariants.iter().map(|e| subst_expr_self(e, subst)).collect(),
-                decreases: decreases
-                    .as_deref()
-                    .map(|e| Box::new(subst_expr_self(e, subst))),
-                body: subst_block_self(body, subst),
-                span: *span,
-            },
-            Stmt::Break { label, value, span } => Stmt::Break {
-                label: label.clone(),
-                value: value.as_deref().map(|e| Box::new(subst_expr_self(e, subst))),
-                span: *span,
-            },
-            Stmt::Continue { label, span } => Stmt::Continue {
-                label: label.clone(),
-                span: *span,
-            },
-            Stmt::Defer { body, span } => Stmt::Defer {
-                body: subst_block_self(body, subst),
-                span: *span,
-            },
-            Stmt::Ghost { body, proof_steps, span } => Stmt::Ghost {
-                body: subst_block_self(body, subst),
-                proof_steps: proof_steps.clone(),
-                span: *span,
-            },
-            Stmt::Expr { expr, is_discard, span } => Stmt::Expr {
-                expr: subst_expr_self(expr, subst),
-                is_discard: *is_discard,
-                span: *span,
-            },
-        })
-        .collect();
-    Block {
-        stmts,
-        tail: blk.tail.as_deref().map(|t| Box::new(subst_expr_self(t, subst))),
-        span: blk.span,
-    }
+    let mut out = blk.clone();
+    SelfSubstituter(subst).visit_block_mut(&mut out);
+    out
 }
 
 pub(super) fn subst_fn_with_assoc(

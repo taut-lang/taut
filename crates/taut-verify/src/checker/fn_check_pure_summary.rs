@@ -98,98 +98,21 @@ pub(super) fn builtin_required_io_cap(name: &str) -> Option<&'static str> {
 // E1: Interprocedural Pure Function Summary Inference (Zero-Syntax)
 // =========================================================================
 
-fn collect_direct_callees_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(n) = &callee.kind {
-                out.insert(n.clone());
-            }
-            collect_direct_callees_expr(callee, out);
-            for a in args {
-                collect_direct_callees_expr(&a.value, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            collect_direct_callees_expr(left, out);
-            collect_direct_callees_expr(right, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => collect_direct_callees_expr(e, out),
-        ExprKind::Index { target, index } => {
-            collect_direct_callees_expr(target, out);
-            collect_direct_callees_expr(index, out);
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_direct_callees_expr(cond, out);
-            collect_direct_callees_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_direct_callees_expr(eb, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_direct_callees_expr(scrutinee, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_direct_callees_expr(g, out);
-                }
-                collect_direct_callees_expr(&arm.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_direct_callees_block(b, out);
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                collect_direct_callees_expr(e, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_direct_callees_expr(v, out);
-            }
-        }
-        _ => {}
-    }
-}
-
 fn collect_direct_callees_block(b: &Block, out: &mut BTreeSet<String>) {
-    for s in &b.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                collect_direct_callees_expr(value, out)
+    struct DirectCalleeCollector<'a>(&'a mut BTreeSet<String>);
+    impl<'ast> AstVisitor<'ast> for DirectCalleeCollector<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if let ExprKind::Call { callee, .. } = &e.kind
+                && let ExprKind::Ident(n) = &callee.kind
+            {
+                self.0.insert(n.clone());
             }
-            Stmt::Assign { target, value, .. } => {
-                collect_direct_callees_expr(target, out);
-                collect_direct_callees_expr(value, out);
-            }
-            Stmt::Return { value: Some(v), .. } | Stmt::Expr { expr: v, .. } => {
-                collect_direct_callees_expr(v, out)
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_direct_callees_expr(cond, out);
-                collect_direct_callees_block(body, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_direct_callees_expr(iter, out);
-                collect_direct_callees_block(body, out);
-            }
-            _ => {}
+            walk_expr(self, e);
         }
     }
-    if let Some(t) = &b.tail {
-        collect_direct_callees_expr(t, out);
-    }
+    DirectCalleeCollector(out).visit_block(b);
 }
 
 /// Partitions Phase-1 unannotated `pure fn` items into bottom-up acyclic topological waves
@@ -288,93 +211,46 @@ pub(super) fn group_phase1_pure_fns_into_waves<'a>(
     (waves, cyclic_seq)
 }
 
-fn block_has_escaping_control_flow(blk: &Block) -> bool {
-    for s in &blk.stmts {
-        let escapes = match s {
-            Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Expr { expr: value, .. } => expr_has_escaping_control_flow(value),
-            Stmt::Assign { target, value, .. } => {
-                expr_has_escaping_control_flow(target) || expr_has_escaping_control_flow(value)
-            }
-            Stmt::While { cond, body, .. } => {
-                expr_has_escaping_control_flow(cond) || block_has_escaping_control_flow(body)
-            }
-            Stmt::For { iter, body, .. } => {
-                expr_has_escaping_control_flow(iter) || block_has_escaping_control_flow(body)
-            }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                block_has_escaping_control_flow(body)
-            }
-            _ => false,
-        };
-        if escapes {
-            return true;
-        }
-    }
-    blk.tail
-        .as_deref()
-        .is_some_and(expr_has_escaping_control_flow)
-}
-
 fn expr_has_escaping_control_flow(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Try(_) => true,
-        ExprKind::Block(b)
-        | ExprKind::Unsafe(b)
-        | ExprKind::Wrapping(b)
-        | ExprKind::Comptime(b) => block_has_escaping_control_flow(b),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_has_escaping_control_flow(cond)
-                || block_has_escaping_control_flow(then_block)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(expr_has_escaping_control_flow)
+    struct EscapingControlFlowFinder(bool);
+    impl<'ast> AstVisitor<'ast> for EscapingControlFlowFinder {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_stmt(&mut self, s: &'ast Stmt) {
+            if self.0 {
+                return;
+            }
+            match s {
+                Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => self.0 = true,
+                Stmt::Assert { .. } | Stmt::Ghost { .. } => {}
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
+                }
+                Stmt::For { iter, step, body, .. } => {
+                    self.visit_expr(iter);
+                    if let Some(st) = step {
+                        self.visit_expr(st);
+                    }
+                    self.visit_block(body);
+                }
+                _ => walk_stmt(self, s),
+            }
         }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_has_escaping_control_flow(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard
-                        .as_ref()
-                        .is_some_and(expr_has_escaping_control_flow)
-                        || expr_has_escaping_control_flow(&a.body)
-                })
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            match &e.kind {
+                ExprKind::Try(_) => self.0 = true,
+                ExprKind::Lambda { .. } => {}
+                _ => walk_expr(self, e),
+            }
         }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        } => expr_has_escaping_control_flow(left) || expr_has_escaping_control_flow(right),
-        ExprKind::Unary { expr: i, .. }
-        | ExprKind::Cast { expr: i, .. }
-        | ExprKind::TryCast { expr: i, .. }
-        | ExprKind::Await(i)
-        | ExprKind::Field { target: i, .. }
-        | ExprKind::TupleIndex { target: i, .. }
-        | ExprKind::GenericInst { expr: i, .. } => expr_has_escaping_control_flow(i),
-        ExprKind::Call { callee, args } => {
-            expr_has_escaping_control_flow(callee)
-                || args.iter().any(|a| expr_has_escaping_control_flow(&a.value))
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            es.iter().any(expr_has_escaping_control_flow)
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().any(|(_, v)| expr_has_escaping_control_flow(v))
-        }
-        ExprKind::Lambda { .. } => false,
-        _ => false,
     }
+    let mut v = EscapingControlFlowFinder(false);
+    v.visit_expr(e);
+    v.0
 }
 
 pub(super) fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
@@ -621,55 +497,26 @@ fn is_pure_param_affine_expr(
 }
 
 fn expr_contains_branch(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::If { .. } | ExprKind::Match { .. } => true,
-        ExprKind::Binary { left, right, .. } => {
-            expr_contains_branch(left) || expr_contains_branch(right)
+    struct BranchFinder(bool);
+    impl<'ast> AstVisitor<'ast> for BranchFinder {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            if matches!(e.kind, ExprKind::If { .. } | ExprKind::Match { .. }) {
+                self.0 = true;
+                return;
+            }
+            if !matches!(e.kind, ExprKind::Lambda { .. }) {
+                walk_expr(self, e);
+            }
         }
-        ExprKind::Unary { expr: i, .. } => expr_contains_branch(i),
-        ExprKind::Block(b) => b.tail.as_deref().is_some_and(expr_contains_branch),
-        _ => false,
     }
-}
-
-fn collect_ident_refs_in_expr(e: &Expr, out: &mut BTreeSet<String>) {
-    match &e.kind {
-        ExprKind::Ident(s) => {
-            out.insert(s.clone());
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_ident_refs_in_expr(left, out);
-            collect_ident_refs_in_expr(right, out);
-        }
-        ExprKind::Unary { expr: i, .. }
-        | ExprKind::Field { target: i, .. }
-        | ExprKind::Cast { expr: i, .. } => collect_ident_refs_in_expr(i, out),
-        ExprKind::Call { callee, args } => {
-            collect_ident_refs_in_expr(callee, out);
-            for a in args {
-                collect_ident_refs_in_expr(&a.value, out);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_ident_refs_in_expr(cond, out);
-            if let Some(t) = &then_block.tail {
-                collect_ident_refs_in_expr(t, out);
-            }
-            if let Some(eb) = else_branch {
-                collect_ident_refs_in_expr(eb, out);
-            }
-        }
-        ExprKind::Block(b) => {
-            if let Some(t) = &b.tail {
-                collect_ident_refs_in_expr(t, out);
-            }
-        }
-        _ => {}
-    }
+    let mut v = BranchFinder(false);
+    v.visit_expr(e);
+    v.0
 }
 
 fn mk_len_call_expr(target: Expr, sp: Span) -> Expr {
@@ -946,7 +793,7 @@ impl CheckerCtx {
                     ));
             if try_relational {
                 let mut referenced = BTreeSet::new();
-                collect_ident_refs_in_expr(ret_expr_canon, &mut referenced);
+                collect_free_idents_expr(ret_expr_canon, &BTreeSet::new(), &mut referenced);
                 let mut candidates: Vec<Expr> = Vec::new();
                 if inferred_lo.is_none_or(|lo| lo < 0) {
                     candidates.push(Expr {
@@ -1301,79 +1148,54 @@ impl CheckerCtx {
 }
 
 pub(super) fn collect_expr_fn_calls_for_induct(e: &Expr, out: &mut Vec<(String, Vec<Expr>)>) {
-    match &e.kind {
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(fname) = &callee.kind {
-                let arg_exprs: Vec<Expr> = args.iter().map(|a| a.value.clone()).collect();
-                out.push((fname.clone(), arg_exprs));
+    struct InductCallCollector<'a>(&'a mut Vec<(String, Vec<Expr>)>);
+    impl<'ast> AstVisitor<'ast> for InductCallCollector<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if let ExprKind::Call { callee, args } = &e.kind
+                && let ExprKind::Ident(fname) = &callee.kind
+            {
+                self.0.push((fname.clone(), args.iter().map(|a| a.value.clone()).collect()));
             }
-            for a in args {
-                collect_expr_fn_calls_for_induct(&a.value, out);
-            }
+            walk_expr(self, e);
         }
-        ExprKind::Binary { left, right, .. } => {
-            collect_expr_fn_calls_for_induct(left, out);
-            collect_expr_fn_calls_for_induct(right, out);
+    }
+    InductCallCollector(out).visit_expr(e);
+}
+
+struct CallToFinder<'a> {
+    target: &'a str,
+    found: bool,
+}
+
+impl<'ast> AstVisitor<'ast> for CallToFinder<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+    fn visit_expr(&mut self, e: &'ast Expr) {
+        if self.found {
+            return;
         }
-        ExprKind::Unary { expr, .. } => collect_expr_fn_calls_for_induct(expr, out),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_expr_fn_calls_for_induct(cond, out);
-            if let Some(t) = &then_block.tail {
-                collect_expr_fn_calls_for_induct(t, out);
-            }
-            if let Some(eb) = else_branch {
-                collect_expr_fn_calls_for_induct(eb, out);
-            }
+        if let ExprKind::Call { callee, .. } = &e.kind
+            && matches!(&callee.kind, ExprKind::Ident(n) if n == self.target)
+        {
+            self.found = true;
+            return;
         }
-        ExprKind::Block(b) => {
-            if let Some(t) = &b.tail {
-                collect_expr_fn_calls_for_induct(t, out);
-            }
-        }
-        ExprKind::Quantifier { body, .. } => collect_expr_fn_calls_for_induct(body, out),
-        _ => {}
+        walk_expr(self, e);
     }
 }
 
 fn expr_contains_call_to(e: &Expr, target: &str) -> bool {
-    match &e.kind {
-        ExprKind::Call { callee, args } => {
-            if matches!(&callee.kind, ExprKind::Ident(n) if n == target) {
-                return true;
-            }
-            args.iter().any(|a| expr_contains_call_to(&a.value, target))
-        }
-        ExprKind::Binary { left, right, .. } => {
-            expr_contains_call_to(left, target) || expr_contains_call_to(right, target)
-        }
-        ExprKind::Unary { expr, .. } => expr_contains_call_to(expr, target),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_contains_call_to(cond, target)
-                || block_contains_call_to(then_block, target)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|eb| expr_contains_call_to(eb, target))
-        }
-        ExprKind::Block(b) => block_contains_call_to(b, target),
-        _ => false,
-    }
+    let mut v = CallToFinder { target, found: false };
+    v.visit_expr(e);
+    v.found
 }
 
 fn block_contains_call_to(b: &Block, target: &str) -> bool {
-    b.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. } => expr_contains_call_to(value, target),
-        Stmt::Return { value: Some(v), .. } => expr_contains_call_to(v, target),
-        Stmt::Expr { expr, .. } => expr_contains_call_to(expr, target),
-        _ => false,
-    }) || b.tail.as_deref().is_some_and(|t| expr_contains_call_to(t, target))
+    let mut v = CallToFinder { target, found: false };
+    v.visit_block(b);
+    v.found
 }
 
 pub(super) fn all_self_calls_strictly_decrease_param(
@@ -1382,54 +1204,75 @@ pub(super) fn all_self_calls_strictly_decrease_param(
     param_idx: usize,
     param_name: &str,
 ) -> bool {
-    match &e.kind {
-        ExprKind::Call { callee, args } => {
-            if matches!(&callee.kind, ExprKind::Ident(n) if n == target) {
-                let Some(arg) = args.get(param_idx) else {
-                    return false;
-                };
-                let strictly_smaller = matches!(
-                    &arg.value.kind,
-                    ExprKind::Binary { op: BinOp::Sub, left, right }
-                        if matches!(&left.kind, ExprKind::Ident(v) if v == param_name)
-                        && matches!(&right.kind, ExprKind::Int(k) if *k >= 1)
-                );
-                if !strictly_smaller {
-                    return false;
-                }
-            }
-            args.iter()
-                .all(|a| all_self_calls_strictly_decrease_param(&a.value, target, param_idx, param_name))
-        }
-        ExprKind::Binary { left, right, .. } => {
-            all_self_calls_strictly_decrease_param(left, target, param_idx, param_name)
-                && all_self_calls_strictly_decrease_param(right, target, param_idx, param_name)
-        }
-        ExprKind::Unary { expr, .. } => {
-            all_self_calls_strictly_decrease_param(expr, target, param_idx, param_name)
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            !expr_contains_call_to(cond, target)
-                && then_block.stmts.is_empty()
-                && then_block.tail.as_deref().is_none_or(|t| {
-                    all_self_calls_strictly_decrease_param(t, target, param_idx, param_name)
-                })
-                && else_branch.as_deref().is_none_or(|eb| {
-                    all_self_calls_strictly_decrease_param(eb, target, param_idx, param_name)
-                })
-        }
-        ExprKind::Block(b) => {
-            b.stmts.is_empty()
-                && b.tail.as_deref().is_none_or(|t| {
-                    all_self_calls_strictly_decrease_param(t, target, param_idx, param_name)
-                })
-        }
-        _ => true,
+    struct DecreaseChecker<'a> {
+        target: &'a str,
+        param_idx: usize,
+        param_name: &'a str,
+        ok: bool,
     }
+    impl<'ast> AstVisitor<'ast> for DecreaseChecker<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_block(&mut self, b: &'ast Block) {
+            if !self.ok {
+                return;
+            }
+            if !b.stmts.is_empty() {
+                self.ok = false;
+                return;
+            }
+            walk_block(self, b);
+        }
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if !self.ok {
+                return;
+            }
+            match &e.kind {
+                ExprKind::Call { callee, args } => {
+                    if matches!(&callee.kind, ExprKind::Ident(n) if n == self.target) {
+                        let Some(arg) = args.get(self.param_idx) else {
+                            self.ok = false;
+                            return;
+                        };
+                        let strictly_smaller = matches!(
+                            &arg.value.kind,
+                            ExprKind::Binary { op: BinOp::Sub, left, right }
+                                if matches!(&left.kind, ExprKind::Ident(v) if v == self.param_name)
+                                && matches!(&right.kind, ExprKind::Int(k) if *k >= 1)
+                        );
+                        if !strictly_smaller {
+                            self.ok = false;
+                            return;
+                        }
+                    }
+                    walk_expr(self, e);
+                }
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_branch,
+                } => {
+                    if expr_contains_call_to(cond, self.target) {
+                        self.ok = false;
+                        return;
+                    }
+                    self.visit_block(then_block);
+                    if let Some(eb) = else_branch {
+                        self.visit_expr(eb);
+                    }
+                }
+                _ => walk_expr(self, e),
+            }
+        }
+    }
+    let mut v = DecreaseChecker {
+        target,
+        param_idx,
+        param_name,
+        ok: true,
+    };
+    v.visit_expr(e);
+    v.ok
 }
 
 /// Sound structural well-foundedness check for natural-number recursive `pure fn`s:

@@ -1,147 +1,118 @@
 use super::*;
+use crate::ast_subst::type_expr_contains_any_name;
+use crate::ast_visit::{
+    AstMutVisitor, AstVisitor, walk_block_mut, walk_expr, walk_expr_mut, walk_pattern,
+    walk_pattern_mut, walk_stmt, walk_stmt_mut,
+};
 
 // =========================================================================
 // Substitution & Type-Param Helpers
 // =========================================================================
 
 pub(super) fn type_mentions_type_params(ty: &TypeExpr, tps: &BTreeSet<String>) -> bool {
-    if tps.is_empty() {
-        return false;
-    }
-    match ty {
-        TypeExpr::Named { name, args, .. } => {
-            tps.contains(name) || args.iter().any(|a| type_mentions_type_params(a, tps))
-        }
-        TypeExpr::Dyn { args, .. } => args.iter().any(|a| type_mentions_type_params(a, tps)),
-        TypeExpr::Tuple(es, _) => es.iter().any(|a| type_mentions_type_params(a, tps)),
-        TypeExpr::Fn { params, ret, .. } => {
-            params.iter().any(|a| type_mentions_type_params(a, tps))
-                || ret
-                    .as_ref()
-                    .is_some_and(|r| type_mentions_type_params(r, tps))
-        }
-        TypeExpr::Array { elem, .. } => type_mentions_type_params(elem, tps),
-    }
+    type_expr_contains_any_name(ty, tps)
 }
 
-pub(super) fn block_mentions_type_params(blk: &Block, tps: &BTreeSet<String>) -> bool {
-    if tps.is_empty() {
-        return false;
+struct TypeParamsMentionVisitor<'a> {
+    tps: &'a BTreeSet<String>,
+    var_types: Option<&'a BTreeMap<String, TypeExpr>>,
+    found: bool,
+}
+
+impl<'ast> AstVisitor<'ast> for TypeParamsMentionVisitor<'_> {
+    fn visit_type_expr(&mut self, ty: &'ast TypeExpr) {
+        if !self.found && type_expr_contains_any_name(ty, self.tps) {
+            self.found = true;
+        }
     }
-    blk.stmts.iter().any(|s| match s {
-        Stmt::Let { ty, value, .. } | Stmt::LetTuple { ty, value, .. } => {
-            ty.as_ref().is_some_and(|t| type_mentions_type_params(t, tps))
-                || expr_mentions_type_params(value, tps)
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.found {
+            return;
         }
-        Stmt::LetRecord { ty, value, .. } => {
-            type_mentions_type_params(ty, tps) || expr_mentions_type_params(value, tps)
+        match stmt {
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, step, body, .. } => {
+                self.visit_expr(iter);
+                if let Some(s) = step {
+                    self.visit_expr(s);
+                }
+                self.visit_block(body);
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            _ => walk_stmt(self, stmt),
         }
-        Stmt::Assign { target, value, .. } => {
-            expr_mentions_type_params(target, tps) || expr_mentions_type_params(value, tps)
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.found {
+            return;
         }
-        Stmt::Return { value: Some(e), .. }
-        | Stmt::Assert { cond: e, .. }
-        | Stmt::Expr { expr: e, .. } => expr_mentions_type_params(e, tps),
-        Stmt::While { cond, body, .. } => {
-            expr_mentions_type_params(cond, tps) || block_mentions_type_params(body, tps)
+        match &expr.kind {
+            ExprKind::Ident(s) => {
+                if self.tps.contains(s)
+                    || self
+                        .var_types
+                        .and_then(|vt| vt.get(s))
+                        .is_some_and(|ty| type_expr_contains_any_name(ty, self.tps))
+                {
+                    self.found = true;
+                }
+            }
+            ExprKind::GenericInst { expr: inner, type_args } => {
+                if matches!(
+                    &inner.kind,
+                    ExprKind::Ident(n) if n == "offset_of" || n == "offset_of_c"
+                ) && type_args.len() == 2
+                {
+                    self.visit_type_expr(&type_args[0]);
+                    return;
+                }
+                walk_expr(self, expr);
+            }
+            _ => walk_expr(self, expr),
         }
-        Stmt::For { iter, step, body, .. } => {
-            expr_mentions_type_params(iter, tps)
-                || step.as_deref().is_some_and(|e| expr_mentions_type_params(e, tps))
-                || block_mentions_type_params(body, tps)
-        }
-        Stmt::Phase { body, .. }
-        | Stmt::Defer { body, .. }
-        | Stmt::Ghost { body, .. } => {
-            block_mentions_type_params(body, tps)
-        }
-        _ => false,
-    }) || blk
-        .tail
-        .as_ref()
-        .is_some_and(|t| expr_mentions_type_params(t, tps))
+    }
 }
 
 pub(super) fn program_has_const_range(program: &Program) -> bool {
-    fn pat_has(p: &Pattern) -> bool {
-        match p {
-            Pattern::ConstRange { .. } => true,
-            Pattern::Tuple(ps, _) | Pattern::VariantMulti { patterns: ps, .. } => {
-                ps.iter().any(pat_has)
+    struct ConstRangeFinder(bool);
+    impl<'ast> AstVisitor<'ast> for ConstRangeFinder {
+        fn visit_pattern(&mut self, pat: &'ast Pattern) {
+            if self.0 {
+                return;
             }
-            Pattern::Record { fields, .. } => fields.iter().any(|(_, p)| pat_has(p)),
-            Pattern::Bind { pat, .. } => pat_has(pat),
-            _ => false,
+            if matches!(pat, Pattern::ConstRange { .. }) {
+                self.0 = true;
+                return;
+            }
+            walk_pattern(self, pat);
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if !self.0 {
+                walk_expr(self, expr);
+            }
         }
     }
-    fn expr_has(e: &Expr) -> bool {
-        match &e.kind {
-            ExprKind::Match { scrutinee, arms } => {
-                expr_has(scrutinee)
-                    || arms.iter().any(|a| {
-                        a.patterns.iter().any(pat_has)
-                            || a.guard.as_ref().is_some_and(expr_has)
-                            || expr_has(&a.body)
-                    })
+    let mut v = ConstRangeFinder(false);
+    for it in &program.items {
+        match it {
+            Item::Fn(f) => v.visit_fn_decl(f),
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    v.visit_fn_decl(m);
+                }
             }
-            ExprKind::MatchPred { scrutinee, patterns } => {
-                expr_has(scrutinee) || patterns.iter().any(pat_has)
-            }
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Range { start: left, end: right }
-            | ExprKind::Index { target: left, index: right } => expr_has(left) || expr_has(right),
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Await(inner)
-            | ExprKind::Old(inner)
-            | ExprKind::Try(inner)
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::ArrayRepeat { value: inner, .. } => expr_has(inner),
-            ExprKind::Call { callee, args } => {
-                expr_has(callee) || args.iter().any(|a| expr_has(&a.value))
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().any(expr_has),
-            ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_has(v)),
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_has(b),
-            ExprKind::If { cond, then_block, else_branch } => {
-                expr_has(cond)
-                    || block_has(then_block)
-                    || else_branch.as_deref().is_some_and(expr_has)
-            }
-            ExprKind::Lambda { body, .. } => expr_has(body),
-            _ => false,
+            _ => {}
+        }
+        if v.0 {
+            return true;
         }
     }
-    fn block_has(b: &Block) -> bool {
-        b.stmts.iter().any(|s| match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Assign { value, .. }
-            | Stmt::Expr { expr: value, .. } => expr_has(value),
-            Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has),
-            Stmt::Break { value, .. } => value.as_deref().is_some_and(expr_has),
-            Stmt::While { cond, body, .. } => expr_has(cond) || block_has(body),
-            Stmt::For { iter, body, .. } => expr_has(iter) || block_has(body),
-            Stmt::Defer { body, .. } => block_has(body),
-            _ => false,
-        }) || b.tail.as_deref().is_some_and(expr_has)
-    }
-    program.items.iter().any(|it| match it {
-        Item::Fn(f) => {
-            f.requires.iter().any(expr_has)
-                || f.ensures.iter().any(expr_has)
-                || block_has(&f.body)
-        }
-        Item::Impl(imp) => imp.methods.iter().any(|m| {
-            m.requires.iter().any(expr_has)
-                || m.ensures.iter().any(expr_has)
-                || block_has(&m.body)
-        }),
-        _ => false,
-    })
+    false
 }
 
 pub(super) fn expr_mentions_type_params_with_vars(
@@ -152,51 +123,9 @@ pub(super) fn expr_mentions_type_params_with_vars(
     if tps.is_empty() {
         return false;
     }
-    if expr_mentions_type_params(expr, tps) {
-        return true;
-    }
-    match &expr.kind {
-        ExprKind::Ident(s) => var_types
-            .get(s)
-            .is_some_and(|ty| type_mentions_type_params(ty, tps)),
-        ExprKind::Field { target, .. }
-        | ExprKind::TupleIndex { target, .. }
-        | ExprKind::Unary { expr: target, .. }
-        | ExprKind::Await(target)
-        | ExprKind::Try(target)
-        | ExprKind::Old(target)
-        | ExprKind::Cast { expr: target, .. }
-        | ExprKind::TryCast { expr: target, .. }
-        | ExprKind::GenericInst { expr: target, .. }
-        | ExprKind::ArrayRepeat { value: target, .. }
-        | ExprKind::MatchPred { scrutinee: target, .. } => {
-            expr_mentions_type_params_with_vars(target, tps, var_types)
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            expr_mentions_type_params_with_vars(left, tps, var_types)
-                || expr_mentions_type_params_with_vars(right, tps, var_types)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_mentions_type_params_with_vars(callee, tps, var_types)
-                || args
-                    .iter()
-                    .any(|a| expr_mentions_type_params_with_vars(&a.value, tps, var_types))
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            block_mentions_type_params_with_vars(b, tps, var_types)
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            expr_mentions_type_params_with_vars(cond, tps, var_types)
-                || block_mentions_type_params_with_vars(then_block, tps, var_types)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_mentions_type_params_with_vars(e, tps, var_types))
-        }
-        _ => false,
-    }
+    let mut v = TypeParamsMentionVisitor { tps, var_types: Some(var_types), found: false };
+    v.visit_expr(expr);
+    v.found
 }
 
 pub(super) fn block_mentions_type_params_with_vars(
@@ -207,137 +136,153 @@ pub(super) fn block_mentions_type_params_with_vars(
     if tps.is_empty() {
         return false;
     }
-    if block_mentions_type_params(blk, tps) {
-        return true;
-    }
-    blk.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. }
-        | Stmt::Expr { expr: value, .. } => {
-            expr_mentions_type_params_with_vars(value, tps, var_types)
-        }
-        Stmt::Assign { target, value, .. } => {
-            expr_mentions_type_params_with_vars(target, tps, var_types)
-                || expr_mentions_type_params_with_vars(value, tps, var_types)
-        }
-        Stmt::Return { value: Some(v), .. } => {
-            expr_mentions_type_params_with_vars(v, tps, var_types)
-        }
-        Stmt::Break { value: Some(v), .. } => {
-            expr_mentions_type_params_with_vars(v.as_ref(), tps, var_types)
-        }
-        Stmt::While { cond, body, .. } => {
-            expr_mentions_type_params_with_vars(cond, tps, var_types)
-                || block_mentions_type_params_with_vars(body, tps, var_types)
-        }
-        Stmt::For { iter, body, .. } => {
-            expr_mentions_type_params_with_vars(iter, tps, var_types)
-                || block_mentions_type_params_with_vars(body, tps, var_types)
-        }
-        _ => false,
-    }) || blk
-        .tail
-        .as_deref()
-        .is_some_and(|t| expr_mentions_type_params_with_vars(t, tps, var_types))
+    let mut v = TypeParamsMentionVisitor { tps, var_types: Some(var_types), found: false };
+    v.visit_block(blk);
+    v.found
 }
 
 pub(super) fn expr_mentions_type_params(expr: &Expr, tps: &BTreeSet<String>) -> bool {
     if tps.is_empty() {
         return false;
     }
-    match &expr.kind {
-        ExprKind::Ident(s) => tps.contains(s),
-        ExprKind::GenericInst { expr: inner, type_args } => {
-            if matches!(
-                &inner.kind,
-                ExprKind::Ident(n) if n == "offset_of" || n == "offset_of_c"
-            ) && type_args.len() == 2
-            {
-                return type_mentions_type_params(&type_args[0], tps);
-            }
-            expr_mentions_type_params(inner, tps)
-                || type_args.iter().any(|t| type_mentions_type_params(t, tps))
+    let mut v = TypeParamsMentionVisitor { tps, var_types: None, found: false };
+    v.visit_expr(expr);
+    v.found
+}
+
+struct Hygienizer<'a> {
+    param_set: &'a BTreeSet<String>,
+    renames: &'a mut BTreeMap<String, String>,
+    hyg_id: usize,
+}
+
+impl Hygienizer<'_> {
+    fn rename_binder(&mut self, name: &mut String) {
+        if name != "_" && !self.param_set.contains(name.as_str()) {
+            let fresh = format!("__hyg_{}_{}", self.hyg_id, name);
+            self.renames.insert(name.clone(), fresh.clone());
+            *name = fresh;
         }
-        ExprKind::Call { callee, args } => {
-            expr_mentions_type_params(callee, tps)
-                || args.iter().any(|a| expr_mentions_type_params(&a.value, tps))
-        }
-        ExprKind::MacroCall { args, .. } => args.iter().any(|a| expr_mentions_type_params(a, tps)),
-        ExprKind::Binary { left, right, .. } => {
-            expr_mentions_type_params(left, tps) || expr_mentions_type_params(right, tps)
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Try(inner)
-        | ExprKind::Old(inner) => expr_mentions_type_params(inner, tps),
-        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
-            expr_mentions_type_params(inner, tps) || type_mentions_type_params(ty, tps)
-        }
-        ExprKind::MatchPred { scrutinee, .. } => expr_mentions_type_params(scrutinee, tps),
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            block_mentions_type_params(b, tps)
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            expr_mentions_type_params(cond, tps)
-                || block_mentions_type_params(then_block, tps)
-                || else_branch
-                    .as_ref()
-                    .is_some_and(|e| expr_mentions_type_params(e, tps))
-        }
-        ExprKind::ComptimeFor { iter, body, .. } => {
-            expr_mentions_type_params(iter, tps) || block_mentions_type_params(body, tps)
-        }
-        _ => false,
     }
 }
 
-pub(super) fn hygienize_pattern(
-    pat: &mut Pattern,
-    param_set: &BTreeSet<String>,
-    renames: &mut BTreeMap<String, String>,
-    hyg_id: usize,
-) {
-    match pat {
-        Pattern::Ident(name, _) => {
-            if name != "_" && !param_set.contains(name) {
-                let fresh = format!("__hyg_{}_{}", hyg_id, name);
-                renames.insert(name.clone(), fresh.clone());
-                *name = fresh;
+impl AstMutVisitor for Hygienizer<'_> {
+    fn visit_type_expr_mut(&mut self, _ty: &mut TypeExpr) {}
+
+    fn visit_pattern_mut(&mut self, pat: &mut Pattern) {
+        match pat {
+            Pattern::Ident(name, _) => self.rename_binder(name),
+            Pattern::Variant { binding: Some(bn), .. } => self.rename_binder(bn),
+            Pattern::Bind { name, pat, .. } => {
+                self.rename_binder(name);
+                self.visit_pattern_mut(pat);
             }
+            _ => walk_pattern_mut(self, pat),
         }
-        Pattern::Variant {
-            binding: Some(bn), ..
-        } => {
-            if bn != "_" && !param_set.contains(bn) {
-                let fresh = format!("__hyg_{}_{}", hyg_id, bn);
-                renames.insert(bn.clone(), fresh.clone());
-                *bn = fresh;
+    }
+
+    fn visit_block_mut(&mut self, block: &mut Block) {
+        let saved = self.renames.clone();
+        walk_block_mut(self, block);
+        *self.renames = saved;
+    }
+
+    fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                self.visit_expr_mut(value);
+                self.rename_binder(name);
             }
-        }
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            for p in patterns {
-                hygienize_pattern(p, param_set, renames, hyg_id);
+            Stmt::LetTuple { names, value, .. } => {
+                self.visit_expr_mut(value);
+                for nm in names {
+                    self.rename_binder(nm);
+                }
             }
-        }
-        Pattern::Record { fields, .. } => {
-            for (_, p) in fields {
-                hygienize_pattern(p, param_set, renames, hyg_id);
+            Stmt::LetRecord { fields, value, .. } => {
+                self.visit_expr_mut(value);
+                for (_, nm, _) in fields {
+                    self.rename_binder(nm);
+                }
             }
-        }
-        Pattern::Bind { name, pat, .. } => {
-            if name != "_" && !param_set.contains(name) {
-                let fresh = format!("__hyg_{}_{}", hyg_id, name);
-                renames.insert(name.clone(), fresh.clone());
-                *name = fresh;
+            Stmt::For { binding, iter, step, body, .. } => {
+                self.visit_expr_mut(iter);
+                if let Some(se) = step {
+                    self.visit_expr_mut(se);
+                }
+                let saved = self.renames.clone();
+                match binding {
+                    ForBinding::Ident(nm) => self.rename_binder(nm),
+                    ForBinding::Tuple(nms) => {
+                        for nm in nms {
+                            self.rename_binder(nm);
+                        }
+                    }
+                }
+                self.visit_block_mut(body);
+                *self.renames = saved;
             }
-            hygienize_pattern(pat, param_set, renames, hyg_id);
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr_mut(cond);
+                self.visit_block_mut(body);
+            }
+            Stmt::Phase { target, body, .. } => {
+                if let Some(fresh) = self.renames.get(target) {
+                    *target = fresh.clone();
+                }
+                self.visit_block_mut(body);
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr_mut(cond),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt_mut(self, stmt),
         }
-        Pattern::Range { .. } => {}
-        _ => {}
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        // Never hygienize inside `unquote(...)` — its operand refers to a macro parameter / spliced AST.
+        if let ExprKind::Call { callee, .. } = &expr.kind
+            && matches!(&callee.kind, ExprKind::Ident(s) if s == "unquote")
+        {
+            return;
+        }
+        match &mut expr.kind {
+            ExprKind::Ident(s) => {
+                if let Some(fresh) = self.renames.get(s) {
+                    *s = fresh.clone();
+                }
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                let saved = self.renames.clone();
+                for p in params {
+                    self.rename_binder(&mut p.name);
+                }
+                self.visit_expr_mut(body);
+                *self.renames = saved;
+            }
+            ExprKind::ComptimeFor { binding, iter, body } => {
+                self.visit_expr_mut(iter);
+                let saved = self.renames.clone();
+                self.rename_binder(binding);
+                self.visit_block_mut(body);
+                *self.renames = saved;
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.visit_expr_mut(scrutinee);
+                for a in arms {
+                    let saved = self.renames.clone();
+                    for p in &mut a.patterns {
+                        self.visit_pattern_mut(p);
+                    }
+                    if let Some(g) = &mut a.guard {
+                        self.visit_expr_mut(g);
+                    }
+                    self.visit_expr_mut(&mut a.body);
+                    *self.renames = saved;
+                }
+            }
+            ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) | ExprKind::Quantifier { .. } => {}
+            _ => walk_expr_mut(self, expr),
+        }
     }
 }
 
@@ -347,96 +292,7 @@ pub(super) fn hygienize_block(
     renames: &mut BTreeMap<String, String>,
     hyg_id: usize,
 ) {
-    let saved = renames.clone();
-    for s in &mut blk.stmts {
-        match s {
-            Stmt::Let { name, value, .. } => {
-                hygienize_expr(value, param_set, renames, hyg_id);
-                if name != "_" && !param_set.contains(name) {
-                    let fresh = format!("__hyg_{}_{}", hyg_id, name);
-                    renames.insert(name.clone(), fresh.clone());
-                    *name = fresh;
-                }
-            }
-            Stmt::LetTuple { names, value, .. } => {
-                hygienize_expr(value, param_set, renames, hyg_id);
-                for nm in names {
-                    if nm != "_" && !param_set.contains(nm) {
-                        let fresh = format!("__hyg_{}_{}", hyg_id, nm);
-                        renames.insert(nm.clone(), fresh.clone());
-                        *nm = fresh;
-                    }
-                }
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                hygienize_expr(value, param_set, renames, hyg_id);
-                for (_, nm, _) in fields {
-                    if nm != "_" && !param_set.contains(nm) {
-                        let fresh = format!("__hyg_{}_{}", hyg_id, nm);
-                        renames.insert(nm.clone(), fresh.clone());
-                        *nm = fresh;
-                    }
-                }
-            }
-            Stmt::Assign { target, value, .. } => {
-                hygienize_expr(target, param_set, renames, hyg_id);
-                hygienize_expr(value, param_set, renames, hyg_id);
-            }
-            Stmt::Return { value: Some(e), .. }
-            | Stmt::Assert { cond: e, .. }
-            | Stmt::Expr { expr: e, .. } => hygienize_expr(e, param_set, renames, hyg_id),
-            Stmt::While { cond, body, .. } => {
-                hygienize_expr(cond, param_set, renames, hyg_id);
-                hygienize_block(body, param_set, renames, hyg_id);
-            }
-            Stmt::For {
-                binding,
-                iter,
-                step,
-                body,
-                ..
-            } => {
-                hygienize_expr(iter, param_set, renames, hyg_id);
-                if let Some(se) = step {
-                    hygienize_expr(se, param_set, renames, hyg_id);
-                }
-                let mut inner_renames = renames.clone();
-                match binding {
-                    ForBinding::Ident(nm) => {
-                        if nm != "_" && !param_set.contains(nm) {
-                            let fresh = format!("__hyg_{}_{}", hyg_id, nm);
-                            inner_renames.insert(nm.clone(), fresh.clone());
-                            *nm = fresh;
-                        }
-                    }
-                    ForBinding::Tuple(nms) => {
-                        for nm in nms {
-                            if nm != "_" && !param_set.contains(nm) {
-                                let fresh = format!("__hyg_{}_{}", hyg_id, nm);
-                                inner_renames.insert(nm.clone(), fresh.clone());
-                                *nm = fresh;
-                            }
-                        }
-                    }
-                }
-                hygienize_block(body, param_set, &mut inner_renames, hyg_id);
-            }
-            Stmt::Phase { target, body, .. } => {
-                if let Some(fresh) = renames.get(target) {
-                    *target = fresh.clone();
-                }
-                hygienize_block(body, param_set, renames, hyg_id);
-            }
-            Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
-                hygienize_block(body, param_set, renames, hyg_id);
-            }
-            _ => {}
-        }
-    }
-    if let Some(t) = &mut blk.tail {
-        hygienize_expr(t, param_set, renames, hyg_id);
-    }
-    *renames = saved;
+    Hygienizer { param_set, renames, hyg_id }.visit_block_mut(blk);
 }
 
 pub(super) fn hygienize_expr(
@@ -445,307 +301,67 @@ pub(super) fn hygienize_expr(
     renames: &mut BTreeMap<String, String>,
     hyg_id: usize,
 ) {
-    // Never hygienize inside `unquote(...)` — its operand refers to a macro parameter / spliced AST.
-    if let ExprKind::Call { callee, .. } = &expr.kind {
-        if matches!(&callee.kind, ExprKind::Ident(s) if s == "unquote") {
-            return;
+    Hygienizer { param_set, renames, hyg_id }.visit_expr_mut(expr);
+}
+
+struct ParamSubstituter<'a>(&'a BTreeMap<String, Expr>);
+
+impl AstMutVisitor for ParamSubstituter<'_> {
+    fn visit_type_expr_mut(&mut self, _ty: &mut TypeExpr) {}
+    fn visit_pattern_mut(&mut self, _pat: &mut Pattern) {}
+
+    fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
+        match stmt {
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr_mut(cond);
+                self.visit_block_mut(body);
+            }
+            Stmt::For { iter, step, body, .. } => {
+                self.visit_expr_mut(iter);
+                if let Some(se) = step {
+                    self.visit_expr_mut(se);
+                }
+                self.visit_block_mut(body);
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr_mut(cond),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt_mut(self, stmt),
         }
     }
-    match &mut expr.kind {
-        ExprKind::Ident(s) => {
-            if let Some(fresh) = renames.get(s) {
-                *s = fresh.clone();
-            }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        // Splice `unquote(param)` directly to the caller's AST fragment (preserving caller bindings!).
+        if let ExprKind::Call { callee, args } = &expr.kind
+            && matches!(&callee.kind, ExprKind::Ident(s) if s == "unquote")
+            && args.len() == 1
+        {
+            let mut spliced = args[0].value.clone();
+            self.visit_expr_mut(&mut spliced);
+            *expr = spliced;
+            return;
         }
-        ExprKind::Binary { left, right, .. } => {
-            hygienize_expr(left, param_set, renames, hyg_id);
-            hygienize_expr(right, param_set, renames, hyg_id);
+        if let ExprKind::Ident(s) = &expr.kind
+            && let Some(rep) = self.0.get(s)
+        {
+            *expr = rep.clone();
+            return;
         }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::Try(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => {
-            hygienize_expr(inner, param_set, renames, hyg_id);
+        if matches!(
+            expr.kind,
+            ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) | ExprKind::Quantifier { .. }
+        ) {
+            return;
         }
-        ExprKind::Call { callee, args } => {
-            hygienize_expr(callee, param_set, renames, hyg_id);
-            for a in args {
-                hygienize_expr(&mut a.value, param_set, renames, hyg_id);
-            }
-        }
-        ExprKind::MacroCall { args, .. } => {
-            for a in args {
-                hygienize_expr(a, param_set, renames, hyg_id);
-            }
-        }
-        ExprKind::Range { start, end } => {
-            hygienize_expr(start, param_set, renames, hyg_id);
-            hygienize_expr(end, param_set, renames, hyg_id);
-        }
-        ExprKind::Index { target, index } => {
-            hygienize_expr(target, param_set, renames, hyg_id);
-            hygienize_expr(index, param_set, renames, hyg_id);
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                hygienize_expr(e, param_set, renames, hyg_id);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                hygienize_expr(v, param_set, renames, hyg_id);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            hygienize_expr(base, param_set, renames, hyg_id);
-            for (_, v) in fields {
-                hygienize_expr(v, param_set, renames, hyg_id);
-            }
-        }
-        ExprKind::Lambda { params, body, .. } => {
-            let mut inner = renames.clone();
-            for p in params {
-                if p.name != "_" && !param_set.contains(&p.name) {
-                    let fresh = format!("__hyg_{}_{}", hyg_id, p.name);
-                    inner.insert(p.name.clone(), fresh.clone());
-                    p.name = fresh;
-                }
-            }
-            hygienize_expr(body, param_set, &mut inner, hyg_id);
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        }
-        | ExprKind::ComptimeIf {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            hygienize_expr(cond, param_set, renames, hyg_id);
-            hygienize_block(then_block, param_set, renames, hyg_id);
-            if let Some(eb) = else_branch {
-                hygienize_expr(eb, param_set, renames, hyg_id);
-            }
-        }
-        ExprKind::ComptimeFor {
-            binding,
-            iter,
-            body,
-        } => {
-            hygienize_expr(iter, param_set, renames, hyg_id);
-            let mut inner = renames.clone();
-            if binding != "_" && !param_set.contains(binding) {
-                let fresh = format!("__hyg_{}_{}", hyg_id, binding);
-                inner.insert(binding.clone(), fresh.clone());
-                *binding = fresh;
-            }
-            hygienize_block(body, param_set, &mut inner, hyg_id);
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            hygienize_expr(scrutinee, param_set, renames, hyg_id);
-            for a in arms {
-                let mut inner = renames.clone();
-                for p in &mut a.patterns {
-                    hygienize_pattern(p, param_set, &mut inner, hyg_id);
-                }
-                if let Some(g) = &mut a.guard {
-                    hygienize_expr(g, param_set, &mut inner, hyg_id);
-                }
-                hygienize_expr(&mut a.body, param_set, &mut inner, hyg_id);
-            }
-        }
-        ExprKind::Block(b)
-        | ExprKind::Unsafe(b)
-        | ExprKind::Wrapping(b)
-        | ExprKind::Comptime(b)
-        | ExprKind::QuoteExpr(b) => {
-            hygienize_block(b, param_set, renames, hyg_id);
-        }
-        _ => {}
+        walk_expr_mut(self, expr);
     }
 }
 
 pub(super) fn subst_expr_params(expr: &mut Expr, subst: &BTreeMap<String, Expr>) {
-    // Splice `unquote(param)` directly to the caller's AST fragment (preserving caller bindings!).
-    if let ExprKind::Call { callee, args } = &expr.kind {
-        if matches!(&callee.kind, ExprKind::Ident(s) if s == "unquote") && args.len() == 1 {
-            let mut spliced = args[0].value.clone();
-            subst_expr_params(&mut spliced, subst);
-            *expr = spliced;
-            return;
-        }
-    }
-    if let ExprKind::Ident(s) = &expr.kind {
-        if let Some(rep) = subst.get(s) {
-            *expr = rep.clone();
-            return;
-        }
-    }
-    match &mut expr.kind {
-        ExprKind::Binary { left, right, .. } => {
-            subst_expr_params(left, subst);
-            subst_expr_params(right, subst);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::Try(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => subst_expr_params(inner, subst),
-        ExprKind::Call { callee, args } => {
-            subst_expr_params(callee, subst);
-            for a in args {
-                subst_expr_params(&mut a.value, subst);
-            }
-        }
-        ExprKind::MacroCall { args, .. } => {
-            for a in args {
-                subst_expr_params(a, subst);
-            }
-        }
-        ExprKind::Range { start, end } => {
-            subst_expr_params(start, subst);
-            subst_expr_params(end, subst);
-        }
-        ExprKind::Index { target, index } => {
-            subst_expr_params(target, subst);
-            subst_expr_params(index, subst);
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                subst_expr_params(e, subst);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                subst_expr_params(v, subst);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            subst_expr_params(base, subst);
-            for (_, v) in fields {
-                subst_expr_params(v, subst);
-            }
-        }
-        ExprKind::Lambda { body, .. } => subst_expr_params(body, subst),
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            subst_expr_params(cond, subst);
-            subst_block_params(then_block, subst);
-            if let Some(eb) = else_branch {
-                subst_expr_params(eb, subst);
-            }
-        }
-        ExprKind::ComptimeFor { iter, body, .. } => {
-            subst_expr_params(iter, subst);
-            subst_block_params(body, subst);
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            subst_expr_params(scrutinee, subst);
-            for a in arms {
-                if let Some(g) = &mut a.guard {
-                    subst_expr_params(g, subst);
-                }
-                subst_expr_params(&mut a.body, subst);
-            }
-        }
-        ExprKind::Block(b)
-        | ExprKind::Unsafe(b)
-        | ExprKind::Wrapping(b)
-        | ExprKind::Comptime(b)
-        | ExprKind::QuoteExpr(b) => {
-            subst_block_params(b, subst);
-        }
-        _ => {}
-    }
+    ParamSubstituter(subst).visit_expr_mut(expr);
 }
 
 pub(super) fn subst_block_params(blk: &mut Block, subst: &BTreeMap<String, Expr>) {
-    for s in &mut blk.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => subst_expr_params(value, subst),
-            Stmt::Assign { target, value, .. } => {
-                subst_expr_params(target, subst);
-                subst_expr_params(value, subst);
-            }
-            Stmt::Return { value: Some(e), .. }
-            | Stmt::Assert { cond: e, .. }
-            | Stmt::Expr { expr: e, .. } => subst_expr_params(e, subst),
-            Stmt::While { cond, body, .. } => {
-                subst_expr_params(cond, subst);
-                subst_block_params(body, subst);
-            }
-            Stmt::For { iter, step, body, .. } => {
-                subst_expr_params(iter, subst);
-                if let Some(se) = step {
-                    subst_expr_params(se, subst);
-                }
-                subst_block_params(body, subst);
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                subst_block_params(body, subst)
-            }
-            _ => {}
-        }
-    }
-    if let Some(t) = &mut blk.tail {
-        subst_expr_params(t, subst);
-    }
-}
-
-pub(super) fn subst_ctval_in_block(blk: &mut Block, binding: &str, val: &CtVal) {
-    for s in &mut blk.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                subst_ctval_in_expr(value, binding, val)
-            }
-            Stmt::Assign { target, value, .. } => {
-                subst_ctval_in_expr(target, binding, val);
-                subst_ctval_in_expr(value, binding, val);
-            }
-            Stmt::Return { value: Some(e), .. }
-            | Stmt::Assert { cond: e, .. }
-            | Stmt::Expr { expr: e, .. } => subst_ctval_in_expr(e, binding, val),
-            Stmt::While { cond, body, .. } => {
-                subst_ctval_in_expr(cond, binding, val);
-                subst_ctval_in_block(body, binding, val);
-            }
-            Stmt::For { iter, step, body, .. } => {
-                subst_ctval_in_expr(iter, binding, val);
-                if let Some(se) = step {
-                    subst_ctval_in_expr(se, binding, val);
-                }
-                subst_ctval_in_block(body, binding, val);
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                subst_ctval_in_block(body, binding, val)
-            }
-            _ => {}
-        }
-    }
-    if let Some(t) = &mut blk.tail {
-        subst_ctval_in_expr(t, binding, val);
-    }
+    ParamSubstituter(subst).visit_block_mut(blk);
 }
 
 fn resolve_ctval_field_chain<'a>(
@@ -766,108 +382,74 @@ fn resolve_ctval_field_chain<'a>(
     }
 }
 
-pub(super) fn subst_ctval_in_expr(expr: &mut Expr, binding: &str, val: &CtVal) {
-    // Support `get_field(obj, f)` -> `obj.<f.name>` inside `comptime for f in fields_of[T]()`!
-    if let ExprKind::Call { callee, args } = &expr.kind {
-        if let ExprKind::Ident(fname) = &callee.kind {
-            if fname == "get_field" && args.len() == 2 {
-                if let ExprKind::Ident(b) = &args[1].value.kind {
-                    if b == binding {
-                        if let CtVal::Record { fields, .. } = val {
-                            if let Some(CtVal::Text(field_name)) = fields.get("name") {
-                                let mut obj = args[0].value.clone();
-                                subst_ctval_in_expr(&mut obj, binding, val);
-                                expr.kind = ExprKind::Field {
-                                    target: Box::new(obj),
-                                    field: field_name.clone(),
-                                };
-                                return;
-                            }
-                        }
-                    }
+struct CtValSubstituter<'a> {
+    binding: &'a str,
+    val: &'a CtVal,
+}
+
+impl AstMutVisitor for CtValSubstituter<'_> {
+    fn visit_type_expr_mut(&mut self, _ty: &mut TypeExpr) {}
+    fn visit_pattern_mut(&mut self, _pat: &mut Pattern) {}
+
+    fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
+        match stmt {
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr_mut(cond);
+                self.visit_block_mut(body);
+            }
+            Stmt::For { iter, step, body, .. } => {
+                self.visit_expr_mut(iter);
+                if let Some(se) = step {
+                    self.visit_expr_mut(se);
                 }
+                self.visit_block_mut(body);
             }
+            Stmt::Assert { cond, .. } => self.visit_expr_mut(cond),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt_mut(self, stmt),
         }
     }
-    // Support arbitrary nested field access `row.field` / `row.sub.field` -> direct constant literal!
-    if matches!(&expr.kind, ExprKind::Field { .. }) {
-        if let Some(fv) = resolve_ctval_field_chain(expr, binding, val) {
-            if let Ok(lit) = ctval_to_ast_expr(fv, expr.span) {
-                *expr = lit;
-                return;
-            }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        // Support `get_field(obj, f)` -> `obj.<f.name>` inside `comptime for f in fields_of[T]()`!
+        if let ExprKind::Call { callee, args } = &expr.kind
+            && let ExprKind::Ident(fname) = &callee.kind
+            && fname == "get_field"
+            && args.len() == 2
+            && let ExprKind::Ident(b) = &args[1].value.kind
+            && b == self.binding
+            && let CtVal::Record { fields, .. } = self.val
+            && let Some(CtVal::Text(field_name)) = fields.get("name")
+        {
+            let mut obj = args[0].value.clone();
+            self.visit_expr_mut(&mut obj);
+            expr.kind = ExprKind::Field {
+                target: Box::new(obj),
+                field: field_name.clone(),
+            };
+            return;
         }
+        // Support arbitrary nested field access `row.field` / `row.sub.field` -> direct constant literal!
+        if matches!(&expr.kind, ExprKind::Field { .. })
+            && let Some(fv) = resolve_ctval_field_chain(expr, self.binding, self.val)
+            && let Ok(lit) = ctval_to_ast_expr(fv, expr.span)
+        {
+            *expr = lit;
+            return;
+        }
+        if let ExprKind::Ident(b) = &expr.kind
+            && b == self.binding
+            && let Ok(lit) = ctval_to_ast_expr(self.val, expr.span)
+        {
+            *expr = lit;
+            return;
+        }
+        walk_expr_mut(self, expr);
     }
-    if let ExprKind::Ident(b) = &expr.kind {
-        if b == binding {
-            if let Ok(lit) = ctval_to_ast_expr(val, expr.span) {
-                *expr = lit;
-                return;
-            }
-        }
-    }
-    match &mut expr.kind {
-        ExprKind::Binary { left, right, .. } => {
-            subst_ctval_in_expr(left, binding, val);
-            subst_ctval_in_expr(right, binding, val);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::Try(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => subst_ctval_in_expr(inner, binding, val),
-        ExprKind::Call { callee, args } => {
-            subst_ctval_in_expr(callee, binding, val);
-            for a in args {
-                subst_ctval_in_expr(&mut a.value, binding, val);
-            }
-        }
-        ExprKind::MacroCall { args, .. } => {
-            for a in args {
-                subst_ctval_in_expr(a, binding, val);
-            }
-        }
-        ExprKind::Index { target, index } => {
-            subst_ctval_in_expr(target, binding, val);
-            subst_ctval_in_expr(index, binding, val);
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                subst_ctval_in_expr(e, binding, val);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                subst_ctval_in_expr(v, binding, val);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            subst_ctval_in_expr(cond, binding, val);
-            subst_ctval_in_block(then_block, binding, val);
-            if let Some(eb) = else_branch {
-                subst_ctval_in_expr(eb, binding, val);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            subst_ctval_in_block(b, binding, val)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            subst_ctval_in_expr(scrutinee, binding, val);
-            for a in arms {
-                if let Some(g) = &mut a.guard {
-                    subst_ctval_in_expr(g, binding, val);
-                }
-                subst_ctval_in_expr(&mut a.body, binding, val);
-            }
-        }
-        _ => {}
-    }
+}
+
+pub(super) fn subst_ctval_in_block(blk: &mut Block, binding: &str, val: &CtVal) {
+    CtValSubstituter { binding, val }.visit_block_mut(blk);
 }
 
 pub(super) fn quick_infer_expr_ty(
@@ -1153,115 +735,62 @@ pub(super) fn push_callee(name: String, out: &mut Vec<String>, seen: &mut BTreeS
     }
 }
 
-pub(super) fn collect_callees_block(blk: &Block, out: &mut Vec<String>, seen: &mut BTreeSet<String>) {
-    for stmt in &blk.stmts {
+struct CalleeCollector<'a> {
+    out: &'a mut Vec<String>,
+    seen: &'a mut BTreeSet<String>,
+}
+
+impl<'ast> AstVisitor<'ast> for CalleeCollector<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Assert { cond: value, .. }
-            | Stmt::Expr { expr: value, .. } => collect_callees_expr(value, out, seen),
-            Stmt::Assign { target, value, .. } => {
-                collect_callees_expr(target, out, seen);
-                collect_callees_expr(value, out, seen);
-            }
-            Stmt::Return { value: Some(v), .. } => collect_callees_expr(v, out, seen),
             Stmt::While { cond, body, .. } => {
-                collect_callees_expr(cond, out, seen);
-                collect_callees_block(body, out, seen);
+                self.visit_expr(cond);
+                self.visit_block(body);
             }
             Stmt::For { iter, step, body, .. } => {
-                collect_callees_expr(iter, out, seen);
+                self.visit_expr(iter);
                 if let Some(se) = step {
-                    collect_callees_expr(se, out, seen);
+                    self.visit_expr(se);
                 }
-                collect_callees_block(body, out, seen);
+                self.visit_block(body);
             }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => collect_callees_block(body, out, seen),
-            _ => {}
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
         }
     }
-    if let Some(tail) = &blk.tail {
-        collect_callees_expr(tail, out, seen);
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if let ExprKind::Call { callee, args } = &expr.kind {
+            if let Some(name) = flatten_attr_id_expr(callee) {
+                push_callee(name.clone(), self.out, self.seen);
+                if let Some((_, tail)) = name.rsplit_once('.') {
+                    push_callee(tail.to_string(), self.out, self.seen);
+                }
+            } else if let ExprKind::Field { target, field } = &callee.kind {
+                self.visit_expr(target);
+                push_callee(field.clone(), self.out, self.seen);
+            } else {
+                self.visit_expr(callee);
+            }
+            for a in args {
+                self.visit_expr(&a.value);
+            }
+            return;
+        }
+        walk_expr(self, expr);
     }
 }
 
-pub(super) fn collect_callees_expr(expr: &Expr, out: &mut Vec<String>, seen: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let Some(name) = flatten_attr_id_expr(callee) {
-                push_callee(name.clone(), out, seen);
-                if let Some((_, tail)) = name.rsplit_once('.') {
-                    push_callee(tail.to_string(), out, seen);
-                }
-            } else {
-                if let ExprKind::Field { target, field } = &callee.kind {
-                    collect_callees_expr(target, out, seen);
-                    push_callee(field.clone(), out, seen);
-                } else {
-                    collect_callees_expr(callee, out, seen);
-                }
-            }
-            for a in args {
-                collect_callees_expr(&a.value, out, seen);
-            }
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_callees_expr(left, out, seen);
-            collect_callees_expr(right, out, seen);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Try(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => collect_callees_expr(inner, out, seen),
-        ExprKind::Index { target, index } => {
-            collect_callees_expr(target, out, seen);
-            collect_callees_expr(index, out, seen);
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                collect_callees_expr(e, out, seen);
-            }
-        }
-        ExprKind::ArrayRepeat { value, .. } => collect_callees_expr(value, out, seen),
-        ExprKind::Range { start, end } => {
-            collect_callees_expr(start, out, seen);
-            collect_callees_expr(end, out, seen);
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_callees_expr(v, out, seen);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            collect_callees_expr(cond, out, seen);
-            collect_callees_block(then_block, out, seen);
-            if let Some(eb) = else_branch {
-                collect_callees_expr(eb, out, seen);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_callees_expr(scrutinee, out, seen);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_callees_expr(g, out, seen);
-                }
-                collect_callees_expr(&arm.body, out, seen);
-            }
-        }
-        ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Wrapping(blk) | ExprKind::Comptime(blk) => {
-            collect_callees_block(blk, out, seen);
-        }
-        ExprKind::Lambda { body, .. } => collect_callees_expr(body, out, seen),
-        _ => {}
-    }
+pub(super) fn collect_callees_block(
+    blk: &Block,
+    out: &mut Vec<String>,
+    seen: &mut BTreeSet<String>,
+) {
+    CalleeCollector { out, seen }.visit_block(blk);
 }
 
 /// Returns `true` if `attrs` carries `@allow(legacy_type_info)` (or `W0455`/`all`/`warnings`).
@@ -1383,84 +912,18 @@ pub(super) fn collect_legacy_type_info_warnings(program: &mut Program) {
     program.comptime_diagnostics.extend(out);
 }
 
-fn scan_legacy_type_info_block(
-    blk: &Block,
-    user_fns: &BTreeSet<String>,
-    seen: &mut BTreeSet<(u32, usize, usize)>,
-    out: &mut Vec<ComptimeDiagnostic>,
-) {
-    for st in &blk.stmts {
-        match st {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                scan_legacy_type_info_expr(value, user_fns, seen, out);
-            }
-            Stmt::Assign { target, value, .. } => {
-                scan_legacy_type_info_expr(target, user_fns, seen, out);
-                scan_legacy_type_info_expr(value, user_fns, seen, out);
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                scan_legacy_type_info_expr(v, user_fns, seen, out);
-            }
-            Stmt::Assert { cond, proof, .. } => {
-                scan_legacy_type_info_expr(cond, user_fns, seen, out);
-                if let Some(bb) = proof {
-                    scan_legacy_type_info_block(bb, user_fns, seen, out);
-                }
-            }
-            Stmt::While { cond, invariants, decreases, body, .. } => {
-                scan_legacy_type_info_expr(cond, user_fns, seen, out);
-                for inv in invariants {
-                    scan_legacy_type_info_expr(inv, user_fns, seen, out);
-                }
-                if let Some(dec) = decreases {
-                    scan_legacy_type_info_expr(dec, user_fns, seen, out);
-                }
-                scan_legacy_type_info_block(body, user_fns, seen, out);
-            }
-            Stmt::For { iter, step, invariants, decreases, body, .. } => {
-                scan_legacy_type_info_expr(iter, user_fns, seen, out);
-                if let Some(s) = step {
-                    scan_legacy_type_info_expr(s, user_fns, seen, out);
-                }
-                for inv in invariants {
-                    scan_legacy_type_info_expr(inv, user_fns, seen, out);
-                }
-                if let Some(dec) = decreases {
-                    scan_legacy_type_info_expr(dec, user_fns, seen, out);
-                }
-                scan_legacy_type_info_block(body, user_fns, seen, out);
-            }
-            Stmt::Expr { expr, .. } => {
-                scan_legacy_type_info_expr(expr, user_fns, seen, out);
-            }
-            Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. }
-            | Stmt::Phase { body, .. } => {
-                scan_legacy_type_info_block(body, user_fns, seen, out);
-            }
-            Stmt::Break { value: Some(v), .. } => {
-                scan_legacy_type_info_expr(v, user_fns, seen, out);
-            }
-            Stmt::Return { value: None, .. }
-            | Stmt::Break { value: None, .. }
-            | Stmt::Continue { .. } => {}
-        }
-    }
-    if let Some(tail) = &blk.tail {
-        scan_legacy_type_info_expr(tail, user_fns, seen, out);
-    }
+struct LegacyTypeInfoScanner<'a> {
+    user_fns: &'a BTreeSet<String>,
+    seen: &'a mut BTreeSet<(u32, usize, usize)>,
+    out: &'a mut Vec<ComptimeDiagnostic>,
 }
 
-fn scan_legacy_type_info_expr(
-    expr: &Expr,
-    user_fns: &BTreeSet<String>,
-    seen: &mut BTreeSet<(u32, usize, usize)>,
-    out: &mut Vec<ComptimeDiagnostic>,
-) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
+impl<'ast> AstVisitor<'ast> for LegacyTypeInfoScanner<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if let ExprKind::Call { callee, .. } = &expr.kind {
             let called_name = match &callee.kind {
                 ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
                     ExprKind::Ident(n) => Some(n.as_str()),
@@ -1470,12 +933,12 @@ fn scan_legacy_type_info_expr(
                 _ => None,
             };
             if let Some(fname) = called_name
-                && !user_fns.contains(fname)
+                && !self.user_fns.contains(fname)
                 && let Some((msg, note)) = legacy_type_info_warning_msg(fname)
             {
                 let key = (expr.span.file_id, expr.span.start, expr.span.end);
-                if seen.insert(key) {
-                    out.push(ComptimeDiagnostic {
+                if self.seen.insert(key) {
+                    self.out.push(ComptimeDiagnostic {
                         code: "W0455".into(),
                         message: msg.into(),
                         span: expr.span,
@@ -1484,84 +947,25 @@ fn scan_legacy_type_info_expr(
                     });
                 }
             }
-            scan_legacy_type_info_expr(callee, user_fns, seen, out);
-            for a in args {
-                scan_legacy_type_info_expr(&a.value, user_fns, seen, out);
-            }
         }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            scan_legacy_type_info_expr(left, user_fns, seen, out);
-            scan_legacy_type_info_expr(right, user_fns, seen, out);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::MatchPred { scrutinee: inner, .. } => {
-            scan_legacy_type_info_expr(inner, user_fns, seen, out);
-        }
-        ExprKind::Index { target, index } => {
-            scan_legacy_type_info_expr(target, user_fns, seen, out);
-            scan_legacy_type_info_expr(index, user_fns, seen, out);
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            scan_legacy_type_info_expr(cond, user_fns, seen, out);
-            scan_legacy_type_info_block(then_block, user_fns, seen, out);
-            if let Some(eb) = else_branch {
-                scan_legacy_type_info_expr(eb, user_fns, seen, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            scan_legacy_type_info_expr(scrutinee, user_fns, seen, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    scan_legacy_type_info_expr(g, user_fns, seen, out);
-                }
-                scan_legacy_type_info_expr(&arm.body, user_fns, seen, out);
-            }
-        }
-        ExprKind::Block(b)
-        | ExprKind::Unsafe(b)
-        | ExprKind::Wrapping(b)
-        | ExprKind::Comptime(b)
-        | ExprKind::QuoteExpr(b) => {
-            scan_legacy_type_info_block(b, user_fns, seen, out);
-        }
-        ExprKind::ComptimeFor { iter, body, .. } => {
-            scan_legacy_type_info_expr(iter, user_fns, seen, out);
-            scan_legacy_type_info_block(body, user_fns, seen, out);
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                scan_legacy_type_info_expr(e, user_fns, seen, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                scan_legacy_type_info_expr(v, user_fns, seen, out);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            scan_legacy_type_info_expr(base, user_fns, seen, out);
-            for (_, v) in fields {
-                scan_legacy_type_info_expr(v, user_fns, seen, out);
-            }
-        }
-        ExprKind::Lambda { body, .. } => {
-            scan_legacy_type_info_expr(body, user_fns, seen, out);
-        }
-        ExprKind::MacroCall { args, .. } => {
-            for a in args {
-                scan_legacy_type_info_expr(a, user_fns, seen, out);
-            }
-        }
-        _ => {}
+        walk_expr(self, expr);
     }
+}
+
+fn scan_legacy_type_info_block(
+    blk: &Block,
+    user_fns: &BTreeSet<String>,
+    seen: &mut BTreeSet<(u32, usize, usize)>,
+    out: &mut Vec<ComptimeDiagnostic>,
+) {
+    LegacyTypeInfoScanner { user_fns, seen, out }.visit_block(blk);
+}
+
+fn scan_legacy_type_info_expr(
+    expr: &Expr,
+    user_fns: &BTreeSet<String>,
+    seen: &mut BTreeSet<(u32, usize, usize)>,
+    out: &mut Vec<ComptimeDiagnostic>,
+) {
+    LegacyTypeInfoScanner { user_fns, seen, out }.visit_expr(expr);
 }

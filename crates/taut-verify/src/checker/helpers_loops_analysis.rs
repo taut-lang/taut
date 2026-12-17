@@ -74,31 +74,37 @@ impl CheckerCtx {
             false
         };
 
-        fn expr_can_shrink_list(
-            this: &CheckerCtx,
-            e: &Expr,
-            xs: &str,
-            is_non_shrinking_method: &impl Fn(&str) -> bool,
-            is_self_push_rhs: &impl Fn(&str, &Expr) -> bool,
-        ) -> bool {
-            match &e.kind {
-                ExprKind::Call { callee, args } => {
+        struct ShrinkChecker<'a, F1, F2> {
+            this: &'a CheckerCtx,
+            xs: &'a str,
+            is_non_shrinking_method: &'a F1,
+            is_self_push_rhs: &'a F2,
+            can_shrink: bool,
+        }
+
+        impl<'ast, F1: Fn(&str) -> bool, F2: Fn(&str, &Expr) -> bool> AstVisitor<'ast>
+            for ShrinkChecker<'_, F1, F2>
+        {
+            fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+            fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+            fn visit_expr(&mut self, e: &'ast Expr) {
+                if self.can_shrink {
+                    return;
+                }
+                if let ExprKind::Call { callee, args } = &e.kind {
                     // Method call `xs.method(args...)`: only allow known read-only / non-shrinking methods.
                     if let ExprKind::Field { target, field } = &callee.kind
-                        && matches!(&target.kind, ExprKind::Ident(v) if v == xs)
+                        && matches!(&target.kind, ExprKind::Ident(v) if v == self.xs)
                     {
-                        if !is_non_shrinking_method(field) {
-                            return true;
+                        if !(self.is_non_shrinking_method)(field) {
+                            self.can_shrink = true;
+                            return;
                         }
-                        return args.iter().any(|a| {
-                            expr_can_shrink_list(
-                                this,
-                                &a.value,
-                                xs,
-                                is_non_shrinking_method,
-                                is_self_push_rhs,
-                            )
-                        });
+                        for a in args {
+                            self.visit_expr(&a.value);
+                        }
+                        return;
                     }
                     // Free function call `f(..., xs, ...)`: MVS pass-by-value CANNOT mutate caller's `xs`,
                     // only `inout` parameters can! Conservatively reject if any overload of `f` marks that
@@ -109,284 +115,105 @@ impl CheckerCtx {
                             "len" | "push" | "bytes_push" | "list_push" | "bytes_push_u8" | "list_get" | "bytes_get"
                         );
                         for (arg_idx, a) in args.iter().enumerate() {
-                            if matches!(&a.value.kind, ExprKind::Ident(v) if v == xs) {
+                            if matches!(&a.value.kind, ExprKind::Ident(v) if v == self.xs) {
                                 if !known_safe_builtin {
-                                    let may_be_inout = match this.defs.fn_overloads.get(fname) {
+                                    let may_be_inout = match self.this.defs.fn_overloads.get(fname) {
                                         Some(ov) => ov.iter().any(|f| {
                                             f.params.get(arg_idx).is_some_and(|p| p.is_inout)
                                         }),
                                         None => true,
                                     };
                                     if may_be_inout {
-                                        return true;
+                                        self.can_shrink = true;
+                                        return;
                                     }
                                 }
-                            } else if expr_can_shrink_list(
-                                this,
-                                &a.value,
-                                xs,
-                                is_non_shrinking_method,
-                                is_self_push_rhs,
-                            ) {
-                                return true;
+                            } else {
+                                self.visit_expr(&a.value);
                             }
                         }
-                        return false;
+                        return;
                     }
-                    expr_can_shrink_list(this, callee, xs, is_non_shrinking_method, is_self_push_rhs)
-                        || args.iter().any(|a| {
-                            matches!(&a.value.kind, ExprKind::Ident(v) if v == xs)
-                                || expr_can_shrink_list(
-                                    this,
-                                    &a.value,
-                                    xs,
-                                    is_non_shrinking_method,
-                                    is_self_push_rhs,
-                                )
-                        })
-                }
-                ExprKind::If {
-                    cond,
-                    then_block,
-                    else_branch,
-                } => {
-                    expr_can_shrink_list(this, cond, xs, is_non_shrinking_method, is_self_push_rhs)
-                        || block_can_shrink_list(
-                            this,
-                            then_block,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
-                        || else_branch.as_deref().is_some_and(|eb| {
-                            expr_can_shrink_list(
-                                this,
-                                eb,
-                                xs,
-                                is_non_shrinking_method,
-                                is_self_push_rhs,
-                            )
-                        })
-                }
-                ExprKind::Match { scrutinee, arms } => {
-                    expr_can_shrink_list(
-                        this,
-                        scrutinee,
-                        xs,
-                        is_non_shrinking_method,
-                        is_self_push_rhs,
-                    ) || arms.iter().any(|a| {
-                        a.guard.as_ref().is_some_and(|g| {
-                            expr_can_shrink_list(
-                                this,
-                                g,
-                                xs,
-                                is_non_shrinking_method,
-                                is_self_push_rhs,
-                            )
-                        }) || expr_can_shrink_list(
-                            this,
-                            &a.body,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
-                    })
-                }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-                    block_can_shrink_list(this, b, xs, is_non_shrinking_method, is_self_push_rhs)
-                }
-                ExprKind::Binary { left, right, .. }
-                | ExprKind::Range {
-                    start: left,
-                    end: right,
-                } => {
-                    expr_can_shrink_list(this, left, xs, is_non_shrinking_method, is_self_push_rhs)
-                        || expr_can_shrink_list(
-                            this,
-                            right,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
-                }
-                ExprKind::Unary { expr: inner, .. }
-                | ExprKind::Cast { expr: inner, .. }
-                | ExprKind::TryCast { expr: inner, .. }
-                | ExprKind::Try(inner)
-                | ExprKind::Await(inner)
-                | ExprKind::ArrayRepeat { value: inner, .. }
-                | ExprKind::GenericInst { expr: inner, .. }
-                | ExprKind::Field { target: inner, .. }
-                | ExprKind::TupleIndex { target: inner, .. } => expr_can_shrink_list(
-                    this,
-                    inner,
-                    xs,
-                    is_non_shrinking_method,
-                    is_self_push_rhs,
-                ),
-                ExprKind::Index { target, index } => {
-                    expr_can_shrink_list(this, target, xs, is_non_shrinking_method, is_self_push_rhs)
-                        || expr_can_shrink_list(
-                            this,
-                            index,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
-                }
-                ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| {
-                    expr_can_shrink_list(this, v, xs, is_non_shrinking_method, is_self_push_rhs)
-                }),
-                ExprKind::RecordUpdate { base, fields, .. } => {
-                    expr_can_shrink_list(this, base, xs, is_non_shrinking_method, is_self_push_rhs)
-                        || fields.iter().any(|(_, v)| {
-                            expr_can_shrink_list(
-                                this,
-                                v,
-                                xs,
-                                is_non_shrinking_method,
-                                is_self_push_rhs,
-                            )
-                        })
-                }
-                ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(|v| {
-                    expr_can_shrink_list(this, v, xs, is_non_shrinking_method, is_self_push_rhs)
-                }),
-                ExprKind::Lambda { body, .. } => {
-                    expr_can_shrink_list(this, body, xs, is_non_shrinking_method, is_self_push_rhs)
-                }
-                _ => false,
-            }
-        }
-
-        fn stmt_can_shrink_list(
-            this: &CheckerCtx,
-            s: &Stmt,
-            xs: &str,
-            is_non_shrinking_method: &impl Fn(&str) -> bool,
-            is_self_push_rhs: &impl Fn(&str, &Expr) -> bool,
-        ) -> bool {
-            match s {
-                Stmt::Let { name, value, .. } => {
-                    name == xs
-                        || expr_can_shrink_list(
-                            this,
-                            value,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
-                }
-                Stmt::LetTuple { names, value, .. } => {
-                    names.iter().any(|n| n == xs)
-                        || expr_can_shrink_list(
-                            this,
-                            value,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
-                }
-                Stmt::LetRecord { fields, value, .. } => {
-                    fields.iter().any(|(_, b, _)| b == xs)
-                        || expr_can_shrink_list(
-                            this,
-                            value,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
-                }
-                Stmt::Assign {
-                    target, op, value, ..
-                } => {
-                    if matches!(&target.kind, ExprKind::Ident(v) if v == xs) {
-                        if *op != AssignOp::Set || !is_self_push_rhs(xs, value) {
-                            return true;
+                    self.visit_expr(callee);
+                    for a in args {
+                        if matches!(&a.value.kind, ExprKind::Ident(v) if v == self.xs) {
+                            self.can_shrink = true;
+                            return;
                         }
-                        if let ExprKind::Call { args, .. } = &value.kind {
-                            return args.iter().skip(1).any(|a| {
-                                expr_can_shrink_list(
-                                    this,
-                                    &a.value,
-                                    xs,
-                                    is_non_shrinking_method,
-                                    is_self_push_rhs,
-                                )
-                            });
-                        }
-                        return true;
+                        self.visit_expr(&a.value);
                     }
-                    // In-place `xs[i] = v` preserves `len(xs)`!
-                    expr_can_shrink_list(this, target, xs, is_non_shrinking_method, is_self_push_rhs)
-                        || expr_can_shrink_list(
-                            this,
-                            value,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
+                    return;
                 }
-                Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => expr_can_shrink_list(
-                    this,
-                    expr,
-                    xs,
-                    is_non_shrinking_method,
-                    is_self_push_rhs,
-                ),
-                Stmt::Return { value: Some(v), .. } => {
-                    expr_can_shrink_list(this, v, xs, is_non_shrinking_method, is_self_push_rhs)
-                }
-                Stmt::While { cond, body, .. } => {
-                    expr_can_shrink_list(this, cond, xs, is_non_shrinking_method, is_self_push_rhs)
-                        || block_can_shrink_list(
-                            this,
-                            body,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
-                }
-                Stmt::For { iter, body, .. } => {
-                    expr_can_shrink_list(this, iter, xs, is_non_shrinking_method, is_self_push_rhs)
-                        || block_can_shrink_list(
-                            this,
-                            body,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
-                }
-                Stmt::Phase { target, body, .. } => {
-                    target == xs
-                        || block_can_shrink_list(
-                            this,
-                            body,
-                            xs,
-                            is_non_shrinking_method,
-                            is_self_push_rhs,
-                        )
-                }
-                Stmt::Defer { body, .. } => {
-                    block_can_shrink_list(this, body, xs, is_non_shrinking_method, is_self_push_rhs)
-                }
-                _ => false,
+                walk_expr(self, e);
             }
-        }
 
-        fn block_can_shrink_list(
-            this: &CheckerCtx,
-            blk: &Block,
-            xs: &str,
-            is_non_shrinking_method: &impl Fn(&str) -> bool,
-            is_self_push_rhs: &impl Fn(&str, &Expr) -> bool,
-        ) -> bool {
-            blk.stmts.iter().any(|st| {
-                stmt_can_shrink_list(this, st, xs, is_non_shrinking_method, is_self_push_rhs)
-            }) || blk.tail.as_deref().is_some_and(|t| {
-                expr_can_shrink_list(this, t, xs, is_non_shrinking_method, is_self_push_rhs)
-            })
+            fn visit_stmt(&mut self, s: &'ast Stmt) {
+                if self.can_shrink {
+                    return;
+                }
+                match s {
+                    Stmt::Let { name, value, .. } => {
+                        if name == self.xs {
+                            self.can_shrink = true;
+                            return;
+                        }
+                        self.visit_expr(value);
+                    }
+                    Stmt::LetTuple { names, value, .. } => {
+                        if names.iter().any(|n| n == self.xs) {
+                            self.can_shrink = true;
+                            return;
+                        }
+                        self.visit_expr(value);
+                    }
+                    Stmt::LetRecord { fields, value, .. } => {
+                        if fields.iter().any(|(_, b, _)| b == self.xs) {
+                            self.can_shrink = true;
+                            return;
+                        }
+                        self.visit_expr(value);
+                    }
+                    Stmt::Assign { target, op, value, .. } => {
+                        if matches!(&target.kind, ExprKind::Ident(v) if v == self.xs) {
+                            if *op != AssignOp::Set || !(self.is_self_push_rhs)(self.xs, value) {
+                                self.can_shrink = true;
+                                return;
+                            }
+                            if let ExprKind::Call { args, .. } = &value.kind {
+                                for a in args.iter().skip(1) {
+                                    self.visit_expr(&a.value);
+                                }
+                                return;
+                            }
+                            self.can_shrink = true;
+                            return;
+                        }
+                        // In-place `xs[i] = v` preserves `len(xs)`!
+                        walk_stmt(self, s);
+                    }
+                    Stmt::Phase { target, body, .. } => {
+                        if target == self.xs {
+                            self.can_shrink = true;
+                            return;
+                        }
+                        self.visit_block(body);
+                    }
+                    Stmt::While { cond, body, .. } => {
+                        self.visit_expr(cond);
+                        self.visit_block(body);
+                    }
+                    Stmt::For { iter, step, body, .. } => {
+                        self.visit_expr(iter);
+                        if let Some(st) = step {
+                            self.visit_expr(st);
+                        }
+                        self.visit_block(body);
+                    }
+                    Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                    Stmt::Ghost { .. } => {}
+                    _ => walk_stmt(self, s),
+                }
+            }
         }
 
         for xs in mutated {
@@ -407,12 +234,20 @@ impl CheckerCtx {
             let Ok(lo_i64) = i64::try_from(pre_lo) else {
                 continue;
             };
-            if cond_opt.is_some_and(|c| {
-                expr_can_shrink_list(self, c, xs, &is_non_shrinking_method, &is_self_push_rhs)
-            }) {
-                continue;
+            let mut checker = ShrinkChecker {
+                this: self,
+                xs,
+                is_non_shrinking_method: &is_non_shrinking_method,
+                is_self_push_rhs: &is_self_push_rhs,
+                can_shrink: false,
+            };
+            if let Some(c) = cond_opt {
+                checker.visit_expr(c);
             }
-            if block_can_shrink_list(self, body, xs, &is_non_shrinking_method, &is_self_push_rhs) {
+            if !checker.can_shrink {
+                checker.visit_block(body);
+            }
+            if checker.can_shrink {
                 continue;
             }
             let len_e = Expr {
@@ -747,43 +582,41 @@ impl CheckerCtx {
     }
 
     pub(super) fn expr_mutates_via_inout(&self, expr: &Expr, iv: &str) -> bool {
-        match &expr.kind {
-            ExprKind::Call { callee, args } => {
-                if let ExprKind::Ident(fnm) = &callee.kind {
-                    if let Some(fd) = self.defs.all_fns.get(fnm) {
-                        for (i, a) in args.iter().enumerate() {
-                            if fd.params.get(i).is_some_and(|p| p.is_inout)
-                                && matches!(&a.value.kind, ExprKind::Ident(v) if v == iv)
-                            {
-                                return true;
-                            }
+        struct InoutMutFinder<'a> {
+            this: &'a CheckerCtx,
+            iv: &'a str,
+            found: bool,
+        }
+        impl<'ast> AstVisitor<'ast> for InoutMutFinder<'_> {
+            fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+            fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+            fn visit_expr(&mut self, e: &'ast Expr) {
+                if self.found {
+                    return;
+                }
+                if let ExprKind::Call { callee, args } = &e.kind
+                    && let ExprKind::Ident(fnm) = &callee.kind
+                    && let Some(fd) = self.this.defs.all_fns.get(fnm)
+                {
+                    for (i, a) in args.iter().enumerate() {
+                        if fd.params.get(i).is_some_and(|p| p.is_inout)
+                            && matches!(&a.value.kind, ExprKind::Ident(v) if v == self.iv)
+                        {
+                            self.found = true;
+                            return;
                         }
                     }
                 }
-                self.expr_mutates_via_inout(callee, iv)
-                    || args.iter().any(|a| self.expr_mutates_via_inout(&a.value, iv))
+                walk_expr(self, e);
             }
-            ExprKind::Binary { left, right, .. } => {
-                self.expr_mutates_via_inout(left, iv) || self.expr_mutates_via_inout(right, iv)
-            }
-            ExprKind::Unary { expr: e, .. }
-            | ExprKind::Try(e)
-            | ExprKind::Await(e)
-            | ExprKind::Cast { expr: e, .. }
-            | ExprKind::TryCast { expr: e, .. }
-            | ExprKind::Field { target: e, .. }
-            | ExprKind::TupleIndex { target: e, .. } => self.expr_mutates_via_inout(e, iv),
-            ExprKind::Index { target, index } => {
-                self.expr_mutates_via_inout(target, iv) || self.expr_mutates_via_inout(index, iv)
-            }
-            ExprKind::List(es) | ExprKind::Tuple(es) => {
-                es.iter().any(|e| self.expr_mutates_via_inout(e, iv))
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                fields.iter().any(|(_, e)| self.expr_mutates_via_inout(e, iv))
-            }
-            _ => false,
         }
+        let mut v = InoutMutFinder {
+            this: self,
+            iv,
+            found: false,
+        };
+        v.visit_expr(expr);
+        v.found
     }
 }
 
@@ -904,162 +737,110 @@ pub(super) fn strip_is_finite_conjuncts(expr: &Expr) -> Option<Expr> {
 /// form `var_name = _ & mask_ident` (or `mask_ident & _`) with the same `mask_ident` and
 /// `var_name` is never mutated via any other assignment or call.
 pub(super) fn collect_masked_loop_var_updates(blk: &Block, var_name: &str, found: &mut Option<Option<String>>) {
-    fn invalidate(found: &mut Option<Option<String>>) {
-        *found = Some(None);
+    struct MaskedUpdateVisitor<'a> {
+        var_name: &'a str,
+        found: &'a mut Option<Option<String>>,
     }
-    fn record_mask(found: &mut Option<Option<String>>, mask: String) {
-        match found {
-            None => *found = Some(Some(mask)),
-            Some(Some(prev)) if *prev == mask => {}
-            _ => *found = Some(None),
+    impl MaskedUpdateVisitor<'_> {
+        fn invalidate(&mut self) {
+            *self.found = Some(None);
         }
-    }
-    fn visit_expr(e: &Expr, var_name: &str, found: &mut Option<Option<String>>) {
-        if matches!(found, Some(None)) {
-            return;
-        }
-        match &e.kind {
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                visit_expr(cond, var_name, found);
-                collect_masked_loop_var_updates(then_block, var_name, found);
-                if let Some(eb) = else_branch {
-                    visit_expr(eb, var_name, found);
-                }
+        fn record_mask(&mut self, mask: String) {
+            match self.found {
+                None => *self.found = Some(Some(mask)),
+                Some(Some(prev)) if *prev == mask => {}
+                _ => *self.found = Some(None),
             }
-            ExprKind::Match { scrutinee, arms } => {
-                visit_expr(scrutinee, var_name, found);
-                for a in arms {
-                    if let Some(g) = &a.guard {
-                        visit_expr(g, var_name, found);
-                    }
-                    visit_expr(&a.body, var_name, found);
-                }
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                collect_masked_loop_var_updates(b, var_name, found);
-            }
-            ExprKind::Call { callee, args } => {
-                visit_expr(callee, var_name, found);
-                for a in args {
-                    if matches!(&a.value.kind, ExprKind::Ident(s) if s == var_name) {
-                        invalidate(found);
-                        return;
-                    }
-                    visit_expr(&a.value, var_name, found);
-                }
-            }
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Index {
-                target: left,
-                index: right,
-            } => {
-                visit_expr(left, var_name, found);
-                visit_expr(right, var_name, found);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::Cast { expr: inner, .. } => visit_expr(inner, var_name, found),
-            ExprKind::List(es) | ExprKind::Tuple(es) => {
-                for x in es {
-                    visit_expr(x, var_name, found);
-                }
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, x) in fields {
-                    visit_expr(x, var_name, found);
-                }
-            }
-            _ => {}
         }
     }
-    for s in &blk.stmts {
-        if matches!(found, Some(None)) {
-            return;
-        }
-        match s {
-            Stmt::Let { name, value, .. } => {
-                visit_expr(value, var_name, found);
-                if name == var_name {
-                    invalidate(found);
-                    return;
-                }
-            }
-            Stmt::LetTuple { names, value, .. } => {
-                visit_expr(value, var_name, found);
-                if names.iter().any(|n| n == var_name) {
-                    invalidate(found);
-                    return;
-                }
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                visit_expr(value, var_name, found);
-                if fields.iter().any(|(_, b, _)| b == var_name) {
-                    invalidate(found);
-                    return;
-                }
-            }
-            Stmt::Assign {
-                target, op, value, ..
-            } => {
-                visit_expr(value, var_name, found);
-                if matches!(&target.kind, ExprKind::Ident(s) if s == var_name) {
-                    if *op == AssignOp::Set {
-                        if let ExprKind::Binary {
-                            op: BinOp::BitAnd,
-                            left,
-                            right,
-                        } = &value.kind
-                        {
-                            if let ExprKind::Ident(m) = &right.kind {
-                                record_mask(found, m.clone());
-                            } else if let ExprKind::Ident(m) = &left.kind {
-                                record_mask(found, m.clone());
-                            } else {
-                                invalidate(found);
-                            }
-                        } else {
-                            invalidate(found);
-                        }
-                    } else if *op == AssignOp::BitAndSet {
-                        if let ExprKind::Ident(m) = &value.kind {
-                            record_mask(found, m.clone());
-                        } else {
-                            invalidate(found);
-                        }
-                    } else {
-                        invalidate(found);
-                    }
-                } else {
-                    visit_expr(target, var_name, found);
-                }
-            }
-            Stmt::While { cond, body, .. } => {
-                visit_expr(cond, var_name, found);
-                collect_masked_loop_var_updates(body, var_name, found);
-            }
-            Stmt::For { .. } => {
-                invalidate(found);
+    impl<'ast> AstVisitor<'ast> for MaskedUpdateVisitor<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if matches!(self.found, Some(None)) {
                 return;
             }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                collect_masked_loop_var_updates(body, var_name, found);
+            if let ExprKind::Call { callee, args } = &e.kind {
+                self.visit_expr(callee);
+                for a in args {
+                    if matches!(&a.value.kind, ExprKind::Ident(s) if s == self.var_name) {
+                        self.invalidate();
+                        return;
+                    }
+                    self.visit_expr(&a.value);
+                }
+                return;
             }
-            Stmt::Return { value: Some(e), .. }
-            | Stmt::Assert { cond: e, .. }
-            | Stmt::Expr { expr: e, .. } => visit_expr(e, var_name, found),
-            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            walk_expr(self, e);
+        }
+        fn visit_stmt(&mut self, s: &'ast Stmt) {
+            if matches!(self.found, Some(None)) {
+                return;
+            }
+            match s {
+                Stmt::Let { name, value, .. } => {
+                    self.visit_expr(value);
+                    if name == self.var_name {
+                        self.invalidate();
+                    }
+                }
+                Stmt::LetTuple { names, value, .. } => {
+                    self.visit_expr(value);
+                    if names.iter().any(|n| n == self.var_name) {
+                        self.invalidate();
+                    }
+                }
+                Stmt::LetRecord { fields, value, .. } => {
+                    self.visit_expr(value);
+                    if fields.iter().any(|(_, b, _)| b == self.var_name) {
+                        self.invalidate();
+                    }
+                }
+                Stmt::Assign { target, op, value, .. } => {
+                    self.visit_expr(value);
+                    if matches!(&target.kind, ExprKind::Ident(s) if s == self.var_name) {
+                        if *op == AssignOp::Set {
+                            if let ExprKind::Binary {
+                                op: BinOp::BitAnd,
+                                left,
+                                right,
+                            } = &value.kind
+                            {
+                                if let ExprKind::Ident(m) = &right.kind {
+                                    self.record_mask(m.clone());
+                                } else if let ExprKind::Ident(m) = &left.kind {
+                                    self.record_mask(m.clone());
+                                } else {
+                                    self.invalidate();
+                                }
+                            } else {
+                                self.invalidate();
+                            }
+                        } else if *op == AssignOp::BitAndSet {
+                            if let ExprKind::Ident(m) = &value.kind {
+                                self.record_mask(m.clone());
+                            } else {
+                                self.invalidate();
+                            }
+                        } else {
+                            self.invalidate();
+                        }
+                    } else {
+                        self.visit_expr(target);
+                    }
+                }
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
+                }
+                Stmt::For { .. } => self.invalidate(),
+                Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
+                _ => walk_stmt(self, s),
+            }
         }
     }
-    if let Some(t) = &blk.tail {
-        visit_expr(t, var_name, found);
-    }
+    MaskedUpdateVisitor { var_name, found }.visit_block(blk);
 }
 
 pub(super) fn assign_target_root_ident(expr: &Expr) -> Option<String> {
@@ -1072,229 +853,108 @@ pub(super) fn assign_target_root_ident(expr: &Expr) -> Option<String> {
     }
 }
 
-pub(super) fn collect_assigned_idents_block(blk: &Block, local_bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
-    let mut bound = local_bound.clone();
-    for s in &blk.stmts {
+struct AssignedIdentsCollector<'a> {
+    bound: BTreeSet<String>,
+    out: &'a mut BTreeSet<String>,
+}
+
+impl<'ast> AstVisitor<'ast> for AssignedIdentsCollector<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+    fn visit_block(&mut self, blk: &'ast Block) {
+        let saved = self.bound.clone();
+        walk_block(self, blk);
+        self.bound = saved;
+    }
+
+    fn visit_stmt(&mut self, s: &'ast Stmt) {
         match s {
             Stmt::Let { name, value, .. } => {
-                collect_assigned_idents_expr(value, &bound, out);
-                bound.insert(name.clone());
+                self.visit_expr(value);
+                self.bound.insert(name.clone());
             }
             Stmt::LetTuple { names, value, .. } => {
-                collect_assigned_idents_expr(value, &bound, out);
-                for n in names {
-                    bound.insert(n.clone());
-                }
+                self.visit_expr(value);
+                self.bound.extend(names.iter().cloned());
             }
             Stmt::LetRecord { fields, value, .. } => {
-                collect_assigned_idents_expr(value, &bound, out);
-                for (_, b, _) in fields {
-                    bound.insert(b.clone());
-                }
+                self.visit_expr(value);
+                self.bound.extend(fields.iter().map(|(_, b, _)| b.clone()));
             }
-            Stmt::Assign { target, value, .. } => {
-                if let Some(root) = assign_target_root_ident(target) {
-                    if !bound.contains(&root) {
-                        out.insert(root);
+            Stmt::Assign { target, .. } => {
+                if let Some(root) = assign_target_root_ident(target)
+                    && !self.bound.contains(&root)
+                {
+                    self.out.insert(root);
+                }
+                walk_stmt(self, s);
+            }
+            Stmt::For { binding, iter, step, body, .. } => {
+                self.visit_expr(iter);
+                if let Some(st) = step {
+                    self.visit_expr(st);
+                }
+                let saved = self.bound.clone();
+                match binding {
+                    ForBinding::Ident(v) => {
+                        self.bound.insert(v.clone());
+                    }
+                    ForBinding::Tuple(vs) => {
+                        self.bound.extend(vs.iter().cloned());
                     }
                 }
-                collect_assigned_idents_expr(target, &bound, out);
-                collect_assigned_idents_expr(value, &bound, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_assigned_idents_expr(cond, &bound, out);
-                collect_assigned_idents_block(body, &bound, out);
-            }
-            Stmt::For { binding, iter, body, .. } => {
-                collect_assigned_idents_expr(iter, &bound, out);
-                let mut fb = bound.clone();
-                match binding {
-                    ForBinding::Ident(v) => { fb.insert(v.clone()); }
-                    ForBinding::Tuple(vs) => { for v in vs { fb.insert(v.clone()); } }
-                }
-                collect_assigned_idents_block(body, &fb, out);
+                self.visit_block(body);
+                self.bound = saved;
             }
             Stmt::Phase { target, body, .. } => {
-                if !bound.contains(target) {
-                    out.insert(target.clone());
+                if !self.bound.contains(target) {
+                    self.out.insert(target.clone());
                 }
-                collect_assigned_idents_block(body, &bound, out);
+                self.visit_block(body);
             }
-            Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
-                collect_assigned_idents_block(body, &bound, out);
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
             }
-            Stmt::Return { value: Some(e), .. }
-            | Stmt::Assert { cond: e, .. }
-            | Stmt::Expr { expr: e, .. } => collect_assigned_idents_expr(e, &bound, out),
-            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            _ => walk_stmt(self, s),
         }
     }
-    if let Some(t) = &blk.tail {
-        collect_assigned_idents_expr(t, &bound, out);
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if let ExprKind::Lambda { params, body, .. } = &expr.kind {
+            let saved = self.bound.clone();
+            self.bound.extend(params.iter().map(|p| p.name.clone()));
+            self.visit_expr(body);
+            self.bound = saved;
+            return;
+        }
+        walk_expr(self, expr);
     }
 }
 
 pub(super) fn collect_assigned_idents_expr(expr: &Expr, bound: &BTreeSet<String>, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_assigned_idents_block(b, bound, out);
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            collect_assigned_idents_expr(cond, bound, out);
-            collect_assigned_idents_block(then_block, bound, out);
-            if let Some(eb) = else_branch {
-                collect_assigned_idents_expr(eb, bound, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_assigned_idents_expr(scrutinee, bound, out);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    collect_assigned_idents_expr(g, bound, out);
-                }
-                collect_assigned_idents_expr(&a.body, bound, out);
-            }
-        }
-        ExprKind::Lambda { params, body, .. } => {
-            let mut lb = bound.clone();
-            for p in params {
-                lb.insert(p.name.clone());
-            }
-            collect_assigned_idents_expr(body, &lb, out);
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            collect_assigned_idents_expr(left, bound, out);
-            collect_assigned_idents_expr(right, bound, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => collect_assigned_idents_expr(e, bound, out),
-        ExprKind::Index { target, index } => {
-            collect_assigned_idents_expr(target, bound, out);
-            collect_assigned_idents_expr(index, bound, out);
-        }
-        ExprKind::Call { callee, args } => {
-            collect_assigned_idents_expr(callee, bound, out);
-            for a in args {
-                collect_assigned_idents_expr(&a.value, bound, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_assigned_idents_expr(v, bound, out);
-            }
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                collect_assigned_idents_expr(e, bound, out);
-            }
-        }
-        _ => {}
+    AssignedIdentsCollector {
+        bound: bound.clone(),
+        out,
     }
+    .visit_expr(expr);
 }
 
 pub(super) fn collect_lambda_mutated_vars_block(blk: &Block, out: &mut BTreeSet<String>) {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                collect_lambda_mutated_vars_expr(value, out);
+    struct LambdaMutatedCollector<'a>(&'a mut BTreeSet<String>);
+    impl<'ast> AstVisitor<'ast> for LambdaMutatedCollector<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if let ExprKind::Lambda { params, body, .. } = &expr.kind {
+                let bound: BTreeSet<String> = params.iter().map(|p| p.name.clone()).collect();
+                collect_assigned_idents_expr(body, &bound, self.0);
+                return;
             }
-            Stmt::Assign { target, value, .. } => {
-                collect_lambda_mutated_vars_expr(target, out);
-                collect_lambda_mutated_vars_expr(value, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_lambda_mutated_vars_expr(cond, out);
-                collect_lambda_mutated_vars_block(body, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_lambda_mutated_vars_expr(iter, out);
-                collect_lambda_mutated_vars_block(body, out);
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                collect_lambda_mutated_vars_block(body, out);
-            }
-            Stmt::Return { value: Some(e), .. }
-            | Stmt::Assert { cond: e, .. }
-            | Stmt::Expr { expr: e, .. } => collect_lambda_mutated_vars_expr(e, out),
-            _ => {}
+            walk_expr(self, expr);
         }
     }
-    if let Some(t) = &blk.tail {
-        collect_lambda_mutated_vars_expr(t, out);
-    }
-}
-
-pub(super) fn collect_lambda_mutated_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Lambda { params, body, .. } => {
-            let bound: BTreeSet<String> = params.iter().map(|p| p.name.clone()).collect();
-            collect_assigned_idents_expr(body, &bound, out);
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_lambda_mutated_vars_block(b, out);
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            collect_lambda_mutated_vars_expr(cond, out);
-            collect_lambda_mutated_vars_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_lambda_mutated_vars_expr(eb, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_lambda_mutated_vars_expr(scrutinee, out);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    collect_lambda_mutated_vars_expr(g, out);
-                }
-                collect_lambda_mutated_vars_expr(&a.body, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            collect_lambda_mutated_vars_expr(left, out);
-            collect_lambda_mutated_vars_expr(right, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => collect_lambda_mutated_vars_expr(e, out),
-        ExprKind::Index { target, index } => {
-            collect_lambda_mutated_vars_expr(target, out);
-            collect_lambda_mutated_vars_expr(index, out);
-        }
-        ExprKind::Call { callee, args } => {
-            collect_lambda_mutated_vars_expr(callee, out);
-            for a in args {
-                collect_lambda_mutated_vars_expr(&a.value, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_lambda_mutated_vars_expr(v, out);
-            }
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                collect_lambda_mutated_vars_expr(e, out);
-            }
-        }
-        _ => {}
-    }
+    LambdaMutatedCollector(out).visit_block(blk);
 }

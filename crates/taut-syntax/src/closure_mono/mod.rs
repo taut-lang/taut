@@ -11,6 +11,11 @@
 mod rewrite;
 
 use crate::ast::*;
+pub(super) use crate::ast_helpers::pattern_binds_name;
+pub(super) use crate::ast_visit::{
+    AstVisitor, collect_free_idents_block, collect_free_idents_expr, collect_free_idents_stmt,
+    collect_pattern_bound_vars, walk_block, walk_expr, walk_stmt,
+};
 use crate::span::Span;
 use rewrite::ClosureMonoCtx;
 use std::collections::{BTreeMap, BTreeSet};
@@ -480,50 +485,180 @@ fn count_param_calls_expr(
     }
 }
 
-pub(super) fn pattern_binds_name(pat: &Pattern, target: &str) -> bool {
-    match pat {
-        Pattern::Ident(n, _) => n == target,
-        Pattern::Variant { binding, .. } => binding.as_deref() == Some(target),
-        Pattern::VariantMulti { patterns, .. } => {
-            patterns.iter().any(|p| pattern_binds_name(p, target))
-        }
-        Pattern::Tuple(ps, _) => ps.iter().any(|p| pattern_binds_name(p, target)),
-        Pattern::Record { fields, .. } => fields.iter().any(|(_, p)| pattern_binds_name(p, target)),
-        Pattern::Bind { name, pat, .. } => name == target || pattern_binds_name(pat, target),
-        _ => false,
-    }
+pub(super) fn collect_pattern_binds(pat: &Pattern, out: &mut BTreeSet<String>) {
+    let mut vars = Vec::new();
+    collect_pattern_bound_vars(pat, &mut vars);
+    out.extend(vars);
 }
 
-pub(super) fn collect_pattern_binds(pat: &Pattern, out: &mut BTreeSet<String>) {
-    match pat {
-        Pattern::Ident(n, _) if n != "_" => {
-            out.insert(n.clone());
+struct NonEscapingVisitor<'a> {
+    param_name: &'a str,
+    param_idx: usize,
+    cur_fn_name: &'a str,
+    hof_non_escaping_slots: &'a BTreeMap<String, BTreeSet<usize>>,
+    allow_self_recursion: bool,
+    shadowed: bool,
+    ok: bool,
+}
+
+impl<'ast> AstVisitor<'ast> for NonEscapingVisitor<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+    fn visit_block(&mut self, block: &'ast Block) {
+        if !self.ok || self.shadowed {
+            return;
         }
-        Pattern::Variant { binding: Some(b), .. } if b != "_" => {
-            out.insert(b.clone());
+        let saved = self.shadowed;
+        walk_block(self, block);
+        self.shadowed = saved;
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if !self.ok || self.shadowed {
+            return;
         }
-        Pattern::VariantMulti { patterns, .. } => {
-            for p in patterns {
-                collect_pattern_binds(p, out);
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                self.visit_expr(value);
+                if name == self.param_name {
+                    self.shadowed = true;
+                }
             }
-        }
-        Pattern::Tuple(ps, _) => {
-            for p in ps {
-                collect_pattern_binds(p, out);
+            Stmt::LetTuple { names, value, .. } => {
+                self.visit_expr(value);
+                if names.iter().any(|n| n == self.param_name) {
+                    self.shadowed = true;
+                }
             }
-        }
-        Pattern::Record { fields, .. } => {
-            for (_, p) in fields {
-                collect_pattern_binds(p, out);
+            Stmt::LetRecord { fields, value, .. } => {
+                self.visit_expr(value);
+                if fields.iter().any(|(_, b, _)| b == self.param_name) {
+                    self.shadowed = true;
+                }
             }
-        }
-        Pattern::Bind { name, pat, .. } => {
-            if name != "_" {
-                out.insert(name.clone());
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
             }
-            collect_pattern_binds(pat, out);
+            Stmt::For { binding, iter, step, body, .. } => {
+                self.visit_expr(iter);
+                if let Some(s) = step {
+                    self.visit_expr(s);
+                }
+                let shadows = match binding {
+                    ForBinding::Ident(n) => n == self.param_name,
+                    ForBinding::Tuple(ns) => ns.iter().any(|n| n == self.param_name),
+                };
+                if !shadows {
+                    self.visit_block(body);
+                }
+            }
+            Stmt::Assert { .. } | Stmt::Ghost { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
         }
-        _ => {}
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if !self.ok || self.shadowed {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Ident(s) => {
+                if s == self.param_name {
+                    self.ok = false;
+                }
+            }
+            ExprKind::Call { callee, args } => {
+                if matches!(&callee.kind, ExprKind::Ident(s) if s == self.param_name) {
+                    for a in args {
+                        self.visit_expr(&a.value);
+                    }
+                    return;
+                }
+                self.visit_expr(callee);
+                if !self.ok {
+                    return;
+                }
+                let is_self_rec =
+                    matches!(&callee.kind, ExprKind::Ident(cname) if cname == self.cur_fn_name);
+                if is_self_rec {
+                    // Every recursive self-call MUST either pass `param_name` identically in its own
+                    // positional slot `param_idx` (when `allow_self_recursion` is true) or fail closed.
+                    if !self.allow_self_recursion {
+                        if args.iter().any(|a| expr_mentions_free_ident(&a.value, self.param_name))
+                        {
+                            self.ok = false;
+                            return;
+                        }
+                    } else {
+                        let slot_matches = args.get(self.param_idx).is_some_and(|a| {
+                            a.name.is_none()
+                                && matches!(&a.value.kind, ExprKind::Ident(s) if s == self.param_name)
+                        });
+                        if !slot_matches {
+                            self.ok = false;
+                            return;
+                        }
+                    }
+                }
+                let callee_slots = match &callee.kind {
+                    ExprKind::Ident(cname) if !is_self_rec => {
+                        self.hof_non_escaping_slots.get(cname)
+                    }
+                    _ => None,
+                };
+                for (idx, a) in args.iter().enumerate() {
+                    if matches!(&a.value.kind, ExprKind::Ident(s) if s == self.param_name) {
+                        let allowed_forward = (is_self_rec
+                            && self.allow_self_recursion
+                            && idx == self.param_idx
+                            && a.name.is_none())
+                            || callee_slots.is_some_and(|s| s.contains(&idx) && a.name.is_none());
+                        if !allowed_forward {
+                            self.ok = false;
+                            return;
+                        }
+                    } else {
+                        self.visit_expr(&a.value);
+                        if !self.ok {
+                            return;
+                        }
+                    }
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.visit_expr(scrutinee);
+                for arm in arms {
+                    if !self.ok {
+                        return;
+                    }
+                    if !arm.patterns.iter().any(|p| pattern_binds_name(p, self.param_name)) {
+                        if let Some(g) = &arm.guard {
+                            self.visit_expr(g);
+                        }
+                        self.visit_expr(&arm.body);
+                    }
+                }
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                if !params.iter().any(|p| p.name == self.param_name)
+                    && expr_mentions_free_ident(body, self.param_name)
+                {
+                    self.ok = false;
+                }
+            }
+            ExprKind::Quantifier { .. }
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_)
+            | ExprKind::MatchPred { .. } => {}
+            _ => walk_expr(self, expr),
+        }
     }
 }
 
@@ -535,674 +670,23 @@ fn is_param_non_escaping_block(
     hof_non_escaping_slots: &BTreeMap<String, BTreeSet<usize>>,
     allow_self_recursion: bool,
 ) -> bool {
-    let mut shadowed = false;
-    for stmt in &blk.stmts {
-        if shadowed {
-            break;
-        }
-        match stmt {
-            Stmt::Let { name, value, .. } => {
-                if !is_param_non_escaping_expr(
-                    value,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-                if name == param_name {
-                    shadowed = true;
-                }
-            }
-            Stmt::LetTuple { names, value, .. } => {
-                if !is_param_non_escaping_expr(
-                    value,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-                if names.iter().any(|n| n == param_name) {
-                    shadowed = true;
-                }
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                if !is_param_non_escaping_expr(
-                    value,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-                if fields.iter().any(|(_, b, _)| b == param_name) {
-                    shadowed = true;
-                }
-            }
-            Stmt::Assign { target, value, .. } => {
-                if !is_param_non_escaping_expr(
-                    target,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) || !is_param_non_escaping_expr(
-                    value,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                if !is_param_non_escaping_expr(
-                    v,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-            }
-            Stmt::Break { value: Some(v), .. } => {
-                if !is_param_non_escaping_expr(
-                    v,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-            }
-            Stmt::Expr { expr, .. } => {
-                if !is_param_non_escaping_expr(
-                    expr,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-            }
-            Stmt::While { cond, body, .. } => {
-                if !is_param_non_escaping_expr(
-                    cond,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) || !is_param_non_escaping_block(
-                    body,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-            }
-            Stmt::For {
-                binding,
-                iter,
-                step,
-                body,
-                ..
-            } => {
-                if !is_param_non_escaping_expr(
-                    iter,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-                if let Some(s) = step
-                    && !is_param_non_escaping_expr(
-                        s,
-                        param_name,
-                        param_idx,
-                        cur_fn_name,
-                        hof_non_escaping_slots,
-                        allow_self_recursion,
-                    )
-                {
-                    return false;
-                }
-                let shadows = match binding {
-                    ForBinding::Ident(n) => n == param_name,
-                    ForBinding::Tuple(ns) => ns.iter().any(|n| n == param_name),
-                };
-                if !shadows
-                    && !is_param_non_escaping_block(
-                        body,
-                        param_name,
-                        param_idx,
-                        cur_fn_name,
-                        hof_non_escaping_slots,
-                        allow_self_recursion,
-                    )
-                {
-                    return false;
-                }
-            }
-            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                if !is_param_non_escaping_block(
-                    body,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-            }
-            _ => {}
-        }
-    }
-    if !shadowed
-        && let Some(tail) = &blk.tail
-        && !is_param_non_escaping_expr(
-            tail,
-            param_name,
-            param_idx,
-            cur_fn_name,
-            hof_non_escaping_slots,
-            allow_self_recursion,
-        )
-    {
-        return false;
-    }
-    true
-}
-
-fn is_param_non_escaping_expr(
-    expr: &Expr,
-    param_name: &str,
-    param_idx: usize,
-    cur_fn_name: &str,
-    hof_non_escaping_slots: &BTreeMap<String, BTreeSet<usize>>,
-    allow_self_recursion: bool,
-) -> bool {
-    match &expr.kind {
-        ExprKind::Ident(s) => s != param_name,
-        ExprKind::Call { callee, args } => {
-            if matches!(&callee.kind, ExprKind::Ident(s) if s == param_name) {
-                return args.iter().all(|a| {
-                    is_param_non_escaping_expr(
-                        &a.value,
-                        param_name,
-                        param_idx,
-                        cur_fn_name,
-                        hof_non_escaping_slots,
-                        allow_self_recursion,
-                    )
-                });
-            }
-            if !is_param_non_escaping_expr(
-                callee,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            ) {
-                return false;
-            }
-            let is_self_rec = matches!(&callee.kind, ExprKind::Ident(cname) if cname == cur_fn_name);
-            if is_self_rec {
-                // Every recursive self-call MUST either pass `param_name` identically in its own
-                // positional slot `param_idx` (when `allow_self_recursion` is true) or fail closed.
-                // This rejects permuted/swapped callbacks like `ping_pong(n - 1, g, f)` and
-                // recursive calls substituting a different closure in `param_idx`.
-                if !allow_self_recursion {
-                    if args.iter().any(|a| expr_mentions_free_ident(&a.value, param_name)) {
-                        return false;
-                    }
-                } else {
-                    let slot_matches = args.get(param_idx).is_some_and(|a| {
-                        a.name.is_none()
-                            && matches!(&a.value.kind, ExprKind::Ident(s) if s == param_name)
-                    });
-                    if !slot_matches {
-                        return false;
-                    }
-                }
-            }
-            let callee_slots = match &callee.kind {
-                ExprKind::Ident(cname) if !is_self_rec => hof_non_escaping_slots.get(cname),
-                _ => None,
-            };
-            for (idx, a) in args.iter().enumerate() {
-                if matches!(&a.value.kind, ExprKind::Ident(s) if s == param_name) {
-                    let allowed_forward = (is_self_rec && allow_self_recursion && idx == param_idx && a.name.is_none())
-                        || callee_slots.is_some_and(|s| s.contains(&idx) && a.name.is_none());
-                    if !allowed_forward {
-                        return false;
-                    }
-                } else if !is_param_non_escaping_expr(
-                    &a.value,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                ) {
-                    return false;
-                }
-            }
-            true
-        }
-        ExprKind::Binary { left, right, .. } => {
-            is_param_non_escaping_expr(
-                left,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            ) && is_param_non_escaping_expr(
-                right,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            )
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => is_param_non_escaping_expr(
-            e,
-            param_name,
-            param_idx,
-            cur_fn_name,
-            hof_non_escaping_slots,
-            allow_self_recursion,
-        ),
-        ExprKind::Index { target, index } => {
-            is_param_non_escaping_expr(
-                target,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            ) && is_param_non_escaping_expr(
-                index,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            )
-        }
-        ExprKind::Range { start, end } => {
-            is_param_non_escaping_expr(
-                start,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            ) && is_param_non_escaping_expr(
-                end,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            )
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().all(|e| {
-            is_param_non_escaping_expr(
-                e,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            )
-        }),
-        ExprKind::RecordLit { fields, .. } => fields.iter().all(|(_, v)| {
-            is_param_non_escaping_expr(
-                v,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            )
-        }),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            is_param_non_escaping_expr(
-                base,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            ) && fields.iter().all(|(_, v)| {
-                is_param_non_escaping_expr(
-                    v,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                )
-            })
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            is_param_non_escaping_expr(
-                cond,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            ) && is_param_non_escaping_block(
-                then_block,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            ) && else_branch.as_deref().is_none_or(|eb| {
-                is_param_non_escaping_expr(
-                    eb,
-                    param_name,
-                    param_idx,
-                    cur_fn_name,
-                    hof_non_escaping_slots,
-                    allow_self_recursion,
-                )
-            })
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            is_param_non_escaping_expr(
-                scrutinee,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            ) && arms.iter().all(|arm| {
-                if arm.patterns.iter().any(|p| pattern_binds_name(p, param_name)) {
-                    true
-                } else {
-                    arm.guard.as_ref().is_none_or(|g| {
-                        is_param_non_escaping_expr(
-                            g,
-                            param_name,
-                            param_idx,
-                            cur_fn_name,
-                            hof_non_escaping_slots,
-                            allow_self_recursion,
-                        )
-                    }) && is_param_non_escaping_expr(
-                        &arm.body,
-                        param_name,
-                        param_idx,
-                        cur_fn_name,
-                        hof_non_escaping_slots,
-                        allow_self_recursion,
-                    )
-                }
-            })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            is_param_non_escaping_block(
-                b,
-                param_name,
-                param_idx,
-                cur_fn_name,
-                hof_non_escaping_slots,
-                allow_self_recursion,
-            )
-        }
-        ExprKind::Lambda { params, body, .. } => {
-            if params.iter().any(|p| p.name == param_name) {
-                true
-            } else {
-                !expr_mentions_free_ident(body, param_name)
-            }
-        }
-        _ => true,
-    }
+    let mut v = NonEscapingVisitor {
+        param_name,
+        param_idx,
+        cur_fn_name,
+        hof_non_escaping_slots,
+        allow_self_recursion,
+        shadowed: false,
+        ok: true,
+    };
+    v.visit_block(blk);
+    v.ok
 }
 
 fn expr_mentions_free_ident(expr: &Expr, target: &str) -> bool {
     let mut free = BTreeSet::new();
     collect_free_idents_expr(expr, &BTreeSet::new(), &mut free);
     free.contains(target)
-}
-
-pub(super) fn collect_free_idents_block(
-    blk: &Block,
-    bound: &BTreeSet<String>,
-    out: &mut BTreeSet<String>,
-) {
-    let mut cur = bound.clone();
-    for stmt in &blk.stmts {
-        collect_free_idents_stmt(stmt, &mut cur, out);
-    }
-    if let Some(tail) = &blk.tail {
-        collect_free_idents_expr(tail, &cur, out);
-    }
-}
-
-pub(super) fn collect_free_idents_stmt(
-    stmt: &Stmt,
-    cur: &mut BTreeSet<String>,
-    out: &mut BTreeSet<String>,
-) {
-    match stmt {
-        Stmt::Let { name, value, .. } => {
-            collect_free_idents_expr(value, cur, out);
-            if name != "_" {
-                cur.insert(name.clone());
-            }
-        }
-        Stmt::LetTuple { names, value, .. } => {
-            collect_free_idents_expr(value, cur, out);
-            for n in names {
-                if n != "_" {
-                    cur.insert(n.clone());
-                }
-            }
-        }
-        Stmt::LetRecord { fields, value, .. } => {
-            collect_free_idents_expr(value, cur, out);
-            for (_, b, _) in fields {
-                if b != "_" {
-                    cur.insert(b.clone());
-                }
-            }
-        }
-        Stmt::Assign { target, value, .. } => {
-            collect_free_idents_expr(target, cur, out);
-            collect_free_idents_expr(value, cur, out);
-        }
-        Stmt::Return { value: Some(v), .. } => {
-            collect_free_idents_expr(v, cur, out);
-        }
-        Stmt::Break { value: Some(v), .. } => {
-            collect_free_idents_expr(v, cur, out);
-        }
-        Stmt::Expr { expr, .. } => collect_free_idents_expr(expr, cur, out),
-        Stmt::While { cond, body, .. } => {
-            collect_free_idents_expr(cond, cur, out);
-            collect_free_idents_block(body, cur, out);
-        }
-        Stmt::For {
-            binding,
-            iter,
-            step,
-            body,
-            ..
-        } => {
-            collect_free_idents_expr(iter, cur, out);
-            if let Some(s) = step {
-                collect_free_idents_expr(s, cur, out);
-            }
-            let mut inner = cur.clone();
-            match binding {
-                ForBinding::Ident(n) if n != "_" => {
-                    inner.insert(n.clone());
-                }
-                ForBinding::Tuple(ns) => {
-                    for n in ns {
-                        if n != "_" {
-                            inner.insert(n.clone());
-                        }
-                    }
-                }
-                _ => {}
-            }
-            collect_free_idents_block(body, &inner, out);
-        }
-        Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-            collect_free_idents_block(body, cur, out);
-        }
-        _ => {}
-    }
-}
-
-pub(super) fn collect_free_idents_expr(
-    expr: &Expr,
-    bound: &BTreeSet<String>,
-    out: &mut BTreeSet<String>,
-) {
-    match &expr.kind {
-        ExprKind::Ident(s) => {
-            if !bound.contains(s) {
-                out.insert(s.clone());
-            }
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_free_idents_expr(left, bound, out);
-            collect_free_idents_expr(right, bound, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => collect_free_idents_expr(e, bound, out),
-        ExprKind::Call { callee, args } => {
-            collect_free_idents_expr(callee, bound, out);
-            for a in args {
-                collect_free_idents_expr(&a.value, bound, out);
-            }
-        }
-        ExprKind::Index { target, index } => {
-            collect_free_idents_expr(target, bound, out);
-            collect_free_idents_expr(index, bound, out);
-        }
-        ExprKind::Range { start, end } => {
-            collect_free_idents_expr(start, bound, out);
-            collect_free_idents_expr(end, bound, out);
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                collect_free_idents_expr(e, bound, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_free_idents_expr(v, bound, out);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_free_idents_expr(base, bound, out);
-            for (_, v) in fields {
-                collect_free_idents_expr(v, bound, out);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_free_idents_expr(cond, bound, out);
-            collect_free_idents_block(then_block, bound, out);
-            if let Some(eb) = else_branch {
-                collect_free_idents_expr(eb, bound, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_free_idents_expr(scrutinee, bound, out);
-            for arm in arms {
-                let mut inner = bound.clone();
-                for p in &arm.patterns {
-                    collect_pattern_binds(p, &mut inner);
-                }
-                if let Some(g) = &arm.guard {
-                    collect_free_idents_expr(g, &inner, out);
-                }
-                collect_free_idents_expr(&arm.body, &inner, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            collect_free_idents_block(b, bound, out);
-        }
-        ExprKind::Lambda { params, body, .. } => {
-            let mut inner = bound.clone();
-            for p in params {
-                if p.name != "_" {
-                    inner.insert(p.name.clone());
-                }
-            }
-            collect_free_idents_expr(body, &inner, out);
-        }
-        ExprKind::Quantifier {
-            var, lo, hi, body, ..
-        } => {
-            collect_free_idents_expr(lo, bound, out);
-            collect_free_idents_expr(hi, bound, out);
-            let mut inner = bound.clone();
-            inner.insert(var.clone());
-            collect_free_idents_expr(body, &inner, out);
-        }
-        _ => {}
-    }
 }
 
 pub(super) fn root_ident_of_lvalue(expr: &Expr) -> Option<&str> {
@@ -1215,95 +699,159 @@ pub(super) fn root_ident_of_lvalue(expr: &Expr) -> Option<&str> {
     }
 }
 
+struct MutatedIdentsVisitor<'a> {
+    bound: BTreeSet<String>,
+    fn_inout_params: &'a BTreeMap<String, Vec<usize>>,
+    out: &'a mut BTreeSet<String>,
+}
+
+impl<'ast> AstVisitor<'ast> for MutatedIdentsVisitor<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+    fn visit_block(&mut self, block: &'ast Block) {
+        let saved = self.bound.clone();
+        walk_block(self, block);
+        self.bound = saved;
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                self.visit_expr(value);
+                if name != "_" {
+                    self.bound.insert(name.clone());
+                }
+            }
+            Stmt::LetTuple { names, value, .. } => {
+                self.visit_expr(value);
+                for n in names {
+                    if n != "_" {
+                        self.bound.insert(n.clone());
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                self.visit_expr(value);
+                for (_, b, _) in fields {
+                    if b != "_" {
+                        self.bound.insert(b.clone());
+                    }
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                if let Some(root) = root_ident_of_lvalue(target)
+                    && !self.bound.contains(root)
+                {
+                    self.out.insert(root.to_string());
+                }
+                self.visit_expr(target);
+                self.visit_expr(value);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { binding, iter, step, body, .. } => {
+                self.visit_expr(iter);
+                if let Some(s) = step {
+                    self.visit_expr(s);
+                }
+                let saved = self.bound.clone();
+                match binding {
+                    ForBinding::Ident(n) if n != "_" => {
+                        self.bound.insert(n.clone());
+                    }
+                    ForBinding::Tuple(ns) => {
+                        for n in ns {
+                            if n != "_" {
+                                self.bound.insert(n.clone());
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                self.visit_block(body);
+                self.bound = saved;
+            }
+            Stmt::Assert { .. } | Stmt::Ghost { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Ident(cname) = &callee.kind
+                    && let Some(io_idxs) = self.fn_inout_params.get(cname)
+                {
+                    for &idx in io_idxs {
+                        if let Some(arg) = args.get(idx)
+                            && let Some(root) = root_ident_of_lvalue(&arg.value)
+                            && !self.bound.contains(root)
+                        {
+                            self.out.insert(root.to_string());
+                        }
+                    }
+                }
+                if let ExprKind::Field { target, field } = &callee.kind
+                    && matches!(
+                        field.as_str(),
+                        "push" | "pop" | "clear" | "extend" | "set" | "swap" | "reverse"
+                    )
+                    && let Some(root) = root_ident_of_lvalue(target)
+                    && !self.bound.contains(root)
+                {
+                    self.out.insert(root.to_string());
+                }
+                walk_expr(self, expr);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.visit_expr(scrutinee);
+                for arm in arms {
+                    let saved = self.bound.clone();
+                    for p in &arm.patterns {
+                        collect_pattern_binds(p, &mut self.bound);
+                    }
+                    if let Some(g) = &arm.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&arm.body);
+                    self.bound = saved;
+                }
+            }
+            ExprKind::Lambda { params, body, .. } => {
+                let saved = self.bound.clone();
+                for p in params {
+                    if p.name != "_" {
+                        self.bound.insert(p.name.clone());
+                    }
+                }
+                self.visit_expr(body);
+                self.bound = saved;
+            }
+            ExprKind::Quantifier { .. }
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_)
+            | ExprKind::MatchPred { .. }
+            | ExprKind::Old(_) => {}
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
 pub(super) fn collect_mutated_idents_block(
     blk: &Block,
     bound: &BTreeSet<String>,
     fn_inout_params: &BTreeMap<String, Vec<usize>>,
     out: &mut BTreeSet<String>,
 ) {
-    let mut cur = bound.clone();
-    for stmt in &blk.stmts {
-        match stmt {
-            Stmt::Let { name, value, .. } => {
-                collect_mutated_idents_expr(value, &cur, fn_inout_params, out);
-                if name != "_" {
-                    cur.insert(name.clone());
-                }
-            }
-            Stmt::LetTuple { names, value, .. } => {
-                collect_mutated_idents_expr(value, &cur, fn_inout_params, out);
-                for n in names {
-                    if n != "_" {
-                        cur.insert(n.clone());
-                    }
-                }
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                collect_mutated_idents_expr(value, &cur, fn_inout_params, out);
-                for (_, b, _) in fields {
-                    if b != "_" {
-                        cur.insert(b.clone());
-                    }
-                }
-            }
-            Stmt::Assign { target, value, .. } => {
-                if let Some(root) = root_ident_of_lvalue(target)
-                    && !cur.contains(root)
-                {
-                    out.insert(root.to_string());
-                }
-                collect_mutated_idents_expr(target, &cur, fn_inout_params, out);
-                collect_mutated_idents_expr(value, &cur, fn_inout_params, out);
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                collect_mutated_idents_expr(v, &cur, fn_inout_params, out);
-            }
-            Stmt::Break { value: Some(v), .. } => {
-                collect_mutated_idents_expr(v, &cur, fn_inout_params, out);
-            }
-            Stmt::Expr { expr, .. } => {
-                collect_mutated_idents_expr(expr, &cur, fn_inout_params, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_mutated_idents_expr(cond, &cur, fn_inout_params, out);
-                collect_mutated_idents_block(body, &cur, fn_inout_params, out);
-            }
-            Stmt::For {
-                binding,
-                iter,
-                step,
-                body,
-                ..
-            } => {
-                collect_mutated_idents_expr(iter, &cur, fn_inout_params, out);
-                if let Some(s) = step {
-                    collect_mutated_idents_expr(s, &cur, fn_inout_params, out);
-                }
-                let mut inner = cur.clone();
-                match binding {
-                    ForBinding::Ident(n) if n != "_" => {
-                        inner.insert(n.clone());
-                    }
-                    ForBinding::Tuple(ns) => {
-                        for n in ns {
-                            if n != "_" {
-                                inner.insert(n.clone());
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                collect_mutated_idents_block(body, &inner, fn_inout_params, out);
-            }
-            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                collect_mutated_idents_block(body, &cur, fn_inout_params, out);
-            }
-            _ => {}
-        }
-    }
-    if let Some(tail) = &blk.tail {
-        collect_mutated_idents_expr(tail, &cur, fn_inout_params, out);
-    }
+    MutatedIdentsVisitor { bound: bound.clone(), fn_inout_params, out }.visit_block(blk);
 }
 
 pub(super) fn collect_mutated_idents_expr(
@@ -1312,112 +860,7 @@ pub(super) fn collect_mutated_idents_expr(
     fn_inout_params: &BTreeMap<String, Vec<usize>>,
     out: &mut BTreeSet<String>,
 ) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(cname) = &callee.kind
-                && let Some(io_idxs) = fn_inout_params.get(cname)
-            {
-                for &idx in io_idxs {
-                    if let Some(arg) = args.get(idx)
-                        && let Some(root) = root_ident_of_lvalue(&arg.value)
-                        && !bound.contains(root)
-                    {
-                        out.insert(root.to_string());
-                    }
-                }
-            }
-            if let ExprKind::Field { target, field } = &callee.kind
-                && matches!(
-                    field.as_str(),
-                    "push" | "pop" | "clear" | "extend" | "set" | "swap" | "reverse"
-                )
-                && let Some(root) = root_ident_of_lvalue(target)
-                && !bound.contains(root)
-            {
-                out.insert(root.to_string());
-            }
-            collect_mutated_idents_expr(callee, bound, fn_inout_params, out);
-            for a in args {
-                collect_mutated_idents_expr(&a.value, bound, fn_inout_params, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_mutated_idents_expr(left, bound, fn_inout_params, out);
-            collect_mutated_idents_expr(right, bound, fn_inout_params, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Await(e)
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => {
-            collect_mutated_idents_expr(e, bound, fn_inout_params, out);
-        }
-        ExprKind::Index { target, index } => {
-            collect_mutated_idents_expr(target, bound, fn_inout_params, out);
-            collect_mutated_idents_expr(index, bound, fn_inout_params, out);
-        }
-        ExprKind::Range { start, end } => {
-            collect_mutated_idents_expr(start, bound, fn_inout_params, out);
-            collect_mutated_idents_expr(end, bound, fn_inout_params, out);
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                collect_mutated_idents_expr(e, bound, fn_inout_params, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_mutated_idents_expr(v, bound, fn_inout_params, out);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_mutated_idents_expr(base, bound, fn_inout_params, out);
-            for (_, v) in fields {
-                collect_mutated_idents_expr(v, bound, fn_inout_params, out);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_mutated_idents_expr(cond, bound, fn_inout_params, out);
-            collect_mutated_idents_block(then_block, bound, fn_inout_params, out);
-            if let Some(eb) = else_branch {
-                collect_mutated_idents_expr(eb, bound, fn_inout_params, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_mutated_idents_expr(scrutinee, bound, fn_inout_params, out);
-            for arm in arms {
-                let mut inner = bound.clone();
-                for p in &arm.patterns {
-                    collect_pattern_binds(p, &mut inner);
-                }
-                if let Some(g) = &arm.guard {
-                    collect_mutated_idents_expr(g, &inner, fn_inout_params, out);
-                }
-                collect_mutated_idents_expr(&arm.body, &inner, fn_inout_params, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            collect_mutated_idents_block(b, bound, fn_inout_params, out);
-        }
-        ExprKind::Lambda { params, body, .. } => {
-            let mut inner = bound.clone();
-            for p in params {
-                if p.name != "_" {
-                    inner.insert(p.name.clone());
-                }
-            }
-            collect_mutated_idents_expr(body, &inner, fn_inout_params, out);
-        }
-        _ => {}
-    }
+    MutatedIdentsVisitor { bound: bound.clone(), fn_inout_params, out }.visit_expr(expr);
 }
 
 pub(super) fn named_ty(name: &str, span: Span) -> TypeExpr {

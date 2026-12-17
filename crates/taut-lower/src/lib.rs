@@ -9,6 +9,7 @@ pub mod async_cfg;
 pub mod common;
 pub mod coverage;
 pub mod gpu_bridge;
+pub mod gpu_bundle_json;
 pub mod kova_prep;
 pub mod layout;
 pub mod linear_graph;

@@ -11,14 +11,14 @@ pub(super) fn is_reserved_verifier_local(name: &str) -> bool {
 
 struct AllIdentsVisitor<'a>(&'a mut BTreeSet<String>);
 
-impl AstVisitor for AllIdentsVisitor<'_> {
-    fn visit_pattern(&mut self, pat: &Pattern) {
+impl<'ast> AstVisitor<'ast> for AllIdentsVisitor<'_> {
+    fn visit_pattern(&mut self, pat: &'ast Pattern) {
         let mut vars = Vec::new();
         collect_pattern_bound_vars(pat, &mut vars);
         self.0.extend(vars);
     }
 
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
             Stmt::Let { name, .. } => {
                 self.0.insert(name.clone());
@@ -54,7 +54,7 @@ impl AstVisitor for AllIdentsVisitor<'_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         match &expr.kind {
             ExprKind::Ident(s) => {
                 self.0.insert(s.clone());
@@ -121,8 +121,8 @@ struct VarRefsVisitor<'a> {
     out: &'a mut BTreeSet<String>,
 }
 
-impl AstVisitor for VarRefsVisitor<'_> {
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+impl<'ast> AstVisitor<'ast> for VarRefsVisitor<'_> {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
             Stmt::While { cond, body, .. } => {
                 self.visit_expr(cond);
@@ -142,7 +142,7 @@ impl AstVisitor for VarRefsVisitor<'_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         match &expr.kind {
             ExprKind::Ident(s) => {
                 let name = self.subst.get(s).map(|v| v.as_str()).unwrap_or(s.as_str());
@@ -299,14 +299,14 @@ struct CapturedIdentsVisitor<'a> {
     mutated_only: bool,
 }
 
-impl AstVisitor for CapturedIdentsVisitor<'_> {
-    fn visit_block(&mut self, block: &Block) {
+impl<'ast> AstVisitor<'ast> for CapturedIdentsVisitor<'_> {
+    fn visit_block(&mut self, block: &'ast Block) {
         let saved = self.bound.clone();
         walk_block(self, block);
         *self.bound = saved;
     }
 
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
             Stmt::Let { name, value, .. } => {
                 self.visit_expr(value);
@@ -354,7 +354,7 @@ impl AstVisitor for CapturedIdentsVisitor<'_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         match &expr.kind {
             ExprKind::Ident(s) => {
                 if !self.mutated_only && !self.bound.contains(s) {

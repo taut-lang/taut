@@ -1960,8 +1960,8 @@ fn clear_pattern_taint(pat: &Pattern, tainted: &mut BTreeSet<String>) {
 
 struct CalledFnNamesVisitor<'a>(&'a mut BTreeSet<String>);
 
-impl AstVisitor for CalledFnNamesVisitor<'_> {
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+impl<'ast> AstVisitor<'ast> for CalledFnNamesVisitor<'_> {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
             Stmt::While { cond, body, .. } => {
                 self.visit_expr(cond);
@@ -1977,7 +1977,7 @@ impl AstVisitor for CalledFnNamesVisitor<'_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         match &expr.kind {
             ExprKind::Call { callee, .. } => {
                 if let ExprKind::Ident(name) = &callee.kind {
@@ -2003,8 +2003,8 @@ impl AstVisitor for CalledFnNamesVisitor<'_> {
 
 fn collect_spec_calls_in_block(block: &Block, out: &mut BTreeSet<String>) {
     struct SpecCallsVisitor<'a>(&'a mut BTreeSet<String>);
-    impl AstVisitor for SpecCallsVisitor<'_> {
-        fn visit_stmt(&mut self, stmt: &Stmt) {
+    impl<'ast> AstVisitor<'ast> for SpecCallsVisitor<'_> {
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
             match stmt {
                 Stmt::Ghost { body, .. } => collect_called_fn_names_block(body, self.0),
                 Stmt::While { invariants, decreases, body, .. }
@@ -2023,7 +2023,7 @@ fn collect_spec_calls_in_block(block: &Block, out: &mut BTreeSet<String>) {
             }
         }
 
-        fn visit_expr(&mut self, expr: &Expr) {
+        fn visit_expr(&mut self, expr: &'ast Expr) {
             match &expr.kind {
                 ExprKind::If { then_block, else_branch, .. } => {
                     self.visit_block(then_block);

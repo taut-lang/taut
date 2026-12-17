@@ -142,6 +142,118 @@ pub(super) fn infer_private_pure_fns(
     candidates
 }
 
+struct PurityVisitor<'a> {
+    candidates: &'a BTreeSet<String>,
+    all_fns: &'a BTreeMap<String, FnDecl>,
+    extern_fns: &'a BTreeMap<String, ExternFnDecl>,
+    records: &'a BTreeMap<String, RecordDecl>,
+    enum_variants: &'a BTreeMap<String, super::VariantInfo>,
+    pure_method_names: &'a BTreeSet<String>,
+    ok: bool,
+}
+
+impl<'ast> AstVisitor<'ast> for PurityVisitor<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if !self.ok {
+            return;
+        }
+        match stmt {
+            Stmt::Defer { .. } => self.ok = false,
+            Stmt::Continue { .. } | Stmt::Ghost { .. } => {}
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, step, body, .. } => {
+                self.visit_expr(iter);
+                if let Some(s) = step {
+                    self.visit_expr(s);
+                }
+                self.visit_block(body);
+            }
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if !self.ok {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                for a in args {
+                    self.visit_expr(&a.value);
+                    if !self.ok {
+                        return;
+                    }
+                }
+                let base_callee = match &callee.kind {
+                    ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
+                    _ => callee.as_ref(),
+                };
+                match &base_callee.kind {
+                    ExprKind::Ident(fname) => {
+                        if self.extern_fns.contains_key(fname)
+                            || matches!(fname.as_str(), "print" | "println" | "eprintln")
+                        {
+                            self.ok = false;
+                            return;
+                        }
+                        if matches!(fname.as_str(), "Some" | "Ok" | "Err")
+                            || self.enum_variants.contains_key(fname)
+                            || self.records.contains_key(fname)
+                        {
+                            return;
+                        }
+                        if let Some(target_fn) = self.all_fns.get(fname) {
+                            if !(target_fn.is_pure || self.candidates.contains(fname)) {
+                                self.ok = false;
+                            }
+                            return;
+                        }
+                        if !super::lookup_builtin(fname).is_some_and(|b| b.is_pure) {
+                            self.ok = false;
+                        }
+                    }
+                    ExprKind::Field { target, field } => {
+                        // Qualified enum variant constructor (`Enum.Variant(...)`)
+                        if let ExprKind::Ident(tname) = &target.kind {
+                            let q = format!("{}.{}", tname, field);
+                            if self.enum_variants.contains_key(&q) {
+                                return;
+                            }
+                        }
+                        self.visit_expr(target);
+                        if !self.pure_method_names.contains(field) {
+                            self.ok = false;
+                        }
+                    }
+                    _ => self.ok = false,
+                }
+            }
+            ExprKind::Quantifier { lo, hi, body, .. } => {
+                self.visit_expr(lo);
+                self.visit_expr(hi);
+                self.visit_expr(body);
+            }
+            ExprKind::Unsafe(_)
+            | ExprKind::Await(_)
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => self.ok = false,
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
 fn block_is_pure(
     blk: &Block,
     candidates: &BTreeSet<String>,
@@ -151,475 +263,17 @@ fn block_is_pure(
     enum_variants: &BTreeMap<String, super::VariantInfo>,
     pure_method_names: &BTreeSet<String>,
 ) -> bool {
-    for stmt in &blk.stmts {
-        if !stmt_is_pure(
-            stmt,
-            candidates,
-            all_fns,
-            extern_fns,
-            records,
-            enum_variants,
-            pure_method_names,
-        ) {
-            return false;
-        }
-    }
-    if let Some(tail) = &blk.tail {
-        if !expr_is_pure(
-            tail,
-            candidates,
-            all_fns,
-            extern_fns,
-            records,
-            enum_variants,
-            pure_method_names,
-        ) {
-            return false;
-        }
-    }
-    true
-}
-
-fn stmt_is_pure(
-    stmt: &Stmt,
-    candidates: &BTreeSet<String>,
-    all_fns: &BTreeMap<String, FnDecl>,
-    extern_fns: &BTreeMap<String, ExternFnDecl>,
-    records: &BTreeMap<String, RecordDecl>,
-    enum_variants: &BTreeMap<String, super::VariantInfo>,
-    pure_method_names: &BTreeSet<String>,
-) -> bool {
-    match stmt {
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. } => expr_is_pure(
-            value,
-            candidates,
-            all_fns,
-            extern_fns,
-            records,
-            enum_variants,
-            pure_method_names,
-        ),
-        Stmt::Assign { target, value, .. } => {
-            expr_is_pure(
-                target,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && expr_is_pure(
-                value,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            )
-        }
-        Stmt::Return { value, .. } => value.as_ref().is_none_or(|v| {
-            expr_is_pure(
-                v,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            )
-        }),
-        Stmt::Assert { cond, .. } => expr_is_pure(
-            cond,
-            candidates,
-            all_fns,
-            extern_fns,
-            records,
-            enum_variants,
-            pure_method_names,
-        ),
-        Stmt::Phase { body, .. } => block_is_pure(
-            body,
-            candidates,
-            all_fns,
-            extern_fns,
-            records,
-            enum_variants,
-            pure_method_names,
-        ),
-        Stmt::While { cond, body, .. } => {
-            expr_is_pure(
-                cond,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && block_is_pure(
-                body,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            )
-        }
-        Stmt::For {
-            iter, step, body, ..
-        } => {
-            expr_is_pure(
-                iter,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && step.as_deref().is_none_or(|s| {
-                expr_is_pure(
-                    s,
-                    candidates,
-                    all_fns,
-                    extern_fns,
-                    records,
-                    enum_variants,
-                    pure_method_names,
-                )
-            }) && block_is_pure(
-                body,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            )
-        }
-        Stmt::Break { value, .. } => value.as_deref().is_none_or(|v| {
-            expr_is_pure(
-                v,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            )
-        }),
-        Stmt::Continue { .. } | Stmt::Ghost { .. } => true,
-        Stmt::Defer { .. } => false,
-        Stmt::Expr { expr, .. } => expr_is_pure(
-            expr,
-            candidates,
-            all_fns,
-            extern_fns,
-            records,
-            enum_variants,
-            pure_method_names,
-        ),
-    }
-}
-
-fn expr_is_pure(
-    expr: &Expr,
-    candidates: &BTreeSet<String>,
-    all_fns: &BTreeMap<String, FnDecl>,
-    extern_fns: &BTreeMap<String, ExternFnDecl>,
-    records: &BTreeMap<String, RecordDecl>,
-    enum_variants: &BTreeMap<String, super::VariantInfo>,
-    pure_method_names: &BTreeSet<String>,
-) -> bool {
-    match &expr.kind {
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::CStr(_)
-        | ExprKind::ByteStr(_)
-        | ExprKind::Ident(_)
-        | ExprKind::UnitValue { .. } => true,
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            expr_is_pure(
-                left,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && expr_is_pure(
-                right,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            )
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::MatchPred { scrutinee: inner, .. }
-        | ExprKind::Old(inner)
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. } => expr_is_pure(
-            inner,
-            candidates,
-            all_fns,
-            extern_fns,
-            records,
-            enum_variants,
-            pure_method_names,
-        ),
-        ExprKind::Index { target, index } => {
-            expr_is_pure(
-                target,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && expr_is_pure(
-                index,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            )
-        }
-        ExprKind::Tuple(elems) | ExprKind::List(elems) => elems.iter().all(|e| {
-            expr_is_pure(
-                e,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            )
-        }),
-        ExprKind::RecordLit { fields, .. } => fields.iter().all(|(_, e)| {
-            expr_is_pure(
-                e,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            )
-        }),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_is_pure(
-                base,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && fields.iter().all(|(_, e)| {
-                expr_is_pure(
-                    e,
-                    candidates,
-                    all_fns,
-                    extern_fns,
-                    records,
-                    enum_variants,
-                    pure_method_names,
-                )
-            })
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_is_pure(
-                cond,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && block_is_pure(
-                then_block,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && else_branch.as_deref().is_none_or(|eb| {
-                expr_is_pure(
-                    eb,
-                    candidates,
-                    all_fns,
-                    extern_fns,
-                    records,
-                    enum_variants,
-                    pure_method_names,
-                )
-            })
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_is_pure(
-                scrutinee,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && arms.iter().all(|a| {
-                a.guard.as_ref().is_none_or(|g| {
-                    expr_is_pure(
-                        g,
-                        candidates,
-                        all_fns,
-                        extern_fns,
-                        records,
-                        enum_variants,
-                        pure_method_names,
-                    )
-                }) && expr_is_pure(
-                    &a.body,
-                    candidates,
-                    all_fns,
-                    extern_fns,
-                    records,
-                    enum_variants,
-                    pure_method_names,
-                )
-            })
-        }
-        ExprKind::Block(b) | ExprKind::Wrapping(b) => block_is_pure(
-            b,
-            candidates,
-            all_fns,
-            extern_fns,
-            records,
-            enum_variants,
-            pure_method_names,
-        ),
-        ExprKind::Lambda { body, .. } => expr_is_pure(
-            body,
-            candidates,
-            all_fns,
-            extern_fns,
-            records,
-            enum_variants,
-            pure_method_names,
-        ),
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_is_pure(
-                lo,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && expr_is_pure(
-                hi,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            ) && expr_is_pure(
-                body,
-                candidates,
-                all_fns,
-                extern_fns,
-                records,
-                enum_variants,
-                pure_method_names,
-            )
-        }
-        ExprKind::Call { callee, args } => {
-            if !args.iter().all(|a| {
-                expr_is_pure(
-                    &a.value,
-                    candidates,
-                    all_fns,
-                    extern_fns,
-                    records,
-                    enum_variants,
-                    pure_method_names,
-                )
-            }) {
-                return false;
-            }
-            let base_callee = match &callee.kind {
-                ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
-                _ => callee.as_ref(),
-            };
-            match &base_callee.kind {
-                ExprKind::Ident(fname) => {
-                    if extern_fns.contains_key(fname)
-                        || matches!(fname.as_str(), "print" | "println" | "eprintln")
-                    {
-                        return false;
-                    }
-                    if matches!(fname.as_str(), "Some" | "Ok" | "Err")
-                        || enum_variants.contains_key(fname)
-                        || records.contains_key(fname)
-                    {
-                        return true;
-                    }
-                    if let Some(target_fn) = all_fns.get(fname) {
-                        return target_fn.is_pure || candidates.contains(fname);
-                    }
-                    if let Some(b) = super::lookup_builtin(fname) {
-                        return b.is_pure;
-                    }
-                    false
-                }
-                ExprKind::Field { target, field } => {
-                    // Qualified enum variant constructor (`Enum.Variant(...)`)
-                    if let ExprKind::Ident(tname) = &target.kind {
-                        let q = format!("{}.{}", tname, field);
-                        if enum_variants.contains_key(&q) {
-                            return true;
-                        }
-                    }
-                    expr_is_pure(
-                        target,
-                        candidates,
-                        all_fns,
-                        extern_fns,
-                        records,
-                        enum_variants,
-                        pure_method_names,
-                    ) && pure_method_names.contains(field)
-                }
-                _ => false,
-            }
-        }
-        ExprKind::Unsafe(_)
-        | ExprKind::Await(_)
-        | ExprKind::Comptime(_)
-        | ExprKind::ComptimeIf { .. }
-        | ExprKind::ComptimeFor { .. }
-        | ExprKind::MacroCall { .. }
-        | ExprKind::QuoteExpr(_)
-        | ExprKind::QuoteItems(_)
-        | ExprKind::QuoteMatchArms(_) => false,
-    }
+    let mut v = PurityVisitor {
+        candidates,
+        all_fns,
+        extern_fns,
+        records,
+        enum_variants,
+        pure_method_names,
+        ok: true,
+    };
+    v.visit_block(blk);
+    v.ok
 }
 
 /// Returns `true` when `body` consists solely of tactic proof blocks (`proof { ... }` / `by { ... }`)

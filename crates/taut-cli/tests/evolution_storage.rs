@@ -102,7 +102,7 @@ pure fn reup(current OldOrder, retained_note Option[Text], prev_arch Option[Lega
             })
             .unwrap()
     };
-    let theorems = taut_syntax::ast_helpers::synthesize_lens_law_theorems(
+    let theorems = taut_verify::evolve_lens::synthesize_lens_law_theorems(
         &rec1,
         &rec2,
         &find_plain_fn("up"),
