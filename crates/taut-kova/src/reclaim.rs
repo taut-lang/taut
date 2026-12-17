@@ -1586,22 +1586,7 @@ pub(crate) fn compute_field_store_reclaim_sites(
     let is_rc_buf = |tn: Option<&str>| -> bool {
         is_known_list_ty_name(tn)
             || flat_pod_list_words_if_enabled(tn, flat_pod_enabled, meta).is_some()
-            || tn.is_some_and(|t| {
-                matches!(
-                    strip_type_generics(t).as_str(),
-                    "Bytes"
-                        | "Text"
-                        | "Mutex"
-                        | "Channel"
-                        | "AtomicInt"
-                        | "Weak"
-                        | "RwLock"
-                        | "CondVar"
-                        | "Arena"
-                        | "BytesSlice"
-                        | "StringBuf"
-                )
-            })
+            || tn.is_some_and(|t| super::record_cow::is_runtime_cow_handle_ty(t, false, false, meta))
     };
     let is_rc_store_ok = |name: &str, val: MirVal| -> bool {
         if name.starts_with("__mir_rmw_")
