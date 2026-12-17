@@ -317,10 +317,12 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             return Ok(obj);
         }
 
-        let elem_is_rc = matches!(
-            self.types.val_kinds.get(&dst),
-            Some(MirValKind::List { elem_is_rc: true, .. })
-        ) || elems.iter().any(|e| self.types.is_val_rc(*e));
+        let elem_is_rc = self
+            .types
+            .val_kinds
+            .get(&dst)
+            .is_some_and(MirValKind::list_elem_is_rc)
+            || elems.iter().any(|e| self.types.is_val_rc(*e));
         let tv = self.builder.ins().iconst(types::I64, TAG_LIST);
         let lv = self.builder.ins().iconst(types::I64, elems.len() as i64);
         let obj = self.call_2(self.env.rt.rc_alloc, tv, lv);
@@ -513,7 +515,7 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                 Ok(())
             }
             kind => {
-                let elem_is_rc = matches!(kind, Some(MirValKind::List { elem_is_rc: true, .. }))
+                let elem_is_rc = kind.as_ref().is_some_and(MirValKind::list_elem_is_rc)
                     || self.types.is_val_rc(val);
                 let cur = self.emit_load_slot_current(target_name)?;
                 let uniq = self.call_1(self.env.rt.rc_ensure_unique, cur);

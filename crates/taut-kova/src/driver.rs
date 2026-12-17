@@ -677,7 +677,17 @@ pub fn compile_owned_mir_with_kova(
         let roots = if !explicit_roots.is_empty() { explicit_roots } else { fallback_roots };
         if roots.is_empty() { None } else { Some(roots) }
     } else if wants_exec && has_main {
-        Some(vec!["main".to_string()])
+        let mut roots = vec!["main".to_string()];
+        if target.kova_name == "wasm32"
+            && let Some(meta) = &opts.meta
+        {
+            for name in meta.ffi_exports.keys() {
+                if !roots.contains(name) {
+                    roots.push(name.clone());
+                }
+            }
+        }
+        Some(roots)
     } else {
         None
     };

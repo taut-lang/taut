@@ -21,6 +21,8 @@ pub mod eval;
 mod eval_builtins;
 pub mod perceus;
 pub mod rc_analysis;
+pub mod tv_bv;
+pub mod type_analysis;
 pub mod verify;
 pub mod wasm_json;
 

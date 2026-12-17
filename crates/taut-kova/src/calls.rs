@@ -1670,7 +1670,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                 && spec.returns_rc
                                 && !is_readonly_rt_sym(spec.c_symbol)
                                 && !args.is_empty()
-                                && taut_lower::common::is_consuming_cow_builtin(callee)
+                                && taut_mir::rc_analysis::is_consuming_cow_builtin(callee)
                                 && !mvs_cow.field_rmw_call_dsts.contains(dst)
                                 && (val_live_local_copy.contains(&args[0])
                                     || mvs_cow.val_borrowed_extract.contains(&args[0]))

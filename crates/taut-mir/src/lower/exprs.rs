@@ -22,10 +22,88 @@ impl<'a> FnLowerer<'a> {
                         self.val_origins.entry(v).or_insert(orig);
                     }
                 }
+                if !self.fn_name.contains("__mono__")
+                    && !self.val_ast_types.contains_key(&v)
+                    && let Some(hint_ty) = self.hints.expr_type(expr.id)
+                    && self.should_seed_hint_type(expr, hint_ty)
+                {
+                    self.val_ast_types.insert(v, hint_ty.clone());
+                }
             }
         }
         self.cur_span = prev_span;
         res
+    }
+
+    /// Returns true iff `hint_ty` from `MirProofHints::expr_type` is concrete and safe to seed
+    /// into `self.val_ast_types` without blocking `Float`/`Float32` literal coercion or polluting
+    /// downstream nominal type tables with unresolved placeholders/generic parameters.
+    fn should_seed_hint_type(&self, expr: &Expr, hint_ty: &TypeExpr) -> bool {
+        if let TypeExpr::Named { name, args, .. } = hint_ty
+            && args.is_empty()
+        {
+            match (&expr.kind, name.as_str()) {
+                (ExprKind::Int(_), "Int") | (ExprKind::Float(_), "Float") => return false,
+                (ExprKind::Unary { op: UnOp::Neg, expr: inner }, "Float")
+                    if matches!(inner.kind, ExprKind::Float(_)) =>
+                {
+                    return false;
+                }
+                (
+                    _,
+                    "List" | "Option" | "Result" | "Tuple" | "Future" | "Cell" | "Channel"
+                    | "Mutex" | "Weak" | "Ptr" | "MutPtr" | "FnPtr",
+                ) => return false,
+                _ => {}
+            }
+        }
+        self.is_concrete_hint_type(hint_ty)
+    }
+
+    fn is_concrete_hint_type(&self, ty: &TypeExpr) -> bool {
+        match ty {
+            TypeExpr::Named { name, args, .. } => {
+                let s = name.as_str();
+                if s.is_empty()
+                    || matches!(s, "Any" | "Unknown" | "_" | "Self" | "Never" | "Error")
+                    || s.starts_with("__named__:")
+                    || s.contains('.')
+                {
+                    return false;
+                }
+                let is_known_head = matches!(
+                    s,
+                    "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16"
+                    | "UInt32" | "UInt64" | "USize" | "Byte" | "Bool" | "Float" | "Float16"
+                    | "BFloat16" | "Float32" | "Float64" | "Char" | "Unit" | "()" | "Text"
+                    | "Bytes" | "BytesSlice" | "List" | "Option" | "Result" | "Tuple" | "Array"
+                    | "Future" | "Task" | "Cell" | "Ptr" | "MutPtr" | "FnPtr" | "CStr" | "CPtr"
+                    | "CCharPtr" | "RawPtr" | "CVoid" | "CInt" | "CUInt" | "CSize" | "CChar"
+                    | "CSChar" | "CUChar" | "CShort" | "CUShort" | "CLong" | "CULong"
+                    | "CLongLong" | "CULongLong" | "AtomicInt" | "Mutex" | "Channel" | "Weak"
+                    | "RwLock" | "CondVar" | "Arena" | "StringBuf" | "Buf" | "TextBuf" | "File"
+                    | "TcpStream" | "TcpListener" | "HttpStream" | "ThreadHandle" | "TaskHandle"
+                    | "Reactor" | "Span" | "Range" | "Float32x4" | "F32x4" | "Float64x4" | "F64x4"
+                    | "Int32x4" | "I32x4" | "Int64x4" | "I64x4" | "UInt8x16" | "U8x16"
+                    | "Float32x8" | "F32x8" | "Float16x8" | "F16x8"
+                ) || self.known_records.contains(s)
+                    || self.known_type_names.contains(s)
+                    || (args.is_empty() && self.aliases.contains_key(s))
+                    || self.bitfields.contains_key(s);
+                is_known_head && args.iter().all(|a| self.is_concrete_hint_type(a))
+            }
+            TypeExpr::Dyn { interface, args, .. } => {
+                !interface.is_empty()
+                    && interface != "Any"
+                    && args.iter().all(|a| self.is_concrete_hint_type(a))
+            }
+            TypeExpr::Tuple(elems, _) => elems.iter().all(|e| self.is_concrete_hint_type(e)),
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter().all(|p| self.is_concrete_hint_type(p))
+                    && ret.as_deref().is_none_or(|r| self.is_concrete_hint_type(r))
+            }
+            TypeExpr::Array { elem, .. } => self.is_concrete_hint_type(elem),
+        }
     }
 
     fn lower_expr_inner(&mut self, expr: &Expr, bind_name: Option<&str>) -> Option<MirVal> {

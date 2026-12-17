@@ -10,7 +10,7 @@
 //! - Fails closed cleanly on constructs outside Kova's zero-GC stack/scalar core (e.g. heap `List`)
 
 use super::prep::KovaProgramMeta;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use taut_mir::{BasicBlock, BlockId, MirFunction, MirInst, MirProgram, MirTerminator, MirType, MirVal};
 
@@ -334,59 +334,9 @@ pub(crate) fn merge_ty_name<K: Ord>(map: &mut BTreeMap<K, String>, key: K, candi
     }
 }
 
-pub(crate) fn extract_generic_arg(raw: &str, wrapper: &str, arg_idx: usize) -> Option<String> {
-    let trimmed = raw.trim();
-    let open = trimmed.find('[')?;
-    let close = trimmed.rfind(']')?;
-    let head = trimmed[..open].trim().rsplit('.').next().unwrap_or("");
-    if head != wrapper || close <= open {
-        return None;
-    }
-    let inner = &trimmed[open + 1..close];
-    let mut parts = Vec::new();
-    let mut depth = 0usize;
-    let mut start = 0usize;
-    for (i, ch) in inner.char_indices() {
-        match ch {
-            '[' | '(' => depth += 1,
-            ']' | ')' => depth = depth.saturating_sub(1),
-            ',' if depth == 0 => {
-                parts.push(inner[start..i].trim().to_string());
-                start = i + 1;
-            }
-            _ => {}
-        }
-    }
-    parts.push(inner[start..].trim().to_string());
-    parts.get(arg_idx).cloned().filter(|s| !s.is_empty())
-}
-
-pub(crate) fn extract_tuple_elem(raw: &str, idx: usize) -> Option<String> {
-    if let Some(s) = extract_generic_arg(raw, "Tuple", idx) {
-        return Some(s);
-    }
-    let trimmed = raw.trim();
-    if trimmed.starts_with('(') && trimmed.ends_with(')') && trimmed.len() > 2 {
-        let inner = &trimmed[1..trimmed.len() - 1];
-        let mut parts = Vec::new();
-        let mut depth = 0usize;
-        let mut start = 0usize;
-        for (i, ch) in inner.char_indices() {
-            match ch {
-                '[' | '(' => depth += 1,
-                ']' | ')' => depth = depth.saturating_sub(1),
-                ',' if depth == 0 => {
-                    parts.push(inner[start..i].trim().to_string());
-                    start = i + 1;
-                }
-                _ => {}
-            }
-        }
-        parts.push(inner[start..].trim().to_string());
-        return parts.get(idx).cloned().filter(|s| !s.is_empty());
-    }
-    None
-}
+pub(crate) use taut_mir::type_analysis::{
+    extract_fn_sig_ty_names, extract_generic_arg, extract_tuple_elem,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) struct FnSig {
@@ -475,55 +425,6 @@ impl FnSig {
 #[inline]
 pub(crate) fn is_closure_ty_name(tn: &str) -> bool {
     tn == "Fn" || tn.starts_with("fn(") || tn.starts_with("Closure[")
-}
-
-/// Parse `(param_ty_names, ret_ty_name)` from a `fn(P0, P1, ...) Ret` nominal type (handling
-/// nested parentheses/brackets). Returns `ret_ty_name = "Unit"` for void `fn(...)`, or `None`
-/// if `tn` is not a well-formed `fn(...)` type.
-pub(crate) fn extract_fn_sig_ty_names(tn: &str) -> Option<(Vec<String>, String)> {
-    let t = tn.trim();
-    if !t.starts_with("fn(") {
-        return None;
-    }
-    let mut depth = 0usize;
-    let mut close_idx = None;
-    let mut params = Vec::new();
-    let mut pstart = 3usize;
-    for (i, ch) in t.char_indices().skip(2) {
-        match ch {
-            '(' | '[' => depth += 1,
-            ')' | ']' => {
-                depth = depth.saturating_sub(1);
-                if ch == ')' && depth == 0 {
-                    let tail = t[pstart..i].trim();
-                    if !tail.is_empty() {
-                        params.push(tail.to_string());
-                    }
-                    close_idx = Some(i);
-                    break;
-                }
-            }
-            ',' if depth == 1 => {
-                let p = t[pstart..i].trim();
-                if !p.is_empty() {
-                    params.push(p.to_string());
-                }
-                pstart = i + 1;
-            }
-            _ => {}
-        }
-    }
-    let ci = close_idx?;
-    let mut rest = t[ci + 1..].trim();
-    if let Some(after) = rest.strip_prefix("->") {
-        rest = after.trim();
-    }
-    let ret = if rest.is_empty() || rest == "()" {
-        "Unit".to_string()
-    } else {
-        rest.to_string()
-    };
-    Some((params, ret))
 }
 
 /// True iff `raw` is a plain non-pointer primitive scalar (or `@ffi.repr`/integer `type` alias).
@@ -1196,61 +1097,17 @@ pub(crate) fn select_reachable_functions<'a>(
     let Some(roots) = root_fns else {
         return mir.functions.iter().collect();
     };
-    let fn_map: BTreeMap<&str, &MirFunction> = mir
-        .functions
-        .iter()
-        .map(|f| (f.name.as_str(), f))
-        .collect();
-    let mut visited: BTreeSet<&str> = BTreeSet::new();
-    let mut queue: VecDeque<&str> = VecDeque::new();
-    for r in roots {
-        if fn_map.contains_key(r.as_str()) && visited.insert(r.as_str()) {
-            queue.push_back(r.as_str());
-        }
-    }
-    while let Some(name) = queue.pop_front() {
-        let Some(mf) = fn_map.get(name) else {
-            continue;
-        };
-        let mut const_texts: BTreeMap<MirVal, &str> = BTreeMap::new();
-        for bb in &mf.blocks {
-            for inst in &bb.insts {
-                match inst {
-                    MirInst::ConstText { dst, val } => {
-                        const_texts.insert(*dst, val.as_str());
-                    }
-                    MirInst::Call { callee, args, .. } => {
-                        if (callee == "__kova_fn_ptr" || callee == "__make_closure")
-                            && !args.is_empty()
-                        {
-                            if let Some(&target_fn) = const_texts.get(&args[0]) {
-                                if fn_map.contains_key(target_fn) && visited.insert(target_fn) {
-                                    queue.push_back(target_fn);
-                                }
-                            }
-                        } else if fn_map.contains_key(callee.as_str()) && visited.insert(callee.as_str()) {
-                            queue.push_back(callee.as_str());
-                        }
-                    }
-                    MirInst::MethodCall { method, .. } => {
-                        if fn_map.contains_key(method.as_str()) && visited.insert(method.as_str()) {
-                            queue.push_back(method.as_str());
-                        }
-                        let suffix = format!("__{}", method);
-                        for &fname in fn_map.keys() {
-                            if fname.ends_with(&suffix) && visited.insert(fname) {
-                                queue.push_back(fname);
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
+    let reach = taut_mir::compute_reachable_mir_fns(
+        mir,
+        &taut_mir::MirReachabilityOptions {
+            roots: roots.iter().cloned().collect(),
+            conservative_method_suffix: true,
+            ..Default::default()
+        },
+    );
     mir.functions
         .iter()
-        .filter(|f| visited.contains(f.name.as_str()))
+        .filter(|f| reach.reachable_fns.contains(&f.name))
         .collect()
 }
 

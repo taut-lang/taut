@@ -19,7 +19,6 @@ use taut_syntax::*;
 
 mod compile;
 mod mir_codegen;
-mod prune;
 
 use taut_lower::layout::{EnumVariantLayout, FnMeta, LayoutTable, RecordLayout};
 

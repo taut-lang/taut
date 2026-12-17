@@ -349,17 +349,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
         let flat = match self.types.val_kinds.get(&xs_val).or_else(|| self.types.val_kinds.get(&dst)).cloned() {
             Some(MirValKind::List { flat, .. }) => flat,
             _ => match self.types.val_kinds.get(&elem_val).cloned() {
-                Some(MirValKind::Simd {
-                    kind,
-                    llvm_vec_ty,
-                    elem_bytes,
-                    flat_tag,
-                }) => ListFlatKind::Simd {
-                    kind,
-                    llvm_vec_ty,
-                    elem_bytes,
-                    flat_tag,
-                },
+                Some(MirValKind::Simd(kind)) => ListFlatKind::Simd(kind),
                 Some(MirValKind::Record {
                     name,
                     is_c_struct: false,
@@ -369,14 +359,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     .get(&name)
                     .is_some_and(super::types::is_pod_record_layout) =>
                 {
-                    let fpod = super::types::compute_flat_pod_layout(
-                        &self.env.records[&name],
-                        self.env.alias_bases,
-                    );
-                    ListFlatKind::Pod {
-                        record_name: name,
-                        layout: fpod,
-                    }
+                    ListFlatKind::Pod { record_name: name }
                 }
                 Some(MirValKind::Scalar(MirType::Int16)) => ListFlatKind::Scalar2 { is_signed: true },
                 Some(MirValKind::Scalar(MirType::UInt16)) => ListFlatKind::Scalar2 { is_signed: false },
@@ -390,12 +373,8 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
         };
         let xs = self.emit_acquire_owned(xs_val, ConsumeSite::Inst(bid, ii, 0));
         match flat {
-            ListFlatKind::Simd {
-                llvm_vec_ty,
-                elem_bytes,
-                flat_tag,
-                ..
-            } => {
+            ListFlatKind::Simd(kind) => {
+                let (llvm_vec_ty, elem_bytes, flat_tag) = super::types::simd_llvm_meta(kind);
                 let vv = self.load_simd_val_as_vec(elem_val, llvm_vec_ty);
                 self.slot_id += 1;
                 let vslot = format!("%fpush_{}", self.slot_id);
@@ -430,10 +409,11 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     v32, vv, v32, vslot, dst.0, xs, vslot
                 ));
             }
-            ListFlatKind::Pod {
-                record_name,
-                layout: fpod,
-            } => {
+            ListFlatKind::Pod { record_name } => {
+                let fpod = super::types::compute_flat_pod_layout(
+                    &self.env.records[&record_name],
+                    self.env.alias_bases,
+                );
                 let elem_bytes = fpod.elem_bytes;
                 self.slot_id += 1;
                 let pslot = format!("%fpodpush_{}", self.slot_id);
@@ -647,17 +627,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
         let flat = match self.types.val_kinds.get(&dst).cloned() {
             Some(MirValKind::List { flat, .. }) => flat,
             _ => match self.types.val_kinds.get(&init_val).cloned() {
-                Some(MirValKind::Simd {
-                    kind,
-                    llvm_vec_ty,
-                    elem_bytes,
-                    flat_tag,
-                }) => ListFlatKind::Simd {
-                    kind,
-                    llvm_vec_ty,
-                    elem_bytes,
-                    flat_tag,
-                },
+                Some(MirValKind::Simd(kind)) => ListFlatKind::Simd(kind),
                 Some(MirValKind::Record {
                     name,
                     is_c_struct: false,
@@ -667,14 +637,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     .get(&name)
                     .is_some_and(super::types::is_pod_record_layout) =>
                 {
-                    let fpod = super::types::compute_flat_pod_layout(
-                        &self.env.records[&name],
-                        self.env.alias_bases,
-                    );
-                    ListFlatKind::Pod {
-                        record_name: name,
-                        layout: fpod,
-                    }
+                    ListFlatKind::Pod { record_name: name }
                 }
                 Some(MirValKind::Scalar(MirType::Int16)) => ListFlatKind::Scalar2 { is_signed: true },
                 Some(MirValKind::Scalar(MirType::UInt16)) => ListFlatKind::Scalar2 { is_signed: false },
@@ -687,11 +650,8 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
             },
         };
         match flat {
-            ListFlatKind::Simd {
-                llvm_vec_ty,
-                elem_bytes,
-                ..
-            } => {
+            ListFlatKind::Simd(kind) => {
+                let (llvm_vec_ty, elem_bytes, _) = super::types::simd_llvm_meta(kind);
                 let vv = self.load_simd_val_as_vec(init_val, llvm_vec_ty);
                 self.slot_id += 1;
                 let islot = format!("%ffill_{}", self.slot_id);
@@ -726,7 +686,11 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     v32, vv, v32, islot, dst.0, count_r, islot
                 ));
             }
-            ListFlatKind::Pod { layout: fpod, .. } => {
+            ListFlatKind::Pod { record_name } => {
+                let fpod = super::types::compute_flat_pod_layout(
+                    &self.env.records[&record_name],
+                    self.env.alias_bases,
+                );
                 let elem_bytes = fpod.elem_bytes;
                 let pod_r = self.val_reg(init_val);
                 self.slot_id += 1;

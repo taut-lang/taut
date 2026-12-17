@@ -156,10 +156,12 @@ pub(crate) fn compute_ssa_locals(
     }
 
     // 2. Compute exact dominator sets on the fused chain CFG (`0..n_chains`).
+    let mut chain_succs: Vec<Vec<usize>> = vec![Vec::new(); n_chains];
     let mut chain_preds: Vec<Vec<usize>> = vec![Vec::new(); n_chains];
     for (ci, chain) in plan.chains.iter().enumerate() {
         let mut add_edge = |tgt: BlockId| {
             if let Some(&ti) = plan.head_to_chain.get(&tgt) {
+                chain_succs[ci].push(ti);
                 chain_preds[ti].push(ci);
             }
         };
@@ -183,7 +185,12 @@ pub(crate) fn compute_ssa_locals(
             }
         }
     }
-    let dom = compute_chain_dominators(n_chains, &chain_preds);
+    let dom = taut_mir::rc_analysis::compute_exact_dominators_indexed(
+        n_chains,
+        Some(0),
+        &chain_succs,
+        &chain_preds,
+    );
 
     // 3. Record per-local read/write events across all fused chains.
     #[derive(Default)]
@@ -330,41 +337,6 @@ pub(crate) fn compute_ssa_locals(
     }
 
     result
-}
-
-/// Iterative bitset/BTreeSet dominator computation on chain indices `0..n`.
-fn compute_chain_dominators(n: usize, preds: &[Vec<usize>]) -> Vec<BTreeSet<usize>> {
-    let all: BTreeSet<usize> = (0..n).collect();
-    let mut dom: Vec<BTreeSet<usize>> = (0..n)
-        .map(|i| {
-            if i == 0 {
-                let mut s = BTreeSet::new();
-                s.insert(0);
-                s
-            } else {
-                all.clone()
-            }
-        })
-        .collect();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for i in 1..n {
-            if preds[i].is_empty() {
-                continue;
-            }
-            let mut inter = dom[preds[i][0]].clone();
-            for &p in &preds[i][1..] {
-                inter.retain(|x| dom[p].contains(x));
-            }
-            inter.insert(i);
-            if inter != dom[i] {
-                dom[i] = inter;
-                changed = true;
-            }
-        }
-    }
-    dom
 }
 
 pub(crate) fn inst_dst(inst: &MirInst) -> Option<MirVal> {

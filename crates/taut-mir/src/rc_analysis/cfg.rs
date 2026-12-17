@@ -335,76 +335,34 @@ pub fn compute_reachable_block_ids_trap_pruned(f: &MirFunction) -> BTreeSet<Bloc
     reach
 }
 
-/// Computes exact dominator sets `doms[b]` for all blocks in `reachable` using the
-/// Cooper–Harvey–Kennedy (2001) fast iterative immediate-dominator algorithm in RPO.
+/// Computes exact dominator sets `doms[u]` for an indexed directed graph `0..n` rooted at
+/// `entry` using the Cooper–Harvey–Kennedy (2001) fast iterative immediate-dominator algorithm
+/// in RPO, with exact iterative fixed-point fallback for disconnected nodes.
 ///
-/// Handles arbitrary cycles, irreducible multi-entry loops, and disconnected synthetic nodes.
-pub fn compute_exact_dominators(
-    f: &MirFunction,
-    reachable: &BTreeSet<BlockId>,
-) -> BTreeMap<BlockId, BTreeSet<BlockId>> {
-    let mut doms: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
-    let Some(entry_bb) = f.blocks.first().map(|b| b.id) else {
-        return doms;
-    };
-    if reachable.is_empty() {
-        return doms;
+/// Handles arbitrary out-degree (e.g. switch tables), cycles, irreducible multi-entry loops,
+/// and disconnected synthetic nodes.
+pub fn compute_exact_dominators_indexed(
+    n: usize,
+    entry: Option<usize>,
+    succs: &[Vec<usize>],
+    raw_preds: &[Vec<usize>],
+) -> Vec<BTreeSet<usize>> {
+    if n == 0 {
+        return Vec::new();
     }
-
-    let reach_vec: Vec<BlockId> = reachable.iter().copied().collect();
-    let n_reach = reach_vec.len();
-    let mut id_to_dense: HashMap<BlockId, usize> = HashMap::with_capacity(n_reach * 2);
-    for (i, &bid) in reach_vec.iter().enumerate() {
-        id_to_dense.insert(bid, i);
-    }
-
-    let mut succs: Vec<[usize; 2]> = vec![[usize::MAX, usize::MAX]; n_reach];
-    let mut succ_lens: Vec<u8> = vec![0; n_reach];
-    let mut raw_preds: Vec<Vec<usize>> = vec![Vec::new(); n_reach];
-    for bb in &f.blocks {
-        let Some(&u) = id_to_dense.get(&bb.id) else {
-            continue;
-        };
-        match &bb.term {
-            MirTerminator::Jump { target, .. } => {
-                if let Some(&v) = id_to_dense.get(target) {
-                    succs[u][0] = v;
-                    succ_lens[u] = 1;
-                    raw_preds[v].push(u);
-                }
-            }
-            MirTerminator::Branch {
-                then_bb, else_bb, ..
-            } => {
-                let mut len = 0u8;
-                if let Some(&v) = id_to_dense.get(then_bb) {
-                    succs[u][len as usize] = v;
-                    len += 1;
-                    raw_preds[v].push(u);
-                }
-                if let Some(&v) = id_to_dense.get(else_bb) {
-                    succs[u][len as usize] = v;
-                    len += 1;
-                    raw_preds[v].push(u);
-                }
-                succ_lens[u] = len;
-            }
-            _ => {}
-        }
-    }
-
-    let mut rpo: Vec<usize> = Vec::with_capacity(n_reach);
-    if let Some(&entry_dense) = id_to_dense.get(&entry_bb) {
-        let mut visited = vec![false; n_reach];
-        let mut stack: Vec<(usize, u8)> = Vec::with_capacity(n_reach.min(256));
-        visited[entry_dense] = true;
-        stack.push((entry_dense, 0));
+    let mut rpo: Vec<usize> = Vec::with_capacity(n);
+    if let Some(entry_idx) = entry
+        && entry_idx < n
+    {
+        let mut visited = vec![false; n];
+        let mut stack: Vec<(usize, usize)> = Vec::with_capacity(n.min(256));
+        visited[entry_idx] = true;
+        stack.push((entry_idx, 0));
         while let Some((u, next_child)) = stack.pop() {
-            let slen = succ_lens[u];
-            if next_child < slen {
+            if next_child < succs[u].len() {
                 stack.push((u, next_child + 1));
-                let v = succs[u][next_child as usize];
-                if !visited[v] {
+                let v = succs[u][next_child];
+                if v < n && !visited[v] {
                     visited[v] = true;
                     stack.push((v, 0));
                 }
@@ -416,11 +374,12 @@ pub fn compute_exact_dominators(
     }
 
     let n_rpo = rpo.len();
-    let mut dense_to_rpo: Vec<usize> = vec![usize::MAX; n_reach];
+    let mut dense_to_rpo: Vec<usize> = vec![usize::MAX; n];
     for (ri, &di) in rpo.iter().enumerate() {
         dense_to_rpo[di] = ri;
     }
 
+    let mut doms: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
     if n_rpo > 0 {
         let mut rpo_preds: Vec<Vec<usize>> = vec![Vec::new(); n_rpo];
         for (ri, &di) in rpo.iter().enumerate() {
@@ -473,47 +432,45 @@ pub fn compute_exact_dominators(
             let mut s = BTreeSet::new();
             let mut cur = i;
             loop {
-                s.insert(reach_vec[rpo[cur]]);
+                s.insert(rpo[cur]);
                 if cur == 0 || idom[cur] == cur || idom[cur] == usize::MAX {
                     break;
                 }
                 cur = idom[cur];
             }
-            doms.insert(reach_vec[rpo[i]], s);
+            doms[rpo[i]] = s;
         }
     }
 
-    if n_rpo < n_reach {
-        let mut disc: Vec<usize> = Vec::with_capacity(n_reach - n_rpo);
-        for di in 0..n_reach {
+    if n_rpo < n {
+        let all: BTreeSet<usize> = (0..n).collect();
+        let mut disc: Vec<usize> = Vec::with_capacity(n - n_rpo);
+        for di in 0..n {
             if dense_to_rpo[di] == usize::MAX {
                 disc.push(di);
-                doms.insert(reach_vec[di], reachable.clone());
+                doms[di] = all.clone();
             }
         }
         let mut changed = true;
         while changed {
             changed = false;
             for &di in &disc {
-                let b = reach_vec[di];
                 let ps = &raw_preds[di];
                 if ps.is_empty() {
                     continue;
                 }
-                let mut new_dom: Option<BTreeSet<BlockId>> = None;
+                let mut new_dom: Option<BTreeSet<usize>> = None;
                 for &p_dense in ps {
-                    let p_bid = reach_vec[p_dense];
-                    if let Some(pd) = doms.get(&p_bid) {
-                        new_dom = Some(match new_dom {
-                            None => pd.clone(),
-                            Some(cur) => cur.intersection(pd).copied().collect(),
-                        });
-                    }
+                    let pd = &doms[p_dense];
+                    new_dom = Some(match new_dom {
+                        None => pd.clone(),
+                        Some(cur) => cur.intersection(pd).copied().collect(),
+                    });
                 }
                 if let Some(mut nd) = new_dom {
-                    nd.insert(b);
-                    if doms.get(&b) != Some(&nd) {
-                        doms.insert(b, nd);
+                    nd.insert(di);
+                    if doms[di] != nd {
+                        doms[di] = nd;
                         changed = true;
                     }
                 }
@@ -521,6 +478,67 @@ pub fn compute_exact_dominators(
         }
     }
 
+    doms
+}
+
+/// Computes exact dominator sets `doms[b]` for all blocks in `reachable` using the
+/// Cooper–Harvey–Kennedy (2001) fast iterative immediate-dominator algorithm in RPO.
+///
+/// Handles arbitrary cycles, irreducible multi-entry loops, and disconnected synthetic nodes.
+pub fn compute_exact_dominators(
+    f: &MirFunction,
+    reachable: &BTreeSet<BlockId>,
+) -> BTreeMap<BlockId, BTreeSet<BlockId>> {
+    let mut doms: BTreeMap<BlockId, BTreeSet<BlockId>> = BTreeMap::new();
+    let Some(entry_bb) = f.blocks.first().map(|b| b.id) else {
+        return doms;
+    };
+    if reachable.is_empty() {
+        return doms;
+    }
+
+    let reach_vec: Vec<BlockId> = reachable.iter().copied().collect();
+    let n_reach = reach_vec.len();
+    let mut id_to_dense: HashMap<BlockId, usize> = HashMap::with_capacity(n_reach * 2);
+    for (i, &bid) in reach_vec.iter().enumerate() {
+        id_to_dense.insert(bid, i);
+    }
+
+    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n_reach];
+    let mut raw_preds: Vec<Vec<usize>> = vec![Vec::new(); n_reach];
+    for bb in &f.blocks {
+        let Some(&u) = id_to_dense.get(&bb.id) else {
+            continue;
+        };
+        match &bb.term {
+            MirTerminator::Jump { target, .. } => {
+                if let Some(&v) = id_to_dense.get(target) {
+                    succs[u].push(v);
+                    raw_preds[v].push(u);
+                }
+            }
+            MirTerminator::Branch {
+                then_bb, else_bb, ..
+            } => {
+                if let Some(&v) = id_to_dense.get(then_bb) {
+                    succs[u].push(v);
+                    raw_preds[v].push(u);
+                }
+                if let Some(&v) = id_to_dense.get(else_bb) {
+                    succs[u].push(v);
+                    raw_preds[v].push(u);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let entry_dense = id_to_dense.get(&entry_bb).copied();
+    let dense_doms = compute_exact_dominators_indexed(n_reach, entry_dense, &succs, &raw_preds);
+    for (di, dset) in dense_doms.into_iter().enumerate() {
+        let bid_set: BTreeSet<BlockId> = dset.into_iter().map(|idx| reach_vec[idx]).collect();
+        doms.insert(reach_vec[di], bid_set);
+    }
     doms
 }
 

@@ -15,10 +15,11 @@ use std::collections::BTreeMap;
 use taut_mir::{BasicBlock, MirFunction, MirInst, MirProgram, MirTerminator, MirType, MirVal};
 
 pub use super::tv_trap::KirTvOptions;
-pub(crate) use super::tv_trap::BvExpr;
+pub(crate) use super::tv_trap::{BvExpr, canonical_param_bv};
 use super::tv_trap::{
-    SymOutcome, bv_bool, bv_or, mir_arith_trap, mir_div_trap, mir_neg_checked, mir_rot_op,
-    mir_saturating_op, mir_shift_trap, sadd64_ovf, smul64_ovf, sneg64_ovf, ssub64_ovf,
+    SymOutcome, bv_bool, bv_or, encode_mir_fp_binop, encode_mir_pure_int_binop, mir_arith_trap,
+    mir_div_trap, mir_neg_checked, mir_rot_op, mir_saturating_op, mir_shift_trap, sadd64_ovf,
+    smul64_ovf, sneg64_ovf, ssub64_ovf,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,29 +45,6 @@ pub struct KirTranslationValidationReport {
     pub failed: usize,
     pub unknown: usize,
     pub functions: Vec<KirTvFnResult>,
-}
-
-// =================================================================================================
-// 1. Canonical Parameter BitVec Encoding (BvExpr AST lives in `tv_trap.rs` for H15 modularity)
-// =================================================================================================
-
-pub(crate) fn canonical_param_bv(idx: usize, ty: MirType) -> BvExpr {
-    let p = BvExpr::Param(idx);
-    if ty == MirType::Bool {
-        BvExpr::CastInt {
-            expr: Box::new(p),
-            bits: 1,
-            signed: false,
-        }
-    } else if let Some((bits @ (8 | 16 | 32), signed)) = ty.int_spec() {
-        BvExpr::CastInt {
-            expr: Box::new(p),
-            bits,
-            signed,
-        }
-    } else {
-        p
-    }
 }
 
 // =================================================================================================
@@ -191,39 +169,9 @@ pub(crate) fn eval_mir_inst(
                 .or_else(|| f.val_types.get(dst).and_then(|t| t.int_spec()))
                 .or_else(|| f.val_int_widths.get(dst).copied());
             let res = if is_fp {
-                match op.as_str() {
-                    "Add" | "+" if is_f32 => BvExpr::F32BitsToF64(Box::new(BvExpr::Fp32Bin(
-                        "fp.add",
-                        Box::new(BvExpr::F64ToF32Bits(Box::new(l))),
-                        Box::new(BvExpr::F64ToF32Bits(Box::new(r))),
-                    ))),
-                    "Sub" | "-" if is_f32 => BvExpr::F32BitsToF64(Box::new(BvExpr::Fp32Bin(
-                        "fp.sub",
-                        Box::new(BvExpr::F64ToF32Bits(Box::new(l))),
-                        Box::new(BvExpr::F64ToF32Bits(Box::new(r))),
-                    ))),
-                    "Mul" | "*" if is_f32 => BvExpr::F32BitsToF64(Box::new(BvExpr::Fp32Bin(
-                        "fp.mul",
-                        Box::new(BvExpr::F64ToF32Bits(Box::new(l))),
-                        Box::new(BvExpr::F64ToF32Bits(Box::new(r))),
-                    ))),
-                    "Div" | "/" if is_f32 => BvExpr::F32BitsToF64(Box::new(BvExpr::Fp32Bin(
-                        "fp.div",
-                        Box::new(BvExpr::F64ToF32Bits(Box::new(l))),
-                        Box::new(BvExpr::F64ToF32Bits(Box::new(r))),
-                    ))),
-                    "Add" | "+" => BvExpr::FpBin("fp.add", Box::new(l), Box::new(r)),
-                    "Sub" | "-" => BvExpr::FpBin("fp.sub", Box::new(l), Box::new(r)),
-                    "Mul" | "*" => BvExpr::FpBin("fp.mul", Box::new(l), Box::new(r)),
-                    "Div" | "/" => BvExpr::FpBin("fp.div", Box::new(l), Box::new(r)),
-                    "Eq" | "==" => BvExpr::FpCmp("oeq", Box::new(l), Box::new(r)),
-                    "Ne" | "!=" => BvExpr::FpCmp("une", Box::new(l), Box::new(r)),
-                    "Lt" | "<" => BvExpr::FpCmp("olt", Box::new(l), Box::new(r)),
-                    "Le" | "<=" => BvExpr::FpCmp("ole", Box::new(l), Box::new(r)),
-                    "Gt" | ">" => BvExpr::FpCmp("ogt", Box::new(l), Box::new(r)),
-                    "Ge" | ">=" => BvExpr::FpCmp("oge", Box::new(l), Box::new(r)),
-                    other => return Err(format!("unsupported MIR float binop `{}`", other)),
-                }
+                encode_mir_fp_binop(op.as_str(), l, r, is_f32)?
+            } else if let Some(pure_res) = encode_mir_pure_int_binop(op.as_str(), l.clone(), r.clone()) {
+                pure_res
             } else {
                 match op.as_str() {
                     "Add" | "+" | "Sub" | "-" | "Mul" | "*" => {
@@ -276,9 +224,6 @@ pub(crate) fn eval_mir_inst(
                         let smt_op = if op == "UMod" { "bvurem" } else { "bvudiv" };
                         BvExpr::Bin(smt_op, Box::new(l), Box::new(r))
                     }
-                    "BitAnd" | "&" => BvExpr::Bin("bvand", Box::new(l), Box::new(r)),
-                    "BitOr" | "|" => BvExpr::Bin("bvor", Box::new(l), Box::new(r)),
-                    "BitXor" | "^" => BvExpr::Bin("bvxor", Box::new(l), Box::new(r)),
                     "Shl" | "<<" => {
                         if !*proved_no_overflow && !f.proved_no_overflow_vals.contains(dst) {
                             let ov = mir_shift_trap(&r, narrow);
@@ -327,26 +272,6 @@ pub(crate) fn eval_mir_inst(
                         };
                         BvExpr::Bin("bvlshr", Box::new(base), Box::new(r))
                     }
-                    "Eq" | "==" => BvExpr::Cmp("eq", Box::new(l), Box::new(r)),
-                    "Ne" | "!=" => BvExpr::Cmp("ne", Box::new(l), Box::new(r)),
-                    "Lt" | "<" => BvExpr::Cmp("bvslt", Box::new(l), Box::new(r)),
-                    "Le" | "<=" => BvExpr::Cmp("bvsle", Box::new(l), Box::new(r)),
-                    "Gt" | ">" => BvExpr::Cmp("bvsgt", Box::new(l), Box::new(r)),
-                    "Ge" | ">=" => BvExpr::Cmp("bvsge", Box::new(l), Box::new(r)),
-                    "ULt" => BvExpr::Cmp("bvult", Box::new(l), Box::new(r)),
-                    "ULe" => BvExpr::Cmp("bvule", Box::new(l), Box::new(r)),
-                    "UGt" => BvExpr::Cmp("bvugt", Box::new(l), Box::new(r)),
-                    "UGe" => BvExpr::Cmp("bvuge", Box::new(l), Box::new(r)),
-                    "And" | "&&" => BvExpr::Ite(
-                        Box::new(l),
-                        Box::new(BvExpr::Cmp("ne", Box::new(r), Box::new(BvExpr::Const(0)))),
-                        Box::new(BvExpr::Const(0)),
-                    ),
-                    "Or" | "||" => BvExpr::Ite(
-                        Box::new(l),
-                        Box::new(BvExpr::Const(1)),
-                        Box::new(BvExpr::Cmp("ne", Box::new(r), Box::new(BvExpr::Const(0)))),
-                    ),
                     other => return Err(format!("unsupported MIR binop `{}`", other)),
                 }
             };
@@ -1739,10 +1664,10 @@ pub fn validate_mir_vs_kir(
                          (define-fun kir_ret () (_ BitVec 64) {})\n\
                          (define-fun mir_trap () (_ BitVec 64) {})\n\
                          (define-fun kir_trap () (_ BitVec 64) {})\n",
-                        mir_out.val.to_smt(),
-                        kir_out.val.to_smt(),
-                        mir_out.trap.to_smt(),
-                        kir_out.trap.to_smt(),
+                        mir_out.val.to_smt_kova(),
+                        kir_out.val.to_smt_kova(),
+                        mir_out.trap.to_smt_kova(),
+                        kir_out.trap.to_smt_kova(),
                     );
                     let ret_neq = if uses_fp && mfn.ret_mir_ty.is_float_like() {
                         "(not (bv64_eq_fp mir_ret kir_ret))".to_string()

@@ -234,7 +234,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                 let v = self.val_reg(args[0]);
                 let off = match self.types.val_kinds.get(&args[0]) {
                     Some(MirValKind::List {
-                        flat: ListFlatKind::Simd { .. } | ListFlatKind::Pod { .. },
+                        flat: ListFlatKind::Simd(_) | ListFlatKind::Pod { .. },
                         ..
                     }) => 64,
                     _ => 40,

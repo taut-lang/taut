@@ -543,23 +543,23 @@ pub(crate) fn try_validate_kir_loop_cutpoint(
     let mut extra = String::new();
     extra.push_str(&format!(
         "(define-fun mir_cond () Bool (not (= {} #x0000000000000000)))\n",
-        mir_cond.to_smt()
+        mir_cond.to_smt_kova()
     ));
     extra.push_str(&format!(
         "(define-fun kir_cond () Bool (not (= {} #x0000000000000000)))\n",
-        kir_cond.to_smt()
+        kir_cond.to_smt_kova()
     ));
-    extra.push_str(&format!("(define-fun mir_ret () (_ BitVec 64) {})\n", mir_exit.to_smt()));
-    extra.push_str(&format!("(define-fun kir_ret () (_ BitVec 64) {})\n", kir_exit.to_smt()));
-    extra.push_str(&format!("(define-fun mir_btrap () (_ BitVec 64) {})\n", mir_body_trap.to_smt()));
-    extra.push_str(&format!("(define-fun kir_btrap () (_ BitVec 64) {})\n", kir_body_trap.to_smt()));
+    extra.push_str(&format!("(define-fun mir_ret () (_ BitVec 64) {})\n", mir_exit.to_smt_kova()));
+    extra.push_str(&format!("(define-fun kir_ret () (_ BitVec 64) {})\n", kir_exit.to_smt_kova()));
+    extra.push_str(&format!("(define-fun mir_btrap () (_ BitVec 64) {})\n", mir_body_trap.to_smt_kova()));
+    extra.push_str(&format!("(define-fun kir_btrap () (_ BitVec 64) {})\n", kir_body_trap.to_smt_kova()));
 
     let mut disjuncts = Vec::new();
     if mir_pre_trap != kir_pre_trap {
-        disjuncts.push(format!("(not (= {} {}))", mir_pre_trap.to_smt(), kir_pre_trap.to_smt()));
+        disjuncts.push(format!("(not (= {} {}))", mir_pre_trap.to_smt_kova(), kir_pre_trap.to_smt_kova()));
     }
     if mh_trap != kh_trap {
-        disjuncts.push(format!("(not (= {} {}))", mh_trap.to_smt(), kh_trap.to_smt()));
+        disjuncts.push(format!("(not (= {} {}))", mh_trap.to_smt_kova(), kh_trap.to_smt_kova()));
     }
     if mir_cond != kir_cond {
         disjuncts.push("(not (= mir_cond kir_cond))".to_string());
@@ -575,22 +575,22 @@ pub(crate) fn try_validate_kir_loop_cutpoint(
         if mn != kn {
             disjuncts.push(format!(
                 "(and mir_cond (= mir_btrap #x0000000000000000) (not (= {} {})))",
-                mn.to_smt(),
-                kn.to_smt()
+                mn.to_smt_kova(),
+                kn.to_smt_kova()
             ));
         }
     }
     if mir_exit_trap != kir_exit_trap {
         disjuncts.push(format!(
             "(and (not mir_cond) (not (= {} {})))",
-            mir_exit_trap.to_smt(),
-            kir_exit_trap.to_smt()
+            mir_exit_trap.to_smt_kova(),
+            kir_exit_trap.to_smt_kova()
         ));
     }
     if mir_exit != kir_exit {
         disjuncts.push(format!(
             "(and (not mir_cond) (= {} #x0000000000000000) (not (= mir_ret kir_ret)))",
-            mir_exit_trap.to_smt()
+            mir_exit_trap.to_smt_kova()
         ));
     }
 

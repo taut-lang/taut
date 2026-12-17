@@ -1530,15 +1530,23 @@ impl LlvmMemState {
             | BvExpr::BitNot(a)
             | BvExpr::FpNeg(a)
             | BvExpr::CastInt { expr: a, .. }
-            | BvExpr::SignedRangeOverflow { expr: a, .. } => {
+            | BvExpr::SignedRangeOverflow { expr: a, .. }
+            | BvExpr::Sitofp(a)
+            | BvExpr::Uitofp(a)
+            | BvExpr::Fptosi(a)
+            | BvExpr::Fptoui(a)
+            | BvExpr::F64ToF32Bits(a)
+            | BvExpr::F32BitsToF64(a) => {
                 downgrade_taint_to_derived(self.expr_intrinsic_taint(a))
             }
             BvExpr::Bin(_, a, b)
             | BvExpr::FpBin(_, a, b)
             | BvExpr::FpCmp(_, a, b)
+            | BvExpr::Fp32Bin(_, a, b)
             | BvExpr::AddOverflow { lhs: a, rhs: b, .. }
             | BvExpr::SubOverflow { lhs: a, rhs: b, .. }
-            | BvExpr::MulOverflow { lhs: a, rhs: b, .. } => {
+            | BvExpr::MulOverflow { lhs: a, rhs: b, .. }
+            | BvExpr::Umulh(a, b) => {
                 downgrade_taint_to_derived(self.expr_intrinsic_taint(a) | self.expr_intrinsic_taint(b))
             }
             BvExpr::Trunc65To64(w) | BvExpr::Bit64Of65(w) => {

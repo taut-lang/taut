@@ -12,10 +12,13 @@
 //!     content-addressed `TAUT_CACHE_DIR/rt_ir_v2_<tag>_<hash24>.ll` (`< 1 ms` warm hit).
 
 use super::*;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use taut_syntax::ast::Item;
-use taut_syntax::{TargetCfg, eval_cfg_attrs_checked, expand_program, parse_with_file_id};
+use taut_verify::pure_rt::{
+    build_def124_priv_renames, collect_at_refs, compute_pure_rt_contract_digest,
+    compute_reachable_ir_globals, compute_reachable_ir_syms, extract_at_ident_after,
+    is_ir_ident_byte, load_and_verify_pure_rt_unit, replace_at_idents,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PureRtUnit {
@@ -81,32 +84,14 @@ impl PureRtUnit {
 /// Content-addressed digest for a single `PureRtUnit` (depends only on compiler version,
 /// embedded `.taut` sources, and export contract — zero compilation required).
 pub fn unit_cache_digest(unit: PureRtUnit) -> String {
-    let mut h = Sha256::new();
-    h.update(b"pure-rt-ir-v2-def124\0");
-    h.update(env!("CARGO_PKG_VERSION").as_bytes());
-    h.update(b"\0");
-    h.update(unit.tag().as_bytes());
-    h.update(b"\0");
-    h.update(unit.compile_target().as_bytes());
-    h.update(b"\0");
-    for (name, body) in unit.sources() {
-        h.update(name.as_bytes());
-        h.update(b"\0");
-        h.update(body.as_bytes());
-        h.update(b"\0");
-    }
-    for exp in unit.required_exports() {
-        h.update(exp.as_bytes());
-        h.update(b"\0");
-    }
-    for (old_s, new_s) in unit.rename_exports() {
-        h.update(old_s.as_bytes());
-        h.update(b"->");
-        h.update(new_s.as_bytes());
-        h.update(b"\0");
-    }
-    let dig = h.finalize();
-    dig.iter().map(|b| format!("{:02x}", b)).collect()
+    compute_pure_rt_contract_digest(
+        "pure-rt-ir-v2-def124",
+        env!("CARGO_PKG_VERSION"),
+        &[unit.tag(), unit.compile_target()],
+        unit.sources(),
+        unit.required_exports(),
+        unit.rename_exports(),
+    )
 }
 
 fn mem_cache() -> &'static Mutex<HashMap<PureRtUnit, Arc<String>>> {
@@ -185,82 +170,7 @@ pub fn get_or_compile_pure_rt_ir(unit: PureRtUnit) -> Result<Arc<String>, String
 
 fn compile_unit_fresh(unit: PureRtUnit, digest: &str) -> Result<String, String> {
     let target_str = unit.compile_target();
-    let target_cfg = TargetCfg::from_target_str(target_str);
-    taut_syntax::set_active_target_cfg(Some(target_cfg));
-
-    let srcs = unit.sources();
-    let mut merged = parse_with_file_id("", 0)
-        .map_err(|e| format!("failed to initialize empty Program for {}: {}", unit.tag(), e))?;
-    merged.items.clear();
-    merged.source_files.clear();
-    merged.source_files.reserve(srcs.len());
-    let mut seen_externs: HashSet<String> = HashSet::new();
-
-    for (idx, (rel_path, src)) in srcs.iter().enumerate() {
-        let fid = idx as u32;
-        merged.source_files.push((*rel_path).to_string());
-        let mut fprog = parse_with_file_id(src, fid)
-            .map_err(|e| format!("failed to parse embedded `{}`: {}", rel_path, e))?;
-        eval_cfg_attrs_checked(&mut fprog)
-            .map_err(|e| format!("failed @target eval in embedded `{}`: {}", rel_path, e))?;
-        for item in fprog.items {
-            match item {
-                Item::Fn(ref f) if f.is_test => {}
-                Item::ExternFn(ref ef) => {
-                    if seen_externs.insert(ef.name.clone()) {
-                        merged.items.push(item);
-                    }
-                }
-                other => merged.items.push(other),
-            }
-        }
-    }
-
-    taut_syntax::virtual_std::resolve_virtual_std_imports(&mut merged)
-        .map_err(|e| format!("failed virtual std resolution for {}: {}", unit.tag(), e))?;
-    // `packages/taut-rt*` only imports `@mem.*` / `@ffi.*` / `@verify.*` attribute declarations
-    // from `std.{mem,ffi,verify}` (zero stdlib function calls). Drop non-attribute runtime items
-    // injected from virtual std files (`file_id >= srcs.len()`) so `std.mem.{free,memcpy,memset,memcmp}`
-    // stay out of the flat package namespace and never collide with `extern "C" fn free/memcpy/...`.
-    let pkg_file_count = srcs.len() as u32;
-    merged.items.retain(|it| match it {
-        Item::AttrDecl(_) => true,
-        Item::Fn(f) => f.span.file_id < pkg_file_count,
-        Item::ExternFn(ef) => ef.span.file_id < pkg_file_count,
-        Item::Record(r) => r.span.file_id < pkg_file_count,
-        Item::Enum(e) => e.span.file_id < pkg_file_count,
-        Item::Interface(i) => i.span.file_id < pkg_file_count,
-        Item::Impl(im) => im.span.file_id < pkg_file_count,
-        Item::TypeAlias(ta) => ta.span.file_id < pkg_file_count,
-        Item::Const(c) => c.span.file_id < pkg_file_count,
-        _ => true,
-    });
-    // All sibling `.taut` files in the runtime directory belong to package `1` (Go-style D-26),
-    // while any virtual std attribute files belong to distinct package IDs.
-    merged.file_packages = (0..merged.source_files.len())
-        .map(|i| if (i as u32) < pkg_file_count { 1 } else { (i as u32) + 2 })
-        .collect();
-    expand_program(&mut merged)
-        .map_err(|e| format!("failed AST expansion for {}: {}", unit.tag(), e))?;
-
-    let vcfg = taut_verify::CheckConfig {
-        use_meta_cache: false,
-        ..taut_verify::CheckConfig::default()
-    };
-    let report = taut_verify::check_program_with_config(&merged, vcfg);
-    if !report.ok {
-        let errs: Vec<String> = report
-            .diagnostics
-            .iter()
-            .take(8)
-            .map(|d| format!("[{}] {}", d.code, d.message))
-            .collect();
-        return Err(format!(
-            "embedded Pure-Taut runtime `{}` failed verification:\n{}",
-            unit.tag(),
-            errs.join("\n")
-        ));
-    }
+    let loaded = load_and_verify_pure_rt_unit(unit.tag(), target_str, unit.sources())?;
 
     let resolved = crate::targets::resolve_target(target_str)
         .map_err(|e| format!("invalid Pure-Taut RT target `{}`: {}", target_str, e))?;
@@ -270,35 +180,16 @@ fn compile_unit_fresh(unit: PureRtUnit, digest: &str) -> Result<String, String> 
     opts.checked_overflow = matches!(unit, PureRtUnit::RtCore);
     opts.target_triple = Some(resolved.llvm_target.clone());
     opts.resolved_target = Some(resolved);
-    opts.apply_verified_mir(&report.mir);
+    opts.apply_verified_mir(&loaded.report.mir);
 
-    let raw_ir = emit_llvm_ir_with_build_options(&merged, &opts)
+    let raw_ir = emit_llvm_ir_with_build_options(&loaded.program, &opts)
         .map_err(|e| format!("failed LLVM IR emission for `{}`: {}", unit.tag(), e))?;
-
-    taut_syntax::set_active_target_cfg(None);
+    drop(loaded);
 
     if matches!(unit, PureRtUnit::RtCore) {
         sanitize_rt_core_ir(&raw_ir, digest)
     } else {
         sanitize_pure_rt_module_ir(unit, &raw_ir, digest)
-    }
-}
-
-fn is_llvm_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$')
-}
-
-fn extract_at_ident_after(s: &str, at_pos: usize) -> Option<&str> {
-    let bytes = s.as_bytes();
-    let start = at_pos + 1;
-    let mut end = start;
-    while end < bytes.len() && is_llvm_ident_byte(bytes[end]) {
-        end += 1;
-    }
-    if end > start {
-        Some(&s[start..end])
-    } else {
-        None
     }
 }
 
@@ -343,48 +234,6 @@ fn extract_global_def_sym(line: &str) -> Option<&str> {
     }
 }
 
-fn collect_at_refs(text: &str, out: &mut HashSet<String>) {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'@' {
-            if let Some(sym) = extract_at_ident_after(text, i) {
-                out.insert(sym.to_string());
-                i += 1 + sym.len();
-                continue;
-            }
-        }
-        i += 1;
-    }
-}
-
-fn replace_at_idents(text: &str, renames: &HashMap<String, String>) -> String {
-    if renames.is_empty() {
-        return text.to_string();
-    }
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len() + 256);
-    let mut i = 0;
-    let mut last = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'@' {
-            if let Some(sym) = extract_at_ident_after(text, i) {
-                let end = i + 1 + sym.len();
-                if let Some(new_sym) = renames.get(sym) {
-                    out.push_str(&text[last..=i]);
-                    out.push_str(new_sym);
-                    last = end;
-                }
-                i = end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    out.push_str(&text[last..]);
-    out
-}
-
 fn collect_meta_refs(text: &str, out: &mut Vec<usize>) {
     let bytes = text.as_bytes();
     let mut i = 0;
@@ -396,8 +245,8 @@ fn collect_meta_refs(text: &str, out: &mut Vec<usize>) {
                 end += 1;
             }
             if end > start {
-                let prev_ok = i == 0 || !is_llvm_ident_byte(bytes[i - 1]);
-                let next_ok = end == bytes.len() || !is_llvm_ident_byte(bytes[end]);
+                let prev_ok = i == 0 || !is_ir_ident_byte(bytes[i - 1]);
+                let next_ok = end == bytes.len() || !is_ir_ident_byte(bytes[end]);
                 if prev_ok && next_ok {
                     if let Ok(id) = text[start..end].parse::<usize>() {
                         out.push(id);
@@ -670,22 +519,7 @@ fn sanitize_pure_rt_module_ir(
     }
 
     // Reachability pruning from `required_exports`
-    let mut kept: HashSet<String> = HashSet::new();
-    let mut work: Vec<String> = required_exports.iter().map(|s| (*s).to_string()).collect();
-    while let Some(cur) = work.pop() {
-        if !kept.insert(cur.clone()) {
-            continue;
-        }
-        if let Some(body) = by_sym.get(cur.as_str()) {
-            let mut refs = HashSet::new();
-            collect_at_refs(body, &mut refs);
-            for r in refs {
-                if by_sym.contains_key(r.as_str()) && !kept.contains(&r) {
-                    work.push(r);
-                }
-            }
-        }
-    }
+    let kept = compute_reachable_ir_syms(&by_sym, required_exports);
 
     // Fail-closed invariant checks (before private symbol renaming)
     if unit.is_pal() {
@@ -785,46 +619,19 @@ fn sanitize_pure_rt_module_ir(
         .iter()
         .map(|(n, l)| (n.as_str(), l.as_str()))
         .collect();
-    let mut referenced_syms: HashSet<String> = HashSet::new();
-    for (_, b) in &kept_raw_blocks {
-        collect_at_refs(b, &mut referenced_syms);
-    }
-    let mut gwork: Vec<String> = referenced_syms
-        .iter()
-        .filter(|s| global_by_name.contains_key(s.as_str()))
-        .cloned()
-        .collect();
-    let mut kept_globals_set: HashSet<String> = HashSet::new();
-    while let Some(g) = gwork.pop() {
-        if !kept_globals_set.insert(g.clone()) {
-            continue;
-        }
-        if let Some(gline) = global_by_name.get(g.as_str()) {
-            let mut grefs = HashSet::new();
-            collect_at_refs(gline, &mut grefs);
-            for r in grefs {
-                referenced_syms.insert(r.clone());
-                if global_by_name.contains_key(r.as_str()) && !kept_globals_set.contains(&r) {
-                    gwork.push(r);
-                }
-            }
-        }
-    }
+    let (kept_globals_set, _referenced_syms) =
+        compute_reachable_ir_globals(&kept_raw_blocks, &global_by_name);
 
     // DEF-124 strict isolation: EVERY non-export function and EVERY runtime global is forced to
     // `internal` linkage AND prefixed with `__taut_rt_priv_<tag>__`.
     let priv_prefix = format!("__taut_rt_priv_{}__", tag);
-    let mut priv_renames: HashMap<String, String> = HashMap::new();
-    for (sym, _) in &kept_raw_blocks {
-        if !required_set.contains(sym) {
-            priv_renames.insert((*sym).to_string(), format!("{}{}", priv_prefix, sym));
-        }
-    }
-    for (gname, _) in &global_lines {
-        if kept_globals_set.contains(gname) && !required_set.contains(gname.as_str()) {
-            priv_renames.insert(gname.clone(), format!("{}{}", priv_prefix, gname));
-        }
-    }
+    let priv_renames = build_def124_priv_renames(
+        &priv_prefix,
+        &required_set,
+        &kept_raw_blocks,
+        &global_lines,
+        &kept_globals_set,
+    );
 
     let mut isolated_globals: Vec<String> = Vec::new();
     for (gname, gline) in &global_lines {

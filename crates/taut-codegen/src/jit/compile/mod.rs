@@ -707,12 +707,16 @@ impl JitProgram {
                 .collect();
             let dyn_interface_names: BTreeSet<String> =
                 prepared.dyn_interfaces.keys().cloned().collect();
-            let reach = prune::compute_reachable_jit_fns(
+            let reach = taut_mir::compute_reachable_mir_fns(
                 &prepared_ssa_mir,
-                &vtable_by_sym,
-                &dyn_interface_names,
-                &prepared.c_callbacks,
-                roots,
+                &taut_mir::MirReachabilityOptions {
+                    roots,
+                    vtable_by_sym,
+                    dyn_interface_names,
+                    all_c_callbacks: prepared.c_callbacks.clone(),
+                    keep_non_mir_roots: false,
+                    conservative_method_suffix: false,
+                },
             );
             fns.retain(|f| reach.reachable_fns.contains(&f.name));
             Some(reach)

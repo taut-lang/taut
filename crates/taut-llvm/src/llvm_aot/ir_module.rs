@@ -354,11 +354,20 @@ fn emit_llvm_ir_units_inner(
             .iter()
             .map(|vt| (vt.sym_name.as_str(), vt.fn_names.as_slice()))
             .collect();
-        let (reachable, used_vts) =
-            mir_codegen::opt_abi::compute_reachable_mir_fns(&prepared_ssa_mir, &vtable_by_sym, roots);
-        sync_fns.retain(|f| reachable.contains(&f.name));
-        async_fns.retain(|f| reachable.contains(&f.name));
-        reachable_vtables = Some(used_vts);
+        let reach = taut_mir::compute_reachable_mir_fns(
+            &prepared_ssa_mir,
+            &taut_mir::MirReachabilityOptions {
+                roots,
+                vtable_by_sym,
+                dyn_interface_names: prepared.dyn_interfaces.keys().cloned().collect(),
+                all_c_callbacks: prepared.c_callbacks.clone(),
+                keep_non_mir_roots: true,
+                conservative_method_suffix: false,
+            },
+        );
+        sync_fns.retain(|f| reach.reachable_fns.contains(&f.name));
+        async_fns.retain(|f| reach.reachable_fns.contains(&f.name));
+        reachable_vtables = Some(reach.used_vtables);
     }
 
     let mut fn_metas: BTreeMap<String, LlvmFnMeta> = BTreeMap::new();

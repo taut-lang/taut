@@ -17,7 +17,6 @@ mod emit_core;
 mod emit_insts;
 mod rc;
 mod types;
-mod types_prop;
 
 use rc::MirRcPlan;
 use types::MirFnTypeTable;

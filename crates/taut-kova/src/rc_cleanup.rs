@@ -77,7 +77,7 @@ pub(crate) fn list_elem_is_taut_obj_cow_rc(
 pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
     if let Some(spec) = taut_lower::common::lookup_core_syscall(callee) {
         return spec.returns_rc
-            && !taut_lower::common::is_consuming_cow_builtin(callee)
+            && !taut_mir::rc_analysis::is_consuming_cow_builtin(callee)
             && !matches!(
                 callee,
                 "rc_freeze_immortal"
