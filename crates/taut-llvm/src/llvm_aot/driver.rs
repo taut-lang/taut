@@ -486,6 +486,11 @@ fn compile_with_options_impl(
                     .as_ref()
                     .map(|m| m.hir.expr_type_ids.clone())
                     .unwrap_or_default(),
+                niche_types: opts
+                    .verified_mir
+                    .as_ref()
+                    .map(|m| m.hir.niche_types.clone())
+                    .unwrap_or_default(),
                 unchecked_overflow: !opts.checked_overflow,
                 stack_promotable_vars: opts.stack_promotable_vars.clone(),
                 arena_verified_fns: std::collections::BTreeSet::new(),

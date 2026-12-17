@@ -132,11 +132,14 @@ pub pure fn ext_extract_source_entries(
                         vi = api_step_inc(vi)
                     }
                     let (has_r, rstr) = ext_extract_repr(arena, tokens, d.attrs, aliases)
+                    let (has_n, nstr) = ext_extract_niche(arena, tokens, d.attrs, aliases)
                     var ent = ApiEntry.empty(next_eid, pkg, ApiItemKind.AkEnum, d.name)
                     next_eid = api_step_inc(next_eid)
                     ent.type_params = tps
                     ent.has_repr = has_r
                     ent.repr = rstr
+                    ent.has_niche = has_n
+                    ent.niche = nstr
                     ent.variants = variants
                     ent.finalize()
                     entries.push(ent)
@@ -220,6 +223,11 @@ pub pure fn ext_extract_source_entries(
                         (d.type_params, 0)
                     }
                     let derives = if is_dist { ext_extract_derives(arena, tokens, d.attrs) } else { [] }
+                    let (has_n, nstr) = if is_dist {
+                        ext_extract_niche(arena, tokens, d.attrs, aliases)
+                    } else {
+                        (false, "")
+                    }
                     let base = ext_format_type(arena, tokens, d.ret_ty, aliases)
                     var wcs List[Text] = []
                     if d.clauses.len() > 0 {
@@ -231,6 +239,8 @@ pub pure fn ext_extract_source_entries(
                     ent.is_distinct = is_dist
                     ent.type_params = tps
                     ent.derives = derives
+                    ent.has_niche = has_n
+                    ent.niche = nstr
                     ent.base_ty = base
                     ent.where_clauses = wcs
                     ent.finalize()

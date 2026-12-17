@@ -139,12 +139,17 @@ impl CheckerCtx {
                                         *lambdas_checked = true;
                                     }
                                 }
-                            } else if field == "empty"
+                            } else if (field == "empty"
                                 && args.is_empty()
                                 && matches!(
                                     tname.as_str(),
                                     "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
-                                )
+                                ))
+                                || (args.len() == 1
+                                    && matches!(
+                                        (tname.as_str(), field),
+                                        ("Option", "Some") | ("Result", "Ok" | "Err")
+                                    ))
                             {
                                 *lambdas_checked = true;
                             } else {
@@ -168,12 +173,17 @@ impl CheckerCtx {
                         }
                         // Built-in Ghost Mathematical Views: `GhostSeq.empty()`, `GhostMap.empty()`,
                         // `GhostSet.empty()`, `GhostMultiset.empty()`
-                        if field == "empty"
+                        if (field == "empty"
                             && args.is_empty()
                             && matches!(
                                 tname.as_str(),
                                 "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
-                            )
+                            ))
+                            || (args.len() == 1
+                                && matches!(
+                                    (tname.as_str(), field),
+                                    ("Option", "Some") | ("Result", "Ok" | "Err")
+                                ))
                         {
                             *lambdas_checked = true;
                         // `@distinct` boundary constructor `Type.from(x)` / `Type.new(x)` (`D-54`)

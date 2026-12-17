@@ -22,162 +22,26 @@ impl<'a> FnLowerer<'a> {
                         self.val_origins.entry(v).or_insert(orig);
                     }
                 }
-                if !self.fn_name.contains("__mono__")
-                    && !self.val_ast_types.contains_key(&v)
+                if !self.val_ast_types.contains_key(&v)
                     && let Some(hint_ty) = self.hints.expr_type(expr.id)
-                    && let Some(norm_ty) = self.normalize_and_validate_hint_type(expr, hint_ty)
                 {
-                    self.val_ast_types.insert(v, norm_ty);
+                    let is_direct_niche = self.niche_option_spec(hint_ty).is_some()
+                        || self.niche_spec_for_type(hint_ty).is_some();
+                    if is_direct_niche {
+                        if let Some(norm_ty) = self.normalize_and_validate_hint_type(expr, hint_ty)
+                        {
+                            self.record_val_ast_type(v, norm_ty);
+                        }
+                    } else if !self.fn_name.contains("__mono__")
+                        && let Some(norm_ty) = self.normalize_and_validate_hint_type(expr, hint_ty)
+                    {
+                        self.val_ast_types.insert(v, norm_ty);
+                    }
                 }
             }
         }
         self.cur_span = prev_span;
         res
-    }
-
-    /// Normalizes a pre-lowering `MirProofHints::expr_type` to match post-`taut-lower` MIR types
-    /// (erasing `@distinct` nominal `type` aliases per Pass 4.4 and expanding generic aliases),
-    /// returning `None` for untyped numeric literals or unresolved/un-monomorphized generic types.
-    fn normalize_and_validate_hint_type(&self, expr: &Expr, hint_ty: &TypeExpr) -> Option<TypeExpr> {
-        let norm = self.normalize_hint_type(hint_ty, 0)?;
-        if let TypeExpr::Named { name, args, .. } = &norm
-            && args.is_empty()
-        {
-            match (&expr.kind, name.as_str()) {
-                (ExprKind::Int(_), "Int") | (ExprKind::Float(_), "Float") => return None,
-                (ExprKind::Unary { op: UnOp::Neg, expr: inner }, "Float")
-                    if matches!(inner.kind, ExprKind::Float(_)) =>
-                {
-                    return None;
-                }
-                _ => {}
-            }
-        }
-        Some(norm)
-    }
-
-    fn normalize_hint_type(&self, ty: &TypeExpr, depth: usize) -> Option<TypeExpr> {
-        if depth > 16 {
-            return None;
-        }
-        match ty {
-            TypeExpr::Named { name, version, args, span } => {
-                let s = name.as_str();
-                if s.is_empty()
-                    || matches!(s, "Any" | "Unknown" | "_" | "Self" | "Never" | "Error")
-                    || s.starts_with("__named__:")
-                    || s.contains('.')
-                {
-                    return None;
-                }
-                if let Some(ta) = self.full_type_aliases.get(s) {
-                    // Match `taut-lower` Pass 4.4 (`erase_distinct_type_aliases`) and generic
-                    // alias expansion: pre-lowering `VerifiedHir` types may still name erased
-                    // `@distinct` (`type BlockId = Int32`) or generic aliases (`NonNegative[Int]`).
-                    if ta.is_distinct || !ta.type_params.is_empty() || ta.variadic_param.is_some() {
-                        if ta.variadic_param.is_some() {
-                            return None;
-                        }
-                        let inst = taut_syntax::instantiate_alias_base(ta, args);
-                        return self.normalize_hint_type(&inst, depth + 1);
-                    }
-                    if !args.is_empty() {
-                        return None;
-                    }
-                    return Some(TypeExpr::Named {
-                        name: name.clone(),
-                        version: version.clone(),
-                        args: Vec::new(),
-                        span: *span,
-                    });
-                }
-                let mut norm_args = Vec::with_capacity(args.len());
-                for a in args {
-                    norm_args.push(self.normalize_hint_type(a, depth + 1)?);
-                }
-                let is_known_head = if !norm_args.is_empty() {
-                    // Post-`taut-lower` MIR only keeps type arguments on built-in generic heads;
-                    // user generic records/enums are monomorphized to 0-arg `__mono__` names.
-                    matches!(
-                        s,
-                        "List" | "Option" | "Result" | "Tuple" | "Array" | "Future" | "Task"
-                        | "Cell" | "Ptr" | "MutPtr" | "FnPtr" | "Channel" | "Mutex" | "Weak"
-                        | "RwLock" | "Span" | "Range" | "Map" | "Set" | "OrderedMap"
-                        | "OrderedSet"
-                    )
-                } else {
-                    matches!(
-                        s,
-                        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8"
-                        | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "Bool" | "Float"
-                        | "Float16" | "BFloat16" | "Float32" | "Float64" | "Char" | "Unit" | "()"
-                        | "Text" | "Bytes" | "BytesSlice" | "CStr" | "CPtr" | "CCharPtr"
-                        | "RawPtr" | "CVoid" | "CInt" | "CUInt" | "CSize" | "CChar" | "CSChar"
-                        | "CUChar" | "CShort" | "CUShort" | "CLong" | "CULong" | "CLongLong"
-                        | "CULongLong" | "AtomicInt" | "CondVar" | "Arena" | "StringBuf" | "Buf"
-                        | "TextBuf" | "File" | "TcpStream" | "TcpListener" | "HttpStream"
-                        | "ThreadHandle" | "TaskHandle" | "Reactor" | "Range" | "Task"
-                        | "Float32x4" | "F32x4" | "Float64x4" | "F64x4" | "Int32x4" | "I32x4"
-                        | "Int64x4" | "I64x4" | "UInt8x16" | "U8x16" | "Float32x8" | "F32x8"
-                        | "Float16x8" | "F16x8"
-                    ) || self.known_records.contains(s)
-                        || self.known_enums.contains(s)
-                        || self.bitfields.contains_key(s)
-                };
-                if !is_known_head {
-                    return None;
-                }
-                Some(TypeExpr::Named {
-                    name: name.clone(),
-                    version: version.clone(),
-                    args: norm_args,
-                    span: *span,
-                })
-            }
-            TypeExpr::Dyn { interface, args, span } => {
-                if interface.is_empty() || interface == "Any" {
-                    return None;
-                }
-                let mut norm_args = Vec::with_capacity(args.len());
-                for a in args {
-                    norm_args.push(self.normalize_hint_type(a, depth + 1)?);
-                }
-                Some(TypeExpr::Dyn {
-                    interface: interface.clone(),
-                    args: norm_args,
-                    span: *span,
-                })
-            }
-            TypeExpr::Tuple(elems, span) => {
-                let mut norm_elems = Vec::with_capacity(elems.len());
-                for e in elems {
-                    norm_elems.push(self.normalize_hint_type(e, depth + 1)?);
-                }
-                Some(TypeExpr::Tuple(norm_elems, *span))
-            }
-            TypeExpr::Fn { params, ret, effects, contract, span } => {
-                let mut norm_params = Vec::with_capacity(params.len());
-                for p in params {
-                    norm_params.push(self.normalize_hint_type(p, depth + 1)?);
-                }
-                let norm_ret = match ret {
-                    Some(r) => Some(Box::new(self.normalize_hint_type(r, depth + 1)?)),
-                    None => None,
-                };
-                Some(TypeExpr::Fn {
-                    params: norm_params,
-                    ret: norm_ret,
-                    effects: effects.clone(),
-                    contract: contract.clone(),
-                    span: *span,
-                })
-            }
-            TypeExpr::Array { elem, len, span } => Some(TypeExpr::Array {
-                elem: Box::new(self.normalize_hint_type(elem, depth + 1)?),
-                len: *len,
-                span: *span,
-            }),
-        }
     }
 
     fn lower_expr_inner(&mut self, expr: &Expr, bind_name: Option<&str>) -> Option<MirVal> {
@@ -293,7 +157,8 @@ impl<'a> FnLowerer<'a> {
                     });
                 }
                 if let Some(cexpr) = self.const_exprs.get(name).cloned() {
-                    return self.lower_expr(&cexpr, bind_name);
+                    let c_exp = self.const_ast_types.get(name).cloned();
+                    return self.lower_expr_with_expected(&cexpr, bind_name, c_exp);
                 }
                 if name.starts_with('.') {
                     if let Some(v) = self.lower_dot_variant_ident_mir(name) {
@@ -303,6 +168,9 @@ impl<'a> FnLowerer<'a> {
                 // 3. Unit enum variant (`None`, `TermNone`, `Expire`, ...)
                 if let Some((enum_name, arity)) = self.enum_variants.get(name) {
                     if *arity == 0 {
+                        if enum_name == "Option" && name == "None" {
+                            return Some(self.emit_option_none(expr.id, None));
+                        }
                         let d = self.fresh_val(MirType::Any);
                         self.emit(MirInst::AllocEnum {
                             dst: d,
@@ -382,8 +250,25 @@ impl<'a> FnLowerer<'a> {
                 Some(res_param)
             }
             ExprKind::Binary { op, left, right } => {
-                let l = self.lower_expr(left, None)?;
-                let r = self.lower_expr(right, None)?;
+                let is_eq_op = matches!(op, BinOp::Eq | BinOp::Ne);
+                let l_exp = if is_eq_op {
+                    self.hints
+                        .expr_type(right.id)
+                        .cloned()
+                        .or_else(|| self.peek_expr_ast_type(right))
+                } else {
+                    None
+                };
+                let l = self.lower_expr_with_expected(left, None, l_exp)?;
+                let r_exp = if is_eq_op {
+                    self.val_ast_types
+                        .get(&l)
+                        .cloned()
+                        .or_else(|| self.hints.expr_type(left.id).cloned())
+                } else {
+                    None
+                };
+                let r = self.lower_expr_with_expected(right, None, r_exp)?;
                 // First-class SIMD vector operators (`+`, `-`, `*`, `/`, `&`, `|`, `^`) across all 7 SimdKinds
                 let simd_ast = self
                     .val_ast_types
@@ -655,6 +540,9 @@ impl<'a> FnLowerer<'a> {
                         let qkey = format!("{}.{}", ename, field);
                         if let Some((enum_name, arity)) = self.enum_variants.get(&qkey) {
                             if *arity == 0 {
+                                if enum_name == "Option" && field == "None" {
+                                    return Some(self.emit_option_none(expr.id, None));
+                                }
                                 let d = self.fresh_val(MirType::Any);
                                 self.emit(MirInst::AllocEnum {
                                     dst: d,
@@ -706,7 +594,7 @@ impl<'a> FnLowerer<'a> {
                 });
                 let elem_ty = elem_ast
                     .as_ref()
-                    .map(|et| resolve_mir_type(et, self.aliases))
+                    .map(|et| self.resolve_mir_ty(et))
                     .unwrap_or(MirType::Any);
                 let d = self.fresh_val(elem_ty);
                 if let Some(et) = elem_ast {
@@ -736,7 +624,11 @@ impl<'a> FnLowerer<'a> {
                 let mut provided_names: BTreeSet<&str> = BTreeSet::new();
                 for (fnm, fex) in fields {
                     provided_names.insert(fnm.as_str());
-                    let mut fv = self.lower_expr(fex, None)?;
+                    let f_exp = self
+                        .record_field_ast_types
+                        .get(&(eff_name.clone(), fnm.clone()))
+                        .cloned();
+                    let mut fv = self.lower_expr_with_expected(fex, None, f_exp)?;
                     if let Some(spec) = self
                         .record_field_types
                         .get(&(eff_name.clone(), fnm.clone()))
@@ -752,7 +644,11 @@ impl<'a> FnLowerer<'a> {
                         if provided_names.contains(fnm.as_str()) {
                             continue;
                         }
-                        let mut fv = self.lower_expr(def_e, None)?;
+                        let f_exp = self
+                            .record_field_ast_types
+                            .get(&(eff_name.clone(), fnm.clone()))
+                            .cloned();
+                        let mut fv = self.lower_expr_with_expected(def_e, None, f_exp)?;
                         if let Some(spec) = self
                             .record_field_types
                             .get(&(eff_name.clone(), fnm.clone()))
@@ -796,7 +692,11 @@ impl<'a> FnLowerer<'a> {
                 let mut overridden: BTreeSet<&str> = BTreeSet::new();
                 for (fnm, fex) in fields {
                     overridden.insert(fnm.as_str());
-                    let mut fv = self.lower_expr(fex, None)?;
+                    let f_exp = self
+                        .record_field_ast_types
+                        .get(&(eff_name.clone(), fnm.clone()))
+                        .cloned();
+                    let mut fv = self.lower_expr_with_expected(fex, None, f_exp)?;
                     if let Some(spec) = self
                         .record_field_types
                         .get(&(eff_name.clone(), fnm.clone()))
@@ -834,16 +734,25 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::List(elems) => {
+                let elem_exp = self
+                    .pending_expected_ast
+                    .clone()
+                    .or_else(|| self.hints.expr_type(expr.id).cloned())
+                    .and_then(|t| self.resolve_seq_elem_ast(&t));
                 let mut avs = Vec::with_capacity(elems.len());
                 for e in elems {
-                    avs.push(self.lower_expr(e, None)?);
+                    avs.push(self.lower_expr_with_expected(e, None, elem_exp.clone())?);
                 }
                 let d = self.fresh_val(MirType::Any);
                 // Only record `List[T]` when the element carries an explicit AST type (e.g.
                 // `UInt64`, `Int32`, `Record`). Never fabricate `List[Int]` from untyped integer
                 // literals (`[10, 11]` or lowered `@ffi.repr(Int32)` enum discriminants), or
                 // `StoreLocal` back-propagation into `var ops List[Op]` (`Scalar4`) is blocked!
-                if let Some(first_et) = avs.first().and_then(|v| self.val_ast_types.get(v).cloned()) {
+                if let Some(first_et) = avs
+                    .first()
+                    .and_then(|v| self.val_ast_types.get(v).cloned())
+                    .or(elem_exp)
+                {
                     self.val_ast_types.insert(
                         d,
                         TypeExpr::Named {
@@ -861,10 +770,19 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::Tuple(elems) => {
+                let tuple_exp: Option<Vec<TypeExpr>> = self
+                    .pending_expected_ast
+                    .clone()
+                    .or_else(|| self.hints.expr_type(expr.id).cloned())
+                    .and_then(|t| match self.resolve_alias_ast(&t) {
+                        TypeExpr::Tuple(ts, _) => Some(ts),
+                        _ => None,
+                    });
                 let mut avs = Vec::with_capacity(elems.len());
                 let mut elem_ats = Vec::with_capacity(elems.len());
-                for e in elems {
-                    let v = self.lower_expr(e, None)?;
+                for (i, e) in elems.iter().enumerate() {
+                    let e_exp = tuple_exp.as_ref().and_then(|ts| ts.get(i)).cloned();
+                    let v = self.lower_expr_with_expected(e, None, e_exp)?;
                     let at = self.val_ast_types.get(&v).cloned().unwrap_or_else(|| {
                         TypeExpr::Named {
                             name: self.val_ty(v).display_str().into(),
@@ -885,7 +803,12 @@ impl<'a> FnLowerer<'a> {
                 Some(d)
             }
             ExprKind::ArrayRepeat { value, len } => {
-                let v = self.lower_expr(value, None)?;
+                let elem_exp = self
+                    .pending_expected_ast
+                    .clone()
+                    .or_else(|| self.hints.expr_type(expr.id).cloned())
+                    .and_then(|t| self.resolve_seq_elem_ast(&t));
+                let v = self.lower_expr_with_expected(value, None, elem_exp)?;
                 let elem_ast = self.val_ast_types.get(&v).cloned().unwrap_or_else(|| TypeExpr::Named {
                     name: self.val_ty(v).display_str().into(),
                     version: None,
@@ -935,7 +858,11 @@ impl<'a> FnLowerer<'a> {
                         };
                     }
                 }
-                let cv = self.lower_expr(cond, None)?;
+                let branch_exp = self
+                    .pending_expected_ast
+                    .clone()
+                    .or_else(|| self.hints.expr_type(expr.id).cloned());
+                let cv = self.lower_expr_with_expected(cond, None, None)?;
                 let then_bb = self.new_block("if_then");
                 let else_bb = self.new_block("if_else");
                 let merge_bb = self.new_block("if_merge");
@@ -949,7 +876,9 @@ impl<'a> FnLowerer<'a> {
 
                 // Lower `then` branch
                 self.switch_to(then_bb);
+                let prev_exp_t = std::mem::replace(&mut self.pending_expected_ast, branch_exp.clone());
                 let tv = self.lower_block(then_block);
+                self.pending_expected_ast = prev_exp_t;
                 let then_end = self.cur_bb;
                 let then_reaches = !self.cur_terminated;
 
@@ -957,7 +886,7 @@ impl<'a> FnLowerer<'a> {
                 self.switch_to(else_bb);
                 let saved_else = self.var_map.clone();
                 let ev = match else_branch {
-                    Some(eb) => self.lower_expr(eb, None),
+                    Some(eb) => self.lower_expr_with_expected(eb, None, branch_exp.clone()),
                     None => Some(self.emit_unit()),
                 };
                 self.var_map = saved_else;
@@ -1024,9 +953,13 @@ impl<'a> FnLowerer<'a> {
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                let sv = self.lower_expr(scrutinee, None)?;
+                let match_exp = self
+                    .pending_expected_ast
+                    .clone()
+                    .or_else(|| self.hints.expr_type(expr.id).cloned());
+                let sv = self.lower_expr_with_expected(scrutinee, None, None)?;
                 let sv_ty = self.val_ty(sv);
-                if !can_lower_scalar_match(sv_ty, arms) {
+                if self.val_niche_option_spec(sv).is_some() || !can_lower_scalar_match(sv_ty, arms) {
                     self.has_try_or_closure_or_loop_break = true;
                     for arm in arms {
                         if let Some(g) = &arm.guard {
@@ -1034,7 +967,7 @@ impl<'a> FnLowerer<'a> {
                         }
                         collect_bound_slots_in_expr(&self.var_map, &arm.body, &mut self.non_movable);
                     }
-                    return self.lower_general_match(sv, arms);
+                    return self.lower_general_match(sv, arms, match_exp);
                 }
 
                 let merge_bb = self.new_block("match_merge");
@@ -1252,7 +1185,7 @@ proved_nonzero_div: false,
                         }
                     }
 
-                    let av = self.lower_expr(&arm.body, None);
+                    let av = self.lower_expr_with_expected(&arm.body, None, match_exp.clone());
                     let arm_locals = self.local_scopes.pop().unwrap_or_default();
                     if !self.cur_terminated {
                         self.emit_drop_locals_slice(&arm_locals);
@@ -1345,29 +1278,39 @@ proved_nonzero_div: false,
             }
             ExprKind::Try(inner) => {
                 self.has_try_or_closure_or_loop_break = true;
-                let v = self.lower_expr(inner, None)?;
-                let is_ok = self.fresh_val(MirType::Bool);
-                self.emit(MirInst::EnumTagEq {
-                    dst: is_ok,
-                    target: v,
-                    variant: "Ok".into(),
-                });
-                let is_some = self.fresh_val(MirType::Bool);
-                self.emit(MirInst::EnumTagEq {
-                    dst: is_some,
-                    target: v,
-                    variant: "Some".into(),
-                });
-                let is_good = self.fresh_val(MirType::Bool);
-                self.emit(MirInst::BinOp {
-                    dst: is_good,
-                    op: "Or".into(),
-                    lhs: is_ok,
-                    rhs: is_some,
-                    ty: MirType::Bool,
-                    proved_no_overflow: true,
-proved_nonzero_div: false,
-                });
+                let v = self.lower_expr_with_expected(inner, None, None)?;
+                let v_is_niche_opt = self.val_niche_option_spec(v).is_some();
+                let v_is_option = v_is_niche_opt
+                    || self.val_ast_types.get(&v).is_some_and(|at| {
+                        matches!(self.resolve_alias_ast(at), TypeExpr::Named { ref name, .. } if name == "Option")
+                    });
+                let is_good = if v_is_niche_opt {
+                    self.emit_enum_tag_eq(v, "Some")
+                } else {
+                    let is_ok = self.fresh_val(MirType::Bool);
+                    self.emit(MirInst::EnumTagEq {
+                        dst: is_ok,
+                        target: v,
+                        variant: "Ok".into(),
+                    });
+                    let is_some = self.fresh_val(MirType::Bool);
+                    self.emit(MirInst::EnumTagEq {
+                        dst: is_some,
+                        target: v,
+                        variant: "Some".into(),
+                    });
+                    let comb = self.fresh_val(MirType::Bool);
+                    self.emit(MirInst::BinOp {
+                        dst: comb,
+                        op: "Or".into(),
+                        lhs: is_ok,
+                        rhs: is_some,
+                        ty: MirType::Bool,
+                        proved_no_overflow: true,
+                        proved_nonzero_div: false,
+                    });
+                    comb
+                };
                 let ok_bb = self.new_block("try_ok");
                 let err_bb = self.new_block("try_err");
                 self.set_term(MirTerminator::Branch {
@@ -1378,61 +1321,76 @@ proved_nonzero_div: false,
                     else_args: Vec::new(),
                 });
                 self.switch_to(err_bb);
-                let src_err_name = self.val_ast_types.get(&v).and_then(|t| match t {
-                    TypeExpr::Named { name, args, .. } if name == "Result" && args.len() >= 2 => {
-                        Some(args[1].display_name())
-                    }
-                    _ => None,
-                });
-                let dst_err_name = self.cur_fn_ret_ast.as_ref().and_then(|t| match t {
-                    TypeExpr::Named { name, args, .. } if name == "Result" && args.len() >= 2 => {
-                        Some(args[1].display_name())
-                    }
-                    _ => None,
-                });
-                let resolved_from_fn = if expr.id.is_valid()
-                    && let Some(conv) = self.hints.try_error_conversions.get(&expr.id)
-                {
-                    if !conv.resolved_sym.is_empty()
-                        && self.fn_ret_types.contains_key(&conv.resolved_sym)
-                    {
-                        Some(conv.resolved_sym.clone())
+                let ret_err_val = if v_is_option {
+                    // Cross-niche / niche<->tagged `Option?` propagation: always construct `None`
+                    // in the enclosing function's return representation (e.g. `-1i32`, `255u8`, or heap `None`).
+                    let ret_is_niche_opt = self
+                        .cur_fn_ret_ast
+                        .as_ref()
+                        .is_some_and(|rt| self.niche_option_spec(rt).is_some());
+                    if v_is_niche_opt || ret_is_niche_opt {
+                        let ret_ast = self.cur_fn_ret_ast.clone();
+                        self.emit_option_none(NodeId::DUMMY, ret_ast.as_ref())
                     } else {
-                        self.from_impls
-                            .get(&(conv.dst_ty.display_name(), conv.src_ty.display_name()))
-                            .cloned()
+                        v
                     }
                 } else {
-                    match (src_err_name, dst_err_name) {
-                        (Some(se), Some(de)) if se != de => self.from_impls.get(&(de, se)).cloned(),
+                    let src_err_name = self.val_ast_types.get(&v).and_then(|t| match t {
+                        TypeExpr::Named { name, args, .. } if name == "Result" && args.len() >= 2 => {
+                            Some(args[1].display_name())
+                        }
                         _ => None,
-                    }
+                    });
+                    let dst_err_name = self.cur_fn_ret_ast.as_ref().and_then(|t| match t {
+                        TypeExpr::Named { name, args, .. } if name == "Result" && args.len() >= 2 => {
+                            Some(args[1].display_name())
+                        }
+                        _ => None,
+                    });
+                    let resolved_from_fn = if expr.id.is_valid()
+                        && let Some(conv) = self.hints.try_error_conversions.get(&expr.id)
+                    {
+                        if !conv.resolved_sym.is_empty()
+                            && self.fn_ret_types.contains_key(&conv.resolved_sym)
+                        {
+                            Some(conv.resolved_sym.clone())
+                        } else {
+                            self.from_impls
+                                .get(&(conv.dst_ty.display_name(), conv.src_ty.display_name()))
+                                .cloned()
+                        }
+                    } else {
+                        match (src_err_name, dst_err_name) {
+                            (Some(se), Some(de)) if se != de => self.from_impls.get(&(de, se)).cloned(),
+                            _ => None,
+                        }
+                    };
+                    let converted_err = resolved_from_fn.map(|from_fn| {
+                        let raw_e = self.fresh_val(MirType::Any);
+                        self.emit(MirInst::EnumFieldLoad {
+                            dst: raw_e,
+                            target: v,
+                            index: 0,
+                            ty: MirType::Any,
+                        });
+                        let conv_e = self.fresh_val(MirType::Any);
+                        self.emit(MirInst::Call {
+                            dst: conv_e,
+                            callee: from_fn,
+                            args: vec![raw_e],
+                            ty: MirType::Any,
+                        });
+                        let wrapped = self.fresh_val(MirType::Any);
+                        self.emit(MirInst::AllocEnum {
+                            dst: wrapped,
+                            enum_name: "Result".into(),
+                            variant: "Err".into(),
+                            fields: vec![conv_e],
+                        });
+                        wrapped
+                    });
+                    converted_err.unwrap_or(v)
                 };
-                let converted_err = resolved_from_fn.map(|from_fn| {
-                    let raw_e = self.fresh_val(MirType::Any);
-                    self.emit(MirInst::EnumFieldLoad {
-                        dst: raw_e,
-                        target: v,
-                        index: 0,
-                        ty: MirType::Any,
-                    });
-                    let conv_e = self.fresh_val(MirType::Any);
-                    self.emit(MirInst::Call {
-                        dst: conv_e,
-                        callee: from_fn,
-                        args: vec![raw_e],
-                        ty: MirType::Any,
-                    });
-                    let wrapped = self.fresh_val(MirType::Any);
-                    self.emit(MirInst::AllocEnum {
-                        dst: wrapped,
-                        enum_name: "Result".into(),
-                        variant: "Err".into(),
-                        fields: vec![conv_e],
-                    });
-                    wrapped
-                });
-                let ret_err_val = converted_err.unwrap_or(v);
                 let defers = self.collect_defers_from_depth(0);
                 self.run_defer_blocks(defers);
                 self.emit_drop_locals_from_depth(0);
@@ -1448,20 +1406,12 @@ proved_nonzero_div: false,
                         _ => None,
                     }
                 });
-                let ok_ty = ok_ast
-                    .as_ref()
-                    .map(|t| resolve_mir_type(t, self.aliases))
-                    .unwrap_or(MirType::Any);
-                let unwrapped = self.fresh_val(ok_ty);
-                if let Some(at) = ok_ast {
-                    self.record_val_ast_type(unwrapped, at);
-                }
-                self.emit(MirInst::EnumFieldLoad {
-                    dst: unwrapped,
-                    target: v,
-                    index: 0,
-                    ty: ok_ty,
-                });
+                let unwrapped = self.emit_enum_payload_load(
+                    v,
+                    if v_is_option { "Some" } else { "Ok" },
+                    0,
+                    ok_ast,
+                );
                 Some(unwrapped)
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) => self.lower_block(b),

@@ -432,6 +432,8 @@ pub record ApiEntry {
     pub is_thread_local Bool
     pub has_repr        Bool
     pub repr            Text
+    pub has_niche       Bool
+    pub niche           Text
     pub is_opaque       Bool
     pub fields          List[ApiRecordField]
     pub where_clauses   List[Text]
@@ -534,6 +536,8 @@ impl ApiEntry {
             is_thread_local = false
             has_repr = false
             repr = ""
+            has_niche = false
+            niche = ""
             is_opaque = true
             fields = []
             where_clauses = []

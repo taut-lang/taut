@@ -213,11 +213,18 @@ impl LayoutTable {
         for item in &program.items {
             match item {
                 Item::Record(r) if r.type_params.is_empty() => {
-                    let c_layout = if is_c_layout_attrs(&r.attrs) {
+                    let mut c_layout = if is_c_layout_attrs(&r.attrs) {
                         layout_engine.struct_layout(&r.name)
                     } else {
                         None
                     };
+                    if let Some(ref mut cl) = c_layout
+                        && !layout_engine.niches.is_empty()
+                    {
+                        for cf in &mut cl.fields {
+                            cf.ty = layout_engine.erase_niche_option_ty(&cf.ty);
+                        }
+                    }
                     let mut fields = Vec::with_capacity(r.fields.len());
                     let mut rc_indices: Vec<usize> = Vec::new();
                     for (idx, f) in r.fields.iter().enumerate() {
@@ -229,14 +236,15 @@ impl LayoutTable {
                         if let Some(fp) = &f.predicate {
                             preds.push(fp.clone());
                         }
+                        let eff_ty = layout_engine.erase_niche_option_ty(&f.ty);
                         let is_rc = c_layout.is_none()
-                            && is_rc_type_expr(&f.ty, &alias_bases, &record_names, &enum_names);
+                            && is_rc_type_expr(&eff_ty, &alias_bases, &record_names, &enum_names);
                         if is_rc {
                             rc_indices.push(idx);
                         }
                         fields.push(FieldLayout {
                             name: f.name.clone(),
-                            ty: f.ty.clone(),
+                            ty: eff_ty,
                             preds,
                             is_rc,
                         });
@@ -283,7 +291,16 @@ impl LayoutTable {
                     );
                 }
                 Item::ExternFn(ef) => {
-                    extern_fns.insert(ef.name.clone(), ef.clone());
+                    let mut ef_erased = ef.clone();
+                    if !layout_engine.niches.is_empty() {
+                        for p in &mut ef_erased.params {
+                            p.ty = layout_engine.erase_niche_option_ty(&p.ty);
+                        }
+                        if let Some(rt) = &mut ef_erased.ret_ty {
+                            *rt = layout_engine.erase_niche_option_ty(rt);
+                        }
+                    }
+                    extern_fns.insert(ef.name.clone(), ef_erased);
                 }
                 Item::Enum(e) => {
                     if e.type_params.is_empty()
@@ -292,8 +309,11 @@ impl LayoutTable {
                         continue;
                     }
                     for v in &e.variants {
-                        let payload_tys: Vec<TypeExpr> =
-                            v.fields.iter().map(|f| f.ty.clone()).collect();
+                        let payload_tys: Vec<TypeExpr> = v
+                            .fields
+                            .iter()
+                            .map(|f| layout_engine.erase_niche_option_ty(&f.ty))
+                            .collect();
                         let vl = EnumVariantLayout {
                             enum_name: e.name.clone(),
                             payload_tys,
@@ -322,6 +342,67 @@ impl LayoutTable {
             enum_tags,
             enum_variants,
             extern_fns,
+        }
+    }
+}
+
+/// Erases verified `@layout.niche` `Option[T]` types to their scalar machine types in top-level
+/// item signatures (`Fn`, `ExternFn`, `Record`, `Union`, `Enum`, `Const`) AFTER `taut-mir` has
+/// lowered function bodies to SSA MIR, so JIT and LLVM AOT ABI/RC classification sees exact
+/// non-RC scalars without duplicating niche logic across backends.
+pub fn erase_niche_option_sigs(program: &mut taut_syntax::Program, engine: &LayoutEngine) {
+    if engine.niches.is_empty() {
+        return;
+    }
+    for item in &mut program.items {
+        match item {
+            Item::Fn(f) => {
+                for p in &mut f.params {
+                    p.ty = engine.erase_niche_option_ty(&p.ty);
+                }
+                if let Some(rt) = &mut f.ret_ty {
+                    *rt = engine.erase_niche_option_ty(rt);
+                }
+            }
+            Item::ExternFn(ef) => {
+                for p in &mut ef.params {
+                    p.ty = engine.erase_niche_option_ty(&p.ty);
+                }
+                if let Some(rt) = &mut ef.ret_ty {
+                    *rt = engine.erase_niche_option_ty(rt);
+                }
+            }
+            Item::Record(r) => {
+                for f in &mut r.fields {
+                    f.ty = engine.erase_niche_option_ty(&f.ty);
+                }
+            }
+            Item::Union(u) => {
+                for f in &mut u.fields {
+                    f.ty = engine.erase_niche_option_ty(&f.ty);
+                }
+            }
+            Item::Enum(e) => {
+                for v in &mut e.variants {
+                    for f in &mut v.fields {
+                        f.ty = engine.erase_niche_option_ty(&f.ty);
+                    }
+                }
+            }
+            Item::Const(c) => {
+                c.ty = engine.erase_niche_option_ty(&c.ty);
+            }
+            Item::Impl(imp) => {
+                for m in &mut imp.methods {
+                    for p in &mut m.params {
+                        p.ty = engine.erase_niche_option_ty(&p.ty);
+                    }
+                    if let Some(rt) = &mut m.ret_ty {
+                        *rt = engine.erase_niche_option_ty(rt);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

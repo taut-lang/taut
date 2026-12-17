@@ -835,6 +835,9 @@ impl CheckerCtx {
             .filter(|(_, r)| {
                 !r.attrs.iter().any(|a| a.name == "ffi.repr" || a.name == "ffi.packed")
                     && r.fields.iter().all(|fl| {
+                        if self.defs.layout.niche_option_spec(&fl.ty).is_some() {
+                            return true;
+                        }
                         let base = self.resolve_base_type(&fl.ty);
                         matches!(
                             base,
@@ -878,10 +881,6 @@ impl CheckerCtx {
             },
         );
         if !effective_ghost && !self.smt.branch_audit_only {
-            let prev_io_caps = self.fn_state.cur_io_caps.clone();
-            self.fn_state.cur_io_caps = f.declared_io_caps();
-            self.check_block_effects(&f.body, f.is_async, f.is_pure, no_heap, &f.name, false);
-            self.fn_state.cur_io_caps = prev_io_caps;
             if is_fip {
                 let non_alloc_builtins: BTreeSet<&str> = BUILTIN_SIGS
                     .iter()
@@ -902,7 +901,10 @@ impl CheckerCtx {
             }
             if is_arena {
                 let is_rc_ty = |t: &TypeExpr| -> bool {
-                    let base = self.resolve_base_type(t);
+                    if self.defs.layout.niche_option_spec(t).is_some() {
+                        return false;
+                    }
+                    let base = self.resolve_repr_type(t);
                     !matches!(
                         base,
                         TypeExpr::Named { name, .. }
@@ -1018,7 +1020,16 @@ impl CheckerCtx {
         self.fn_state.cur_fn_lean_fallback_active = prev_lean_fallback;
         self.fn_state.in_ghost = prev_in_ghost;
         self.fn_state.cur_ghost_local_vars = prev_ghost_locals;
-        if !saw_return {
+        // Run effect checks AFTER `check_block` so `self.fn_state.cur_expr_types` and
+        // `self.acc.hir.expr_type` carry authoritative resolved types for `@layout.niche` `Some(...)`
+        // / `Option.Some(...)` inside `@mem.no_heap` without duplicating a type-inference walker.
+        if !effective_ghost && !self.smt.branch_audit_only {
+            let prev_io_caps = self.fn_state.cur_io_caps.clone();
+            self.fn_state.cur_io_caps = f.declared_io_caps();
+            self.check_block_effects(&f.body, f.is_async, f.is_pure, no_heap, &f.name, false);
+            self.fn_state.cur_io_caps = prev_io_caps;
+        }
+        if !block_always_diverges(&alpha_body) {
             self.seal_unsealed_records(
                 Some(&alpha_body),
                 None,
@@ -1250,7 +1261,7 @@ impl CheckerCtx {
                     );
                 }
             }
-        } else if !saw_return && !handled_by_lean && !vacuous_preconditions {
+        } else if !block_always_diverges(&alpha_body) && !handled_by_lean && !vacuous_preconditions {
             let has_induct_attr = f.attrs.iter().any(|a| {
                 let n = a.name.as_str();
                 n == "verify.induct" || n == "induct" || n.ends_with(".induct")

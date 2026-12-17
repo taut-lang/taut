@@ -72,6 +72,34 @@ impl JitProgram {
             prepare_program_for_codegen_with_hir(program, infallible_casts, hir, |_| Ok(()))?;
         let layouts = LayoutTable::compute(&prepared);
         taut_lower::mir_prep::preprocess_program_for_mir_llvm(&mut prepared.program, &layouts);
+        // Lower single-source SSA MIR before erasing `@layout.niche` Option signatures and
+        // before declaring Cranelift functions, vtables, and C callback trampolines so
+        // dead-function pruning (`DEF-194`) skips unreachable imported functions and ABI/RC
+        // metadata sees erased scalar signatures automatically.
+        let text_cmp_nodes = hir.map(|h| &h.text_cmp_nodes);
+        let wrapping_arith_nodes = hir.map(|h| &h.wrapping_arith_nodes);
+        let const_if_conds = hir.map(|h| &h.const_if_conds);
+        let comptime_type_props = hir.map(|h| &h.comptime_type_props);
+        let prepared_ssa_mir = {
+            let hints = taut_mir::MirProofHints {
+                proved_no_overflow: proved_no_overflow.cloned().unwrap_or_default(),
+                proved_nonzero_divs: proved_nonzero_divs.cloned().unwrap_or_default(),
+                infallible_casts: infallible_casts.cloned().unwrap_or_default(),
+                wrapping_arith_nodes: wrapping_arith_nodes.cloned().unwrap_or_default(),
+                const_if_conds: const_if_conds.cloned().unwrap_or_default(),
+                try_error_conversions: hir.map(|h| h.try_error_conversions.clone()).unwrap_or_default(),
+                cast_conversions: hir.map(|h| h.cast_conversions.clone()).unwrap_or_default(),
+                comptime_type_props: comptime_type_props.cloned().unwrap_or_default(),
+                type_pool: hir.map(|h| h.type_pool.clone()).unwrap_or_default(),
+                expr_type_ids: hir.map(|h| h.expr_type_ids.clone()).unwrap_or_default(),
+                niche_types: hir.map(|h| h.niche_types.clone()).unwrap_or_default(),
+                unchecked_overflow: !checked_overflow,
+                text_cmp_nodes: text_cmp_nodes.cloned().unwrap_or_default(),
+                ..Default::default()
+            };
+            taut_mir::lower_program_to_ssa_mir(&prepared.program, &hints)
+        };
+        taut_lower::layout::erase_niche_option_sigs(&mut prepared.program, &layouts.layout_engine);
         let program = &prepared.program;
         let check_host_errors = program_calls_builtin(program, "tg_host_unsupported")
             || program_calls_builtin(program, "panic");
@@ -641,32 +669,6 @@ impl JitProgram {
                 _ => None,
             })
             .collect();
-
-        // Lower single-source SSA MIR before declaring Cranelift functions, vtables, and C
-        // callback trampolines so dead-function pruning (`DEF-194`) skips unreachable imported
-        // functions (preventing ARM64 oversized-function failures and slashing JIT compile time).
-        let text_cmp_nodes = hir.map(|h| &h.text_cmp_nodes);
-        let wrapping_arith_nodes = hir.map(|h| &h.wrapping_arith_nodes);
-        let const_if_conds = hir.map(|h| &h.const_if_conds);
-        let comptime_type_props = hir.map(|h| &h.comptime_type_props);
-        let prepared_ssa_mir = {
-            let hints = taut_mir::MirProofHints {
-                proved_no_overflow: proved_no_overflow.cloned().unwrap_or_default(),
-                proved_nonzero_divs: proved_nonzero_divs.cloned().unwrap_or_default(),
-                infallible_casts: infallible_casts.cloned().unwrap_or_default(),
-                wrapping_arith_nodes: wrapping_arith_nodes.cloned().unwrap_or_default(),
-                const_if_conds: const_if_conds.cloned().unwrap_or_default(),
-                try_error_conversions: hir.map(|h| h.try_error_conversions.clone()).unwrap_or_default(),
-                cast_conversions: hir.map(|h| h.cast_conversions.clone()).unwrap_or_default(),
-                comptime_type_props: comptime_type_props.cloned().unwrap_or_default(),
-                type_pool: hir.map(|h| h.type_pool.clone()).unwrap_or_default(),
-                expr_type_ids: hir.map(|h| h.expr_type_ids.clone()).unwrap_or_default(),
-                unchecked_overflow: !checked_overflow,
-                text_cmp_nodes: text_cmp_nodes.cloned().unwrap_or_default(),
-                ..Default::default()
-            };
-            taut_mir::lower_program_to_ssa_mir(program, &hints)
-        };
 
         let has_entry_root = entry_roots.is_some()
             || fns.iter().any(|f| f.name == "main" || f.is_test);

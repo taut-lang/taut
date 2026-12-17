@@ -131,18 +131,40 @@ impl ApiSpecParser {
             let (name, tps, rem0) = sp_parse_name_and_tparams(after)
             var rem = rem0
             var derives List[Text] = []
-            match rem.strip_prefix("@derive(") {
-                Some(ad) => {
-                    let syn = "(" ++ ad
-                    let c_syn = sp_find_matching_delim(syn, 0, b'(', b')')
-                    if c_syn < 1 || c_syn > ad.len() {
-                        return Err("malformed @derive in `" ++ body ++ "`")
+            var has_niche = false
+            var niche = ""
+            var keep_ta = true
+            while keep_ta {
+                keep_ta = false
+                rem = rem.trim()
+                match rem.strip_prefix("@derive(") {
+                    Some(ad) => {
+                        let syn = "(" ++ ad
+                        let c_syn = sp_find_matching_delim(syn, 0, b'(', b')')
+                        if c_syn < 1 || c_syn > ad.len() {
+                            return Err("malformed @derive in `" ++ body ++ "`")
+                        }
+                        let c = c_syn - 1
+                        derives = sp_split_top_level(api_slice(ad, 0, c), b',')
+                        rem = api_slice(ad, c + 1, ad.len()).trim()
+                        keep_ta = true
                     }
-                    let c = c_syn - 1
-                    derives = sp_split_top_level(api_slice(ad, 0, c), b',')
-                    rem = api_slice(ad, c + 1, ad.len()).trim()
+                    None => match rem.strip_prefix("@layout.niche(") {
+                        Some(an) => {
+                            let syn = "(" ++ an
+                            let c_syn = sp_find_matching_delim(syn, 0, b'(', b')')
+                            if c_syn < 1 || c_syn > an.len() {
+                                return Err("malformed @layout.niche in `" ++ body ++ "`")
+                            }
+                            let c = c_syn - 1
+                            has_niche = true
+                            niche = api_slice(an, 0, c).trim()
+                            rem = api_slice(an, c + 1, an.len()).trim()
+                            keep_ta = true
+                        }
+                        None => {}
+                    }
                 }
-                None => {}
             }
             let rhs = match rem.strip_prefix("=") {
                 Some(r) => r.trim()
@@ -163,6 +185,8 @@ impl ApiSpecParser {
             e.is_distinct = is_distinct
             e.type_params = tps
             e.derives = derives
+            e.has_niche = has_niche
+            e.niche = niche
             e.base_ty = base_ty
             e.where_clauses = wcs
             e.has_tag = has_tag
@@ -301,19 +325,41 @@ impl ApiSpecParser {
                 var rem = rem0
                 var has_repr = false
                 var repr = ""
-                match rem.strip_prefix("@ffi.repr(") {
-                    Some(ar) => {
-                        let syn = "(" ++ ar
-                        let c_syn = sp_find_matching_delim(syn, 0, b'(', b')')
-                        if c_syn < 1 || c_syn > ar.len() {
-                            return Err("malformed @ffi.repr in `" ++ body ++ "`")
+                var has_niche = false
+                var niche = ""
+                var keep_en = true
+                while keep_en {
+                    keep_en = false
+                    rem = rem.trim()
+                    match rem.strip_prefix("@ffi.repr(") {
+                        Some(ar) => {
+                            let syn = "(" ++ ar
+                            let c_syn = sp_find_matching_delim(syn, 0, b'(', b')')
+                            if c_syn < 1 || c_syn > ar.len() {
+                                return Err("malformed @ffi.repr in `" ++ body ++ "`")
+                            }
+                            let c = c_syn - 1
+                            has_repr = true
+                            repr = api_slice(ar, 0, c).trim()
+                            rem = api_slice(ar, c + 1, ar.len()).trim()
+                            keep_en = true
                         }
-                        let c = c_syn - 1
-                        has_repr = true
-                        repr = api_slice(ar, 0, c).trim()
-                        rem = api_slice(ar, c + 1, ar.len()).trim()
+                        None => match rem.strip_prefix("@layout.niche(") {
+                            Some(an) => {
+                                let syn = "(" ++ an
+                                let c_syn = sp_find_matching_delim(syn, 0, b'(', b')')
+                                if c_syn < 1 || c_syn > an.len() {
+                                    return Err("malformed @layout.niche in `" ++ body ++ "`")
+                                }
+                                let c = c_syn - 1
+                                has_niche = true
+                                niche = api_slice(an, 0, c).trim()
+                                rem = api_slice(an, c + 1, an.len()).trim()
+                                keep_en = true
+                            }
+                            None => {}
+                        }
                     }
-                    None => {}
                 }
                 let close = sp_find_matching_delim(rem, 0, b'{', b'}')
                 if close < 0 || close >= rem.len() {
@@ -341,6 +387,8 @@ impl ApiSpecParser {
                 e.type_params = tps
                 e.has_repr = has_repr
                 e.repr = repr
+                e.has_niche = has_niche
+                e.niche = niche
                 e.variants = variants
                 e.has_tag = has_tag
                 e.tag = tag

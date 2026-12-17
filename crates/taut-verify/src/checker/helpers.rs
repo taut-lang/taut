@@ -634,6 +634,9 @@ pub(crate) fn expr_always_diverges(expr: &Expr) -> bool {
             else_branch: Some(eb),
             ..
         } => block_always_diverges(then_block) && expr_always_diverges(eb),
+        ExprKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|a| expr_always_diverges(&a.body))
+        }
         _ => false,
     }
 }

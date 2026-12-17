@@ -8,7 +8,9 @@
 //! - Dynamic dispatch (`dyn Iface` -> Perceus 2-field fat object `(data, vtable_ptr)` with `__box_dyn` coercion)
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+mod distinct_erase;
 mod ghost_erasure;
+use distinct_erase::erase_distinct_type_aliases;
 use ghost_erasure::{erase_ghost_records_in_block, inline_trivial_simd_wrappers};
 use taut_syntax::*;
 
@@ -1528,7 +1530,13 @@ where
     // `Id[Expr] -> Int32` and nested container element types like `List[BlockId] -> List[Int32]`)
     // AFTER method dispatch and generic monomorphization have finalized, guaranteeing 0-cost
     // runtime representation, 4-byte Kova flat scalar lists, C-ABI `@ffi.export`, and `static var`.
-    erase_distinct_type_aliases(&mut final_items, &ctx.type_aliases);
+    // Preserves direct `Option[NicheT]` wrappers so `taut-mir` lowers them to 0-tag-byte scalars.
+    let active_niches = if !ctx.hir.niche_types.is_empty() {
+        &ctx.hir.niche_types
+    } else {
+        &ctx.layout.niches
+    };
+    erase_distinct_type_aliases(&mut final_items, &ctx.type_aliases, active_niches);
     if cfg!(debug_assertions) && ctx.type_aliases.values().any(|ta| ta.is_distinct) {
         let has_dyn_raw = ctx
             .dyn_interfaces
@@ -1701,255 +1709,6 @@ where
         drop_impls,
         c_callbacks: ctx.c_callbacks,
     })
-}
-
-fn erase_distinct_ty(ty: &TypeExpr, aliases: &BTreeMap<String, TypeAliasDecl>, depth: usize) -> TypeExpr {
-    if depth > 12 {
-        return ty.clone();
-    }
-    match ty {
-        TypeExpr::Named {
-            name,
-            version,
-            args,
-            span,
-        } => {
-            let erased_args: Vec<TypeExpr> = args
-                .iter()
-                .map(|a| erase_distinct_ty(a, aliases, depth + 1))
-                .collect();
-            if let Some(ta) = aliases.get(name)
-                && ta.is_distinct
-            {
-                let inst = instantiate_alias_base(ta, &erased_args);
-                return erase_distinct_ty(&inst, aliases, depth + 1);
-            }
-            TypeExpr::Named {
-                name: name.clone(),
-                version: version.clone(),
-                args: erased_args,
-                span: *span,
-            }
-        }
-        TypeExpr::Tuple(elems, span) => TypeExpr::Tuple(
-            elems
-                .iter()
-                .map(|e| erase_distinct_ty(e, aliases, depth + 1))
-                .collect(),
-            *span,
-        ),
-        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
-            elem: Box::new(erase_distinct_ty(elem, aliases, depth + 1)),
-            len: *len,
-            span: *span,
-        },
-        TypeExpr::Fn {
-            params,
-            ret,
-            effects,
-            contract,
-            span,
-        } => TypeExpr::Fn {
-            params: params
-                .iter()
-                .map(|p| erase_distinct_ty(p, aliases, depth + 1))
-                .collect(),
-            ret: ret
-                .as_ref()
-                .map(|r| Box::new(erase_distinct_ty(r, aliases, depth + 1))),
-            effects: effects.clone(),
-            contract: contract.clone(),
-            span: *span,
-        },
-        TypeExpr::Dyn { .. } => ty.clone(),
-    }
-}
-
-fn erase_distinct_in_expr(expr: &mut Expr, aliases: &BTreeMap<String, TypeAliasDecl>) {
-    match &mut expr.kind {
-        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
-            erase_distinct_in_expr(inner, aliases);
-            *ty = erase_distinct_ty(ty, aliases, 0);
-        }
-        ExprKind::MatchPred { scrutinee: inner, .. } => erase_distinct_in_expr(inner, aliases),
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Range { start: left, end: right }
-        | ExprKind::Index { target: left, index: right } => {
-            erase_distinct_in_expr(left, aliases);
-            erase_distinct_in_expr(right, aliases);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::ArrayRepeat { value: inner, .. } => erase_distinct_in_expr(inner, aliases),
-        ExprKind::GenericInst { expr: inner, type_args } => {
-            erase_distinct_in_expr(inner, aliases);
-            for ta in type_args {
-                *ta = erase_distinct_ty(ta, aliases, 0);
-            }
-        }
-        ExprKind::Call { callee, args } => {
-            erase_distinct_in_expr(callee, aliases);
-            for a in args {
-                erase_distinct_in_expr(&mut a.value, aliases);
-            }
-        }
-        ExprKind::Lambda { params, ret_ty, body } => {
-            for p in params {
-                if let Some(t) = &mut p.ty {
-                    *t = erase_distinct_ty(t, aliases, 0);
-                }
-            }
-            if let Some(rt) = ret_ty {
-                *rt = erase_distinct_ty(rt, aliases, 0);
-            }
-            erase_distinct_in_expr(body, aliases);
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                erase_distinct_in_expr(v, aliases);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            erase_distinct_in_expr(base, aliases);
-            for (_, v) in fields {
-                erase_distinct_in_expr(v, aliases);
-            }
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                erase_distinct_in_expr(e, aliases);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            erase_distinct_in_expr(cond, aliases);
-            erase_distinct_in_block(then_block, aliases);
-            if let Some(eb) = else_branch {
-                erase_distinct_in_expr(eb, aliases);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            erase_distinct_in_expr(scrutinee, aliases);
-            for arm in arms {
-                if let Some(g) = &mut arm.guard {
-                    erase_distinct_in_expr(g, aliases);
-                }
-                erase_distinct_in_expr(&mut arm.body, aliases);
-            }
-        }
-        ExprKind::Block(b)
-        | ExprKind::Unsafe(b)
-        | ExprKind::Wrapping(b)
-        | ExprKind::Comptime(b) => {
-            erase_distinct_in_block(b, aliases);
-        }
-        _ => {}
-    }
-}
-
-fn erase_distinct_in_block(blk: &mut Block, aliases: &BTreeMap<String, TypeAliasDecl>) {
-    for stmt in &mut blk.stmts {
-        match stmt {
-            Stmt::Let { ty, value, .. } => {
-                if let Some(t) = ty {
-                    *t = erase_distinct_ty(t, aliases, 0);
-                }
-                erase_distinct_in_expr(value, aliases);
-            }
-            Stmt::LetTuple { ty, value, .. } => {
-                if let Some(t) = ty {
-                    *t = erase_distinct_ty(t, aliases, 0);
-                }
-                erase_distinct_in_expr(value, aliases);
-            }
-            Stmt::LetRecord { ty, value, .. } => {
-                *ty = erase_distinct_ty(ty, aliases, 0);
-                erase_distinct_in_expr(value, aliases);
-            }
-            Stmt::Expr { expr: value, .. }
-            | Stmt::Assert { cond: value, .. } => erase_distinct_in_expr(value, aliases),
-            Stmt::Assign { target, value, .. } => {
-                erase_distinct_in_expr(target, aliases);
-                erase_distinct_in_expr(value, aliases);
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                erase_distinct_in_expr(v, aliases);
-            }
-            Stmt::Break { value: Some(v), .. } => {
-                erase_distinct_in_expr(v, aliases);
-            }
-            Stmt::While { cond, body, .. } => {
-                erase_distinct_in_expr(cond, aliases);
-                erase_distinct_in_block(body, aliases);
-            }
-            Stmt::For { iter, step, body, .. } => {
-                erase_distinct_in_expr(iter, aliases);
-                if let Some(s) = step {
-                    erase_distinct_in_expr(s, aliases);
-                }
-                erase_distinct_in_block(body, aliases);
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => erase_distinct_in_block(body, aliases),
-            _ => {}
-        }
-    }
-    if let Some(t) = &mut blk.tail {
-        erase_distinct_in_expr(t, aliases);
-    }
-}
-
-fn erase_distinct_type_aliases(items: &mut [Item], aliases: &BTreeMap<String, TypeAliasDecl>) {
-    if !aliases.values().any(|ta| ta.is_distinct) {
-        return;
-    }
-    for item in items.iter_mut() {
-        match item {
-            Item::Fn(f) => {
-                for p in &mut f.params {
-                    p.ty = erase_distinct_ty(&p.ty, aliases, 0);
-                }
-                if let Some(rt) = &mut f.ret_ty {
-                    *rt = erase_distinct_ty(rt, aliases, 0);
-                }
-                erase_distinct_in_block(&mut f.body, aliases);
-            }
-            Item::Record(r) => {
-                for f in &mut r.fields {
-                    f.ty = erase_distinct_ty(&f.ty, aliases, 0);
-                }
-            }
-            Item::Enum(e) => {
-                for v in &mut e.variants {
-                    for f in &mut v.fields {
-                        f.ty = erase_distinct_ty(&f.ty, aliases, 0);
-                    }
-                }
-            }
-            Item::Union(u) => {
-                for f in &mut u.fields {
-                    f.ty = erase_distinct_ty(&f.ty, aliases, 0);
-                }
-            }
-            Item::ExternFn(ef) => {
-                for p in &mut ef.params {
-                    p.ty = erase_distinct_ty(&p.ty, aliases, 0);
-                }
-                if let Some(rt) = &mut ef.ret_ty {
-                    *rt = erase_distinct_ty(rt, aliases, 0);
-                }
-            }
-            Item::Const(c) => {
-                c.ty = erase_distinct_ty(&c.ty, aliases, 0);
-                erase_distinct_in_expr(&mut c.value, aliases);
-            }
-            _ => {}
-        }
-    }
 }
 
 /// Scans a lowered `Program` after Pass 4.4 for any surviving zero-arg `.raw()` field-method call

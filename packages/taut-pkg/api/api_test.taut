@@ -70,7 +70,7 @@ fn test_api_version_parsing_and_ordering() {
 fn test_compat_liskov_widening_and_breaking_negative_controls() {
     var parser = ApiSpecParser.new()
     let base_src = "pkg std.demo, fn f(x Int) Int pure @mem.no_heap requires x >= 10 ensures result >= 5\n"
-        ++ "pkg std.demo, distinct type Handle @derive(Eq, Ord) = Int where self >= 0\n"
+        ++ "pkg std.demo, distinct type Handle @derive(Eq, Ord) @layout.niche(-1) = Int where self >= 0\n"
         ++ "pkg std.demo, record Box { pub val Int }\n"
     let base_entries = match parser.parse_text(base_src, "base") {
         Ok(es) => es
@@ -87,7 +87,7 @@ fn test_compat_liskov_widening_and_breaking_negative_controls() {
 
     // 1. Alpha-renaming + weakened requires (`x >= 10` => `n >= 0`) + strengthened ensures (`result >= 20` => `result >= 5`): PASS!
     let compat_src = "pkg std.demo, fn f(n Int) Int pure @mem.no_heap requires n >= 0 ensures result >= 20\n"
-        ++ "pkg std.demo, distinct type Handle @derive(Eq, Hash, Ord) = Int where self >= 0\n"
+        ++ "pkg std.demo, distinct type Handle @derive(Eq, Hash, Ord) @layout.niche(-1) = Int where self >= 0\n"
         ++ "pkg std.demo, record Box { pub val Int, pub extra Bool }\n"
     let compat_entries = match parser.parse_text(compat_src, "compat") {
         Ok(es) => es
@@ -97,9 +97,9 @@ fn test_compat_liskov_widening_and_breaking_negative_controls() {
     testing.assert_true(rep_ok.ok, "compatible widening + alpha-renaming must pass")
     testing.assert_eq(rep_ok.violations.len(), 0, "0 violations expected")
 
-    // 2. Tightened requires, weakened ensures, dropped @mem.no_heap, changed distinct base + dropped @derive, hidden record field -> FAIL!
+    // 2. Tightened requires, weakened ensures, dropped @mem.no_heap, changed distinct base + dropped @derive + changed @layout.niche, hidden record field -> FAIL!
     let broken_src = "pkg std.demo, fn f(x Int) Int pure requires x >= 20 ensures result >= 1\n"
-        ++ "pkg std.demo, distinct type Handle @derive(Eq) = UInt64 where self >= 0\n"
+        ++ "pkg std.demo, distinct type Handle @derive(Eq) @layout.niche(-2) = UInt64 where self >= 0\n"
         ++ "pkg std.demo, record Box (opaque)\n"
     let broken_entries = match parser.parse_text(broken_src, "broken") {
         Ok(es) => es
@@ -107,10 +107,10 @@ fn test_compat_liskov_widening_and_breaking_negative_controls() {
     }
     let rep_bad = ApiCompatChecker.new(false).check(base, ApiSpec { entries = broken_entries })
     testing.assert_true(!rep_bad.ok, "breaking changes must fail closed")
-    testing.assert_true(rep_bad.violations.len() >= 5, "at least 5 violations expected")
+    testing.assert_true(rep_bad.violations.len() >= 6, "at least 6 violations expected including @layout.niche ABI break")
 
     // 3. Removed symbol -> DkRemovedSymbol; unregistered new symbol with require_next -> DkUnregisteredNewApi
-    let removed_src = "pkg std.demo, distinct type Handle @derive(Eq, Ord) = Int where self >= 0\n"
+    let removed_src = "pkg std.demo, distinct type Handle @derive(Eq, Ord) @layout.niche(-1) = Int where self >= 0\n"
         ++ "pkg std.demo, record Box { pub val Int }\n"
         ++ "pkg std.demo, const BRAND_NEW Int\n"
     let removed_entries = match parser.parse_text(removed_src, "removed") {
@@ -158,7 +158,14 @@ fn test_ast_extractor_on_taut_source_and_cli_parsing() {
     let src = "import std.core as core\n"
         ++ "pub const MAX_SZ Int = 64\n"
         ++ "@derive(Ord, Eq)\n"
+        ++ "@layout.niche(-1)\n"
         ++ "pub type Slot = Int where self >= 0\n"
+        ++ "@ffi.repr(UInt8)\n"
+        ++ "@layout.niche(255u8)\n"
+        ++ "pub enum Mode {\n"
+        ++ "    Read = 0\n"
+        ++ "    Write = 1\n"
+        ++ "}\n"
         ++ "pub alias Pct = Int where 0 <= self && self <= 100\n"
         ++ "pub record Item {\n"
         ++ "    pub id Slot\n"
@@ -181,26 +188,31 @@ fn test_ast_extractor_on_taut_source_and_cli_parsing() {
         Ok(es) => api_sort_entries_by_line(es)
         Err(_) => []
     }
-    testing.assert_eq(entries.len(), 6, "6 extracted symbols")
+    testing.assert_eq(entries.len(), 7, "7 extracted symbols")
     testing.assert_eq_text(entries[0].canonical_line, "pkg std.sample, const MAX_SZ Int", "const")
     testing.assert_eq_text(
         entries[1].canonical_line,
-        "pkg std.sample, distinct type Slot @derive(Eq, Ord) = Int where self >= 0",
+        "pkg std.sample, distinct type Slot @derive(Eq, Ord) @layout.niche(-1) = Int where self >= 0",
         "distinct"
     )
     testing.assert_eq_text(
         entries[2].canonical_line,
+        "pkg std.sample, enum Mode @ffi.repr(UInt8) @layout.niche(255) { Read, Write }",
+        "enum"
+    )
+    testing.assert_eq_text(
+        entries[3].canonical_line,
         "pkg std.sample, fn add_nonneg(a std.core.NonNegative, b Int) Int pure requires b >= 0 ensures result == a + b",
         "fn"
     )
     testing.assert_eq_text(
-        entries[3].canonical_line,
+        entries[4].canonical_line,
         "pkg std.sample, method (Item) get_id(self) Slot pure ensures result >= 0",
         "method"
     )
-    testing.assert_eq_text(entries[4].canonical_line, "pkg std.sample, record Item { pub id Slot }", "record")
+    testing.assert_eq_text(entries[5].canonical_line, "pkg std.sample, record Item { pub id Slot }", "record")
     testing.assert_eq_text(
-        entries[5].canonical_line,
+        entries[6].canonical_line,
         "pkg std.sample, type Pct = Int where 0 <= self && self <= 100",
         "alias"
     )

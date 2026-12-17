@@ -103,6 +103,7 @@ impl VerifiedMir {
             try_error_conversions: self.hir.try_error_conversions.clone(),
             cast_conversions: self.hir.cast_conversions.clone(),
             comptime_type_props: self.hir.comptime_type_props.clone(),
+            niche_types: self.hir.niche_types.clone(),
             type_pool: self.hir.type_pool.clone(),
             expr_type_ids: self.hir.expr_type_ids.clone(),
             unchecked_overflow: false,

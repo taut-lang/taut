@@ -2,6 +2,10 @@ use super::*;
 
 impl<'a> Parser<'a> {
     pub(super) fn parse_postfix(&mut self) -> Result<Expr, ParseError> {
+        if self.peek().kind == TokenKind::Return {
+            let sp = self.peek().span;
+            return self.parse_return_expr(sp);
+        }
         let mut expr = self.parse_primary()?;
         loop {
             match self.peek().kind {

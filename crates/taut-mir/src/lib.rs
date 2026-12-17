@@ -101,6 +101,23 @@ impl MirType {
     }
 
     #[inline]
+    pub fn from_scalar_kind(sk: taut_syntax::layout::ScalarKind) -> Self {
+        use taut_syntax::layout::ScalarKind;
+        match sk {
+            ScalarKind::I8 => MirType::Int8,
+            ScalarKind::U8 => MirType::UInt8,
+            ScalarKind::I16 => MirType::Int16,
+            ScalarKind::U16 => MirType::UInt16,
+            ScalarKind::I32 => MirType::Int32,
+            ScalarKind::U32 => MirType::UInt32,
+            ScalarKind::I64 => MirType::Int,
+            ScalarKind::U64 => MirType::UInt64,
+            ScalarKind::F32 => MirType::Float32,
+            ScalarKind::F16 | ScalarKind::BF16 | ScalarKind::F64 => MirType::Float,
+        }
+    }
+
+    #[inline]
     pub fn from_int_spec(bits: u8, signed: bool) -> Self {
         match (bits, signed) {
             (8, true) => MirType::Int8,
@@ -237,6 +254,10 @@ pub struct MirProofHints {
     /// `x.type.{...}` constant value (`D-76`, 0 runtime bytes, 0 RTTI).
     #[serde(default)]
     pub comptime_type_props: BTreeMap<NodeId, taut_syntax::ComptimeTypePropVal>,
+    /// Verified `@layout.niche(val)` sentinel specs (`type_or_enum_name -> NicheSpec`) for
+    /// 0-tag-byte scalar `Option[T]` lowering across all MIR backends.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub niche_types: BTreeMap<String, taut_syntax::layout::NicheSpec>,
     /// Compact interned pool of span-stripped `TypeExpr`s projected from `VerifiedHir`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_pool: Vec<TypeExpr>,
@@ -729,6 +750,156 @@ fn resolve_record_name_ty(
     None
 }
 
+pub(crate) fn resolve_transparent_alias_mir(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeExpr>,
+    distinct_aliases: &BTreeSet<String>,
+    niches: &BTreeMap<String, taut_syntax::layout::NicheSpec>,
+) -> TypeExpr {
+    let mut cur = ty.clone();
+    for _ in 0..8 {
+        if let TypeExpr::Named { name, args, .. } = &cur {
+            if distinct_aliases.contains(name) || niches.contains_key(name) {
+                break;
+            }
+            if args.is_empty()
+                && let Some(base) = aliases.get(name)
+            {
+                cur = base.clone();
+                continue;
+            }
+        }
+        break;
+    }
+    cur
+}
+
+pub(crate) fn niche_spec_for_type_mir(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeExpr>,
+    distinct_aliases: &BTreeSet<String>,
+    niches: &BTreeMap<String, taut_syntax::layout::NicheSpec>,
+) -> Option<taut_syntax::layout::NicheSpec> {
+    if niches.is_empty() {
+        return None;
+    }
+    let cur = resolve_transparent_alias_mir(ty, aliases, distinct_aliases, niches);
+    if let TypeExpr::Named { name, .. } = &cur {
+        return niches.get(name).copied();
+    }
+    None
+}
+
+pub(crate) fn niche_option_spec_mir(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeExpr>,
+    distinct_aliases: &BTreeSet<String>,
+    niches: &BTreeMap<String, taut_syntax::layout::NicheSpec>,
+) -> Option<taut_syntax::layout::NicheSpec> {
+    if niches.is_empty() {
+        return None;
+    }
+    let cur = resolve_transparent_alias_mir(ty, aliases, distinct_aliases, niches);
+    if let TypeExpr::Named { name, args, .. } = &cur
+        && name == "Option"
+        && args.len() == 1
+    {
+        return niche_spec_for_type_mir(&args[0], aliases, distinct_aliases, niches);
+    }
+    None
+}
+
+pub(crate) fn erase_niche_type_expr_mir(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeExpr>,
+    distinct_aliases: &BTreeSet<String>,
+    niches: &BTreeMap<String, taut_syntax::layout::NicheSpec>,
+    depth: usize,
+) -> TypeExpr {
+    if niches.is_empty() || depth > 12 {
+        return ty.clone();
+    }
+    if let Some(spec) = niche_option_spec_mir(ty, aliases, distinct_aliases, niches) {
+        return TypeExpr::Named {
+            name: spec.scalar.canonical_name().to_string(),
+            version: None,
+            args: Vec::new(),
+            span: ty.span(),
+        };
+    }
+    match ty {
+        TypeExpr::Named { name, version, args, span } => {
+            if args.is_empty()
+                && distinct_aliases.contains(name)
+                && let Some(spec) = niches.get(name)
+            {
+                return TypeExpr::Named {
+                    name: spec.scalar.canonical_name().to_string(),
+                    version: None,
+                    args: Vec::new(),
+                    span: *span,
+                };
+            }
+            if args.is_empty()
+                && !distinct_aliases.contains(name)
+                && !niches.contains_key(name)
+                && let Some(base) = aliases.get(name)
+            {
+                let eb = erase_niche_type_expr_mir(base, aliases, distinct_aliases, niches, depth + 1);
+                if eb.display_name() != base.display_name() {
+                    return eb;
+                }
+            }
+            TypeExpr::Named {
+                name: name.clone(),
+                version: version.clone(),
+                args: args
+                    .iter()
+                    .map(|a| erase_niche_type_expr_mir(a, aliases, distinct_aliases, niches, depth + 1))
+                    .collect(),
+                span: *span,
+            }
+        }
+        TypeExpr::Tuple(elems, span) => TypeExpr::Tuple(
+            elems
+                .iter()
+                .map(|e| erase_niche_type_expr_mir(e, aliases, distinct_aliases, niches, depth + 1))
+                .collect(),
+            *span,
+        ),
+        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+            elem: Box::new(erase_niche_type_expr_mir(elem, aliases, distinct_aliases, niches, depth + 1)),
+            len: *len,
+            span: *span,
+        },
+        TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn {
+            params: params
+                .iter()
+                .map(|p| erase_niche_type_expr_mir(p, aliases, distinct_aliases, niches, depth + 1))
+                .collect(),
+            ret: ret
+                .as_ref()
+                .map(|r| Box::new(erase_niche_type_expr_mir(r, aliases, distinct_aliases, niches, depth + 1))),
+            effects: effects.clone(),
+            contract: contract.clone(),
+            span: *span,
+        },
+        TypeExpr::Dyn { .. } => ty.clone(),
+    }
+}
+
+pub(crate) fn resolve_mir_type_with_niches(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeExpr>,
+    distinct_aliases: &BTreeSet<String>,
+    niches: &BTreeMap<String, taut_syntax::layout::NicheSpec>,
+) -> MirType {
+    if let Some(spec) = niche_option_spec_mir(ty, aliases, distinct_aliases, niches) {
+        return MirType::from_scalar_kind(spec.scalar);
+    }
+    resolve_mir_type(ty, aliases)
+}
+
 fn resolve_mir_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>) -> MirType {
     let mut cur = ty;
     for _ in 0..16 {
@@ -1077,6 +1248,12 @@ fn lower_program_core(
     } else {
         program
     };
+    let active_niches: BTreeMap<String, taut_syntax::layout::NicheSpec> =
+        if !hints.niche_types.is_empty() {
+            hints.niche_types.clone()
+        } else {
+            taut_syntax::layout::LayoutEngine::from_program(program).niches
+        };
     let mut aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut refined_aliases: BTreeSet<String> = BTreeSet::new();
     let mut distinct_aliases: BTreeSet<String> = BTreeSet::new();
@@ -1136,6 +1313,7 @@ fn lower_program_core(
     let mut record_field_defaults: BTreeMap<String, Vec<(String, Expr)>> = BTreeMap::new();
     let mut const_values: BTreeMap<String, MirConst> = BTreeMap::new();
     let mut const_exprs: BTreeMap<String, Expr> = BTreeMap::new();
+    let mut const_ast_types: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut rodata_arrays: BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec> = BTreeMap::new();
     let mut static_globals: BTreeMap<String, MirStaticGlobal> = BTreeMap::new();
     let mut static_global_ast_types: BTreeMap<String, TypeExpr> = BTreeMap::new();
@@ -1213,7 +1391,12 @@ fn lower_program_core(
                     known_records.insert(r.name.clone());
                     let mut defs: Vec<(String, Expr)> = Vec::new();
                     for fl in &r.fields {
-                        let mty = resolve_mir_type(&fl.ty, &aliases);
+                        let mty = resolve_mir_type_with_niches(
+                            &fl.ty,
+                            &aliases,
+                            &distinct_aliases,
+                            &active_niches,
+                        );
                         record_field_types.insert((r.name.clone(), fl.name.clone()), mty);
                         record_field_ast_types
                             .insert((r.name.clone(), fl.name.clone()), fl.ty.clone());
@@ -1250,7 +1433,12 @@ fn lower_program_core(
                                 .map(|fl| {
                                     (
                                         fl.name.clone(),
-                                        resolve_mir_type(&fl.ty, &aliases),
+                                        resolve_mir_type_with_niches(
+                                            &fl.ty,
+                                            &aliases,
+                                            &distinct_aliases,
+                                            &active_niches,
+                                        ),
                                         fl.ty.clone(),
                                         fl.default.clone(),
                                     )
@@ -1267,9 +1455,25 @@ fn lower_program_core(
                 }
             }
             Item::Const(c) => {
+                const_ast_types.insert(c.name.clone(), c.ty.clone());
                 if c.is_mutable_static() {
-                    let ty = resolve_mir_type(&c.ty, &aliases);
+                    let ty = resolve_mir_type_with_niches(
+                        &c.ty,
+                        &aliases,
+                        &distinct_aliases,
+                        &active_niches,
+                    );
                     static_global_ast_types.insert(c.name.clone(), c.ty.clone());
+                    let is_none = matches!(&c.value.kind, ExprKind::Ident(s) if s == "None")
+                        || matches!(&c.value.kind, ExprKind::Field { target, field } if field == "None" && matches!(&target.kind, ExprKind::Ident(e) if e == "Option"));
+                    let init_bits = if is_none
+                        && let Some(spec) =
+                            niche_option_spec_mir(&c.ty, &aliases, &distinct_aliases, &active_niches)
+                    {
+                        spec.raw_i64()
+                    } else {
+                        c.value.eval_static_init_bits()
+                    };
                     static_globals.insert(
                         c.name.clone(),
                         MirStaticGlobal {
@@ -1279,7 +1483,7 @@ fn lower_program_core(
                                 c.storage,
                                 taut_syntax::StaticStorage::ThreadLocal
                             ),
-                            init_bits: c.value.eval_static_init_bits(),
+                            init_bits,
                             cstr_bytes: c.value.as_static_cstr_bytes().map(|b| b.to_vec()),
                             link_section: taut_syntax::codegen_link_section_attr(&c.attrs)
                                 .map(|s| s.to_string()),
@@ -1378,6 +1582,7 @@ fn lower_program_core(
     fn_ret_types.insert("rc_is_immortal".into(), MirType::Bool);
     let mut fn_ret_records: BTreeMap<String, String> = BTreeMap::new();
     let mut fn_ret_ast: BTreeMap<String, TypeExpr> = BTreeMap::new();
+    let mut fn_param_ast: BTreeMap<String, Vec<TypeExpr>> = BTreeMap::new();
     let mut from_impls: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut try_from_impls: BTreeMap<(String, String), String> = BTreeMap::new();
     let mut fn_overloads: BTreeMap<String, Vec<(String, Vec<MirType>, Option<MirType>)>> =
@@ -1390,7 +1595,12 @@ fn lower_program_core(
                 let has_var = f.params.last().is_some_and(|p| p.is_variadic);
                 let fixed_n = if has_var { f.params.len() - 1 } else { f.params.len() };
                 let var_elem_ty = if has_var {
-                    Some(resolve_mir_type(&f.params[fixed_n].ty, &aliases))
+                    Some(resolve_mir_type_with_niches(
+                        &f.params[fixed_n].ty,
+                        &aliases,
+                        &distinct_aliases,
+                        &active_niches,
+                    ))
                 } else {
                     None
                 };
@@ -1399,7 +1609,14 @@ fn lower_program_core(
                     let m = mangled_overload_name(&f.name, &sig);
                     let ptys: Vec<MirType> = f.params[..fixed_n]
                         .iter()
-                        .map(|p| resolve_mir_type(&p.ty, &aliases))
+                        .map(|p| {
+                            resolve_mir_type_with_niches(
+                                &p.ty,
+                                &aliases,
+                                &distinct_aliases,
+                                &active_niches,
+                            )
+                        })
                         .collect();
                     fn_overloads
                         .entry(f.name.clone())
@@ -1415,9 +1632,20 @@ fn lower_program_core(
                 let rt = f
                     .ret_ty
                     .as_ref()
-                    .map(|t| resolve_mir_type(t, &aliases))
+                    .map(|t| {
+                        resolve_mir_type_with_niches(
+                            t,
+                            &aliases,
+                            &distinct_aliases,
+                            &active_niches,
+                        )
+                    })
                     .unwrap_or(MirType::Unit);
                 fn_ret_types.insert(mir_name.clone(), rt);
+                fn_param_ast.insert(
+                    mir_name.clone(),
+                    f.params.iter().map(|p| p.effective_type()).collect(),
+                );
                 let io_idxs: Vec<usize> = f
                     .params
                     .iter()
@@ -1469,9 +1697,30 @@ fn lower_program_core(
                     let rt = m
                         .ret_ty
                         .as_ref()
-                        .map(|t| resolve_mir_type(t, &aliases))
+                        .map(|t| {
+                            resolve_mir_type_with_niches(
+                                t,
+                                &aliases,
+                                &distinct_aliases,
+                                &active_niches,
+                            )
+                        })
                         .unwrap_or(MirType::Unit);
                     fn_ret_types.insert(qname.clone(), rt);
+                    fn_param_ast.insert(
+                        qname.clone(),
+                        m.params
+                            .iter()
+                            .map(|p| {
+                                let et = p.effective_type();
+                                if et.display_name() == "Self" {
+                                    imp.target_ty.clone()
+                                } else {
+                                    et
+                                }
+                            })
+                            .collect(),
+                    );
                     let io_idxs: Vec<usize> = m
                         .params
                         .iter()
@@ -1565,6 +1814,7 @@ fn lower_program_core(
             &full_type_aliases,
             &refined_aliases,
             &distinct_aliases,
+            &active_niches,
             &bitfields,
             &known_records,
             &known_enums,
@@ -1578,6 +1828,7 @@ fn lower_program_core(
             &fn_variadic,
             &const_values,
             &const_exprs,
+            &const_ast_types,
             &rodata_arrays,
             &static_globals,
             &static_global_ast_types,
@@ -1589,6 +1840,7 @@ fn lower_program_core(
             &from_impls,
             &try_from_impls,
             &fn_ret_ast,
+            &fn_param_ast,
             &program.node_provenance,
             self_record_ty.clone(),
             cur_ret_ast,
@@ -1596,7 +1848,12 @@ fn lower_program_core(
         let mut param_types = Vec::with_capacity(f.params.len());
         for p in &f.params {
             let eff_ty = p.effective_type();
-            let pty = resolve_mir_type(&eff_ty, &aliases);
+            let pty = resolve_mir_type_with_niches(
+                &eff_ty,
+                &aliases,
+                &distinct_aliases,
+                &active_niches,
+            );
             param_types.push(pty);
             let slot = lowerer.alloc_local_slot(&p.name, pty);
             if !p.is_variadic {
@@ -1634,7 +1891,9 @@ fn lower_program_core(
         let ret_mir_ty = f
             .ret_ty
             .as_ref()
-            .map(|t| resolve_mir_type(t, &aliases))
+            .map(|t| {
+                resolve_mir_type_with_niches(t, &aliases, &distinct_aliases, &active_niches)
+            })
             .unwrap_or(MirType::Unit);
         for a in &f.attrs {
             if a.name == "__taut_async_frame_vars" {
@@ -1667,12 +1926,15 @@ fn lower_program_core(
             .iter()
             .filter_map(|(&v, &ty)| ty.int_spec().map(|spec| (v, spec)))
             .collect();
+        let erase_ty_for_mir_meta = |t: &TypeExpr| -> TypeExpr {
+            erase_niche_type_expr_mir(t, &aliases, &distinct_aliases, &active_niches, 0)
+        };
         let mut mf = MirFunction {
             name: full_name.clone(),
             params: f
                 .params
                 .iter()
-                .map(|p| (p.name.clone(), p.ty.display_name()))
+                .map(|p| (p.name.clone(), erase_ty_for_mir_meta(&p.ty).display_name()))
                 .collect(),
             param_types,
             inout_params: f
@@ -1687,7 +1949,7 @@ fn lower_program_core(
             ret_ty: f
                 .ret_ty
                 .as_ref()
-                .map(|t| t.display_name())
+                .map(|t| erase_ty_for_mir_meta(t).display_name())
                 .unwrap_or_else(|| "Unit".into()),
             ret_mir_ty,
             is_arena: hints.arena_verified_fns.contains(&full_name),
@@ -1713,13 +1975,13 @@ fn lower_program_core(
             local_type_names: lowerer
                 .local_ast_types
                 .iter()
-                .map(|(k, t)| (k.clone(), t.display_name()))
+                .map(|(k, t)| (k.clone(), erase_ty_for_mir_meta(t).display_name()))
                 .collect(),
             val_type_names: lowerer
                 .val_ast_types
                 .iter()
                 .filter_map(|(v, t)| {
-                    let dn = t.display_name();
+                    let dn = erase_ty_for_mir_meta(t).display_name();
                     if dn.is_empty() || dn == "Any" {
                         None
                     } else {
@@ -1731,13 +1993,17 @@ fn lower_program_core(
                 .local_ast_types
                 .iter()
                 .filter_map(|(k, t)| {
-                    resolve_mir_stack_array_meta(t, &aliases).map(|m| (k.clone(), m))
+                    let et = erase_ty_for_mir_meta(t);
+                    resolve_mir_stack_array_meta(&et, &aliases).map(|m| (k.clone(), m))
                 })
                 .collect(),
             val_stack_arrays: lowerer
                 .val_ast_types
                 .iter()
-                .filter_map(|(v, t)| resolve_mir_stack_array_meta(t, &aliases).map(|m| (*v, m)))
+                .filter_map(|(v, t)| {
+                    let et = erase_ty_for_mir_meta(t);
+                    resolve_mir_stack_array_meta(&et, &aliases).map(|m| (*v, m))
+                })
                 .collect(),
             last_use_move_nodes: BTreeSet::new(),
             stack_promoted_locals: lowerer.stack_promoted,

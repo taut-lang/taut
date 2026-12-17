@@ -125,6 +125,22 @@ impl<'a> FnLowerer<'a> {
                 return Some(d);
             }
             if !self.var_map.contains_key(s) && !self.fn_ret_types.contains_key(s) {
+                if s == "Some" && args.len() == 1 {
+                    let inner_exp = self
+                        .pending_expected_ast
+                        .clone()
+                        .or_else(|| self.hints.expr_type(expr.id).cloned())
+                        .and_then(|t| match self.resolve_alias_ast(&t) {
+                            TypeExpr::Named { name, args, .. }
+                                if name == "Option" && args.len() == 1 =>
+                            {
+                                Some(args[0].clone())
+                            }
+                            _ => None,
+                        });
+                    let v = self.lower_expr_with_expected(&args[0].value, None, inner_exp)?;
+                    return Some(self.emit_option_some(v, expr.id, None, expr.span));
+                }
                 if let Some((enum_name, arity)) = self.enum_variants.get(s) {
                     if *arity == args.len() {
                         let mut fvs = Vec::with_capacity(args.len());
@@ -273,6 +289,22 @@ impl<'a> FnLowerer<'a> {
                     }
                 }
                 let qkey = format!("{}.{}", tn, field);
+                if tn == "Option" && field == "Some" && args.len() == 1 {
+                    let inner_exp = self
+                        .pending_expected_ast
+                        .clone()
+                        .or_else(|| self.hints.expr_type(expr.id).cloned())
+                        .and_then(|t| match self.resolve_alias_ast(&t) {
+                            TypeExpr::Named { name, args, .. }
+                                if name == "Option" && args.len() == 1 =>
+                            {
+                                Some(args[0].clone())
+                            }
+                            _ => None,
+                        });
+                    let v = self.lower_expr_with_expected(&args[0].value, None, inner_exp)?;
+                    return Some(self.emit_option_some(v, expr.id, None, expr.span));
+                }
                 if let Some((enum_name, arity)) = self.enum_variants.get(&qkey) {
                     if *arity == args.len() {
                         let mut fvs = Vec::with_capacity(args.len());
@@ -307,9 +339,11 @@ impl<'a> FnLowerer<'a> {
                         expr.span,
                     );
                 }
+                let static_param_asts = self.fn_param_ast.get(&eff_callee).cloned();
                 let mut avs = Vec::with_capacity(args.len());
-                for a in args {
-                    avs.push(self.lower_expr(&a.value, None)?);
+                for (ai, a) in args.iter().enumerate() {
+                    let pexp = static_param_asts.as_ref().and_then(|ps| ps.get(ai)).cloned();
+                    avs.push(self.lower_expr_with_expected(&a.value, None, pexp)?);
                 }
                 if field == "from" && avs.len() == 1 {
                     if let Some(src_name) = self.val_type_name(avs[0]) {
@@ -518,10 +552,16 @@ impl<'a> FnLowerer<'a> {
                 } else {
                     None
                 };
+                let rmw_param_asts = self.peek_expr_ast_type(target).and_then(|pt| {
+                    let rn = resolve_record_name_ty(&pt, self.aliases, self.known_records)
+                        .unwrap_or_else(|| pt.display_name());
+                    self.fn_param_ast.get(&format!("{}.{}", rn, field)).cloned()
+                });
                 let mut pre_arg_vals: Vec<Option<MirVal>> = vec![None; args.len()];
                 let mut saved_arg_places: Vec<(usize, SavedMirPlace)> = Vec::new();
                 for (ai, a) in args.iter().enumerate() {
                     let pidx = ai + 1;
+                    let pexp = rmw_param_asts.as_ref().and_then(|ps| ps.get(pidx)).cloned();
                     if extra_set.contains(&pidx) {
                         if let ExprKind::Ident(vn) = &a.value.kind {
                             let sl = self.resolve_slot(vn);
@@ -529,10 +569,12 @@ impl<'a> FnLowerer<'a> {
                         } else if let Some(sp) = self.pre_eval_mir_place(&a.value) {
                             saved_arg_places.push((ai, sp));
                         } else {
-                            pre_arg_vals[ai] = Some(self.lower_expr(&a.value, None)?);
+                            pre_arg_vals[ai] =
+                                Some(self.lower_expr_with_expected(&a.value, None, pexp)?);
                         }
                     } else {
-                        pre_arg_vals[ai] = Some(self.lower_expr(&a.value, None)?);
+                        pre_arg_vals[ai] =
+                            Some(self.lower_expr_with_expected(&a.value, None, pexp)?);
                     }
                 }
                 // Step 2: Load nested `inout` receiver and `inout` arg leaves (recording
@@ -669,6 +711,11 @@ impl<'a> FnLowerer<'a> {
                 return Some(d);
             }
             let extra_set: BTreeSet<usize> = extra_inout_idxs.iter().copied().collect();
+            let peek_method_param_asts = self.peek_expr_ast_type(target).and_then(|pt| {
+                let rn = resolve_record_name_ty(&pt, self.aliases, self.known_records)
+                    .unwrap_or_else(|| pt.display_name());
+                self.fn_param_ast.get(&format!("{}.{}", rn, field)).cloned()
+            });
             let (recv, avs) = if (is_inout && target_is_place) || !extra_set.is_empty() {
                 // Phase 1 (DEF-18): Evaluate non-`inout` args BEFORE reading `inout` receiver/args
                 // so nested calls mutating/CoW-cloning the receiver or field stay visible.
@@ -680,24 +727,48 @@ impl<'a> FnLowerer<'a> {
                 let mut pre_avs: Vec<Option<MirVal>> = vec![None; args.len()];
                 for (ai, a) in args.iter().enumerate() {
                     if !extra_set.contains(&(ai + 1)) {
-                        pre_avs[ai] = Some(self.lower_expr(&a.value, None)?);
+                        let pexp = peek_method_param_asts
+                            .as_ref()
+                            .and_then(|ps| ps.get(ai + 1))
+                            .cloned();
+                        pre_avs[ai] = Some(self.lower_expr_with_expected(&a.value, None, pexp)?);
                     }
                 }
                 let recv = match recv_non_io {
                     Some(v) => v,
                     None => self.lower_expr(target, None)?,
                 };
+                let recv_param_asts = peek_method_param_asts.or_else(|| {
+                    let rn = self.resolve_val_record_name(recv).or_else(|| {
+                        self.val_ast_types.get(&recv).map(|t| t.display_name())
+                    })?;
+                    self.fn_param_ast.get(&format!("{}.{}", rn, field)).cloned()
+                });
                 for (ai, a) in args.iter().enumerate() {
                     if pre_avs[ai].is_none() {
-                        pre_avs[ai] = Some(self.lower_expr(&a.value, None)?);
+                        let pexp = recv_param_asts
+                            .as_ref()
+                            .and_then(|ps| ps.get(ai + 1))
+                            .cloned();
+                        pre_avs[ai] = Some(self.lower_expr_with_expected(&a.value, None, pexp)?);
                     }
                 }
                 (recv, pre_avs.into_iter().map(Option::unwrap).collect())
             } else {
                 let recv = self.lower_expr(target, None)?;
+                let recv_param_asts = peek_method_param_asts.or_else(|| {
+                    let rn = self.resolve_val_record_name(recv).or_else(|| {
+                        self.val_ast_types.get(&recv).map(|t| t.display_name())
+                    })?;
+                    self.fn_param_ast.get(&format!("{}.{}", rn, field)).cloned()
+                });
                 let mut avs = Vec::with_capacity(args.len());
-                for a in args {
-                    avs.push(self.lower_expr(&a.value, None)?);
+                for (ai, a) in args.iter().enumerate() {
+                    let pexp = recv_param_asts
+                        .as_ref()
+                        .and_then(|ps| ps.get(ai + 1))
+                        .cloned();
+                    avs.push(self.lower_expr_with_expected(&a.value, None, pexp)?);
                 }
                 (recv, avs)
             };
@@ -844,7 +915,7 @@ impl<'a> FnLowerer<'a> {
                     .iter()
                     .map(|a| {
                         self.peek_expr_ast_type(&a.value)
-                            .map(|t| resolve_mir_type(&t, self.aliases))
+                            .map(|t| self.resolve_mir_ty(&t))
                             .unwrap_or(MirType::Any)
                     })
                     .collect();
@@ -885,10 +956,39 @@ impl<'a> FnLowerer<'a> {
                 None
             }
         };
-        for a in args {
-            let v = self.lower_expr(&a.value, None)?;
-            arg_tys.push(self.val_types.get(&v).copied().unwrap_or(MirType::Any));
-            avs.push(v);
+        let mut call_closure_ret_ast: Option<TypeExpr> = None;
+        if raw_ident.as_deref() == Some("__call_closure") && !args.is_empty() {
+            let clos_v = self.lower_expr(&args[0].value, None)?;
+            arg_tys.push(self.val_types.get(&clos_v).copied().unwrap_or(MirType::Any));
+            avs.push(clos_v);
+            let clos_fn_sig = self.val_ast_types.get(&clos_v).cloned().and_then(|t| {
+                match self.resolve_alias_ast(&t) {
+                    TypeExpr::Fn { params, ret, .. } => Some((params, ret.map(|b| *b))),
+                    _ => None,
+                }
+            });
+            let (cparams, cret) = match clos_fn_sig {
+                Some((ps, r)) => (Some(ps), r),
+                None => (None, None),
+            };
+            call_closure_ret_ast = cret;
+            for (ai, a) in args[1..].iter().enumerate() {
+                let pexp = cparams.as_ref().and_then(|ps| ps.get(ai)).cloned();
+                let v = self.lower_expr_with_expected(&a.value, None, pexp)?;
+                arg_tys.push(self.val_types.get(&v).copied().unwrap_or(MirType::Any));
+                avs.push(v);
+            }
+        } else {
+            let direct_param_asts = raw_ident
+                .as_ref()
+                .filter(|s| !self.fn_overloads.contains_key(*s))
+                .and_then(|s| self.fn_param_ast.get(s).cloned());
+            for (ai, a) in args.iter().enumerate() {
+                let pexp = direct_param_asts.as_ref().and_then(|ps| ps.get(ai)).cloned();
+                let v = self.lower_expr_with_expected(&a.value, None, pexp)?;
+                arg_tys.push(self.val_types.get(&v).copied().unwrap_or(MirType::Any));
+                avs.push(v);
+            }
         }
         let cname = if let Some(ref s) = raw_ident {
             if let Some(ov_list) = self.fn_overloads.get(s) {
@@ -997,6 +1097,11 @@ impl<'a> FnLowerer<'a> {
                 avs.first()
                     .map(|&a0| self.val_ty(a0))
                     .unwrap_or(MirType::Any)
+            } else if cname == "__call_closure" {
+                call_closure_ret_ast
+                    .as_ref()
+                    .map(|r| self.resolve_mir_ty(r))
+                    .unwrap_or(MirType::Any)
             } else {
                 self.fn_ret_types
                     .get(&cname)
@@ -1008,6 +1113,27 @@ impl<'a> FnLowerer<'a> {
         };
         let d = self.fresh_val(ret_ty);
         if raw_ident.is_some() {
+            if cname == "__make_closure"
+                && let Some(first_arg) = args.first()
+                && let ExprKind::Str(cfn) = &first_arg.value.kind
+                && let Some(ps) = self.fn_param_ast.get(cfn).cloned()
+                && ps.len() >= 1
+            {
+                let cret = self.fn_ret_ast.get(cfn).cloned().map(Box::new);
+                self.val_ast_types.insert(
+                    d,
+                    TypeExpr::Fn {
+                        params: ps[1..].to_vec(),
+                        ret: cret,
+                        effects: Vec::new(),
+                        contract: None,
+                        span: expr.span,
+                    },
+                );
+            }
+            if let Some(ref cret) = call_closure_ret_ast {
+                self.record_val_ast_type(d, cret.clone());
+            }
             if let Some(inout_idxs) = self.fn_inout_params.get(&cname).cloned() {
                 let mut wbs = Vec::new();
                 for &pidx in &inout_idxs {
@@ -1138,7 +1264,9 @@ impl<'a> FnLowerer<'a> {
         let mut saved_places: Vec<(usize, SavedMirPlace)> = Vec::new();
 
         // Step 1: Evaluate all non-`inout` args & pre-evaluate all index exprs left-to-right.
+        let param_asts = self.fn_param_ast.get(&cname).cloned();
         for (i, a) in args.iter().enumerate() {
+            let pexp = param_asts.as_ref().and_then(|ps| ps.get(i)).cloned();
             if inout_set.contains(&i) {
                 if let ExprKind::Ident(vn) = &a.value.kind {
                     let slot = self.resolve_slot(vn);
@@ -1146,10 +1274,10 @@ impl<'a> FnLowerer<'a> {
                 } else if let Some(sp) = self.pre_eval_mir_place(&a.value) {
                     saved_places.push((i, sp));
                 } else {
-                    pre_arg_vals[i] = Some(self.lower_expr(&a.value, None)?);
+                    pre_arg_vals[i] = Some(self.lower_expr_with_expected(&a.value, None, pexp)?);
                 }
             } else {
-                pre_arg_vals[i] = Some(self.lower_expr(&a.value, None)?);
+                pre_arg_vals[i] = Some(self.lower_expr_with_expected(&a.value, None, pexp)?);
             }
         }
 
@@ -1344,6 +1472,11 @@ impl<'a> FnLowerer<'a> {
     }
 
     fn resolve_mem_scalar_spec(&self, ty: &TypeExpr) -> Option<(u8, bool, bool, bool, MirType)> {
+        if let Some(spec) = self.niche_option_spec(ty) {
+            let mty = MirType::from_scalar_kind(spec.scalar);
+            let (bits, signed) = mty.int_spec()?;
+            return Some((bits / 8, signed, false, false, mty));
+        }
         let resolved = self.resolve_alias_ast(ty);
         match resolved {
             TypeExpr::Named { name, args, .. } => match name.as_str() {

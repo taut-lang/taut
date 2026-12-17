@@ -494,15 +494,15 @@ fn expand_repr_int_enum_methods(program: &mut Program) {
         }
         src.push_str("}\n");
 
+        let has_niche_attr = e.attrs.iter().any(|a| a.name == "layout.niche");
         if let Ok(parsed) = crate::parser::parse_with_file_id(&src, e.span.file_id) {
             for mut gen_it in parsed.items {
                 if let Item::Impl(ref mut imp) = gen_it {
                     for m in &mut imp.methods {
-                        if m.name == "tag" {
-                            // DEF-63: synthesized `.tag(self)` is a pure scalar match with zero
-                            // heap allocation; attach pre-resolved `@mem.no_heap` so `@mem.no_heap`
-                            // kernels can call `.tag()` without requiring the enum's defining file
-                            // to import `std.mem`.
+                        if m.name == "tag" || (m.name == "from_tag" && has_niche_attr) {
+                            // DEF-63 / Phase 3B.2: synthesized `.tag(self)` (and `.from_tag(v)` on
+                            // `@layout.niche` unit enums where `Option[Self]` is a pure scalar) perform
+                            // zero heap allocation; attach pre-resolved `@mem.no_heap`.
                             m.attrs.push(Attr {
                                 name: "mem.no_heap".to_string(),
                                 source_name: Some("mem.no_heap".to_string()),
@@ -1010,6 +1010,32 @@ fn subst_self_ident_expr(expr: &Expr, replacement: &str) -> Expr {
 
 /// Auto-synthesizes `pub pure fn try_from(v Base) Option[T]` on every `@distinct ... where` type
 /// (`D-64a`) unless an explicit user `try_from` method is already declared in `impl T { ... }`.
+fn expr_contains_any_call(expr: &Expr) -> bool {
+    struct CallFinder(bool);
+    impl<'ast> crate::ast_visit::AstVisitor<'ast> for CallFinder {
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            if matches!(expr.kind, ExprKind::Call { .. }) {
+                self.0 = true;
+                return;
+            }
+            crate::ast_visit::walk_expr(self, expr);
+        }
+        fn visit_block(&mut self, block: &'ast Block) {
+            if !block.stmts.is_empty() {
+                self.0 = true;
+                return;
+            }
+            crate::ast_visit::walk_block(self, block);
+        }
+    }
+    let mut finder = CallFinder(false);
+    crate::ast_visit::AstVisitor::visit_expr(&mut finder, expr);
+    finder.0
+}
+
 pub(crate) fn expand_distinct_try_from(
     program: &mut Program,
     prov_out: &mut BTreeMap<crate::NodeId, crate::NodeProvenance>,
@@ -1141,8 +1167,17 @@ pub(crate) fn expand_distinct_try_from(
             id: Default::default(),
         };
 
+        let mut method_attrs = Vec::new();
+        if ta.attrs.iter().any(|a| a.name == "layout.niche") && !expr_contains_any_call(pred) {
+            method_attrs.push(Attr {
+                name: "mem.no_heap".to_string(),
+                source_name: Some("mem.no_heap".to_string()),
+                args: Vec::new(),
+                span: sp,
+            });
+        }
         let method = FnDecl {
-            attrs: Vec::new(),
+            attrs: method_attrs,
             is_pub: ta.is_pub,
             is_pub_pkg: ta.is_pub_pkg,
             is_pure: true,

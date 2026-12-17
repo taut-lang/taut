@@ -605,12 +605,12 @@ impl CheckerCtx {
     /// Wave 7A fail-closed validation for `@mem.align`, `@mem.packed`, `@mem.thread_local`,
     /// `@codegen.link_section`, `@codegen.naked`, and `@codegen.used`.
     pub(super) fn validate_wave7_systems_attrs(&mut self, item: &Item) {
-        let (attrs, kind_label, is_fn, is_async_fn, is_rec_or_union, is_rec_or_enum, is_static_global) =
+        let (attrs, kind_label, is_fn, is_async_fn, is_rec_or_union, is_rec_or_enum, is_static_global, allows_niche) =
             match item {
-                Item::Fn(d) => (&d.attrs[..], "function", true, d.is_async, false, false, false),
-                Item::Record(d) => (&d.attrs[..], "record", false, false, true, true, false),
-                Item::Union(d) => (&d.attrs[..], "union", false, false, true, false, false),
-                Item::Enum(d) => (&d.attrs[..], "enum", false, false, false, true, false),
+                Item::Fn(d) => (&d.attrs[..], "function", true, d.is_async, false, false, false, false),
+                Item::Record(d) => (&d.attrs[..], "record", false, false, true, true, false, false),
+                Item::Union(d) => (&d.attrs[..], "union", false, false, true, false, false, false),
+                Item::Enum(d) => (&d.attrs[..], "enum", false, false, false, true, false, true),
                 Item::Const(d) => (
                     &d.attrs[..],
                     if d.is_mutable_static() {
@@ -623,13 +623,14 @@ impl CheckerCtx {
                     false,
                     false,
                     matches!(d.storage, StaticStorage::StaticGlobal),
+                    false,
                 ),
-                Item::Interface(d) => (&d.attrs[..], "trait", false, false, false, false, false),
-                Item::Impl(d) => (&d.attrs[..], "impl", false, false, false, false, false),
-                Item::TypeAlias(d) => (&d.attrs[..], "type alias", false, false, false, false, false),
-                Item::ExternFn(d) => (&d.attrs[..], "extern fn", false, false, false, false, false),
-                Item::Bitfield(d) => (&d.attrs[..], "bitfield", false, false, true, false, false),
-                Item::AttrDecl(d) => (&d.attrs[..], "attr", false, false, false, false, false),
+                Item::Interface(d) => (&d.attrs[..], "trait", false, false, false, false, false, false),
+                Item::Impl(d) => (&d.attrs[..], "impl", false, false, false, false, false, false),
+                Item::TypeAlias(d) => (&d.attrs[..], "type alias", false, false, false, false, false, true),
+                Item::ExternFn(d) => (&d.attrs[..], "extern fn", false, false, false, false, false, false),
+                Item::Bitfield(d) => (&d.attrs[..], "bitfield", false, false, true, false, false, false),
+                Item::AttrDecl(d) => (&d.attrs[..], "attr", false, false, false, false, false, false),
                 _ => return,
             };
 
@@ -743,6 +744,22 @@ impl CheckerCtx {
                             ),
                             span: attr.span,
                             notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                }
+                "layout.niche" => {
+                    if !allows_niche {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0806".into(),
+                            message: format!(
+                                "`@layout.niche(...)` is only valid on refined nominal `type` declarations or `@ffi.repr(<IntTy>)` unit `enum` declarations, not {}",
+                                kind_label
+                            ),
+                            span: attr.span,
+                            notes: vec![
+                                "attach `@layout.niche(val)` to a `type Name = IntTy where ...` or `@ffi.repr(IntTy) enum Name` declaration".into(),
+                            ],
                             counterexample: BTreeMap::new(),
                         });
                     }

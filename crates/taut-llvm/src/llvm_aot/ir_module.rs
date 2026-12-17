@@ -144,7 +144,6 @@ fn emit_llvm_ir_units_inner(
     )?;
     let layouts = LayoutTable::compute(&prepared);
     taut_lower::mir_prep::preprocess_program_for_mir_llvm(&mut prepared.program, &layouts);
-    let program = &prepared.program;
     let hints = taut_mir::MirProofHints {
         proved_safe_indices: proved_safe_indices.clone(),
         proved_no_overflow: proved_no_overflow.clone(),
@@ -173,6 +172,9 @@ fn emit_llvm_ir_units_inner(
         expr_type_ids: effective_mir
             .map(|m| m.hir.expr_type_ids.clone())
             .unwrap_or_default(),
+        niche_types: effective_mir
+            .map(|m| m.hir.niche_types.clone())
+            .unwrap_or_default(),
         unchecked_overflow: !checked_overflow,
         stack_promotable_vars: stack_promotable_vars.clone(),
         arena_verified_fns: BTreeSet::new(),
@@ -182,10 +184,10 @@ fn emit_llvm_ir_units_inner(
             .unwrap_or_default(),
     };
     #[cfg(not(test))]
-    let prepared_ssa_mir = taut_mir::lower_program_to_ssa_mir(program, &hints);
+    let prepared_ssa_mir = taut_mir::lower_program_to_ssa_mir(&prepared.program, &hints);
     #[cfg(test)]
     let prepared_ssa_mir = {
-        let mut mir = taut_mir::lower_program_to_ssa_mir(program, &hints);
+        let mut mir = taut_mir::lower_program_to_ssa_mir(&prepared.program, &hints);
         TEST_MIR_MUTATOR.with(|cell| {
             if let Some(ref mut f) = *cell.borrow_mut() {
                 f(&mut mir);
@@ -193,6 +195,8 @@ fn emit_llvm_ir_units_inner(
         });
         mir
     };
+    taut_lower::layout::erase_niche_option_sigs(&mut prepared.program, &layouts.layout_engine);
+    let program = &prepared.program;
     let effective_last_use_move_nodes = if last_use_move_nodes.is_empty() {
         taut_mir::collect_last_use_move_nodes(&prepared_ssa_mir)
     } else {

@@ -7,7 +7,7 @@
 use crate::ast::*;
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum ScalarKind {
     I8,
     I16,
@@ -367,6 +367,11 @@ pub struct BitfieldLayout {
     pub total_bits: u32,
     pub fields: Vec<BitfieldFieldLayout>,
 }
+
+pub use crate::layout_niche::{
+    NicheSpec, eval_const_niche_int_expr, extract_niche_attr_raw, is_target_dependent_niche_int,
+    parse_niche_spec_for_scalar,
+};
 
 pub fn has_repr_c(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| {
@@ -1352,7 +1357,9 @@ pub fn align_up(offset: usize, align: usize) -> usize {
 #[derive(Debug, Clone)]
 pub struct LayoutEngine {
     pub aliases: BTreeMap<String, TypeExpr>,
+    pub distinct_aliases: std::collections::BTreeSet<String>,
     pub generic_aliases: BTreeMap<String, (Vec<String>, TypeExpr)>,
+    pub niches: BTreeMap<String, NicheSpec>,
     pub records: BTreeMap<String, RecordDecl>,
     pub unions: BTreeMap<String, UnionDecl>,
     pub bitfields: BTreeMap<String, BitfieldDecl>,
@@ -1365,7 +1372,9 @@ impl Default for LayoutEngine {
         let cfg = crate::active_target_cfg();
         Self {
             aliases: BTreeMap::new(),
+            distinct_aliases: std::collections::BTreeSet::new(),
             generic_aliases: BTreeMap::new(),
+            niches: BTreeMap::new(),
             records: BTreeMap::new(),
             unions: BTreeMap::new(),
             bitfields: BTreeMap::new(),
@@ -1391,9 +1400,17 @@ impl LayoutEngine {
             pointer_width: cfg.pointer_width,
             ..Self::default()
         };
+        let mut refined_alias_names: std::collections::BTreeSet<String> =
+            std::collections::BTreeSet::new();
         for item in &program.items {
             match item {
                 Item::TypeAlias(ta) => {
+                    if ta.is_distinct {
+                        eng.distinct_aliases.insert(ta.name.clone());
+                    }
+                    if ta.predicate.is_some() {
+                        refined_alias_names.insert(ta.name.clone());
+                    }
                     if ta.type_params.is_empty() {
                         eng.aliases.insert(ta.name.clone(), ta.base.clone());
                     } else {
@@ -1418,7 +1435,69 @@ impl LayoutEngine {
                 _ => {}
             }
         }
+        // Second pass: collect valid `@layout.niche(val)` specifications after all aliases are registered.
+        for item in &program.items {
+            match item {
+                Item::TypeAlias(ta) if ta.is_distinct => {
+                    let has_pred_in_chain = ta.predicate.is_some()
+                        || eng.alias_chain_matches(&ta.base, |n| refined_alias_names.contains(n));
+                    if !has_pred_in_chain || eng.has_target_dependent_niche_int(&ta.base) {
+                        continue;
+                    }
+                    let base_resolved = eng.resolve_alias(&ta.base);
+                    if let TypeExpr::Named { name, args, .. } = &base_resolved
+                        && args.is_empty()
+                        && !is_target_dependent_niche_int(name)
+                        && let Some(sk) = ScalarKind::from_name(name).filter(|k| k.is_int())
+                        && let Some(Ok((spec, _))) = parse_niche_spec_for_scalar(&ta.attrs, sk)
+                    {
+                        eng.niches.insert(ta.name.clone(), spec);
+                    }
+                }
+                Item::Enum(e) if e.type_params.is_empty() => {
+                    let repr_target_dep = explicit_int_repr_attr(&e.attrs)
+                        .is_some_and(|rt| eng.has_target_dependent_niche_int(&rt));
+                    if !repr_target_dep
+                        && let Some(sk) = enum_repr_int_scalar(e)
+                        && let Some(Ok((spec, _))) = parse_niche_spec_for_scalar(&e.attrs, sk)
+                        && let Ok(discs) = enum_variant_discriminants(e)
+                    {
+                        let collides = discs.iter().any(|(_, d)| {
+                            let dv = if sk == ScalarKind::U64 {
+                                i128::from(*d as u64)
+                            } else {
+                                i128::from(*d)
+                            };
+                            dv == spec.value_i128
+                        });
+                        if !collides {
+                            eng.niches.insert(e.name.clone(), spec);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
         eng
+    }
+
+    pub(crate) fn alias_chain_matches<F: Fn(&str) -> bool>(&self, ty: &TypeExpr, pred: F) -> bool {
+        let mut cur = ty.clone();
+        for _ in 0..8 {
+            if let TypeExpr::Named { name, args, .. } = &cur {
+                if pred(name) {
+                    return true;
+                }
+                if args.is_empty()
+                    && let Some(base) = self.aliases.get(name)
+                {
+                    cur = base.clone();
+                    continue;
+                }
+            }
+            break;
+        }
+        false
     }
 
     pub fn pointer_bytes(&self) -> usize {
@@ -1518,6 +1597,9 @@ impl LayoutEngine {
     fn size_and_align_depth(&self, ty: &TypeExpr, depth: usize) -> (usize, usize) {
         if depth > 16 {
             return (8, 8);
+        }
+        if let Some(niche) = self.niche_option_spec(ty) {
+            return (niche.scalar.byte_size(), niche.scalar.align());
         }
         let resolved = self.resolve_alias(ty);
         match &resolved {

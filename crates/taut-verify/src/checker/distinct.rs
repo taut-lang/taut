@@ -301,6 +301,20 @@ impl CheckerCtx {
             });
         }
         if !ta.is_distinct {
+            if let Some(na) = ta.attrs.iter().find(|a| a.name == "layout.niche") {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0806".into(),
+                    message: format!(
+                        "`@layout.niche(...)` is not allowed on transparent `alias {}`; declare a nominal `type {} = ... where ...` instead",
+                        ta.name, ta.name
+                    ),
+                    span: na.span,
+                    notes: vec![
+                        "only nominal `type` declarations with a `where` invariant (or `@ffi.repr` unit enums) have an ABI-stable niche".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+            }
             return;
         }
         let repr_base = self.resolve_repr_type(&ta.base);
@@ -308,6 +322,7 @@ impl CheckerCtx {
             TypeExpr::Named { name, .. } => ScalarKind::from_name(name),
             _ => None,
         };
+        self.check_distinct_niche_attr(ta, repr_scalar);
         let derives = ta.distinct_derives();
         for d in &derives {
             if !DISTINCT_ALLOWED_DERIVES.contains(&d.as_str()) {
@@ -345,6 +360,315 @@ impl CheckerCtx {
                     let binop = if d == "Add" { BinOp::Add } else { BinOp::Sub };
                     self.verify_distinct_arith_closure(ta, d, binop, sk, pred);
                 }
+            }
+        }
+    }
+
+    /// Validates `@layout.niche(val)` on a nominal `type T = BaseInt where P(self)` declaration:
+    /// 1. Rejects target-dependent / pointer-width integer bases (`USize`, `ISize`, `CSize`, `CLong`, `CULong`) with `E0806`.
+    /// 2. Requires a `where` refinement predicate (direct or inherited along nominal base chains) and a fixed-width integer scalar base.
+    /// 3. Checks that `val` is a constant integer fitting `BaseInt`'s machine range (and matching suffix if present).
+    /// 4. Mechanically proves `¬P(val)` via L0Fast / L1 Z3 (`QF_BV` for bitwise predicates), failing closed (`E0412`) if SAT or Unknown.
+    fn check_distinct_niche_attr(&mut self, ta: &TypeAliasDecl, repr_scalar: Option<ScalarKind>) {
+        let Some(raw) = taut_syntax::layout::extract_niche_attr_raw(&ta.attrs) else {
+            return;
+        };
+        let (_, attr_span) = match raw {
+            Ok(v) => v,
+            Err((msg, sp)) => {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0806".into(),
+                    message: format!("invalid `@layout.niche` on `{}`: {}", ta.name, msg),
+                    span: sp,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+                return;
+            }
+        };
+        if self.defs.layout.has_target_dependent_niche_int(&ta.base) {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0806".into(),
+                message: format!(
+                    "`@layout.niche(...)` on `type {}` cannot use target-dependent integer type `{}`; use an explicit fixed-width integer (`Int8`..`Int64`, `UInt8`..`UInt64`)",
+                    ta.name,
+                    ta.base.display_name()
+                ),
+                span: attr_span,
+                notes: vec![
+                    "pointer-width / target-dependent integers (`USize`, `ISize`, `CSize`, `CLong`, `CULong`) vary across 32-bit vs 64-bit targets".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        }
+        let Some(sk) = repr_scalar.filter(|k| k.is_int()) else {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0806".into(),
+                message: format!(
+                    "`@layout.niche(...)` on `type {}` requires a fixed-width integer scalar base type, found `{}`",
+                    ta.name,
+                    ta.base.display_name()
+                ),
+                span: attr_span,
+                notes: vec![
+                    "use a fixed-width integer base (`Int8`..`Int64`/`Int`, `UInt8`..`UInt64`) with a `where` clause".into(),
+                ],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        };
+        let pred_opt = self
+            .resolve_alias_predicate(&named_ty(&ta.name))
+            .or_else(|| ta.predicate.clone());
+        let Some(pred) = pred_opt else {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "E0806".into(),
+                message: format!(
+                    "`@layout.niche(...)` on `type {}` requires a `where` refinement predicate proving the niche sentinel is invalid",
+                    ta.name
+                ),
+                span: attr_span,
+                notes: vec![format!(
+                    "an unrefined `{}` permits all bit patterns; add a `where` clause excluding the niche sentinel",
+                    ta.base.display_name()
+                )],
+                counterexample: BTreeMap::new(),
+            });
+            return;
+        };
+        let (spec, _) = match taut_syntax::layout::parse_niche_spec_for_scalar(&ta.attrs, sk) {
+            Some(Ok(v)) => v,
+            Some(Err((msg, sp))) => {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0806".into(),
+                    message: format!("invalid `@layout.niche` on `{}`: {}", ta.name, msg),
+                    span: sp,
+                    notes: vec![],
+                    counterexample: BTreeMap::new(),
+                });
+                return;
+            }
+            None => return,
+        };
+
+        let i128_to_expr = |v: i128, span: Span| -> Expr {
+            if v >= i64::MIN as i128 && v <= i64::MAX as i128 {
+                Expr {
+                    kind: ExprKind::Int(v as i64),
+                    span,
+                    id: Default::default(),
+                }
+            } else {
+                let hi = (v / 2) as i64;
+                let rem = (v - 2 * i128::from(hi)) as i64;
+                let two_hi = Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Add,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Int(hi),
+                            span,
+                            id: Default::default(),
+                        }),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Int(hi),
+                            span,
+                            id: Default::default(),
+                        }),
+                    },
+                    span,
+                    id: Default::default(),
+                };
+                Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Add,
+                        left: Box::new(two_hi),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Int(rem),
+                            span,
+                            id: Default::default(),
+                        }),
+                    },
+                    span,
+                    id: Default::default(),
+                }
+            }
+        };
+
+        // 1. L0 fast disjointness proof: evaluate `pred[self := val]` and require `Disproved`.
+        let mut l0 = L0Env {
+            pure_fns: self.defs.pure_fns.clone(),
+            pure_fn_overloads: self.defs.pure_fn_overloads.clone(),
+            type_aliases: self.defs.type_aliases.clone(),
+            overridden_distinct_ctors: self.defs.overridden_distinct_ctors.clone(),
+            ..Default::default()
+        };
+        for (cname, (cdecl, iv, _)) in self.defs.consts.iter() {
+            if !cdecl.is_mutable_static()
+                && let Some(n) = iv
+            {
+                let c_is_u64 = self.repr_scalar_kind_of_ty(&cdecl.ty) == Some(ScalarKind::U64);
+                let cv = if c_is_u64 {
+                    i128::from(*n as u64)
+                } else {
+                    i128::from(*n)
+                };
+                l0.set_int(cname.clone(), AbsInt::exact(cv));
+                if c_is_u64 {
+                    l0.int_kinds.insert(cname.clone(), ScalarKind::U64);
+                }
+            }
+        }
+        l0.set_int("self", AbsInt::exact(spec.value_i128));
+        l0.int_kinds.insert("self".into(), sk);
+        match l0.check_predicate(&pred, Some("self")) {
+            L0Result::Disproved(_) => {
+                self.acc.hir.niche_types.insert(ta.name.clone(), spec);
+                self.acc.proofs.push(ProofRecord {
+                    obligation: format!(
+                        "`@layout.niche({})` disjoint from `{}` `where` invariant",
+                        spec.value_i128, ta.name
+                    ),
+                    tier: ProofTier::L0Fast,
+                    span: attr_span,
+                });
+                return;
+            }
+            L0Result::Proved => {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0412".into(),
+                    message: format!(
+                        "invalid `@layout.niche({})` on `{}`: niche value satisfies the `where` invariant (must be provably disjoint)",
+                        spec.value_i128, ta.name
+                    ),
+                    span: attr_span,
+                    notes: vec![
+                        "choose a sentinel value that violates the `where` clause for every valid value of this type".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                });
+                return;
+            }
+            L0Result::Unknown => {}
+        }
+
+        // 2. L1 Z3 / QF_BV disjointness proof: prove `(self == val) => !pred(self)` (i.e. `pred(val)` is UNSAT).
+        let sp = ta.span;
+        let var_s = "__niche_self".to_string();
+        let pred_sub = subst_expr_for_self(
+            &pred,
+            &Expr {
+                kind: ExprKind::Ident(var_s.clone()),
+                span: sp,
+                id: Default::default(),
+            },
+        );
+        let neg_pred = Expr {
+            kind: ExprKind::Unary {
+                op: UnOp::Not,
+                expr: Box::new(pred_sub),
+            },
+            span: sp,
+            id: Default::default(),
+        };
+        let eq_prem = Expr {
+            kind: ExprKind::Binary {
+                op: BinOp::Eq,
+                left: Box::new(Expr {
+                    kind: ExprKind::Ident(var_s.clone()),
+                    span: attr_span,
+                    id: Default::default(),
+                }),
+                right: Box::new(i128_to_expr(spec.value_i128, attr_span)),
+            },
+            span: attr_span,
+            id: Default::default(),
+        };
+
+        let mut q = self.new_smt_query();
+        q.declare_int(var_s.clone());
+        if sk == ScalarKind::U64 {
+            q.mark_uint64_var(&var_s);
+        }
+        let mut pred_refs = BTreeSet::new();
+        collect_expr_var_refs(&pred, &BTreeMap::new(), &mut pred_refs);
+        for cname in pred_refs {
+            if cname == "self" {
+                continue;
+            }
+            if let Some((cdecl, Some(iv), _)) = self.defs.consts.get(&cname)
+                && !cdecl.is_mutable_static()
+            {
+                let c_is_u64 = self.repr_scalar_kind_of_ty(&cdecl.ty) == Some(ScalarKind::U64);
+                let cv = if c_is_u64 {
+                    i128::from(*iv as u64)
+                } else {
+                    i128::from(*iv)
+                };
+                q.declare_int(cname.clone());
+                if c_is_u64 {
+                    q.mark_uint64_var(&cname);
+                }
+                let c_eq = Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Ident(cname),
+                            span: cdecl.span,
+                            id: Default::default(),
+                        }),
+                        right: Box::new(i128_to_expr(cv, cdecl.span)),
+                    },
+                    span: cdecl.span,
+                    id: Default::default(),
+                };
+                let _ = q.add_premise_expr(&c_eq, &BTreeMap::new());
+            }
+        }
+        let outcome = if let Err(err) = q.add_premise_expr(&eq_prem, &BTreeMap::new()) {
+            SmtOutcome::Unknown(err)
+        } else if let Err(err) = q.set_goal_expr(&neg_pred, &BTreeMap::new()) {
+            SmtOutcome::Unknown(err)
+        } else {
+            q.solve()
+        };
+        match outcome {
+            SmtOutcome::Proved => {
+                self.acc.hir.niche_types.insert(ta.name.clone(), spec);
+                self.acc.proofs.push(ProofRecord {
+                    obligation: format!(
+                        "`@layout.niche({})` disjoint from `{}` `where` invariant",
+                        spec.value_i128, ta.name
+                    ),
+                    tier: ProofTier::L1Smt,
+                    span: attr_span,
+                });
+            }
+            SmtOutcome::Counterexample(model) => {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0412".into(),
+                    message: format!(
+                        "invalid `@layout.niche({})` on `{}`: niche value satisfies the `where` invariant (must be provably disjoint)",
+                        spec.value_i128, ta.name
+                    ),
+                    span: attr_span,
+                    notes: vec![
+                        "choose a sentinel value that violates the `where` clause for every valid value of this type".into(),
+                    ],
+                    counterexample: model,
+                });
+            }
+            SmtOutcome::Unknown(reason) => {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0412".into(),
+                    message: format!(
+                        "failed to prove `@layout.niche({})` is disjoint from `{}` `where` invariant",
+                        spec.value_i128, ta.name
+                    ),
+                    span: attr_span,
+                    notes: vec![format!("solver returned Unknown (fail-closed): {}", reason)],
+                    counterexample: BTreeMap::new(),
+                });
             }
         }
     }

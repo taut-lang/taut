@@ -129,7 +129,10 @@ impl LowerCtx {
                         });
                     } else {
                         self.boxed_cells.remove(name);
-                        let emitted_ty = if ty.is_none() && is_bf_pre {
+                        let preserve_niche_ty = !self.layout.niches.is_empty()
+                            && (self.layout.niche_option_spec(&eff_ty).is_some()
+                                || matches!(&eff_ty, TypeExpr::Named { name, args, .. } if name == "Option" && args.len() == 1 && self.layout.niche_option_spec(&args[0]).is_some()));
+                        let emitted_ty = if ty.is_none() && (is_bf_pre || preserve_niche_ty) {
                             Some(eff_ty.clone())
                         } else {
                             ty.clone()
@@ -776,8 +779,19 @@ impl LowerCtx {
         // Pass 1: lower non-lambda arguments and unify generic type parameters
         for (i, (a, is_default)) in canonical.iter().enumerate() {
             if !matches!(a.value.kind, ExprKind::Lambda { .. }) {
-                let exp = params.get(i).map(|p| subst_type(&p.effective_type(), subst));
                 let scope_vars = if *is_default { &empty_vars } else { var_types };
+                if !type_params.is_empty()
+                    && let Some(p) = params.get(i)
+                {
+                    let pre_aty = self
+                        .hir
+                        .expr_type(a.value.id)
+                        .cloned()
+                        .unwrap_or_else(|| self.infer_expr_ty(&a.value, scope_vars));
+                    let p_eff = p.effective_type();
+                    self.unify_type_params(&p_eff, &pre_aty, type_params, subst);
+                }
+                let exp = params.get(i).map(|p| subst_type(&p.effective_type(), subst));
                 let lv = self.lower_expr(&a.value, scope_vars, ret_ty, exp.as_ref());
                 if !type_params.is_empty() {
                     if let Some(p) = params.get(i) {

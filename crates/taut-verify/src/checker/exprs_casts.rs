@@ -684,7 +684,9 @@ impl CheckerCtx {
                         expr.span,
                     );
                 } else if let Some((ta, base_ty)) = self.distinct_type_info(&dst_ty) {
-                    let base_ok = self.types_compatible(&base_ty, &src_ty)
+                    let same_distinct = self.types_compatible(&dst_ty, &src_ty);
+                    let base_ok = same_distinct
+                        || self.types_compatible(&base_ty, &src_ty)
                         || (matches!(inner.kind, ExprKind::Int(_)) && self.is_int_ty(&base_ty));
                     if !base_ok {
                         self.acc.diagnostics.push(Diagnostic {
@@ -701,44 +703,101 @@ impl CheckerCtx {
                             notes: vec![],
                             counterexample: BTreeMap::new(),
                         });
-                    } else if expr.id.is_valid() {
-                        let resolved_sym = if ta.predicate.is_some()
-                            || !self.resolve_assoc_method_candidates(&ta.name, "try_from").is_empty()
-                        {
-                            let cands = self.resolve_assoc_method_candidates(&ta.name, "try_from");
-                            cands
-                                .first()
-                                .and_then(|m| {
-                                    self.defs
-                                        .method_lowered_syms
-                                        .get(&(
-                                            ta.name.clone(),
-                                            "try_from".into(),
-                                            (m.span.file_id, m.span.start, m.span.end),
-                                        ))
-                                        .cloned()
-                                })
-                                .unwrap_or_else(|| format!("__m__{}__try_from", ta.name))
-                        } else {
-                            String::new()
-                        };
-                        self.acc.hir.cast_conversions.insert(
-                            expr.id,
-                            ResolvedConversion {
-                                node_id: expr.id,
-                                span: expr.span,
-                                src_ty: raw_src_ty.clone(),
-                                dst_ty: ty.clone(),
-                                trait_name: "Distinct".into(),
-                                method_name: if resolved_sym.is_empty() {
-                                    String::new()
-                                } else {
-                                    "try_from".into()
+                    } else if same_distinct {
+                        self.record_infallible_cast(expr.id, ty_dep);
+                        self.warn_redundant_try_cast(expr, &raw_src_ty, ty, true, ty_dep, cur_fn);
+                        if expr.id.is_valid() {
+                            self.acc.hir.cast_conversions.insert(
+                                expr.id,
+                                ResolvedConversion {
+                                    node_id: expr.id,
+                                    span: expr.span,
+                                    src_ty: raw_src_ty.clone(),
+                                    dst_ty: ty.clone(),
+                                    trait_name: "Distinct".into(),
+                                    method_name: String::new(),
+                                    resolved_sym: String::new(),
+                                    method_def_span: Some(ta.span),
                                 },
-                                resolved_sym,
-                                method_def_span: Some(ta.span),
-                            },
-                        );
+                            );
+                        }
+                    } else {
+                        let cands = self.resolve_assoc_method_candidates(&ta.name, "try_from");
+                        let has_custom_try_from = cands.iter().any(|m| m.span != ta.span);
+                        if !has_custom_try_from {
+                            let is_infallible = if ta.predicate.is_some() {
+                                matches!(
+                                    self.eval_refinement_cast(
+                                        inner,
+                                        ty,
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        var_types,
+                                    ),
+                                    CastVerdict::Infallible
+                                )
+                            } else {
+                                matches!(
+                                    self.eval_refinement_cast(
+                                        inner,
+                                        &base_ty,
+                                        env,
+                                        smt_int_vars,
+                                        smt_premises,
+                                        var_types,
+                                    ),
+                                    CastVerdict::Infallible
+                                )
+                            };
+                            if is_infallible {
+                                self.record_infallible_cast(expr.id, ty_dep);
+                                self.warn_redundant_try_cast(
+                                    expr,
+                                    &raw_src_ty,
+                                    ty,
+                                    false,
+                                    ty_dep,
+                                    cur_fn,
+                                );
+                            }
+                        }
+                        if expr.id.is_valid() {
+                            let resolved_sym = if ta.predicate.is_some() || !cands.is_empty() {
+                                cands
+                                    .first()
+                                    .and_then(|m| {
+                                        self.defs
+                                            .method_lowered_syms
+                                            .get(&(
+                                                ta.name.clone(),
+                                                "try_from".into(),
+                                                (m.span.file_id, m.span.start, m.span.end),
+                                            ))
+                                            .cloned()
+                                    })
+                                    .unwrap_or_else(|| format!("__m__{}__try_from", ta.name))
+                            } else {
+                                String::new()
+                            };
+                            self.acc.hir.cast_conversions.insert(
+                                expr.id,
+                                ResolvedConversion {
+                                    node_id: expr.id,
+                                    span: expr.span,
+                                    src_ty: raw_src_ty.clone(),
+                                    dst_ty: ty.clone(),
+                                    trait_name: "Distinct".into(),
+                                    method_name: if resolved_sym.is_empty() {
+                                        String::new()
+                                    } else {
+                                        "try_from".into()
+                                    },
+                                    resolved_sym,
+                                    method_def_span: Some(ta.span),
+                                },
+                            );
+                        }
                     }
                 } else if self.is_non_prim_try_cast_target(ty) {
                     let mut notes = vec![format!(
@@ -772,6 +831,8 @@ impl CheckerCtx {
                     match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
                         CastVerdict::Infallible => {
                             self.record_infallible_cast(expr.id, ty_dep);
+                            let same_ty = raw_src_ty.display_name() == ty.display_name();
+                            self.warn_redundant_try_cast(expr, &raw_src_ty, ty, same_ty, ty_dep, cur_fn);
                             self.acc.proofs.push(ProofRecord {
                                 obligation: format!("`.as?({})` proved infallible (check elided)", ty.display_name()),
                                 tier: ProofTier::L0Fast,
@@ -802,8 +863,23 @@ impl CheckerCtx {
                         self.eval_checked_expr_abs_int(inner, env),
                         src_sk,
                     );
-                    if abs.interval.min >= lo && abs.interval.max <= hi {
+                    let proved_infallible = (abs.interval.min >= lo && abs.interval.max <= hi)
+                        || (!cur_fn.is_ghost
+                            && !self.fn_state.in_ghost
+                            && !smt_premises.is_empty()
+                            && self.smt_proves_int_bounds(
+                                inner,
+                                lo,
+                                hi,
+                                env,
+                                smt_int_vars,
+                                smt_premises,
+                                true,
+                            ));
+                    if proved_infallible {
                         self.record_infallible_cast(expr.id, ty_dep);
+                        let same_ty = src_sk == dst_sk && raw_src_ty.display_name() == ty.display_name();
+                        self.warn_redundant_try_cast(expr, &raw_src_ty, ty, same_ty, ty_dep, cur_fn);
                     }
                 }
     }
