@@ -442,6 +442,45 @@ mod native {
     static WORKER_THREAD_SEQ: AtomicU64 = AtomicU64::new(1);
     static ONESHOT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
+    /// Temporarily ignores `SIGPIPE` around writing to a child worker's `stdin` pipe on Unix.
+    ///
+    /// `taut-cli` restores `SIGPIPE = SIG_DFL` at startup so `taut check ... | head` exits cleanly
+    /// without panicking (`D-20`). Without this guard, writing to a worker child that already exited
+    /// (e.g. a legacy binary rejecting `worker`, a fast-exiting mock, or a crashing worker) delivers
+    /// `SIGPIPE` (signal 13) and kills `taut` before `write_all` can return `Err(BrokenPipe)`.
+    #[cfg(unix)]
+    pub(crate) fn with_sigpipe_ignored<T>(f: impl FnOnce() -> T) -> T {
+        static SIGPIPE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+        let _lock = SIGPIPE_LOCK
+            .get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        unsafe extern "C" {
+            fn signal(sig: i32, handler: usize) -> usize;
+        }
+        const SIGPIPE: i32 = 13;
+        const SIG_IGN: usize = 1;
+        const SIG_ERR: usize = usize::MAX;
+        struct Restore(usize);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if self.0 != SIG_ERR {
+                    unsafe {
+                        let _ = signal(SIGPIPE, self.0);
+                    }
+                }
+            }
+        }
+        let prev = unsafe { signal(SIGPIPE, SIG_IGN) };
+        let _restore = Restore(prev);
+        f()
+    }
+
+    #[cfg(not(unix))]
+    pub(crate) fn with_sigpipe_ignored<T>(f: impl FnOnce() -> T) -> T {
+        f()
+    }
+
     type BinStamp = Option<(u64, u128)>;
 
     #[derive(Clone, Copy)]
@@ -618,9 +657,7 @@ mod native {
                 .stdin
                 .as_mut()
                 .ok_or_else(|| "`taut-lean worker` stdin closed".to_string())?;
-            stdin
-                .write_all(line.as_bytes())
-                .and_then(|_| stdin.flush())
+            with_sigpipe_ignored(|| stdin.write_all(line.as_bytes()).and_then(|_| stdin.flush()))
                 .map_err(|e| format!("failed to write to `taut-lean worker` stdin: {}", e))
         }
 
@@ -698,8 +735,9 @@ mod native {
         fn shutdown_cleanly(&mut self) {
             if let Some(mut stdin) = self.stdin.take() {
                 let msg = format!("{{\"id\":{},\"cmd\":\"shutdown\"}}\n", self.next_req_id);
-                let _ = stdin.write_all(msg.as_bytes());
-                let _ = stdin.flush();
+                let _ = with_sigpipe_ignored(|| {
+                    stdin.write_all(msg.as_bytes()).and_then(|_| stdin.flush())
+                });
                 drop(stdin);
             }
             for _ in 0..10 {
@@ -1043,6 +1081,8 @@ mod native {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use native::with_sigpipe_ignored;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
     run_taut_lean_verify_file, run_taut_lean_verify_file_oneshot, run_taut_lean_verify_source,
@@ -1419,11 +1459,13 @@ fi"#,
                 err_crash
             );
 
-            // Legacy binary without `worker` subcommand -> graceful fallback to one-shot `verify-file`
+            // Legacy binary without `worker` subcommand that closes stdin and exits immediately
+            // without reading stdin -> must handle `BrokenPipe` cleanly and fall back to `verify-file`!
             let legacy_bin = write_sh(
                 &tmp,
                 "mock_legacy_no_worker",
                 r#"if [ "$1" = "worker" ]; then
+  exec <&-
   echo "unknown subcommand: worker" >&2
   exit 2
 fi

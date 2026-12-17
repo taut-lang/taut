@@ -206,6 +206,152 @@ pub pure fn pair_sum(p Pair) Int
     let _ = fs::remove_dir_all(&tmp);
 }
 
+#[cfg(unix)]
+#[test]
+fn cli_verify_proofs_taut_lean_sigpipe_safe_on_immediate_exit_worker() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let tmp = make_temp_dir("sigpipe_cli");
+    let taut_file = tmp.join("sample.taut");
+    let export_dir = tmp.join("exported");
+    fs::write(
+        &taut_file,
+        "pub pure fn inc(x Int) Int\n    requires x >= 0\n    ensures result > x\n{\n    x + 1\n}\n",
+    )
+    .unwrap();
+
+    let exp = Command::new(taut_bin())
+        .args(["check", "--export-lean4"])
+        .arg(&export_dir)
+        .arg(&taut_file)
+        .output()
+        .expect("export-lean4");
+    assert!(exp.status.success(), "export failed");
+
+    // 1. Legacy mock that closes stdin and exits 1 immediately on `worker` (without reading stdin).
+    //    `taut-cli` runs with `SIGPIPE = SIG_DFL` (D-20), so unguarded pipe writes would kill `taut`
+    //    with signal 13 and empty stdout/stderr instead of falling back cleanly to `verify-file`.
+    let mock_fast_exit = write_mock_script(
+        &tmp,
+        "fake-taut-lean-fast-exit",
+        "if [ \"$1\" = \"worker\" ]; then exec <&-; exit 1; fi\necho \"VERIFIED [lean4-native, mode=compatible] decls=3 thms=1 defs=2 inds=0 axioms=0 certified=1 transitive_axioms=['Taut.CertifiedOmega']\"\nexit 0",
+        "",
+    );
+    for iter in 0..5 {
+        let out = Command::new(taut_bin())
+            .args(["verify-proofs"])
+            .arg(&export_dir)
+            .args(["--solver", "taut-lean"])
+            .env("TAUT_LEAN_BIN", &mock_fast_exit)
+            .output()
+            .expect("verify-proofs fast-exit mock");
+        assert_ne!(
+            out.status.signal(),
+            Some(13),
+            "iter {}: `taut` was killed by SIGPIPE (signal 13)!",
+            iter
+        );
+        assert!(
+            out.status.success(),
+            "iter {}: expected clean fallback to verify-file PASS: status={:?} stdout={} stderr={}",
+            iter,
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    // 2. Instant-exit native binary (`/usr/bin/false` or `/bin/false`) that terminates in <100us
+    //    before parent `write_all`: MUST fail closed with exit code 1 and diagnostics, NEVER signal 13!
+    let false_bin = ["/usr/bin/false", "/bin/false"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file());
+    if let Some(fb) = false_bin {
+        for iter in 0..5 {
+            let out = Command::new(taut_bin())
+                .args(["verify-proofs"])
+                .arg(&export_dir)
+                .args(["--solver", "taut-lean"])
+                .env("TAUT_LEAN_BIN", &fb)
+                .output()
+                .expect("verify-proofs instant-exit binary");
+            assert_ne!(
+                out.status.signal(),
+                Some(13),
+                "iter {}: `taut` was killed by SIGPIPE (signal 13) against `{}`!",
+                iter,
+                fb.display()
+            );
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "iter {}: expected clean fail-closed exit code 1, got {:?} stdout={} stderr={}",
+                iter,
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                !out.stderr.is_empty() || !out.stdout.is_empty(),
+                "iter {}: expected diagnostic output, not silent crash",
+                iter
+            );
+        }
+    }
+
+    // 3. Worker passes `ping` handshake, then immediately closes stdin & crashes on first `verify`,
+    //    and succeeds after respawn -> MUST survive SIGPIPE=SIG_DFL, respawn once, and PASS!
+    let marker = tmp.join("crashed_once");
+    let mock_crash_recover = write_mock_script(
+        &tmp,
+        "fake-taut-lean-crash-sigpipe",
+        &format!(
+            "if [ \"$1\" = \"worker\" ]; then\n\
+  IFS= read -r _ping\n\
+  printf '{{\"id\":0,\"ok\":true,\"pong\":true}}\\n'\n\
+  if [ ! -f \"{marker}\" ]; then\n\
+    touch \"{marker}\"\n\
+    exec <&-\n\
+    exit 1\n\
+  fi\n\
+  while IFS= read -r line; do\n\
+    id=$(printf '%s\\n' \"$line\" | sed -n 's/.*\"id\":\\([0-9][0-9]*\\).*/\\1/p')\n\
+    case \"$line\" in\n\
+      *'\"cmd\":\"shutdown\"'*) exit 0 ;;\n\
+      *) printf '{{\"id\":%s,\"ok\":true,\"mode\":\"compatible\",\"decls\":3,\"thms\":1,\"defs\":2,\"inds\":0,\"axioms\":0,\"certified\":1,\"transitive_axioms\":[\"Taut.CertifiedOmega\"]}}\\n' \"$id\" ;;\n\
+    esac\n\
+  done\n\
+  exit 0\n\
+fi\n\
+exit 1",
+            marker = marker.display()
+        ),
+        "",
+    );
+    let out_rec = Command::new(taut_bin())
+        .args(["verify-proofs"])
+        .arg(&export_dir)
+        .args(["--solver", "taut-lean"])
+        .env("TAUT_LEAN_BIN", &mock_crash_recover)
+        .output()
+        .expect("verify-proofs crash recover under SIGPIPE=SIG_DFL");
+    assert_ne!(
+        out_rec.status.signal(),
+        Some(13),
+        "`taut` was killed by SIGPIPE (signal 13) during worker crash recovery!"
+    );
+    assert!(
+        out_rec.status.success(),
+        "expected respawn recovery PASS: status={:?} stdout={} stderr={}",
+        out_rec.status,
+        String::from_utf8_lossy(&out_rec.stdout),
+        String::from_utf8_lossy(&out_rec.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
 #[test]
 fn live_real_taut_lean_full_workflow_and_adversarial_e2e() {
     let Some(tl_bin) = find_live_taut_lean_bin() else {

@@ -617,11 +617,13 @@ mod native {
         let body = serde_json::to_vec(msg)
             .map_err(|e| format!("failed to serialize Lean LSP message: {}", e))?;
         let header = format!("Content-Length: {}\r\n\r\n", body.len());
-        stdin
-            .write_all(header.as_bytes())
-            .and_then(|_| stdin.write_all(&body))
-            .and_then(|_| stdin.flush())
-            .map_err(|e| format!("failed to write to resident Lean 4 worker stdin: {}", e))
+        super::super::taut_lean_worker::with_sigpipe_ignored(|| {
+            stdin
+                .write_all(header.as_bytes())
+                .and_then(|_| stdin.write_all(&body))
+                .and_then(|_| stdin.flush())
+        })
+        .map_err(|e| format!("failed to write to resident Lean 4 worker stdin: {}", e))
     }
 
     fn read_lsp_message<R: BufRead>(reader: &mut R) -> Result<serde_json::Value, String> {
