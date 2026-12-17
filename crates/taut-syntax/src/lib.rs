@@ -10,9 +10,7 @@ pub mod comptime;
 pub mod derive;
 pub mod desugar;
 pub mod fmt;
-pub mod gpu_bundle_json;
 pub mod gpu_ir;
-pub mod gpu_ir_json;
 pub mod graph_calls;
 pub mod hir;
 pub mod ide_ast;
@@ -30,9 +28,15 @@ pub use ast_helpers::{
     collect_call_sites_block, collect_call_sites_expr, expr_brief, infer_expr_display_type,
 };
 pub use ast_visit::{
-    AstVisitor, collect_pattern_bound_vars, strip_type_expr_spans, subst_ident_in_expr,
-    subst_ident_with_expr, subst_type_expr, type_expr_contains_any_name, walk_block, walk_expr,
-    walk_fn_decl, walk_item, walk_pattern, walk_stmt, walk_type_expr,
+    AstMutVisitor, AstVisitor, collect_all_idents_block, collect_all_idents_expr,
+    collect_all_idents_pattern, collect_all_idents_stmt, collect_all_idents_type_expr,
+    collect_free_idents_block, collect_free_idents_expr, collect_free_idents_stmt,
+    collect_pattern_bound_vars, rename_idents_in_block, rename_idents_in_expr,
+    rename_idents_in_stmt, strip_type_expr_spans, subst_block_map, subst_expr_map,
+    subst_ident_in_expr, subst_ident_with_expr, subst_type_expr, type_expr_contains_any_name,
+    walk_block, walk_block_mut, walk_expr, walk_expr_mut, walk_fn_decl, walk_fn_mut, walk_item,
+    walk_item_mut, walk_pattern, walk_pattern_mut, walk_program, walk_program_mut, walk_stmt,
+    walk_stmt_mut, walk_type_expr, walk_type_expr_mut,
 };
 pub use builtins::{
     BUILTIN_DECLS, BuiltinDecl, BuiltinId, BuiltinTier, TargetSupport, builtin_decl_by_id,

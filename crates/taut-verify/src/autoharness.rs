@@ -102,85 +102,38 @@ fn is_harness_candidate(prog: &Program, f: &FnDecl, opts: &AutoharnessOptions) -
 }
 
 fn find_expr_at_span<'a>(blk: &'a Block, start: usize, end: usize) -> Option<&'a Expr> {
-    fn visit_expr<'a>(e: &'a Expr, start: usize, end: usize) -> Option<&'a Expr> {
-        if e.span.start == start && e.span.end == end {
-            return Some(e);
+    struct SpanExprFinder<'ast> {
+        start: usize,
+        end: usize,
+        found: Option<&'ast Expr>,
+    }
+    impl<'ast> taut_syntax::AstVisitor<'ast> for SpanExprFinder<'ast> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if self.found.is_some() {
+                return;
+            }
+            taut_syntax::walk_stmt(self, stmt);
         }
-        match &e.kind {
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Range {
-                start: left,
-                end: right,
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.found.is_some() {
+                return;
             }
-            | ExprKind::Index {
-                target: left,
-                index: right,
-            } => visit_expr(left, start, end).or_else(|| visit_expr(right, start, end)),
-            ExprKind::Unary { expr: i, .. }
-            | ExprKind::Cast { expr: i, .. }
-            | ExprKind::TryCast { expr: i, .. }
-            | ExprKind::Try(i)
-            | ExprKind::Await(i)
-            | ExprKind::Field { target: i, .. }
-            | ExprKind::TupleIndex { target: i, .. }
-            | ExprKind::MatchPred { scrutinee: i, .. } => visit_expr(i, start, end),
-            ExprKind::Call { callee, args } => visit_expr(callee, start, end)
-                .or_else(|| args.iter().find_map(|a| visit_expr(&a.value, start, end))),
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => visit_expr(cond, start, end)
-                .or_else(|| find_expr_at_span(then_block, start, end))
-                .or_else(|| else_branch.as_deref().and_then(|eb| visit_expr(eb, start, end))),
-            ExprKind::Match { scrutinee, arms } => visit_expr(scrutinee, start, end).or_else(|| {
-                arms.iter().find_map(|a| {
-                    a.guard
-                        .as_ref()
-                        .and_then(|g| visit_expr(g, start, end))
-                        .or_else(|| visit_expr(&a.body, start, end))
-                })
-            }),
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                find_expr_at_span(b, start, end)
+            if expr.span.start == self.start && expr.span.end == self.end {
+                self.found = Some(expr);
+                return;
             }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                es.iter().find_map(|x| visit_expr(x, start, end))
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                fields.iter().find_map(|(_, v)| visit_expr(v, start, end))
-            }
-            _ => None,
+            taut_syntax::walk_expr(self, expr);
         }
     }
-    for s in &blk.stmts {
-        let hit = match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Expr { expr: value, .. } => visit_expr(value, start, end),
-            Stmt::Assign { target, value, .. } => {
-                visit_expr(target, start, end).or_else(|| visit_expr(value, start, end))
-            }
-            Stmt::Return { value: Some(v), .. } => visit_expr(v, start, end),
-            Stmt::While { cond, body, .. } => {
-                visit_expr(cond, start, end).or_else(|| find_expr_at_span(body, start, end))
-            }
-            Stmt::For { iter, body, .. } => {
-                visit_expr(iter, start, end).or_else(|| find_expr_at_span(body, start, end))
-            }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                find_expr_at_span(body, start, end)
-            }
-            _ => None,
-        };
-        if hit.is_some() {
-            return hit;
-        }
-    }
-    blk.tail
-        .as_deref()
-        .and_then(|t| visit_expr(t, start, end))
+    let mut finder = SpanExprFinder {
+        start,
+        end,
+        found: None,
+    };
+    taut_syntax::AstVisitor::visit_block(&mut finder, blk);
+    finder.found
 }
 
 fn scalar_kind_for_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeAliasDecl>) -> Option<ScalarKind> {

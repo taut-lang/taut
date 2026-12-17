@@ -46,8 +46,8 @@ struct WitnessVisitor<'a> {
     bad: bool,
 }
 
-impl AstVisitor for WitnessVisitor<'_> {
-    fn visit_stmt(&mut self, stmt: &Stmt) {
+impl<'ast> AstVisitor<'ast> for WitnessVisitor<'_> {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         if self.bad {
             return;
         }
@@ -122,7 +122,7 @@ impl AstVisitor for WitnessVisitor<'_> {
         }
     }
 
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         if self.bad {
             return;
         }

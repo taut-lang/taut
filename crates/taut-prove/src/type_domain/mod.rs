@@ -740,8 +740,8 @@ pub fn collect_comptime_type_props_with_layout(
         }
     }
 
-    impl AstVisitor for ConcreteTypePropVisitor<'_> {
-        fn visit_item(&mut self, item: &Item) {
+    impl<'ast> AstVisitor<'ast> for ConcreteTypePropVisitor<'_> {
+        fn visit_item(&mut self, item: &'ast Item) {
             let added: &[String] = match item {
                 Item::Record(r) => &r.type_params,
                 Item::Enum(e) => &e.type_params,
@@ -761,7 +761,7 @@ pub fn collect_comptime_type_props_with_layout(
             }
         }
 
-        fn visit_fn_decl(&mut self, f: &FnDecl) {
+        fn visit_fn_decl(&mut self, f: &'ast FnDecl) {
             if f.type_params.is_empty() {
                 walk_fn_decl(self, f);
             } else {
@@ -772,7 +772,7 @@ pub fn collect_comptime_type_props_with_layout(
             }
         }
 
-        fn visit_expr(&mut self, expr: &Expr) {
+        fn visit_expr(&mut self, expr: &'ast Expr) {
             if expr.id.is_valid() {
                 match &expr.kind {
                     ExprKind::Field { target, field } => {

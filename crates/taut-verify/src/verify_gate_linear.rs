@@ -68,124 +68,40 @@ pub(crate) fn fn_has_linear_param(
 }
 
 fn collect_block_linear_lits(blk: &Block, reg: &ProgramRegistry, out: &mut Vec<(String, Span)>) {
-    for stmt in &blk.stmts {
-        match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Assert { cond: value, .. } => collect_expr_linear_lits(value, reg, out),
-            Stmt::Assign { target, value, .. } => {
-                collect_expr_linear_lits(target, reg, out);
-                collect_expr_linear_lits(value, reg, out);
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                collect_expr_linear_lits(v, reg, out);
-            }
-            Stmt::Break { value: Some(v), .. } => {
-                collect_expr_linear_lits(v, reg, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_expr_linear_lits(cond, reg, out);
-                collect_block_linear_lits(body, reg, out);
-            }
-            Stmt::For {
-                iter, step, body, ..
-            } => {
-                collect_expr_linear_lits(iter, reg, out);
-                if let Some(st) = step {
-                    collect_expr_linear_lits(st, reg, out);
+    struct LinearLitCollector<'a> {
+        reg: &'a ProgramRegistry,
+        out: &'a mut Vec<(String, Span)>,
+    }
+    impl<'ast> AstVisitor<'ast> for LinearLitCollector<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            match stmt {
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
                 }
-                collect_block_linear_lits(body, reg, out);
-            }
-            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } | Stmt::Ghost { body, .. } => {
-                collect_block_linear_lits(body, reg, out);
-            }
-            _ => {}
-        }
-    }
-    if let Some(t) = &blk.tail {
-        collect_expr_linear_lits(t, reg, out);
-    }
-}
-
-fn collect_expr_linear_lits(expr: &Expr, reg: &ProgramRegistry, out: &mut Vec<(String, Span)>) {
-    match &expr.kind {
-        ExprKind::RecordLit { name, fields, .. } => {
-            if reg.is_linear_record(name) {
-                out.push((name.clone(), expr.span));
-            }
-            for (_, fe) in fields {
-                collect_expr_linear_lits(fe, reg, out);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_expr_linear_lits(base, reg, out);
-            for (_, fe) in fields {
-                collect_expr_linear_lits(fe, reg, out);
-            }
-        }
-        ExprKind::Call { callee, args } => {
-            collect_expr_linear_lits(callee, reg, out);
-            for a in args {
-                collect_expr_linear_lits(&a.value, reg, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => {
-            collect_expr_linear_lits(left, reg, out);
-            collect_expr_linear_lits(right, reg, out);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::MatchPred { scrutinee: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Lambda { body: inner, .. } => {
-            collect_expr_linear_lits(inner, reg, out);
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                collect_expr_linear_lits(e, reg, out);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_expr_linear_lits(cond, reg, out);
-            collect_block_linear_lits(then_block, reg, out);
-            if let Some(eb) = else_branch {
-                collect_expr_linear_lits(eb, reg, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_expr_linear_lits(scrutinee, reg, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_expr_linear_lits(g, reg, out);
+                Stmt::For { iter, step, body, .. } => {
+                    self.visit_expr(iter);
+                    if let Some(st) = step {
+                        self.visit_expr(st);
+                    }
+                    self.visit_block(body);
                 }
-                collect_expr_linear_lits(&arm.body, reg, out);
+                Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                _ => walk_stmt(self, stmt),
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            collect_block_linear_lits(b, reg, out);
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if let ExprKind::RecordLit { name, .. } = &expr.kind
+                && self.reg.is_linear_record(name)
+            {
+                self.out.push((name.clone(), expr.span));
+            }
+            walk_expr(self, expr);
         }
-        _ => {}
     }
+    LinearLitCollector { reg, out }.visit_block(blk);
 }
 
 pub(crate) fn block_mints_any_linear(blk: &Block, reg: &ProgramRegistry) -> bool {
@@ -250,128 +166,54 @@ fn block_calls_any_gate(
     hir: &VerifiedHir,
     caller_pkg: u32,
 ) -> bool {
-    for stmt in &blk.stmts {
-        let hit = match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Assert { cond: value, .. } => expr_calls_any_gate(value, reg, hir, caller_pkg),
-            Stmt::Assign { target, value, .. } => {
-                expr_calls_any_gate(target, reg, hir, caller_pkg)
-                    || expr_calls_any_gate(value, reg, hir, caller_pkg)
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                expr_calls_any_gate(v, reg, hir, caller_pkg)
-            }
-            Stmt::Break { value: Some(v), .. } => {
-                expr_calls_any_gate(v, reg, hir, caller_pkg)
-            }
-            Stmt::While { cond, body, .. } => {
-                expr_calls_any_gate(cond, reg, hir, caller_pkg)
-                    || block_calls_any_gate(body, reg, hir, caller_pkg)
-            }
-            Stmt::For {
-                iter, step, body, ..
-            } => {
-                expr_calls_any_gate(iter, reg, hir, caller_pkg)
-                    || step
-                        .as_ref()
-                        .is_some_and(|s| expr_calls_any_gate(s, reg, hir, caller_pkg))
-                    || block_calls_any_gate(body, reg, hir, caller_pkg)
-            }
-            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                block_calls_any_gate(body, reg, hir, caller_pkg)
-            }
-            _ => false,
-        };
-        if hit {
-            return true;
-        }
+    struct GateCallFinder<'a> {
+        reg: &'a ProgramRegistry,
+        hir: &'a VerifiedHir,
+        caller_pkg: u32,
+        found: bool,
     }
-    blk.tail
-        .as_deref()
-        .is_some_and(|t| expr_calls_any_gate(t, reg, hir, caller_pkg))
-}
-
-fn expr_calls_any_gate(
-    expr: &Expr,
-    reg: &ProgramRegistry,
-    hir: &VerifiedHir,
-    caller_pkg: u32,
-) -> bool {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let Some(canon) = reg.resolve_call_target(expr, callee, hir, caller_pkg)
-                && reg.fns.get(&canon).is_some_and(|m| m.is_gate)
+    impl<'ast> AstVisitor<'ast> for GateCallFinder<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if self.found {
+                return;
+            }
+            match stmt {
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
+                }
+                Stmt::For { iter, step, body, .. } => {
+                    self.visit_expr(iter);
+                    if let Some(s) = step {
+                        self.visit_expr(s);
+                    }
+                    self.visit_block(body);
+                }
+                Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                Stmt::Ghost { .. } | Stmt::Continue { .. } => {}
+                _ => walk_stmt(self, stmt),
+            }
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.found {
+                return;
+            }
+            if let ExprKind::Call { callee, .. } = &expr.kind
+                && let Some(canon) =
+                    self.reg.resolve_call_target(expr, callee, self.hir, self.caller_pkg)
+                && self.reg.fns.get(&canon).is_some_and(|m| m.is_gate)
             {
-                return true;
+                self.found = true;
+                return;
             }
-            expr_calls_any_gate(callee, reg, hir, caller_pkg)
-                || args
-                    .iter()
-                    .any(|a| expr_calls_any_gate(&a.value, reg, hir, caller_pkg))
+            walk_expr(self, expr);
         }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => {
-            expr_calls_any_gate(left, reg, hir, caller_pkg)
-                || expr_calls_any_gate(right, reg, hir, caller_pkg)
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::MatchPred { scrutinee: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Lambda { body: inner, .. } => expr_calls_any_gate(inner, reg, hir, caller_pkg),
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            es.iter().any(|e| expr_calls_any_gate(e, reg, hir, caller_pkg))
-        }
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .any(|(_, fe)| expr_calls_any_gate(fe, reg, hir, caller_pkg)),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_calls_any_gate(base, reg, hir, caller_pkg)
-                || fields
-                    .iter()
-                    .any(|(_, fe)| expr_calls_any_gate(fe, reg, hir, caller_pkg))
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_calls_any_gate(cond, reg, hir, caller_pkg)
-                || block_calls_any_gate(then_block, reg, hir, caller_pkg)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_calls_any_gate(e, reg, hir, caller_pkg))
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_calls_any_gate(scrutinee, reg, hir, caller_pkg)
-                || arms.iter().any(|a| {
-                    a.guard
-                        .as_ref()
-                        .is_some_and(|g| expr_calls_any_gate(g, reg, hir, caller_pkg))
-                        || expr_calls_any_gate(&a.body, reg, hir, caller_pkg)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            block_calls_any_gate(b, reg, hir, caller_pkg)
-        }
-        _ => false,
     }
+    let mut v = GateCallFinder { reg, hir, caller_pkg, found: false };
+    v.visit_block(blk);
+    v.found
 }
 
 fn minted_return_of_expr(
@@ -577,6 +419,7 @@ pub(crate) struct LinearTheatreChecker<'a> {
     local_consumes: Vec<(String, String, Span, MintedOrigin, Span)>,
     /// Direct inline `Tok { ... }` or `fake_mint()` passed to a consuming call/method/discard.
     inline_consumes: Vec<(String, Span, MintedOrigin, Span)>,
+    in_return_pos: bool,
 }
 
 impl<'a> LinearTheatreChecker<'a> {
@@ -607,8 +450,9 @@ impl<'a> LinearTheatreChecker<'a> {
             forbidden_gate_lits: Vec::new(),
             local_consumes: Vec::new(),
             inline_consumes: Vec::new(),
+            in_return_pos: true,
         };
-        checker.walk_block(&f.body, true);
+        checker.visit_block(&f.body);
 
         let mut reported_lit_spans: BTreeSet<(usize, usize)> = BTreeSet::new();
         for (ty, span, gates) in checker.forbidden_gate_lits {
@@ -803,22 +647,65 @@ impl<'a> LinearTheatreChecker<'a> {
         }
     }
 
-    fn walk_block(&mut self, blk: &Block, is_return_pos: bool) {
-        for stmt in &blk.stmts {
-            self.walk_stmt(stmt);
-        }
-        if let Some(tail) = &blk.tail {
-            self.walk_expr(tail, is_return_pos);
-            if is_return_pos {
-                self.mark_returned_expr(tail);
+    fn bind_pattern_minted(&mut self, pat: &Pattern, info: &(String, Span, MintedOrigin)) {
+        match pat {
+            Pattern::Ident(n, _) => {
+                self.minted.insert(n.clone(), info.clone());
             }
+            Pattern::Variant { binding: Some(b), .. } => {
+                self.minted.insert(b.clone(), info.clone());
+            }
+            Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
+                for p in patterns {
+                    self.bind_pattern_minted(p, info);
+                }
+            }
+            Pattern::Bind { name, pat: inner, .. } => {
+                self.minted.insert(name.clone(), info.clone());
+                self.bind_pattern_minted(inner, info);
+            }
+            _ => {}
         }
     }
 
-    fn walk_stmt(&mut self, stmt: &Stmt) {
+    fn visit_block_pos(&mut self, blk: &Block, is_return_pos: bool) {
+        let prev = self.in_return_pos;
+        self.in_return_pos = is_return_pos;
+        self.visit_block(blk);
+        self.in_return_pos = prev;
+    }
+
+    fn visit_expr_pos(&mut self, expr: &Expr, is_return_pos: bool) {
+        let prev = self.in_return_pos;
+        self.in_return_pos = is_return_pos;
+        self.visit_expr(expr);
+        self.in_return_pos = prev;
+    }
+}
+
+impl<'ast> AstVisitor<'ast> for LinearTheatreChecker<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+    fn visit_block(&mut self, blk: &'ast Block) {
+        let is_ret = self.in_return_pos;
+        self.in_return_pos = false;
+        for stmt in &blk.stmts {
+            self.visit_stmt(stmt);
+        }
+        if let Some(tail) = &blk.tail {
+            self.visit_expr_pos(tail, is_ret);
+            if is_ret {
+                self.mark_returned_expr(tail);
+            }
+        }
+        self.in_return_pos = is_ret;
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
         match stmt {
             Stmt::Let { name, value, .. } => {
-                self.walk_expr(value, false);
+                self.visit_expr_pos(value, false);
                 if let Some(info) = self.minted_info_of_expr(value) {
                     self.minted.insert(name.clone(), info);
                 } else {
@@ -826,7 +713,7 @@ impl<'a> LinearTheatreChecker<'a> {
                 }
             }
             Stmt::LetTuple { names, value, .. } => {
-                self.walk_expr(value, false);
+                self.visit_expr_pos(value, false);
                 if let ExprKind::Tuple(es) = &value.kind {
                     for (n, e) in names.iter().zip(es.iter()) {
                         if let Some(info) = self.minted_info_of_expr(e) {
@@ -842,7 +729,7 @@ impl<'a> LinearTheatreChecker<'a> {
                 }
             }
             Stmt::LetRecord { fields, value, span, .. } => {
-                self.walk_expr(value, false);
+                self.visit_expr_pos(value, false);
                 // Destructuring a locally minted `@linear` record counts as local consumption
                 // for D-72 anti-mint-and-consume (`E0823`) enforcement!
                 self.record_consume(value, *span);
@@ -853,7 +740,7 @@ impl<'a> LinearTheatreChecker<'a> {
                 }
             }
             Stmt::Assign { target, value, .. } => {
-                self.walk_expr(value, false);
+                self.visit_expr_pos(value, false);
                 if let ExprKind::Ident(v) = &target.kind {
                     if let Some(info) = self.minted_info_of_expr(value) {
                         self.minted.insert(v.clone(), info);
@@ -861,82 +748,44 @@ impl<'a> LinearTheatreChecker<'a> {
                         self.minted.remove(v);
                     }
                 } else {
-                    self.walk_expr(target, false);
+                    self.visit_expr_pos(target, false);
                 }
             }
             Stmt::Return { value, .. } => {
                 if let Some(v) = value {
-                    self.walk_expr(v, true);
+                    self.visit_expr_pos(v, true);
                     self.mark_returned_expr(v);
                 }
             }
-            Stmt::Assert { cond, .. } => {
-                self.walk_expr(cond, false);
-            }
+            Stmt::Assert { cond, .. } => self.visit_expr_pos(cond, false),
             Stmt::While { cond, body, .. } => {
-                self.walk_expr(cond, false);
-                self.walk_block(body, false);
+                self.visit_expr_pos(cond, false);
+                self.visit_block_pos(body, false);
             }
-            Stmt::For {
-                iter, step, body, ..
-            } => {
-                self.walk_expr(iter, false);
+            Stmt::For { iter, step, body, .. } => {
+                self.visit_expr_pos(iter, false);
                 if let Some(st) = step {
-                    self.walk_expr(st, false);
+                    self.visit_expr_pos(st, false);
                 }
-                self.walk_block(body, false);
+                self.visit_block_pos(body, false);
             }
-            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                self.walk_block(body, false);
-            }
-            Stmt::Ghost { body, .. } => {
-                self.walk_block(body, false);
-            }
-            Stmt::Break { value, .. } => {
-                if let Some(v) = value {
-                    self.walk_expr(v, false);
-                }
-            }
-            Stmt::Continue { .. } => {}
-            Stmt::Expr {
-                expr,
-                is_discard,
-                span,
-            } => {
-                self.walk_expr(expr, false);
+            Stmt::Expr { expr, is_discard, span } => {
+                self.visit_expr_pos(expr, false);
                 if *is_discard {
                     self.record_consume(expr, *span);
                 }
             }
+            _ => {
+                let prev = self.in_return_pos;
+                self.in_return_pos = false;
+                walk_stmt(self, stmt);
+                self.in_return_pos = prev;
+            }
         }
     }
 
-    fn bind_pattern_minted(&mut self, pat: &Pattern, info: &(String, Span, MintedOrigin)) {
-        match pat {
-            Pattern::Ident(n, _) => {
-                self.minted.insert(n.clone(), info.clone());
-            }
-            Pattern::Variant {
-                binding: Some(b), ..
-            } => {
-                self.minted.insert(b.clone(), info.clone());
-            }
-            Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-                for p in patterns {
-                    self.bind_pattern_minted(p, info);
-                }
-            }
-            Pattern::Bind {
-                name, pat: inner, ..
-            } => {
-                self.minted.insert(name.clone(), info.clone());
-                self.bind_pattern_minted(inner, info);
-            }
-            _ => {}
-        }
-    }
-
-    fn walk_expr(&mut self, expr: &Expr, is_return_pos: bool) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        let is_return_pos = self.in_return_pos;
         match &expr.kind {
             ExprKind::Call { callee, args } => {
                 let is_enum_ctor = self.reg.is_enum_variant_callee(callee);
@@ -948,12 +797,12 @@ impl<'a> LinearTheatreChecker<'a> {
                     .and_then(|c| self.reg.fns.get(c));
 
                 if let ExprKind::Field { target, .. } = &callee.kind {
-                    self.walk_expr(target, false);
+                    self.visit_expr_pos(target, false);
                 } else {
-                    self.walk_expr(callee, false);
+                    self.visit_expr_pos(callee, false);
                 }
                 for a in args {
-                    self.walk_expr(&a.value, false);
+                    self.visit_expr_pos(&a.value, false);
                 }
 
                 if is_enum_ctor {
@@ -962,11 +811,7 @@ impl<'a> LinearTheatreChecker<'a> {
 
                 let is_borrow_fn = fn_meta.is_some_and(|m| m.is_borrow_fn);
                 let mut arg_param_offset = 0usize;
-                if let ExprKind::Field {
-                    target: recv,
-                    field,
-                } = &callee.kind
-                {
+                if let ExprKind::Field { target: recv, field } = &callee.kind {
                     let is_instance_method = self
                         .hir
                         .method_calls
@@ -1011,36 +856,6 @@ impl<'a> LinearTheatreChecker<'a> {
                     }
                 }
             }
-            ExprKind::Binary { left, right, .. } => {
-                self.walk_expr(left, false);
-                self.walk_expr(right, false);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Await(inner)
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::GenericInst { expr: inner, .. } => {
-                self.walk_expr(inner, false);
-            }
-            ExprKind::Index { target, index } => {
-                self.walk_expr(target, false);
-                self.walk_expr(index, false);
-            }
-            ExprKind::Range { start, end } => {
-                self.walk_expr(start, false);
-                self.walk_expr(end, false);
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                for e in es {
-                    self.walk_expr(e, false);
-                }
-            }
-            ExprKind::ArrayRepeat { value, .. } => {
-                self.walk_expr(value, false);
-            }
             ExprKind::RecordLit { name, fields, .. } => {
                 if !self.has_linear_param
                     && self.reg.is_linear_record(name)
@@ -1050,28 +865,18 @@ impl<'a> LinearTheatreChecker<'a> {
                         .push((name.clone(), expr.span, gates.clone()));
                 }
                 for (_, fe) in fields {
-                    self.walk_expr(fe, false);
+                    self.visit_expr_pos(fe, false);
                 }
             }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                self.walk_expr(base, false);
-                for (_, fe) in fields {
-                    self.walk_expr(fe, false);
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.walk_expr(cond, false);
-                self.walk_block(then_block, is_return_pos);
+            ExprKind::If { cond, then_block, else_branch } => {
+                self.visit_expr_pos(cond, false);
+                self.visit_block_pos(then_block, is_return_pos);
                 if let Some(eb) = else_branch {
-                    self.walk_expr(eb, is_return_pos);
+                    self.visit_expr_pos(eb, is_return_pos);
                 }
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.walk_expr(scrutinee, false);
+                self.visit_expr_pos(scrutinee, false);
                 let scrut_info = self.minted_info_of_expr(scrutinee);
                 for arm in arms {
                     let saved = self.minted.clone();
@@ -1081,9 +886,9 @@ impl<'a> LinearTheatreChecker<'a> {
                         }
                     }
                     if let Some(g) = &arm.guard {
-                        self.walk_expr(g, false);
+                        self.visit_expr_pos(g, false);
                     }
-                    self.walk_expr(&arm.body, is_return_pos);
+                    self.visit_expr_pos(&arm.body, is_return_pos);
                     if is_return_pos {
                         self.mark_returned_expr(&arm.body);
                     }
@@ -1091,12 +896,13 @@ impl<'a> LinearTheatreChecker<'a> {
                 }
             }
             ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                self.walk_block(b, is_return_pos);
+                self.visit_block_pos(b, is_return_pos);
             }
-            ExprKind::Lambda { body, .. } => {
-                self.walk_expr(body, false);
+            _ => {
+                self.in_return_pos = false;
+                walk_expr(self, expr);
+                self.in_return_pos = is_return_pos;
             }
-            _ => {}
         }
     }
 }

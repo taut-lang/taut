@@ -1936,8 +1936,8 @@ fn topo_sort_indices(n: usize, edges: &[Vec<usize>]) -> Vec<usize> {
 
 struct UnsafeOrRawPtrVisitor(bool);
 
-impl taut_syntax::AstVisitor for UnsafeOrRawPtrVisitor {
-    fn visit_expr(&mut self, expr: &Expr) {
+impl<'ast> taut_syntax::AstVisitor<'ast> for UnsafeOrRawPtrVisitor {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         if self.0 {
             return;
         }

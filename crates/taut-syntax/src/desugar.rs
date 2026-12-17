@@ -11,6 +11,7 @@
 //! lowering pipelines.
 
 use crate::ast::*;
+use crate::ast_visit::{AstVisitor, walk_expr, walk_pattern};
 use crate::node_id::NodeId;
 use crate::span::Span;
 
@@ -96,304 +97,127 @@ pub fn assert_post_expansion_closed(program: &Program) -> Result<(), String> {
     Ok(())
 }
 
-fn check_fn_closed(f: &FnDecl, ctx: &str) -> Result<(), String> {
-    for p in &f.params {
-        if let Some(d) = &p.default {
-            check_expr_closed(d, ctx)?;
-        }
-        if let Some(pr) = &p.predicate {
-            check_expr_closed(pr, ctx)?;
-        }
-    }
-    for r in &f.requires {
-        check_expr_closed(r, ctx)?;
-    }
-    for e in &f.ensures {
-        check_expr_closed(e, ctx)?;
-    }
-    for d in &f.decreases {
-        check_expr_closed(d, ctx)?;
-    }
-    check_block_closed(&f.body, ctx)
+struct PostExpansionClosureChecker<'a> {
+    ctx: &'a str,
+    err: Option<String>,
 }
 
-fn check_block_closed(blk: &Block, ctx: &str) -> Result<(), String> {
-    for st in &blk.stmts {
-        check_stmt_closed(st, ctx)?;
-    }
-    if let Some(tail) = &blk.tail {
-        check_expr_closed(tail, ctx)?;
-    }
-    Ok(())
-}
+impl<'ast> AstVisitor<'ast> for PostExpansionClosureChecker<'_> {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
 
-fn check_stmt_closed(stmt: &Stmt, ctx: &str) -> Result<(), String> {
-    match stmt {
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. }
-        | Stmt::Expr { expr: value, .. } => check_expr_closed(value, ctx),
-        Stmt::Assign { target, value, .. } => {
-            check_expr_closed(target, ctx)?;
-            check_expr_closed(value, ctx)
+    fn visit_pattern(&mut self, pat: &'ast Pattern) {
+        if self.err.is_some() {
+            return;
         }
-        Stmt::Return { value, .. } => {
-            if let Some(v) = value {
-                check_expr_closed(v, ctx)?;
+        match pat {
+            Pattern::ConstRange { span, .. } => {
+                self.err = Some(format!(
+                    "post-expansion closure violation ({}): unexpanded `ConstRange` pattern at {}",
+                    self.ctx, span
+                ));
+                return;
             }
-            Ok(())
-        }
-        Stmt::Break { value, .. } => {
-            if let Some(v) = value {
-                check_expr_closed(v, ctx)?;
+            Pattern::Ident(s, span)
+                if s.starts_with(crate::UNQUOTE_PAT_PREFIX)
+                    || s.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) =>
+            {
+                self.err = Some(format!(
+                    "post-expansion closure violation ({}): unexpanded quoted pattern `{}` at {}",
+                    self.ctx, s, span
+                ));
+                return;
             }
-            Ok(())
-        }
-        Stmt::Continue { .. } => Ok(()),
-        Stmt::Assert { cond, proof, .. } => {
-            check_expr_closed(cond, ctx)?;
-            if let Some(pb) = proof {
-                check_block_closed(pb, ctx)?;
-            }
-            Ok(())
-        }
-        Stmt::While {
-            cond,
-            invariants,
-            decreases,
-            body,
-            ..
-        } => {
-            check_expr_closed(cond, ctx)?;
-            for inv in invariants {
-                check_expr_closed(inv, ctx)?;
-            }
-            if let Some(d) = decreases {
-                check_expr_closed(d, ctx)?;
-            }
-            check_block_closed(body, ctx)
-        }
-        Stmt::For {
-            iter,
-            step,
-            invariants,
-            decreases,
-            body,
-            ..
-        } => {
-            check_expr_closed(iter, ctx)?;
-            if let Some(st) = step {
-                check_expr_closed(st, ctx)?;
-            }
-            for inv in invariants {
-                check_expr_closed(inv, ctx)?;
-            }
-            if let Some(d) = decreases {
-                check_expr_closed(d, ctx)?;
-            }
-            check_block_closed(body, ctx)
-        }
-        Stmt::Defer { body, .. }
-        | Stmt::Phase { body, .. }
-        | Stmt::Ghost { body, .. } => check_block_closed(body, ctx),
-    }
-}
-
-fn check_pat_closed(pat: &Pattern, ctx: &str) -> Result<(), String> {
-    match pat {
-        Pattern::ConstRange { span, .. } => Err(format!(
-            "post-expansion closure violation ({}): unexpanded `ConstRange` pattern at {}",
-            ctx, span
-        )),
-        Pattern::Ident(s, span)
-            if s.starts_with(crate::UNQUOTE_PAT_PREFIX)
-                || s.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) =>
-        {
-            Err(format!(
-                "post-expansion closure violation ({}): unexpanded quoted pattern `{}` at {}",
-                ctx, s, span
-            ))
-        }
-        Pattern::Variant { name, span, .. }
-            if name.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) =>
-        {
-            Err(format!(
-                "post-expansion closure violation ({}): unexpanded `unquote_ident` in variant pattern `{}` at {}",
-                ctx, name, span
-            ))
-        }
-        Pattern::Tuple(ps, _) => {
-            for p in ps {
-                check_pat_closed(p, ctx)?;
-            }
-            Ok(())
-        }
-        Pattern::VariantMulti { name, patterns: ps, span } => {
-            if name.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) {
-                return Err(format!(
+            Pattern::Variant { name, span, .. } | Pattern::VariantMulti { name, span, .. }
+                if name.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) =>
+            {
+                self.err = Some(format!(
                     "post-expansion closure violation ({}): unexpanded `unquote_ident` in variant pattern `{}` at {}",
-                    ctx, name, span
+                    self.ctx, name, span
                 ));
+                return;
             }
-            for p in ps {
-                check_pat_closed(p, ctx)?;
-            }
-            Ok(())
-        }
-        Pattern::Record { name, fields, span, .. } => {
-            if name.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) {
-                return Err(format!(
+            Pattern::Record { name, span, .. }
+                if name.contains(crate::UNQUOTE_IDENT_NAME_PREFIX) =>
+            {
+                self.err = Some(format!(
                     "post-expansion closure violation ({}): unexpanded `unquote_ident` in record pattern `{}` at {}",
-                    ctx, name, span
+                    self.ctx, name, span
                 ));
+                return;
             }
-            for (_, p) in fields {
-                check_pat_closed(p, ctx)?;
-            }
-            Ok(())
+            _ => {}
         }
-        Pattern::Bind { pat: inner, .. } => check_pat_closed(inner, ctx),
-        _ => Ok(()),
+        walk_pattern(self, pat);
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.err.is_some() {
+            return;
+        }
+        let msg = match &expr.kind {
+            ExprKind::Comptime(_) => Some(format!(
+                "post-expansion closure violation in `{}`: unexpanded `ExprKind::Comptime` at {}",
+                self.ctx, expr.span
+            )),
+            ExprKind::ComptimeIf { .. } => Some(format!(
+                "post-expansion closure violation in `{}`: unexpanded `ExprKind::ComptimeIf` at {}",
+                self.ctx, expr.span
+            )),
+            ExprKind::ComptimeFor { .. } => Some(format!(
+                "post-expansion closure violation in `{}`: unexpanded `ExprKind::ComptimeFor` at {}",
+                self.ctx, expr.span
+            )),
+            ExprKind::MacroCall { name, .. } => Some(format!(
+                "post-expansion closure violation in `{}`: unexpanded `ExprKind::MacroCall({})` at {}",
+                self.ctx, name, expr.span
+            )),
+            ExprKind::QuoteExpr(_) => Some(format!(
+                "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteExpr` at {}",
+                self.ctx, expr.span
+            )),
+            ExprKind::QuoteItems(_) => Some(format!(
+                "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteItems` at {}",
+                self.ctx, expr.span
+            )),
+            ExprKind::QuoteMatchArms(_) => Some(format!(
+                "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteMatchArms` at {}",
+                self.ctx, expr.span
+            )),
+            ExprKind::RecordUpdate { name, .. } => Some(format!(
+                "post-expansion closure violation in `{}`: unexpanded `ExprKind::RecordUpdate({})` at {}",
+                self.ctx, name, expr.span
+            )),
+            ExprKind::Match { arms, .. } => arms.iter().find(|a| a.patterns.is_empty()).map(|arm| {
+                format!(
+                    "post-expansion closure violation in `{}`: unexpanded comptime match arm at {}",
+                    self.ctx, arm.span
+                )
+            }),
+            _ => None,
+        };
+        if let Some(m) = msg {
+            self.err = Some(m);
+            return;
+        }
+        walk_expr(self, expr);
+    }
+}
+
+fn check_fn_closed(f: &FnDecl, ctx: &str) -> Result<(), String> {
+    let mut v = PostExpansionClosureChecker { ctx, err: None };
+    v.visit_fn_decl(f);
+    match v.err {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
 }
 
 fn check_expr_closed(expr: &Expr, ctx: &str) -> Result<(), String> {
-    match &expr.kind {
-        ExprKind::Comptime(_) => Err(format!(
-            "post-expansion closure violation in `{}`: unexpanded `ExprKind::Comptime` at {}",
-            ctx, expr.span
-        )),
-        ExprKind::ComptimeIf { .. } => Err(format!(
-            "post-expansion closure violation in `{}`: unexpanded `ExprKind::ComptimeIf` at {}",
-            ctx, expr.span
-        )),
-        ExprKind::ComptimeFor { .. } => Err(format!(
-            "post-expansion closure violation in `{}`: unexpanded `ExprKind::ComptimeFor` at {}",
-            ctx, expr.span
-        )),
-        ExprKind::MacroCall { name, .. } => Err(format!(
-            "post-expansion closure violation in `{}`: unexpanded `ExprKind::MacroCall({})` at {}",
-            ctx, name, expr.span
-        )),
-        ExprKind::QuoteExpr(_) => Err(format!(
-            "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteExpr` at {}",
-            ctx, expr.span
-        )),
-        ExprKind::QuoteItems(_) => Err(format!(
-            "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteItems` at {}",
-            ctx, expr.span
-        )),
-        ExprKind::QuoteMatchArms(_) => Err(format!(
-            "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteMatchArms` at {}",
-            ctx, expr.span
-        )),
-        ExprKind::RecordUpdate { name, .. } => Err(format!(
-            "post-expansion closure violation in `{}`: unexpanded `ExprKind::RecordUpdate({})` at {}",
-            ctx, name, expr.span
-        )),
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::CStr(_)
-        | ExprKind::ByteStr(_)
-        | ExprKind::Ident(_)
-        | ExprKind::UnitValue { .. } => Ok(()),
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Old(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Try(inner)
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => check_expr_closed(inner, ctx),
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => {
-            check_expr_closed(left, ctx)?;
-            check_expr_closed(right, ctx)
-        }
-        ExprKind::Call { callee, args } => {
-            check_expr_closed(callee, ctx)?;
-            for a in args {
-                check_expr_closed(&a.value, ctx)?;
-            }
-            Ok(())
-        }
-        ExprKind::Tuple(xs) | ExprKind::List(xs) => {
-            for x in xs {
-                check_expr_closed(x, ctx)?;
-            }
-            Ok(())
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                check_expr_closed(v, ctx)?;
-            }
-            Ok(())
-        }
-        ExprKind::Lambda { body, .. } => check_expr_closed(body, ctx),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            check_expr_closed(cond, ctx)?;
-            check_block_closed(then_block, ctx)?;
-            if let Some(eb) = else_branch {
-                check_expr_closed(eb, ctx)?;
-            }
-            Ok(())
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            check_expr_closed(scrutinee, ctx)?;
-            for arm in arms {
-                if arm.patterns.is_empty() {
-                    return Err(format!(
-                        "post-expansion closure violation in `{}`: unexpanded comptime match arm at {}",
-                        ctx, arm.span
-                    ));
-                }
-                for p in &arm.patterns {
-                    check_pat_closed(p, ctx)?;
-                }
-                if let Some(g) = &arm.guard {
-                    check_expr_closed(g, ctx)?;
-                }
-                check_expr_closed(&arm.body, ctx)?;
-            }
-            Ok(())
-        }
-        ExprKind::MatchPred { scrutinee, patterns } => {
-            check_expr_closed(scrutinee, ctx)?;
-            for p in patterns {
-                check_pat_closed(p, ctx)?;
-            }
-            Ok(())
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => check_block_closed(b, ctx),
-        ExprKind::Quantifier {
-            triggers,
-            lo,
-            hi,
-            body,
-            ..
-        } => {
-            for t in triggers {
-                check_expr_closed(t, ctx)?;
-            }
-            check_expr_closed(lo, ctx)?;
-            check_expr_closed(hi, ctx)?;
-            check_expr_closed(body, ctx)
-        }
+    let mut v = PostExpansionClosureChecker { ctx, err: None };
+    v.visit_expr(expr);
+    match v.err {
+        Some(e) => Err(e),
+        None => Ok(()),
     }
 }
 

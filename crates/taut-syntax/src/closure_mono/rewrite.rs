@@ -1,4 +1,5 @@
 use super::*;
+use crate::ast_visit::{AstMutVisitor, walk_block_mut, walk_expr_mut, walk_stmt_mut};
 use crate::node_id::NodeId;
 
 /// Maps an immutable local lambda binding name to `(lambda_expr, captured_idents, capture_types_at_def)`.
@@ -423,156 +424,148 @@ impl ClosureMonoCtx {
         locals: &mut BTreeMap<String, TypeExpr>,
         local_lambdas: &mut LocalLambdaMap,
     ) -> bool {
-        let mut changed = false;
-        let sp = expr.span;
-        match &mut expr.kind {
-            ExprKind::Call { callee, args } => {
-                if self.rewrite_expr(callee, locals, local_lambdas) {
-                    changed = true;
-                }
-                for a in args.iter_mut() {
-                    if self.rewrite_expr(&mut a.value, locals, local_lambdas) {
-                        changed = true;
-                    }
-                }
-                let mut call_muts = BTreeSet::new();
-                if let ExprKind::Ident(cname) = &callee.kind
-                    && let Some(io_idxs) = self.fn_inout_params.get(cname)
-                {
-                    for &idx in io_idxs {
-                        if let Some(a) = args.get(idx)
-                            && let Some(root) = root_ident_of_lvalue(&a.value)
+        struct ExprRewriteVisitor<'a> {
+            ctx: &'a mut ClosureMonoCtx,
+            locals: &'a mut BTreeMap<String, TypeExpr>,
+            local_lambdas: &'a mut LocalLambdaMap,
+            changed: bool,
+        }
+        impl AstMutVisitor for ExprRewriteVisitor<'_> {
+            fn visit_type_expr_mut(&mut self, _ty: &mut TypeExpr) {}
+            fn visit_pattern_mut(&mut self, _pat: &mut Pattern) {}
+
+            fn visit_block_mut(&mut self, block: &mut Block) {
+                self.changed |= self.ctx.rewrite_block(block, self.locals, self.local_lambdas);
+            }
+
+            fn visit_expr_mut(&mut self, expr: &mut Expr) {
+                let sp = expr.span;
+                match &mut expr.kind {
+                    ExprKind::Call { callee, args } => {
+                        self.visit_expr_mut(callee);
+                        for a in args.iter_mut() {
+                            self.visit_expr_mut(&mut a.value);
+                        }
+                        let mut call_muts = BTreeSet::new();
+                        if let ExprKind::Ident(cname) = &callee.kind
+                            && let Some(io_idxs) = self.ctx.fn_inout_params.get(cname)
                         {
+                            for &idx in io_idxs {
+                                if let Some(a) = args.get(idx)
+                                    && let Some(root) = root_ident_of_lvalue(&a.value)
+                                {
+                                    call_muts.insert(root.to_string());
+                                }
+                            }
+                        }
+                        if let ExprKind::Field { target, .. } = &callee.kind
+                            && let Some(root) = root_ident_of_lvalue(target)
+                        {
+                            // Conservatively treat any method call on a local receiver (including
+                            // user-defined `inout self` methods) as potentially mutating `target`.
                             call_muts.insert(root.to_string());
                         }
+                        if let ExprKind::Ident(cname) = &callee.kind
+                            && let Some(slots) = self.ctx.hof_slots.get(cname).cloned()
+                            && let Some(hof_decl) = self.ctx.fn_decls.get(cname).cloned()
+                            && args.len() == hof_decl.params.len()
+                            && args.iter().all(|a| a.name.is_none())
+                            && let Some((rewritten, spec_muts)) = self.ctx.try_specialize_call(
+                                &hof_decl,
+                                &slots,
+                                args,
+                                self.locals,
+                                self.local_lambdas,
+                                sp,
+                            )
+                        {
+                            for m in &call_muts {
+                                invalidate_lambdas_for_ident(self.local_lambdas, m);
+                            }
+                            for m in &spec_muts {
+                                invalidate_lambdas_for_ident(self.local_lambdas, m);
+                            }
+                            *expr = rewritten;
+                            self.changed = true;
+                            return;
+                        }
+                        for m in &call_muts {
+                            invalidate_lambdas_for_ident(self.local_lambdas, m);
+                        }
                     }
-                }
-                if let ExprKind::Field { target, .. } = &callee.kind
-                    && let Some(root) = root_ident_of_lvalue(target)
-                {
-                    // Conservatively treat any method call on a local receiver (including
-                    // user-defined `inout self` methods) as potentially mutating `target`.
-                    call_muts.insert(root.to_string());
-                }
-                if let ExprKind::Ident(cname) = &callee.kind
-                    && let Some(slots) = self.hof_slots.get(cname).cloned()
-                    && let Some(hof_decl) = self.fn_decls.get(cname).cloned()
-                    && args.len() == hof_decl.params.len()
-                    && args.iter().all(|a| a.name.is_none())
-                    && let Some((rewritten, spec_muts)) =
-                        self.try_specialize_call(&hof_decl, &slots, args, locals, local_lambdas, sp)
-                {
-                    for m in &call_muts {
-                        invalidate_lambdas_for_ident(local_lambdas, m);
+                    ExprKind::If { cond, then_block, else_branch } => {
+                        self.visit_expr_mut(cond);
+                        let pre_lams = self.local_lambdas.clone();
+                        self.visit_block_mut(then_block);
+                        if let Some(eb) = else_branch {
+                            let mut else_lams = pre_lams;
+                            self.changed |= self.ctx.rewrite_expr(eb, self.locals, &mut else_lams);
+                            // Retain only lambdas valid across BOTH branches.
+                            self.local_lambdas.retain(|k, _| else_lams.contains_key(k));
+                        }
                     }
-                    for m in &spec_muts {
-                        invalidate_lambdas_for_ident(local_lambdas, m);
+                    ExprKind::Match { scrutinee, arms } => {
+                        self.visit_expr_mut(scrutinee);
+                        let mut match_muts = BTreeSet::new();
+                        for arm in arms {
+                            let mut arm_locals = self.locals.clone();
+                            let mut arm_lams = self.local_lambdas.clone();
+                            let mut binds = BTreeSet::new();
+                            for p in &arm.patterns {
+                                collect_pattern_binds(p, &mut binds);
+                            }
+                            for b in &binds {
+                                invalidate_lambdas_for_ident(&mut arm_lams, b);
+                                arm_locals.insert(b.clone(), named_ty("Any", arm.span));
+                            }
+                            if let Some(g) = &mut arm.guard {
+                                self.changed |= self.ctx.rewrite_expr(g, &mut arm_locals, &mut arm_lams);
+                            }
+                            collect_mutated_idents_expr(
+                                &arm.body,
+                                &binds,
+                                &self.ctx.fn_inout_params,
+                                &mut match_muts,
+                            );
+                            self.changed |=
+                                self.ctx.rewrite_expr(&mut arm.body, &mut arm_locals, &mut arm_lams);
+                        }
+                        for m in &match_muts {
+                            invalidate_lambdas_for_ident(self.local_lambdas, m);
+                        }
                     }
-                    *expr = rewritten;
-                    return true;
-                }
-                for m in &call_muts {
-                    invalidate_lambdas_for_ident(local_lambdas, m);
-                }
-            }
-            ExprKind::Binary { left, right, .. } => {
-                changed |= self.rewrite_expr(left, locals, local_lambdas);
-                changed |= self.rewrite_expr(right, locals, local_lambdas);
-            }
-            ExprKind::Unary { expr: e, .. }
-            | ExprKind::Try(e)
-            | ExprKind::Cast { expr: e, .. }
-            | ExprKind::TryCast { expr: e, .. }
-            | ExprKind::Await(e)
-            | ExprKind::Field { target: e, .. }
-            | ExprKind::TupleIndex { target: e, .. }
-            | ExprKind::ArrayRepeat { value: e, .. }
-            | ExprKind::GenericInst { expr: e, .. } => {
-                changed |= self.rewrite_expr(e, locals, local_lambdas);
-            }
-            ExprKind::Index { target, index } => {
-                changed |= self.rewrite_expr(target, locals, local_lambdas);
-                changed |= self.rewrite_expr(index, locals, local_lambdas);
-            }
-            ExprKind::Range { start, end } => {
-                changed |= self.rewrite_expr(start, locals, local_lambdas);
-                changed |= self.rewrite_expr(end, locals, local_lambdas);
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                for e in es {
-                    changed |= self.rewrite_expr(e, locals, local_lambdas);
-                }
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, v) in fields {
-                    changed |= self.rewrite_expr(v, locals, local_lambdas);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                changed |= self.rewrite_expr(base, locals, local_lambdas);
-                for (_, v) in fields {
-                    changed |= self.rewrite_expr(v, locals, local_lambdas);
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                changed |= self.rewrite_expr(cond, locals, local_lambdas);
-                let pre_lams = local_lambdas.clone();
-                changed |= self.rewrite_block(then_block, locals, local_lambdas);
-                if let Some(eb) = else_branch {
-                    let mut else_lams = pre_lams;
-                    changed |= self.rewrite_expr(eb, locals, &mut else_lams);
-                    // Retain only lambdas valid across BOTH branches.
-                    local_lambdas.retain(|k, _| else_lams.contains_key(k));
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                changed |= self.rewrite_expr(scrutinee, locals, local_lambdas);
-                let mut match_muts = BTreeSet::new();
-                for arm in arms {
-                    let mut arm_locals = locals.clone();
-                    let mut arm_lams = local_lambdas.clone();
-                    let mut binds = BTreeSet::new();
-                    for p in &arm.patterns {
-                        collect_pattern_binds(p, &mut binds);
+                    ExprKind::Lambda { params, body, .. } => {
+                        let mut inner_locals = self.locals.clone();
+                        let mut inner_lams = self.local_lambdas.clone();
+                        for p in params {
+                            if p.name != "_" {
+                                invalidate_lambdas_for_ident(&mut inner_lams, &p.name);
+                                inner_locals.insert(
+                                    p.name.clone(),
+                                    p.ty.clone().unwrap_or_else(|| named_ty("Any", p.span)),
+                                );
+                            }
+                        }
+                        self.changed |=
+                            self.ctx.rewrite_expr(body, &mut inner_locals, &mut inner_lams);
                     }
-                    for b in &binds {
-                        invalidate_lambdas_for_ident(&mut arm_lams, b);
-                        arm_locals.insert(b.clone(), named_ty("Any", arm.span));
-                    }
-                    if let Some(g) = &mut arm.guard {
-                        changed |= self.rewrite_expr(g, &mut arm_locals, &mut arm_lams);
-                    }
-                    collect_mutated_idents_expr(&arm.body, &binds, &self.fn_inout_params, &mut match_muts);
-                    changed |= self.rewrite_expr(&mut arm.body, &mut arm_locals, &mut arm_lams);
-                }
-                for m in &match_muts {
-                    invalidate_lambdas_for_ident(local_lambdas, m);
+                    ExprKind::Quantifier { .. }
+                    | ExprKind::Comptime(_)
+                    | ExprKind::ComptimeIf { .. }
+                    | ExprKind::ComptimeFor { .. }
+                    | ExprKind::MacroCall { .. }
+                    | ExprKind::QuoteExpr(_)
+                    | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_)
+                    | ExprKind::MatchPred { .. }
+                    | ExprKind::Old(_) => {}
+                    _ => walk_expr_mut(self, expr),
                 }
             }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                changed |= self.rewrite_block(b, locals, local_lambdas);
-            }
-            ExprKind::Lambda { params, body, .. } => {
-                let mut inner_locals = locals.clone();
-                let mut inner_lams = local_lambdas.clone();
-                for p in params {
-                    if p.name != "_" {
-                        invalidate_lambdas_for_ident(&mut inner_lams, &p.name);
-                        inner_locals.insert(
-                            p.name.clone(),
-                            p.ty.clone().unwrap_or_else(|| named_ty("Any", p.span)),
-                        );
-                    }
-                }
-                changed |= self.rewrite_expr(body, &mut inner_locals, &mut inner_lams);
-            }
-            _ => {}
         }
-        changed
+        let mut v = ExprRewriteVisitor { ctx: self, locals, local_lambdas, changed: false };
+        v.visit_expr_mut(expr);
+        v.changed
     }
 
     fn try_specialize_call(
@@ -833,13 +826,14 @@ impl ClosureMonoCtx {
             .iter()
             .map(|&idx| (idx, hof_decl.params[idx].name.clone()))
             .collect();
-        let rw = HofBodyRewriter {
+        let mut rw = HofBodyRewriter {
             orig_hof_name: &hof_decl.name,
             spec_hof_name: &spec_name,
             removed_slot_params: &removed_slot_params,
             cap_hof_names: &all_cap_hof_names,
+            active: param_rewrites,
         };
-        rw.rewrite_block(&mut spec_body, &param_rewrites);
+        rw.visit_block_mut(&mut spec_body);
 
         let filter_contract = |cs: &[Expr]| -> Vec<Expr> {
             cs.iter()
@@ -924,102 +918,84 @@ struct HofBodyRewriter<'a> {
     spec_hof_name: &'a str,
     removed_slot_params: &'a BTreeMap<usize, String>,
     cap_hof_names: &'a [String],
+    active: BTreeMap<String, (String, Vec<String>)>,
 }
 
-impl<'a> HofBodyRewriter<'a> {
-    fn rewrite_block(
-        &self,
-        blk: &mut Block,
-        param_rewrites: &BTreeMap<String, (String, Vec<String>)>,
-    ) {
-        let mut active = param_rewrites.clone();
-        for stmt in &mut blk.stmts {
-            match stmt {
-                Stmt::Let { name, value, .. } => {
-                    self.rewrite_expr(value, &active);
-                    active.remove(name);
-                }
-                Stmt::LetTuple { names, value, .. } => {
-                    self.rewrite_expr(value, &active);
-                    for n in names {
-                        active.remove(n);
-                    }
-                }
-                Stmt::LetRecord { fields, value, .. } => {
-                    self.rewrite_expr(value, &active);
-                    for (_, b, _) in fields {
-                        active.remove(b);
-                    }
-                }
-                Stmt::Assign { target, value, .. } => {
-                    self.rewrite_expr(target, &active);
-                    self.rewrite_expr(value, &active);
-                }
-                Stmt::Return { value: Some(v), .. } => {
-                    self.rewrite_expr(v, &active);
-                }
-                Stmt::Break { value: Some(v), .. } => {
-                    self.rewrite_expr(v, &active);
-                }
-                Stmt::Expr { expr, .. } => self.rewrite_expr(expr, &active),
-                Stmt::While { cond, body, .. } => {
-                    self.rewrite_expr(cond, &active);
-                    self.rewrite_block(body, &active);
-                }
-                Stmt::For {
-                    binding,
-                    iter,
-                    step,
-                    body,
-                    ..
-                } => {
-                    self.rewrite_expr(iter, &active);
-                    if let Some(s) = step {
-                        self.rewrite_expr(s, &active);
-                    }
-                    let mut inner = active.clone();
-                    match binding {
-                        ForBinding::Ident(n) => {
-                            inner.remove(n);
-                        }
-                        ForBinding::Tuple(ns) => {
-                            for n in ns {
-                                inner.remove(n);
-                            }
-                        }
-                    }
-                    self.rewrite_block(body, &inner);
-                }
-                Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                    self.rewrite_block(body, &active);
-                }
-                _ => {}
+impl AstMutVisitor for HofBodyRewriter<'_> {
+    fn visit_type_expr_mut(&mut self, _ty: &mut TypeExpr) {}
+    fn visit_pattern_mut(&mut self, _pat: &mut Pattern) {}
+
+    fn visit_block_mut(&mut self, block: &mut Block) {
+        let saved = self.active.clone();
+        walk_block_mut(self, block);
+        self.active = saved;
+    }
+
+    fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
+        match stmt {
+            Stmt::Let { name, value, .. } => {
+                self.visit_expr_mut(value);
+                self.active.remove(name);
             }
-        }
-        if let Some(tail) = &mut blk.tail {
-            self.rewrite_expr(tail, &active);
+            Stmt::LetTuple { names, value, .. } => {
+                self.visit_expr_mut(value);
+                for n in names {
+                    self.active.remove(n);
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                self.visit_expr_mut(value);
+                for (_, b, _) in fields {
+                    self.active.remove(b);
+                }
+            }
+            Stmt::For { binding, iter, step, body, .. } => {
+                self.visit_expr_mut(iter);
+                if let Some(s) = step {
+                    self.visit_expr_mut(s);
+                }
+                let saved = self.active.clone();
+                match binding {
+                    ForBinding::Ident(n) => {
+                        self.active.remove(n);
+                    }
+                    ForBinding::Tuple(ns) => {
+                        for n in ns {
+                            self.active.remove(n);
+                        }
+                    }
+                }
+                self.visit_block_mut(body);
+                self.active = saved;
+            }
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr_mut(cond);
+                self.visit_block_mut(body);
+            }
+            Stmt::Assert { .. } | Stmt::Ghost { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt_mut(self, stmt),
         }
     }
 
-    fn rewrite_expr(&self, expr: &mut Expr, active: &BTreeMap<String, (String, Vec<String>)>) {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
         let sp = expr.span;
         match &mut expr.kind {
             ExprKind::Call { callee, args } => {
                 for a in args.iter_mut() {
-                    self.rewrite_expr(&mut a.value, active);
+                    self.visit_expr_mut(&mut a.value);
                 }
                 if let ExprKind::Ident(cname) = &callee.kind {
-                    if let Some((target_fn, caps)) = active.get(cname) {
-                        callee.kind = ExprKind::Ident(target_fn.clone());
+                    if let Some((target_fn, caps)) = self.active.get(cname).cloned() {
+                        callee.kind = ExprKind::Ident(target_fn);
                         callee.id = NodeId::DUMMY;
                         expr.id = NodeId::DUMMY;
                         if !caps.is_empty() {
                             let mut new_args: Vec<CallArg> = caps
-                                .iter()
+                                .into_iter()
                                 .map(|cn| CallArg {
                                     name: None,
                                     value: Expr {
-                                        kind: ExprKind::Ident(cn.clone()),
+                                        kind: ExprKind::Ident(cn),
                                         span: sp,
                                         id: NodeId::DUMMY,
                                     },
@@ -1037,7 +1013,7 @@ impl<'a> HofBodyRewriter<'a> {
                                     && matches!(
                                         &a.value.kind,
                                         ExprKind::Ident(id)
-                                            if id == orig_pname && active.contains_key(id)
+                                            if id == orig_pname && self.active.contains_key(id)
                                     )
                             })
                         })
@@ -1065,84 +1041,45 @@ impl<'a> HofBodyRewriter<'a> {
                         return;
                     }
                 }
-                self.rewrite_expr(callee, active);
-            }
-            ExprKind::Binary { left, right, .. } => {
-                self.rewrite_expr(left, active);
-                self.rewrite_expr(right, active);
-            }
-            ExprKind::Unary { expr: e, .. }
-            | ExprKind::Try(e)
-            | ExprKind::Cast { expr: e, .. }
-            | ExprKind::TryCast { expr: e, .. }
-            | ExprKind::Await(e)
-            | ExprKind::Field { target: e, .. }
-            | ExprKind::TupleIndex { target: e, .. }
-            | ExprKind::ArrayRepeat { value: e, .. }
-            | ExprKind::GenericInst { expr: e, .. } => self.rewrite_expr(e, active),
-            ExprKind::Index { target, index } => {
-                self.rewrite_expr(target, active);
-                self.rewrite_expr(index, active);
-            }
-            ExprKind::Range { start, end } => {
-                self.rewrite_expr(start, active);
-                self.rewrite_expr(end, active);
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                for e in es {
-                    self.rewrite_expr(e, active);
-                }
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, v) in fields {
-                    self.rewrite_expr(v, active);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                self.rewrite_expr(base, active);
-                for (_, v) in fields {
-                    self.rewrite_expr(v, active);
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.rewrite_expr(cond, active);
-                self.rewrite_block(then_block, active);
-                if let Some(eb) = else_branch {
-                    self.rewrite_expr(eb, active);
-                }
+                self.visit_expr_mut(callee);
             }
             ExprKind::Match { scrutinee, arms } => {
-                self.rewrite_expr(scrutinee, active);
+                self.visit_expr_mut(scrutinee);
                 for arm in arms {
-                    let mut inner = active.clone();
+                    let saved = self.active.clone();
                     let mut binds = BTreeSet::new();
                     for p in &arm.patterns {
                         collect_pattern_binds(p, &mut binds);
                     }
                     for b in binds {
-                        inner.remove(&b);
+                        self.active.remove(&b);
                     }
                     if let Some(g) = &mut arm.guard {
-                        self.rewrite_expr(g, &inner);
+                        self.visit_expr_mut(g);
                     }
-                    self.rewrite_expr(&mut arm.body, &inner);
+                    self.visit_expr_mut(&mut arm.body);
+                    self.active = saved;
                 }
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                self.rewrite_block(b, active);
             }
             ExprKind::Lambda { params, body, .. } => {
-                let mut inner = active.clone();
+                let saved = self.active.clone();
                 for p in params {
-                    inner.remove(&p.name);
+                    self.active.remove(&p.name);
                 }
-                self.rewrite_expr(body, &inner);
+                self.visit_expr_mut(body);
+                self.active = saved;
             }
-            _ => {}
+            ExprKind::Quantifier { .. }
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_)
+            | ExprKind::MatchPred { .. }
+            | ExprKind::Old(_) => {}
+            _ => walk_expr_mut(self, expr),
         }
     }
 }

@@ -31,84 +31,6 @@ impl ParamModifies {
 pub(crate) fn compute_program_fn_modifies(
     program: &Program,
 ) -> BTreeMap<String, BTreeMap<String, ParamModifies>> {
-    fn collect_direct_and_calls_in_block(
-        blk: &Block,
-        inout_params: &BTreeSet<String>,
-        direct: &mut BTreeMap<String, ParamModifies>,
-        inout_calls: &mut Vec<(String, String, usize)>, // (caller_param, callee_key, arg_idx)
-    ) {
-        for s in &blk.stmts {
-            match s {
-                Stmt::Assign { target, value, .. } => {
-                    collect_calls_in_expr_mod(value, inout_params, direct, inout_calls);
-                    match &target.kind {
-                        ExprKind::Ident(v) if inout_params.contains(v) => {
-                            direct.insert(v.clone(), ParamModifies::All);
-                        }
-                        ExprKind::Field { target: obj, field } => {
-                            if let ExprKind::Ident(v) = &obj.kind {
-                                if inout_params.contains(v) {
-                                    match direct.entry(v.clone()).or_insert_with(|| {
-                                        ParamModifies::Fields(BTreeSet::new())
-                                    }) {
-                                        ParamModifies::Fields(fs) => {
-                                            fs.insert(field.clone());
-                                        }
-                                        ParamModifies::All => {}
-                                    }
-                                }
-                            } else if let Some(root) = root_ident_of_expr(obj) {
-                                if inout_params.contains(&root) {
-                                    direct.insert(root, ParamModifies::All);
-                                }
-                            }
-                        }
-                        ExprKind::Index { target: obj, .. } => {
-                            if let ExprKind::Field { target: r, field } = &obj.kind {
-                                if let ExprKind::Ident(v) = &r.kind {
-                                    if inout_params.contains(v) {
-                                        match direct.entry(v.clone()).or_insert_with(|| {
-                                            ParamModifies::Fields(BTreeSet::new())
-                                        }) {
-                                            ParamModifies::Fields(fs) => {
-                                                fs.insert(field.clone());
-                                            }
-                                            ParamModifies::All => {}
-                                        }
-                                    }
-                                }
-                            } else if let Some(root) = root_ident_of_expr(obj) {
-                                if inout_params.contains(&root) {
-                                    direct.insert(root, ParamModifies::All);
-                                }
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Stmt::Phase { body, .. }
-                | Stmt::Defer { body, .. }
-                | Stmt::Ghost { body, .. } => {
-                    collect_direct_and_calls_in_block(body, inout_params, direct, inout_calls);
-                }
-                Stmt::While { body, .. } | Stmt::For { body, .. } => {
-                    collect_direct_and_calls_in_block(body, inout_params, direct, inout_calls);
-                }
-                Stmt::Let { value, .. }
-                | Stmt::LetTuple { value, .. }
-                | Stmt::LetRecord { value, .. }
-                | Stmt::Expr { expr: value, .. }
-                | Stmt::Return { value: Some(value), .. } => {
-                    collect_calls_in_expr_mod(value, inout_params, direct, inout_calls);
-                }
-                _ => {}
-            }
-        }
-        if let Some(t) = &blk.tail {
-            collect_calls_in_expr_mod(t, inout_params, direct, inout_calls);
-        }
-    }
-
     fn root_ident_of_expr(e: &Expr) -> Option<String> {
         match &e.kind {
             ExprKind::Ident(s) => Some(s.clone()),
@@ -119,94 +41,132 @@ pub(crate) fn compute_program_fn_modifies(
         }
     }
 
-    fn collect_calls_in_expr_mod(
-        expr: &Expr,
-        inout_params: &BTreeSet<String>,
-        direct: &mut BTreeMap<String, ParamModifies>,
-        inout_calls: &mut Vec<(String, String, usize)>,
-    ) {
-        match &expr.kind {
-            ExprKind::Call { callee, args } => {
-                match &callee.kind {
-                    ExprKind::Ident(cname) => {
-                        for (idx, a) in args.iter().enumerate() {
-                            if let ExprKind::Ident(v) = &a.value.kind {
-                                if inout_params.contains(v) {
-                                    inout_calls.push((v.clone(), cname.clone(), idx));
-                                }
-                            } else if let ExprKind::Field { target, field } = &a.value.kind {
-                                if let ExprKind::Ident(v) = &target.kind {
-                                    if inout_params.contains(v) {
-                                        // Conservatively mark field as potentially modified if passed to a call
-                                        match direct.entry(v.clone()).or_insert_with(|| {
-                                            ParamModifies::Fields(BTreeSet::new())
-                                        }) {
-                                            ParamModifies::Fields(fs) => {
-                                                fs.insert(field.clone());
-                                            }
-                                            ParamModifies::All => {}
-                                        }
-                                    }
-                                }
-                            }
-                            collect_calls_in_expr_mod(&a.value, inout_params, direct, inout_calls);
+    struct ModifiesCollector<'a> {
+        inout_params: &'a BTreeSet<String>,
+        direct: &'a mut BTreeMap<String, ParamModifies>,
+        inout_calls: &'a mut Vec<(String, String, usize)>, // (caller_param, callee_key, arg_idx)
+    }
+
+    impl ModifiesCollector<'_> {
+        fn mark_field(&mut self, param: &str, field: &str) {
+            match self
+                .direct
+                .entry(param.to_string())
+                .or_insert_with(|| ParamModifies::Fields(BTreeSet::new()))
+            {
+                ParamModifies::Fields(fs) => {
+                    fs.insert(field.to_string());
+                }
+                ParamModifies::All => {}
+            }
+        }
+    }
+
+    impl<'ast> AstVisitor<'ast> for ModifiesCollector<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+
+        fn visit_stmt(&mut self, s: &'ast Stmt) {
+            match s {
+                Stmt::Assign { target, value, .. } => {
+                    match &target.kind {
+                        ExprKind::Ident(v) if self.inout_params.contains(v) => {
+                            self.direct.insert(v.clone(), ParamModifies::All);
                         }
-                    }
-                    ExprKind::Field { target, field } => {
-                        if let ExprKind::Ident(v) = &target.kind {
-                            if inout_params.contains(v) {
-                                inout_calls.push((v.clone(), format!("*.{}", field), 0));
-                            }
-                        } else if let ExprKind::Field {
-                            target: obj,
-                            field: f0,
-                        } = &target.kind
-                        {
+                        ExprKind::Field { target: obj, field } => {
                             if let ExprKind::Ident(v) = &obj.kind {
-                                if inout_params.contains(v) {
-                                    match direct.entry(v.clone()).or_insert_with(|| {
-                                        ParamModifies::Fields(BTreeSet::new())
-                                    }) {
-                                        ParamModifies::Fields(fs) => {
-                                            fs.insert(f0.clone());
-                                        }
-                                        ParamModifies::All => {}
+                                if self.inout_params.contains(v) {
+                                    self.mark_field(v, field);
+                                }
+                            } else if let Some(root) = root_ident_of_expr(obj)
+                                && self.inout_params.contains(&root)
+                            {
+                                self.direct.insert(root, ParamModifies::All);
+                            }
+                        }
+                        ExprKind::Index { target: obj, .. } => {
+                            if let ExprKind::Field { target: r, field } = &obj.kind {
+                                if let ExprKind::Ident(v) = &r.kind
+                                    && self.inout_params.contains(v)
+                                {
+                                    self.mark_field(v, field);
+                                }
+                            } else if let Some(root) = root_ident_of_expr(obj)
+                                && self.inout_params.contains(&root)
+                            {
+                                self.direct.insert(root, ParamModifies::All);
+                            }
+                        }
+                        _ => {}
+                    }
+                    self.visit_expr(target);
+                    self.visit_expr(value);
+                }
+                // `assert` is spec-only/read-only; skip so read-only calls like `assert p.len() >= 0`
+                // never conservatively widen `p` to `ParamModifies::All`.
+                Stmt::Assert { .. } => {}
+                // Visit runtime loop condition/iterator and body (skip spec-only invariants/decreases).
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
+                }
+                Stmt::For { iter, step, body, .. } => {
+                    self.visit_expr(iter);
+                    if let Some(st) = step {
+                        self.visit_expr(st);
+                    }
+                    self.visit_block(body);
+                }
+                _ => walk_stmt(self, s),
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            match &expr.kind {
+                ExprKind::Quantifier { .. } | ExprKind::Old(_) | ExprKind::Lambda { .. } => return,
+                ExprKind::Call { callee, args } => {
+                    let base_callee = match &callee.kind {
+                        ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
+                        _ => callee.as_ref(),
+                    };
+                    match &base_callee.kind {
+                        ExprKind::Ident(cname) => {
+                            for (idx, a) in args.iter().enumerate() {
+                                if let ExprKind::Ident(v) = &a.value.kind {
+                                    if self.inout_params.contains(v) {
+                                        self.inout_calls.push((v.clone(), cname.clone(), idx));
                                     }
+                                } else if let ExprKind::Field { target, field } = &a.value.kind
+                                    && let ExprKind::Ident(v) = &target.kind
+                                    && self.inout_params.contains(v)
+                                {
+                                    // Conservatively mark field as potentially modified if passed to a call
+                                    self.mark_field(v, field);
                                 }
                             }
                         }
-                        for a in args {
-                            collect_calls_in_expr_mod(&a.value, inout_params, direct, inout_calls);
+                        ExprKind::Field { target, field } => {
+                            if let ExprKind::Ident(v) = &target.kind {
+                                if self.inout_params.contains(v) {
+                                    self.inout_calls
+                                        .push((v.clone(), format!("*.{}", field), 0));
+                                }
+                            } else if let ExprKind::Field {
+                                target: obj,
+                                field: f0,
+                            } = &target.kind
+                                && let ExprKind::Ident(v) = &obj.kind
+                                && self.inout_params.contains(v)
+                            {
+                                self.mark_field(v, f0);
+                            }
                         }
-                    }
-                    _ => {
-                        for a in args {
-                            collect_calls_in_expr_mod(&a.value, inout_params, direct, inout_calls);
-                        }
+                        _ => {}
                     }
                 }
+                _ => {}
             }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                collect_calls_in_expr_mod(cond, inout_params, direct, inout_calls);
-                collect_direct_and_calls_in_block(then_block, inout_params, direct, inout_calls);
-                if let Some(eb) = else_branch {
-                    collect_calls_in_expr_mod(eb, inout_params, direct, inout_calls);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                collect_calls_in_expr_mod(scrutinee, inout_params, direct, inout_calls);
-                for arm in arms {
-                    collect_calls_in_expr_mod(&arm.body, inout_params, direct, inout_calls);
-                }
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                collect_direct_and_calls_in_block(b, inout_params, direct, inout_calls);
-            }
-            _ => {}
+            walk_expr(self, expr);
         }
     }
 
@@ -246,7 +206,12 @@ pub(crate) fn compute_program_fn_modifies(
         }
         let mut edges = Vec::new();
         if !inout_set.is_empty() {
-            collect_direct_and_calls_in_block(body, &inout_set, &mut direct, &mut edges);
+            ModifiesCollector {
+                inout_params: &inout_set,
+                direct: &mut direct,
+                inout_calls: &mut edges,
+            }
+            .visit_block(body);
         }
         result.insert(key.clone(), direct);
         if !edges.is_empty() {
@@ -298,4 +263,65 @@ pub(crate) fn compute_program_fn_modifies(
     }
 
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_inout_calls_inside_nested_compound_exprs_and_while_cond() {
+        let src = r#"
+record S {
+    a Int
+    b Int
+}
+
+fn bump_a(inout s S) Int {
+    s.a = s.a + 1
+    s.a
+}
+
+fn via_binary(inout s S) Int {
+    1 + bump_a(s)
+}
+
+fn via_tuple(inout s S) (Int, Int) {
+    (0, bump_a(s))
+}
+
+fn via_list(inout s S) List[Int] {
+    [bump_a(s)]
+}
+
+fn via_record_lit(inout s S) S {
+    S { a = bump_a(s), b = 0 }
+}
+
+fn via_while_cond(inout s S) Int {
+    while bump_a(s) < 0 {
+        break
+    }
+    assert s.a >= 0
+    s.b
+}
+"#;
+        let prog = parse(src).expect("parse modifies test");
+        let mods = compute_program_fn_modifies(&prog);
+        let expected = ParamModifies::Fields(BTreeSet::from(["a".to_string()]));
+        for fname in [
+            "bump_a",
+            "via_binary",
+            "via_tuple",
+            "via_list",
+            "via_record_lit",
+            "via_while_cond",
+        ] {
+            assert_eq!(
+                mods.get(fname).and_then(|m| m.get("s")),
+                Some(&expected),
+                "expected `{fname}` modifies(s) to include field `a` only"
+            );
+        }
+    }
 }

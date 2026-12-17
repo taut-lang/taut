@@ -162,8 +162,8 @@ MUTATIONS: tuple[GuardMutation, ...] = (
     GuardMutation(
         id="G10_quote_match_arms_closure_guard",
         rel_path="crates/taut-syntax/src/desugar.rs",
-        needle='        ExprKind::QuoteMatchArms(_) => Err(format!(\n            "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteMatchArms` at {}",\n            ctx, expr.span\n        )),',
-        replacement='        ExprKind::QuoteMatchArms(_) => Ok(()),',
+        needle='            ExprKind::QuoteMatchArms(_) => Some(format!(\n                "post-expansion closure violation in `{}`: unexpanded `ExprKind::QuoteMatchArms` at {}",\n                self.ctx, expr.span\n            )),',
+        replacement='            ExprKind::QuoteMatchArms(_) => None,',
         test_cmd=(
             "cargo",
             "test",

@@ -7,6 +7,7 @@ pub(crate) mod completeness_report;
 pub mod db;
 pub(crate) mod db_disk;
 pub(crate) mod db_fn_index;
+pub mod evolve_lens;
 pub mod formal_coverage;
 pub mod gpu_graph;
 pub(crate) mod gpu_graph_sym;

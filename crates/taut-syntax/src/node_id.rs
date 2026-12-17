@@ -7,6 +7,7 @@
 //! NEVER matches any `ProofKey` (fail-closed by construction).
 
 use crate::ast::*;
+use crate::ast_visit::{AstMutVisitor, AstVisitor, walk_expr, walk_expr_mut, walk_stmt, walk_stmt_mut};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -276,414 +277,19 @@ impl NodeIdAssigner {
         }
         id
     }
+}
 
-    fn visit_attrs(&mut self, attrs: &mut [Attr]) {
-        for a in attrs {
-            for arg in &mut a.args {
-                self.visit_expr(&mut arg.value);
-            }
+impl AstMutVisitor for NodeIdAssigner {
+    fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
+        if let Stmt::Assign { id, span, .. } = stmt {
+            *id = self.alloc(*id, *span);
         }
+        walk_stmt_mut(self, stmt);
     }
 
-    fn visit_type_expr(&mut self, ty: &mut TypeExpr) {
-        match ty {
-            TypeExpr::Named { args, .. } | TypeExpr::Dyn { args, .. } => {
-                for a in args {
-                    self.visit_type_expr(a);
-                }
-            }
-            TypeExpr::Tuple(ts, _) => {
-                for t in ts {
-                    self.visit_type_expr(t);
-                }
-            }
-            TypeExpr::Array { elem, .. } => self.visit_type_expr(elem),
-            TypeExpr::Fn { params, ret, contract, .. } => {
-                for p in params {
-                    self.visit_type_expr(p);
-                }
-                if let Some(r) = ret {
-                    self.visit_type_expr(r);
-                }
-                if let Some(c) = contract {
-                    for req in &mut c.requires {
-                        self.visit_expr(req);
-                    }
-                    for ens in &mut c.ensures {
-                        self.visit_expr(ens);
-                    }
-                }
-            }
-        }
-    }
-
-    fn visit_params(&mut self, params: &mut [ParamDecl]) {
-        for p in params {
-            self.visit_type_expr(&mut p.ty);
-            if let Some(pred) = &mut p.predicate {
-                self.visit_expr(pred);
-            }
-            if let Some(def) = &mut p.default {
-                self.visit_expr(def);
-            }
-        }
-    }
-
-    fn visit_fields(&mut self, fields: &mut [FieldDecl]) {
-        for f in fields {
-            self.visit_attrs(&mut f.attrs);
-            self.visit_type_expr(&mut f.ty);
-            if let Some(pred) = &mut f.predicate {
-                self.visit_expr(pred);
-            }
-            if let Some(def) = &mut f.default {
-                self.visit_expr(def);
-            }
-        }
-    }
-
-    fn visit_fn(&mut self, f: &mut FnDecl) {
-        self.visit_attrs(&mut f.attrs);
-        for (_, w) in &mut f.type_param_where {
-            self.visit_expr(w);
-        }
-        self.visit_params(&mut f.params);
-        if let Some(rt) = &mut f.ret_ty {
-            self.visit_type_expr(rt);
-        }
-        for r in &mut f.requires {
-            self.visit_expr(r);
-        }
-        for e in &mut f.ensures {
-            self.visit_expr(e);
-        }
-        for d in &mut f.decreases {
-            self.visit_expr(d);
-        }
-        self.visit_block(&mut f.body);
-    }
-
-    fn visit_item(&mut self, item: &mut Item) {
-        match item {
-            Item::Import { .. } => {}
-            Item::Macro(m) => {
-                self.visit_attrs(&mut m.attrs);
-                self.visit_expr(&mut m.body);
-            }
-            Item::AttrDecl(a) => {
-                self.visit_attrs(&mut a.attrs);
-                self.visit_params(&mut a.params);
-            }
-            Item::ComptimeBlock(b) => self.visit_block(b),
-            Item::MacroCall { args, .. } => {
-                for a in args {
-                    self.visit_expr(a);
-                }
-            }
-            Item::TypeAlias(t) => {
-                self.visit_attrs(&mut t.attrs);
-                self.visit_type_expr(&mut t.base);
-                for (_, w) in &mut t.type_param_where {
-                    self.visit_expr(w);
-                }
-                if let Some(pred) = &mut t.predicate {
-                    self.visit_expr(pred);
-                }
-            }
-            Item::Record(r) => {
-                self.visit_attrs(&mut r.attrs);
-                for (_, w) in &mut r.type_param_where {
-                    self.visit_expr(w);
-                }
-                self.visit_fields(&mut r.fields);
-                for w in &mut r.where_clauses {
-                    self.visit_expr(w);
-                }
-            }
-            Item::Enum(e) => {
-                self.visit_attrs(&mut e.attrs);
-                for (_, w) in &mut e.type_param_where {
-                    self.visit_expr(w);
-                }
-                for v in &mut e.variants {
-                    self.visit_fields(&mut v.fields);
-                    if let Some(pred) = &mut v.predicate {
-                        self.visit_expr(pred);
-                    }
-                }
-            }
-            Item::Interface(i) => {
-                self.visit_attrs(&mut i.attrs);
-                for (_, w) in &mut i.type_param_where {
-                    self.visit_expr(w);
-                }
-                for m in &mut i.methods {
-                    self.visit_attrs(&mut m.attrs);
-                    for (_, w) in &mut m.type_param_where {
-                        self.visit_expr(w);
-                    }
-                    self.visit_params(&mut m.params);
-                    for r in &mut m.requires {
-                        self.visit_expr(r);
-                    }
-                    for e in &mut m.ensures {
-                        self.visit_expr(e);
-                    }
-                    if let Some(b) = &mut m.default_body {
-                        self.visit_block(b);
-                    }
-                }
-            }
-            Item::Impl(imp) => {
-                self.visit_attrs(&mut imp.attrs);
-                for (_, w) in &mut imp.type_param_where {
-                    self.visit_expr(w);
-                }
-                for m in &mut imp.methods {
-                    self.visit_fn(m);
-                }
-            }
-            Item::Fn(f) => self.visit_fn(f),
-            Item::ExternFn(ef) => {
-                self.visit_attrs(&mut ef.attrs);
-                self.visit_params(&mut ef.params);
-            }
-            Item::Bitfield(bf) => {
-                self.visit_attrs(&mut bf.attrs);
-                for f in &mut bf.fields {
-                    if let Some(pred) = &mut f.predicate {
-                        self.visit_expr(pred);
-                    }
-                    if let Some(def) = &mut f.default {
-                        self.visit_expr(def);
-                    }
-                }
-            }
-            Item::Union(u) => {
-                self.visit_attrs(&mut u.attrs);
-                self.visit_fields(&mut u.fields);
-            }
-            Item::Const(c) => {
-                self.visit_attrs(&mut c.attrs);
-                self.visit_expr(&mut c.value);
-            }
-        }
-    }
-
-    fn visit_block(&mut self, blk: &mut Block) {
-        for s in &mut blk.stmts {
-            self.visit_stmt(s);
-        }
-        if let Some(tail) = &mut blk.tail {
-            self.visit_expr(tail);
-        }
-    }
-
-    fn visit_stmt(&mut self, stmt: &mut Stmt) {
-        match stmt {
-            Stmt::Let { ty, value, .. } => {
-                if let Some(t) = ty {
-                    self.visit_type_expr(t);
-                }
-                self.visit_expr(value);
-            }
-            Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => self.visit_expr(value),
-            Stmt::Assign {
-                id,
-                target,
-                value,
-                span,
-                ..
-            } => {
-                *id = self.alloc(*id, *span);
-                self.visit_expr(target);
-                self.visit_expr(value);
-            }
-            Stmt::Return { value, .. } => {
-                if let Some(v) = value {
-                    self.visit_expr(v);
-                }
-            }
-            Stmt::Assert { cond, proof, .. } => {
-                self.visit_expr(cond);
-                if let Some(p) = proof {
-                    self.visit_block(p);
-                }
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => self.visit_block(body),
-            Stmt::While {
-                cond,
-                invariants,
-                decreases,
-                body,
-                ..
-            } => {
-                self.visit_expr(cond);
-                for inv in invariants {
-                    self.visit_expr(inv);
-                }
-                if let Some(dec) = decreases {
-                    self.visit_expr(dec);
-                }
-                self.visit_block(body);
-            }
-            Stmt::For {
-                iter,
-                step,
-                invariants,
-                decreases,
-                body,
-                ..
-            } => {
-                self.visit_expr(iter);
-                if let Some(st) = step {
-                    self.visit_expr(st);
-                }
-                for inv in invariants {
-                    self.visit_expr(inv);
-                }
-                if let Some(dec) = decreases {
-                    self.visit_expr(dec);
-                }
-                self.visit_block(body);
-            }
-            Stmt::Break { value, .. } => {
-                if let Some(v) = value {
-                    self.visit_expr(v);
-                }
-            }
-            Stmt::Continue { .. } => {}
-            Stmt::Expr { expr, .. } => self.visit_expr(expr),
-        }
-    }
-
-    fn visit_expr(&mut self, expr: &mut Expr) {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
         expr.id = self.alloc(expr.id, expr.span);
-        match &mut expr.kind {
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
-            | ExprKind::CStr(_)
-            | ExprKind::ByteStr(_)
-            | ExprKind::Ident(_)
-            | ExprKind::UnitValue { .. } => {}
-            ExprKind::Binary { left, right, .. } => {
-                self.visit_expr(left);
-                self.visit_expr(right);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::GenericInst { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::ArrayRepeat { value: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Await(inner)
-            | ExprKind::Old(inner)
-            | ExprKind::MatchPred { scrutinee: inner, .. } => self.visit_expr(inner),
-            ExprKind::Call { callee, args } => {
-                self.visit_expr(callee);
-                for a in args {
-                    self.visit_expr(&mut a.value);
-                }
-            }
-            ExprKind::Index { target, index } => {
-                self.visit_expr(target);
-                self.visit_expr(index);
-            }
-            ExprKind::Range { start, end } => {
-                self.visit_expr(start);
-                self.visit_expr(end);
-            }
-            ExprKind::Lambda { body, .. } => self.visit_expr(body),
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, v) in fields {
-                    self.visit_expr(v);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                self.visit_expr(base);
-                for (_, v) in fields {
-                    self.visit_expr(v);
-                }
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                for e in es {
-                    self.visit_expr(e);
-                }
-            }
-            ExprKind::Unsafe(b)
-            | ExprKind::Wrapping(b)
-            | ExprKind::Comptime(b)
-            | ExprKind::QuoteExpr(b)
-            | ExprKind::Block(b) => self.visit_block(b),
-            ExprKind::ComptimeIf {
-                cond,
-                then_block,
-                else_branch,
-            }
-            | ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.visit_expr(cond);
-                self.visit_block(then_block);
-                if let Some(eb) = else_branch {
-                    self.visit_expr(eb);
-                }
-            }
-            ExprKind::ComptimeFor { iter, body, .. } => {
-                self.visit_expr(iter);
-                self.visit_block(body);
-            }
-            ExprKind::MacroCall { args, .. } => {
-                for a in args {
-                    self.visit_expr(a);
-                }
-            }
-            ExprKind::QuoteItems(items) => {
-                for it in items {
-                    self.visit_item(it);
-                }
-            }
-            ExprKind::QuoteMatchArms(arms) => {
-                for arm in arms {
-                    if let Some(g) = &mut arm.guard {
-                        self.visit_expr(g);
-                    }
-                    self.visit_expr(&mut arm.body);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.visit_expr(scrutinee);
-                for arm in arms {
-                    if let Some(g) = &mut arm.guard {
-                        self.visit_expr(g);
-                    }
-                    self.visit_expr(&mut arm.body);
-                }
-            }
-            ExprKind::Quantifier {
-                triggers,
-                lo,
-                hi,
-                body,
-                ..
-            } => {
-                for t in triggers {
-                    self.visit_expr(t);
-                }
-                self.visit_expr(lo);
-                self.visit_expr(hi);
-                self.visit_expr(body);
-            }
-        }
+        walk_expr_mut(self, expr);
     }
 }
 
@@ -693,10 +299,10 @@ pub fn assign_node_ids(program: &mut Program) {
     let old_prov = std::mem::take(&mut program.node_provenance);
     let mut assigner = NodeIdAssigner::new(old_prov);
     for item in &mut program.items {
-        assigner.visit_item(item);
+        assigner.visit_item_mut(item);
     }
     for item in &mut program.comptime_items {
-        assigner.visit_item(item);
+        assigner.visit_item_mut(item);
     }
     program.node_provenance = assigner.new_prov;
 }
@@ -726,10 +332,10 @@ pub fn assign_missing_node_ids(program: &mut Program) {
         active_desugar_origin: None,
     };
     for item in &mut program.items {
-        assigner.visit_item(item);
+        assigner.visit_item_mut(item);
     }
     for item in &mut program.comptime_items {
-        assigner.visit_item(item);
+        assigner.visit_item_mut(item);
     }
     program.node_provenance = assigner.new_prov;
 }
@@ -739,7 +345,7 @@ pub fn assign_missing_node_ids(program: &mut Program) {
 /// function loaded as part of a larger multi-file `Program`.
 pub fn normalize_fn_node_ids(f: &mut FnDecl) {
     let mut assigner = NodeIdAssigner::new(BTreeMap::new());
-    assigner.visit_fn(f);
+    assigner.visit_fn_mut(f);
 }
 
 /// Tags every `Expr` and `Stmt::Assign` inside an expanded `Expr` with fresh provenance markers
@@ -779,7 +385,7 @@ pub fn mark_desugared_expr_provenance(
         active_expansion_parent: parent,
         active_desugar_origin: origin,
     };
-    assigner.visit_expr(expr);
+    assigner.visit_expr_mut(expr);
     *next_temp_id = assigner.next;
     prov_out.extend(assigner.new_prov);
 }
@@ -803,7 +409,7 @@ pub fn mark_expanded_items_provenance(
         active_desugar_origin: Some(DesugarOrigin::MacroExpansion),
     };
     for it in items {
-        assigner.visit_item(it);
+        assigner.visit_item_mut(it);
     }
     *next_temp_id = assigner.next;
     prov_out.extend(assigner.new_prov);
@@ -813,414 +419,17 @@ struct NodeIdCollector {
     ids: Vec<(NodeId, Span)>,
 }
 
-impl NodeIdCollector {
-    fn visit_attrs(&mut self, attrs: &[Attr]) {
-        for a in attrs {
-            for arg in &a.args {
-                self.visit_expr(&arg.value);
-            }
+impl<'ast> AstVisitor<'ast> for NodeIdCollector {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if let Stmt::Assign { id, span, .. } = stmt {
+            self.ids.push((*id, *span));
         }
+        walk_stmt(self, stmt);
     }
 
-    fn visit_type_expr(&mut self, ty: &TypeExpr) {
-        match ty {
-            TypeExpr::Named { args, .. } | TypeExpr::Dyn { args, .. } => {
-                for a in args {
-                    self.visit_type_expr(a);
-                }
-            }
-            TypeExpr::Tuple(ts, _) => {
-                for t in ts {
-                    self.visit_type_expr(t);
-                }
-            }
-            TypeExpr::Array { elem, .. } => self.visit_type_expr(elem),
-            TypeExpr::Fn { params, ret, contract, .. } => {
-                for p in params {
-                    self.visit_type_expr(p);
-                }
-                if let Some(r) = ret {
-                    self.visit_type_expr(r);
-                }
-                if let Some(c) = contract {
-                    for req in &c.requires {
-                        self.visit_expr(req);
-                    }
-                    for ens in &c.ensures {
-                        self.visit_expr(ens);
-                    }
-                }
-            }
-        }
-    }
-
-    fn visit_params(&mut self, params: &[ParamDecl]) {
-        for p in params {
-            self.visit_type_expr(&p.ty);
-            if let Some(pred) = &p.predicate {
-                self.visit_expr(pred);
-            }
-            if let Some(def) = &p.default {
-                self.visit_expr(def);
-            }
-        }
-    }
-
-    fn visit_fields(&mut self, fields: &[FieldDecl]) {
-        for f in fields {
-            self.visit_attrs(&f.attrs);
-            self.visit_type_expr(&f.ty);
-            if let Some(pred) = &f.predicate {
-                self.visit_expr(pred);
-            }
-            if let Some(def) = &f.default {
-                self.visit_expr(def);
-            }
-        }
-    }
-
-    fn visit_fn(&mut self, f: &FnDecl) {
-        self.visit_attrs(&f.attrs);
-        for (_, w) in &f.type_param_where {
-            self.visit_expr(w);
-        }
-        self.visit_params(&f.params);
-        if let Some(rt) = &f.ret_ty {
-            self.visit_type_expr(rt);
-        }
-        for r in &f.requires {
-            self.visit_expr(r);
-        }
-        for e in &f.ensures {
-            self.visit_expr(e);
-        }
-        for d in &f.decreases {
-            self.visit_expr(d);
-        }
-        self.visit_block(&f.body);
-    }
-
-    fn visit_item(&mut self, item: &Item) {
-        match item {
-            Item::Import { .. } => {}
-            Item::Macro(m) => {
-                self.visit_attrs(&m.attrs);
-                self.visit_expr(&m.body);
-            }
-            Item::AttrDecl(a) => {
-                self.visit_attrs(&a.attrs);
-                self.visit_params(&a.params);
-            }
-            Item::ComptimeBlock(b) => self.visit_block(b),
-            Item::MacroCall { args, .. } => {
-                for a in args {
-                    self.visit_expr(a);
-                }
-            }
-            Item::TypeAlias(t) => {
-                self.visit_attrs(&t.attrs);
-                self.visit_type_expr(&t.base);
-                for (_, w) in &t.type_param_where {
-                    self.visit_expr(w);
-                }
-                if let Some(pred) = &t.predicate {
-                    self.visit_expr(pred);
-                }
-            }
-            Item::Record(r) => {
-                self.visit_attrs(&r.attrs);
-                for (_, w) in &r.type_param_where {
-                    self.visit_expr(w);
-                }
-                self.visit_fields(&r.fields);
-                for w in &r.where_clauses {
-                    self.visit_expr(w);
-                }
-            }
-            Item::Enum(e) => {
-                self.visit_attrs(&e.attrs);
-                for (_, w) in &e.type_param_where {
-                    self.visit_expr(w);
-                }
-                for v in &e.variants {
-                    self.visit_fields(&v.fields);
-                    if let Some(pred) = &v.predicate {
-                        self.visit_expr(pred);
-                    }
-                }
-            }
-            Item::Interface(i) => {
-                self.visit_attrs(&i.attrs);
-                for (_, w) in &i.type_param_where {
-                    self.visit_expr(w);
-                }
-                for m in &i.methods {
-                    self.visit_attrs(&m.attrs);
-                    for (_, w) in &m.type_param_where {
-                        self.visit_expr(w);
-                    }
-                    self.visit_params(&m.params);
-                    for r in &m.requires {
-                        self.visit_expr(r);
-                    }
-                    for e in &m.ensures {
-                        self.visit_expr(e);
-                    }
-                    if let Some(b) = &m.default_body {
-                        self.visit_block(b);
-                    }
-                }
-            }
-            Item::Impl(imp) => {
-                self.visit_attrs(&imp.attrs);
-                for (_, w) in &imp.type_param_where {
-                    self.visit_expr(w);
-                }
-                for m in &imp.methods {
-                    self.visit_fn(m);
-                }
-            }
-            Item::Fn(f) => self.visit_fn(f),
-            Item::ExternFn(ef) => {
-                self.visit_attrs(&ef.attrs);
-                self.visit_params(&ef.params);
-            }
-            Item::Bitfield(bf) => {
-                self.visit_attrs(&bf.attrs);
-                for f in &bf.fields {
-                    if let Some(pred) = &f.predicate {
-                        self.visit_expr(pred);
-                    }
-                    if let Some(def) = &f.default {
-                        self.visit_expr(def);
-                    }
-                }
-            }
-            Item::Union(u) => {
-                self.visit_attrs(&u.attrs);
-                self.visit_fields(&u.fields);
-            }
-            Item::Const(c) => {
-                self.visit_attrs(&c.attrs);
-                self.visit_expr(&c.value);
-            }
-        }
-    }
-
-    fn visit_block(&mut self, blk: &Block) {
-        for s in &blk.stmts {
-            self.visit_stmt(s);
-        }
-        if let Some(tail) = &blk.tail {
-            self.visit_expr(tail);
-        }
-    }
-
-    fn visit_stmt(&mut self, stmt: &Stmt) {
-        match stmt {
-            Stmt::Let { ty, value, .. } => {
-                if let Some(t) = ty {
-                    self.visit_type_expr(t);
-                }
-                self.visit_expr(value);
-            }
-            Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => self.visit_expr(value),
-            Stmt::Assign {
-                id,
-                target,
-                value,
-                span,
-                ..
-            } => {
-                self.ids.push((*id, *span));
-                self.visit_expr(target);
-                self.visit_expr(value);
-            }
-            Stmt::Return { value, .. } => {
-                if let Some(v) = value {
-                    self.visit_expr(v);
-                }
-            }
-            Stmt::Assert { cond, proof, .. } => {
-                self.visit_expr(cond);
-                if let Some(p) = proof {
-                    self.visit_block(p);
-                }
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => self.visit_block(body),
-            Stmt::While {
-                cond,
-                invariants,
-                decreases,
-                body,
-                ..
-            } => {
-                self.visit_expr(cond);
-                for inv in invariants {
-                    self.visit_expr(inv);
-                }
-                if let Some(dec) = decreases {
-                    self.visit_expr(dec);
-                }
-                self.visit_block(body);
-            }
-            Stmt::For {
-                iter,
-                step,
-                invariants,
-                decreases,
-                body,
-                ..
-            } => {
-                self.visit_expr(iter);
-                if let Some(st) = step {
-                    self.visit_expr(st);
-                }
-                for inv in invariants {
-                    self.visit_expr(inv);
-                }
-                if let Some(dec) = decreases {
-                    self.visit_expr(dec);
-                }
-                self.visit_block(body);
-            }
-            Stmt::Break { value, .. } => {
-                if let Some(v) = value {
-                    self.visit_expr(v);
-                }
-            }
-            Stmt::Continue { .. } => {}
-            Stmt::Expr { expr, .. } => self.visit_expr(expr),
-        }
-    }
-
-    fn visit_expr(&mut self, expr: &Expr) {
+    fn visit_expr(&mut self, expr: &'ast Expr) {
         self.ids.push((expr.id, expr.span));
-        match &expr.kind {
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
-            | ExprKind::CStr(_)
-            | ExprKind::ByteStr(_)
-            | ExprKind::Ident(_)
-            | ExprKind::UnitValue { .. } => {}
-            ExprKind::Binary { left, right, .. } => {
-                self.visit_expr(left);
-                self.visit_expr(right);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::GenericInst { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::ArrayRepeat { value: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Await(inner)
-            | ExprKind::Old(inner)
-            | ExprKind::MatchPred { scrutinee: inner, .. } => self.visit_expr(inner),
-            ExprKind::Call { callee, args } => {
-                self.visit_expr(callee);
-                for a in args {
-                    self.visit_expr(&a.value);
-                }
-            }
-            ExprKind::Index { target, index } => {
-                self.visit_expr(target);
-                self.visit_expr(index);
-            }
-            ExprKind::Range { start, end } => {
-                self.visit_expr(start);
-                self.visit_expr(end);
-            }
-            ExprKind::Lambda { body, .. } => self.visit_expr(body),
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, v) in fields {
-                    self.visit_expr(v);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                self.visit_expr(base);
-                for (_, v) in fields {
-                    self.visit_expr(v);
-                }
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                for e in es {
-                    self.visit_expr(e);
-                }
-            }
-            ExprKind::Unsafe(b)
-            | ExprKind::Wrapping(b)
-            | ExprKind::Comptime(b)
-            | ExprKind::QuoteExpr(b)
-            | ExprKind::Block(b) => self.visit_block(b),
-            ExprKind::ComptimeIf {
-                cond,
-                then_block,
-                else_branch,
-            }
-            | ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.visit_expr(cond);
-                self.visit_block(then_block);
-                if let Some(eb) = else_branch {
-                    self.visit_expr(eb);
-                }
-            }
-            ExprKind::ComptimeFor { iter, body, .. } => {
-                self.visit_expr(iter);
-                self.visit_block(body);
-            }
-            ExprKind::MacroCall { args, .. } => {
-                for a in args {
-                    self.visit_expr(a);
-                }
-            }
-            ExprKind::QuoteItems(items) => {
-                for it in items {
-                    self.visit_item(it);
-                }
-            }
-            ExprKind::QuoteMatchArms(arms) => {
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        self.visit_expr(g);
-                    }
-                    self.visit_expr(&arm.body);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.visit_expr(scrutinee);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        self.visit_expr(g);
-                    }
-                    self.visit_expr(&arm.body);
-                }
-            }
-            ExprKind::Quantifier {
-                triggers,
-                lo,
-                hi,
-                body,
-                ..
-            } => {
-                for t in triggers {
-                    self.visit_expr(t);
-                }
-                self.visit_expr(lo);
-                self.visit_expr(hi);
-                self.visit_expr(body);
-            }
-        }
+        walk_expr(self, expr);
     }
 }
 
@@ -1235,9 +444,7 @@ pub fn collect_item_node_ids(item: &Item) -> Vec<NodeId> {
 /// Collects a `NodeId -> Span` lookup table across `program` for diagnostics, CLI summaries, and LSP.
 pub fn collect_program_node_spans(program: &Program) -> BTreeMap<NodeId, Span> {
     let mut c = NodeIdCollector { ids: Vec::new() };
-    for item in &program.items {
-        c.visit_item(item);
-    }
+    c.visit_program(program);
     let mut out = BTreeMap::new();
     for (id, span) in c.ids {
         if id.is_valid() {

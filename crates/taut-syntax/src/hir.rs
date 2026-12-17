@@ -313,8 +313,8 @@ pub fn expr_references_ghost_field(
         self_record: Option<&'a str>,
         found: bool,
     }
-    impl AstVisitor for GhostFieldFinder<'_> {
-        fn visit_expr(&mut self, expr: &Expr) {
+    impl<'ast> AstVisitor<'ast> for GhostFieldFinder<'_> {
+        fn visit_expr(&mut self, expr: &'ast Expr) {
             if self.found {
                 return;
             }

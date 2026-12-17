@@ -1,7 +1,7 @@
 //! Thin Pure-Taut GPU Compiler Bridge (`D-75` Stage 1 Wave 1D).
 //!
 //! Replaces the retired `crates/taut-gpu` Rust crate by serializing pure AST + analysis data
-//! via `taut_syntax::gpu_bundle_json` and invoking the cached Pure-Taut native compiler
+//! via `crate::gpu_bundle_json` and invoking the cached Pure-Taut native compiler
 //! (`packages/taut-gpu/graph/main.taut`, built on demand into `cache_root()/pure_tools/`).
 //! Contains ZERO Rust shader emission and ZERO `taut-verify` dependency.
 
@@ -381,7 +381,7 @@ pub fn emit_gpu_artifact(
 ) -> Result<String, String> {
     validate_graph_export_precision(analysis)?;
     let is_wgsl = matches!(emit_kind, "wgsl" | "webgpu" | "mjs");
-    let bundle_json = taut_syntax::gpu_bundle_json::export_gpu_bundle_json(
+    let bundle_json = crate::gpu_bundle_json::export_gpu_bundle_json(
         program, analysis, mod_name, is_wgsl,
     );
     let tmp_dir = make_unique_temp_dir("taut_gpu_emit")?;
@@ -419,14 +419,14 @@ pub fn inline_embedded_gpu_shaders_with_analysis(
 
     let run = (|| -> Result<(), String> {
         if need_non_wgsl {
-            let j = taut_syntax::gpu_bundle_json::export_gpu_bundle_json(
+            let j = crate::gpu_bundle_json::export_gpu_bundle_json(
                 prog, analysis, "taut_gpu", false,
             );
             fs::write(&non_wgsl_path, j)
                 .map_err(|e| format!("failed to write `{}`: {e}", non_wgsl_path.display()))?;
         }
         if needs.basic[1] {
-            let j = taut_syntax::gpu_bundle_json::export_gpu_bundle_json(
+            let j = crate::gpu_bundle_json::export_gpu_bundle_json(
                 prog, analysis, "taut_gpu", true,
             );
             fs::write(&wgsl_path, j)
