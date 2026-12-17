@@ -481,3 +481,18 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
    - `T.type`/`x.type` unifies layout reflection (`size`, `align`, `name`, `offset_of(field)`) and `comptime` `TypeInfo` with zero RTTI, rejecting impure call operands (`E0610`, resolving exact receiver method overloads fail-closed) to prevent the C `sizeof(f())` footgun while preserving `@linear` variables unmoved.
    - `impl XTrait for Type {}` performs two-pass inherent/trait collection in both `taut-verify` and `taut-lower`, enforcing full signature, effect, `D-61` Liskov contract, and `@verify.requires_gate` Liskov checks (`E0501`/`E0502`/`E0503`/`E0504`) and binding `VerifiedHir.trait_impl_method_targets` directly to inherent symbols with zero duplicate symbol emission.
    - Legacy `await expr` (`W0453`) and infix `x as T` / `x as? T` (`W0454`) remain temporarily supported with suppressible transitional warnings plus reusable `scripts/migrate_chained_syntax.py` to support smooth multi-repo migration.
+
+---
+
+## 2026-12-17 · `D-78` Bootstrap Syntax & Compiler Freeze Baseline (Post-Consolidation Wave `#350`–`#357`)
+
+### Context & Verification Snapshot (`eb432586`)
+1. **Why Freeze Now**:
+   - Consolidation Wave `#350`–`#357` completed architecture right-sizing across Stage-0 Rust crates (`394,539` strict production LOC, net `-16.7k` LOC vs `a5d95186`), unified AST visitors (`AstVisitor<'ast>`/`AstMutVisitor`), MIR Perceus RC/type analysis, `TypeDomainResolver`, C-ABI layout, and closed soundness gaps (`DEF-197`, `DEF-198`, `DEF-200`).
+   - Empirical corpus analysis (`1,033` files / `19,220` functions across 9 ecosystem repos) confirmed the 35-keyword surface is clean and ergonomic; Pure-Taut `packages/taut-compiler/syntax/` and all 13 Wasm32 Playground presets now match Stage-0 1:1 (including `?? return` and hard `E0452`–`E0454` rejection).
+   - Freezing the grammar before Phase 3A/3C/3D allows Pure-Taut self-hosting and ecosystem compilers to iterate without grammar churn.
+2. **Verified Baseline Metrics (`eb432586`, Darwin-arm64)**:
+   - `taut api check`: `2,176 / 2,176` symbols PASS; `taut fmt --check std packages`: PASS.
+   - `examples/bootstrap/stage3/verify_fixed_point.sh`: bit-exact `.ll` (`628f79e0...`) and `.o` (`d00bb63d...`) Stage-3 == Stage-4 fixed point PASS.
+   - `scripts/bench_formal_phase3.py --quick`: `fib` warm `6.93ms` / edit `9.23ms`; `keel` RV64 `kernel/boot.taut` warm `1,792ms` (`285/285` hits) / 1-line edit `2,663ms` (`214` hit / `71` miss), `1,462` traps eliminated / `6` residual (`0.8 / KLOC`); inline `@verify.lean` warm `1,752ms`.
+
