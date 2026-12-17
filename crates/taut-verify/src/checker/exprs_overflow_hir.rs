@@ -1,16 +1,10 @@
 use super::*;
 
 pub(super) fn scalar_int_bounds_and_bits(sk: Option<ScalarKind>) -> (i128, i128, i128, bool) {
-    match sk {
-        Some(ScalarKind::I8) => (i8::MIN as i128, i8::MAX as i128, 8, false),
-        Some(ScalarKind::I16) => (i16::MIN as i128, i16::MAX as i128, 16, false),
-        Some(ScalarKind::I32) => (i32::MIN as i128, i32::MAX as i128, 32, false),
-        Some(ScalarKind::U8) => (0, u8::MAX as i128, 8, true),
-        Some(ScalarKind::U16) => (0, u16::MAX as i128, 16, true),
-        Some(ScalarKind::U32) => (0, u32::MAX as i128, 32, true),
-        Some(ScalarKind::U64) => (0, u64::MAX as i128, 64, true),
-        _ => (i64::MIN as i128, i64::MAX as i128, 64, false),
-    }
+    let dom = sk
+        .and_then(taut_prove::IntRangeDomain::from_scalar_kind)
+        .unwrap_or(taut_prove::IntRangeDomain::I64);
+    (dom.min, dom.max, dom.bits as i128, !dom.signed)
 }
 
 fn binop_sym(op: BinOp) -> &'static str {

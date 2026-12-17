@@ -63,12 +63,20 @@ pub(crate) fn merge_formal_reports(
                 safety.entry(cat.clone()).or_default().add_assign(c);
             }
             fn_sum.total_functions += 1;
+            if f.has_domain_theorem_pin {
+                fn_sum.domain_theorem_pinned += 1;
+            }
             match f.spec_class {
                 taut_verify::FunctionalSpecClass::FunctionalSpecProved => {
                     fn_sum.functional_spec_proved += 1;
+                    fn_sum.postcondition_proved += 1;
+                }
+                taut_verify::FunctionalSpecClass::PreconditionOnly => {
+                    fn_sum.precondition_only += 1;
                 }
                 taut_verify::FunctionalSpecClass::SafetyOnlyProved => {
                     fn_sum.safety_only_proved += 1;
+                    fn_sum.safety_only += 1;
                 }
                 taut_verify::FunctionalSpecClass::Unverified => {
                     fn_sum.unverified += 1;

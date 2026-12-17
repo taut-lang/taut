@@ -637,6 +637,7 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
     ens: &Expr,
     fname: &str,
     refined_aliases: &RefinedAliasMap,
+    domain_resolver: &super::TypeDomainResolver,
     pure_callees: &BTreeMap<String, PureCalleeInfo<'_>>,
     render_ctx: &super::LeanRenderCtx<'_>,
 ) -> Option<String> {
@@ -671,6 +672,7 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
 
     fn collect_verified_calls(
         expr: &Expr,
+        domain_resolver: &super::TypeDomainResolver,
         pure_callees: &BTreeMap<String, PureCalleeInfo<'_>>,
         render_ctx: &super::LeanRenderCtx<'_>,
         have_lines: &mut Vec<String>,
@@ -682,6 +684,7 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
             ExprKind::Cast { expr: inner, .. } | ExprKind::Unary { expr: inner, .. } => {
                 collect_verified_calls(
                     inner,
+                    domain_resolver,
                     pure_callees,
                     render_ctx,
                     have_lines,
@@ -705,6 +708,7 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
                         | BinOp::Or
                 ) && collect_verified_calls(
                     left,
+                    domain_resolver,
                     pure_callees,
                     render_ctx,
                     have_lines,
@@ -712,6 +716,7 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
                     seen_haves,
                 ) && collect_verified_calls(
                     right,
+                    domain_resolver,
                     pure_callees,
                     render_ctx,
                     have_lines,
@@ -726,6 +731,7 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
             } => {
                 collect_verified_calls(
                     cond,
+                    domain_resolver,
                     pure_callees,
                     render_ctx,
                     have_lines,
@@ -735,6 +741,7 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
                     then_block.stmts.is_empty()
                         && collect_verified_calls(
                             t,
+                            domain_resolver,
                             pure_callees,
                             render_ctx,
                             have_lines,
@@ -744,6 +751,7 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
                 }) && else_branch.as_deref().is_some_and(|e| {
                     collect_verified_calls(
                         e,
+                        domain_resolver,
                         pure_callees,
                         render_ctx,
                         have_lines,
@@ -762,13 +770,19 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
                 if ci.verified_ensures.is_empty()
                     || ci.fn_decl.params.len() != args.len()
                     || !ci.fn_decl.requires.is_empty()
-                    || ci.fn_decl.params.iter().any(|p| p.predicate.is_some())
+                    || ci.fn_decl.params.iter().any(|p| {
+                        p.predicate.is_some() || {
+                            let d = domain_resolver.resolve(&p.ty);
+                            d.has_alias_refinements() || d.has_lean_elem_constraints()
+                        }
+                    })
                 {
                     return false;
                 }
                 for a in args {
                     if !collect_verified_calls(
                         &a.value,
+                        domain_resolver,
                         pure_callees,
                         render_ctx,
                         have_lines,
@@ -808,6 +822,7 @@ pub(super) fn try_synth_callee_ensures_lemma_reuse(
 
     if !collect_verified_calls(
         &body_expr,
+        domain_resolver,
         pure_callees,
         render_ctx,
         &mut have_lines,

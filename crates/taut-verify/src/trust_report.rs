@@ -14,6 +14,7 @@ use crate::formal_coverage::{FormalCoverageOptions, build_formal_coverage_report
 use crate::trap_report::collect_residual_traps;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+use taut_prove::{ObligationClassCounts, ObligationKind};
 use taut_syntax::{Attr, Span, ast::*};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,7 +42,26 @@ pub struct TrustConeRawInput {
     pub l0_fast_count: usize,
     pub l1_smt_count: usize,
     pub kernel_rechecked: usize,
+    /// Legacy compatibility count equal to `domain_theorem_pinned_fns` (no longer conflated with `lean4_certified_contracts`).
     pub lean4_pinned_count: usize,
+    /// Actual local `ensures` obligations discharged via Lean 4 kernel receipts during `taut check`.
+    #[serde(default)]
+    pub lean4_certified_contracts: usize,
+    /// Honest coverage: functions checked for runtime safety only (0 `ensures`, 0 `requires`).
+    #[serde(default)]
+    pub safety_only_fns: usize,
+    /// Honest coverage: functions with `requires` / type constraints only (0 `ensures`).
+    #[serde(default)]
+    pub precondition_only_fns: usize,
+    /// Honest coverage: functions with >= 1 `ensures` (or record `where` preservation) proved.
+    #[serde(default)]
+    pub postcondition_proved_fns: usize,
+    /// Orthogonal count: functions anchored to independent Lean domain theorem(s) via `@verify.pin` / `@verify.lean`.
+    #[serde(default)]
+    pub domain_theorem_pinned_fns: usize,
+    /// Canonical 5-class obligation taxonomy counts (`Safety`, `FunctionalContract`, `StateTransition`, `DomainTheorem`, `TranslationValidation`).
+    #[serde(default)]
+    pub obligation_classes: ObligationClassCounts,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -49,6 +69,8 @@ pub struct TrustReportOptions {
     pub target: String,
     pub include_std: bool,
     pub include_tests: bool,
+    /// Optional MIR <-> LLVM/Kova `--validate-lowering` obligation count to include in `obligation_classes`.
+    pub translation_validation_count: usize,
 }
 
 fn is_std_file(prog: &Program, file_id: u32) -> bool {
@@ -222,6 +244,66 @@ fn count_target_loc(prog: &Program, opts: &TrustReportOptions) -> usize {
     }
 }
 
+/// Computes the canonical 5-class `ObligationClassCounts` (`Safety`, `FunctionalContract`,
+/// `StateTransition`, `DomainTheorem`, `TranslationValidation`) shared by `TrustReport` and
+/// `VerificationReceipt` without double-counting trap-elimination `ProofSet`s vs `ProofRecord`s.
+pub fn compute_obligation_classes(
+    prog: &Program,
+    report: &CheckReport,
+    include_std: bool,
+    include_tests: bool,
+    model_check_safety: usize,
+    domain_theorem_pinned: usize,
+    translation_validation_count: usize,
+) -> ObligationClassCounts {
+    let opts = TrustReportOptions {
+        target: String::new(),
+        include_std,
+        include_tests,
+        translation_validation_count,
+    };
+    let traps = collect_residual_traps(prog, report, include_std);
+    let mut counts = ObligationClassCounts::default();
+    let mut bounds_recs = 0usize;
+    let mut overflow_recs = 0usize;
+    let mut div0_recs = 0usize;
+    let mut cast_recs = 0usize;
+    let mut other_safety_recs = 0usize;
+
+    for p in &report.proofs {
+        if !is_in_scope(prog, p.span.file_id, &opts) {
+            continue;
+        }
+        let kind = ObligationKind::classify_proof(&p.obligation, p.tier);
+        if kind == ObligationKind::Safety {
+            let lower = p.obligation.to_ascii_lowercase();
+            if lower.contains("in bounds") || lower.contains("array index") || lower.contains("slice") {
+                bounds_recs += 1;
+            } else if lower.contains("overflow") || lower.contains("shift count") {
+                overflow_recs += 1;
+            } else if lower.contains("denominator != 0") || lower.contains("nonzero") {
+                div0_recs += 1;
+            } else if lower.contains("fits in") || lower.contains("cast") {
+                cast_recs += 1;
+            } else {
+                other_safety_recs += 1;
+            }
+        } else {
+            counts.increment(kind);
+        }
+    }
+
+    counts.safety = bounds_recs.max(traps.summary.bounds_eliminated)
+        + overflow_recs.max(traps.summary.overflow_eliminated)
+        + div0_recs.max(traps.summary.div_zero_eliminated)
+        + cast_recs.max(traps.summary.cast_eliminated)
+        + other_safety_recs;
+    counts.state_transition += model_check_safety;
+    counts.domain_theorem = counts.domain_theorem.max(domain_theorem_pinned);
+    counts.translation_validation += translation_validation_count;
+    counts
+}
+
 /// Extracts raw 3D Trust-Cone metrics from a verified `Program` and `CheckReport`.
 pub fn extract_trust_cone_raw(
     prog: &Program,
@@ -241,7 +323,6 @@ pub fn extract_trust_cone_raw(
 
     let mut unwrap_residual = 0usize;
     let mut trusted_fns = 0usize;
-    let mut pinned_fns = 0usize;
     let mut inspect_fn = |f: &FnDecl| {
         if !is_in_scope(prog, f.span.file_id, opts) {
             return;
@@ -255,9 +336,6 @@ pub fn extract_trust_cone_raw(
         unwrap_residual += count_unwrap_block(&f.body);
         if fn_has_attr(&f.attrs, "verify.trusted") {
             trusted_fns += 1;
-        }
-        if fn_has_attr(&f.attrs, "verify.pin") || fn_has_attr(&f.attrs, "verify.lean") {
-            pinned_fns += 1;
         }
     };
     for item in &prog.items {
@@ -303,6 +381,19 @@ pub fn extract_trust_cone_raw(
 
     let total_fns = fc.functional_spec_summary.total_functions;
     let unproved_fns = fc.functional_spec_summary.unverified;
+    let safety_only_fns = fc.functional_spec_summary.safety_only;
+    let precondition_only_fns = fc.functional_spec_summary.precondition_only;
+    let postcondition_proved_fns = fc.functional_spec_summary.postcondition_proved;
+    let domain_theorem_pinned_fns = fc.functional_spec_summary.domain_theorem_pinned;
+    let obligation_classes = compute_obligation_classes(
+        prog,
+        report,
+        opts.include_std,
+        opts.include_tests,
+        fc.trust_boundary_summary.model_check_safety,
+        domain_theorem_pinned_fns,
+        opts.translation_validation_count,
+    );
     let unsafe_fns = fc.functions.iter().filter(|f| f.has_unsafe).count();
     let extern_decls = fc.trust_boundary_summary.extern_decls;
     let assumed_sites =
@@ -320,7 +411,9 @@ pub fn extract_trust_cone_raw(
         .count()
         .saturating_sub(trusted_fns);
 
-    let lean4_pinned_count = lean4_certified.max(pinned_fns);
+    // Phase 3.0 honest separation: keep `domain_theorem_pinned_fns` strictly distinct from
+    // `lean4_certified_contracts` (never conflating them via `.max(...)`).
+    let lean4_pinned_count = domain_theorem_pinned_fns;
 
     TrustConeRawInput {
         target: opts.target.clone(),
@@ -347,6 +440,12 @@ pub fn extract_trust_cone_raw(
         l1_smt_count,
         kernel_rechecked,
         lean4_pinned_count,
+        lean4_certified_contracts: lean4_certified,
+        safety_only_fns,
+        precondition_only_fns,
+        postcondition_proved_fns,
+        domain_theorem_pinned_fns,
+        obligation_classes,
     }
 }
 

@@ -434,9 +434,17 @@ pub pure fn risky_add(a Int, b Int) Int {
             target: "inline.taut".into(),
             include_std: false,
             include_tests: false,
+            ..Default::default()
         },
     );
     assert_eq!(raw.total_fns, 2);
+    assert_eq!(raw.postcondition_proved_fns, 1, "clean_inc has ensures");
+    assert_eq!(raw.precondition_only_fns, 0);
+    assert_eq!(raw.safety_only_fns, 1, "risky_add has 0 requires and 0 ensures");
+    assert_eq!(raw.domain_theorem_pinned_fns, 0);
+    assert_eq!(raw.lean4_certified_contracts, 0);
+    assert!(raw.obligation_classes.safety >= 1);
+    assert!(raw.obligation_classes.functional_contract >= 1);
     assert_eq!(raw.overflow_eliminated, 1, "clean_inc `x + 1` eliminated");
     assert_eq!(raw.overflow_residual, 1, "risky_add `a + b` residual");
     assert!(raw.l0_fast_count > 0);
@@ -542,6 +550,15 @@ pub pure fn unguarded_div(a Int, b Int) Int {
     assert!(stdout_tr.contains("D-53 non-conflating"), "stdout={}", stdout_tr);
     let tr_json = std::fs::read_to_string(&json_path).expect("read trust.json");
     assert!(tr_json.contains("taut-trust-report-v1"), "json={}", tr_json);
+    assert!(
+        tr_json.contains("\"function_coverage\"")
+            && tr_json.contains("\"obligation_classes\"")
+            && tr_json.contains("\"precondition_only\"")
+            && tr_json.contains("\"postcondition_proved\"")
+            && tr_json.contains("\"lean4_certified_contracts\""),
+        "expected Phase 3.0 honest coverage + 5-class obligation JSON:\n{}",
+        tr_json
+    );
 
     // 2. `--spec-mutate` (Pure-Taut `packages/taut-kernel/spec_mutate.taut`!)
     let out_sm = Command::new(&taut_bin)

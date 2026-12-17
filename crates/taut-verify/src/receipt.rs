@@ -11,9 +11,12 @@
 //!    the call graph so hidden FFI/unsafe leaves cannot hide inside dependencies.
 
 use crate::checker::{CheckReport, ProofTier};
+use crate::formal_coverage::{FormalCoverageOptions, build_formal_coverage_report};
+use crate::trust_report::compute_obligation_classes;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use taut_prove::ObligationClassCounts;
 use taut_syntax::ast::*;
 
 pub const RECEIPT_SCHEMA_VERSION: u32 = 1;
@@ -99,6 +102,22 @@ pub struct ModuleVerificationBreakdown {
     pub trust_boundaries: Vec<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ReceiptFunctionCoverage {
+    /// Checked for runtime safety only (0 `ensures`, 0 `requires`).
+    pub safety_only: usize,
+    /// Has `requires` / parameter type refinements only (0 `ensures`).
+    pub precondition_only: usize,
+    /// Has >= 1 `ensures` (or record `where` invariant preservation) proved.
+    pub postcondition_proved: usize,
+    /// Anchored to independent Lean domain theorem(s) via `@verify.pin` / `@verify.lean`.
+    pub domain_theorem_pinned: usize,
+    /// Contains unverified trust boundaries (`unsafe`, `extern`, `@verify.assume`) or unknown/refuted obligations.
+    pub unverified: usize,
+    /// Local `ensures` obligations discharged via Lean 4 kernel receipts consumed during `taut check`.
+    pub lean4_certified_contracts: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerificationReceipt {
     pub schema_version: u32,
@@ -110,6 +129,13 @@ pub struct VerificationReceipt {
     pub spec_surface_sha256: String,
     pub assumptions_sha256: String,
     pub proof_summary: ReceiptProofSummary,
+    /// Canonical 5-class obligation counts (`Safety`, `FunctionalContract`, `StateTransition`, `DomainTheorem`, `TranslationValidation`).
+    #[serde(default)]
+    pub obligation_classes: ObligationClassCounts,
+    /// Honest per-function coverage breakdown separating `safety_only`, `precondition_only`,
+    /// `postcondition_proved`, `domain_theorem_pinned`, and `lean4_certified_contracts`.
+    #[serde(default)]
+    pub function_coverage: ReceiptFunctionCoverage,
     #[serde(default)]
     pub module_breakdown: Vec<ModuleVerificationBreakdown>,
     #[serde(default)]
@@ -155,6 +181,8 @@ pub struct ReceiptBuildOptions {
     pub mir_verify_enabled: bool,
     pub include_std: bool,
     pub taint_reasons: Vec<String>,
+    /// Optional count of `--validate-lowering` MIR <-> LLVM/Kova translation-validation proofs.
+    pub translation_validation_count: usize,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1186,6 +1214,34 @@ pub fn build_verification_receipt(
         .collect();
     let trust_boundaries: Vec<String> = global_trust.into_iter().collect();
 
+    let fc = build_formal_coverage_report(
+        program,
+        report,
+        &FormalCoverageOptions {
+            target: opts.target.clone(),
+            include_std: opts.include_std,
+            include_test_files: false,
+        },
+    );
+    let obligation_classes = compute_obligation_classes(
+        program,
+        report,
+        opts.include_std,
+        false,
+        fc.trust_boundary_summary.model_check_safety,
+        fc.functional_spec_summary.domain_theorem_pinned,
+        opts.translation_validation_count,
+    );
+
+    let function_coverage = ReceiptFunctionCoverage {
+        safety_only: fc.functional_spec_summary.safety_only,
+        precondition_only: fc.functional_spec_summary.precondition_only,
+        postcondition_proved: fc.functional_spec_summary.postcondition_proved,
+        domain_theorem_pinned: fc.functional_spec_summary.domain_theorem_pinned,
+        unverified: fc.functional_spec_summary.unverified,
+        lean4_certified_contracts: lean4_certified,
+    };
+
     let mut receipt = VerificationReceipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
         format: RECEIPT_FORMAT.into(),
@@ -1204,6 +1260,8 @@ pub fn build_verification_receipt(
             disk_cache_hit: opts.disk_cache_hit,
             mir_verify_enabled: opts.mir_verify_enabled,
         },
+        obligation_classes,
+        function_coverage,
         module_breakdown,
         function_breakdown,
         trust_boundaries,
@@ -1588,5 +1646,138 @@ pub pure fn refuted_fn(x Int) Int
         let mut tampered = receipt.clone();
         tampered.function_breakdown[0].refuted = 99;
         assert!(verify_receipt_integrity(&tampered).is_err());
+    }
+
+    #[test]
+    fn phase3_0_honest_coverage_and_five_class_obligation_taxonomy() {
+        let src = r#"
+import std.verify
+
+pub pure fn only_requires(x Int) Int
+    requires x >= 0 && x < 100
+{
+    x + 1
+}
+
+pub pure fn with_postcondition(x Int) Int
+    requires x >= 0 && x < 100
+    ensures result == x + 1
+{
+    x + 1
+}
+
+pub pure fn bare_safety(a Int, b Int) Int {
+    a + b
+}
+
+@verify.pin("proofs/lean4/Domain.lean#domain_thm")
+pub pure fn pinned_fn(x Int) Int
+    requires x >= 0 && x < 100
+    ensures result >= 1
+{
+    x + 1
+}
+
+pub record Bounded[T] {
+    pub v Int,
+    pub tag T,
+} where self.v >= 0
+
+impl[T] Bounded[T] {
+    pub pure fn try_new(v Int, tag T) Result[Bounded[T], Int] {
+        if v >= 0 {
+            Ok(Bounded { v = v, tag = tag })
+        } else {
+            Err(-1)
+        }
+    }
+
+    pub pure fn maybe_new(v Int, tag T) Option[Bounded[T]] {
+        if v >= 0 {
+            Some(Bounded { v = v, tag = tag })
+        } else {
+            None
+        }
+    }
+}
+"#;
+        let mut prog = parse(src).expect("parse honest coverage fixture");
+        taut_syntax::assign_node_ids(&mut prog);
+        let rep = crate::check_program(&prog);
+        assert!(rep.ok, "unexpected diags: {:?}", rep.diagnostics);
+
+        let receipt = build_verification_receipt(
+            &prog,
+            &rep,
+            &ReceiptBuildOptions {
+                target: "honest.taut".into(),
+                compiler_version: "0.6.1".into(),
+                translation_validation_count: 2,
+                ..Default::default()
+            },
+        );
+        verify_receipt_integrity(&receipt).expect("honest receipt integrity");
+
+        // `only_requires` MUST be `precondition_only`, NEVER conflated into `postcondition_proved`!
+        // `Bounded[T].try_new` (Result[Bounded[T], _]) and `maybe_new` (Option[Bounded[T]]) enforce
+        // record `where` invariants on construction, so they count as `postcondition_proved`.
+        assert_eq!(receipt.function_coverage.precondition_only, 1);
+        assert_eq!(receipt.function_coverage.postcondition_proved, 4); // with_postcondition + pinned_fn + Bounded.{try_new,maybe_new}
+        assert_eq!(receipt.function_coverage.safety_only, 1); // bare_safety
+        assert_eq!(receipt.function_coverage.domain_theorem_pinned, 1); // pinned_fn
+        assert_eq!(receipt.function_coverage.lean4_certified_contracts, 0); // no Lean receipt consumed!
+        assert_eq!(receipt.function_coverage.unverified, 0);
+
+        // 5-class ObligationKind counts are all separated and populated.
+        assert!(receipt.obligation_classes.safety >= 1);
+        assert!(receipt.obligation_classes.functional_contract >= 2);
+        assert_eq!(receipt.obligation_classes.domain_theorem, 1);
+        assert_eq!(receipt.obligation_classes.translation_validation, 2);
+
+        // A `DomainTheorem` ProofRecord alongside `domain_theorem_pinned == 1` must NOT double-count.
+        let mut rep_with_dt = rep.clone();
+        rep_with_dt.proofs.push(taut_prove::ProofRecord {
+            obligation: "@verify.pin theorem `domain_thm` audited".into(),
+            tier: taut_prove::ProofTier::Lean4Verified,
+            span: taut_syntax::Span::default(),
+        });
+        let obl_dedup = crate::trust_report::compute_obligation_classes(
+            &prog,
+            &rep_with_dt,
+            false,
+            false,
+            0,
+            1,
+            2,
+        );
+        assert_eq!(obl_dedup.domain_theorem, 1);
+
+        // TrustConeRawInput agrees 100% with VerificationReceipt!
+        let raw = crate::extract_trust_cone_raw(
+            &prog,
+            &rep,
+            &crate::TrustReportOptions {
+                target: "honest.taut".into(),
+                include_std: false,
+                include_tests: false,
+                translation_validation_count: 2,
+            },
+        );
+        assert_eq!(raw.precondition_only_fns, 1);
+        assert_eq!(raw.postcondition_proved_fns, 4);
+        assert_eq!(raw.safety_only_fns, 1);
+        assert_eq!(raw.domain_theorem_pinned_fns, 1);
+        assert_eq!(raw.lean4_certified_contracts, 0);
+        assert_eq!(raw.obligation_classes, receipt.obligation_classes);
+
+        // Legacy receipt JSON without `obligation_classes` / `function_coverage` still deserializes cleanly.
+        let mut legacy = serde_json::to_value(&receipt).unwrap();
+        let obj = legacy.as_object_mut().unwrap();
+        obj.remove("obligation_classes");
+        obj.remove("function_coverage");
+        let decoded: VerificationReceipt =
+            serde_json::from_value(legacy).expect("legacy receipt JSON must deserialize");
+        assert_eq!(decoded.obligation_classes, ObligationClassCounts::default());
+        assert_eq!(decoded.function_coverage, ReceiptFunctionCoverage::default());
     }
 }

@@ -150,30 +150,40 @@ pure fn sum2_capped(a Int, b Int) Int
 // =========================================================================
 
 pub record TrustConeInput {
-    pub target               Text
-    pub verified_ok          Bool
-    pub loc                  LocCount
-    pub bounds_eliminated    MetricCount
-    pub bounds_residual      MetricCount
-    pub overflow_eliminated  MetricCount
-    pub overflow_residual    MetricCount
-    pub div_zero_eliminated  MetricCount
-    pub div_zero_residual    MetricCount
-    pub cast_eliminated      MetricCount
-    pub cast_residual        MetricCount
-    pub unwrap_eliminated    MetricCount
-    pub unwrap_residual      MetricCount
-    pub total_fns            MetricCount
-    pub proved_fns           MetricCount
-    pub unsafe_fns           MetricCount
-    pub extern_decls         MetricCount
-    pub trusted_fns          MetricCount
-    pub assumed_sites        MetricCount
-    pub unproved_fns         MetricCount
-    pub l0_fast_count        MetricCount
-    pub l1_smt_count         MetricCount
-    pub kernel_rechecked     MetricCount
-    pub lean4_pinned_count   MetricCount
+    pub target                     Text
+    pub verified_ok                Bool
+    pub loc                        LocCount
+    pub bounds_eliminated          MetricCount
+    pub bounds_residual            MetricCount
+    pub overflow_eliminated        MetricCount
+    pub overflow_residual          MetricCount
+    pub div_zero_eliminated        MetricCount
+    pub div_zero_residual          MetricCount
+    pub cast_eliminated            MetricCount
+    pub cast_residual              MetricCount
+    pub unwrap_eliminated          MetricCount
+    pub unwrap_residual            MetricCount
+    pub total_fns                  MetricCount
+    pub proved_fns                 MetricCount
+    pub unsafe_fns                 MetricCount
+    pub extern_decls               MetricCount
+    pub trusted_fns                MetricCount
+    pub assumed_sites              MetricCount
+    pub unproved_fns               MetricCount
+    pub l0_fast_count              MetricCount
+    pub l1_smt_count               MetricCount
+    pub kernel_rechecked           MetricCount
+    pub lean4_pinned_count         MetricCount
+    pub lean4_certified_contracts  MetricCount
+    pub safety_only_fns            MetricCount
+    pub precondition_only_fns      MetricCount
+    pub postcondition_proved_fns   MetricCount
+    pub domain_theorem_pinned_fns  MetricCount
+    pub obl_safety                 MetricCount
+    pub obl_functional_contract    MetricCount
+    pub obl_state_transition       MetricCount
+    pub obl_domain_theorem         MetricCount
+    pub obl_translation_validation MetricCount
 }
 
 impl TrustConeInput {
@@ -183,6 +193,15 @@ impl TrustConeInput {
                 return Err(KernelErr.new(InvalidFormat, "trust-report JSON parse error: " ++ e.message))
             }
             Ok(v) => v
+        }
+        let legacy_pinned = json_nonneg_int(root, "lean4_pinned_count")
+        let dom_pinned = match root.get_int("domain_theorem_pinned_fns") {
+            Some(v) => clamp_nonneg(v)
+            None => legacy_pinned
+        }
+        let obl_obj = match root.get("obligation_classes") {
+            Some(v) => v
+            None => json.JsonValue.object()
         }
         Ok(TrustConeInput {
                 target = json_str_or(root, "target", "<input>"),
@@ -208,7 +227,17 @@ impl TrustConeInput {
                 l0_fast_count = MetricCount.from(json_nonneg_int(root, "l0_fast_count")),
                 l1_smt_count = MetricCount.from(json_nonneg_int(root, "l1_smt_count")),
                 kernel_rechecked = MetricCount.from(json_nonneg_int(root, "kernel_rechecked")),
-                lean4_pinned_count = MetricCount.from(json_nonneg_int(root, "lean4_pinned_count")),
+                lean4_pinned_count = MetricCount.from(legacy_pinned),
+                lean4_certified_contracts = MetricCount.from(json_nonneg_int(root, "lean4_certified_contracts")),
+                safety_only_fns = MetricCount.from(json_nonneg_int(root, "safety_only_fns")),
+                precondition_only_fns = MetricCount.from(json_nonneg_int(root, "precondition_only_fns")),
+                postcondition_proved_fns = MetricCount.from(json_nonneg_int(root, "postcondition_proved_fns")),
+                domain_theorem_pinned_fns = MetricCount.from(dom_pinned),
+                obl_safety = MetricCount.from(json_nonneg_int(obl_obj, "safety")),
+                obl_functional_contract = MetricCount.from(json_nonneg_int(obl_obj, "functional_contract")),
+                obl_state_transition = MetricCount.from(json_nonneg_int(obl_obj, "state_transition")),
+                obl_domain_theorem = MetricCount.from(json_nonneg_int(obl_obj, "domain_theorem")),
+                obl_translation_validation = MetricCount.from(json_nonneg_int(obl_obj, "translation_validation")),
         })
     }
 }
@@ -370,6 +399,15 @@ impl TrustConeReceipt {
         tb.push(") | unproved=")
         tb.push(text.from_int(inp.unproved_fns.raw()))
         tb.push("\n")
+        tb.push("   Coverage   : postcondition_proved=")
+        tb.push(text.from_int(inp.postcondition_proved_fns.raw()))
+        tb.push(", precondition_only=")
+        tb.push(text.from_int(inp.precondition_only_fns.raw()))
+        tb.push(", safety_only=")
+        tb.push(text.from_int(inp.safety_only_fns.raw()))
+        tb.push(", domain_theorem_pinned=")
+        tb.push(text.from_int(inp.domain_theorem_pinned_fns.raw()))
+        tb.push("\n")
         tb.push("   TCB Surface: ")
         tb.push(text.from_int(self.trust_surface_sites.raw()))
         tb.push(" site(s) (")
@@ -398,8 +436,24 @@ impl TrustConeReceipt {
         tb.push(text.from_int(inp.kernel_rechecked.raw()))
         tb.push(" (")
         tb.push(format_pct(self.kernel_rechecked_pct))
-        tb.push(") | Lean 4 pinned: ")
-        tb.push(text.from_int(inp.lean4_pinned_count.raw()))
+        tb.push(") | Lean 4 certified contracts: ")
+        tb.push(text.from_int(inp.lean4_certified_contracts.raw()))
+        tb.push(" | Domain theorems pinned: ")
+        tb.push(text.from_int(inp.domain_theorem_pinned_fns.raw()))
+        tb.push("\n")
+
+        // Dimension 4: 5-Class Obligation Taxonomy
+        tb.push("4. 5-Class Obligation Taxonomy\n")
+        tb.push("   safety=")
+        tb.push(text.from_int(inp.obl_safety.raw()))
+        tb.push(" | functional_contract=")
+        tb.push(text.from_int(inp.obl_functional_contract.raw()))
+        tb.push(" | state_transition=")
+        tb.push(text.from_int(inp.obl_state_transition.raw()))
+        tb.push(" | domain_theorem=")
+        tb.push(text.from_int(inp.obl_domain_theorem.raw()))
+        tb.push(" | translation_validation=")
+        tb.push(text.from_int(inp.obl_translation_validation.raw()))
         tb.push("\n")
         tb.finish()
     }
@@ -474,7 +528,25 @@ impl TrustConeReceipt {
         .set("kernel_rechecked_count", json.JInt(inp.kernel_rechecked.raw()))
         .set("kernel_rechecked_pct_tenths", json.JInt(self.kernel_rechecked_pct.raw()))
         .set("kernel_rechecked_pct", json.JStr(format_pct(self.kernel_rechecked_pct)))
+        .set("lean4_certified_contracts", json.JInt(inp.lean4_certified_contracts.raw()))
+        .set("domain_theorem_pinned", json.JInt(inp.domain_theorem_pinned_fns.raw()))
         .set("lean4_pinned_count", json.JInt(inp.lean4_pinned_count.raw()))
+
+        let func_cov = json.JsonValue.object()
+        .set("total_functions", json.JInt(inp.total_fns.raw()))
+        .set("safety_only", json.JInt(inp.safety_only_fns.raw()))
+        .set("precondition_only", json.JInt(inp.precondition_only_fns.raw()))
+        .set("postcondition_proved", json.JInt(inp.postcondition_proved_fns.raw()))
+        .set("domain_theorem_pinned", json.JInt(inp.domain_theorem_pinned_fns.raw()))
+        .set("unverified", json.JInt(inp.unproved_fns.raw()))
+        .set("lean4_certified_contracts", json.JInt(inp.lean4_certified_contracts.raw()))
+
+        let obl_classes = json.JsonValue.object()
+        .set("safety", json.JInt(inp.obl_safety.raw()))
+        .set("functional_contract", json.JInt(inp.obl_functional_contract.raw()))
+        .set("state_transition", json.JInt(inp.obl_state_transition.raw()))
+        .set("domain_theorem", json.JInt(inp.obl_domain_theorem.raw()))
+        .set("translation_validation", json.JInt(inp.obl_translation_validation.raw()))
 
         json.JsonValue.object()
         .set("format", json.JStr(TRUST_REPORT_FORMAT))
@@ -486,6 +558,8 @@ impl TrustConeReceipt {
         .set("residual_trap_density", dim1)
         .set("trust_cone_surface", dim2)
         .set("proof_engine_breakdown", dim3)
+        .set("function_coverage", func_cov)
+        .set("obligation_classes", obl_classes)
         .stringify()
     }
 }

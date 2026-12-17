@@ -9,7 +9,7 @@
 //! - Pattern 3 / 3b / 3c: Linear integer/bool arithmetic, nested `if/else`/`let`, bounded
 //!   non-negative products, constant-leaf classifiers, and finite equality-disjunction `requires`.
 
-use super::{render_lean_expr, sanitize_lean_ident, RefinedAliasMap};
+use super::{RefinedAliasMap, TypeDomainResolver, render_lean_expr, sanitize_lean_ident};
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
 
@@ -398,40 +398,35 @@ fn extract_var_bounds_from_pred(
     }
 }
 
-fn collect_param_bit_widths(
+fn collect_param_bounds(
     f: &FnDecl,
-    refined_aliases: &RefinedAliasMap,
-) -> BTreeMap<String, u32> {
+    domain_resolver: &TypeDomainResolver,
+) -> (BTreeMap<String, i64>, BTreeMap<String, i64>) {
     let mut lo = BTreeMap::new();
     let mut hi = BTreeMap::new();
     for p in &f.params {
-        if let TypeExpr::Named { name, args, .. } = &p.ty
-            && args.is_empty()
+        let dom = domain_resolver.resolve(&p.ty);
+        // Keep synthesized bitpack/bound assumptions strictly synchronized with `export.rs`:
+        // `taut_obl_*` only emits `lean_machine_bounds` into `h_alias_*` / `h_ref_*` when the
+        // parameter has alias `where` refinements or an inline parameter predicate.
+        if (!dom.refinements.is_empty() || p.predicate.is_some())
+            && !dom.is_repr_unit_enum
+            && let Some(ir) = dom.underlying_int
+            && ir.is_narrow_or_unsigned()
         {
-            match name.as_str() {
-                "UInt8" => {
-                    lo.insert(p.name.clone(), 0);
-                    hi.insert(p.name.clone(), 255);
-                }
-                "UInt16" => {
-                    lo.insert(p.name.clone(), 0);
-                    hi.insert(p.name.clone(), 65535);
-                }
-                "UInt32" => {
-                    lo.insert(p.name.clone(), 0);
-                    hi.insert(p.name.clone(), 4_294_967_295);
-                }
-                _ => {
-                    let short = name.rsplit('.').next().unwrap_or(name.as_str());
-                    if let Some((_, preds)) =
-                        refined_aliases.get(name).or_else(|| refined_aliases.get(short))
-                    {
-                        for pr in preds {
-                            extract_var_bounds_from_pred(pr, Some(&p.name), &mut lo, &mut hi);
-                        }
-                    }
-                }
+            if let Ok(min64) = i64::try_from(ir.min) {
+                lo.entry(p.name.clone())
+                    .and_modify(|e: &mut i64| *e = (*e).max(min64))
+                    .or_insert(min64);
             }
+            if let Ok(max64) = i64::try_from(ir.max) {
+                hi.entry(p.name.clone())
+                    .and_modify(|e: &mut i64| *e = (*e).min(max64))
+                    .or_insert(max64);
+            }
+        }
+        for pr in &dom.refinements {
+            extract_var_bounds_from_pred(pr, Some(&p.name), &mut lo, &mut hi);
         }
         if let Some(pred) = &p.predicate {
             extract_var_bounds_from_pred(pred, Some(&p.name), &mut lo, &mut hi);
@@ -440,6 +435,14 @@ fn collect_param_bit_widths(
     for req in &f.requires {
         extract_var_bounds_from_pred(req, None, &mut lo, &mut hi);
     }
+    (lo, hi)
+}
+
+fn collect_param_bit_widths(
+    f: &FnDecl,
+    domain_resolver: &TypeDomainResolver,
+) -> BTreeMap<String, u32> {
+    let (lo, hi) = collect_param_bounds(f, domain_resolver);
     let mut widths = BTreeMap::new();
     for (v, &l) in &lo {
         if l >= 0
@@ -1049,11 +1052,11 @@ fn synthesize_bitpack_proof(
     f: &FnDecl,
     ens: &Expr,
     fname: &str,
-    refined_aliases: &RefinedAliasMap,
+    domain_resolver: &TypeDomainResolver,
     consts: &BTreeMap<String, i64>,
 ) -> Option<String> {
     let goal = parse_bit_extract_goal(ens, consts)?;
-    let var_widths = collect_param_bit_widths(f, refined_aliases);
+    let var_widths = collect_param_bit_widths(f, domain_resolver);
 
     // Collect pure `let` bindings from function body
     let mut let_env = BTreeMap::new();
@@ -1124,6 +1127,7 @@ pub(super) struct PureCalleeInfo<'a> {
 /// Synthesizes a complete, zero-`sorry` Lean 4 proof script for decidable pure functions,
 /// including `DEF-89` transitive pure-callee unfolding (`dsimp only [caller, callee]`) and
 /// verified `taut_obl_<callee>_ensures_k` lemma reuse.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn synthesize_lean4_proof(
     f: &FnDecl,
     ens: &Expr,
@@ -1131,6 +1135,7 @@ pub(super) fn synthesize_lean4_proof(
     emitted_def: bool,
     is_self_rec: bool,
     refined_aliases: &RefinedAliasMap,
+    domain_resolver: &TypeDomainResolver,
     consts: &BTreeMap<String, i64>,
     repr_tag_fns: &BTreeMap<String, String>,
     pure_callees: &BTreeMap<String, PureCalleeInfo<'_>>,
@@ -1146,6 +1151,7 @@ pub(super) fn synthesize_lean4_proof(
         ens,
         fname,
         refined_aliases,
+        domain_resolver,
         consts,
         repr_tag_fns,
     ) {
@@ -1178,6 +1184,7 @@ pub(super) fn synthesize_lean4_proof(
                 &inlined_ens,
                 &unfold_list,
                 refined_aliases,
+                domain_resolver,
                 consts,
                 repr_tag_fns,
             ) {
@@ -1191,6 +1198,7 @@ pub(super) fn synthesize_lean4_proof(
             ens,
             fname,
             refined_aliases,
+            domain_resolver,
             pure_callees,
             render_ctx,
         ) {
@@ -1206,6 +1214,7 @@ fn synthesize_lean4_proof_core(
     ens: &Expr,
     fname: &str,
     refined_aliases: &RefinedAliasMap,
+    domain_resolver: &TypeDomainResolver,
     consts: &BTreeMap<String, i64>,
     repr_tag_fns: &BTreeMap<String, String>,
 ) -> Option<String> {
@@ -1428,7 +1437,7 @@ fn synthesize_lean4_proof_core(
                 && matches!(strip_casts(sh_id).kind, ExprKind::Int(sv) if sv == shift_val)
                 && render_lean_expr(strip_casts(rhs), false) == hi_s
             {
-                let var_widths = collect_param_bit_widths(f, refined_aliases);
+                let var_widths = collect_param_bit_widths(f, domain_resolver);
                 let hi_w = if let ExprKind::Ident(hv) = &strip_casts(hi_e).kind {
                     var_widths.get(hv).copied().unwrap_or(63 - s)
                 } else {
@@ -1492,7 +1501,7 @@ fn synthesize_lean4_proof_core(
     }
 
     // Pattern 2b: Universal N-field bit-packing (`pack_bits` / `base | (f1 << s1) | ...`)
-    if let Some(pf) = synthesize_bitpack_proof(f, ens, fname, refined_aliases, consts) {
+    if let Some(pf) = synthesize_bitpack_proof(f, ens, fname, domain_resolver, consts) {
         return Some(pf);
     }
 
@@ -1525,28 +1534,7 @@ fn synthesize_lean4_proof_core(
             || (matches!(&strip_casts(eq_r).kind, ExprKind::Ident(r) if r == "result")
                 && matches!(&strip_casts(eq_l).kind, ExprKind::Ident(v) if v == x_name)))
     {
-        let mut lo = BTreeMap::new();
-        let mut hi = BTreeMap::new();
-        for p in &f.params {
-            if let TypeExpr::Named { name, args, .. } = &p.ty
-                && args.is_empty()
-            {
-                let short = name.rsplit('.').next().unwrap_or(name.as_str());
-                if let Some((_, preds)) =
-                    refined_aliases.get(name).or_else(|| refined_aliases.get(short))
-                {
-                    for pr in preds {
-                        extract_var_bounds_from_pred(pr, Some(&p.name), &mut lo, &mut hi);
-                    }
-                }
-            }
-            if let Some(pred) = &p.predicate {
-                extract_var_bounds_from_pred(pred, Some(&p.name), &mut lo, &mut hi);
-            }
-        }
-        for req in &f.requires {
-            extract_var_bounds_from_pred(req, None, &mut lo, &mut hi);
-        }
+        let (lo, hi) = collect_param_bounds(f, domain_resolver);
         let k = (63 - s1) as u32;
         let bound = 1i128 << k;
         if let (Some(&l), Some(&h)) = (lo.get(x_name), hi.get(x_name))
