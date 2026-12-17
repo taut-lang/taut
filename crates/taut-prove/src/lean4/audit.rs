@@ -868,9 +868,27 @@ pub fn verify_lean4_certificates_dir_with_opts(
     dir: &Path,
     require_kernel: bool,
 ) -> Result<ProofAuditReport, String> {
+    verify_lean4_certificates_dir_with_full_opts(dir, require_kernel, false)
+}
+
+/// Fail-closed Lean 4 certificate auditor with explicit `require_kernel` and `no_lean_worker`
+/// clean-process replay control (`taut verify-proofs --no-lean-worker`).
+pub fn verify_lean4_certificates_dir_with_full_opts(
+    dir: &Path,
+    require_kernel: bool,
+    no_lean_worker: bool,
+) -> Result<ProofAuditReport, String> {
+    let prev = super::worker::lean_worker_disabled();
+    if no_lean_worker {
+        super::worker::set_lean_worker_disabled(true);
+    }
     let lean_bin = std::env::var_os("TAUT_LEAN_BIN")
         .unwrap_or_else(|| std::ffi::OsString::from("lean"));
-    verify_lean4_certificates_dir_inner(dir, require_kernel, &lean_bin)
+    let res = verify_lean4_certificates_dir_inner(dir, require_kernel, &lean_bin);
+    if no_lean_worker {
+        super::worker::set_lean_worker_disabled(prev);
+    }
+    res
 }
 
 pub(super) fn verify_lean4_certificates_dir_inner(
@@ -1201,7 +1219,8 @@ pub(super) fn verify_lean4_certificates_dir_inner(
         }
         let combined_lean_path = lean_path_entries.join(sep);
 
-        let compile_spec_res = std::process::Command::new(lean_bin)
+        let effective_lean_bin = super::worker::resolve_lean_bin_for_spawn(lean_bin);
+        let compile_spec_res = std::process::Command::new(&effective_lean_bin)
             .arg("--root")
             .arg(&tmp_dir)
             .arg("-o")
@@ -1212,7 +1231,7 @@ pub(super) fn verify_lean4_certificates_dir_inner(
 
         let run_res = match compile_spec_res {
             Ok(out) if !out.status.success() => Ok(out),
-            Ok(_) => std::process::Command::new(lean_bin)
+            Ok(_) => std::process::Command::new(&effective_lean_bin)
                 .arg("--root")
                 .arg(&tmp_dir)
                 .arg(&check_tmp_path)
@@ -1535,37 +1554,6 @@ pub fn audit_lean4_file_axioms_live(
             bad_cmd
         ));
     }
-    static LIVE_AX_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    struct TempDirGuard(std::path::PathBuf);
-    impl Drop for TempDirGuard {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-    let seq = LIVE_AX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_dir = std::env::temp_dir().join(format!(
-        "taut_lean4_axioms_{}_{}",
-        std::process::id(),
-        seq
-    ));
-    let _ = fs::remove_dir_all(&tmp_dir);
-    fs::create_dir_all(&tmp_dir)
-        .map_err(|e| format!("failed to create temp dir `{}`: {}", tmp_dir.display(), e))?;
-    let _guard = TempDirGuard(tmp_dir.clone());
-
-    // Preserve any enclosing `lean-toolchain` file so elan selects the project's pinned Lean version.
-    let mut anc = lean_path.parent();
-    while let Some(d) = anc {
-        let tc = d.join("lean-toolchain");
-        if tc.is_file() {
-            if let Ok(tc_str) = fs::read_to_string(&tc) {
-                let _ = fs::write(tmp_dir.join("lean-toolchain"), tc_str);
-            }
-            break;
-        }
-        anc = d.parent();
-    }
-
     let mut script = lean_src;
     script.push('\n');
     for thm in theorems {
@@ -1574,9 +1562,6 @@ pub fn audit_lean4_file_axioms_live(
             script.push_str(&format!("#print axioms {}\n", clean));
         }
     }
-    let probe_path = tmp_dir.join("TautAxiomProbe.lean");
-    fs::write(&probe_path, &script)
-        .map_err(|e| format!("failed to write `{}`: {}", probe_path.display(), e))?;
 
     let sep = if cfg!(windows) { ";" } else { ":" };
     let mut lean_path_entries: Vec<String> = Vec::new();
@@ -1590,35 +1575,31 @@ pub fn audit_lean4_file_axioms_live(
     {
         lean_path_entries.push(existing);
     }
+    let lp_joined = if lean_path_entries.is_empty() {
+        None
+    } else {
+        Some(lean_path_entries.join(sep))
+    };
 
-    let bin = lean_bin
-        .map(std::ffi::OsString::from)
-        .or_else(|| std::env::var_os("TAUT_LEAN_BIN"))
-        .unwrap_or_else(|| std::ffi::OsString::from("lean"));
-    let mut cmd = std::process::Command::new(&bin);
-    cmd.arg(&probe_path).current_dir(&tmp_dir);
-    if !lean_path_entries.is_empty() {
-        cmd.env("LEAN_PATH", lean_path_entries.join(sep));
-    }
-    let out = cmd.output().map_err(|e| {
-        format!(
-            "failed to run Lean 4 (`{}`) on `{}`: {}",
-            bin.to_string_lossy(),
-            lean_path.display(),
-            e
-        )
-    })?;
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    if !out.status.success() {
+    // Prefer a persistent work_dir (enclosing lean-toolchain dir or parent dir) so multiple
+    // live axiom audits share a single warm resident Lean 4 worker cleanly!
+    let work_dir_opt = lean_path.parent();
+    let res = super::worker::check_lean4_source_auto(
+        &script,
+        lean_bin,
+        lp_joined.as_deref(),
+        work_dir_opt,
+    )
+    .map_err(|e| format!("failed to run Lean 4 on `{}`: {}", lean_path.display(), e))?;
+    if !res.ok {
         return Err(format!(
             "Lean 4 rejected `{}`:\nstdout:\n{}\nstderr:\n{}",
             lean_path.display(),
-            stdout.trim(),
-            stderr.trim()
+            res.stdout.trim(),
+            res.stderr.trim()
         ));
     }
-    let (per_thm, _errs) = parse_lean4_print_axioms_per_theorem(&stdout);
+    let (per_thm, _errs) = parse_lean4_print_axioms_per_theorem(&res.stdout);
     Ok(per_thm)
 }
 

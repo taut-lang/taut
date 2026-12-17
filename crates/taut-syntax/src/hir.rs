@@ -975,6 +975,80 @@ impl VerifiedHir {
         let _ = self.remap_file_ids(|fid| Some(if fid == old_fid { new_fid } else { fid }));
     }
 
+    /// Shifts all item-local spans belonging to `file_id` within `[old_start, old_end]` by
+    /// `(byte_delta, line_delta)` using checked arithmetic (failing closed with `None` on
+    /// underflow/overflow). Used when re-anchoring span-relative cached item deltas after edits
+    /// elsewhere in the same file.
+    pub fn shift_item_local_spans(
+        &mut self,
+        file_id: u32,
+        old_start: usize,
+        old_end: usize,
+        byte_delta: isize,
+        line_delta: isize,
+    ) -> Option<()> {
+        if byte_delta == 0 && line_delta == 0 {
+            return Some(());
+        }
+        let shift_one = |sp: &mut Span| -> Option<()> {
+            if sp.file_id == file_id && sp.start >= old_start && sp.end <= old_end {
+                sp.start = usize::try_from(sp.start as isize + byte_delta).ok()?;
+                sp.end = usize::try_from(sp.end as isize + byte_delta).ok()?;
+                sp.line = usize::try_from(sp.line as isize + line_delta).ok()?;
+            }
+            Some(())
+        };
+        for op in self.index_ops.values_mut() {
+            shift_one(&mut op.span)?;
+            if let IndexTargetKind::UserImpl { method_def_span: Some(ref mut ds), .. } = op.kind {
+                shift_one(ds)?;
+            }
+        }
+        for op in self.index_assigns.values_mut() {
+            shift_one(&mut op.span)?;
+            if let IndexAssignKind::UserImpl { set_method_def_span: Some(ref mut ds), .. } = op.kind {
+                shift_one(ds)?;
+            }
+        }
+        for mc in self.method_calls.values_mut() {
+            shift_one(&mut mc.span)?;
+            if let Some(ref mut ds) = mc.method_def_span {
+                shift_one(ds)?;
+            }
+        }
+        for gc in self.generic_calls.values_mut() {
+            shift_one(&mut gc.span)?;
+            if let Some(ref mut ds) = gc.callee_def_span {
+                shift_one(ds)?;
+            }
+        }
+        for oc in self.op_calls.values_mut() {
+            shift_one(&mut oc.span)?;
+            if let Some(ref mut ds) = oc.method_def_span {
+                shift_one(ds)?;
+            }
+        }
+        for tc in self.try_error_conversions.values_mut() {
+            shift_one(&mut tc.span)?;
+            if let Some(ref mut ds) = tc.method_def_span {
+                shift_one(ds)?;
+            }
+        }
+        for cc in self.cast_conversions.values_mut() {
+            shift_one(&mut cc.span)?;
+            if let Some(ref mut ds) = cc.method_def_span {
+                shift_one(ds)?;
+            }
+        }
+        for dv in self.dot_variants.values_mut() {
+            shift_one(&mut dv.span)?;
+        }
+        for tm in self.trait_impl_method_targets.values_mut() {
+            shift_one(&mut tm.def_span)?;
+        }
+        Some(())
+    }
+
     pub fn reanchor_from_ordinals(&self, live_ids: &[NodeId]) -> Option<VerifiedHir> {
         let mut out = VerifiedHir {
             trait_impl_method_targets: self.trait_impl_method_targets.clone(),

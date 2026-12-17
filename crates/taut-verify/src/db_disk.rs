@@ -102,8 +102,13 @@ pub(super) fn relativize_delta_for_item(
     }
     let mut out = delta.clone();
     out.expected_node_count = live_ids.len();
-    let item_fid = item_file_id(item);
+    let item_sp = item_anchor_span(item);
+    let item_fid = item_sp.file_id;
     out.source_file_id = item_fid;
+    out.source_item_start = item_sp.start;
+    out.source_item_end = item_sp.end;
+    out.source_item_line = item_sp.line;
+    out.source_item_col = item_sp.col;
     let mut referenced_fids = BTreeSet::new();
     referenced_fids.insert(item_fid);
     for p in &out.proofs {
@@ -164,7 +169,23 @@ pub(super) fn reanchor_delta_for_item(
         return None;
     }
     let old_fid = delta.source_file_id;
-    let new_fid = item_file_id(item);
+    let live_sp = item_anchor_span(item);
+    let new_fid = live_sp.file_id;
+    let needs_span_shift = delta.source_item_end > delta.source_item_start
+        && (live_sp.start != delta.source_item_start || live_sp.line != delta.source_item_line);
+    let (byte_delta, line_delta) = if needs_span_shift {
+        if live_sp.col != delta.source_item_col
+            || live_sp.end.saturating_sub(live_sp.start)
+                != delta.source_item_end.saturating_sub(delta.source_item_start)
+        {
+            return None;
+        }
+        let bd = (live_sp.start as isize).checked_sub(delta.source_item_start as isize)?;
+        let ld = (live_sp.line as isize).checked_sub(delta.source_item_line as isize)?;
+        (bd, ld)
+    } else {
+        (0isize, 0isize)
+    };
     let mut live_path_to_fid: BTreeMap<String, u32> = BTreeMap::new();
     for (idx, p) in prog.source_files.iter().enumerate() {
         live_path_to_fid.insert(canonical_file_path_for_cache(p), idx as u32);
@@ -197,6 +218,10 @@ pub(super) fn reanchor_delta_for_item(
 
     let mut out = delta.clone();
     out.source_file_id = new_fid;
+    out.source_item_start = live_sp.start;
+    out.source_item_end = live_sp.end;
+    out.source_item_line = live_sp.line;
+    out.source_item_col = live_sp.col;
     out.file_id_paths.clear();
     out.proved_safe_indices = delta.proved_safe_indices.reanchor_from_ordinals(&live_ids)?;
     out.proved_no_overflow = delta.proved_no_overflow.reanchor_from_ordinals(&live_ids)?;
@@ -213,6 +238,35 @@ pub(super) fn reanchor_delta_for_item(
     }
     out.refine_cast_types = new_rc;
     out.hir = delta.hir.reanchor_from_ordinals(&live_ids)?;
+    if needs_span_shift {
+        let shift_local_span = |sp: &mut taut_syntax::Span| -> Option<()> {
+            if sp.file_id == old_fid
+                && sp.start >= delta.source_item_start
+                && sp.end <= delta.source_item_end
+            {
+                sp.start = usize::try_from(sp.start as isize + byte_delta).ok()?;
+                sp.end = usize::try_from(sp.end as isize + byte_delta).ok()?;
+                sp.line = usize::try_from(sp.line as isize + line_delta).ok()?;
+            }
+            Some(())
+        };
+        out.hir.shift_item_local_spans(
+            old_fid,
+            delta.source_item_start,
+            delta.source_item_end,
+            byte_delta,
+            line_delta,
+        )?;
+        for p in &mut out.proofs {
+            shift_local_span(&mut p.span)?;
+        }
+        for d in &mut out.diagnostics {
+            shift_local_span(&mut d.span)?;
+        }
+        for w in &mut out.warnings {
+            shift_local_span(&mut w.span)?;
+        }
+    }
     out.hir.remap_file_ids(&resolve_fid)?;
     for p in &mut out.proofs {
         p.span.file_id = resolve_fid(p.span.file_id)?;

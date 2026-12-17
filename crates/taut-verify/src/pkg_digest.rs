@@ -10,14 +10,27 @@
 //!   spans, and `NodeId`s.
 
 use crate::db::{
-    FN_VERIFY_CACHE_VERSION, PureDepEntry, Sha256FmtWriter, canonical_std_rel_path,
-    write_node_and_file_id_agnostic_debug, write_span_and_file_id_agnostic_debug,
+    FN_VERIFY_CACHE_VERSION, PureDepEntry, Sha256FmtWriter, VERIFY_CACHE_VERSION,
+    canonical_std_rel_path, collect_refs_block, collect_refs_expr, collect_refs_fn_sig,
+    collect_refs_type, item_file_id, write_span_and_file_id_agnostic_debug,
 };
+use crate::pkg_meta::PKG_META_FORMAT_VERSION;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::Write as _;
 use taut_syntax::{
-    Attr, Block, Expr, ExprKind, FileVisibility, FnDecl, Item, Program, Stmt, TypeExpr,
+    Attr, Block, Expr, ExprKind, FileVisibility, FnDecl, Item, Program, Span, Stmt, TypeExpr,
 };
+
+/// Logical contract & effect interface digest for a single function or method symbol.
+/// Captures visibility, purity (`is_pure`/`eff_pure`), effects, `requires`/`ensures`/`decreases`,
+/// attributes (`@mem.no_heap`, `@mem.fip`, `@verify.*`, `@lock.*`), precise transitive `modifies`
+/// frame, totality, ghostness, recursion SCC, and single-shot HOF status — NEVER private body AST.
+#[derive(Debug, Clone)]
+pub(crate) struct ContractDepEntry {
+    pub canonical_id: String,
+    pub contract_hash: String,
+    pub sig_refs: BTreeSet<String>,
+}
 
 pub(crate) fn is_verify_opaque_attrs(attrs: &[Attr]) -> bool {
     attrs.iter().any(|a| {
@@ -335,11 +348,17 @@ pub(crate) fn collect_visible_pkgs(
 }
 
 /// Hashes a `FileVisibility` using canonical package identities (never ephemeral numeric `pkg_id`
-/// or `file_id`) so identical items across different entrypoints compute identical cache keys.
+/// or `file_id`) AND scopes `qualified_spans` strictly to:
+/// 1. the file-level canonical set of distinct packages referenced via qualified syntax (no byte
+///    offsets — preserves `fn_check.rs` constant-reachability soundness), plus
+/// 2. item-local `qualified_spans` entries inside `[item_span.start, item_span.end]` encoded with
+///    item-relative offsets `(start - item_span.start, end - item_span.start)` so byte-length edits
+///    elsewhere in the same file NEVER perturb this item's visibility hash!
 pub(crate) fn write_canonical_visibility(
     w: &mut Sha256FmtWriter,
     vis: &FileVisibility,
     pkg_id_to_canon: &BTreeMap<u32, String>,
+    item_span: Span,
 ) {
     let map_pid = |pid: &u32| {
         pkg_id_to_canon
@@ -354,10 +373,22 @@ pub(crate) fn write_canonical_visibility(
         let ds: BTreeSet<&str> = pids.iter().map(map_pid).collect();
         let _ = writeln!(w, "vis_dir:{}:{:?}", sym, ds);
     }
-    for (sp, pids) in &vis.qualified_spans {
+    let mut all_q_pkgs: BTreeSet<&str> = BTreeSet::new();
+    for (&(sp_start, sp_end), pids) in &vis.qualified_spans {
         let ds: BTreeSet<&str> = pids.iter().map(map_pid).collect();
-        let line = format!("vis_q:{:?}:{:?}\n", sp, ds);
-        write_node_and_file_id_agnostic_debug(w, &line);
+        all_q_pkgs.extend(ds.iter().copied());
+        if item_span.end > item_span.start && sp_start >= item_span.start && sp_end <= item_span.end {
+            let _ = writeln!(
+                w,
+                "vis_ql:({},{})={:?}",
+                sp_start - item_span.start,
+                sp_end - item_span.start,
+                ds
+            );
+        }
+    }
+    if !all_q_pkgs.is_empty() {
+        let _ = writeln!(w, "vis_q_pkgs:{:?}", all_q_pkgs);
     }
     for (ns, (pids, ipath)) in &vis.imported_namespaces {
         let ds: BTreeSet<&str> = pids.iter().map(map_pid).collect();
@@ -413,15 +444,94 @@ pub(crate) fn collect_transitive_pure_hashes_scoped(
     pure_hashes
 }
 
-/// Deterministic, canonical per-package accumulator for full same-package signature digests
-/// (including private items), invariant to file load order, `file_id`, and numeric `pkg_id`.
+/// Fine-grained 2-layer transitive dependency closure over visible packages:
+/// - Always collects Layer-2 **Logical Contract & Effect Interface** hashes (`fn_contract_by_sym`)
+///   and expands signature references (`sig_refs`) — NEVER expanding private bodies of impure callees!
+/// - Collects Layer-3 **Body-Unfolding** hashes (`body_dep_by_sym`) ONLY for functions whose body
+///   can be unfolded/monomorphized/inspected by callers (unfoldable pure/inferred-pure, generic,
+///   `comptime`, GPU), expanding their body references transitively.
+/// - Optionally includes `opaque_or_loop_pure_by_sym` ONLY when `include_opaque_or_loop_bodies` is
+///   true (caller mentions `reveal` or carries `@verify.lean`).
+pub(crate) fn collect_transitive_fn_deps_scoped(
+    roots: &BTreeSet<String>,
+    fn_contract_by_sym: &BTreeMap<String, Vec<(u32, ContractDepEntry)>>,
+    body_dep_by_sym: &BTreeMap<String, Vec<(u32, PureDepEntry)>>,
+    opaque_or_loop_pure_by_sym: &BTreeMap<String, Vec<(u32, PureDepEntry)>>,
+    allowed_pkgs: Option<&BTreeSet<u32>>,
+    include_opaque_or_loop_bodies: bool,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    let mut contract_hashes: BTreeMap<String, String> = BTreeMap::new();
+    let mut body_hashes: BTreeMap<String, String> = BTreeMap::new();
+
+    for r in roots {
+        if visited.insert(r.clone()) {
+            queue.push_back(r.clone());
+        }
+    }
+
+    while let Some(sym) = queue.pop_front() {
+        if let Some(entries) = fn_contract_by_sym.get(&sym) {
+            for (pid, entry) in entries {
+                if allowed_pkgs.is_none_or(|pkgs| pkgs.contains(pid)) {
+                    contract_hashes
+                        .entry(entry.canonical_id.clone())
+                        .or_insert_with(|| entry.contract_hash.clone());
+                    for r in &entry.sig_refs {
+                        if visited.insert(r.clone()) {
+                            queue.push_back(r.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(entries) = body_dep_by_sym.get(&sym) {
+            for (pid, entry) in entries {
+                if allowed_pkgs.is_none_or(|pkgs| pkgs.contains(pid)) {
+                    body_hashes
+                        .entry(entry.canonical_id.clone())
+                        .or_insert_with(|| entry.body_hash.clone());
+                    for r in &entry.refs {
+                        if visited.insert(r.clone()) {
+                            queue.push_back(r.clone());
+                        }
+                    }
+                }
+            }
+        }
+        if include_opaque_or_loop_bodies
+            && let Some(entries) = opaque_or_loop_pure_by_sym.get(&sym)
+        {
+            for (pid, entry) in entries {
+                if allowed_pkgs.is_none_or(|pkgs| pkgs.contains(pid)) {
+                    body_hashes
+                        .entry(entry.canonical_id.clone())
+                        .or_insert_with(|| entry.body_hash.clone());
+                    for r in &entry.refs {
+                        if visited.insert(r.clone()) {
+                            queue.push_back(r.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (contract_hashes, body_hashes)
+}
+
+/// Deterministic, canonical per-package accumulator for Layer-1 **Type / Layout / Const / Trait**
+/// interface digests (records, enums, type aliases, bitfields, unions, consts, externs, interfaces,
+/// trait impls, overridden distinct ctors, `@embed`s, and their global-root pure helpers) —
+/// intentionally EXCLUDING non-trait free/inherent function signatures and private bodies so
+/// unrelated functions in the same package isolate cleanly via Layer-2 `fn_contract_by_sym`!
 #[derive(Default)]
-pub(crate) struct PkgSigAcc {
+pub(crate) struct PkgTypeLayoutAcc {
     entries: BTreeMap<u32, Vec<(String, String)>>,
     own_pure_roots: BTreeMap<u32, BTreeSet<String>>,
 }
 
-impl PkgSigAcc {
+impl PkgTypeLayoutAcc {
     pub(crate) fn ensure_pkg(&mut self, pkg_id: u32) {
         self.entries.entry(pkg_id).or_default();
         self.own_pure_roots.entry(pkg_id).or_default();
@@ -443,9 +553,9 @@ impl PkgSigAcc {
     pub(crate) fn finish(
         self,
         pkg_id_to_canon: &BTreeMap<u32, String>,
-        user_pkg_deps: &BTreeMap<u32, BTreeSet<u32>>,
-        pure_by_sym: &BTreeMap<String, Vec<(u32, PureDepEntry)>>,
-        fn_sig_refs: &BTreeMap<String, Vec<(u32, BTreeSet<String>)>>,
+        fn_contract_by_sym: &BTreeMap<String, Vec<(u32, ContractDepEntry)>>,
+        body_dep_by_sym: &BTreeMap<String, Vec<(u32, PureDepEntry)>>,
+        opaque_or_loop_pure_by_sym: &BTreeMap<String, Vec<(u32, PureDepEntry)>>,
     ) -> BTreeMap<u32, String> {
         let mut out = BTreeMap::new();
         for (pid, list) in self.entries {
@@ -463,22 +573,32 @@ impl PkgSigAcc {
                 .map(|s| s.as_str())
                 .unwrap_or("<unknown>");
             let mut w = Sha256FmtWriter::new();
-            let _ = writeln!(w, "pkg_own_sig:{}:{}", FN_VERIFY_CACHE_VERSION, pcanon);
+            let _ = writeln!(w, "pkg_type_layout:{}:{}", FN_VERIFY_CACHE_VERSION, pcanon);
             for (k, eh) in hashed_entries {
                 let _ = writeln!(w, "e:{}:{}", k, eh);
             }
             if let Some(roots) = self.own_pure_roots.get(&pid)
                 && !roots.is_empty()
             {
-                let vis = collect_visible_pkgs(pid, user_pkg_deps);
-                let pdeps = collect_transitive_pure_hashes_scoped(
+                // Strictly scope Layer-1 own-package root resolution to `pid` itself!
+                // Upstream packages (`other_pid != pid`) are ALREADY 100% pinned by canonical
+                // `dep_pkg_pub` (`compute_pkg_public_interface_digest`), so scoping to `{pid}`
+                // guarantees bit-exact cold vs `.tautmeta`-skipped parity with zero soundness loss!
+                let mut own_only = BTreeSet::new();
+                own_only.insert(pid);
+                let (cdeps, bdeps) = collect_transitive_fn_deps_scoped(
                     roots,
-                    pure_by_sym,
-                    fn_sig_refs,
-                    Some(&vis),
+                    fn_contract_by_sym,
+                    body_dep_by_sym,
+                    opaque_or_loop_pure_by_sym,
+                    Some(&own_only),
+                    false,
                 );
-                for (cid, bh) in pdeps {
-                    let _ = writeln!(w, "pkg_own_pure:{}:{}", cid, bh);
+                for (cid, ch) in cdeps {
+                    let _ = writeln!(w, "pkg_root_contract:{}:{}", cid, ch);
+                }
+                for (cid, bh) in bdeps {
+                    let _ = writeln!(w, "pkg_root_body:{}:{}", cid, bh);
                 }
             }
             out.insert(pid, w.finish_hex());
@@ -487,75 +607,523 @@ impl PkgSigAcc {
     }
 }
 
-/// Deterministic per-package accumulator for downstream-visible public interface digests.
-#[derive(Default)]
-pub(crate) struct PkgPubInterfaceAcc {
-    entries: BTreeMap<u32, Vec<(String, String)>>,
-    pub_pure_roots: BTreeMap<u32, BTreeSet<String>>,
-}
-
-impl PkgPubInterfaceAcc {
-    pub(crate) fn ensure_pkg(&mut self, pkg_id: u32) {
-        self.entries.entry(pkg_id).or_default();
-        self.pub_pure_roots.entry(pkg_id).or_default();
-    }
-
-    pub(crate) fn push_entry(&mut self, pkg_id: u32, key: String, payload: String) {
-        self.entries.entry(pkg_id).or_default().push((key, payload));
-    }
-
-    pub(crate) fn extend_pure_roots(&mut self, pkg_id: u32, refs: &BTreeSet<String>) {
-        if !refs.is_empty() {
-            self.pub_pure_roots
-                .entry(pkg_id)
-                .or_default()
-                .extend(refs.iter().cloned());
+fn insert_sym_and_short_dot(sym: &str, out: &mut BTreeSet<String>) {
+    if !sym.is_empty() {
+        out.insert(sym.to_string());
+        if let Some((_, short)) = sym.rsplit_once('.')
+            && !short.is_empty()
+        {
+            out.insert(short.to_string());
+        }
+        if let Some((_, short)) = sym.rsplit_once("__")
+            && !short.is_empty()
+        {
+            out.insert(short.to_string());
         }
     }
+}
 
-    pub(crate) fn finish(
-        self,
-        pkg_id_to_canon: &BTreeMap<u32, String>,
-        user_pkg_deps: &BTreeMap<u32, BTreeSet<u32>>,
-        pure_by_sym: &BTreeMap<String, Vec<(u32, PureDepEntry)>>,
-        fn_sig_refs: &BTreeMap<String, Vec<(u32, BTreeSet<String>)>>,
-    ) -> BTreeMap<u32, String> {
-        let mut out = BTreeMap::new();
-        for (pid, list) in self.entries {
-            let mut hashed_entries: Vec<(String, String)> = list
-                .into_iter()
-                .map(|(k, line)| {
-                    let mut ew = Sha256FmtWriter::new();
-                    write_span_and_file_id_agnostic_debug(&mut ew, &line);
-                    (k, ew.finish_hex())
-                })
-                .collect();
-            hashed_entries.sort();
-            let pcanon = pkg_id_to_canon
-                .get(&pid)
-                .map(|s| s.as_str())
-                .unwrap_or("<unknown>");
-            let mut w = Sha256FmtWriter::new();
-            let _ = writeln!(w, "pkg_pub_iface:{}:{}", FN_VERIFY_CACHE_VERSION, pcanon);
-            for (k, eh) in hashed_entries {
-                let _ = writeln!(w, "e:{}:{}", k, eh);
-            }
-            if let Some(roots) = self.pub_pure_roots.get(&pid)
-                && !roots.is_empty()
+#[derive(Clone)]
+struct LocalPureEntry {
+    canonical_id: String,
+    body_hash: String,
+    refs: BTreeSet<String>,
+}
+
+#[derive(Clone)]
+struct LocalTypeEntry {
+    canonical_id: String,
+    decl_hash: String,
+    refs: BTreeSet<String>,
+}
+
+fn pub_iface_attrs(attrs: &[Attr]) -> Vec<&Attr> {
+    attrs
+        .iter()
+        .filter(|a| a.name != "cfg" && a.name != "target")
+        .collect()
+}
+
+fn format_fn_sig_for_pub_iface(
+    f: &FnDecl,
+    modifies: Option<&BTreeMap<String, crate::checker::ParamModifies>>,
+) -> String {
+    let semantic_attrs = pub_iface_attrs(&f.attrs);
+    format!(
+        "fn_sig:{} pub={} pub_pkg={} pure={} async={} ghost={} unsafe={} comptime={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} eff={:?} req={:?} ens={:?} dec={:?} attrs={:?} mods={:?}\n",
+        f.name,
+        f.is_pub,
+        f.is_pub_pkg,
+        f.is_pure,
+        f.is_async,
+        f.is_ghost,
+        f.is_unsafe,
+        f.is_comptime,
+        f.type_params,
+        f.type_param_bounds,
+        f.type_param_where,
+        f.params,
+        f.ret_ty,
+        f.effects,
+        f.requires,
+        f.ensures,
+        f.decreases,
+        semantic_attrs,
+        modifies,
+    )
+}
+
+/// Single-source canonical downstream-visible `public_interface_digest` shared by BOTH
+/// `.tautmeta` (`pkg_meta_plan.rs`) AND per-function `fn_cache` (`db_fn_index.rs`) so
+/// cold checks, `.tautmeta`-skipped checks, and `--no-meta-cache`/LSP checks ALWAYS produce
+/// bit-for-bit identical `dep_pkg_pub` keys!
+///
+/// Strictly INVARIANT to private non-unfolded function bodies, comments, whitespace, spans, and
+/// `NodeId`s, while strictly SENSITIVE to:
+/// - All `pub` / `pub(pkg)` declarations, signatures, contracts (`requires`/`ensures`/`decreases`),
+///   `modifies` frame summaries, layouts (`@ffi.repr`/`@mem.align`/`@mem.packed`), `@mem.thread_local`,
+///   and `pub const` values;
+/// - All trait `impl`s and `pub`/`pub(pkg)` inherent methods;
+/// - Bodies of non-`@verify.opaque` `pub pure` fns/methods, `pub` generic fns/methods, `comptime`, and GPU items;
+/// - Transitively referenced private pure helpers, private types, private consts, and exposed `@embed` assets.
+pub(crate) fn compute_pkg_public_interface_digest(
+    prog: &Program,
+    pkg_items: &[&Item],
+    fn_modifies: &BTreeMap<String, BTreeMap<String, crate::checker::ParamModifies>>,
+    non_int_types: &BTreeSet<String>,
+) -> String {
+    let mut pure_by_sym: BTreeMap<String, Vec<LocalPureEntry>> = BTreeMap::new();
+    let mut priv_type_by_sym: BTreeMap<String, LocalTypeEntry> = BTreeMap::new();
+    let mut priv_const_by_sym: BTreeMap<String, Vec<LocalTypeEntry>> = BTreeMap::new();
+
+    for &item in pkg_items {
+        let fid = item_file_id(item);
+        if prog.test_file_ids.contains(&fid) || matches!(item, Item::Fn(f) if f.is_test) {
+            continue;
+        }
+        match item {
+            Item::Fn(f)
+                if (f.is_pure
+                    || (!f.is_pub
+                        && !f.is_pub_pkg
+                        && !f.is_async
+                        && !f.is_unsafe
+                        && f.effects.is_empty()))
+                    && fn_body_may_unfold_as_pure_callee(f, non_int_types) =>
             {
-                let vis = collect_visible_pkgs(pid, user_pkg_deps);
-                let unfolded = collect_transitive_pure_hashes_scoped(
-                    roots,
-                    pure_by_sym,
-                    fn_sig_refs,
-                    Some(&vis),
+                let mut bw = Sha256FmtWriter::new();
+                write_span_and_file_id_agnostic_debug(
+                    &mut bw,
+                    &format!("pure_body:{}:{:?}\n", f.name, f.body),
                 );
-                for (cid, bh) in unfolded {
-                    let _ = writeln!(w, "pub_unfolded_pure:{}:{}", cid, bh);
+                let mut refs = BTreeSet::new();
+                collect_refs_fn_sig(f, &mut refs);
+                collect_refs_block(&f.body, &mut refs);
+                let entry = LocalPureEntry {
+                    canonical_id: format!("fn:{}", f.name),
+                    body_hash: bw.finish_hex(),
+                    refs,
+                };
+                let mut keys = BTreeSet::new();
+                insert_sym_and_short_dot(&f.name, &mut keys);
+                for k in keys {
+                    pure_by_sym.entry(k).or_default().push(entry.clone());
                 }
             }
-            out.insert(pid, w.finish_hex());
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    if m.is_pure && fn_body_may_unfold_as_pure_callee(m, non_int_types) {
+                        let mut bw = Sha256FmtWriter::new();
+                        write_span_and_file_id_agnostic_debug(
+                            &mut bw,
+                            &format!("impl_pure_body:{}:{:?}\n", m.name, m.body),
+                        );
+                        let mut refs = BTreeSet::new();
+                        collect_refs_fn_sig(m, &mut refs);
+                        collect_refs_block(&m.body, &mut refs);
+                        let entry = LocalPureEntry {
+                            canonical_id: format!(
+                                "impl_m:{}:{}",
+                                imp.target_ty.display_name(),
+                                m.name
+                            ),
+                            body_hash: bw.finish_hex(),
+                            refs,
+                        };
+                        let mut keys = BTreeSet::new();
+                        insert_sym_and_short_dot(&m.name, &mut keys);
+                        for k in keys {
+                            pure_by_sym.entry(k).or_default().push(entry.clone());
+                        }
+                    }
+                }
+            }
+            Item::Record(r) if !r.is_pub && !r.is_pub_pkg => {
+                let mut tw = Sha256FmtWriter::new();
+                write_span_and_file_id_agnostic_debug(&mut tw, &format!("priv_rec:{:?}\n", r));
+                let mut refs = BTreeSet::new();
+                for fld in &r.fields {
+                    collect_refs_type(&fld.ty, &mut refs);
+                    if let Some(p) = &fld.predicate {
+                        collect_refs_expr(p, &mut refs);
+                    }
+                    if let Some(d) = &fld.default {
+                        collect_refs_expr(d, &mut refs);
+                    }
+                }
+                for wc in &r.where_clauses {
+                    collect_refs_expr(wc, &mut refs);
+                }
+                priv_type_by_sym.insert(
+                    r.name.clone(),
+                    LocalTypeEntry {
+                        canonical_id: format!("priv_rec:{}", r.name),
+                        decl_hash: tw.finish_hex(),
+                        refs,
+                    },
+                );
+            }
+            Item::Enum(e) if !e.is_pub && !e.is_pub_pkg => {
+                let mut tw = Sha256FmtWriter::new();
+                write_span_and_file_id_agnostic_debug(&mut tw, &format!("priv_enum:{:?}\n", e));
+                let mut refs = BTreeSet::new();
+                for v in &e.variants {
+                    for fld in &v.fields {
+                        collect_refs_type(&fld.ty, &mut refs);
+                    }
+                }
+                priv_type_by_sym.insert(
+                    e.name.clone(),
+                    LocalTypeEntry {
+                        canonical_id: format!("priv_enum:{}", e.name),
+                        decl_hash: tw.finish_hex(),
+                        refs,
+                    },
+                );
+            }
+            Item::TypeAlias(t) if !t.is_pub && !t.is_pub_pkg => {
+                let mut tw = Sha256FmtWriter::new();
+                write_span_and_file_id_agnostic_debug(&mut tw, &format!("priv_ta:{:?}\n", t));
+                let mut refs = BTreeSet::new();
+                collect_refs_type(&t.base, &mut refs);
+                if let Some(p) = &t.predicate {
+                    collect_refs_expr(p, &mut refs);
+                }
+                priv_type_by_sym.insert(
+                    t.name.clone(),
+                    LocalTypeEntry {
+                        canonical_id: format!("priv_ta:{}", t.name),
+                        decl_hash: tw.finish_hex(),
+                        refs,
+                    },
+                );
+            }
+            Item::Union(u) if !u.is_pub && !u.is_pub_pkg => {
+                let mut tw = Sha256FmtWriter::new();
+                write_span_and_file_id_agnostic_debug(&mut tw, &format!("priv_union:{:?}\n", u));
+                let mut refs = BTreeSet::new();
+                for fld in &u.fields {
+                    collect_refs_type(&fld.ty, &mut refs);
+                }
+                priv_type_by_sym.insert(
+                    u.name.clone(),
+                    LocalTypeEntry {
+                        canonical_id: format!("priv_union:{}", u.name),
+                        decl_hash: tw.finish_hex(),
+                        refs,
+                    },
+                );
+            }
+            Item::Bitfield(b) if !b.is_pub && !b.is_pub_pkg => {
+                let mut tw = Sha256FmtWriter::new();
+                write_span_and_file_id_agnostic_debug(&mut tw, &format!("priv_bf:{:?}\n", b));
+                priv_type_by_sym.insert(
+                    b.name.clone(),
+                    LocalTypeEntry {
+                        canonical_id: format!("priv_bf:{}", b.name),
+                        decl_hash: tw.finish_hex(),
+                        refs: BTreeSet::new(),
+                    },
+                );
+            }
+            Item::Const(c) if !c.is_pub && !c.is_pub_pkg => {
+                let mut cw = Sha256FmtWriter::new();
+                write_span_and_file_id_agnostic_debug(&mut cw, &format!("priv_const:{:?}\n", c));
+                if let Some(meta) = prog.embedded_dir_consts.get(&c.name) {
+                    let _ = writeln!(cw, "embed_dir:{}:{}:{}", c.name, meta.dir_id, meta.entry_count);
+                }
+                let mut refs = BTreeSet::new();
+                collect_refs_type(&c.ty, &mut refs);
+                collect_refs_expr(&c.value, &mut refs);
+                let entry = LocalTypeEntry {
+                    canonical_id: format!("priv_const:{}", c.name),
+                    decl_hash: cw.finish_hex(),
+                    refs,
+                };
+                let mut keys = BTreeSet::new();
+                insert_sym_and_short_dot(&c.name, &mut keys);
+                for k in keys {
+                    priv_const_by_sym.entry(k).or_default().push(entry.clone());
+                }
+            }
+            _ => {}
         }
-        out
     }
+
+    let mut entries: Vec<(String, String)> = Vec::new();
+    let mut pub_roots: BTreeSet<String> = BTreeSet::new();
+
+    for &item in pkg_items {
+        let fid = item_file_id(item);
+        if prog.test_file_ids.contains(&fid) || matches!(item, Item::Fn(f) if f.is_test) {
+            continue;
+        }
+        match item {
+            Item::Fn(f) if f.is_pub || f.is_pub_pkg => {
+                entries.push((
+                    format!("fn:{}", f.name),
+                    format_fn_sig_for_pub_iface(f, fn_modifies.get(&f.name)),
+                ));
+                collect_refs_fn_sig(f, &mut pub_roots);
+                if fn_body_may_affect_downstream(f, non_int_types) {
+                    entries.push((
+                        format!("fn_body:{}", f.name),
+                        format!("pub_body:{}:{:?}\n", f.name, f.body),
+                    ));
+                    collect_refs_block(&f.body, &mut pub_roots);
+                }
+            }
+            Item::Record(r) if r.is_pub || r.is_pub_pkg => {
+                entries.push((format!("record:{}", r.name), format!("record:{:?}\n", r)));
+                for fld in &r.fields {
+                    collect_refs_type(&fld.ty, &mut pub_roots);
+                    if let Some(p) = &fld.predicate {
+                        collect_refs_expr(p, &mut pub_roots);
+                    }
+                    if let Some(d) = &fld.default {
+                        collect_refs_expr(d, &mut pub_roots);
+                    }
+                }
+                for wc in &r.where_clauses {
+                    collect_refs_expr(wc, &mut pub_roots);
+                }
+            }
+            Item::Enum(e) if e.is_pub || e.is_pub_pkg => {
+                entries.push((format!("enum:{}", e.name), format!("enum:{:?}\n", e)));
+                for v in &e.variants {
+                    for fld in &v.fields {
+                        collect_refs_type(&fld.ty, &mut pub_roots);
+                    }
+                }
+            }
+            Item::TypeAlias(t) if t.is_pub || t.is_pub_pkg => {
+                entries.push((format!("type:{}", t.name), format!("type:{:?}\n", t)));
+                collect_refs_type(&t.base, &mut pub_roots);
+                if let Some(p) = &t.predicate {
+                    collect_refs_expr(p, &mut pub_roots);
+                }
+            }
+            Item::Union(u) if u.is_pub || u.is_pub_pkg => {
+                entries.push((format!("union:{}", u.name), format!("union:{:?}\n", u)));
+                for fld in &u.fields {
+                    collect_refs_type(&fld.ty, &mut pub_roots);
+                }
+            }
+            Item::Bitfield(b) if b.is_pub || b.is_pub_pkg => {
+                entries.push((format!("bitfield:{}", b.name), format!("bitfield:{:?}\n", b)));
+            }
+            Item::Const(c) if c.is_pub || c.is_pub_pkg => {
+                entries.push((format!("const:{}", c.name), format!("const:{:?}\n", c)));
+                if let Some(meta) = prog.embedded_dir_consts.get(&c.name) {
+                    entries.push((
+                        format!("const_embed_dir:{}", c.name),
+                        format!("embed_dir:{}:{}:{}\n", c.name, meta.dir_id, meta.entry_count),
+                    ));
+                }
+                collect_refs_type(&c.ty, &mut pub_roots);
+                collect_refs_expr(&c.value, &mut pub_roots);
+            }
+            Item::ExternFn(ef) if ef.is_pub || ef.is_pub_pkg => {
+                entries.push((format!("extern:{}", ef.name), format!("extern:{:?}\n", ef)));
+            }
+            Item::Interface(i) if i.is_pub || i.is_pub_pkg => {
+                entries.push((format!("iface:{}", i.name), format!("iface:{:?}\n", i)));
+                for m in &i.methods {
+                    for p in &m.params {
+                        collect_refs_type(&p.ty, &mut pub_roots);
+                    }
+                    if let Some(r) = &m.ret_ty {
+                        collect_refs_type(r, &mut pub_roots);
+                    }
+                    for req in &m.requires {
+                        collect_refs_expr(req, &mut pub_roots);
+                    }
+                    for ens in &m.ensures {
+                        collect_refs_expr(ens, &mut pub_roots);
+                    }
+                }
+            }
+            Item::Macro(m) if m.is_pub || m.is_pub_pkg => {
+                entries.push((format!("macro:{}", m.name), format!("macro:{:?}\n", m)));
+            }
+            Item::AttrDecl(a) if a.is_pub || a.is_pub_pkg => {
+                entries.push((format!("attr:{}", a.name), format!("attr:{:?}\n", a)));
+            }
+            Item::ComptimeBlock(cb) => {
+                entries.push(("comptime_blk".to_string(), format!("cb:{:?}\n", cb)));
+            }
+            Item::Impl(imp) => {
+                let is_trait_impl = imp.interface.is_some();
+                let visible_methods: Vec<&FnDecl> = imp
+                    .methods
+                    .iter()
+                    .filter(|m| is_trait_impl || m.is_pub || m.is_pub_pkg)
+                    .collect();
+                if is_trait_impl || !visible_methods.is_empty() {
+                    let target_disp = imp.target_ty.display_name();
+                    let iface_disp = imp
+                        .interface
+                        .as_ref()
+                        .map(|t| t.display_name())
+                        .unwrap_or_default();
+                    let hdr = format!(
+                        "impl_hdr:iface={:?} target={:?} tp={:?} tpb={:?} tpw={:?} assoc={:?} attrs={:?}\n",
+                        imp.interface,
+                        imp.target_ty,
+                        imp.type_params,
+                        imp.type_param_bounds,
+                        imp.type_param_where,
+                        imp.assoc_bindings,
+                        pub_iface_attrs(&imp.attrs),
+                    );
+                    entries.push((format!("impl:{}:{}", target_disp, iface_disp), hdr));
+                    collect_refs_type(&imp.target_ty, &mut pub_roots);
+                    if let Some(iface) = &imp.interface {
+                        collect_refs_type(iface, &mut pub_roots);
+                    }
+                    for m in visible_methods {
+                        let qname = format!("{}.{}", target_disp, m.name);
+                        entries.push((
+                            format!("impl_m:{}:{}:{}", target_disp, iface_disp, m.name),
+                            format_fn_sig_for_pub_iface(m, fn_modifies.get(&qname)),
+                        ));
+                        collect_refs_fn_sig(m, &mut pub_roots);
+                        if fn_body_may_affect_downstream(m, non_int_types)
+                            || !imp.type_params.is_empty()
+                        {
+                            entries.push((
+                                format!("impl_m_body:{}:{}:{}", target_disp, iface_disp, m.name),
+                                format!("impl_pub_body:{}:{:?}\n", m.name, m.body),
+                            ));
+                            collect_refs_block(&m.body, &mut pub_roots);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut visited: BTreeSet<String> = BTreeSet::new();
+    let mut queue: VecDeque<String> = VecDeque::new();
+    let mut unfolded_pures: BTreeMap<String, String> = BTreeMap::new();
+    let mut exposed_priv_types: BTreeMap<String, String> = BTreeMap::new();
+    let mut exposed_priv_consts: BTreeMap<String, String> = BTreeMap::new();
+    for r in pub_roots {
+        if visited.insert(r.clone()) {
+            queue.push_back(r);
+        }
+    }
+    while let Some(sym) = queue.pop_front() {
+        if let Some(list) = pure_by_sym.get(&sym) {
+            for pe in list {
+                unfolded_pures
+                    .entry(pe.canonical_id.clone())
+                    .or_insert_with(|| pe.body_hash.clone());
+                for r in &pe.refs {
+                    if visited.insert(r.clone()) {
+                        queue.push_back(r.clone());
+                    }
+                }
+            }
+        }
+        if let Some(te) = priv_type_by_sym.get(&sym) {
+            exposed_priv_types
+                .entry(te.canonical_id.clone())
+                .or_insert_with(|| te.decl_hash.clone());
+            for r in &te.refs {
+                if visited.insert(r.clone()) {
+                    queue.push_back(r.clone());
+                }
+            }
+        }
+        if let Some(clist) = priv_const_by_sym.get(&sym) {
+            for ce in clist {
+                exposed_priv_consts
+                    .entry(ce.canonical_id.clone())
+                    .or_insert_with(|| ce.decl_hash.clone());
+                for r in &ce.refs {
+                    if visited.insert(r.clone()) {
+                        queue.push_back(r.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    if !prog.embedded_assets.is_empty() || !prog.embedded_dir_consts.is_empty() {
+        let mut exposed_embed_fids: BTreeSet<u32> = BTreeSet::new();
+        for &item in pkg_items {
+            if let Item::Const(c) = item
+                && c.attrs.iter().any(|a| a.name == "embed")
+                && (c.is_pub
+                    || c.is_pub_pkg
+                    || visited.contains(&c.name)
+                    || c.name
+                        .rsplit("__")
+                        .next()
+                        .is_some_and(|short| visited.contains(short)))
+            {
+                exposed_embed_fids.insert(c.span.file_id);
+                if let Some(meta) = prog.embedded_dir_consts.get(&c.name) {
+                    entries.push((
+                        format!("exposed_embed_dir:{}", c.name),
+                        format!("embed_dir:{}:{}:{}\n", c.name, meta.dir_id, meta.entry_count),
+                    ));
+                }
+            }
+        }
+        if !exposed_embed_fids.is_empty() {
+            for (fid, rel, sha) in &prog.embedded_assets {
+                if exposed_embed_fids.contains(fid) {
+                    entries.push((
+                        format!("embed_asset:{}", rel),
+                        format!("embed:{}:{}\n", rel, sha),
+                    ));
+                }
+            }
+        }
+    }
+
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut w = Sha256FmtWriter::new();
+    let _ = writeln!(
+        w,
+        "taut_pkg_pub_iface:v{}:{}:{}",
+        PKG_META_FORMAT_VERSION, VERIFY_CACHE_VERSION, FN_VERIFY_CACHE_VERSION
+    );
+    for (k, v) in entries {
+        let _ = writeln!(w, "k:{}", k);
+        write_span_and_file_id_agnostic_debug(&mut w, &v);
+    }
+    for (cid, bh) in unfolded_pures {
+        let _ = writeln!(w, "unfolded_pure:{}:{}", cid, bh);
+    }
+    for (cid, dh) in exposed_priv_types {
+        let _ = writeln!(w, "exposed_priv_ty:{}:{}", cid, dh);
+    }
+    for (cid, dh) in exposed_priv_consts {
+        let _ = writeln!(w, "exposed_priv_const:{}:{}", cid, dh);
+    }
+    w.finish_hex()
 }

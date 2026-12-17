@@ -43,9 +43,10 @@ pub use l0::AffineFloat;
 pub use lean4::{
     LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportContext, Lean4ExportOutput, Lean4Manifest,
     Lean4ObligationEntry, Lean4ProofCert, compute_lean4_proof_sha256, export_program_to_lean4,
-    export_program_to_lean4_with_context, verify_lean4_certificates_dir,
-    verify_lean4_certificates_dir_with_opts, write_lean4_export_dir,
-    write_lean4_export_dir_with_context,
+    export_program_to_lean4_with_context, lean_worker_disabled, set_lean_worker_disabled,
+    shutdown_resident_lean_workers, verify_lean4_certificates_dir,
+    verify_lean4_certificates_dir_with_full_opts, verify_lean4_certificates_dir_with_opts,
+    write_lean4_export_dir, write_lean4_export_dir_with_context,
 };
 pub use mir_verify::{
     HybridVerifySummary, MirFnVerifyResult, MirVerifyOutcome, MirVerifyReport,

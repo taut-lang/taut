@@ -1029,6 +1029,14 @@ pub fn verify_external_theorem_with_kernel(
                 .arg(&audit_file)
                 .current_dir(&canon_lean_dir)
                 .output()
+                .map_err(|e| format!("failed to run `lake env lean`: {}", e))
+                .map(|o| super::worker::LeanWorkerCheckResult {
+                    ok: o.status.success(),
+                    stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                    elapsed_ms: 0.0,
+                    via_worker: false,
+                })
         } else {
             // Standalone / custom-layout fallback: assemble single-source cone spec + user proof +
             // exact kernel type-equality audit stub.
@@ -1039,39 +1047,53 @@ pub fn verify_external_theorem_with_kernel(
                 positional: true,
             };
             let audit_src = assemble_audit_lean_file(spec_out, info, &spec, Some(&user_src));
-            fs::write(&audit_file, &audit_src)
-                .map_err(|e| format!("failed to write `{}`: {}", audit_file.display(), e))?;
             if let Some(lroot) = find_lake_project_root(proof_path) {
+                fs::write(&audit_file, &audit_src)
+                    .map_err(|e| format!("failed to write `{}`: {}", audit_file.display(), e))?;
                 match std::process::Command::new("lake")
                     .args(["env", "lean"])
                     .arg(&audit_file)
                     .current_dir(&lroot)
                     .output()
                 {
-                    Ok(o) => Ok(o),
-                    Err(_) => std::process::Command::new("lean").arg(&audit_file).output(),
+                    Ok(o) => Ok(super::worker::LeanWorkerCheckResult {
+                        ok: o.status.success(),
+                        stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+                        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                        elapsed_ms: 0.0,
+                        via_worker: false,
+                    }),
+                    Err(_) => super::worker::check_lean4_source_auto(
+                        &audit_src,
+                        None,
+                        None,
+                        Some(&lroot),
+                    ),
                 }
             } else {
-                std::process::Command::new("lean").arg(&audit_file).output()
+                super::worker::check_lean4_source_auto(
+                    &audit_src,
+                    None,
+                    None,
+                    proof_path.parent(),
+                )
             }
         };
 
         let _ = fs::remove_dir_all(&tmp_dir);
 
         let out = run_result.map_err(|e| format!("failed to run Lean 4 kernel: {}", e))?;
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        if !out.status.success() {
+        if !out.ok {
             return Err(format!(
                 "Lean 4 kernel rejected theorem `{}` in `{}` against `TautObligation.{}`:\nstdout:\n{}\nstderr:\n{}",
                 thm_clean,
                 proof_path.display(),
                 info.combined_prop_name,
-                stdout.trim(),
-                stderr.trim()
+                out.stdout.trim(),
+                out.stderr.trim()
             ));
         }
-        parse_and_validate_print_axioms(&stdout, "_taut_audit_check").map_err(|e| {
+        parse_and_validate_print_axioms(&out.stdout, "_taut_audit_check").map_err(|e| {
             format!(
                 "Lean 4 axiom audit failed for theorem `{}` in `{}`: {}",
                 thm_clean,

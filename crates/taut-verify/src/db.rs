@@ -7,8 +7,8 @@ use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use taut_syntax::{
-    AstVisitor, Block, Expr, ExprKind, FnDecl, Item, Pattern, Program, TypeExpr, parse, walk_expr,
-    walk_fn_decl, walk_pattern, walk_type_expr,
+    AstVisitor, Block, Expr, ExprKind, FnDecl, Item, Pattern, Program, Span, Stmt, TypeExpr, parse,
+    walk_expr, walk_fn_decl, walk_pattern, walk_stmt, walk_type_expr,
 };
 
 /// Zero-allocation `std::fmt::Write` adapter streaming directly into a SHA-256 hasher.
@@ -641,7 +641,7 @@ pub const CLI_SUMMARY_CACHE_VERSION: &str = "v2";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v3";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v73";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v74";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;
@@ -910,20 +910,169 @@ pub fn canonical_std_rel_path(path: &str) -> Option<String> {
     }
 }
 
-pub(crate) fn item_file_id(item: &Item) -> u32 {
-    match item {
-        Item::Fn(f) => f.span.file_id,
-        Item::Impl(imp) => imp.span.file_id,
-        Item::Record(r) => r.span.file_id,
-        Item::Enum(e) => e.span.file_id,
-        Item::TypeAlias(t) => t.span.file_id,
-        Item::Interface(i) => i.span.file_id,
-        Item::Const(c) => c.span.file_id,
-        Item::Union(u) => u.span.file_id,
-        Item::Bitfield(b) => b.span.file_id,
-        Item::ExternFn(e) => e.span.file_id,
-        _ => 0,
+/// Strips `NodeId(N)` and relativizes every item-local `Span` within `[base_start, base_end]`
+/// of `base_fid` to `(start - base_start, end - base_start, line - base_line, col)` so editing
+/// unrelated functions above or below this item in the same file preserves its cache key!
+/// Cross-file / macro spans outside `[base_start, base_end]` preserve `(start, end, line, col)`
+/// while stripping `file_id`.
+pub(crate) fn write_span_relativized_debug(
+    w: &mut Sha256FmtWriter,
+    s: &str,
+    base_fid: u32,
+    base_start: usize,
+    base_end: usize,
+    base_line: usize,
+) {
+    let bytes = s.as_bytes();
+    let span_needle = b"Span { start: ";
+    let node_needle = b"NodeId(";
+    let mut i = 0;
+    let mut last_flush = 0;
+    while i < bytes.len() {
+        if i + span_needle.len() <= bytes.len()
+            && &bytes[i..i + span_needle.len()] == span_needle
+        {
+            if let Some((end_pos, sp_start, sp_end, sp_line, sp_col, sp_fid)) =
+                parse_debug_span_parts(s, i + span_needle.len())
+            {
+                if i > last_flush {
+                    w.0.update(&bytes[last_flush..i]);
+                }
+                if sp_fid == base_fid
+                    && sp_start >= base_start
+                    && sp_end <= base_end
+                    && sp_line >= base_line
+                {
+                    let _ = write!(
+                        w,
+                        "RelSpan({},{},{},{})",
+                        sp_start - base_start,
+                        sp_end - base_start,
+                        sp_line - base_line,
+                        sp_col
+                    );
+                } else {
+                    let _ = write!(w, "AbsSpan({},{},{},{})", sp_start, sp_end, sp_line, sp_col);
+                }
+                i = end_pos;
+                last_flush = end_pos;
+                continue;
+            }
+        } else if i + node_needle.len() <= bytes.len()
+            && &bytes[i..i + node_needle.len()] == node_needle
+        {
+            let rest = &s[i + node_needle.len()..];
+            let nd = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if nd > 0 && rest[nd..].starts_with(')') {
+                if i > last_flush {
+                    w.0.update(&bytes[last_flush..i]);
+                }
+                w.0.update(b"NodeId(_)");
+                let end_pos = i + node_needle.len() + nd + 1;
+                i = end_pos;
+                last_flush = end_pos;
+                continue;
+            }
+        }
+        i += 1;
     }
+    if last_flush < bytes.len() {
+        w.0.update(&bytes[last_flush..]);
+    }
+}
+
+pub(crate) fn item_span(item: &Item) -> Span {
+    match item {
+        Item::Fn(f) => f.span,
+        Item::Impl(imp) => imp.span,
+        Item::Record(r) => r.span,
+        Item::Enum(e) => e.span,
+        Item::TypeAlias(t) => t.span,
+        Item::Interface(i) => i.span,
+        Item::Const(c) => c.span,
+        Item::Union(u) => u.span,
+        Item::Bitfield(b) => b.span,
+        Item::ExternFn(e) => e.span,
+        Item::Macro(m) => m.span,
+        Item::AttrDecl(a) => a.span,
+        Item::ComptimeBlock(b) => b.span,
+        Item::Import { span, .. } | Item::MacroCall { span, .. } => *span,
+    }
+}
+
+/// Returns the full file-local bounding span of `item`, extending `item_span(item)` to cover any
+/// leading item attributes (`@target`, `@ffi.export`, `@mem.no_heap`, etc.) in the same `file_id`.
+/// Used for span-relativized cache keys and delta span re-anchoring so editing lines above an
+/// attributed item never breaks cache hit parity!
+pub(crate) fn item_anchor_span(item: &Item) -> Span {
+    let mut sp = item_span(item);
+    let attrs: &[taut_syntax::Attr] = match item {
+        Item::Fn(f) => &f.attrs,
+        Item::Impl(imp) => &imp.attrs,
+        Item::Record(r) => &r.attrs,
+        Item::Enum(e) => &e.attrs,
+        Item::TypeAlias(t) => &t.attrs,
+        Item::Interface(i) => &i.attrs,
+        Item::Const(c) => &c.attrs,
+        Item::Union(u) => &u.attrs,
+        Item::Bitfield(b) => &b.attrs,
+        Item::ExternFn(e) => &e.attrs,
+        _ => &[],
+    };
+    for a in attrs {
+        if a.span.file_id == sp.file_id && a.span.end > a.span.start {
+            if a.span.start < sp.start {
+                sp.start = a.span.start;
+            }
+            if a.span.end > sp.end {
+                sp.end = a.span.end;
+            }
+            if a.span.line > 0 && a.span.line < sp.line {
+                sp.line = a.span.line;
+            }
+        }
+    }
+    sp
+}
+
+pub(crate) fn item_file_id(item: &Item) -> u32 {
+    item_span(item).file_id
+}
+
+fn parse_debug_span_parts(s: &str, start: usize) -> Option<(usize, usize, usize, usize, usize, u32)> {
+    let rest = &s[start..];
+    let n1 = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if n1 == 0 {
+        return None;
+    }
+    let sp_start: usize = rest[..n1].parse().ok()?;
+    let rest = rest[n1..].strip_prefix(", end: ")?;
+    let n2 = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if n2 == 0 {
+        return None;
+    }
+    let sp_end: usize = rest[..n2].parse().ok()?;
+    let rest = rest[n2..].strip_prefix(", line: ")?;
+    let n3 = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if n3 == 0 {
+        return None;
+    }
+    let sp_line: usize = rest[..n3].parse().ok()?;
+    let rest = rest[n3..].strip_prefix(", col: ")?;
+    let n4 = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if n4 == 0 {
+        return None;
+    }
+    let sp_col: usize = rest[..n4].parse().ok()?;
+    let rest = rest[n4..].strip_prefix(", file_id: ")?;
+    let n5 = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if n5 == 0 {
+        return None;
+    }
+    let sp_fid: u32 = rest[..n5].parse().ok()?;
+    let after = rest[n5..].strip_prefix(" }")?;
+    let consumed = s.len() - after.len();
+    Some((consumed, sp_start, sp_end, sp_line, sp_col, sp_fid))
 }
 
 fn parse_debug_span_tail(s: &str, start: usize) -> Option<(usize, &str)> {
@@ -1006,6 +1155,14 @@ impl<'ast> AstVisitor<'ast> for RefsCollector<'_> {
         walk_pattern(self, pat);
     }
 
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if matches!(stmt, Stmt::For { .. }) {
+            self.0.insert("into_iter".to_string());
+            self.0.insert("next".to_string());
+        }
+        walk_stmt(self, stmt);
+    }
+
     fn visit_expr(&mut self, expr: &'ast Expr) {
         match &expr.kind {
             ExprKind::Ident(s) => insert_sym_and_short(s, self.0),
@@ -1013,6 +1170,18 @@ impl<'ast> AstVisitor<'ast> for RefsCollector<'_> {
             ExprKind::RecordLit { name, .. }
             | ExprKind::RecordUpdate { name, .. }
             | ExprKind::MacroCall { name, .. } => insert_sym_and_short(name, self.0),
+            ExprKind::Index { .. } => {
+                self.0.insert("index".to_string());
+                self.0.insert("index_set".to_string());
+            }
+            ExprKind::Call { .. } => {
+                self.0.insert("call".to_string());
+            }
+            ExprKind::Cast { .. } | ExprKind::TryCast { .. } => {
+                self.0.insert("from".to_string());
+                self.0.insert("try_from".to_string());
+                self.0.insert("new".to_string());
+            }
             _ => {}
         }
         walk_expr(self, expr);
@@ -1032,7 +1201,15 @@ pub(crate) fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
 }
 
 pub(crate) fn collect_refs_fn_sig(f: &FnDecl, out: &mut BTreeSet<String>) {
+    for bounds in f.type_param_bounds.values() {
+        for b in bounds {
+            insert_sym_and_short(b, out);
+        }
+    }
     let mut c = RefsCollector(out);
+    for (_, wc) in &f.type_param_where {
+        c.visit_expr(wc);
+    }
     for p in &f.params {
         c.visit_type_expr(&p.ty);
         if let Some(pred) = &p.predicate {
@@ -1050,6 +1227,9 @@ pub(crate) fn collect_refs_fn_sig(f: &FnDecl, out: &mut BTreeSet<String>) {
     }
     for ens in &f.ensures {
         c.visit_expr(ens);
+    }
+    for dec in &f.decreases {
+        c.visit_expr(dec);
     }
 }
 
@@ -1075,3 +1255,7 @@ use crate::db_disk::sha256_hex;
 #[cfg(test)]
 #[path = "db_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "db_phase3c_tests.rs"]
+mod phase3c_tests;

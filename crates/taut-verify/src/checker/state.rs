@@ -473,10 +473,10 @@ pub(crate) struct ProofAccumState {
     pub(crate) warnings: Vec<Diagnostic>,
     pub(crate) audit_branch_findings: Vec<crate::spec_audit::SpecAuditFinding>,
     pub(crate) skipped_pkg_ids: BTreeSet<u32>,
-    /// Verified `public_interface_digest` for every real `std/` package skipped via `.tautmeta` /
-    /// `std_meta.bin`, allowing `compute_fn_env_index_with_opts` to bypass re-formatting hundreds
-    /// of skipped `std/` items.
-    pub(crate) skipped_std_pub_digests: BTreeMap<u32, String>,
+    /// Verified `public_interface_digest` for every package (`std/` and user) skipped via
+    /// `.tautmeta` / `std_meta.bin`, allowing `compute_fn_env_index_with_opts` to reuse the exact
+    /// same single-source `compute_pkg_public_interface_digest` without re-hashing skipped ASTs.
+    pub(crate) skipped_pkg_pub_digests: BTreeMap<u32, String>,
     pub(crate) per_pkg_acc: BTreeMap<u32, crate::pkg_meta_plan::PkgProofAcc>,
     pub(crate) meta_replayed_bounds_elided: usize,
     pub(crate) meta_replayed_overflow_free: usize,
@@ -491,6 +491,10 @@ impl ProofAccumState {
         ItemCheckDelta {
             expected_node_count: 0,
             source_file_id: 0,
+            source_item_start: 0,
+            source_item_end: 0,
+            source_item_line: 0,
+            source_item_col: 0,
             file_id_paths: BTreeMap::new(),
             fip_verified_fns: std::mem::take(&mut self.fip_verified_fns),
             arena_verified_fns: std::mem::take(&mut self.arena_verified_fns),

@@ -12,7 +12,6 @@
 
 use super::*;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const LEAN4_BRIDGE_CERT_FORMAT: &str = "taut-lean4-bridge-cert-v1";
@@ -476,7 +475,8 @@ fn sanitize_slug(raw: &str) -> String {
     }
 }
 
-/// Returns the cached `lean --version` first line (memoized once per process).
+/// Returns the cached `lean --version` first line (memoized in-process and on disk via
+/// `worker::resolve_lean_binary_and_version`, avoiding repeated `elan` proxy overhead).
 pub fn lean_version_tag() -> String {
     #[cfg(target_arch = "wasm32")]
     {
@@ -484,24 +484,9 @@ pub fn lean_version_tag() -> String {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        static VER: OnceLock<String> = OnceLock::new();
-        VER.get_or_init(|| {
-            std::process::Command::new("lean")
-                .arg("--version")
-                .output()
-                .ok()
-                .filter(|o| o.status.success())
-                .map(|o| {
-                    String::from_utf8_lossy(&o.stdout)
-                        .lines()
-                        .next()
-                        .unwrap_or("lean-unknown")
-                        .trim()
-                        .to_string()
-                })
-                .unwrap_or_else(|| "lean-unavailable".to_string())
-        })
-        .clone()
+        super::worker::resolve_lean_binary_and_version(None)
+            .map(|(_, ver)| ver)
+            .unwrap_or_else(|| "lean-unavailable".to_string())
     }
 }
 
@@ -1134,54 +1119,56 @@ pub fn verify_fn_with_lean4_bridge(
         }
 
         let audit_src = assemble_audit_lean_file(&spec_out, info, spec, external_src.as_deref());
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "taut_lean4_bridge_{}_{}",
-            std::process::id(),
-            BRIDGE_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&tmp_dir)
-            .map_err(|e| format!("failed to create Lean 4 temp dir: {}", e))?;
-        let audit_file = tmp_dir.join("AuditCheck.lean");
-        fs::write(&audit_file, &audit_src)
-            .map_err(|e| format!("failed to write `{}`: {}", audit_file.display(), e))?;
-
         let lake_root = lake_hint_path
             .as_deref()
             .and_then(find_lake_project_root);
-        let cmd_out = if let Some(ref lroot) = lake_root {
+        let check_res = if let Some(ref lroot) = lake_root {
+            let tmp_dir = std::env::temp_dir().join(format!(
+                "taut_lean4_bridge_{}_{}",
+                std::process::id(),
+                BRIDGE_TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(&tmp_dir)
+                .map_err(|e| format!("failed to create Lean 4 temp dir: {}", e))?;
+            let audit_file = tmp_dir.join("AuditCheck.lean");
+            fs::write(&audit_file, &audit_src)
+                .map_err(|e| format!("failed to write `{}`: {}", audit_file.display(), e))?;
             let lake_try = std::process::Command::new("lake")
                 .args(["env", "lean"])
                 .arg(&audit_file)
                 .current_dir(lroot)
                 .output();
+            let _ = fs::remove_dir_all(&tmp_dir);
             match lake_try {
-                Ok(o) => Ok(o),
-                Err(_) => std::process::Command::new("lean").arg(&audit_file).output(),
+                Ok(o) => Ok(super::worker::LeanWorkerCheckResult {
+                    ok: o.status.success(),
+                    stdout: String::from_utf8_lossy(&o.stdout).into_owned(),
+                    stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+                    elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
+                    via_worker: false,
+                }),
+                Err(_) => super::worker::check_lean4_source_auto(&audit_src, None, None, Some(lroot)),
             }
         } else {
-            std::process::Command::new("lean").arg(&audit_file).output()
+            super::worker::check_lean4_source_auto(&audit_src, None, None, None)
         };
 
-        let _ = fs::remove_dir_all(&tmp_dir);
-
-        let out = cmd_out.map_err(|e| {
+        let out = check_res.map_err(|e| {
             format!(
-                "failed to spawn `lean` for `@verify.lean` on `{}`: {}",
+                "failed to run `lean` for `@verify.lean` on `{}`: {}",
                 f.name, e
             )
         })?;
-        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-        let stderr = String::from_utf8_lossy(&out.stderr).to_string();
-        if !out.status.success() {
+        if !out.ok {
             return Err(format!(
                 "Lean 4 kernel rejected `@verify.lean` proof for `{}` ({}):\nstdout:\n{}\nstderr:\n{}",
                 f.name,
                 proof_target,
-                stdout.trim(),
-                stderr.trim()
+                out.stdout.trim(),
+                out.stderr.trim()
             ));
         }
-        let axioms = parse_and_validate_print_axioms(&stdout, "_taut_audit_check")
+        let axioms = parse_and_validate_print_axioms(&out.stdout, "_taut_audit_check")
             .map_err(|e| format!("Lean 4 axiom audit failed for `{}` ({}): {}", f.name, proof_target, e))?;
 
         let mut cert = Lean4BridgeCert {
