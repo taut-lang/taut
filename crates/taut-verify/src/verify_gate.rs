@@ -1206,63 +1206,50 @@ impl<'a> GateDominanceChecker<'a> {
     }
 
     fn collect_mutated_vars_in_block(blk: &Block, out: &mut BTreeSet<String>) {
-        for s in &blk.stmts {
-            match s {
-                Stmt::Assign { target, value, .. } => {
-                    if let ExprKind::Ident(v) = &target.kind {
-                        out.insert(v.clone());
+        struct MutatedVarsCollector<'a>(&'a mut BTreeSet<String>);
+        impl<'ast> AstVisitor<'ast> for MutatedVarsCollector<'_> {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+                match stmt {
+                    Stmt::Assign { target, value, .. } => {
+                        if let ExprKind::Ident(v) = &target.kind {
+                            self.0.insert(v.clone());
+                        }
+                        self.visit_expr(value);
                     }
-                    Self::collect_mutated_vars_in_expr(value, out);
+                    Stmt::While { cond, body, .. } => {
+                        self.visit_expr(cond);
+                        self.visit_block(body);
+                    }
+                    Stmt::For { iter, body, .. } => {
+                        self.visit_expr(iter);
+                        self.visit_block(body);
+                    }
+                    Stmt::Return { .. }
+                    | Stmt::Break { .. }
+                    | Stmt::Continue { .. }
+                    | Stmt::Assert { .. }
+                    | Stmt::Ghost { .. } => {}
+                    _ => walk_stmt(self, stmt),
                 }
-                Stmt::Let { value, .. }
-                | Stmt::LetTuple { value, .. }
-                | Stmt::LetRecord { value, .. } => {
-                    Self::collect_mutated_vars_in_expr(value, out);
+            }
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                match &expr.kind {
+                    ExprKind::Match { scrutinee, arms } => {
+                        self.visit_expr(scrutinee);
+                        for a in arms {
+                            self.visit_expr(&a.body);
+                        }
+                    }
+                    ExprKind::If { .. }
+                    | ExprKind::Block(_)
+                    | ExprKind::Unsafe(_)
+                    | ExprKind::Wrapping(_) => walk_expr(self, expr),
+                    _ => {}
                 }
-                Stmt::While { cond, body, .. } => {
-                    Self::collect_mutated_vars_in_expr(cond, out);
-                    Self::collect_mutated_vars_in_block(body, out);
-                }
-                Stmt::For { iter, body, .. } => {
-                    Self::collect_mutated_vars_in_expr(iter, out);
-                    Self::collect_mutated_vars_in_block(body, out);
-                }
-                Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-                    Self::collect_mutated_vars_in_block(body, out);
-                }
-                Stmt::Expr { expr, .. } => Self::collect_mutated_vars_in_expr(expr, out),
-                _ => {}
             }
         }
-        if let Some(t) = &blk.tail {
-            Self::collect_mutated_vars_in_expr(t, out);
-        }
-    }
-
-    fn collect_mutated_vars_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-        match &expr.kind {
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                Self::collect_mutated_vars_in_expr(cond, out);
-                Self::collect_mutated_vars_in_block(then_block, out);
-                if let Some(eb) = else_branch {
-                    Self::collect_mutated_vars_in_expr(eb, out);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                Self::collect_mutated_vars_in_expr(scrutinee, out);
-                for a in arms {
-                    Self::collect_mutated_vars_in_expr(&a.body, out);
-                }
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                Self::collect_mutated_vars_in_block(b, out);
-            }
-            _ => {}
-        }
+        MutatedVarsCollector(out).visit_block(blk);
     }
 
     /// Returns canonical `@verify.gate` functions whose unmodified non-Bool checkable result

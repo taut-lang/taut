@@ -74,6 +74,7 @@ impl Parser {
         let k = self.peek_kind()
         match k {
             Newline | Semi | RBrace | RParen | RBracket | Comma | Eof => false
+            LBrace => !self.no_struct_lit
             _ => true
         }
     }

@@ -353,171 +353,18 @@ impl SmtQuery {
         )
     }
 
+    fn visit_undefined_callee<'ast>(&self, f: impl FnOnce(&mut UndefinedCalleeFinder<'_>)) -> Option<String> {
+        let mut finder = UndefinedCalleeFinder { query: self, missing: None };
+        f(&mut finder);
+        finder.missing
+    }
+
     pub(super) fn find_undefined_callee(&self, expr: &Expr) -> Option<String> {
-        match &expr.kind {
-            ExprKind::Call { callee, args } => {
-                if let ExprKind::Field { target, field } = &callee.kind {
-                    if (field == "raw" || field == "tag") && args.is_empty() {
-                        return self.find_undefined_callee(target);
-                    }
-                    if (field == "from" || field == "new") && args.len() == 1 {
-                        let dname = match &target.kind {
-                            ExprKind::Ident(n) => Some(n.as_str()),
-                            ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
-                                ExprKind::Ident(n) => Some(n.as_str()),
-                                _ => None,
-                            },
-                            _ => None,
-                        };
-                        if let Some(n) = dname
-                            && self.type_aliases.get(n).is_some_and(|ta| ta.is_distinct)
-                            && !self.adt_registry.is_distinct_ctor_overridden(n, field)
-                        {
-                            return self.find_undefined_callee(&args[0].value);
-                        }
-                    }
-                    if let ExprKind::Ident(ename) = &target.kind {
-                        if self.adt_registry.lookup_qualified(ename, field).is_some() {
-                            for a in args {
-                                if let Some(m) = self.find_undefined_callee(&a.value) {
-                                    return Some(m);
-                                }
-                            }
-                            return None;
-                        }
-                    }
-                    if is_ghost_view_ctor_target(target, field, args.len()) {
-                        return None;
-                    }
-                    if is_ghost_view_method_name(field, args.len()) {
-                        if let Some(m) = self.find_undefined_callee(target) {
-                            return Some(m);
-                        }
-                        for a in args {
-                            if let Some(m) = self.find_undefined_callee(&a.value) {
-                                return Some(m);
-                            }
-                        }
-                        return None;
-                    }
-                    if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
-                        && args.is_empty()
-                    {
-                        if matches!(
-                            &target.kind,
-                            ExprKind::Ident(_)
-                                | ExprKind::List(_)
-                                | ExprKind::Str(_)
-                                | ExprKind::Field { .. }
-                        ) {
-                            return None;
-                        }
-                        if is_smt_bytes_value_call(target) {
-                            return self.find_undefined_callee(target);
-                        }
-                    }
-                    if matches!(
-                        field.as_str(),
-                        "read_u16_le"
-                            | "read_u16_be"
-                            | "read_u32_le"
-                            | "read_u32_be"
-                            | "read_u64_le"
-                            | "read_u64_be"
-                            | "get"
-                    ) && args.len() == 1
-                    {
-                        if matches!(&target.kind, ExprKind::Ident(_) | ExprKind::Field { .. }) {
-                            return self.find_undefined_callee(&args[0].value);
-                        }
-                        if is_smt_bytes_value_call(target) {
-                            return self
-                                .find_undefined_callee(target)
-                                .or_else(|| self.find_undefined_callee(&args[0].value));
-                        }
-                    }
-                }
-                if let ExprKind::Ident(fname) = &callee.kind {
-                    if !Self::is_builtin_smt_fn(fname)
-                        && !self.pure_fns.contains_key(fname)
-                        && self.adt_registry.lookup_variant(fname).is_none()
-                    {
-                        return Some(fname.clone());
-                    }
-                }
-                for a in args {
-                    if let Some(missing) = self.find_undefined_callee(&a.value) {
-                        return Some(missing);
-                    }
-                }
-                None
-            }
-            ExprKind::Binary { left, right, .. } => self
-                .find_undefined_callee(left)
-                .or_else(|| self.find_undefined_callee(right)),
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::MatchPred { scrutinee: inner, .. }
-            | ExprKind::Old(inner) => self.find_undefined_callee(inner),
-            ExprKind::Field { target, .. } => self.find_undefined_callee(target),
-            ExprKind::Index { target, index } => self
-                .find_undefined_callee(target)
-                .or_else(|| self.find_undefined_callee(index)),
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => self
-                .find_undefined_callee(cond)
-                .or_else(|| self.find_undefined_callee_block(then_block))
-                .or_else(|| {
-                    else_branch
-                        .as_deref()
-                        .and_then(|e| self.find_undefined_callee(e))
-                }),
-            ExprKind::Match { scrutinee, arms } => self
-                .find_undefined_callee(scrutinee)
-                .or_else(|| {
-                    arms.iter().find_map(|a| {
-                        a.guard
-                            .as_ref()
-                            .and_then(|g| self.find_undefined_callee(g))
-                            .or_else(|| self.find_undefined_callee(&a.body))
-                    })
-                }),
-            ExprKind::Block(b) | ExprKind::Wrapping(b) => self.find_undefined_callee_block(b),
-            ExprKind::Quantifier { lo, hi, body, .. } => self
-                .find_undefined_callee(lo)
-                .or_else(|| self.find_undefined_callee(hi))
-                .or_else(|| self.find_undefined_callee(body)),
-            _ => None,
-        }
+        self.visit_undefined_callee(|f| f.visit_expr(expr))
     }
 
     pub(super) fn find_undefined_callee_block(&self, blk: &Block) -> Option<String> {
-        for s in &blk.stmts {
-            match s {
-                Stmt::Let { value, .. } => {
-                    if let Some(m) = self.find_undefined_callee(value) {
-                        return Some(m);
-                    }
-                }
-                Stmt::Return { value: Some(e), .. } => {
-                    if let Some(m) = self.find_undefined_callee(e) {
-                        return Some(m);
-                    }
-                }
-                Stmt::Expr { expr, .. } => {
-                    if let Some(m) = self.find_undefined_callee(expr) {
-                        return Some(m);
-                    }
-                }
-                _ => {}
-            }
-        }
-        blk.tail
-            .as_deref()
-            .and_then(|e| self.find_undefined_callee(e))
+        self.visit_undefined_callee(|f| f.visit_block(blk))
     }
 
     pub(super) fn guess_expr_smt_sort_with_scope(
@@ -2010,6 +1857,135 @@ impl SmtQuery {
             SmtOutcome::Unknown(_) => {}
         }
         outcome
+    }
+}
+
+struct UndefinedCalleeFinder<'a> {
+    query: &'a SmtQuery,
+    missing: Option<String>,
+}
+
+impl<'ast> AstVisitor<'ast> for UndefinedCalleeFinder<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.missing.is_some() {
+            return;
+        }
+        if let Stmt::Let { value, .. }
+        | Stmt::Return { value: Some(value), .. }
+        | Stmt::Expr { expr: value, .. } = stmt
+        {
+            self.visit_expr(value);
+        }
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.missing.is_some() {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Field { target, field } = &callee.kind {
+                    if (field == "raw" || field == "tag") && args.is_empty() {
+                        self.visit_expr(target);
+                        return;
+                    }
+                    if (field == "from" || field == "new") && args.len() == 1 {
+                        let dname = match &target.kind {
+                            ExprKind::Ident(n) => Some(n.as_str()),
+                            ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                                ExprKind::Ident(n) => Some(n.as_str()),
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(n) = dname
+                            && self.query.type_aliases.get(n).is_some_and(|ta| ta.is_distinct)
+                            && !self.query.adt_registry.is_distinct_ctor_overridden(n, field)
+                        {
+                            self.visit_expr(&args[0].value);
+                            return;
+                        }
+                    }
+                    if let ExprKind::Ident(ename) = &target.kind
+                        && self.query.adt_registry.lookup_qualified(ename, field).is_some()
+                    {
+                        args.iter().for_each(|a| self.visit_expr(&a.value));
+                        return;
+                    }
+                    if is_ghost_view_ctor_target(target, field, args.len()) {
+                        return;
+                    }
+                    if is_ghost_view_method_name(field, args.len()) {
+                        self.visit_expr(target);
+                        args.iter().for_each(|a| self.visit_expr(&a.value));
+                        return;
+                    }
+                    if matches!(field.as_str(), "len" | "byte_len" | "is_empty") && args.is_empty()
+                    {
+                        if matches!(
+                            &target.kind,
+                            ExprKind::Ident(_)
+                                | ExprKind::List(_)
+                                | ExprKind::Str(_)
+                                | ExprKind::Field { .. }
+                        ) {
+                            return;
+                        }
+                        if is_smt_bytes_value_call(target) {
+                            self.visit_expr(target);
+                            return;
+                        }
+                    }
+                    if matches!(
+                        field.as_str(),
+                        "read_u16_le"
+                            | "read_u16_be"
+                            | "read_u32_le"
+                            | "read_u32_be"
+                            | "read_u64_le"
+                            | "read_u64_be"
+                            | "get"
+                    ) && args.len() == 1
+                    {
+                        if matches!(&target.kind, ExprKind::Ident(_) | ExprKind::Field { .. }) {
+                            self.visit_expr(&args[0].value);
+                            return;
+                        }
+                        if is_smt_bytes_value_call(target) {
+                            self.visit_expr(target);
+                            self.visit_expr(&args[0].value);
+                            return;
+                        }
+                    }
+                }
+                if let ExprKind::Ident(fname) = &callee.kind
+                    && !SmtQuery::is_builtin_smt_fn(fname)
+                    && !self.query.pure_fns.contains_key(fname)
+                    && self.query.adt_registry.lookup_variant(fname).is_none()
+                {
+                    self.missing = Some(fname.clone());
+                    return;
+                }
+                args.iter().for_each(|a| self.visit_expr(&a.value));
+            }
+            ExprKind::Quantifier { lo, hi, body, .. } => {
+                self.visit_expr(lo);
+                self.visit_expr(hi);
+                self.visit_expr(body);
+            }
+            ExprKind::Binary { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Cast { .. }
+            | ExprKind::MatchPred { .. }
+            | ExprKind::Old(_)
+            | ExprKind::Field { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Wrapping(_) => walk_expr(self, expr),
+            _ => {}
+        }
     }
 }
 

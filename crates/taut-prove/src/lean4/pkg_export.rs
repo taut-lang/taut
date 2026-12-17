@@ -1450,181 +1450,127 @@ pub(super) fn build_fn_post_local_types(
     locals
 }
 
-pub(super) fn expr_uses_bitwise(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Binary { op, left, right } => {
-            matches!(
-                op,
-                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
-            ) || expr_uses_bitwise(left)
-                || expr_uses_bitwise(right)
+struct BitwiseFinder(bool);
+
+impl<'ast> AstVisitor<'ast> for BitwiseFinder {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.0 {
+            return;
         }
-        ExprKind::Index {
-            target: left,
-            index: right,
+        match stmt {
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, body, .. } => {
+                self.visit_expr(iter);
+                self.visit_block(body);
+            }
+            Stmt::Phase { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
         }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => expr_uses_bitwise(left) || expr_uses_bitwise(right),
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::GenericInst { expr: inner, .. } => expr_uses_bitwise(inner),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_uses_bitwise(cond)
-                || block_uses_bitwise(then_block)
-                || else_branch.as_deref().is_some_and(expr_uses_bitwise)
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            block_uses_bitwise(b)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_uses_bitwise(callee) || args.iter().any(|a| expr_uses_bitwise(&a.value))
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_uses_bitwise(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_uses_bitwise)
-                        || expr_uses_bitwise(&a.body)
-                })
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_uses_bitwise),
-        ExprKind::ArrayRepeat { value, .. } => expr_uses_bitwise(value),
-        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_uses_bitwise(v)),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_uses_bitwise(base) || fields.iter().any(|(_, v)| expr_uses_bitwise(v))
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_uses_bitwise(lo) || expr_uses_bitwise(hi) || expr_uses_bitwise(body)
-        }
-        ExprKind::Lambda { body, .. } => expr_uses_bitwise(body),
-        _ => false,
     }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.0 {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Binary {
+                op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                ..
+            } => self.0 = true,
+            ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
+pub(super) fn expr_uses_bitwise(expr: &Expr) -> bool {
+    let mut f = BitwiseFinder(false);
+    f.visit_expr(expr);
+    f.0
 }
 
 pub(super) fn block_uses_bitwise(b: &Block) -> bool {
-    b.stmts.iter().any(|st| match st {
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. }
-        | Stmt::Assign { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assert { cond: value, .. } => expr_uses_bitwise(value),
-        Stmt::Return { value: Some(v), .. } => expr_uses_bitwise(v),
-        Stmt::While { cond, body, .. } => expr_uses_bitwise(cond) || block_uses_bitwise(body),
-        Stmt::For { iter, body, .. } => expr_uses_bitwise(iter) || block_uses_bitwise(body),
-        Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
-            block_uses_bitwise(body)
-        }
-        _ => false,
-    }) || b.tail.as_deref().is_some_and(expr_uses_bitwise)
+    let mut f = BitwiseFinder(false);
+    f.visit_block(b);
+    f.0
 }
 
-pub(super) fn expr_uses_bytes_codec(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            let hit = match &callee.kind {
-                ExprKind::Ident(s) => matches!(
-                    s.as_str(),
-                    "bytes_read_u16_le"
-                        | "bytes_read_u32_le"
-                        | "bytes_read_u64_le"
-                        | "bytes_write_u16_le"
-                        | "bytes_write_u32_le"
-                        | "bytes_write_u64_le"
-                        | "bytes_len"
-                ),
-                ExprKind::Field { field, .. } => matches!(
-                    field.as_str(),
-                    "read_u16_le"
-                        | "read_u32_le"
-                        | "read_u64_le"
-                        | "write_u16_le"
-                        | "write_u32_le"
-                        | "write_u64_le"
-                ),
-                _ => false,
-            };
-            hit || expr_uses_bytes_codec(callee)
-                || args.iter().any(|a| expr_uses_bytes_codec(&a.value))
+struct BytesCodecFinder(bool);
+
+impl<'ast> AstVisitor<'ast> for BytesCodecFinder {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.0 {
+            return;
         }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
+        match stmt {
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, body, .. } => {
+                self.visit_expr(iter);
+                self.visit_block(body);
+            }
+            Stmt::Phase { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
         }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => expr_uses_bytes_codec(left) || expr_uses_bytes_codec(right),
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::GenericInst { expr: inner, .. } => expr_uses_bytes_codec(inner),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_uses_bytes_codec(cond)
-                || block_uses_bytes_codec(then_block)
-                || else_branch.as_deref().is_some_and(expr_uses_bytes_codec)
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.0 {
+            return;
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            block_uses_bytes_codec(b)
+        match &expr.kind {
+            ExprKind::Call { callee, .. } => {
+                let hit = match &callee.kind {
+                    ExprKind::Ident(s) => matches!(
+                        s.as_str(),
+                        "bytes_read_u16_le"
+                            | "bytes_read_u32_le"
+                            | "bytes_read_u64_le"
+                            | "bytes_write_u16_le"
+                            | "bytes_write_u32_le"
+                            | "bytes_write_u64_le"
+                            | "bytes_len"
+                    ),
+                    ExprKind::Field { field, .. } => matches!(
+                        field.as_str(),
+                        "read_u16_le"
+                            | "read_u32_le"
+                            | "read_u64_le"
+                            | "write_u16_le"
+                            | "write_u32_le"
+                            | "write_u64_le"
+                    ),
+                    _ => false,
+                };
+                if hit {
+                    self.0 = true;
+                } else {
+                    walk_expr(self, expr);
+                }
+            }
+            ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
         }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_uses_bytes_codec(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_uses_bytes_codec)
-                        || expr_uses_bytes_codec(&a.body)
-                })
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_uses_bytes_codec),
-        ExprKind::ArrayRepeat { value, .. } => expr_uses_bytes_codec(value),
-        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_uses_bytes_codec(v)),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_uses_bytes_codec(base) || fields.iter().any(|(_, v)| expr_uses_bytes_codec(v))
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_uses_bytes_codec(lo) || expr_uses_bytes_codec(hi) || expr_uses_bytes_codec(body)
-        }
-        ExprKind::Lambda { body, .. } => expr_uses_bytes_codec(body),
-        _ => false,
     }
 }
 
+pub(super) fn expr_uses_bytes_codec(expr: &Expr) -> bool {
+    let mut f = BytesCodecFinder(false);
+    f.visit_expr(expr);
+    f.0
+}
+
 pub(super) fn block_uses_bytes_codec(b: &Block) -> bool {
-    b.stmts.iter().any(|st| match st {
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. }
-        | Stmt::Assign { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assert { cond: value, .. } => expr_uses_bytes_codec(value),
-        Stmt::Return { value: Some(v), .. } => expr_uses_bytes_codec(v),
-        Stmt::While { cond, body, .. } => {
-            expr_uses_bytes_codec(cond) || block_uses_bytes_codec(body)
-        }
-        Stmt::For { iter, body, .. } => expr_uses_bytes_codec(iter) || block_uses_bytes_codec(body),
-        Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
-            block_uses_bytes_codec(body)
-        }
-        _ => false,
-    }) || b.tail.as_deref().is_some_and(expr_uses_bytes_codec)
+    let mut f = BytesCodecFinder(false);
+    f.visit_block(b);
+    f.0
 }
 
 pub(super) fn rendered_lean_uses_bytes_prelude(s: &str) -> bool {

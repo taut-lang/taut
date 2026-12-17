@@ -427,3 +427,93 @@ fn test_d76_chained_syntax_comptime_type_and_empty_trait_impl() {
         }
     }
 }
+
+@test
+fn test_phase3b2_diverging_coalesce_attrs_and_retired_freeze_syntax() {
+    // 1. Positive: `?? return -1`, `?? return`, `?? break`, `?? continue`, `@layout.niche(-1)`, `@verify.unique_result`, postfix `.await`
+    let good_src = """
+@layout.niche(-1)
+pub type ValidFd = Int where self >= 0
+
+@verify.unique_result
+pub fn open_or_fail(opt Option[Int], items List[Option[Int]]) Int {
+    let first = opt ?? return -1
+    var acc = first
+    var i = 0
+    while i < len(items) {
+        let v = items[i] ?? break
+        i = i + 1
+        let w = opt ?? continue
+        acc = acc + v + w
+    }
+    acc
+}
+
+pub fn void_guard(opt Option[Int]) {
+    let v = opt ?? return
+    discard v
+}
+
+pub async fn chained_await(f Future[Int]) Int {
+    f.await
+}
+"""
+    match syntax.Parser.parse_source(good_src) {
+        Err(_) => { assert false }
+        Ok(out) => {
+            assert len(out.program.decls) == 4
+            let d0 = out.arena.decls[out.program.decls[0].raw() - 1]
+            assert len(d0.attrs) == 1
+            assert d0.attrs[0].path == "layout.niche"
+            let d1 = out.arena.decls[out.program.decls[1].raw() - 1]
+            assert len(d1.attrs) == 1
+            assert d1.attrs[0].path == "verify.unique_result"
+            // Verify `let first = opt ?? return -1` parses as ExCoalesce with ExBlock("return") RHS
+            let s0 = out.arena.stmts[d1.body[0].raw() - 1]
+            let init_e = out.arena.exprs[s0.expr.raw() - 1]
+            assert init_e.kind.tag() == syntax.ExprKind.ExCoalesce.tag()
+            let rhs_e = out.arena.exprs[init_e.rhs.raw() - 1]
+            assert rhs_e.kind.tag() == syntax.ExprKind.ExBlock.tag()
+            assert len(rhs_e.stmts) == 1
+            let ret_s = out.arena.stmts[rhs_e.stmts[0].raw() - 1]
+            assert ret_s.kind.tag() == syntax.StmtKind.StReturn.tag()
+            assert ret_s.expr.is_some()
+        }
+    }
+
+    // 2. Negative: retired `@distinct` (`E0452`)
+    let bad_distinct = "@" ++ "distinct type Foo = Int"
+    match syntax.Parser.parse_source(bad_distinct) {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0452"
+        }
+    }
+
+    // 3. Negative: retired prefix `await expr` (`E0453`)
+    let bad_await = "async fn f() Int { " ++ "await foo() }"
+    match syntax.Parser.parse_source(bad_await) {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0453"
+        }
+    }
+
+    // 4. Negative: retired infix `x as T` (`E0454`)
+    let bad_as = "fn f(x Int) Int32 { x " ++ "as Int32 }"
+    match syntax.Parser.parse_source(bad_as) {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0454"
+        }
+    }
+
+    // 5. Negative: retired infix `x as? T` (`E0454`)
+    let bad_try_as = "fn f(x Int) Option[Int32] { x " ++ "as? Int32 }"
+    match syntax.Parser.parse_source(bad_try_as) {
+        Ok(_) => { assert false }
+        Err(e) => {
+            assert e.code == "E0454"
+        }
+    }
+}

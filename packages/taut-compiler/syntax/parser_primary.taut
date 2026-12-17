@@ -247,6 +247,16 @@ impl Parser {
             node.stmts = body
             return Ok(self.arena.alloc_expr(node))
         }
+        if tok.is_kind(TokKind.KwReturn) {
+            let rs = match self.parse_return_stmt() {
+                Ok(s) => s
+                Err(e) => { return Err(e) }
+            }
+            let bnid = self.arena.alloc_node_id()
+            var bnode = ExprNode.make(bnid, ExprKind.ExBlock, "return", sp)
+            bnode.stmts = [rs]
+            return Ok(self.arena.alloc_expr(bnode))
+        }
         if tok.is_kind(TokKind.KwBreak) {
             discard self.bump()
             var lbl = ""

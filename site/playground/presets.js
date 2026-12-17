@@ -555,7 +555,7 @@ pub fn main() Int {
     }
     assert matched_bonus == 2
     // Range & \`@\` patterns + labeled \`'find: while true\` + nested in-place mutation
-    let cls = match b'7' as Int {
+    let cls = match b'7'.as(Int) {
         b'0'..=b'9' => 1
         n @ 100..=110 => n - 90
         _ => 0
@@ -629,10 +629,10 @@ pub fn main() Int {
     assert f32_acc == 1.5
     var raw = Bytes.new(8)
     raw.push_u32_le(1069547520) // 1.5f32
-    let bits = raw.read_u32_le(0) as Int
-    let f = Float32.from_bits(bits) as Float
+    let bits = raw.read_u32_le(0).as(Int)
+    let f = Float32.from_bits(bits).as(Float)
     let sum_f = f + Float.parse_lossy("2.5")
-    let total = (sum_f as Int) + PRIME_LUT[2] // 4 + 5 = 9
+    let total = sum_f.as!(Int) + PRIME_LUT[2] // 4 + 5 = 9
 
     print(f"{updated.display()} hex=0x{ptag:04x} picked={picked}/{fallback} comb={comb_opt}/{comb_list} enum={enum_sum} pop={pop_sum} slice={head_bytes.to_text()}/{cloned_text}/{tail_name} sum={sum_f:.2f}")
     total
@@ -776,11 +776,11 @@ pub alias Reg5 = Int where 0 <= self && self <= 31
 pub alias Imm12 = Int where -2048 <= self && self <= 2047
 
 pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32
-    ensures (((result as Int) >> 20) & 4095) == (imm & 4095)
-    ensures (((result as Int) >> 15) & 31) == rs1
-    ensures (((result as Int) >> 12) & 1) == (flag as Int)
-    ensures (((result as Int) >> 7) & 31) == rd
-    ensures ((result as Int) & 127) == (op as Int)
+    ensures ((result.as(Int) >> 20) & 4095) == (imm & 4095)
+    ensures ((result.as(Int) >> 15) & 31) == rs1
+    ensures ((result.as(Int) >> 12) & 1) == flag.as(Int)
+    ensures ((result.as(Int) >> 7) & 31) == rd
+    ensures (result.as(Int) & 127) == op.as(Int)
 {
     pack_bits[UInt32](
         31..20: imm,
@@ -812,8 +812,8 @@ pub fn main() Int {
     let Some(op) = RvOp.from_int(19) else { return -1 }
     let w = encode_rv_i(-12, 2, 3, true, op)
     let lat = op_latency(op)
-    print(f"op={op.name()} latency={lat} rd={((w as Int) >> 7) & 31} rs1={((w as Int) >> 15) & 31}")
-    lat + (((w as Int) >> 7) & 31)
+    print(f"op={op.name()} latency={lat} rd={(w.as(Int) >> 7) & 31} rs1={(w.as(Int) >> 15) & 31}")
+    lat + ((w.as(Int) >> 7) & 31)
 }
 `
   }

@@ -459,14 +459,21 @@ impl Parser {
             }
             self.skip_newlines()
         }
+        match self.check_retired_attrs(out) {
+            Ok(_) => {}
+            Err(e) => { return Err(e) }
+        }
         Ok(out)
     }
 
-    /// Rejects retired batch-A attributes (`@` + `ghost`/`bitfield`/`bits`) cleanly.
+    /// Rejects retired attributes (`@distinct` -> `E0452`, batch-A `@ghost`/`@bitfield`/`@bits` -> `E0018`).
     pub pure fn check_retired_attrs(self, attrs List[AttrNode]) Result[Bool, SyntaxError] {
         var i = 0
         while i < len(attrs) {
             let p = attrs[i].path
+            if p == "distinct" {
+                return Err(SyntaxError.new("E0452", "`@distinct` has been retired (D-54): `type Name = Base` is nominal distinct by default; remove `@distinct` or use `alias Name = Base` for a transparent alias", attrs[i].span))
+            }
             if p == "ghost" || p == "bitfield" || p == "bits" {
                 return Err(SyntaxError.new("E0018", "retired attribute `" ++ p ++ "`; use native Taut 0.7 keyword/syntax", attrs[i].span))
             }

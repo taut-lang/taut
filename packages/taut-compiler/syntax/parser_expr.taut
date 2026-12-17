@@ -166,31 +166,27 @@ impl Parser {
     }
 
     pure fn parse_cast(inout self) Result[ExprId, SyntaxError] {
-        var expr_id = match self.parse_unary() {
+        let expr_id = match self.parse_unary() {
             Ok(e) => e
             Err(e) => { return Err(e) }
         }
-        while self.at(TokKind.KwAs) {
+        if self.at(TokKind.KwAs) {
             let as_tok = self.bump()
             let fallible = self.eat(TokKind.Question)
-            let ty = match self.parse_type_expr() {
-                Ok(t) => t
-                Err(e) => { return Err(e) }
+            if fallible {
+                return Err(SyntaxError.new("E0454", "infix `expr as? T` has been retired (D-76); use chained `expr.as?(T)` instead", as_tok.span))
             }
-            let nid = self.arena.alloc_node_id()
-            var node = ExprNode.make(nid, ExprKind.ExCast, if fallible { "as?" } else { "as" }, as_tok.span)
-            node.lhs = expr_id
-            node.ty = ty
-            node.flag = fallible
-            expr_id = self.arena.alloc_expr(node)
+            return Err(SyntaxError.new("E0454", "infix `expr as T` has been retired (D-76); use chained `expr.as(T)`, `expr.as!(T)`, or `expr.wrapping_as(T)` instead", as_tok.span))
         }
         Ok(expr_id)
     }
 
     pure fn parse_unary(inout self) Result[ExprId, SyntaxError] {
         let tok = self.peek()
-        if tok.is_kind(TokKind.Minus) || tok.is_kind(TokKind.Bang) || tok.is_kind(TokKind.Tilde)
-            || tok.is_kind(TokKind.KwAwait) {
+        if tok.is_kind(TokKind.KwAwait) {
+            return Err(SyntaxError.new("E0453", "prefix `await expr` has been retired (D-76); use chained postfix `expr.await` instead", tok.span))
+        }
+        if tok.is_kind(TokKind.Minus) || tok.is_kind(TokKind.Bang) || tok.is_kind(TokKind.Tilde) {
             discard self.bump()
             let sub = match self.parse_unary() {
                 Ok(e) => e
@@ -199,7 +195,6 @@ impl Parser {
             let uop = match tok.kind {
                 Bang => UnOpKind.UnNot
                 Tilde => UnOpKind.UnBitNot
-                KwAwait => UnOpKind.UnAwait
                 _ => UnOpKind.UnNeg
             }
             let nid = self.arena.alloc_node_id()
@@ -694,6 +689,8 @@ impl Parser {
 
     pure fn parse_index_or_slice(inout self, target ExprId) Result[ExprId, SyntaxError] {
         let open = self.bump()
+        let prev_nsl = self.no_struct_lit
+        self.no_struct_lit = false
         self.paren_depth = step_inc(self.paren_depth)
         self.skip_newlines()
         // Open-start slice: `a[..hi]`, `a[..=hi]`, `a[..]`
@@ -706,6 +703,7 @@ impl Parser {
                 match self.parse_expr() {
                     Ok(e) => { hi = e }
                     Err(e) => {
+                        self.no_struct_lit = prev_nsl
                         self.paren_depth = step_dec(self.paren_depth)
                         return Err(e)
                     }
@@ -715,10 +713,12 @@ impl Parser {
             let close = match self.expect(TokKind.RBracket, "`]`") {
                 Ok(t) => t
                 Err(e) => {
+                    self.no_struct_lit = prev_nsl
                     self.paren_depth = step_dec(self.paren_depth)
                     return Err(e)
                 }
             }
+            self.no_struct_lit = prev_nsl
             self.paren_depth = step_dec(self.paren_depth)
             let nid = self.arena.alloc_node_id()
             var node = ExprNode.make(
@@ -735,6 +735,7 @@ impl Parser {
         let first = match self.parse_expr() {
             Ok(e) => e
             Err(e) => {
+                self.no_struct_lit = prev_nsl
                 self.paren_depth = step_dec(self.paren_depth)
                 return Err(e)
             }
@@ -750,6 +751,7 @@ impl Parser {
             match self.parse_expr() {
                 Ok(e) => { extra.push(e) }
                 Err(e) => {
+                    self.no_struct_lit = prev_nsl
                     self.paren_depth = step_dec(self.paren_depth)
                     return Err(e)
                 }
@@ -759,10 +761,12 @@ impl Parser {
         let close = match self.expect(TokKind.RBracket, "`]`") {
             Ok(t) => t
             Err(e) => {
+                self.no_struct_lit = prev_nsl
                 self.paren_depth = step_dec(self.paren_depth)
                 return Err(e)
             }
         }
+        self.no_struct_lit = prev_nsl
         self.paren_depth = step_dec(self.paren_depth)
         let nid = self.arena.alloc_node_id()
         var node = ExprNode.make(nid, ExprKind.ExIndex, "[]", open.span.merge(close.span))
@@ -777,6 +781,8 @@ impl Parser {
             Ok(_) => {}
             Err(e) => { return Err(e) }
         }
+        let prev_nsl = self.no_struct_lit
+        self.no_struct_lit = false
         self.paren_depth = step_inc(self.paren_depth)
         self.skip_newlines()
         var args List[ExprId] = []
@@ -795,6 +801,7 @@ impl Parser {
             match self.parse_expr() {
                 Ok(e) => { args.push(e) }
                 Err(e) => {
+                    self.no_struct_lit = prev_nsl
                     self.paren_depth = step_dec(self.paren_depth)
                     return Err(e)
                 }
@@ -808,10 +815,12 @@ impl Parser {
         match self.expect(TokKind.RParen, "`)`") {
             Ok(_) => {}
             Err(e) => {
+                self.no_struct_lit = prev_nsl
                 self.paren_depth = step_dec(self.paren_depth)
                 return Err(e)
             }
         }
+        self.no_struct_lit = prev_nsl
         self.paren_depth = step_dec(self.paren_depth)
         Ok(args)
     }

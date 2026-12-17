@@ -907,108 +907,51 @@ pub(super) fn compute_recursive_fn_sccs(
 }
 
 pub(super) fn block_has_unguarded_loop(blk: &Block) -> bool {
-    for st in &blk.stmts {
-        match st {
-            Stmt::While {
-                decreases,
-                cond,
-                body,
-                ..
-            } => {
-                if decreases.is_none()
-                    || expr_has_unguarded_loop(cond)
-                    || block_has_unguarded_loop(body)
-                {
-                    return true;
-                }
+    struct UnguardedLoopFinder(bool);
+    impl<'ast> AstVisitor<'ast> for UnguardedLoopFinder {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if self.0 {
+                return;
             }
-            Stmt::For { iter, step, body, .. } => {
-                if expr_has_unguarded_loop(iter)
-                    || step.as_deref().is_some_and(expr_has_unguarded_loop)
-                    || block_has_unguarded_loop(body)
-                {
-                    return true;
+            match stmt {
+                Stmt::While { decreases, cond, body, .. } => {
+                    if decreases.is_none() {
+                        self.0 = true;
+                        return;
+                    }
+                    self.visit_expr(cond);
+                    self.visit_block(body);
                 }
-            }
-            Stmt::Let { value, .. } => {
-                if expr_has_unguarded_loop(value) {
-                    return true;
+                Stmt::For { iter, step, body, .. } => {
+                    self.visit_expr(iter);
+                    if let Some(s) = step {
+                        self.visit_expr(s);
+                    }
+                    self.visit_block(body);
                 }
+                _ => walk_stmt(self, stmt),
             }
-            Stmt::Assign { target, value, .. } => {
-                if expr_has_unguarded_loop(target) || expr_has_unguarded_loop(value) {
-                    return true;
-                }
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
             }
-            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => {
-                if expr_has_unguarded_loop(e) {
-                    return true;
-                }
+            if matches!(
+                expr.kind,
+                ExprKind::Lambda { .. }
+                    | ExprKind::QuoteExpr(_)
+                    | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_)
+            ) {
+                return;
             }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                if block_has_unguarded_loop(body) {
-                    return true;
-                }
-            }
-            Stmt::Assert { cond, proof, .. } => {
-                if expr_has_unguarded_loop(cond)
-                    || proof.as_ref().is_some_and(block_has_unguarded_loop)
-                {
-                    return true;
-                }
-            }
-            _ => {}
+            walk_expr(self, expr);
         }
     }
-    blk.tail.as_deref().is_some_and(expr_has_unguarded_loop)
-}
-
-fn expr_has_unguarded_loop(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::Block(b) => block_has_unguarded_loop(b),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_has_unguarded_loop(cond)
-                || block_has_unguarded_loop(then_block)
-                || else_branch.as_deref().is_some_and(expr_has_unguarded_loop)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_has_unguarded_loop(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_has_unguarded_loop)
-                        || expr_has_unguarded_loop(&a.body)
-                })
-        }
-        ExprKind::Binary { left, right, .. } => {
-            expr_has_unguarded_loop(left) || expr_has_unguarded_loop(right)
-        }
-        ExprKind::Unary { expr, .. }
-        | ExprKind::Try(expr)
-        | ExprKind::Await(expr)
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::Field { target: expr, .. } => expr_has_unguarded_loop(expr),
-        ExprKind::Index { target, index } => {
-            expr_has_unguarded_loop(target) || expr_has_unguarded_loop(index)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_has_unguarded_loop(callee)
-                || args.iter().any(|a| expr_has_unguarded_loop(&a.value))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_has_unguarded_loop),
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().any(|(_, v)| expr_has_unguarded_loop(v))
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_has_unguarded_loop(base)
-                || fields.iter().any(|(_, v)| expr_has_unguarded_loop(v))
-        }
-        _ => false,
-    }
+    let mut f = UnguardedLoopFinder(false);
+    f.visit_block(blk);
+    f.0
 }
 
 fn fn_has_structural_adt_match(f: &FnDecl) -> bool {
@@ -1084,94 +1027,43 @@ pub(super) fn compute_non_total_fns(
 }
 
 fn collect_direct_callees_block(blk: &Block, out: &mut BTreeSet<String>) {
-    for st in &blk.stmts {
-        match st {
-            Stmt::Let { value, .. } => collect_direct_callees_expr(value, out),
-            Stmt::Assign { target, value, .. } => {
-                collect_direct_callees_expr(target, out);
-                collect_direct_callees_expr(value, out);
-            }
-            Stmt::Return { value: Some(e), .. } => collect_direct_callees_expr(e, out),
-            Stmt::Expr { expr, .. } => collect_direct_callees_expr(expr, out),
-            Stmt::Assert { cond, proof, .. } => {
-                collect_direct_callees_expr(cond, out);
-                if let Some(p) = proof {
-                    collect_direct_callees_block(p, out);
+    struct DirectCalleeCollector<'a>(&'a mut BTreeSet<String>);
+    impl<'ast> AstVisitor<'ast> for DirectCalleeCollector<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            match stmt {
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
                 }
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_direct_callees_expr(cond, out);
-                collect_direct_callees_block(body, out);
-            }
-            Stmt::For { iter, step, body, .. } => {
-                collect_direct_callees_expr(iter, out);
-                if let Some(s) = step {
-                    collect_direct_callees_expr(s, out);
+                Stmt::For { iter, step, body, .. } => {
+                    self.visit_expr(iter);
+                    if let Some(s) = step {
+                        self.visit_expr(s);
+                    }
+                    self.visit_block(body);
                 }
-                collect_direct_callees_block(body, out);
+                Stmt::Phase { .. } | Stmt::Defer { .. } => {}
+                _ => walk_stmt(self, stmt),
             }
-            Stmt::Ghost { body, .. } => {
-                collect_direct_callees_block(body, out);
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            match &expr.kind {
+                ExprKind::Call { callee, .. } => {
+                    if let ExprKind::Ident(n) = &callee.kind {
+                        self.0.insert(n.clone());
+                    }
+                    walk_expr(self, expr);
+                }
+                ExprKind::Lambda { .. }
+                | ExprKind::Quantifier { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_) => {}
+                _ => walk_expr(self, expr),
             }
-            _ => {}
         }
     }
-    if let Some(t) = &blk.tail {
-        collect_direct_callees_expr(t, out);
-    }
-}
-
-fn collect_direct_callees_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(n) = &callee.kind {
-                out.insert(n.clone());
-            }
-            collect_direct_callees_expr(callee, out);
-            for a in args {
-                collect_direct_callees_expr(&a.value, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Index { target: left, index: right } => {
-            collect_direct_callees_expr(left, out);
-            collect_direct_callees_expr(right, out);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner) => collect_direct_callees_expr(inner, out),
-        ExprKind::If { cond, then_block, else_branch } => {
-            collect_direct_callees_expr(cond, out);
-            collect_direct_callees_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_direct_callees_expr(eb, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_direct_callees_expr(scrutinee, out);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    collect_direct_callees_expr(g, out);
-                }
-                collect_direct_callees_expr(&a.body, out);
-            }
-        }
-        ExprKind::Block(body) | ExprKind::Unsafe(body) | ExprKind::Wrapping(body) => {
-            collect_direct_callees_block(body, out);
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                collect_direct_callees_expr(e, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_direct_callees_expr(v, out);
-            }
-        }
-        _ => {}
-    }
+    DirectCalleeCollector(out).visit_block(blk);
 }
 

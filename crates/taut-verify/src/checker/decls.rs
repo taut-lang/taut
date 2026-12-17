@@ -837,139 +837,64 @@ impl CheckerCtx {
         in_wrapping: bool,
         out: &mut BTreeSet<NodeId>,
     ) {
-        if in_wrapping
-            && expr.id.is_valid()
-            && matches!(
-                expr.kind,
-                ExprKind::Cast { .. } | ExprKind::Binary { .. } | ExprKind::Unary { .. }
-            )
-        {
-            out.insert(expr.id);
+        struct WrappingCollector<'a> {
+            in_wrapping: bool,
+            out: &'a mut BTreeSet<NodeId>,
         }
-        match &expr.kind {
-            ExprKind::Wrapping(blk) => {
-                Self::collect_wrapping_nodes_in_block(blk, true, out);
-            }
-            ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Comptime(blk) => {
-                Self::collect_wrapping_nodes_in_block(blk, in_wrapping, out);
-            }
-            ExprKind::Binary { left, right, .. } => {
-                Self::collect_wrapping_nodes_in_expr(left, in_wrapping, out);
-                Self::collect_wrapping_nodes_in_expr(right, in_wrapping, out);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Await(inner)
-            | ExprKind::GenericInst { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::ArrayRepeat { value: inner, .. } => {
-                Self::collect_wrapping_nodes_in_expr(inner, in_wrapping, out);
-            }
-            ExprKind::Index { target, index } => {
-                Self::collect_wrapping_nodes_in_expr(target, in_wrapping, out);
-                Self::collect_wrapping_nodes_in_expr(index, in_wrapping, out);
-            }
-            ExprKind::Call { callee, args } => {
-                Self::collect_wrapping_nodes_in_expr(callee, in_wrapping, out);
-                for a in args {
-                    Self::collect_wrapping_nodes_in_expr(&a.value, in_wrapping, out);
-                }
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                for e in es {
-                    Self::collect_wrapping_nodes_in_expr(e, in_wrapping, out);
-                }
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, fe) in fields {
-                    Self::collect_wrapping_nodes_in_expr(fe, in_wrapping, out);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                Self::collect_wrapping_nodes_in_expr(base, in_wrapping, out);
-                for (_, fe) in fields {
-                    Self::collect_wrapping_nodes_in_expr(fe, in_wrapping, out);
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                Self::collect_wrapping_nodes_in_expr(cond, in_wrapping, out);
-                Self::collect_wrapping_nodes_in_block(then_block, in_wrapping, out);
-                if let Some(eb) = else_branch {
-                    Self::collect_wrapping_nodes_in_expr(eb, in_wrapping, out);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                Self::collect_wrapping_nodes_in_expr(scrutinee, in_wrapping, out);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        Self::collect_wrapping_nodes_in_expr(g, in_wrapping, out);
+        impl<'ast> AstVisitor<'ast> for WrappingCollector<'_> {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_pattern(&mut self, _: &'ast Pattern) {}
+            fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+                match stmt {
+                    Stmt::Assign { id, target, value, .. } => {
+                        if self.in_wrapping && id.is_valid() {
+                            self.out.insert(*id);
+                        }
+                        self.visit_expr(target);
+                        self.visit_expr(value);
                     }
-                    Self::collect_wrapping_nodes_in_expr(&arm.body, in_wrapping, out);
+                    Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                    Stmt::While { cond, body, .. } => {
+                        self.visit_expr(cond);
+                        self.visit_block(body);
+                    }
+                    Stmt::For { iter, step, body, .. } => {
+                        self.visit_expr(iter);
+                        if let Some(st) = step {
+                            self.visit_expr(st);
+                        }
+                        self.visit_block(body);
+                    }
+                    Stmt::Ghost { .. } => {}
+                    _ => walk_stmt(self, stmt),
                 }
             }
-            _ => {}
-        }
-    }
-
-    fn collect_wrapping_nodes_in_block(
-        blk: &Block,
-        in_wrapping: bool,
-        out: &mut BTreeSet<NodeId>,
-    ) {
-        for s in &blk.stmts {
-            match s {
-                Stmt::Let { value, .. }
-                | Stmt::LetTuple { value, .. }
-                | Stmt::LetRecord { value, .. } => {
-                    Self::collect_wrapping_nodes_in_expr(value, in_wrapping, out);
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                if self.in_wrapping
+                    && expr.id.is_valid()
+                    && matches!(
+                        expr.kind,
+                        ExprKind::Cast { .. } | ExprKind::Binary { .. } | ExprKind::Unary { .. }
+                    )
+                {
+                    self.out.insert(expr.id);
                 }
-                Stmt::Assign {
-                    id, target, value, ..
-                } => {
-                    if in_wrapping && id.is_valid() {
-                        out.insert(*id);
+                match &expr.kind {
+                    ExprKind::Wrapping(blk) => {
+                        let prev = self.in_wrapping;
+                        self.in_wrapping = true;
+                        self.visit_block(blk);
+                        self.in_wrapping = prev;
                     }
-                    Self::collect_wrapping_nodes_in_expr(target, in_wrapping, out);
-                    Self::collect_wrapping_nodes_in_expr(value, in_wrapping, out);
+                    ExprKind::Lambda { .. }
+                    | ExprKind::QuoteExpr(_)
+                    | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_) => {}
+                    _ => walk_expr(self, expr),
                 }
-                Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => {
-                    Self::collect_wrapping_nodes_in_expr(expr, in_wrapping, out);
-                }
-                Stmt::Return { value: Some(v), .. } => {
-                    Self::collect_wrapping_nodes_in_expr(v, in_wrapping, out);
-                }
-                Stmt::Break { value: Some(v), .. } => {
-                    Self::collect_wrapping_nodes_in_expr(v, in_wrapping, out);
-                }
-                Stmt::While { cond, body, .. } => {
-                    Self::collect_wrapping_nodes_in_expr(cond, in_wrapping, out);
-                    Self::collect_wrapping_nodes_in_block(body, in_wrapping, out);
-                }
-                Stmt::For {
-                    iter, step, body, ..
-                } => {
-                    Self::collect_wrapping_nodes_in_expr(iter, in_wrapping, out);
-                    if let Some(st) = step {
-                        Self::collect_wrapping_nodes_in_expr(st, in_wrapping, out);
-                    }
-                    Self::collect_wrapping_nodes_in_block(body, in_wrapping, out);
-                }
-                Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                    Self::collect_wrapping_nodes_in_block(body, in_wrapping, out);
-                }
-                _ => {}
             }
         }
-        if let Some(tail) = &blk.tail {
-            Self::collect_wrapping_nodes_in_expr(tail, in_wrapping, out);
-        }
+        WrappingCollector { in_wrapping, out }.visit_expr(expr);
     }
 
 

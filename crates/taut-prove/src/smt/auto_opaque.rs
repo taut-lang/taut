@@ -604,86 +604,69 @@ impl SmtQuery {
         subst: &BTreeMap<String, String>,
         emitted_fns: &BTreeSet<String>,
     ) -> bool {
-        let mut bound = BTreeSet::new();
-        self.expr_uses_only_scope_vars_rec(expr, scope_vars, subst, emitted_fns, &mut bound)
-    }
-
-    fn expr_uses_only_scope_vars_rec(
-        &self,
-        expr: &Expr,
-        scope_vars: &BTreeSet<String>,
-        subst: &BTreeMap<String, String>,
-        emitted_fns: &BTreeSet<String>,
-        bound: &mut BTreeSet<String>,
-    ) -> bool {
-        match &expr.kind {
-            ExprKind::Int(_)
-            | ExprKind::UnitValue { .. }
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_) => true,
-            ExprKind::Ident(s) => {
-                if s == "None" || bound.contains(s) || scope_vars.contains(s) {
-                    return true;
-                }
-                if let Some(rep) = subst.get(s) {
-                    return rep.starts_with('(') || scope_vars.contains(rep) || bound.contains(rep);
-                }
-                false
-            }
-            ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
-                self.expr_uses_only_scope_vars_rec(inner, scope_vars, subst, emitted_fns, bound)
-            }
-            ExprKind::Binary { left, right, .. } => {
-                self.expr_uses_only_scope_vars_rec(left, scope_vars, subst, emitted_fns, bound)
-                    && self.expr_uses_only_scope_vars_rec(
-                        right,
-                        scope_vars,
-                        subst,
-                        emitted_fns,
-                        bound,
-                    )
-            }
-            ExprKind::Call { callee, args } => {
-                let callee_ok = match &callee.kind {
-                    ExprKind::Ident(fname) => {
-                        matches!(fname.as_str(), "is_finite" | "Some" | "Ok" | "Err")
-                            || emitted_fns.contains(fname)
-                    }
-                    _ => false,
-                };
-                callee_ok
-                    && args.iter().all(|a| {
-                        self.expr_uses_only_scope_vars_rec(
-                            &a.value,
-                            scope_vars,
-                            subst,
-                            emitted_fns,
-                            bound,
-                        )
-                    })
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                then_block.stmts.is_empty()
-                    && self.expr_uses_only_scope_vars_rec(
-                        cond,
-                        scope_vars,
-                        subst,
-                        emitted_fns,
-                        bound,
-                    )
-                    && then_block.tail.as_deref().is_some_and(|t| {
-                        self.expr_uses_only_scope_vars_rec(t, scope_vars, subst, emitted_fns, bound)
-                    })
-                    && else_branch.as_deref().is_some_and(|e| {
-                        self.expr_uses_only_scope_vars_rec(e, scope_vars, subst, emitted_fns, bound)
-                    })
-            }
-            _ => false,
+        struct ScopeVarChecker<'a> {
+            scope_vars: &'a BTreeSet<String>,
+            subst: &'a BTreeMap<String, String>,
+            emitted_fns: &'a BTreeSet<String>,
+            ok: bool,
         }
+        impl<'ast> AstVisitor<'ast> for ScopeVarChecker<'_> {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                if !self.ok {
+                    return;
+                }
+                match &expr.kind {
+                    ExprKind::Int(_)
+                    | ExprKind::UnitValue { .. }
+                    | ExprKind::Float(_)
+                    | ExprKind::Bool(_) => {}
+                    ExprKind::Ident(s) => {
+                        self.ok = s == "None"
+                            || self.scope_vars.contains(s)
+                            || self
+                                .subst
+                                .get(s)
+                                .is_some_and(|rep| rep.starts_with('(') || self.scope_vars.contains(rep));
+                    }
+                    ExprKind::Unary { .. } | ExprKind::Cast { .. } | ExprKind::Binary { .. } => {
+                        walk_expr(self, expr);
+                    }
+                    ExprKind::Call { callee, args } => {
+                        let callee_ok = matches!(
+                            &callee.kind,
+                            ExprKind::Ident(fname)
+                                if matches!(fname.as_str(), "is_finite" | "Some" | "Ok" | "Err")
+                                    || self.emitted_fns.contains(fname)
+                        );
+                        if !callee_ok {
+                            self.ok = false;
+                            return;
+                        }
+                        args.iter().for_each(|a| self.visit_expr(&a.value));
+                    }
+                    ExprKind::If { cond, then_block, else_branch } => {
+                        let (Some(tail), Some(eb)) =
+                            (then_block.tail.as_deref(), else_branch.as_deref())
+                        else {
+                            self.ok = false;
+                            return;
+                        };
+                        if !then_block.stmts.is_empty() {
+                            self.ok = false;
+                            return;
+                        }
+                        self.visit_expr(cond);
+                        self.visit_expr(tail);
+                        self.visit_expr(eb);
+                    }
+                    _ => self.ok = false,
+                }
+            }
+        }
+        let mut c = ScopeVarChecker { scope_vars, subst, emitted_fns, ok: true };
+        c.visit_expr(expr);
+        c.ok
     }
 
     /// Computes the Stage-2 bounded 1-level unfolding plan `(unfolded_fns, remaining_opaque_fns)`.

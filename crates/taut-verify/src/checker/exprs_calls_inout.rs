@@ -904,186 +904,201 @@ impl CheckerCtx {
         shadowed: &BTreeSet<String>,
         out: &mut Vec<(Vec<String>, Span, String)>,
     ) {
-        match &expr.kind {
-            ExprKind::Call { callee, args } => {
-                let inner_callee = match &callee.kind {
-                    ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
-                    _ => callee.as_ref(),
-                };
-                match &inner_callee.kind {
-                    ExprKind::Field { target, field } => {
-                        if let Some(fd) = self
-                            .fn_state
-                            .cur_resolved_calls
-                            .get(&(expr.span.start, expr.span.end))
-                            .filter(|fd| fd.name == *field || fd.name == "call")
+        struct NestedInoutVisitor<'a> {
+            ctx: &'a CheckerCtx,
+            shadowed: BTreeSet<String>,
+            out: &'a mut Vec<(Vec<String>, Span, String)>,
+        }
+        impl<'ast> AstVisitor<'ast> for NestedInoutVisitor<'_> {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_block(&mut self, blk: &'ast Block) {
+                let saved = self.shadowed.clone();
+                walk_block(self, blk);
+                self.shadowed = saved;
+            }
+            fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+                match stmt {
+                    Stmt::Let { name, value, .. } => {
+                        self.visit_expr(value);
+                        self.shadowed.insert(name.clone());
+                    }
+                    Stmt::LetTuple { names, value, .. } => {
+                        self.visit_expr(value);
+                        self.shadowed.extend(names.iter().cloned());
+                    }
+                    Stmt::LetRecord { fields, value, .. } => {
+                        self.visit_expr(value);
+                        for (_, bname, _) in fields {
+                            if bname != "_" {
+                                self.shadowed.insert(bname.clone());
+                            }
+                        }
+                    }
+                    Stmt::Assign { target, value, span, .. } => {
+                        self.visit_expr(target);
+                        self.visit_expr(value);
+                        if let Some(tp) = extract_access_path(target)
+                            && !self.shadowed.contains(&tp[0])
                         {
-                            let has_self = fd.params.first().is_some_and(|p| p.name == "self");
-                            if has_self && fd.params[0].is_inout {
-                                let recv_expr = if fd.name == "call" && field != "call" {
-                                    inner_callee
-                                } else {
-                                    target.as_ref()
-                                };
-                                if let Some(rp) = extract_access_path(recv_expr)
-                                    && !shadowed.contains(&rp[0])
+                            self.out.push((tp, *span, "assignment".into()));
+                        }
+                    }
+                    Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                    Stmt::Phase { target, body, span } => {
+                        let root = target.split('.').next().unwrap_or(target.as_str());
+                        if !self.shadowed.contains(root) {
+                            let path: Vec<String> =
+                                target.split('.').map(|s| s.to_string()).collect();
+                            self.out.push((path, *span, format!("`mutate {}`", target)));
+                        }
+                        self.visit_block(body);
+                    }
+                    Stmt::While { cond, body, .. } => {
+                        self.visit_expr(cond);
+                        self.visit_block(body);
+                    }
+                    Stmt::For { binding, iter, step, body, .. } => {
+                        self.visit_expr(iter);
+                        if let Some(st) = step {
+                            self.visit_expr(st);
+                        }
+                        let saved = self.shadowed.clone();
+                        match binding {
+                            ForBinding::Ident(n) => {
+                                self.shadowed.insert(n.clone());
+                            }
+                            ForBinding::Tuple(ns) => {
+                                self.shadowed.extend(ns.iter().cloned());
+                            }
+                        }
+                        self.visit_block(body);
+                        self.shadowed = saved;
+                    }
+                    Stmt::Ghost { .. } => {}
+                    _ => walk_stmt(self, stmt),
+                }
+            }
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                match &expr.kind {
+                    ExprKind::Call { callee, args } => {
+                        let inner_callee = match &callee.kind {
+                            ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
+                            _ => callee.as_ref(),
+                        };
+                        match &inner_callee.kind {
+                            ExprKind::Field { target, field } => {
+                                if let Some(fd) = self
+                                    .ctx
+                                    .fn_state
+                                    .cur_resolved_calls
+                                    .get(&(expr.span.start, expr.span.end))
+                                    .filter(|fd| fd.name == *field || fd.name == "call")
                                 {
-                                    out.push((
-                                        rp,
-                                        expr.span,
-                                        format!("`inout self` method `{}`", field),
+                                    let has_self = fd.params.first().is_some_and(|p| p.name == "self");
+                                    if has_self && fd.params[0].is_inout {
+                                        let recv_expr = if fd.name == "call" && field != "call" {
+                                            inner_callee
+                                        } else {
+                                            target.as_ref()
+                                        };
+                                        if let Some(rp) = extract_access_path(recv_expr)
+                                            && !self.shadowed.contains(&rp[0])
+                                        {
+                                            self.out.push((
+                                                rp,
+                                                expr.span,
+                                                format!("`inout self` method `{}`", field),
+                                            ));
+                                        }
+                                    }
+                                    let explicit_params =
+                                        if has_self { &fd.params[1..] } else { &fd.params[..] };
+                                    CheckerCtx::collect_inout_call_args(
+                                        explicit_params,
+                                        &fd.name,
+                                        args,
+                                        &self.shadowed,
+                                        self.out,
+                                    );
+                                }
+                            }
+                            ExprKind::Ident(fname) => {
+                                if let Some(fd) = self
+                                    .ctx
+                                    .fn_state
+                                    .cur_resolved_calls
+                                    .get(&(expr.span.start, expr.span.end))
+                                    .filter(|fd| {
+                                        fd.name == *fname || fd.name == "call" || fd.name == "new"
+                                    })
+                                {
+                                    let has_self = fd.params.first().is_some_and(|p| p.name == "self");
+                                    if has_self && fd.params[0].is_inout && !self.shadowed.contains(fname) {
+                                        self.out.push((
+                                            vec![fname.clone()],
+                                            expr.span,
+                                            format!("`inout self` call on `{}`", fname),
+                                        ));
+                                    }
+                                    let explicit_params =
+                                        if has_self { &fd.params[1..] } else { &fd.params[..] };
+                                    CheckerCtx::collect_inout_call_args(
+                                        explicit_params,
+                                        fname,
+                                        args,
+                                        &self.shadowed,
+                                        self.out,
+                                    );
+                                } else if matches!(fname.as_str(), "push" | "pop")
+                                    && let Some(a0) = args.first()
+                                    && let Some(ap) = extract_access_path(&a0.value)
+                                    && !self.shadowed.contains(&ap[0])
+                                {
+                                    self.out.push((
+                                        ap,
+                                        a0.value.span,
+                                        format!("mutating builtin `{}`", fname),
                                     ));
                                 }
                             }
-                            let explicit_params = if has_self {
-                                &fd.params[1..]
-                            } else {
-                                &fd.params[..]
-                            };
-                            Self::collect_inout_call_args(
-                                explicit_params,
-                                &fd.name,
-                                args,
-                                shadowed,
-                                out,
-                            );
+                            _ => {}
                         }
+                        walk_expr(self, expr);
                     }
-                    ExprKind::Ident(fname) => {
-                        if let Some(fd) = self
-                            .fn_state
-                            .cur_resolved_calls
-                            .get(&(expr.span.start, expr.span.end))
-                            .filter(|fd| {
-                                fd.name == *fname || fd.name == "call" || fd.name == "new"
-                            })
-                        {
-                            let has_self = fd.params.first().is_some_and(|p| p.name == "self");
-                            if has_self && fd.params[0].is_inout && !shadowed.contains(fname) {
-                                out.push((
-                                    vec![fname.clone()],
-                                    expr.span,
-                                    format!("`inout self` call on `{}`", fname),
-                                ));
+                    ExprKind::Match { scrutinee, arms } => {
+                        self.visit_expr(scrutinee);
+                        for arm in arms {
+                            let saved = self.shadowed.clone();
+                            for pat in &arm.patterns {
+                                collect_pattern_bindings(pat, &mut self.shadowed);
                             }
-                            let explicit_params = if has_self {
-                                &fd.params[1..]
-                            } else {
-                                &fd.params[..]
-                            };
-                            Self::collect_inout_call_args(
-                                explicit_params,
-                                fname,
-                                args,
-                                shadowed,
-                                out,
-                            );
-                        } else if matches!(fname.as_str(), "push" | "pop")
-                            && let Some(a0) = args.first()
-                            && let Some(ap) = extract_access_path(&a0.value)
-                            && !shadowed.contains(&ap[0])
-                        {
-                            out.push((
-                                ap,
-                                a0.value.span,
-                                format!("mutating builtin `{}`", fname),
-                            ));
+                            if let Some(g) = &arm.guard {
+                                self.visit_expr(g);
+                            }
+                            self.visit_expr(&arm.body);
+                            self.shadowed = saved;
                         }
                     }
-                    _ => {}
-                }
-                self.collect_nested_inout_mutations_expr(callee, shadowed, out);
-                for a in args {
-                    self.collect_nested_inout_mutations_expr(&a.value, shadowed, out);
-                }
-            }
-            ExprKind::Binary { left, right, .. } => {
-                self.collect_nested_inout_mutations_expr(left, shadowed, out);
-                self.collect_nested_inout_mutations_expr(right, shadowed, out);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Await(inner)
-            | ExprKind::GenericInst { expr: inner, .. }
-            | ExprKind::ArrayRepeat { value: inner, .. }
-            | ExprKind::MatchPred { scrutinee: inner, .. } => {
-                self.collect_nested_inout_mutations_expr(inner, shadowed, out);
-            }
-            ExprKind::UnitValue { .. } => {}
-            ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
-                self.collect_nested_inout_mutations_expr(target, shadowed, out);
-            }
-            ExprKind::Index { target, index } => {
-                self.collect_nested_inout_mutations_expr(target, shadowed, out);
-                self.collect_nested_inout_mutations_expr(index, shadowed, out);
-            }
-            ExprKind::Range { start, end } => {
-                self.collect_nested_inout_mutations_expr(start, shadowed, out);
-                self.collect_nested_inout_mutations_expr(end, shadowed, out);
-            }
-            ExprKind::Tuple(elems) | ExprKind::List(elems) => {
-                for e in elems {
-                    self.collect_nested_inout_mutations_expr(e, shadowed, out);
+                    ExprKind::Lambda { .. }
+                    | ExprKind::Old(_)
+                    | ExprKind::Quantifier { .. }
+                    | ExprKind::Comptime(_)
+                    | ExprKind::ComptimeIf { .. }
+                    | ExprKind::ComptimeFor { .. }
+                    | ExprKind::MacroCall { .. }
+                    | ExprKind::QuoteExpr(_)
+                    | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_) => {}
+                    _ => walk_expr(self, expr),
                 }
             }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, fe) in fields {
-                    self.collect_nested_inout_mutations_expr(fe, shadowed, out);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                self.collect_nested_inout_mutations_expr(base, shadowed, out);
-                for (_, fe) in fields {
-                    self.collect_nested_inout_mutations_expr(fe, shadowed, out);
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.collect_nested_inout_mutations_expr(cond, shadowed, out);
-                self.collect_nested_inout_mutations_block(then_block, shadowed, out);
-                if let Some(eb) = else_branch {
-                    self.collect_nested_inout_mutations_expr(eb, shadowed, out);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.collect_nested_inout_mutations_expr(scrutinee, shadowed, out);
-                for arm in arms {
-                    let mut arm_shadowed = shadowed.clone();
-                    for pat in &arm.patterns {
-                        collect_pattern_bindings(pat, &mut arm_shadowed);
-                    }
-                    if let Some(g) = &arm.guard {
-                        self.collect_nested_inout_mutations_expr(g, &arm_shadowed, out);
-                    }
-                    self.collect_nested_inout_mutations_expr(&arm.body, &arm_shadowed, out);
-                }
-            }
-            ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Wrapping(blk) => {
-                self.collect_nested_inout_mutations_block(blk, shadowed, out);
-            }
-            ExprKind::Lambda { .. }
-            | ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
-            | ExprKind::CStr(_)
-            | ExprKind::ByteStr(_)
-            | ExprKind::Ident(_)
-            | ExprKind::Old(_)
-            | ExprKind::Quantifier { .. }
-            | ExprKind::Comptime(_)
-            | ExprKind::ComptimeIf { .. }
-            | ExprKind::ComptimeFor { .. }
-            | ExprKind::MacroCall { .. }
-            | ExprKind::QuoteExpr(_)
-            | ExprKind::QuoteItems(_)
-            | ExprKind::QuoteMatchArms(_) => {}
         }
+        NestedInoutVisitor {
+            ctx: self,
+            shadowed: shadowed.clone(),
+            out,
+        }
+        .visit_expr(expr);
     }
 
     fn collect_inout_call_args(
@@ -1113,110 +1128,6 @@ impl CheckerCtx {
                     format!("`inout` parameter `{}` of `{}`", p.name, callee_label),
                 ));
             }
-        }
-    }
-
-    fn collect_nested_inout_mutations_block(
-        &self,
-        blk: &Block,
-        shadowed: &BTreeSet<String>,
-        out: &mut Vec<(Vec<String>, Span, String)>,
-    ) {
-        let mut local_shadowed = shadowed.clone();
-        for stmt in &blk.stmts {
-            match stmt {
-                Stmt::Let { name, value, .. } => {
-                    self.collect_nested_inout_mutations_expr(value, &local_shadowed, out);
-                    local_shadowed.insert(name.clone());
-                }
-                Stmt::LetTuple { names, value, .. } => {
-                    self.collect_nested_inout_mutations_expr(value, &local_shadowed, out);
-                    for n in names {
-                        local_shadowed.insert(n.clone());
-                    }
-                }
-                Stmt::LetRecord { fields, value, .. } => {
-                    self.collect_nested_inout_mutations_expr(value, &local_shadowed, out);
-                    for (_, bname, _) in fields {
-                        if bname != "_" {
-                            local_shadowed.insert(bname.clone());
-                        }
-                    }
-                }
-                Stmt::Assign {
-                    target,
-                    value,
-                    span,
-                    ..
-                } => {
-                    self.collect_nested_inout_mutations_expr(target, &local_shadowed, out);
-                    self.collect_nested_inout_mutations_expr(value, &local_shadowed, out);
-                    if let Some(tp) = extract_access_path(target)
-                        && !local_shadowed.contains(&tp[0])
-                    {
-                        out.push((tp, *span, "assignment".into()));
-                    }
-                }
-                Stmt::Return { value: Some(v), .. } => {
-                    self.collect_nested_inout_mutations_expr(v, &local_shadowed, out);
-                }
-                Stmt::Break { value: Some(v), .. } => {
-                    self.collect_nested_inout_mutations_expr(v, &local_shadowed, out);
-                }
-                Stmt::Assert { cond, .. } => {
-                    self.collect_nested_inout_mutations_expr(cond, &local_shadowed, out);
-                }
-                Stmt::Phase { target, body, span } => {
-                    let root = target.split('.').next().unwrap_or(target.as_str());
-                    if !local_shadowed.contains(root) {
-                        let path: Vec<String> =
-                            target.split('.').map(|s| s.to_string()).collect();
-                        out.push((path, *span, format!("`mutate {}`", target)));
-                    }
-                    self.collect_nested_inout_mutations_block(body, &local_shadowed, out);
-                }
-                Stmt::While { cond, body, .. } => {
-                    self.collect_nested_inout_mutations_expr(cond, &local_shadowed, out);
-                    self.collect_nested_inout_mutations_block(body, &local_shadowed, out);
-                }
-                Stmt::For {
-                    binding,
-                    iter,
-                    step,
-                    body,
-                    ..
-                } => {
-                    self.collect_nested_inout_mutations_expr(iter, &local_shadowed, out);
-                    if let Some(st) = step {
-                        self.collect_nested_inout_mutations_expr(st, &local_shadowed, out);
-                    }
-                    let mut body_shadowed = local_shadowed.clone();
-                    match binding {
-                        ForBinding::Ident(n) => {
-                            body_shadowed.insert(n.clone());
-                        }
-                        ForBinding::Tuple(ns) => {
-                            for n in ns {
-                                body_shadowed.insert(n.clone());
-                            }
-                        }
-                    }
-                    self.collect_nested_inout_mutations_block(body, &body_shadowed, out);
-                }
-                Stmt::Defer { body, .. } => {
-                    self.collect_nested_inout_mutations_block(body, &local_shadowed, out);
-                }
-                Stmt::Expr { expr, .. } => {
-                    self.collect_nested_inout_mutations_expr(expr, &local_shadowed, out);
-                }
-                Stmt::Return { value: None, .. }
-                | Stmt::Break { value: None, .. }
-                | Stmt::Continue { .. }
-                | Stmt::Ghost { .. } => {}
-            }
-        }
-        if let Some(tail) = &blk.tail {
-            self.collect_nested_inout_mutations_expr(tail, &local_shadowed, out);
         }
     }
 

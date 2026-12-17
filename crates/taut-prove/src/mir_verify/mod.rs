@@ -778,97 +778,53 @@ pub(super) fn check_expr_milestone3_subset(
     }
 }
 
-pub(super) fn expr_has_loop_spec(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::CStr(_)
-        | ExprKind::ByteStr(_)
-        | ExprKind::Ident(_)
-        | ExprKind::UnitValue { .. } => false,
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_has_loop_spec(b),
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            expr_has_loop_spec(cond)
-                || block_has_loop_spec(then_block)
-                || else_branch.as_deref().is_some_and(expr_has_loop_spec)
+struct LoopSpecFinder(bool);
+
+impl<'ast> AstVisitor<'ast> for LoopSpecFinder {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.0 {
+            return;
         }
-        ExprKind::ComptimeFor { iter, body, .. } => {
-            expr_has_loop_spec(iter) || block_has_loop_spec(body)
+        match stmt {
+            Stmt::While { cond, invariants, decreases, body, .. } => {
+                if !invariants.is_empty() || decreases.is_some() {
+                    self.0 = true;
+                    return;
+                }
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::For { iter, body, .. } => {
+                self.visit_expr(iter);
+                self.visit_block(body);
+            }
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
         }
-        ExprKind::MatchPred { scrutinee, .. } => expr_has_loop_spec(scrutinee),
-        ExprKind::Match { scrutinee, arms } => {
-            expr_has_loop_spec(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_has_loop_spec) || expr_has_loop_spec(&a.body)
-                })
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.0 {
+            return;
         }
-        ExprKind::Binary { left, right, .. } => {
-            expr_has_loop_spec(left) || expr_has_loop_spec(right)
+        match &expr.kind {
+            ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
         }
-        ExprKind::Unary { expr: operand, .. }
-        | ExprKind::GenericInst { expr: operand, .. }
-        | ExprKind::Field { target: operand, .. }
-        | ExprKind::TupleIndex { target: operand, .. }
-        | ExprKind::Try(operand)
-        | ExprKind::ArrayRepeat { value: operand, .. }
-        | ExprKind::Cast { expr: operand, .. }
-        | ExprKind::TryCast { expr: operand, .. }
-        | ExprKind::Await(operand)
-        | ExprKind::Old(operand)
-        | ExprKind::Lambda { body: operand, .. } => expr_has_loop_spec(operand),
-        ExprKind::Call { callee, args } => {
-            expr_has_loop_spec(callee) || args.iter().any(|a| expr_has_loop_spec(&a.value))
-        }
-        ExprKind::Index { target, index } => expr_has_loop_spec(target) || expr_has_loop_spec(index),
-        ExprKind::Range { start, end } => expr_has_loop_spec(start) || expr_has_loop_spec(end),
-        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, e)| expr_has_loop_spec(e)),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_has_loop_spec(base) || fields.iter().any(|(_, e)| expr_has_loop_spec(e))
-        }
-        ExprKind::Tuple(elems) | ExprKind::List(elems) | ExprKind::MacroCall { args: elems, .. } => {
-            elems.iter().any(expr_has_loop_spec)
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_has_loop_spec(lo) || expr_has_loop_spec(hi) || expr_has_loop_spec(body)
-        }
-        ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => false,
     }
 }
 
+pub(super) fn expr_has_loop_spec(expr: &Expr) -> bool {
+    let mut f = LoopSpecFinder(false);
+    f.visit_expr(expr);
+    f.0
+}
+
 pub(super) fn block_has_loop_spec(blk: &Block) -> bool {
-    for st in &blk.stmts {
-        let hit = match st {
-            Stmt::While { cond, invariants, decreases, body, .. } => {
-                !invariants.is_empty()
-                    || decreases.is_some()
-                    || expr_has_loop_spec(cond)
-                    || block_has_loop_spec(body)
-            }
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Assert { cond: value, .. } => expr_has_loop_spec(value),
-            Stmt::Assign { target, value, .. } => {
-                expr_has_loop_spec(target) || expr_has_loop_spec(value)
-            }
-            Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_has_loop_spec),
-            Stmt::For { iter, body, .. } => expr_has_loop_spec(iter) || block_has_loop_spec(body),
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                block_has_loop_spec(body)
-            }
-            Stmt::Break { .. } | Stmt::Continue { .. } => false,
-        };
-        if hit {
-            return true;
-        }
-    }
-    blk.tail.as_deref().is_some_and(expr_has_loop_spec)
+    let mut f = LoopSpecFinder(false);
+    f.visit_block(blk);
+    f.0
 }
 
 /// Verifies all eligible functions in `program` via the base-MIR CFG pipeline.
