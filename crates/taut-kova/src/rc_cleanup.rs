@@ -1869,6 +1869,8 @@ fn resolve_or_insert_tuple_drop_descriptor(
             meta,
         ) {
             nested.push((slot, tkey));
+        } else if canonical_tuple_drop_key(ets).is_some() {
+            nested.push((slot, FLAT_SHELL_DROP_KEY.to_string()));
         } else if record_drop_graph.is_flat_shell_record(Some(ets)) {
             nested.push((slot, FLAT_SHELL_DROP_KEY.to_string()));
         } else if let Some(ekey) = resolve_or_insert_enum_drop_descriptor(

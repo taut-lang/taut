@@ -305,6 +305,51 @@ impl LowerCtx {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn hoist_rmw_expr_if_needed(
+        &mut self,
+        prefix: &str,
+        expr: &Expr,
+        exp_ty: Option<&TypeExpr>,
+        span: Span,
+        var_types: &mut BTreeMap<String, TypeExpr>,
+        ret_ty: Option<&TypeExpr>,
+        stmts: &mut Vec<Stmt>,
+    ) -> Expr {
+        if Self::is_trivial_value_arg(expr) {
+            return expr.clone();
+        }
+        let lowered = self.lower_expr(expr, var_types, ret_ty, exp_ty);
+        if Self::is_trivial_value_arg(&lowered) {
+            return lowered;
+        }
+        let mut ty = self.infer_expr_ty(&lowered, var_types);
+        if ty.display_name() == "Any"
+            && let Some(et) = exp_ty
+        {
+            ty = et.clone();
+        }
+        let id = self.fresh_id();
+        let name = format!("{}_{}", prefix, id);
+        stmts.push(Stmt::Let {
+            name: name.clone(),
+            ty: if ty.display_name() != "Any" {
+                Some(ty.clone())
+            } else {
+                None
+            },
+            value: lowered,
+            is_mut: false,
+            span,
+        });
+        var_types.insert(name.clone(), ty);
+        Expr {
+            kind: ExprKind::Ident(name),
+            span: expr.span,
+            id: NodeId::DUMMY,
+        }
+    }
+
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_place_rmw_method_call(
@@ -1316,7 +1361,25 @@ impl LowerCtx {
             };
             if !direct_obj {
                 let field_owned = field.clone();
-                let val_clone = value.clone();
+                let val_clone = if Self::place_indices_are_pure(obj) {
+                    let target_exp = if op == AssignOp::Set {
+                        let t = self.infer_expr_ty(target, var_types);
+                        (t.display_name() != "Any").then_some(t)
+                    } else {
+                        None
+                    };
+                    self.hoist_rmw_expr_if_needed(
+                        "__rmw_rhs",
+                        value,
+                        target_exp.as_ref(),
+                        span,
+                        var_types,
+                        ret_ty,
+                        stmts,
+                    )
+                } else {
+                    value.clone()
+                };
                 let ret_ty_owned = ret_ty.cloned();
                 let _ = self.lower_place_rmw_stmts(
                     obj,
@@ -1429,8 +1492,29 @@ impl LowerCtx {
             // 1. `Bytes` index assign
             if is_bytes {
                 if needs_rmw {
-                    let idx_clone = (**index).clone();
-                    let val_clone = value.clone();
+                    let (idx_clone, val_clone) = if Self::place_indices_are_pure(list_expr) {
+                        let idx_h = self.hoist_rmw_expr_if_needed(
+                            "__rmw_i",
+                            index,
+                            Some(&named_ty("Int")),
+                            span,
+                            var_types,
+                            ret_ty,
+                            stmts,
+                        );
+                        let val_h = self.hoist_rmw_expr_if_needed(
+                            "__rmw_rhs",
+                            value,
+                            None,
+                            span,
+                            var_types,
+                            ret_ty,
+                            stmts,
+                        );
+                        (idx_h, val_h)
+                    } else {
+                        ((**index).clone(), value.clone())
+                    };
                     let ret_ty_owned = ret_ty.cloned();
                     let _ = self.lower_place_rmw_stmts(
                         list_expr,
@@ -1463,8 +1547,37 @@ impl LowerCtx {
                 user_impl_info
             {
                 if needs_rmw {
-                    let idx_clone = (**index).clone();
-                    let val_clone = value.clone();
+                    let (idx_clone, val_clone) = if Self::place_indices_are_pure(list_expr) {
+                        let kty = self.instantiate_hir_ty(&hir_key_ty);
+                        let k_exp = (kty.display_name() != "Any").then_some(kty);
+                        let v_exp = if op == AssignOp::Set {
+                            let vt = self.instantiate_hir_ty(&hir_val_ty);
+                            (vt.display_name() != "Any").then_some(vt)
+                        } else {
+                            None
+                        };
+                        let idx_h = self.hoist_rmw_expr_if_needed(
+                            "__rmw_i",
+                            index,
+                            k_exp.as_ref(),
+                            span,
+                            var_types,
+                            ret_ty,
+                            stmts,
+                        );
+                        let val_h = self.hoist_rmw_expr_if_needed(
+                            "__rmw_rhs",
+                            value,
+                            v_exp.as_ref(),
+                            span,
+                            var_types,
+                            ret_ty,
+                            stmts,
+                        );
+                        (idx_h, val_h)
+                    } else {
+                        ((**index).clone(), value.clone())
+                    };
                     let ret_ty_owned = ret_ty.cloned();
                     let _ = self.lower_place_rmw_stmts(
                         list_expr,
@@ -1650,8 +1763,35 @@ impl LowerCtx {
                 _ => false,
             };
             if !direct_list {
-                let idx_clone = (**index).clone();
-                let val_clone = value.clone();
+                let (idx_clone, val_clone) = if Self::place_indices_are_pure(list_expr) {
+                    let v_exp = if op == AssignOp::Set {
+                        let t = self.infer_expr_ty(target, var_types);
+                        (t.display_name() != "Any").then_some(t)
+                    } else {
+                        None
+                    };
+                    let idx_h = self.hoist_rmw_expr_if_needed(
+                        "__rmw_i",
+                        index,
+                        Some(&named_ty("Int")),
+                        span,
+                        var_types,
+                        ret_ty,
+                        stmts,
+                    );
+                    let val_h = self.hoist_rmw_expr_if_needed(
+                        "__rmw_rhs",
+                        value,
+                        v_exp.as_ref(),
+                        span,
+                        var_types,
+                        ret_ty,
+                        stmts,
+                    );
+                    (idx_h, val_h)
+                } else {
+                    ((**index).clone(), value.clone())
+                };
                 let ret_ty_owned = ret_ty.cloned();
                 let _ = self.lower_place_rmw_stmts(
                     list_expr,

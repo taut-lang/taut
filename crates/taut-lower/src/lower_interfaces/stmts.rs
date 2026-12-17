@@ -260,42 +260,85 @@ impl LowerCtx {
                     let lv = self.lower_expr(value, var_types, ret_ty, ty.as_ref());
                     let inferred = pre_ty.unwrap_or_else(|| self.infer_expr_ty(&lv, var_types));
                     let eff_ty = ty.clone().unwrap_or(inferred);
-                    let tmp_id = self.fresh_id();
-                    let tmp_name = format!("__tup_{}", tmp_id);
-                    var_types.insert(tmp_name.clone(), eff_ty.clone());
-                    stmts.push(Stmt::Let {
-                        name: tmp_name.clone(),
-                        ty: Some(eff_ty.clone()),
-                        value: lv,
-                        is_mut: false,
-                        span: *span,
-                    });
-                    let elems = match self.resolve_alias(&eff_ty) {
-                        TypeExpr::Tuple(es, _) => es,
+                    let resolved_eff_ty = self.resolve_alias(&eff_ty);
+                    let elems = match &resolved_eff_ty {
+                        TypeExpr::Tuple(es, _) => es.clone(),
                         _ => Vec::new(),
                     };
-                    for (idx, n) in names.iter().enumerate() {
-                        if n == "_" {
-                            continue;
+                    let has_mut_cap = *is_mut
+                        && names.iter().any(|n| n != "_" && mut_cap_here.contains(n));
+                    let has_ghost = self.expr_uses_ghost_data(value, var_types)
+                        || elems.iter().any(|e| match self.resolve_alias(e) {
+                            TypeExpr::Named { name, .. } => {
+                                self.ghost_records.contains(&name)
+                                    || matches!(
+                                        name.as_str(),
+                                        "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
+                                    )
+                            }
+                            _ => false,
+                        });
+                    if !self.in_async_fn && !self.in_gpu_kernel && !has_mut_cap && !has_ghost {
+                        // DEF-211 Gap A: Preserve `Stmt::LetTuple` directly for `taut-mir` instead
+                        // of spilling into a function-scoped `__tup_N` local that keeps tuple
+                        // elements at `RC >= 2` until function exit. Enables zero-CoW moving
+                        // destructuring (`taut_rc_take_slot` / Kova `tmo_uniq`) and immediate
+                        // release of discarded `_` elements across LLVM AOT, Kova, and JIT.
+                        for (idx, n) in names.iter().enumerate() {
+                            if n == "_" {
+                                continue;
+                            }
+                            let ety = elems.get(idx).cloned().unwrap_or_else(|| named_ty("Any"));
+                            self.boxed_cells.remove(n);
+                            self.erased_ghost_locals.remove(n);
+                            var_types.insert(n.clone(), ety);
                         }
-                        let ety = elems.get(idx).cloned().unwrap_or_else(|| named_ty("Any"));
-                        var_types.insert(n.clone(), ety.clone());
-                        stmts.push(Stmt::Let {
-                            name: n.clone(),
-                            ty: Some(ety),
-                            value: Expr {
-                                kind: ExprKind::TupleIndex {
-                                    target: Box::new(Expr {
-                                        kind: ExprKind::Ident(tmp_name.clone()),
-                                        span: *span,
-                                     id: Default::default() }),
-                                    index: idx,
-                                },
-                                span: *span,
-                             id: Default::default() },
+                        let emitted_ty = if matches!(resolved_eff_ty, TypeExpr::Tuple(_, _)) {
+                            Some(resolved_eff_ty)
+                        } else {
+                            Some(eff_ty)
+                        };
+                        stmts.push(Stmt::LetTuple {
+                            names: names.clone(),
+                            ty: emitted_ty,
+                            value: lv,
                             is_mut: *is_mut,
                             span: *span,
                         });
+                    } else {
+                        let tmp_id = self.fresh_id();
+                        let tmp_name = format!("__tup_{}", tmp_id);
+                        var_types.insert(tmp_name.clone(), eff_ty.clone());
+                        stmts.push(Stmt::Let {
+                            name: tmp_name.clone(),
+                            ty: Some(eff_ty.clone()),
+                            value: lv,
+                            is_mut: false,
+                            span: *span,
+                        });
+                        for (idx, n) in names.iter().enumerate() {
+                            if n == "_" {
+                                continue;
+                            }
+                            let ety = elems.get(idx).cloned().unwrap_or_else(|| named_ty("Any"));
+                            var_types.insert(n.clone(), ety.clone());
+                            stmts.push(Stmt::Let {
+                                name: n.clone(),
+                                ty: Some(ety),
+                                value: Expr {
+                                    kind: ExprKind::TupleIndex {
+                                        target: Box::new(Expr {
+                                            kind: ExprKind::Ident(tmp_name.clone()),
+                                            span: *span,
+                                         id: Default::default() }),
+                                        index: idx,
+                                    },
+                                    span: *span,
+                                 id: Default::default() },
+                                is_mut: *is_mut,
+                                span: *span,
+                            });
+                        }
                     }
                 }
                 Stmt::LetRecord {
@@ -637,6 +680,10 @@ impl LowerCtx {
             });
         }
 
+        let prev_in_async = self.in_async_fn;
+        let prev_in_gpu = self.in_gpu_kernel;
+        self.in_async_fn = false;
+        self.in_gpu_kernel = false;
         let (lowered_body_tail, inferred_ret) = if let ExprKind::Block(blk) = &body.kind {
             let mut bvars = lam_vars.clone();
             let lb = self.lower_block(blk, &mut bvars, target_ret.as_ref());
@@ -669,6 +716,8 @@ impl LowerCtx {
             };
             (Some(Box::new(lb)), ret_t)
         };
+        self.in_async_fn = prev_in_async;
+        self.in_gpu_kernel = prev_in_gpu;
 
         self.boxed_cells = saved_cells;
 

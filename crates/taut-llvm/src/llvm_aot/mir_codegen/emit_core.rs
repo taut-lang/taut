@@ -948,10 +948,17 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     dst, target, index, ..
                 } => {
                     let tr = self.val_reg(*target);
-                    self.code.push_str(&format!(
-                        "  %mv_{} = call i64 @__tn_slot_get(i64 {}, i64 {})\n",
-                        dst.0, tr, index
-                    ));
+                    if self.rc.moving_tuple_loads.contains(dst) {
+                        self.code.push_str(&format!(
+                            "  %mv_{} = call i64 @taut_rc_take_slot(i64 {}, i64 {}, i64 1)\n",
+                            dst.0, tr, index
+                        ));
+                    } else {
+                        self.code.push_str(&format!(
+                            "  %mv_{} = call i64 @__tn_slot_get(i64 {}, i64 {})\n",
+                            dst.0, tr, index
+                        ));
+                    }
                 }
                 MirInst::AllocEnum {
                     dst,

@@ -1403,3 +1403,237 @@ pub(crate) use super::field_borrow_promote::{
     field_store_cow_reclaim_suppressed, promote_conflicting_cow_field_loads,
     prune_unreclaimed_cow_field_store_moves,
 };
+
+/// Identifies RC `TupleLoad` instructions that can move ownership out of an owned, non-escaping,
+/// same-block destructured tuple (`let (a, b) = make_pair()` / `make_pair_res()?` / nested tuples).
+///
+/// Mirrors `RecRcPlan`'s exact ownership sources (`AllocTuple`, non-extern/`__closure_get`/
+/// `__cell_get` `Call`, `MethodCall`, reachable non-loop `BlockParam`, and fixpoint nested moving
+/// `TupleLoad`) and requires every use of the tuple across the function to be a distinct-index
+/// `TupleLoad` in the tuple's defining block, plus a concrete tuple drop descriptor in
+/// `record_drop_graph` so `RecRcPlan` drops the shell (and any discarded `_` slots) right after
+/// the last `TupleLoad`. Runtime codegen still guards slot zeroing on `ptr[-8] == 1 || -2`,
+/// failing closed to `rc_inc` if a callee ever returned a shared (`rc >= 2`) tuple.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compute_moving_tuple_unwraps(
+    f: &MirFunction,
+    val_tys: &BTreeMap<MirVal, KirScalar>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    record_drop_graph: &super::drop_ir::RecordDropGraph,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    uses_taut_rt: bool,
+) -> BTreeSet<MirVal> {
+    let mut moving: BTreeSet<MirVal> = BTreeSet::new();
+    if !uses_taut_rt || f.blocks.is_empty() {
+        return moving;
+    }
+
+    let is_owned_droppable_tuple = |v: MirVal| -> bool {
+        if val_tys.get(&v) != Some(&KirScalar::Ptr) {
+            return false;
+        }
+        let Some(tn) = val_ty_names.get(&v).map(String::as_str) else {
+            return false;
+        };
+        super::drop_ir::canonical_tuple_drop_key(tn).is_some()
+            && super::rec_rc::is_rc_rec_or_enum_ty(
+                Some(tn),
+                layouts,
+                unboxed_scalar_records,
+                flat_pod_enabled,
+                meta,
+            )
+            && record_drop_graph.descriptor_for(Some(tn)).is_some()
+    };
+
+    let is_movable_elem = |v: MirVal| -> bool {
+        if val_tys.get(&v) != Some(&KirScalar::Ptr) {
+            return false;
+        }
+        let tn = val_ty_names.get(&v).map(String::as_str);
+        is_cow_rc_ty(tn, flat_pod_enabled, meta)
+            || super::rec_rc::is_rc_rec_or_enum_ty(
+                tn,
+                layouts,
+                unboxed_scalar_records,
+                flat_pod_enabled,
+                meta,
+            )
+    };
+
+    // Match `RecRcPlan`'s exact reachability & non-loop BlockParam classification.
+    let reachable = super::reclaim::compute_reachable_block_ids(f);
+    let mut succs: BTreeMap<taut_mir::BlockId, Vec<taut_mir::BlockId>> = BTreeMap::new();
+    let mut preds: BTreeMap<taut_mir::BlockId, Vec<taut_mir::BlockId>> = BTreeMap::new();
+    let mut incoming_bp: BTreeMap<(taut_mir::BlockId, usize), Vec<MirVal>> = BTreeMap::new();
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) || super::reclaim::block_always_traps(bb) {
+            succs.insert(bb.id, Vec::new());
+            continue;
+        }
+        let ss = match &bb.term {
+            MirTerminator::Jump { target, args } => {
+                for (k, a) in args.iter().enumerate() {
+                    incoming_bp.entry((*target, k)).or_default().push(*a);
+                }
+                vec![*target]
+            }
+            MirTerminator::Branch {
+                then_bb,
+                then_args,
+                else_bb,
+                else_args,
+                ..
+            } => {
+                for (k, a) in then_args.iter().enumerate() {
+                    incoming_bp.entry((*then_bb, k)).or_default().push(*a);
+                }
+                for (k, a) in else_args.iter().enumerate() {
+                    incoming_bp.entry((*else_bb, k)).or_default().push(*a);
+                }
+                if then_bb == else_bb {
+                    vec![*then_bb]
+                } else {
+                    vec![*then_bb, *else_bb]
+                }
+            }
+            _ => Vec::new(),
+        };
+        for &s in &ss {
+            preds.entry(s).or_default().push(bb.id);
+        }
+        succs.insert(bb.id, ss);
+    }
+
+    let entry = f.blocks[0].id;
+    let is_loop_hdr = |hdr: taut_mir::BlockId| -> bool {
+        let Some(ps) = preds.get(&hdr) else {
+            return false;
+        };
+        let mut without_hdr = BTreeSet::new();
+        if entry != hdr {
+            let mut st = vec![entry];
+            while let Some(c) = st.pop() {
+                if c == hdr || !without_hdr.insert(c) {
+                    continue;
+                }
+                if let Some(ns) = succs.get(&c) {
+                    st.extend(ns.iter().copied());
+                }
+            }
+        }
+        ps.iter().any(|p| *p == hdr || (reachable.contains(p) && !without_hdr.contains(p)))
+    };
+
+    let extern_fns = meta.map(|m| &m.extern_fns);
+    let dead_bparams = taut_mir::perceus::compute_dead_block_params(f);
+    let mut def_bb: BTreeMap<MirVal, taut_mir::BlockId> = BTreeMap::new();
+    let mut owned_tuples: BTreeSet<MirVal> = BTreeSet::new();
+
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) {
+            continue;
+        }
+        let loop_hdr = !bb.params.is_empty() && is_loop_hdr(bb.id);
+        if !loop_hdr {
+            for (k, bp) in bb.params.iter().enumerate() {
+                if !dead_bparams.contains(&bp.val)
+                    && is_owned_droppable_tuple(bp.val)
+                    && incoming_bp
+                        .get(&(bb.id, k))
+                        .is_some_and(|v| !v.is_empty())
+                {
+                    def_bb.insert(bp.val, bb.id);
+                    owned_tuples.insert(bp.val);
+                }
+            }
+        }
+        for inst in &bb.insts {
+            match inst {
+                MirInst::AllocTuple { dst, .. } if is_owned_droppable_tuple(*dst) => {
+                    def_bb.insert(*dst, bb.id);
+                    owned_tuples.insert(*dst);
+                }
+                MirInst::Call { dst, callee, .. }
+                    if is_owned_droppable_tuple(*dst)
+                        && !matches!(callee.as_str(), "__closure_get" | "__cell_get")
+                        && extern_fns.is_none_or(|ef| !ef.contains_key(callee)) =>
+                {
+                    def_bb.insert(*dst, bb.id);
+                    owned_tuples.insert(*dst);
+                }
+                MirInst::MethodCall { dst, .. } if is_owned_droppable_tuple(*dst) => {
+                    def_bb.insert(*dst, bb.id);
+                    owned_tuples.insert(*dst);
+                }
+                MirInst::TupleLoad { dst, .. } => {
+                    def_bb.insert(*dst, bb.id);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if owned_tuples.is_empty() {
+        return moving;
+    }
+
+    // Check every use of every value across all blocks: a tuple is destructure-only iff EVERY
+    // use is a `TupleLoad` in its defining block with distinct slot indices.
+    let mut disqualified: BTreeSet<MirVal> = BTreeSet::new();
+    let mut seen_indices: BTreeMap<MirVal, BTreeSet<usize>> = BTreeMap::new();
+    let mut loads_by_target: BTreeMap<MirVal, Vec<MirVal>> = BTreeMap::new();
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            if let MirInst::TupleLoad {
+                dst, target, index, ..
+            } = inst
+            {
+                if def_bb.get(target).copied() != Some(bb.id)
+                    || !seen_indices.entry(*target).or_default().insert(*index)
+                {
+                    disqualified.insert(*target);
+                } else {
+                    loads_by_target.entry(*target).or_default().push(*dst);
+                }
+            } else {
+                super::ssa_opt::visit_inst_uses(inst, |v| {
+                    disqualified.insert(v);
+                });
+            }
+        }
+        super::ssa_opt::visit_term_uses(&bb.term, |v| {
+            disqualified.insert(v);
+        });
+    }
+
+    // Fixpoint over nested tuples (`let ((a, b), c) = make_nested()`).
+    let mut changed = true;
+    while changed {
+        changed = false;
+        let cur_tuples: Vec<MirVal> = owned_tuples.iter().copied().collect();
+        for t in cur_tuples {
+            if disqualified.contains(&t) {
+                continue;
+            }
+            let Some(dsts) = loads_by_target.get(&t) else {
+                continue;
+            };
+            for &dst in dsts {
+                if !is_movable_elem(dst) {
+                    continue;
+                }
+                if moving.insert(dst) {
+                    changed = true;
+                    if is_owned_droppable_tuple(dst) {
+                        owned_tuples.insert(dst);
+                    }
+                }
+            }
+        }
+    }
+    moving
+}

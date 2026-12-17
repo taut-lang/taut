@@ -182,6 +182,72 @@ pub(crate) fn emit_aggregate_inst(
                 dty.align()
             );
             if ctx.uses_taut_rt
+                && dty == KirScalar::Ptr
+                && ctx.mvs_cow.moving_tuple_unwraps.contains(dst)
+            {
+                let dtn = ctx.val_ty_names.get(dst).map(String::as_str);
+                let is_cow = is_cow_rc_ty(dtn, ctx.flat_pod_enabled, ctx.opts.meta.as_ref());
+                let tm8 = (ctx.next_tmp)("tm8");
+                let thp = (ctx.next_tmp)("thp");
+                let th = (ctx.next_tmp)("th");
+                let tc1 = (ctx.next_tmp)("tc1");
+                let tcm2 = (ctx.next_tmp)("tcm2");
+                let tu1 = (ctx.next_tmp)("tu1");
+                let tu2 = (ctx.next_tmp)("tu2");
+                let tu = (ctx.next_tmp)("tu");
+                let _ = writeln!(ctx.body_out, "    {} = const.i64 -8", tm8);
+                let _ = writeln!(
+                    ctx.body_out,
+                    "    {} = ptr_add.ptr<as0> {}, {}",
+                    thp, treg, tm8
+                );
+                let _ = writeln!(ctx.body_out, "    {} = load.i64 {}, align 8", th, thp);
+                let _ = writeln!(ctx.body_out, "    {} = const.i64 1", tc1);
+                let _ = writeln!(ctx.body_out, "    {} = icmp.eq.i1 {}, {}", tu1, th, tc1);
+                let _ = writeln!(ctx.body_out, "    {} = const.i64 -2", tcm2);
+                let _ = writeln!(ctx.body_out, "    {} = icmp.eq.i1 {}, {}", tu2, th, tcm2);
+                let _ = writeln!(ctx.body_out, "    {} = or.i1 {}, {}", tu, tu1, tu2);
+                let sid = *ctx.split_counter;
+                *ctx.split_counter += 1;
+                let u_lbl = format!("tmo_uniq_{}_{}", ctx.bb.id.0, sid);
+                let s_lbl = format!("tmo_sh_{}_{}", ctx.bb.id.0, sid);
+                let d_lbl = format!("tmo_done_{}_{}", ctx.bb.id.0, sid);
+                let _ = writeln!(ctx.body_out, "    br {}, {}(), {}()", tu, u_lbl, s_lbl);
+                let _ = writeln!(ctx.body_out, "{}():", u_lbl);
+                let tmoz = (ctx.next_tmp)("tmoz");
+                let _ = writeln!(ctx.body_out, "    {} = const.i64 0", tmoz);
+                let _ = writeln!(ctx.body_out, "    store {}, {}, align 8", ptr, tmoz);
+                let _ = writeln!(ctx.body_out, "    jmp {}()", d_lbl);
+                let _ = writeln!(ctx.body_out, "{}():", s_lbl);
+                if is_cow {
+                    emit_cow_rc_inc(
+                        ctx.body_out,
+                        ctx.extern_decls,
+                        &reg_name(*dst),
+                        dtn,
+                        ctx.flat_pod_enabled,
+                        ctx.opts.meta.as_ref(),
+                    );
+                } else if is_rc_rec_or_enum_ty(
+                    dtn,
+                    ctx.layouts,
+                    ctx.unboxed_scalar_records,
+                    ctx.flat_pod_enabled,
+                    ctx.opts.meta.as_ref(),
+                ) {
+                    emit_rec_rc_inc(
+                        ctx.body_out,
+                        ctx.extern_decls,
+                        &reg_name(*dst),
+                        dtn,
+                        ctx.layouts,
+                        ctx.unboxed_scalar_records,
+                        ctx.uses_taut_rt,
+                    );
+                }
+                let _ = writeln!(ctx.body_out, "    jmp {}()", d_lbl);
+                let _ = writeln!(ctx.body_out, "{}():", d_lbl);
+            } else if ctx.uses_taut_rt
                 && let Some(moved_slots) = ctx.freeable_tuple_loads.get(&(ctx.bb.id, ctx.ii))
                 && !ctx.agg_slots.contains_key(target)
             {

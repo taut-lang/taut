@@ -444,3 +444,216 @@ fn chk_dominators_handle_irreducible_cfg_accurately() {
         BTreeSet::from([BlockId(0), BlockId(2), BlockId(3)])
     );
 }
+
+#[test]
+fn def211_moving_tuple_loads_fresh_vs_borrowed_and_verifier() {
+    let src = r#"
+fn unpack_fresh() Int {
+    let (a, b) = ([1, 2], [3, 4])
+    len(a) + len(b)
+}
+
+fn unpack_borrowed() Int {
+    let t = ([1, 2], [3, 4])
+    let (a, b) = t
+    len(a) + len(b) + len(t.0)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let mir = lower_program_to_mir(&prog);
+
+    // 1. Fresh tuple destructuring promotes both `TupleLoad`s to `moving_tuple_loads`.
+    let mfn_fresh = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "unpack_fresh")
+        .expect("unpack_fresh");
+    let reach_fresh = compute_reachable_rpo(mfn_fresh);
+    let slots_fresh: Vec<&str> = mfn_fresh.local_types.keys().map(String::as_str).collect();
+    let hooks_fresh = SimpleTestHooks::from_mir(mfn_fresh, &reach_fresh, &slots_fresh, false);
+    let plan_fresh = analyze_mir_rc_plan(
+        mfn_fresh,
+        &reach_fresh,
+        &hooks_fresh,
+        MirRcConfig::default(),
+    );
+    let tloads_fresh: Vec<MirVal> = reach_fresh
+        .iter()
+        .flat_map(|&bi| mfn_fresh.blocks[bi].insts.iter())
+        .filter_map(|i| match i {
+            MirInst::TupleLoad { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tloads_fresh.len(), 2, "expected 2 TupleLoad insts in unpack_fresh");
+    for &tl in &tloads_fresh {
+        assert!(
+            plan_fresh.moving_tuple_loads.contains(&tl),
+            "expected %{:?} in moving_tuple_loads: {:?}",
+            tl,
+            plan_fresh.moving_tuple_loads
+        );
+        assert_eq!(
+            plan_fresh.val_ownership.get(&tl),
+            Some(&ValOwnership::FreshOwned)
+        );
+    }
+    assert!(verify_mir_rc_plan(mfn_fresh, &reach_fresh, &plan_fresh).is_ok());
+
+    // 2. Borrowed tuple local MUST NOT promote its `TupleLoad`s.
+    let mfn_borr = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "unpack_borrowed")
+        .expect("unpack_borrowed");
+    let reach_borr = compute_reachable_rpo(mfn_borr);
+    let slots_borr: Vec<&str> = mfn_borr.local_types.keys().map(String::as_str).collect();
+    let hooks_borr = SimpleTestHooks::from_mir(mfn_borr, &reach_borr, &slots_borr, false);
+    let mut plan_borr = analyze_mir_rc_plan(
+        mfn_borr,
+        &reach_borr,
+        &hooks_borr,
+        MirRcConfig::default(),
+    );
+    assert!(
+        plan_borr.moving_tuple_loads.is_empty(),
+        "borrowed tuple must not populate moving_tuple_loads, got {:?}",
+        plan_borr.moving_tuple_loads
+    );
+    assert!(verify_mir_rc_plan(mfn_borr, &reach_borr, &plan_borr).is_ok());
+
+    // 3. Fault-injection: forcing a borrowed TupleLoad into `moving_tuple_loads` MUST fail Invariant 8.
+    let bad_tl = reach_borr
+        .iter()
+        .flat_map(|&bi| mfn_borr.blocks[bi].insts.iter())
+        .find_map(|i| match i {
+            MirInst::TupleLoad { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .expect("borrowed TupleLoad");
+    plan_borr.moving_tuple_loads.insert(bad_tl);
+    assert!(
+        verify_mir_rc_plan(mfn_borr, &reach_borr, &plan_borr).is_err(),
+        "Invariant 8 must reject borrowed TupleLoad in moving_tuple_loads"
+    );
+}
+
+#[test]
+fn def211_nested_record_field_assign_records_inout_move_out_loads() {
+    let src = r#"
+record Heap { headers List[Int] }
+record Inst { heap Heap }
+record Deep { inst Inst }
+
+fn set_nested(inout d Deep) Int {
+    d.inst.heap.headers = [7, 8, 9]
+    len(d.inst.heap.headers)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let mir = lower_program_to_mir(&prog);
+    let mfn = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "set_nested")
+        .expect("set_nested");
+    assert!(
+        mfn.inout_move_out_loads.len() >= 2,
+        "expected >= 2 move-out FieldLoads for 3-level nested write (d.inst.heap + writeback d.inst), got {:?}",
+        mfn.inout_move_out_loads
+    );
+    assert!(
+        mfn.inout_move_out_loads.values().any(|ancs| ancs.len() == 1),
+        "expected 1 ancestor (`d`) for `d.inst.heap` move-out, got {:?}",
+        mfn.inout_move_out_loads
+    );
+    assert!(
+        mfn.inout_move_out_loads.values().any(|ancs| ancs.is_empty()),
+        "expected 0 ancestors above `d` for writeback `d.inst` move-out, got {:?}",
+        mfn.inout_move_out_loads
+    );
+}
+
+#[test]
+fn def211_loop_local_slot_move_out_across_if_branch_respects_liveness() {
+    let src = r#"
+record Box { xs List[Int] }
+
+fn loop_dead_move(n Int) Int {
+    var b = Box { xs = [] }
+    var i = 0
+    while i < n {
+        let tmp = [i, i + 1]
+        b.xs = tmp
+        let k = if i % 2 == 0 { 1 } else { 2 }
+        i += k
+    }
+    len(b.xs)
+}
+
+fn loop_live_no_move(n Int) Int {
+    var b = Box { xs = [] }
+    var keep = [1, 2]
+    var i = 0
+    while i < n {
+        if i == 0 {
+            b.xs = keep
+        } else {
+            b.xs = [len(keep)]
+        }
+        i += 1
+    }
+    len(b.xs) + len(keep)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let mir = lower_program_to_mir(&prog);
+
+    let mfn_dead = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "loop_dead_move")
+        .expect("loop_dead_move");
+    let reach_dead = compute_reachable_rpo(mfn_dead);
+    let rc_slots_dead: Vec<&str> = mfn_dead
+        .local_types
+        .keys()
+        .filter(|n| n.starts_with("b") || n.starts_with("tmp"))
+        .map(String::as_str)
+        .collect();
+    let hooks_dead = SimpleTestHooks::from_mir(mfn_dead, &reach_dead, &rc_slots_dead, false);
+    let plan_dead = analyze_mir_rc_plan(mfn_dead, &reach_dead, &hooks_dead, MirRcConfig::default());
+    assert!(
+        plan_dead
+            .slot_move_outs
+            .values()
+            .any(|s| s.starts_with("tmp")),
+        "expected `tmp` to be moved out in loop despite following `if/else`, got {:?}",
+        plan_dead.slot_move_outs
+    );
+    assert!(verify_mir_rc_plan(mfn_dead, &reach_dead, &plan_dead).is_ok());
+
+    let mfn_live = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "loop_live_no_move")
+        .expect("loop_live_no_move");
+    let reach_live = compute_reachable_rpo(mfn_live);
+    let rc_slots_live: Vec<&str> = mfn_live
+        .local_types
+        .keys()
+        .filter(|n| n.starts_with("b") || n.starts_with("keep"))
+        .map(String::as_str)
+        .collect();
+    let hooks_live = SimpleTestHooks::from_mir(mfn_live, &reach_live, &rc_slots_live, false);
+    let plan_live = analyze_mir_rc_plan(mfn_live, &reach_live, &hooks_live, MirRcConfig::default());
+    assert!(
+        !plan_live
+            .slot_move_outs
+            .values()
+            .any(|s| s.starts_with("keep")),
+        "live loop-carried `keep` must NOT be moved out, got {:?}",
+        plan_live.slot_move_outs
+    );
+    assert!(verify_mir_rc_plan(mfn_live, &reach_live, &plan_live).is_ok());
+}

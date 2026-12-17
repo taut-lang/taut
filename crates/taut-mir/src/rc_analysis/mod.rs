@@ -350,6 +350,10 @@ pub struct MirRcPlan {
     pub spilled_frontier_drops: BTreeMap<u32, Vec<String>>,
     /// Zero-CoW nested `inout`/RMW move-out loads (`dst -> ordered ancestor handles`).
     pub rmw_move_out_loads: BTreeMap<MirVal, Vec<MirVal>>,
+    /// Zero-CoW moving `TupleLoad` `dst`s unpacking a dying `FreshOwned` tuple via
+    /// `taut_rc_take_slot(target, index, 1)` (zeroing moved slots so the tuple drop skips them
+    /// while dropping any unmoved `_` slots immediately, and falling back to `rc_inc` if shared).
+    pub moving_tuple_loads: BTreeSet<MirVal>,
     /// `Borrowed` SSA values live across a mutation of their owning slot (retained at def -> `FreshOwned`).
     pub retain_on_def: BTreeSet<MirVal>,
     /// `LoadLocal` SSA values whose `+1` ownership transfers at a later `DropLocal` (`ZeroOnlyTransfer`).
