@@ -843,17 +843,29 @@ fn test_trust_report_lean4_receipt_states_and_obligation_classes() {
                             testing.assert_eq_int(ls.get_int("pending") ?? -1, 2, "pending == 2")
                             testing.assert_eq_int(ls.get_int("not_generated") ?? -1, 3, "not_generated == 3")
                             testing.assert_eq_int(ls.get_int("unsupported") ?? -1, 1, "unsupported == 1")
-                            testing.assert_eq_int(ls.get_int("external_assumptions") ?? -1, 1, "external_assumptions == 1")
+                            testing.assert_eq_int(
+                                ls.get_int("external_assumptions") ?? -1,
+                                1,
+                                "external_assumptions == 1"
+                            )
                         }
                     }
                     match out_j.get("obligation_classes") {
                         None => testing.assert_true(false, "missing obligation_classes in JSON")
                         Some(oc) => {
                             testing.assert_eq_int(oc.get_int("safety") ?? -1, 8, "safety == 8")
-                            testing.assert_eq_int(oc.get_int("functional_contract") ?? -1, 4, "functional_contract == 4")
+                            testing.assert_eq_int(
+                                oc.get_int("functional_contract") ?? -1,
+                                4,
+                                "functional_contract == 4"
+                            )
                             testing.assert_eq_int(oc.get_int("state_transition") ?? -1, 1, "state_transition == 1")
                             testing.assert_eq_int(oc.get_int("domain_theorem") ?? -1, 2, "domain_theorem == 2")
-                            testing.assert_eq_int(oc.get_int("translation_validation") ?? -1, 1, "translation_validation == 1")
+                            testing.assert_eq_int(
+                                oc.get_int("translation_validation") ?? -1,
+                                1,
+                                "translation_validation == 1"
+                            )
                         }
                     }
                 }
