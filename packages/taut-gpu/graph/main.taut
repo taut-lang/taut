@@ -208,7 +208,7 @@ impl GraphCli {
         Err("unknown preset `" ++ preset ++ "` (expected: qkv|swiglu|gqa_rope|rope|tile_suite)")
     }
 
-    /// Runs the built-in self-verification suite exercising all presets, backends, and `@verify.pin` kernels.
+    /// Runs the built-in self-verification suite exercising all presets, backends, and `@verify.lean` kernels.
     pub pure fn run_self_test(self) Result[Text, Text] {
         let g_qkv = preset_qkv()?
         let c_qkv = CompiledGraph.compile(g_qkv, OptGeneralFusion)?

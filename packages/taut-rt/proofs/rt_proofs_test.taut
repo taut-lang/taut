@@ -1,5 +1,5 @@
 // packages/taut-rt/proofs/rt_proofs_test.taut
-// Live unit tests exercising all 26 `@verify.pin` runtime spec kernels,
+// Live unit tests exercising all 26 `@verify.lean` runtime spec kernels,
 // all 6 concurrent safety/liveness protocol state machines, and all 6 fault-control replay traces.
 // Verified under BOTH `taut test --backend kova` and `taut test --backend aot` (`live=0`).
 

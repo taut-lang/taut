@@ -130,6 +130,7 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
         "test"
             | "bench"
             | "allow"
+            | "deny"
             | "must_use"
             | "linear"
             | "derive"

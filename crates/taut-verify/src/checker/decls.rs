@@ -1129,8 +1129,12 @@ impl CheckerCtx {
         let prev_tp = self.fn_state.cur_type_params.clone();
         let prev_bounds = self.fn_state.cur_type_param_bounds.clone();
         let prev_allow = self.fn_state.cur_allow_redundant_check;
+        let prev_deny_wildcard = self.fn_state.cur_deny_wildcard_match;
         if super::redundant_check::has_allow_redundant_check(&imp.attrs) {
             self.fn_state.cur_allow_redundant_check = true;
+        }
+        if Self::has_deny_wildcard_match(&imp.attrs) {
+            self.fn_state.cur_deny_wildcard_match = true;
         }
         for tp in &imp.type_params {
             self.fn_state.cur_type_params.insert(tp.clone());
@@ -1156,6 +1160,7 @@ impl CheckerCtx {
                 self.fn_state.cur_type_params = prev_tp;
                 self.fn_state.cur_type_param_bounds = prev_bounds;
                 self.fn_state.cur_allow_redundant_check = prev_allow;
+                self.fn_state.cur_deny_wildcard_match = prev_deny_wildcard;
                 self.fn_state.cur_file_id = prev_file_id;
         self.fn_state.ssa_counter = prev_ssa_counter;
                 return;
@@ -1551,6 +1556,7 @@ impl CheckerCtx {
         self.fn_state.cur_type_params = prev_tp;
         self.fn_state.cur_type_param_bounds = prev_bounds;
         self.fn_state.cur_allow_redundant_check = prev_allow;
+        self.fn_state.cur_deny_wildcard_match = prev_deny_wildcard;
         self.fn_state.cur_file_id = prev_file_id;
         self.fn_state.ssa_counter = prev_ssa_counter;
     }
@@ -1713,8 +1719,12 @@ impl CheckerCtx {
         let prev_tp = self.fn_state.cur_type_params.clone();
         let prev_bounds = self.fn_state.cur_type_param_bounds.clone();
         let prev_allow = self.fn_state.cur_allow_redundant_check;
+        let prev_deny_wildcard = self.fn_state.cur_deny_wildcard_match;
         if super::redundant_check::has_allow_redundant_check(&imp.attrs) {
             self.fn_state.cur_allow_redundant_check = true;
+        }
+        if Self::has_deny_wildcard_match(&imp.attrs) {
+            self.fn_state.cur_deny_wildcard_match = true;
         }
         for tp in &imp.type_params {
             self.fn_state.cur_type_params.insert(tp.clone());
@@ -1726,6 +1736,7 @@ impl CheckerCtx {
         self.fn_state.cur_type_params = prev_tp;
         self.fn_state.cur_type_param_bounds = prev_bounds;
         self.fn_state.cur_allow_redundant_check = prev_allow;
+        self.fn_state.cur_deny_wildcard_match = prev_deny_wildcard;
         self.fn_state.cur_file_id = prev_file_id;
         self.fn_state.ssa_counter = prev_ssa_counter;
     }
@@ -1742,8 +1753,12 @@ impl CheckerCtx {
         let prev_tp = self.fn_state.cur_type_params.clone();
         let prev_bounds = self.fn_state.cur_type_param_bounds.clone();
         let prev_allow = self.fn_state.cur_allow_redundant_check;
+        let prev_deny_wildcard = self.fn_state.cur_deny_wildcard_match;
         if super::redundant_check::has_allow_redundant_check(&imp.attrs) {
             self.fn_state.cur_allow_redundant_check = true;
+        }
+        if Self::has_deny_wildcard_match(&imp.attrs) {
+            self.fn_state.cur_deny_wildcard_match = true;
         }
         for tp in &imp.type_params {
             self.fn_state.cur_type_params.insert(tp.clone());
@@ -1756,6 +1771,7 @@ impl CheckerCtx {
         concrete_m.name = format!("{}::{}", tname, m.name);
         self.check_fn(&concrete_m);
         self.fn_state.cur_allow_redundant_check = prev_allow;
+        self.fn_state.cur_deny_wildcard_match = prev_deny_wildcard;
         self.fn_state.cur_type_params = prev_tp;
         self.fn_state.cur_type_param_bounds = prev_bounds;
         self.fn_state.cur_file_id = prev_file_id;

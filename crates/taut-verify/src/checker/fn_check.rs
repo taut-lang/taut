@@ -1821,6 +1821,7 @@ impl CheckerCtx {
                 worker.fn_state.cur_file_id = self.fn_state.cur_file_id;
                 worker.fn_state.cur_proof_inst = self.fn_state.cur_proof_inst.clone();
                 worker.fn_state.cur_allow_redundant_check = self.fn_state.cur_allow_redundant_check;
+                worker.fn_state.cur_deny_wildcard_match = self.fn_state.cur_deny_wildcard_match;
                 worker.fn_state.in_unsafe = self.fn_state.in_unsafe;
                 worker.fn_state.in_ghost = self.fn_state.in_ghost;
                 worker.fn_state.in_spacer_retry = true;

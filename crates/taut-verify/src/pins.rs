@@ -19,6 +19,42 @@ pub struct PinAttrSpec {
     pub lean_theorem: Option<String>,
 }
 
+/// Returns `true` if `name` is the canonical `@verify.lean` attribute (qualified or imported).
+fn is_verify_lean_attr_name(name: &str) -> bool {
+    name == "verify.lean" || name == "lean" || name.ends_with(".verify.lean")
+}
+
+/// Returns `true` if `name` is the legacy `@verify.pin` attribute (qualified or imported).
+fn is_verify_pin_attr_name(name: &str) -> bool {
+    name == "verify.pin" || name.ends_with(".verify.pin")
+}
+
+/// Attempts to parse an attribute as a source-pin binding:
+/// - Legacy `@verify.pin("...")` / `@verify.pin(proof = "...", theorem = "...")`: always parsed via
+///   `parse_verify_pin_attr`.
+/// - Canonical `@verify.lean("path/to/File.lean#thm")`: recognized as a pin binding ONLY for the
+///   positional `.lean#thm` string-target form so inline tactics (`@verify.lean(by = "omega")`)
+///   and named local-bridge bindings (`@verify.lean(proof = "...", theorem = "...")`) are never
+///   mistaken for source pins.
+pub fn try_parse_pin_binding_attr(attr: &Attr) -> Result<Option<PinAttrSpec>, String> {
+    if is_verify_pin_attr_name(&attr.name) {
+        return parse_verify_pin_attr(attr).map(Some);
+    }
+    if is_verify_lean_attr_name(&attr.name) {
+        if attr.args.len() == 1
+            && attr.args[0].key.is_none()
+            && let ExprKind::Str(ref raw) = attr.args[0].value.kind
+        {
+            let spec = split_pin_ref(raw.trim());
+            if spec.lean_file.is_some() && spec.lean_theorem.is_some() {
+                return Ok(Some(spec));
+            }
+        }
+        return Ok(None);
+    }
+    Ok(None)
+}
+
 /// Parses `@verify.pin("proofs/lean4/Foo.lean#theorem_name")` or
 /// `@verify.pin(proof = "proofs/lean4/Foo.lean", theorem = "theorem_name")`.
 pub fn parse_verify_pin_attr(attr: &Attr) -> Result<PinAttrSpec, String> {
@@ -195,7 +231,8 @@ fn collect_taut_files(path: &Path, out: &mut Vec<PathBuf>) -> Result<(), String>
     Ok(())
 }
 
-/// Scans `.taut` source files/directories for `@verify.pin(...)` attributes on functions & methods.
+/// Scans `.taut` source files/directories for `@verify.lean("...lean#thm")` and legacy
+/// `@verify.pin(...)` source-pin attributes on functions & methods.
 pub fn discover_annotated_pins(
     root: &Path,
     scan_paths: &[PathBuf],
@@ -215,7 +252,11 @@ pub fn discover_annotated_pins(
     for file in files {
         let src = std::fs::read_to_string(&file)
             .map_err(|e| format!("failed to read `{}`: {}", file.display(), e))?;
-        if !src.contains("verify.pin") && !src.contains("@pin") {
+        if !src.contains("verify.pin")
+            && !src.contains("@pin")
+            && !src.contains("verify.lean")
+            && !src.contains("@lean")
+        {
             continue;
         }
         let prog = taut_syntax::parse(&src)
@@ -229,8 +270,7 @@ pub fn discover_annotated_pins(
             match item {
                 Item::Fn(f) => {
                     for attr in &f.attrs {
-                        if attr.name == "verify.pin" {
-                            let spec = parse_verify_pin_attr(attr)?;
+                        if let Some(spec) = try_parse_pin_binding_attr(attr)? {
                             found.push(DiscoveredPin {
                                 file_path: rel.clone(),
                                 fn_name: f.name.clone(),
@@ -242,8 +282,7 @@ pub fn discover_annotated_pins(
                 Item::Impl(imp) => {
                     for m in &imp.methods {
                         for attr in &m.attrs {
-                            if attr.name == "verify.pin" {
-                                let spec = parse_verify_pin_attr(attr)?;
+                            if let Some(spec) = try_parse_pin_binding_attr(attr)? {
                                 found.push(DiscoveredPin {
                                     file_path: rel.clone(),
                                     fn_name: m.name.clone(),
@@ -450,11 +489,17 @@ pub fn audit_lean4_proof_file(
     }
 }
 
+fn default_pin_attr_name() -> String {
+    "verify.lean".into()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct UnwiredPinFinding {
     pub fn_name: String,
     pub span: taut_syntax::Span,
     pub proof_ref: String,
+    #[serde(default = "default_pin_attr_name")]
+    pub attr_name: String,
 }
 
 fn type_head_name_pins(ty: &TypeExpr) -> String {
@@ -654,7 +699,7 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
         is_external_pkg: bool,
         is_test: bool,
         is_ghost: bool,
-        pin_ref: Option<(String, taut_syntax::Span)>,
+        pin_ref: Option<(String, String, taut_syntax::Span)>,
     }
 
     let root_pkg_root: Option<u32> = program
@@ -679,16 +724,13 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
                 if !std_f && !ext_f && !f.is_test && !f.is_ghost && (f.name == "main" || short == "main") {
                     has_main = true;
                 }
-                let pin_ref = f
-                    .attrs
-                    .iter()
-                    .find(|a| a.name == "verify.pin")
-                    .map(|a| {
-                        let r = parse_verify_pin_attr(a)
-                            .map(|s| s.proof_ref)
-                            .unwrap_or_else(|_| "pinned".into());
-                        (r, a.span)
-                    });
+                let pin_ref = f.attrs.iter().find_map(|a| match try_parse_pin_binding_attr(a) {
+                    Ok(Some(spec)) => Some((spec.proof_ref, a.name.clone(), a.span)),
+                    Err(_) if is_verify_pin_attr_name(&a.name) => {
+                        Some(("pinned".into(), a.name.clone(), a.span))
+                    }
+                    _ => None,
+                });
                 known_fns.insert(f.name.clone());
                 known_fns.insert(short.clone());
                 bodies.insert(f.name.clone(), f);
@@ -713,16 +755,13 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
                     let std_f = is_std_file(program, fid);
                     let ext_f = is_external_pkg_file(program, fid, root_pkg_root);
                     let key = format!("{}::{}", tname, m.name);
-                    let pin_ref = m
-                        .attrs
-                        .iter()
-                        .find(|a| a.name == "verify.pin")
-                        .map(|a| {
-                            let r = parse_verify_pin_attr(a)
-                                .map(|s| s.proof_ref)
-                                .unwrap_or_else(|_| "pinned".into());
-                            (r, a.span)
-                        });
+                    let pin_ref = m.attrs.iter().find_map(|a| match try_parse_pin_binding_attr(a) {
+                        Ok(Some(spec)) => Some((spec.proof_ref, a.name.clone(), a.span)),
+                        Err(_) if is_verify_pin_attr_name(&a.name) => {
+                            Some(("pinned".into(), a.name.clone(), a.span))
+                        }
+                        _ => None,
+                    });
                     known_fns.insert(key.clone());
                     known_fns.insert(format!("{}::{}", tshort, m.name));
                     known_methods.insert(m.name.clone());
@@ -848,12 +887,13 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
         if n.is_std || n.is_external_pkg || n.is_test || n.is_ghost {
             continue;
         }
-        if let Some((ref proof_ref, span)) = n.pin_ref {
+        if let Some((ref proof_ref, ref attr_name, span)) = n.pin_ref {
             if !reachable.contains(&n.key) {
                 findings.push(UnwiredPinFinding {
                     fn_name: n.key.clone(),
                     span,
                     proof_ref: proof_ref.clone(),
+                    attr_name: attr_name.clone(),
                 });
             }
         }
@@ -1062,7 +1102,7 @@ pub fn run_pins_audit(opts: &PinsAuditOptions) -> Result<PinsAuditReport, String
                 } else if expected_hash.is_empty() {
                     missing += 1;
                     errors.push(format!(
-                        "PIN MISSING (FAIL-CLOSED): `{}` annotated with `@verify.pin` is absent from `{}`",
+                        "PIN MISSING (FAIL-CLOSED): `{}` annotated with `@verify.lean`/`@verify.pin` is absent from `{}`",
                         key,
                         opts.pins_file.display()
                     ));
@@ -1212,8 +1252,8 @@ pub fn run_pins_audit(opts: &PinsAuditOptions) -> Result<PinsAuditReport, String
         for uf in &unwired_findings {
             unwired += 1;
             errors.push(format!(
-                "PIN UNWIRED (FAIL-CLOSED): `@verify.pin` function `{}` [{}] has 0 runtime call sites reachable from entrypoints (D-67 / DEF-86b)",
-                uf.fn_name, uf.proof_ref
+                "PIN UNWIRED (FAIL-CLOSED): `@{}` function `{}` [{}] has 0 runtime call sites reachable from entrypoints (D-67 / DEF-86b)",
+                uf.attr_name, uf.fn_name, uf.proof_ref
             ));
         }
         if !unwired_short.is_empty() {
@@ -1531,5 +1571,126 @@ pub pure fn ext_unused_pin(x Int) Int { x + 3 }
             find_unwired_verify_pins(&clean, false).is_empty(),
             "DEF-111: binary importing verified external lib must have 0 E0762 findings"
         );
+    }
+
+    #[test]
+    fn verify_lean_pin_parity_strict_wired_tamper_unwired_and_inline_tactic_ignored() {
+        let dir = std::env::temp_dir().join(format!(
+            "taut_verify_lean_pin_parity_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let lean_dir = dir.join("proofs").join("lean4");
+        std::fs::create_dir_all(&lean_dir).unwrap();
+        std::fs::write(
+            lean_dir.join("Foo.lean"),
+            "theorem add_ok : True := trivial\ntheorem dead_thm : True := trivial\n",
+        )
+        .unwrap();
+
+        let src_path = dir.join("spec.taut");
+        let pins_path = dir.join("proofs").join("pins.txt");
+        let good_src = r#"
+@verify.lean("proofs/lean4/Foo.lean#add_ok")
+pub pure fn core_add(x Int) Int { x + 1 }
+
+@verify.lean(by = "omega")
+pub pure fn inline_tactic_only(x Int) Int
+    requires x >= 0
+    ensures result >= 1
+{
+    x + 1
+}
+
+pub fn main() Int { core_add(41) }
+"#;
+        std::fs::write(&src_path, good_src).unwrap();
+
+        // 1. Pin discovery MUST include `@verify.lean("...lean#thm")` and MUST NOT mistake
+        //    `@verify.lean(by = "omega")` for a source pin!
+        let discovered = discover_annotated_pins(&dir, &[PathBuf::from("spec.taut")]).unwrap();
+        assert_eq!(
+            discovered.len(),
+            1,
+            "expected only `@verify.lean(\"proofs/lean4/Foo.lean#add_ok\")`, not inline `by = \"omega\"`: {:?}",
+            discovered
+        );
+        assert_eq!(discovered[0].fn_name, "core_add");
+        assert_eq!(discovered[0].spec.proof_ref, "proofs/lean4/Foo.lean#add_ok");
+        assert_eq!(
+            discovered[0].spec.lean_file.as_deref(),
+            Some("proofs/lean4/Foo.lean")
+        );
+        assert_eq!(discovered[0].spec.lean_theorem.as_deref(), Some("add_ok"));
+
+        // 2. Generate pins manifest via `--update-pins` + `--strict-wired` -> PASS (0 unwired;
+        //    uncalled `@verify.lean(by = "omega")` is NOT treated as an unwired pin!).
+        let update_opts = PinsAuditOptions {
+            pins_file: pins_path.clone(),
+            root_dir: dir.clone(),
+            scan_paths: vec![PathBuf::from("spec.taut")],
+            update_pins: true,
+            lean_files: vec![],
+            run_lean: false,
+            strict_wired: true,
+        };
+        let upd_rep = run_pins_audit(&update_opts).unwrap();
+        assert!(
+            upd_rep.ok && upd_rep.verified == 1 && upd_rep.total == 1 && upd_rep.unwired == 0,
+            "update_pins with @verify.lean + --strict-wired must pass cleanly: {:?}",
+            upd_rep
+        );
+
+        // 3. Re-verify generated manifest with `--strict-wired` -> PASS!
+        let check_opts = PinsAuditOptions {
+            update_pins: false,
+            ..update_opts.clone()
+        };
+        let ok_rep = run_pins_audit(&check_opts).unwrap();
+        assert!(
+            ok_rep.ok && ok_rep.verified == 1 && ok_rep.drifted == 0 && ok_rep.unwired == 0,
+            "strict-wired verify on clean @verify.lean pin must pass: {:?}",
+            ok_rep
+        );
+
+        // 4. Tamper fail: 1-token body edit (`x + 1` -> `x + 2`) MUST fail closed with drifted == 1!
+        let tampered_src = good_src.replace("x + 1 }", "x + 2 }");
+        std::fs::write(&src_path, &tampered_src).unwrap();
+        let tamper_rep = run_pins_audit(&check_opts).unwrap();
+        assert!(
+            !tamper_rep.ok
+                && tamper_rep.drifted == 1
+                && tamper_rep.errors.iter().any(|e| e.contains("PIN MISMATCH")),
+            "1-token tamper on @verify.lean pinned fn must fail closed: {:?}",
+            tamper_rep
+        );
+
+        // 5. Unwired fail: restore `core_add` and add an uncalled `@verify.lean("...#dead_thm")` ->
+        //    MUST fail closed in BOTH `find_unwired_verify_pins` AND `run_pins_audit --strict-wired`!
+        let unwired_src = format!(
+            "{good_src}\n@verify.lean(\"proofs/lean4/Foo.lean#dead_thm\")\npub pure fn dead_lean_pin(x Int) Int {{ x + 9 }}\n"
+        );
+        std::fs::write(&src_path, &unwired_src).unwrap();
+        let unwired_prog = taut_syntax::parse(&unwired_src).unwrap();
+        let uw = find_unwired_verify_pins(&unwired_prog, true);
+        assert_eq!(
+            uw.len(),
+            1,
+            "expected only `dead_lean_pin` unwired (not `core_add` or `inline_tactic_only`), got {:?}",
+            uw
+        );
+        assert_eq!(uw[0].fn_name, "dead_lean_pin");
+        assert_eq!(uw[0].attr_name, "verify.lean");
+
+        let uw_rep = run_pins_audit(&check_opts).unwrap();
+        assert!(
+            !uw_rep.ok
+                && uw_rep.unwired == 1
+                && uw_rep.errors.iter().any(|e| e.contains("PIN UNWIRED")),
+            "unwired @verify.lean pin must fail closed in run_pins_audit: {:?}",
+            uw_rep
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

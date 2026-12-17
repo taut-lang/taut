@@ -20,7 +20,7 @@ pub const MAX_FRAME_BYTES Int = 16777216
 // ============================================================================
 
 /// Pinned kernel: Content-Length frame body size is non-negative and within max frame limit.
-@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_frame_len_valid")
+@verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_frame_len_valid")
 pub pure fn frame_len_valid(body_len Int, max_frame Int) Bool
     ensures result == (0 <= body_len && body_len <= max_frame)
 {
@@ -29,7 +29,7 @@ pub pure fn frame_len_valid(body_len Int, max_frame Int) Bool
 
 /// Pinned kernel: Content-Length frame slice `[header_end, header_end + body_len]` lies
 /// strictly within `[0, total_len]` with zero integer overflow.
-@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_frame_slice_in_bounds")
+@verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_frame_slice_in_bounds")
 pub pure fn frame_slice_in_bounds(header_end Int, body_len Int, total_len Int) Bool
     requires 0 <= header_end && header_end <= MAX_LSP_INT && 0 <= total_len && total_len <= MAX_LSP_INT
     ensures result == (0 <= body_len && header_end <= total_len && body_len <= total_len - header_end)
@@ -38,7 +38,7 @@ pub pure fn frame_slice_in_bounds(header_end Int, body_len Int, total_len Int) B
 }
 
 /// Pinned kernel: RFC 3629 UTF-8 leading byte byte-width (`1..=4`, fail-closed fallback `1`).
-@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf8_lead_byte_len")
+@verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf8_lead_byte_len")
 pub pure fn utf8_lead_byte_len(b Int) Int
     ensures result >= 1 && result <= 4
 {
@@ -57,7 +57,7 @@ pub pure fn utf8_lead_byte_len(b Int) Int
 
 /// Pinned kernel: UTF-16 code unit count for a UTF-8 codepoint of width `1..=4` bytes
 /// (BMP 1..3 bytes -> 1 unit; supplementary 4 bytes -> 2 UTF-16 surrogate units).
-@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf8_codepoint_utf16_units")
+@verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf8_codepoint_utf16_units")
 pub pure fn utf8_codepoint_utf16_units(byte_len Int) Int
     requires byte_len >= 1 && byte_len <= 4
     ensures result == 1 || result == 2
@@ -70,7 +70,7 @@ pub pure fn utf8_codepoint_utf16_units(byte_len Int) Int
 }
 
 /// Pinned kernel: advancing an LSP UTF-16 column by `units` (`1` or `2`) strictly increases column.
-@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf16_pos_step_monotone")
+@verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_utf16_pos_step_monotone")
 pub pure fn utf16_pos_step_monotone(cur_col Int, units Int) Int
     requires cur_col >= 0 && units >= 1 && units <= 2 && cur_col <= MAX_LSP_INT - 2
     ensures result == cur_col + units && result > cur_col

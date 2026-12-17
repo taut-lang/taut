@@ -221,7 +221,7 @@ impl ops.StateMachine for EffectBudget {
     type Event = EffectEvent
     type Rejection = EffectReject
 
-    @verify.strict_match
+    @deny(wildcard_match)
     pub pure fn step(self, event EffectEvent) Result[EffectBudget, EffectReject] {
         match event {
             CommitEffect => {

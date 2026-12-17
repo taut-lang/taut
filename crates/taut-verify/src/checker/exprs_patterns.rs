@@ -1,6 +1,21 @@
 use super::*;
 
 impl CheckerCtx {
+    /// Returns `true` if `attrs` carries `@deny(wildcard_match)` (or `@deny(E0302)`),
+    /// forbidding catch-all wildcard `_` arms in `match` expressions.
+    pub(super) fn has_deny_wildcard_match(attrs: &[Attr]) -> bool {
+        attrs.iter().any(|a| {
+            a.name == "deny"
+                && a.args.iter().any(|arg| {
+                    let name = match &arg.value.kind {
+                        ExprKind::Ident(s) | ExprKind::Str(s) => Some(s.as_str()),
+                        _ => None,
+                    };
+                    matches!(name, Some("wildcard_match" | "E0302" | "e0302"))
+                })
+        })
+    }
+
     pub(super) fn finite_constructors_for_type(&self, ty: &TypeExpr) -> Option<Vec<(String, Vec<TypeExpr>)>> {
         let base = self.resolve_base_type(ty);
         match &base {
@@ -764,8 +779,15 @@ impl CheckerCtx {
             return;
         }
 
-        let strict_match = cur_fn.attrs.iter().any(|a| a.name == "verify.strict_match");
-        if strict_match {
+        let has_deny_wildcard =
+            Self::has_deny_wildcard_match(&cur_fn.attrs) || self.fn_state.cur_deny_wildcard_match;
+        let has_legacy_strict_match = cur_fn.attrs.iter().any(|a| a.name == "verify.strict_match");
+        if has_deny_wildcard || has_legacy_strict_match {
+            let attr_label = if has_deny_wildcard {
+                "`@deny(wildcard_match)`"
+            } else {
+                "`@verify.strict_match`"
+            };
             for arm in arms {
                 if arm.guard.is_none()
                     && arm
@@ -776,13 +798,15 @@ impl CheckerCtx {
                     self.acc.diagnostics.push(Diagnostic {
                         code: "E0302".into(),
                         message: format!(
-                            "`@verify.strict_match` forbids catch-all wildcard pattern on `{}`: enumerate all cases explicitly",
+                            "{} forbids catch-all wildcard pattern on `{}`: enumerate all cases explicitly",
+                            attr_label,
                             base.display_name()
                         ),
                         span: arm.span,
-                        notes: vec![
-                            "remove the catch-all `_` arm or remove `@verify.strict_match` if a fallback policy is intended".into(),
-                        ],
+                        notes: vec![format!(
+                            "remove the catch-all `_` arm or remove {} if a fallback policy is intended",
+                            attr_label
+                        )],
                         counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }

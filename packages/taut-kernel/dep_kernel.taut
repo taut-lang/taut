@@ -12,7 +12,7 @@ import std.verify
 // =========================================================================
 
 /// Pinned De Bruijn index shifter: indices `>= cutoff` shift by `delta`; bound indices `< cutoff` are unchanged.
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_dep_shift_bvar_zero_id")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_dep_shift_bvar_zero_id")
 pub pure fn dep_shift_bvar_index(idx Int, cutoff Int, delta Int) Int
     requires idx >= 0 && cutoff >= 0 && delta >= 0
     requires idx <= 1000000000 && delta <= 1000000000

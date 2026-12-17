@@ -1,6 +1,6 @@
 // packages/taut-compiler/loader/types.taut
 // Nominal @distinct IDs, @ffi.repr(UInt8) tag enums, verified topological-sort
-// and 3-color DFS pure kernels (@verify.pin -> LoaderLspMetatheory.lean), and
+// and 3-color DFS pure kernels (@verify.lean -> LoaderLspMetatheory.lean), and
 // canonical OOP data structures for the Pure-Taut multi-file project loader.
 
 import std.ffi
@@ -74,7 +74,7 @@ pub pure fn safe_slice(s Text, start Int, end Int) Text {
 
 /// Pinned kernel: in a valid topological compile order, every dependency's rank
 /// is non-negative and strictly precedes its importer's rank.
-@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_toposort_edge_respects_order")
+@verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_toposort_edge_respects_order")
 pub pure fn toposort_edge_respects_order(dep_rank Int, user_rank Int) Bool
     ensures result == (dep_rank >= 0 && user_rank > dep_rank)
 {
@@ -83,7 +83,7 @@ pub pure fn toposort_edge_respects_order(dep_rank Int, user_rank Int) Bool
 
 /// Pinned kernel: 3-color DFS (`White=0`, `Gray=1`, `Black=2`) encounters a directed
 /// cycle iff an outgoing edge reaches a currently active `Gray` (`1`) ancestor.
-@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_dfs_is_back_edge")
+@verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_dfs_is_back_edge")
 pub pure fn dfs_is_back_edge(color_tag Int) Bool
     ensures result == (color_tag == 1)
 {
@@ -91,7 +91,7 @@ pub pure fn dfs_is_back_edge(color_tag Int) Bool
 }
 
 /// Pinned kernel: monotonic 3-color DFS state progression `White(0) -> Gray(1) -> Black(2)`.
-@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_dfs_next_color_monotone")
+@verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_dfs_next_color_monotone")
 pub pure fn dfs_next_color(color_tag Int) Int
     requires color_tag >= 0 && color_tag <= 2
     ensures result >= color_tag && result <= 2
@@ -104,7 +104,7 @@ pub pure fn dfs_next_color(color_tag Int) Int
 }
 
 /// Pinned kernel: valid topological rank bounds `0 <= rank < total`.
-@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_topo_rank_valid")
+@verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_topo_rank_valid")
 pub pure fn topo_rank_valid(rank Int, total Int) Bool
     ensures result == (0 <= rank && rank < total)
 {
@@ -112,7 +112,7 @@ pub pure fn topo_rank_valid(rank Int, total Int) Bool
 }
 
 /// Pinned kernel: fail-closed normalization of raw DFS color tags into `{0, 1, 2}`.
-@verify.pin("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_visit_color_tag_safe")
+@verify.lean("loader/proofs/lean4/LoaderLspMetatheory.lean#thm_visit_color_tag_safe")
 pub pure fn visit_color_tag_safe(raw Int) Int
     ensures result >= 0 && result <= 2
 {

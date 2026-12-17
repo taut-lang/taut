@@ -33,7 +33,7 @@ impl KernelCli {
     }
 
     /// Runs built-in positive + adversarial verification checks across all 4 kernel engines
-    /// (also wiring every `@verify.pin` pure kernel predicate onto the live execution path).
+    /// (also wiring every `@verify.lean` pure kernel predicate onto the live execution path).
     pub pure fn run_self_test(self) Result[Int, KernelErr] {
         var passed = 0
 

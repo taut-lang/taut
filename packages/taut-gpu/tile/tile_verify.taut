@@ -1,6 +1,6 @@
 // packages/taut-gpu/tile/tile_verify.taut
 // Fail-Closed Static Tile IR Safety Verifier (`D-75` Stage 1 Wave 1C).
-// Invokes every `@verify.pin` pure spec kernel on live tile schedules to enforce:
+// Invokes every `@verify.lean` pure spec kernel on live tile schedules to enforce:
 //   1. Non-zero bounded dimensions & GQA head divisibility
 //   2. Workgroup thread count ceiling (`1 <= tx * ty * tz <= 1024`)
 //   3. Bank-conflict-free shared-memory stride & hardware budget (`<= 32 KiB` default)

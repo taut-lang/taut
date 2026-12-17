@@ -284,6 +284,8 @@ impl DocAnalyzer {
                 badges.push("@distinct")
             } else if ap == "linear" {
                 badges.push("@linear")
+            } else if ap == "verify.lean" {
+                badges.push("@verify.lean")
             } else if ap == "verify.pin" {
                 badges.push("@verify.pin")
             } else if ap == "mem.no_heap" {
@@ -682,10 +684,13 @@ impl DocAnalyzer {
             }
             Some(d) => {
                 var pin_target = ""
+                var pin_kind = ""
                 var ai = 0
                 while ai < len(d.attrs) {
-                    if d.attrs[ai].path == "verify.pin" && len(d.attrs[ai].args) > 0 {
+                    if (d.attrs[ai].path == "verify.lean" || d.attrs[ai].path == "verify.pin")
+                        && len(d.attrs[ai].args) > 0 {
                         pin_target = DocAnalyzer.render_expr_short(arena, d.attrs[ai].args[0], 0)
+                        pin_kind = d.attrs[ai].path
                     }
                     ai = loader.sat_inc(ai)
                 }
@@ -695,7 +700,7 @@ impl DocAnalyzer {
                 if !pin_target.is_empty() {
                     var g = json.JsonValue.object()
                     g.put("id", json.JInt(gid))
-                    g.put("kind", json.JStr("verify.pin"))
+                    g.put("kind", json.JStr(pin_kind))
                     g.put("target", json.JStr(pin_target))
                     goals.append(g)
                     gid = loader.sat_inc(gid)

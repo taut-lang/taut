@@ -654,3 +654,93 @@ pub fn bad_ffi_enum_payload(op AluOp) Int {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn deny_wildcard_match_rejects_catch_all_and_accepts_exhaustive_enum_on_fn_and_impl() {
+    // 1. `@deny(wildcard_match)` (zero imports needed!) rejects catch-all `_` -> E0302.
+    let deny_wildcard_fn = r#"
+enum Dir { North, South, East }
+
+@deny(wildcard_match)
+fn strict_dir(d Dir) Int {
+    match d {
+        North => 1
+        _ => 0
+    }
+}
+"#;
+    let rep_bad = check_program(&parse(deny_wildcard_fn).expect("parse deny_wildcard_fn"));
+    assert!(
+        !rep_bad.ok
+            && has_code(&rep_bad, "E0302")
+            && rep_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "E0302" && d.message.contains("@deny(wildcard_match)")),
+        "@deny(wildcard_match) with wildcard `_` must fail with E0302, got: {:?}",
+        rep_bad.diagnostics
+    );
+
+    // 2. `@deny(wildcard_match)` accepts exhaustive enum match (no `_`)!
+    let deny_exhaustive_fn = r#"
+enum Dir { North, South, East }
+
+@deny(wildcard_match)
+fn exhaustive_dir(d Dir) Int {
+    match d {
+        North => 1
+        South => 2
+        East => 3
+    }
+}
+"#;
+    let rep_ok = check_program(&parse(deny_exhaustive_fn).expect("parse deny_exhaustive_fn"));
+    assert!(
+        rep_ok.ok,
+        "@deny(wildcard_match) with exhaustive enum match must pass, got: {:?}",
+        rep_ok.diagnostics
+    );
+
+    // 3. `@deny(wildcard_match)` on an `impl` block enforces wildcard rejection on all its methods!
+    let deny_impl_bad = r#"
+enum Mode { Fast, Safe }
+record Runner { id Int }
+
+@deny(wildcard_match)
+impl Runner {
+    fn run_bad(self, m Mode) Int {
+        match m {
+            Fast => self.id
+            _ => 0
+        }
+    }
+}
+"#;
+    let rep_impl_bad = check_program(&parse(deny_impl_bad).expect("parse deny_impl_bad"));
+    assert!(
+        !rep_impl_bad.ok && has_code(&rep_impl_bad, "E0302"),
+        "@deny(wildcard_match) on impl block must reject wildcard `_` with E0302, got: {:?}",
+        rep_impl_bad.diagnostics
+    );
+
+    let deny_impl_ok = r#"
+enum Mode { Fast, Safe }
+record Runner { id Int }
+
+@deny(wildcard_match)
+impl Runner {
+    fn run_ok(self, m Mode) Int {
+        match m {
+            Fast => self.id
+            Safe => self.id + 1
+        }
+    }
+}
+"#;
+    let rep_impl_ok = check_program(&parse(deny_impl_ok).expect("parse deny_impl_ok"));
+    assert!(
+        rep_impl_ok.ok,
+        "@deny(wildcard_match) on impl block with exhaustive match must pass, got: {:?}",
+        rep_impl_ok.diagnostics
+    );
+}

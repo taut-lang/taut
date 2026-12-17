@@ -193,7 +193,7 @@ fn test_jsonrpc_framing_positive_and_negative_controls() {
 @test
 fn test_full_lsp_session_replay_all_methods_and_cross_file_def() {
     let helper_uri = "file:///ws/helper.taut"
-    let helper_src = "pub type Weight = Int where self >= 0\n\n@verify.pin(\"proofs/Weight.lean#thm_double\")\npub pure fn double_weight(w Int) Int\n    requires w >= 0\n    ensures result == w + w\n{\n    w + w\n}\n"
+    let helper_src = "pub type Weight = Int where self >= 0\n\n@verify.lean(\"proofs/Weight.lean#thm_double\")\npub pure fn double_weight(w Int) Int\n    requires w >= 0\n    ensures result == w + w\n{\n    w + w\n}\n"
 
     let main_uri = "file:///ws/main.taut"
     let main_src = "import helper\n\npub record Box {\n    pub val Int\n}\n\nimpl Box {\n    pub pure fn get(self) Int {\n        self.val\n    }\n}\n\npub fn run() Int {\n    double_weight(21)\n}\n"
@@ -232,7 +232,7 @@ fn test_full_lsp_session_replay_all_methods_and_cross_file_def() {
 
     // 4. Cross-file hover & definition on `double_weight` inside main.taut line 13 col 6
     let r_hov = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"textDocument/hover\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/main.taut\"},\"position\":{\"line\":13,\"character\":6}}}")
-    assert len(r_hov) == 1 && r_hov[0].contains("double_weight") && r_hov[0].contains("@verify.pin")
+    assert len(r_hov) == 1 && r_hov[0].contains("double_weight") && r_hov[0].contains("@verify.lean")
 
     let r_def = srv.handle_message("{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"textDocument/definition\",\"params\":{\"textDocument\":{\"uri\":\"file:///ws/main.taut\"},\"position\":{\"line\":13,\"character\":6}}}")
     assert len(r_def) == 1 && r_def[0].contains(helper_uri)

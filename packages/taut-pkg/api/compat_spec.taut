@@ -1,5 +1,5 @@
 // packages/taut-pkg/api/compat_spec.taut
-// Pure-Taut D-70 Verified Spec Kernels (`@verify.pin`), Alpha-Renaming & Liskov Entailment Engine.
+// Pure-Taut D-70 Verified Spec Kernels (`@verify.lean`), Alpha-Renaming & Liskov Entailment Engine.
 
 import std.collections
 import std.ffi
@@ -11,7 +11,7 @@ import std.verify
 // ============================================================================
 
 /// Pinned kernel: lexicographical `(major, minor, patch)` ordering `a >= b`.
-@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_version_ge_refl")
+@verify.lean("proofs/lean4/ApiSpecMetatheory.lean#thm_api_version_ge_refl")
 pub pure fn api_version_ge(
     maj_a Int,
     min_a Int,
@@ -27,7 +27,7 @@ pub pure fn api_version_ge(
 
 /// Pinned kernel: function/method guarantee compatibility over 5-bit flags
 /// (`pure=1, no_heap=2, no_cow=4, async=8, unsafe=16`).
-@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_guarantees_compatible_refl")
+@verify.lean("proofs/lean4/ApiSpecMetatheory.lean#thm_api_guarantees_compatible_refl")
 pub pure fn api_guarantees_compatible(
     old_pure Bool,
     old_no_heap Bool,
@@ -50,7 +50,7 @@ pub pure fn api_guarantees_compatible(
 }
 
 /// Pinned kernel: exact arity preservation for type parameters and call arguments.
-@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_arity_compatible_refl")
+@verify.lean("proofs/lean4/ApiSpecMetatheory.lean#thm_api_arity_compatible_refl")
 pub pure fn api_arity_compatible(old_arity Int, new_arity Int) Bool
     ensures result == (old_arity == new_arity)
 {
@@ -58,7 +58,7 @@ pub pure fn api_arity_compatible(old_arity Int, new_arity Int) Bool
 }
 
 /// Pinned kernel: visibility compatibility (`old_pub => new_pub`; public cannot narrow).
-@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_visibility_compatible_refl")
+@verify.lean("proofs/lean4/ApiSpecMetatheory.lean#thm_api_visibility_compatible_refl")
 pub pure fn api_visibility_compatible(old_is_pub Bool, new_is_pub Bool) Bool
     ensures result == (!old_is_pub || new_is_pub)
 {
@@ -66,7 +66,7 @@ pub pure fn api_visibility_compatible(old_is_pub Bool, new_is_pub Bool) Bool
 }
 
 /// Pinned kernel: integer interval inclusion `[old_lo, old_hi] ⊆ [new_lo, new_hi]`.
-@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_liskov_interval_refl")
+@verify.lean("proofs/lean4/ApiSpecMetatheory.lean#thm_api_liskov_interval_refl")
 pub pure fn api_liskov_interval_implies(old_lo Int, old_hi Int, new_lo Int, new_hi Int) Bool
     ensures result == (old_lo >= new_lo && old_hi <= new_hi)
 {
@@ -74,7 +74,7 @@ pub pure fn api_liskov_interval_implies(old_lo Int, old_hi Int, new_lo Int, new_
 }
 
 /// Pinned kernel: lower-bound entailment `(x >= old_c) => (x >= new_c)` iff `old_c >= new_c`.
-@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_liskov_lower_bound_trans")
+@verify.lean("proofs/lean4/ApiSpecMetatheory.lean#thm_api_liskov_lower_bound_trans")
 pub pure fn api_liskov_lower_bound_implies(old_c Int, new_c Int) Bool
     ensures result == (old_c >= new_c)
 {
@@ -82,7 +82,7 @@ pub pure fn api_liskov_lower_bound_implies(old_c Int, new_c Int) Bool
 }
 
 /// Pinned kernel: upper-bound entailment `(x <= old_c) => (x <= new_c)` iff `old_c <= new_c`.
-@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_liskov_upper_bound_trans")
+@verify.lean("proofs/lean4/ApiSpecMetatheory.lean#thm_api_liskov_upper_bound_trans")
 pub pure fn api_liskov_upper_bound_implies(old_c Int, new_c Int) Bool
     ensures result == (old_c <= new_c)
 {
@@ -90,7 +90,7 @@ pub pure fn api_liskov_upper_bound_implies(old_c Int, new_c Int) Bool
 }
 
 /// Pinned kernel: combined Liskov behavioral subtyping verdict (contravariant req + covariant ens).
-@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_contract_liskov_sound")
+@verify.lean("proofs/lean4/ApiSpecMetatheory.lean#thm_api_contract_liskov_sound")
 pub pure fn api_contract_liskov_ok(req_entails Bool, ens_entails Bool) Bool
     ensures result == (req_entails && ens_entails)
 {
@@ -98,7 +98,7 @@ pub pure fn api_contract_liskov_ok(req_entails Bool, ens_entails Bool) Bool
 }
 
 /// Pinned kernel: breaking-change classification (`ApiDiffKind` tags `1..=13`).
-@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_diff_is_breaking_bounds")
+@verify.lean("proofs/lean4/ApiSpecMetatheory.lean#thm_api_diff_is_breaking_bounds")
 pub pure fn api_diff_is_breaking(kind_tag Int) Bool
     ensures result == (kind_tag >= 1 && kind_tag <= 13)
 {
@@ -106,7 +106,7 @@ pub pure fn api_diff_is_breaking(kind_tag Int) Bool
 }
 
 /// Pinned kernel: strict D-70 compatibility gate fails closed on any breaking or unregistered diff.
-@verify.pin("proofs/lean4/ApiSpecMetatheory.lean#thm_api_strict_gate_monotone")
+@verify.lean("proofs/lean4/ApiSpecMetatheory.lean#thm_api_strict_gate_monotone")
 pub pure fn api_strict_gate_ok(breaking_count Int, unregistered_count Int, missing_tags Int) Bool
     requires breaking_count >= 0 && unregistered_count >= 0 && missing_tags >= 0
     ensures result == (breaking_count == 0 && unregistered_count == 0 && missing_tags == 0)

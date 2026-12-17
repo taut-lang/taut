@@ -91,7 +91,7 @@ STDLIB_META: dict[str, tuple[str, str, str]] = {
     "verify": (
         "verify",
         "Formal Verification Attributes",
-        "Importable <code>@verify.model_check</code>, <code>@verify.lemma</code>, <code>@verify.checkfree</code>, and <code>@verify.strict_match</code> with compile-time validation.",
+        "Importable <code>@verify.model_check</code>, <code>@verify.lean</code>, <code>@verify.checkfree</code>, <code>@verify.opaque</code>, <code>@verify.trigger</code>, <code>@verify.gate</code>, <code>@verify.requires_gate</code>, and <code>@verify.unique_result</code> with compile-time validation.",
     ),
     "proof": (
         "verify",
@@ -165,7 +165,7 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
     "std/verify/verify.taut": (
         "import std.verify",
         "<code>fn</code> / <code>impl</code>",
-        "Shared-MIR BFS + Tarjan-SCC WF/SF liveness on <code>StateMachine</code>, proof lemmas, bounds-check elimination, and wildcard-free matches",
+        "Shared-MIR BFS + Tarjan-SCC WF/SF liveness on <code>StateMachine</code>, unified Lean 4 theorem/tactic binding (<code>@verify.lean</code>), bounds/overflow check elimination, capability gates, and uniqueness proofs",
     ),
     "packages/taut-gpu/attr/attr.taut": (
         "import taut_nn.gpu (or taut_gpu.attr)",
@@ -225,7 +225,7 @@ ERROR_FAMILY_META: list[tuple[str, str, str, str]] = [
     ("E02", "E0201&ndash;E0216", "Name, Scope &amp; Attributes", "Undefined symbol, duplicate declaration, immutable reassignment, unknown or unimported attribute (<code>E0216</code>)"),
     ("E03", "E0301&ndash;E0302", "Static Types &amp; Traits", "Type mismatch, missing trait method, unsatisfiable trait bound"),
     ("E04", "E0401&ndash;E0443", "Refinements, Contracts &amp; Bounds", "<code>E0410</code> refinement violation, <code>E0411</code>/<code>E0440</code> precondition <code>requires</code> (incl. tensor shape mismatch), <code>E0412</code> postcondition <code>ensures</code>, <code>E0416</code> disjoint cast, <code>E0420+</code> array bounds / div-by-zero / overflow, <code>E0430+</code> loop invariant / termination"),
-    ("E05", "E0500&ndash;E0506", "Match &amp; Control Flow", "Non-exhaustive <code>match</code>, wildcard forbidden under <code>@verify.strict_match</code>, invalid <code>return</code> / <code>?</code> propagation"),
+    ("E05", "E0500&ndash;E0506", "Match &amp; Control Flow", "Non-exhaustive <code>match</code>, wildcard forbidden under <code>@deny(wildcard_match)</code>, invalid <code>return</code> / <code>?</code> propagation"),
     ("E06", "E0601&ndash;E0622", "Purity, <code>io[Cap]</code> Effects &amp; Memory", "Impure call in <code>pure fn</code>, missing <code>io[Cap]</code> capability, <code>@mem.no_heap</code> / <code>@mem.fip</code> / <code>@mem.arena</code> contract violation, <code>phase(store)</code> escape"),
     ("E07", "E0701&ndash;E0704", "Linear Tokens &amp; Ghost", "<code>E0701</code>/<code>E0702</code> linear resource discipline, <strong><code>E0703</code> ghost field non-interference leak</strong>, <code>E0704</code> ghost misuse"),
     ("E08", "E0800&ndash;E0863", "GPU Kernels, Resources &amp; Sync", "<code>E0821</code>/<code>E0822</code> <code>@linear</code> &amp; <code>@must_use</code> violations, <strong><code>E0842</code> GPU barrier uniformity</strong>, <strong><code>E0843</code> GPU disjoint-write race</strong>, <code>E0844</code> portable GPU Float64 rejection, <strong><code>E0845</code> GPU shared-memory race</strong>, <code>E0860+</code> capability/sandbox rules"),
@@ -361,6 +361,10 @@ def extract_std_inventory() -> list[dict]:
 # Deprecated/retired attributes kept in `std/` strictly for frozen `api/taut0.6.txt` ABI compatibility (ADR-0008).
 RETIRED_DOMAIN_ATTRS: set[tuple[str, str]] = {
     ("std/verify/verify.taut", "induct"),
+    ("std/verify/verify.taut", "gate_only_raw"),
+    ("std/verify/verify.taut", "lemma"),
+    ("std/verify/verify.taut", "pin"),
+    ("std/verify/verify.taut", "strict_match"),
 }
 
 
@@ -676,7 +680,7 @@ def render_references_errors(grouped: dict[str, list[str]]) -> str:
 
 def render_references_attrs(attr_groups: list[dict]) -> str:
     rows = [
-        '              <tr><td data-label="Attribute"><code>@test</code> / <code>@bench</code> / <code>@must_use</code> / <code>@linear</code> / <code>@derive(...)</code> / <code>@derive_impl(...)</code> / <code>@comptime.check</code> / <code>@cfg(...)</code> / <code>@inline</code> / <code>@cold</code> / <code>@doc(...)</code> / <code>@builtin_attr(...)</code></td><td data-label="Applies To">Core (12, no import)</td><td data-label="Effect">Minimal built-in language attributes for tests/benchmarks, mandatory use (<code>E0822</code>), linear tokens (<code>E0821</code>), pure-Taut derives &amp; compile-time verification hooks, conditional compilation, optimizer hints, and metadata (proof erasure uses the <code>ghost</code> keyword; bitfields use <code>field Type : N</code>; serde/mem/sync attrs live in their stdlib domains)</td></tr>'
+        '              <tr><td data-label="Attribute"><code>@test</code> / <code>@bench</code> / <code>@allow(...)</code> / <code>@deny(...)</code> / <code>@must_use</code> / <code>@linear</code> / <code>@derive(...)</code> / <code>@derive_impl(...)</code> / <code>@comptime.check</code> / <code>@cfg(...)</code> / <code>@inline</code> / <code>@cold</code> / <code>@doc(...)</code> / <code>@builtin_attr(...)</code></td><td data-label="Applies To">Core (14, no import)</td><td data-label="Effect">Minimal built-in language attributes for tests/benchmarks, lint controls (<code>@allow(...)</code> / <code>@deny(wildcard_match)</code>), mandatory use (<code>E0822</code>), linear tokens (<code>E0821</code>), pure-Taut derives &amp; compile-time verification hooks, conditional compilation, optimizer hints, and metadata (proof erasure uses the <code>ghost</code> keyword; bitfields use <code>field Type : N</code>; serde/mem/sync attrs live in their stdlib domains)</td></tr>'
     ]
     for g in attr_groups:
         attrs_html = " / ".join(f"<code>@{esc(g['prefix'])}.{esc(name)}</code>" for name, _ in g["attrs"])

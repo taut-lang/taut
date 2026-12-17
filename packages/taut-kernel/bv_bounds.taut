@@ -16,7 +16,7 @@ import std.math.bigint as bi
 // =========================================================================
 
 /// Pinned bit-width validator: only canonical machine widths `{8, 16, 32, 64}` are valid.
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_bv_valid_width_pos")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_bv_valid_width_pos")
 pub pure fn bv_valid_width(bits Int) Bool
     ensures result == (bits == 8 || bits == 16 || bits == 32 || bits == 64)
 {
@@ -24,7 +24,7 @@ pub pure fn bv_valid_width(bits Int) Bool
 }
 
 /// Pinned interval containment predicate: `[lo, hi] ⊆ [dom_lo, dom_hi]`.
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_bv_interval_within_domain")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_bv_interval_within_domain")
 pub pure fn bv_interval_within_domain(lo Int, hi Int, dom_lo Int, dom_hi Int) Bool
     ensures result == (lo <= hi && lo >= dom_lo && hi <= dom_hi)
 {
@@ -32,7 +32,7 @@ pub pure fn bv_interval_within_domain(lo Int, hi Int, dom_lo Int, dom_hi Int) Bo
 }
 
 /// Pinned interval disjointness predicate: `[lo, hi] ∩ [forbid_lo, forbid_hi] = ∅`.
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_bv_intervals_disjoint_sound")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_bv_intervals_disjoint_sound")
 pub pure fn bv_intervals_disjoint(lo Int, hi Int, forbid_lo Int, forbid_hi Int) Bool
     ensures result == (lo <= hi && forbid_lo <= forbid_hi && (hi < forbid_lo || lo > forbid_hi))
 {
@@ -40,7 +40,7 @@ pub pure fn bv_intervals_disjoint(lo Int, hi Int, forbid_lo Int, forbid_hi Int) 
 }
 
 /// Pinned shift-amount range guard: shift count interval `[s_lo, s_hi]` must satisfy `0 <= s_lo <= s_hi < bits`.
-@verify.pin("proofs/lean4/TautKernelMetatheory.lean#thm_bv_shift_range_valid")
+@verify.lean("proofs/lean4/TautKernelMetatheory.lean#thm_bv_shift_range_valid")
 pub pure fn bv_shift_range_valid(s_lo Int, s_hi Int, bits Int) Bool
     ensures result == (bv_valid_width(bits) && s_lo >= 0 && s_lo <= s_hi && s_hi < bits)
 {
