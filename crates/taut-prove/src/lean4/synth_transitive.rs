@@ -270,6 +270,23 @@ pub(super) fn inline_pure_callees_expr(
                     )
                 })
                 .collect();
+            if let ExprKind::Lambda { params, body, .. } = &callee.kind
+                && params.len() == inlined_args.len()
+                && params.iter().all(|p| !p.is_inout)
+            {
+                let mut subst_map = BTreeMap::new();
+                for (lp, a) in params.iter().zip(inlined_args.into_iter()) {
+                    subst_map.insert(lp.name.clone(), a);
+                }
+                let reduced = subst_expr_map(body, &subst_map);
+                return inline_pure_callees_expr(
+                    &reduced,
+                    pure_callees,
+                    distinct_types,
+                    depth + 1,
+                    unfolded,
+                );
+            }
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "raw" && inlined_args.is_empty() {
                     return inline_pure_callees_expr(
@@ -447,6 +464,36 @@ pub(super) fn inline_pure_callees_expr(
             span: expr.span,
             id: expr.id,
         },
+        ExprKind::Match { scrutinee, arms } => Expr {
+            kind: ExprKind::Match {
+                scrutinee: Box::new(inline_pure_callees_expr(
+                    scrutinee,
+                    pure_callees,
+                    distinct_types,
+                    depth,
+                    unfolded,
+                )),
+                arms: arms
+                    .iter()
+                    .map(|arm| MatchArm {
+                        patterns: arm.patterns.clone(),
+                        guard: arm.guard.as_ref().map(|g| {
+                            inline_pure_callees_expr(g, pure_callees, distinct_types, depth, unfolded)
+                        }),
+                        body: inline_pure_callees_expr(
+                            &arm.body,
+                            pure_callees,
+                            distinct_types,
+                            depth,
+                            unfolded,
+                        ),
+                        span: arm.span,
+                    })
+                    .collect(),
+            },
+            span: expr.span,
+            id: expr.id,
+        },
         ExprKind::If {
             cond,
             then_block,
@@ -504,6 +551,43 @@ pub(super) fn inline_pure_callees_expr(
         },
         _ => expr.clone(),
     }
+}
+
+/// Inlines transitive pure callees across `f.body`, `f.requires`, inline parameter predicates,
+/// type-domain `where` refinements, and `ens`, returning the inlined `FnDecl`, inlined `ens`,
+/// and the ordered list of extra unfolded callee Lean names (excluding the caller itself).
+pub(super) fn inline_pure_callees_for_fn(
+    f: &FnDecl,
+    ens: &Expr,
+    domain_resolver: &super::TypeDomainResolver,
+    pure_callees: &BTreeMap<String, PureCalleeInfo<'_>>,
+    distinct_types: &BTreeSet<String>,
+) -> (FnDecl, Expr, Vec<String>) {
+    let mut extra: Vec<String> = Vec::new();
+    let mut f_inlined = f.clone();
+    f_inlined.body = inline_pure_callees_block(&f.body, pure_callees, distinct_types, 0, &mut extra);
+    f_inlined.requires = f
+        .requires
+        .iter()
+        .map(|r| inline_pure_callees_expr(r, pure_callees, distinct_types, 0, &mut extra))
+        .collect();
+    for p in &mut f_inlined.params {
+        if let Some(pred) = &p.predicate {
+            p.predicate = Some(inline_pure_callees_expr(
+                pred,
+                pure_callees,
+                distinct_types,
+                0,
+                &mut extra,
+            ));
+        }
+        let dom = domain_resolver.resolve(&p.ty);
+        for r in &dom.refinements {
+            let _ = inline_pure_callees_expr(r, pure_callees, distinct_types, 0, &mut extra);
+        }
+    }
+    let inlined_ens = inline_pure_callees_expr(ens, pure_callees, distinct_types, 0, &mut extra);
+    (f_inlined, inlined_ens, extra)
 }
 
 /// DEF-89 Strategy 2: When a caller combines calls to already-verified pure callees

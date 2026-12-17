@@ -92,6 +92,19 @@ pub(super) fn is_int_or_bool_ty(ty: &TypeExpr, refined_aliases: &RefinedAliasMap
     }
 }
 
+pub(super) fn pattern_is_decidable_scalar(pat: &Pattern) -> bool {
+    matches!(
+        pat,
+        Pattern::Wildcard(_)
+            | Pattern::Int(_, _)
+            | Pattern::Bool(_, _)
+            | Pattern::Range { .. }
+            | Pattern::ConstRange { .. }
+            | Pattern::Variant { binding: None, .. }
+            | Pattern::Ident(_, _)
+    )
+}
+
 pub(super) fn expr_is_pure_decidable_arith(expr: &Expr, allow_nonconst_mul: bool) -> bool {
     match &expr.kind {
         ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
@@ -137,6 +150,26 @@ pub(super) fn expr_is_pure_decidable_arith(expr: &Expr, allow_nonconst_mul: bool
         }
         ExprKind::Block(b) | ExprKind::Comptime(b) => {
             block_is_pure_decidable_arith(b, allow_nonconst_mul)
+        }
+        ExprKind::MatchPred {
+            scrutinee,
+            patterns,
+        } => {
+            !patterns.is_empty()
+                && expr_is_pure_decidable_arith(scrutinee, allow_nonconst_mul)
+                && patterns.iter().all(pattern_is_decidable_scalar)
+        }
+        ExprKind::Match { scrutinee, arms } => {
+            !arms.is_empty()
+                && expr_is_pure_decidable_arith(scrutinee, allow_nonconst_mul)
+                && arms.iter().all(|a| {
+                    !a.patterns.is_empty()
+                        && a.patterns.iter().all(pattern_is_decidable_scalar)
+                        && a.guard
+                            .as_ref()
+                            .is_none_or(|g| expr_is_pure_decidable_arith(g, allow_nonconst_mul))
+                        && expr_is_pure_decidable_arith(&a.body, allow_nonconst_mul)
+                })
         }
         ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
             expr_is_pure_decidable_arith(inner, allow_nonconst_mul)
@@ -1113,6 +1146,7 @@ pub(super) fn synthesize_lean4_proof(
     refined_aliases: &RefinedAliasMap,
     domain_resolver: &TypeDomainResolver,
     consts: &BTreeMap<String, i64>,
+    const_deps: &BTreeMap<String, BTreeSet<String>>,
     repr_tag_fns: &BTreeMap<String, String>,
     pure_callees: &BTreeMap<String, PureCalleeInfo<'_>>,
     render_ctx: &super::LeanRenderCtx<'_>,
@@ -1126,46 +1160,43 @@ pub(super) fn synthesize_lean4_proof(
         f,
         ens,
         fname,
+        &[],
         refined_aliases,
         domain_resolver,
         consts,
+        const_deps,
         repr_tag_fns,
+        render_ctx,
     ) {
         return Some(pf);
     }
 
-    // DEF-89 Strategy 1: Transitive pure-callee AST inlining + multi-def `dsimp only [caller, callee1, ...]`.
+    // DEF-89 Strategy 1: Transitive pure-callee AST inlining across body, requires, predicates,
+    // and ensures + phased unfolding (`dsimp only [caller] at *` before `split`, callees after).
     if !pure_callees.is_empty() {
-        let mut unfolded: Vec<String> = vec![fname.to_string()];
-        let inlined_body = super::synth_transitive::inline_pure_callees_block(
-            &f.body,
-            pure_callees,
-            render_ctx.distinct_types,
-            0,
-            &mut unfolded,
-        );
-        let inlined_ens = super::synth_transitive::inline_pure_callees_expr(
-            ens,
-            pure_callees,
-            render_ctx.distinct_types,
-            0,
-            &mut unfolded,
-        );
-        if unfolded.len() > 1 {
-            let mut f_inlined = f.clone();
-            f_inlined.body = inlined_body;
-            let unfold_list = unfolded.join(", ");
-            if let Some(pf) = synthesize_lean4_proof_core(
+        let (f_inlined, inlined_ens, extra_callees) =
+            super::synth_transitive::inline_pure_callees_for_fn(
+                f,
+                ens,
+                domain_resolver,
+                pure_callees,
+                render_ctx.distinct_types,
+            );
+        if !extra_callees.is_empty()
+            && let Some(pf) = synthesize_lean4_proof_core(
                 &f_inlined,
                 &inlined_ens,
-                &unfold_list,
+                fname,
+                &extra_callees,
                 refined_aliases,
                 domain_resolver,
                 consts,
+                const_deps,
                 repr_tag_fns,
-            ) {
-                return Some(pf);
-            }
+                render_ctx,
+            )
+        {
+            return Some(pf);
         }
 
         // DEF-89 Strategy 2: Reuse verified `taut_obl_<callee>_ensures_k` lemmas as `have` hypotheses.
@@ -1185,22 +1216,39 @@ pub(super) fn synthesize_lean4_proof(
     None
 }
 
+#[allow(clippy::too_many_arguments)]
 fn synthesize_lean4_proof_core(
     f: &FnDecl,
     ens: &Expr,
     fname: &str,
+    extra_callees: &[String],
     refined_aliases: &RefinedAliasMap,
     domain_resolver: &TypeDomainResolver,
     consts: &BTreeMap<String, i64>,
+    const_deps: &BTreeMap<String, BTreeSet<String>>,
     repr_tag_fns: &BTreeMap<String, String>,
+    render_ctx: &super::LeanRenderCtx<'_>,
 ) -> Option<String> {
+    let combined_unfold_owned: String;
+    let combined_unfold: &str = if extra_callees.is_empty() {
+        fname
+    } else {
+        let mut all = Vec::with_capacity(1 + extra_callees.len());
+        all.push(fname.to_string());
+        all.extend(extra_callees.iter().cloned());
+        combined_unfold_owned = all.join(", ");
+        &combined_unfold_owned
+    };
+
     // Pattern 0 (DEF-83): Closed or constant-constrained decidable scalar/bitwise computation (`decide`).
-    if let Some(dec_pf) = super::synth_transitive::try_synth_closed_bitwise_decide(f, ens, fname) {
+    if let Some(dec_pf) =
+        super::synth_transitive::try_synth_closed_bitwise_decide(f, ens, combined_unfold)
+    {
         return Some(dec_pf);
     }
 
     // Pattern 4: Built-in `Bytes` endian read/write algebraic axioms (supports `Bytes` params/returns).
-    if let Some(bytes_pf) = try_synth_bytes_endian_proof(f, ens, fname) {
+    if let Some(bytes_pf) = try_synth_bytes_endian_proof(f, ens, combined_unfold) {
         return Some(bytes_pf);
     }
 
@@ -1215,26 +1263,55 @@ fn synthesize_lean4_proof_core(
     {
         return Some(format!(
             "by\n  dsimp only [{}]\n  repeat (first | rfl | omega | split | decide | (constructor <;> first | rfl | omega))",
-            fname
+            combined_unfold
         ));
     }
 
-    // Pattern 6 (DEF-57): Pure unit-enum `match <param>` with decidable constant/arithmetic arms
-    // (covers D-60 auto-synthesized `@ffi.repr(<IntTy>)` `.tag(self)` methods + user classifiers).
-    if let Some(enum_pf) = try_synth_enum_match_proof(f, ens, fname, refined_aliases, consts) {
+    // Pattern 5b (`57_callback`): Higher-order functions taking contract-bearing pure callbacks.
+    if let Some(cb_pf) = super::pure_norm::try_synth_callback_proof(
+        f,
+        ens,
+        combined_unfold,
+        refined_aliases,
+        domain_resolver,
+        consts,
+        const_deps,
+        render_ctx,
+    ) {
+        return Some(cb_pf);
+    }
+
+    // Pattern 6 (DEF-57 / `50_enum_match`): Pure unit-enum `match`/`.match(...)`/`if` with
+    // decidable constant/arithmetic arms (covers `@ffi.repr` `.tag()`, postfix/prefix match, OR-patterns).
+    if let Some(enum_pf) = super::pure_norm::try_synth_enum_match_proof(
+        f,
+        ens,
+        fname,
+        extra_callees,
+        refined_aliases,
+        domain_resolver,
+        consts,
+        const_deps,
+        render_ctx,
+    ) {
         return Some(enum_pf);
     }
 
     // Pattern 6b (DEF-60): Pure method/function over a `@ffi.repr` unit enum delegating to `.tag()`.
-    if let Some(tag_pf) =
-        try_synth_repr_enum_tag_proof(f, ens, fname, refined_aliases, consts, repr_tag_fns)
-    {
+    if let Some(tag_pf) = try_synth_repr_enum_tag_proof(
+        f,
+        ens,
+        combined_unfold,
+        refined_aliases,
+        consts,
+        repr_tag_fns,
+    ) {
         return Some(tag_pf);
     }
 
     // Pattern 7 (DEF-71 / wrapping): Definitional equality (`ensures result == <expr>` where
     // rendered body == rhs for any parameter types, e.g. `Sv39Pte` `.raw()` or `wrapping { ... }`).
-    if let Some(rfl_pf) = try_synth_definitional_rfl(f, ens, fname) {
+    if let Some(rfl_pf) = try_synth_definitional_rfl(f, ens, combined_unfold) {
         return Some(rfl_pf);
     }
 
@@ -1526,40 +1603,47 @@ fn synthesize_lean4_proof_core(
         }
     }
 
-    // Pattern 3: Linear integer / boolean arithmetic + nested `if/else` / `let`, optionally with
-    // bounded non-negative products (`a * b` where `0 <= a` and `0 <= b` follow from `omega`).
+    // Pattern 3: Linear integer / boolean arithmetic + nested `if/else` / `let` / `match` / `.match(...)`,
+    // optionally with bounded non-negative products (`a * b` where `0 <= a` and `0 <= b` follow from `omega`).
     let reqs_ok = f
         .requires
         .iter()
         .all(|r| expr_is_pure_decidable_arith(r, false));
     let ens_ok = expr_is_pure_decidable_arith(ens, false);
     if reqs_ok && ens_ok && block_is_pure_decidable_arith(&f.body, true) {
-        let mut unfold_names: Vec<String> = vec![fname.to_string()];
-        for cname in consts.keys() {
-            if !cname.contains('.') {
-                let san = sanitize_lean_ident(cname);
-                if !unfold_names.contains(&san)
-                    && (super::expr_mentions_ident(ens, cname)
-                        || f.requires.iter().any(|r| super::expr_mentions_ident(r, cname))
-                        || super::block_mentions_ident(&f.body, cname))
-                {
-                    unfold_names.push(san);
-                }
-            }
-        }
-        let unfold_list = unfold_names.join(", ");
+        let used_consts = super::pure_norm::collect_used_const_lean_names(
+            f,
+            Some(ens),
+            domain_resolver,
+            consts,
+            const_deps,
+        );
+        let callee_step = if extra_callees.is_empty() {
+            String::new()
+        } else {
+            format!(" | dsimp only [{}] at *", extra_callees.join(", "))
+        };
+        let const_step = if used_consts.is_empty() {
+            String::new()
+        } else {
+            format!(" | dsimp only [{}] at *", used_consts.join(", "))
+        };
         let mut muls = Vec::new();
         collect_nonconst_muls_block(&f.body, &mut muls);
         if muls.is_empty() {
+            let s = super::pure_norm::LEAN_BOOL_PROP_SIMP;
             return Some(format!(
-                "by\n  dsimp only [{}]\n  try simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true', Bool.not_eq_false', Bool.and_eq_false_iff, Bool.or_eq_false_iff, decide_eq_true_eq, decide_eq_false_iff_not, beq_iff_eq, beq_eq_false_iff_ne, bne_iff_ne, bne_eq_false_iff_eq, and_true, true_and] at *\n  repeat (first | omega | split | decide | (intro _h; exact _h) | trivial)",
-                unfold_list
+                "by\n  dsimp only [{fname}] at *\n  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [{s}]) | simp only [{s}] at *{callee_step}{const_step} | intro _h | trivial)"
             ));
         } else if muls.len() == 1 {
             let (a, b) = &muls[0];
+            let mut unfold_names: Vec<String> = vec![combined_unfold.to_string()];
+            unfold_names.extend(used_consts);
             return Some(format!(
-                "by\n  dsimp only [{}]\n  repeat (first | omega | (have _hmul : 0 ≤ {} * {} := Int.mul_nonneg (by omega) (by omega); omega) | split)",
-                unfold_list, a, b
+                "by\n  dsimp only [{}] at *\n  repeat (first | omega | (have _hmul : 0 ≤ {} * {} := Int.mul_nonneg (by omega) (by omega); omega) | split)",
+                unfold_names.join(", "),
+                a,
+                b
             ));
         }
     }
@@ -1569,7 +1653,7 @@ fn synthesize_lean4_proof_core(
     if ens_ok && block_all_leaves_int_lit(&f.body) {
         return Some(format!(
             "by\n  dsimp only [{}]\n  repeat (first | omega | split | decide)",
-            fname
+            combined_unfold
         ));
     }
 
@@ -1581,7 +1665,7 @@ fn synthesize_lean4_proof_core(
         {
             return Some(format!(
                 "by\n  dsimp only [{}]\n  rcases h_req_{} with {} <;> subst _heq <;> repeat (first | omega | split | decide)",
-                fname, req_idx, rpat
+                combined_unfold, req_idx, rpat
             ));
         }
     }
@@ -1623,6 +1707,7 @@ fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, fname: &str) -> Option<Str
         lifted_method_fns: &empty_fields,
         enum_variant_sets: &empty_enums,
         ret_enum_hint: None,
+        known_consts: &empty_ov,
     };
     let body_lean = super::render_lean_block_with_ctx(&f.body, false, &rctx);
     let rhs_lean = super::render_lean_expr_with_ctx(other, false, &rctx);
@@ -1796,155 +1881,6 @@ fn try_synth_bytes_endian_proof(f: &FnDecl, ens: &Expr, fname: &str) -> Option<S
     };
     Some(format!(
         "by\n  dsimp only [{fname}]\n  try simp only [bytesLen, Int.ofNat_eq_natCast] at *\n{peel}\n{finish}"
-    ))
-}
-
-fn is_unit_enum_match_pattern(pat: &Pattern) -> bool {
-    match pat {
-        Pattern::Wildcard(_) | Pattern::Ident(_, _) => true,
-        Pattern::Variant { binding: None, .. } => true,
-        Pattern::VariantMulti { patterns, .. } => patterns.is_empty(),
-        _ => false,
-    }
-}
-
-fn expr_is_const_int_or_bool(expr: &Expr) -> bool {
-    match &strip_casts(expr).kind {
-        ExprKind::Int(_) | ExprKind::Bool(_) => true,
-        ExprKind::Unary { op, expr: inner } => {
-            matches!(op, UnOp::Neg | UnOp::Not) && expr_is_const_int_or_bool(inner)
-        }
-        ExprKind::Binary { op, left, right } => {
-            matches!(
-                op,
-                BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::Eq
-                    | BinOp::Ne
-                    | BinOp::Lt
-                    | BinOp::Le
-                    | BinOp::Gt
-                    | BinOp::Ge
-                    | BinOp::And
-                    | BinOp::Or
-                    | BinOp::Implies
-            ) && expr_is_const_int_or_bool(left)
-                && expr_is_const_int_or_bool(right)
-        }
-        _ => false,
-    }
-}
-
-fn expr_is_pure_enum_decidable(expr: &Expr) -> bool {
-    match &strip_casts(expr).kind {
-        ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Ident(_) => true,
-        ExprKind::Field { target, .. } => matches!(target.kind, ExprKind::Ident(_)),
-        ExprKind::Unary { op, expr: inner } => {
-            matches!(op, UnOp::Neg | UnOp::Not) && expr_is_pure_enum_decidable(inner)
-        }
-        ExprKind::Binary { op, left, right } => {
-            matches!(
-                op,
-                BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Eq
-                    | BinOp::Ne
-                    | BinOp::Lt
-                    | BinOp::Le
-                    | BinOp::Gt
-                    | BinOp::Ge
-                    | BinOp::And
-                    | BinOp::Or
-                    | BinOp::Implies
-            ) && expr_is_pure_enum_decidable(left)
-                && expr_is_pure_enum_decidable(right)
-        }
-        _ => expr_is_pure_decidable_arith(expr, false),
-    }
-}
-
-fn try_synth_enum_match_proof(
-    f: &FnDecl,
-    ens: &Expr,
-    fname: &str,
-    refined_aliases: &RefinedAliasMap,
-    consts: &BTreeMap<String, i64>,
-) -> Option<String> {
-    if !f
-        .ret_ty
-        .as_ref()
-        .is_some_and(|rt| is_int_or_bool_ty(rt, refined_aliases))
-    {
-        return None;
-    }
-    if !f.body.stmts.is_empty() {
-        return None;
-    }
-    let tail = strip_casts(f.body.tail.as_deref()?);
-    let ExprKind::Match { scrutinee, arms } = &tail.kind else {
-        return None;
-    };
-    let ExprKind::Ident(scrut_name) = &strip_casts(scrutinee).kind else {
-        return None;
-    };
-    let mut matched_enum_param = false;
-    for p in &f.params {
-        if p.name == *scrut_name {
-            if is_int_or_bool_ty(&p.ty, refined_aliases) {
-                return None;
-            }
-            matched_enum_param = true;
-        } else if !is_int_or_bool_ty(&p.ty, refined_aliases) {
-            return None;
-        }
-    }
-    if !matched_enum_param || arms.is_empty() {
-        return None;
-    }
-    if !arms.iter().all(|a| {
-        a.guard.is_none()
-            && !a.patterns.is_empty()
-            && a.patterns.iter().all(is_unit_enum_match_pattern)
-            && expr_is_pure_decidable_arith(&a.body, false)
-    }) {
-        return None;
-    }
-    if !f
-        .requires
-        .iter()
-        .all(|r| expr_is_pure_enum_decidable(r))
-        || !expr_is_pure_enum_decidable(ens)
-    {
-        return None;
-    }
-
-    let san_scrut = sanitize_lean_ident(scrut_name);
-    let mut unfold_names: Vec<String> = vec![fname.to_string()];
-    for cname in consts.keys() {
-        if !cname.contains('.') {
-            let san = sanitize_lean_ident(cname);
-            if !unfold_names.contains(&san)
-                && (super::expr_mentions_ident(ens, cname)
-                    || f.requires.iter().any(|r| super::expr_mentions_ident(r, cname))
-                    || super::block_mentions_ident(&f.body, cname))
-            {
-                unfold_names.push(san);
-            }
-        }
-    }
-    let all_const_arms = arms.iter().all(|a| expr_is_const_int_or_bool(&a.body));
-    if f.params.len() == 1
-        && f.requires.is_empty()
-        && all_const_arms
-        && unfold_names.len() == 1
-    {
-        return Some(format!("by\n  cases {} <;> decide", san_scrut));
-    }
-    let unfold_list = unfold_names.join(", ");
-    Some(format!(
-        "by\n  cases {} <;> dsimp only [{}] <;> first | decide | omega",
-        san_scrut, unfold_list
     ))
 }
 

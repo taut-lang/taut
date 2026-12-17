@@ -229,6 +229,17 @@ pub(super) fn collect_referenced_type_closure(
             if let Some(pr) = &p.predicate {
                 collect_expr_type_refs(pr, &mut needed);
             }
+            if let TypeExpr::Fn {
+                contract: Some(fc), ..
+            } = &p.ty
+            {
+                for r in &fc.requires {
+                    collect_expr_type_refs(r, &mut needed);
+                }
+                for e in &fc.ensures {
+                    collect_expr_type_refs(e, &mut needed);
+                }
+            }
         }
         if let Some(rt) = &f.ret_ty {
             collect_type_named_refs(rt, &mut needed);

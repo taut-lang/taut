@@ -228,9 +228,10 @@ impl L0Env {
         }
         let mut out = summary_env.get_int("result");
         if !self.is_fn_body_opaque(fdecl)
+            && self.rec_cycle_fns.len() < 4
             && fdecl.body.stmts.is_empty()
+            && fdecl.params.iter().all(|p| !p.is_inout)
             && let Some(body_expr) = &fdecl.body.tail
-            && Self::is_bitwise_mask_expr(body_expr)
             && let Ok(slots) = resolve_call_args(&fdecl.params, args, Span::default())
         {
             let mut next_cycle = self.rec_cycle_fns.clone();
@@ -246,17 +247,25 @@ impl L0Env {
             };
             for (p, s) in fdecl.params.iter().zip(slots.iter()) {
                 call_env.set_int(p.name.clone(), self.eval_abs_int(&s.arg.value, self_var));
+                if let Some(sk) = self.resolve_base_scalar(&p.ty).filter(|sk| sk.is_int()) {
+                    call_env.int_kinds.insert(p.name.clone(), sk);
+                }
                 if let Some((am, ap)) = self.eval_bit_mask(&s.arg.value, self_var) {
                     call_env.set_bit_mask(p.name.clone(), am, ap);
                 }
             }
-            if let Some((rm, rp)) = call_env.eval_bit_mask_inner(body_expr, None, 1) {
-                if rp <= i64::MAX as u64 {
-                    out = out.refine_interval(Interval {
-                        min: rm as i128,
-                        max: rp as i128,
-                    });
-                }
+            let body_abs = call_env.eval_abs_int(body_expr, None);
+            if body_abs.interval.min <= body_abs.interval.max {
+                out = out.refine_interval(body_abs.interval);
+            }
+            if Self::is_bitwise_mask_expr(body_expr)
+                && let Some((rm, rp)) = call_env.eval_bit_mask_inner(body_expr, None, 1)
+                && rp <= i64::MAX as u64
+            {
+                out = out.refine_interval(Interval {
+                    min: rm as i128,
+                    max: rp as i128,
+                });
             }
         }
         out

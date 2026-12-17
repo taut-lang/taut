@@ -172,7 +172,10 @@ impl ComptimeContext {
                 }
                 Item::Const(c) => {
                     if !c.is_mutable_static() {
-                        self.consts.insert(c.name.clone(), c.value.clone());
+                        let is_self_reexport = matches!(&c.value.kind, ExprKind::Ident(rhs) if rhs == &c.name);
+                        if !(is_self_reexport && self.consts.contains_key(&c.name)) {
+                            self.consts.insert(c.name.clone(), c.value.clone());
+                        }
                     }
                 }
                 Item::Impl(imp) => {
@@ -1161,3 +1164,66 @@ use eval::*;
 use expand::*;
 use expand_specialize::*;
 use hygiene::*;
+
+#[cfg(test)]
+mod const_cycle_tests {
+    use super::*;
+
+    #[test]
+    fn self_recursive_const_reexport_does_not_stack_overflow() {
+        // Direct self-recursion (`pub const X = X`) and mutual cycle (`A = B; B = A`) must
+        // terminate cleanly with a cycle error instead of overflowing the stack.
+        let src_cycle = r#"
+pub const X Int = X
+pub const A Int = B
+pub const B Int = A
+pub pure fn f(v Int) Int { v }
+"#;
+        let mut prog = crate::parse(src_cycle).expect("parse cyclic consts");
+        expand_comptime_and_macros(&mut prog).expect("expand cyclic consts cleanly");
+        let ctx = ComptimeContext::from_program(&prog);
+        let mut ev = Evaluator::new(&ctx);
+        let err = ev
+            .eval_expr(&Expr::new(ExprKind::Ident("X".into()), Span::new(0, 0, 0, 0)))
+            .expect_err("self-recursive const must fail with cycle error");
+        assert!(
+            err.contains("cyclic constant"),
+            "expected cyclic constant error, got: {}",
+            err
+        );
+        let err_mut = ev
+            .eval_expr(&Expr::new(ExprKind::Ident("A".into()), Span::new(0, 0, 0, 0)))
+            .expect_err("mutually recursive const must fail with cycle error");
+        assert!(
+            err_mut.contains("cyclic constant"),
+            "expected cyclic constant error, got: {}",
+            err_mut
+        );
+    }
+
+    #[test]
+    fn same_name_const_reexport_preserves_underlying_value() {
+        // Simulates `taut-pkg` merging `mod.X = 42` followed by root's `pub const X = mod.X`
+        // rewritten to `pub const X = X`: the real definition `42` must survive and evaluate
+        // cleanly without self-recursion.
+        let src = r#"
+pub const LIMIT Int = 42
+pub const LIMIT Int = LIMIT
+pub pure fn in_limit(v Int) Bool {
+    v.match(0..=LIMIT)
+}
+"#;
+        let mut prog = crate::parse(src).expect("parse re-exported const");
+        expand_comptime_and_macros(&mut prog).expect("expand re-exported const");
+        let ctx = ComptimeContext::from_program(&prog);
+        let mut ev = Evaluator::new(&ctx);
+        let val = ev
+            .eval_expr(&Expr::new(ExprKind::Ident("LIMIT".into()), Span::new(0, 0, 0, 0)))
+            .expect("re-exported const should resolve to underlying value");
+        assert!(
+            matches!(val, CtVal::Int(42)),
+            "expected CtVal::Int(42), got: {:?}",
+            val
+        );
+    }
+}

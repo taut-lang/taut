@@ -13,6 +13,7 @@ pub mod lean4;
 pub mod mir_verify;
 pub mod modelcheck;
 pub mod proof_kernel;
+pub mod purity;
 pub mod sep_logic;
 pub mod smt;
 pub mod sync_solver;
@@ -40,9 +41,11 @@ pub use type_domain::{
 };
 pub use l0::AffineFloat;
 pub use lean4::{
-    LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportOutput, Lean4Manifest, Lean4ObligationEntry,
-    Lean4ProofCert, compute_lean4_proof_sha256, export_program_to_lean4,
-    verify_lean4_certificates_dir, verify_lean4_certificates_dir_with_opts, write_lean4_export_dir,
+    LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportContext, Lean4ExportOutput, Lean4Manifest,
+    Lean4ObligationEntry, Lean4ProofCert, compute_lean4_proof_sha256, export_program_to_lean4,
+    export_program_to_lean4_with_context, verify_lean4_certificates_dir,
+    verify_lean4_certificates_dir_with_opts, write_lean4_export_dir,
+    write_lean4_export_dir_with_context,
 };
 pub use mir_verify::{
     HybridVerifySummary, MirFnVerifyResult, MirVerifyOutcome, MirVerifyReport,
@@ -57,6 +60,10 @@ pub use modelcheck::{
     export_program_quint_specs, export_program_tla_specs, export_quint_specs, export_tla_specs,
     find_fair_liveness_counterexample, render_program_quint_specs, render_program_tla_specs,
     replay_trace_jsonl_file, run_all_protocol_checks, verify_runtime_trace,
+};
+pub use purity::{
+    PurityTables, build_pure_method_name_set, infer_private_pure_fns,
+    infer_private_pure_fns_with_tables,
 };
 pub use proof_kernel::{
     FarkasLinearLe, KERNEL_PROOF_FORMAT, KernelBvOp, KernelCmp, KernelProofBundle, KernelProofCert,

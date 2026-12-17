@@ -309,11 +309,29 @@ impl<'ast> AstVisitor<'ast> for CallDepVisitor<'_, '_> {
                 self.visit_expr(body);
                 self.locals = saved;
             }
+            ExprKind::Lambda { params, body, .. } => {
+                if params.iter().any(|p| p.is_inout) {
+                    self.ok = false;
+                    return;
+                }
+                let saved_locals = self.locals.clone();
+                let saved_types = self.local_types.clone();
+                for lp in params {
+                    self.locals.insert(lp.name.clone());
+                    if let Some(ty) = &lp.ty
+                        && let Some(short) = short_named_type(ty)
+                    {
+                        self.local_types.insert(lp.name.clone(), short);
+                    }
+                }
+                self.visit_expr(body);
+                self.locals = saved_locals;
+                self.local_types = saved_types;
+            }
             ExprKind::UnitValue { .. }
             | ExprKind::Try(_)
             | ExprKind::Await(_)
             | ExprKind::Range { .. }
-            | ExprKind::Lambda { .. }
             | ExprKind::ArrayRepeat { .. }
             | ExprKind::ComptimeIf { .. }
             | ExprKind::ComptimeFor { .. }

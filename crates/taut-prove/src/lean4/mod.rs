@@ -18,9 +18,11 @@ pub mod audit;
 pub mod bridge;
 mod deps;
 mod export;
+mod loop_infer;
 mod loops;
 mod pkg_export;
 mod prelude;
+mod pure_norm;
 pub mod receipt;
 mod synth;
 mod synth_transitive;
@@ -85,6 +87,15 @@ pub struct Lean4ExportOutput {
     pub manifest: Lean4Manifest,
 }
 
+/// Optional semantic context shared from `taut-verify` (or custom callers) into the Lean 4
+/// exporter: pre-inferred private pure functions (`37_pure_helper`) and verified loop invariants
+/// keyed by the loop condition's `NodeId` (`30_loop`).
+#[derive(Debug, Clone, Default)]
+pub struct Lean4ExportContext {
+    pub inferred_pure_fns: Option<BTreeSet<String>>,
+    pub inferred_loop_invariants: BTreeMap<NodeId, Vec<Expr>>,
+}
+
 pub fn sha256_hex(input: &str) -> String {
     let mut h = Sha256::new();
     h.update(input.as_bytes());
@@ -124,6 +135,7 @@ pub(super) struct LeanRenderCtx<'a> {
     pub(super) lifted_method_fns: &'a BTreeMap<(String, String), String>,
     pub(super) enum_variant_sets: &'a BTreeMap<String, BTreeSet<String>>,
     pub(super) ret_enum_hint: Option<&'a str>,
+    pub(super) known_consts: &'a BTreeSet<String>,
 }
 
 use deps::{
@@ -266,27 +278,50 @@ pub(super) fn eval_scalar_const_i64(
     expr: &Expr,
     distinct_types: &BTreeSet<String>,
     layout: Option<&LayoutEngine>,
+    consts: &BTreeMap<String, i64>,
 ) -> Option<i64> {
     if let Some(v) = eval_layout_expr(expr, layout) {
         return Some(v);
     }
     match &expr.kind {
         ExprKind::Int(iv) => Some(*iv),
+        ExprKind::Ident(name) => {
+            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+            consts.get(name).or_else(|| consts.get(short)).copied()
+        }
         ExprKind::Unary {
             op: UnOp::Neg,
             expr: inner,
-        } => eval_scalar_const_i64(inner, distinct_types, layout).and_then(|v| v.checked_neg()),
+        } => eval_scalar_const_i64(inner, distinct_types, layout, consts)
+            .and_then(|v| v.checked_neg()),
+        ExprKind::Binary { op, left, right } => {
+            let l = eval_scalar_const_i64(left, distinct_types, layout, consts)?;
+            let r = eval_scalar_const_i64(right, distinct_types, layout, consts)?;
+            match op {
+                BinOp::Add => l.checked_add(r),
+                BinOp::Sub => l.checked_sub(r),
+                BinOp::Mul => l.checked_mul(r),
+                BinOp::Div if r != 0 => l.checked_div(r),
+                BinOp::Mod if r != 0 => l.checked_rem(r),
+                BinOp::BitAnd => Some(l & r),
+                BinOp::BitOr => Some(l | r),
+                BinOp::BitXor => Some(l ^ r),
+                BinOp::Shl if (0..64).contains(&r) => Some(l.wrapping_shl(r as u32)),
+                BinOp::Shr if (0..64).contains(&r) => Some(l.wrapping_shr(r as u32)),
+                _ => None,
+            }
+        }
         ExprKind::Cast { expr: inner, mode, .. } if *mode != CastMode::Wrapping => {
-            eval_scalar_const_i64(inner, distinct_types, layout)
+            eval_scalar_const_i64(inner, distinct_types, layout, consts)
         }
         ExprKind::Comptime(blk) if blk.stmts.is_empty() => blk
             .tail
             .as_deref()
-            .and_then(|t| eval_scalar_const_i64(t, distinct_types, layout)),
+            .and_then(|t| eval_scalar_const_i64(t, distinct_types, layout, consts)),
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "raw" && args.is_empty() {
-                    return eval_scalar_const_i64(target, distinct_types, layout);
+                    return eval_scalar_const_i64(target, distinct_types, layout, consts);
                 }
                 if (field == "from" || field == "new")
                     && args.len() == 1
@@ -295,7 +330,7 @@ pub(super) fn eval_scalar_const_i64(
                         distinct_types.contains(n) || distinct_types.contains(short)
                     })
                 {
-                    return eval_scalar_const_i64(&args[0].value, distinct_types, layout);
+                    return eval_scalar_const_i64(&args[0].value, distinct_types, layout, consts);
                 }
             }
             None
@@ -511,7 +546,7 @@ pub(super) fn render_lean_type_erased(ty: &TypeExpr, refined_aliases: &RefinedAl
     render_lean_type_inner(ty, Some(refined_aliases))
 }
 
-fn conjoin_lean_props(parts: &[String]) -> Option<String> {
+pub(super) fn conjoin_lean_props(parts: &[String]) -> Option<String> {
     let mut it = parts.iter();
     let first = it.next()?.clone();
     Some(it.fold(first, |acc, next| format!("({} ∧ {})", acc, next)))
@@ -686,14 +721,16 @@ fn render_pattern_cond_with_enum(
             ..
         } => {
             let los = if let Some(s) = start_const {
-                sanitize_lean_ident(s)
+                let short = s.rsplit('.').next().unwrap_or(s.as_str());
+                sanitize_lean_ident(short)
             } else if let Some(n) = start_int {
                 if *n < 0 { format!("({})", n) } else { n.to_string() }
             } else {
                 return None;
             };
             let his = if let Some(e) = end_const {
-                sanitize_lean_ident(e)
+                let short = e.rsplit('.').next().unwrap_or(e.as_str());
+                sanitize_lean_ident(short)
             } else if let Some(n) = end_int {
                 if *n < 0 { format!("({})", n) } else { n.to_string() }
             } else {
@@ -706,13 +743,22 @@ fn render_pattern_cond_with_enum(
     }
 }
 
-fn match_needs_if_chain(arms: &[MatchArm]) -> bool {
+fn match_needs_if_chain(arms: &[MatchArm], known_consts: &BTreeSet<String>) -> bool {
     arms.iter().any(|arm| {
         arm.patterns.len() > 1
-            || arm
-                .patterns
-                .iter()
-                .any(|p| matches!(p, Pattern::Range { .. } | Pattern::ConstRange { .. }))
+            || arm.patterns.iter().any(|p| match p {
+                Pattern::Range { .. } | Pattern::ConstRange { .. } => true,
+                Pattern::Variant {
+                    name,
+                    binding: None,
+                    ..
+                }
+                | Pattern::Ident(name, _) => {
+                    let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                    known_consts.contains(name) || known_consts.contains(short)
+                }
+                _ => false,
+            })
     })
 }
 
@@ -740,6 +786,7 @@ pub(super) fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
         lifted_method_fns: &empty_fields,
         enum_variant_sets: &empty_enums,
         ret_enum_hint: None,
+        known_consts: &empty,
     };
     render_lean_expr_with_ctx(expr, prop_mode, &ctx)
 }
@@ -978,7 +1025,7 @@ pub(super) fn render_lean_expr_with_ctx(
         ExprKind::Match { scrutinee, arms } => {
             let sc = render_lean_expr_with_ctx(scrutinee, false, ctx);
             let scrutinee_enum = resolve_match_scrutinee_enum(scrutinee, arms, ctx);
-            if match_needs_if_chain(arms) {
+            if match_needs_if_chain(arms, ctx.known_consts) {
                 let mut acc = if prop_mode {
                     "False".to_string()
                 } else {
@@ -1271,6 +1318,43 @@ pub(super) fn render_lean_expr_with_ctx(
         }
         ExprKind::GenericInst { expr: inner, .. } => {
             render_lean_expr_with_ctx(inner, prop_mode, ctx)
+        }
+        ExprKind::Lambda { params, body, .. } => {
+            let body_s = render_lean_expr_with_ctx(body, false, ctx);
+            if params.is_empty() {
+                body_s
+            } else {
+                let ps: Vec<String> = params
+                    .iter()
+                    .map(|lp| {
+                        let n = sanitize_lean_ident(&lp.name);
+                        if let Some(TypeExpr::Named { name, args, .. }) = &lp.ty
+                            && args.is_empty()
+                            && matches!(
+                                name.as_str(),
+                                "Int"
+                                    | "Int64"
+                                    | "Int32"
+                                    | "Int16"
+                                    | "Int8"
+                                    | "UInt64"
+                                    | "UInt32"
+                                    | "UInt16"
+                                    | "UInt8"
+                                    | "USize"
+                                    | "ISize"
+                                    | "Bool"
+                            )
+                        {
+                            let lty = if name == "Bool" { "Bool" } else { "Int" };
+                            format!("({} : {})", n, lty)
+                        } else {
+                            n
+                        }
+                    })
+                    .collect();
+                format!("(fun {} => {})", ps.join(" "), body_s)
+            }
         }
         _ => {
             if prop_mode {
@@ -1847,8 +1931,9 @@ pub use receipt::{
 use export::contains_unsound_lean_token;
 pub use audit::{audit_lean4_file_axioms_live, parse_lean4_print_axioms_per_theorem};
 pub use export::{
-    export_program_to_lean4, verify_lean4_certificates_dir,
+    export_program_to_lean4, export_program_to_lean4_with_context, verify_lean4_certificates_dir,
     verify_lean4_certificates_dir_with_opts, write_lean4_export_dir,
+    write_lean4_export_dir_with_context,
 };
 
 #[cfg(test)]
