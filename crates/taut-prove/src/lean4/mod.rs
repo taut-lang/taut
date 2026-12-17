@@ -136,6 +136,7 @@ pub(super) struct LeanRenderCtx<'a> {
     pub(super) layout: Option<&'a LayoutEngine>,
     pub(super) local_types: &'a BTreeMap<String, String>,
     pub(super) record_field_types: &'a BTreeMap<(String, String), String>,
+    pub(super) fn_ret_types: &'a BTreeMap<String, String>,
     pub(super) repr_tag_fns: &'a BTreeMap<String, String>,
     pub(super) repr_from_tag_fns: &'a BTreeMap<String, String>,
     pub(super) lifted_method_fns: &'a BTreeMap<(String, String), String>,
@@ -151,11 +152,12 @@ use deps::{
 
 use pkg_export::{
     block_uses_bitwise, block_uses_bytes_codec, build_enum_variant_sets, build_fn_local_types,
-    build_fn_post_local_types, build_lifted_method_fn_map, build_record_field_type_map,
-    build_repr_from_tag_fn_map, build_repr_tag_fn_map, expr_is_unsigned_int, expr_uses_bitwise,
-    expr_uses_bytes_codec, extract_ret_enum_hint, is_unsigned_scalar_name,
-    qualify_lean_enum_variant, render_lean_method_call, rendered_lean_uses_bitwise_prelude,
-    rendered_lean_uses_bytes_prelude, resolve_expr_type_name, resolve_match_scrutinee_enum,
+    build_fn_post_local_types, build_fn_ret_type_map, build_lifted_method_fn_map,
+    build_record_field_type_map, build_repr_from_tag_fn_map, build_repr_tag_fn_map,
+    expr_is_unsigned_int, expr_uses_bitwise, expr_uses_bytes_codec, extract_ret_enum_hint,
+    is_int_scalar_name, is_lean_bytes_type, is_unsigned_scalar_name, qualify_lean_enum_variant,
+    render_lean_method_call, rendered_lean_uses_bitwise_prelude, rendered_lean_uses_bytes_prelude,
+    resolve_expr_type_name, resolve_expr_type_name_with_ctx, resolve_match_scrutinee_enum,
     short_named_type, static_type_target_name,
 };
 
@@ -787,6 +789,7 @@ pub(super) fn render_lean_expr(expr: &Expr, prop_mode: bool) -> String {
         layout: None,
         local_types: &empty_map,
         record_field_types: &empty_fields,
+        fn_ret_types: &empty_map,
         repr_tag_fns: &empty_map,
         repr_from_tag_fns: &empty_map,
         lifted_method_fns: &empty_fields,
@@ -832,7 +835,7 @@ pub(super) fn render_lean_expr_with_ctx(
         ExprKind::CStr(_) => "0".to_string(),
         ExprKind::ByteStr(bytes) => {
             let parts: Vec<String> = bytes.iter().map(|b| b.to_string()).collect();
-            format!("[{}]", parts.join(", "))
+            format!("([{}] : Bytes)", parts.join(", "))
         }
         ExprKind::Ident(s) => {
             if let Some(mapped) = map_lean_ctor_name(s) {
@@ -877,11 +880,21 @@ pub(super) fn render_lean_expr_with_ctx(
             )
         }
         ExprKind::Index { target, index } => {
-            format!(
+            let idx_expr = format!(
                 "(tautIdx {} {})",
                 render_lean_expr_with_ctx(target, false, ctx),
                 render_lean_expr_with_ctx(index, false, ctx)
-            )
+            );
+            // `DEF-206`: `Bytes` / `BytesSlice` are `List UInt8` in Lean while every Taut
+            // scalar integer (including `UInt8`) has Lean sort `Int`, so lift byte reads
+            // cleanly via `Int.ofNat (...).toNat`.
+            if resolve_expr_type_name_with_ctx(target, ctx)
+                .is_some_and(|t| is_lean_bytes_type(&t, ctx.layout))
+            {
+                format!("(Int.ofNat ({}).toNat)", idx_expr)
+            } else {
+                idx_expr
+            }
         }
         ExprKind::Unary { op, expr: inner } => match op {
             UnOp::Neg => format!("(-{})", render_lean_expr_with_ctx(inner, false, ctx)),
@@ -1131,12 +1144,7 @@ pub(super) fn render_lean_expr_with_ctx(
                     .iter()
                     .map(|a| render_lean_expr_with_ctx(&a.value, false, ctx))
                     .collect();
-                let target_ty = resolve_expr_type_name(
-                    target,
-                    ctx.local_types,
-                    ctx.record_field_types,
-                    ctx.repr_tag_fns,
-                );
+                let target_ty = resolve_expr_type_name_with_ctx(target, ctx);
                 return render_lean_method_call(
                     field.as_str(),
                     &recv,
@@ -1295,7 +1303,29 @@ pub(super) fn render_lean_expr_with_ctx(
             ty,
             mode,
         } => {
-            let rendered = render_lean_expr_with_ctx(inner, prop_mode, ctx);
+            // `DEF-206`: Preserve Lean sort across casts (`Bool <-> Int` and wrapping masks);
+            // `Bytes`/`BytesSlice` indexing already lifts `UInt8 -> Int` at `ExprKind::Index`.
+            let dst_short = short_named_type(ty);
+            let dst_is_int = dst_short
+                .as_deref()
+                .is_some_and(is_int_scalar_name);
+            let dst_is_bool = dst_short.as_deref() == Some("Bool");
+            let src_ty = resolve_expr_type_name_with_ctx(inner, ctx);
+            let src_is_bool = src_ty.as_deref() == Some("Bool");
+            let src_is_int = src_ty.as_deref().is_some_and(is_int_scalar_name);
+            let rendered = if dst_is_int && src_is_bool {
+                let b_lean = render_lean_expr_with_ctx(inner, false, ctx);
+                format!("(if {} then (1 : Int) else 0)", b_lean)
+            } else if dst_is_bool && src_is_int {
+                let i_lean = render_lean_expr_with_ctx(inner, false, ctx);
+                if prop_mode {
+                    format!("({} ≠ 0)", i_lean)
+                } else {
+                    format!("(decide ({} ≠ 0))", i_lean)
+                }
+            } else {
+                render_lean_expr_with_ctx(inner, prop_mode, ctx)
+            };
             if *mode == CastMode::Wrapping {
                 if let TypeExpr::Named { name, args, .. } = ty
                     && args.is_empty()
@@ -1964,5 +1994,7 @@ pub use worker::{
 mod tests;
 #[cfg(test)]
 mod tests_def183;
+#[cfg(test)]
+mod tests_def205_def206;
 #[cfg(test)]
 mod tests_phase3a2;

@@ -422,7 +422,12 @@ pub(super) fn try_emit_single_inout_projection(
             &mut used_pure_callees,
         )?;
     }
-    let post_local_types = build_fn_post_local_types(f, record_field_types, emitted_repr_tag_fns);
+    let post_local_types = build_fn_post_local_types(
+        f,
+        record_field_types,
+        emitted_repr_tag_fns,
+        Some(render_ctx.fn_ret_types),
+    );
     let post_dctx = CallDepCtx {
         local_types: &post_local_types,
         ..*dctx
@@ -699,7 +704,12 @@ pub(super) fn try_emit_single_inout_projection(
 
     // 3. Postcondition obligations (`ensures_0`, `ensures_1`, ...).
     let out_var = fresh_out_ident(&sanitize_lean_ident_raw(&inout_param.name), &param_names);
-    let mut post_local_types = build_fn_post_local_types(f, record_field_types, emitted_repr_tag_fns);
+    let mut post_local_types = build_fn_post_local_types(
+        f,
+        record_field_types,
+        emitted_repr_tag_fns,
+        Some(render_ctx.fn_ret_types),
+    );
     if let Some(st_short) = short_named_type(&inout_param.ty) {
         post_local_types.insert(out_var.clone(), st_short);
     } else if let InoutStateKind::Record { short_name, .. } = &state_kind {
@@ -828,6 +838,7 @@ pub fn check_single_inout_lean_eligibility(
     let repr_from_tag_fns = super::pkg_export::build_repr_from_tag_fn_map(program, &fn_keys);
     let lifted_method_fns = super::pkg_export::build_lifted_method_fn_map(program, &fn_keys);
     let record_field_types = super::pkg_export::build_record_field_type_map(program);
+    let fn_ret_types = super::pkg_export::build_fn_ret_type_map(program);
     let enum_variant_sets = super::pkg_export::build_enum_variant_sets(program);
     let inferred_pure = crate::purity::infer_private_pure_fns(program);
     let can_emit_def: Vec<bool> = fn_entries
@@ -839,7 +850,12 @@ pub fn check_single_inout_lean_eligibility(
         })
         .collect();
     let f = &target.decl;
-    let fn_local_types = build_fn_local_types(f, &record_field_types, &repr_tag_fns);
+    let fn_local_types = build_fn_local_types(
+        f,
+        &record_field_types,
+        &repr_tag_fns,
+        Some(&fn_ret_types),
+    );
     let ret_enum_hint = super::pkg_export::extract_ret_enum_hint(f.ret_ty.as_ref(), &enum_variant_sets);
     let render_ctx = LeanRenderCtx {
         overloaded: &overloaded_names,
@@ -847,6 +863,7 @@ pub fn check_single_inout_lean_eligibility(
         layout: Some(&layout),
         local_types: &fn_local_types,
         record_field_types: &record_field_types,
+        fn_ret_types: &fn_ret_types,
         repr_tag_fns: &repr_tag_fns,
         repr_from_tag_fns: &repr_from_tag_fns,
         lifted_method_fns: &lifted_method_fns,

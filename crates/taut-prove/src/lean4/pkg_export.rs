@@ -642,6 +642,11 @@ pub(super) fn resolve_lean_alias_head(name: &str, layout: Option<&LayoutEngine>)
     cur
 }
 
+pub(super) fn is_lean_bytes_type(name: &str, layout: Option<&LayoutEngine>) -> bool {
+    let head = resolve_lean_alias_head(name, layout);
+    matches!(head.as_str(), "Bytes" | "BytesSlice")
+}
+
 pub(super) fn is_lean_seq_type(name: &str, layout: Option<&LayoutEngine>) -> bool {
     let head = resolve_lean_alias_head(name, layout);
     matches!(head.as_str(), "List" | "GhostSeq" | "Bytes" | "BytesSlice")
@@ -717,13 +722,21 @@ pub(super) fn render_lean_method_call(
         "push"
             if rargs.len() == 1 && target_ty.is_none_or(|t| is_lean_seq_type(t, ctx.layout)) =>
         {
-            format!("({} ++ [{}])", recv, rargs[0])
+            if target_ty.is_some_and(|t| is_lean_bytes_type(t, ctx.layout)) {
+                format!("({} ++ [UInt8.ofNat ({}).toNat])", recv, rargs[0])
+            } else {
+                format!("({} ++ [{}])", recv, rargs[0])
+            }
         }
         "get"
             if rargs.len() == 1
                 && target_ty.is_none_or(|t| is_lean_map_or_seq_type(t, ctx.layout)) =>
         {
-            format!("(tautGet {} {})", recv, rargs[0])
+            if target_ty.is_some_and(|t| is_lean_bytes_type(t, ctx.layout)) {
+                format!("(Int.ofNat (tautGet {} {}).toNat)", recv, rargs[0])
+            } else {
+                format!("(tautGet {} {})", recv, rargs[0])
+            }
         }
         "insert"
             if rargs.len() == 1
@@ -838,45 +851,155 @@ pub(super) fn build_record_field_type_map(
     map
 }
 
+pub(super) fn build_fn_ret_type_map(program: &Program) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => {
+                if let Some(rt) = &f.ret_ty
+                    && let Some(rname) = short_named_type(rt)
+                {
+                    map.insert(f.name.clone(), rname.clone());
+                    let short = f.name.rsplit('.').next().unwrap_or(f.name.as_str());
+                    map.entry(short.to_string()).or_insert(rname);
+                }
+            }
+            Item::Impl(imp) => {
+                if let Some(short_ty) = short_named_type(&imp.target_ty) {
+                    for m in &imp.methods {
+                        if let Some(rt) = &m.ret_ty
+                            && let Some(rname) = short_named_type(rt)
+                        {
+                            map.insert(format!("{}::{}", short_ty, m.name), rname);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    map
+}
+
+pub(super) fn is_int_scalar_name(name: &str) -> bool {
+    let short = strip_pkg_mangle_prefix(name.rsplit('.').next().unwrap_or(name));
+    matches!(
+        short,
+        "Int"
+            | "Int64"
+            | "Int32"
+            | "Int16"
+            | "Int8"
+            | "UInt64"
+            | "UInt32"
+            | "UInt16"
+            | "UInt8"
+            | "Byte"
+            | "USize"
+            | "ISize"
+    )
+}
+
 pub(super) fn resolve_expr_type_name(
     expr: &Expr,
     local_types: &BTreeMap<String, String>,
     record_field_types: &BTreeMap<(String, String), String>,
     repr_tag_fns: &BTreeMap<String, String>,
 ) -> Option<String> {
+    resolve_expr_type_name_inner(expr, local_types, record_field_types, repr_tag_fns, None)
+}
+
+pub(super) fn resolve_expr_type_name_with_ctx(
+    expr: &Expr,
+    ctx: &super::LeanRenderCtx<'_>,
+) -> Option<String> {
+    resolve_expr_type_name_inner(
+        expr,
+        ctx.local_types,
+        ctx.record_field_types,
+        ctx.repr_tag_fns,
+        Some(ctx.fn_ret_types),
+    )
+}
+
+fn resolve_expr_type_name_inner(
+    expr: &Expr,
+    local_types: &BTreeMap<String, String>,
+    record_field_types: &BTreeMap<(String, String), String>,
+    repr_tag_fns: &BTreeMap<String, String>,
+    fn_ret_types: Option<&BTreeMap<String, String>>,
+) -> Option<String> {
     match &expr.kind {
         ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
             if let Some(t) = short_named_type(ty)
-                && super::is_unsigned_scalar_name(&t)
+                && (is_int_scalar_name(&t) || t == "Bool")
             {
                 return Some(t);
             }
-            resolve_expr_type_name(inner, local_types, record_field_types, repr_tag_fns)
+            resolve_expr_type_name_inner(
+                inner,
+                local_types,
+                record_field_types,
+                repr_tag_fns,
+                fn_ret_types,
+            )
         }
-        ExprKind::GenericInst { expr: inner, .. } => {
-            resolve_expr_type_name(inner, local_types, record_field_types, repr_tag_fns)
-        }
+        ExprKind::GenericInst { expr: inner, .. } => resolve_expr_type_name_inner(
+            inner,
+            local_types,
+            record_field_types,
+            repr_tag_fns,
+            fn_ret_types,
+        ),
         ExprKind::Ident(name) => local_types.get(name).cloned(),
+        ExprKind::Int(_) => Some("Int".to_string()),
+        ExprKind::Bool(_) | ExprKind::MatchPred { .. } => Some("Bool".to_string()),
         ExprKind::List(_) => Some("List".to_string()),
         ExprKind::Str(_) => Some("Text".to_string()),
         ExprKind::ByteStr(_) => Some("Bytes".to_string()),
         ExprKind::RecordLit { name, .. } | ExprKind::RecordUpdate { name, .. } => {
             Some(name.rsplit('.').next().unwrap_or(name).to_string())
         }
+        ExprKind::Index { target, .. } => {
+            if let ExprKind::Ident(v) = &target.kind
+                && let Some(et) = local_types.get(&format!("__elem__{}", v))
+            {
+                return Some(et.clone());
+            }
+            if resolve_expr_type_name_inner(
+                target,
+                local_types,
+                record_field_types,
+                repr_tag_fns,
+                fn_ret_types,
+            )
+            .is_some_and(|t| matches!(t.as_str(), "Bytes" | "BytesSlice"))
+            {
+                return Some("UInt8".to_string());
+            }
+            None
+        }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
                 if args.is_empty() && (field == "raw" || field == "tag") {
-                    return resolve_expr_type_name(
+                    return resolve_expr_type_name_inner(
                         target,
                         local_types,
                         record_field_types,
                         repr_tag_fns,
+                        fn_ret_types,
                     );
                 }
                 if args.len() <= 1
                     && matches!(
                         field.as_str(),
-                        "from_raw" | "from" | "new" | "with_capacity" | "empty" | "zeroed"
+                        "from_raw"
+                            | "from"
+                            | "new"
+                            | "with_capacity"
+                            | "empty"
+                            | "zeroed"
+                            | "from_text"
                     )
                 {
                     let inner_target = match &target.kind {
@@ -889,13 +1012,60 @@ pub(super) fn resolve_expr_type_name(
                         _ => {}
                     }
                 }
-                if matches!(field.as_str(), "push" | "insert" | "union") {
-                    return resolve_expr_type_name(
+                if matches!(
+                    field.as_str(),
+                    "push"
+                        | "insert"
+                        | "union"
+                        | "write_u16_le"
+                        | "write_u32_le"
+                        | "write_u64_le"
+                        | "slice"
+                ) {
+                    return resolve_expr_type_name_inner(
                         target,
                         local_types,
                         record_field_types,
                         repr_tag_fns,
+                        fn_ret_types,
                     );
+                }
+                if let Some(rets) = fn_ret_types
+                    && let Some(recv_ty) = resolve_expr_type_name_inner(
+                        target,
+                        local_types,
+                        record_field_types,
+                        repr_tag_fns,
+                        fn_ret_types,
+                    )
+                    && let Some(rt) = rets.get(&format!("{}::{}", recv_ty, field))
+                {
+                    return Some(rt.clone());
+                }
+            }
+            if let ExprKind::Ident(cname) = &callee.kind {
+                if matches!(
+                    cname.as_str(),
+                    "bytes_new"
+                        | "bytes_filled"
+                        | "bytes_write_u16_le"
+                        | "bytes_write_u32_le"
+                        | "bytes_write_u64_le"
+                        | "bytes_set"
+                        | "bytes_push"
+                        | "bytes_append"
+                        | "bytes_append_range"
+                        | "bytes_push_text"
+                        | "bytes_clear"
+                        | "text_to_bytes"
+                ) {
+                    return Some("Bytes".to_string());
+                }
+                if let Some(rets) = fn_ret_types {
+                    let short = cname.rsplit('.').next().unwrap_or(cname.as_str());
+                    if let Some(rt) = rets.get(cname).or_else(|| rets.get(short)) {
+                        return Some(rt.clone());
+                    }
                 }
             }
             None
@@ -911,15 +1081,57 @@ pub(super) fn resolve_expr_type_name(
             {
                 return Some(sub_ty.clone());
             }
-            let recv_ty =
-                resolve_expr_type_name(target, local_types, record_field_types, repr_tag_fns)?;
+            let recv_ty = resolve_expr_type_name_inner(
+                target,
+                local_types,
+                record_field_types,
+                repr_tag_fns,
+                fn_ret_types,
+            )?;
             record_field_types
                 .get(&(recv_ty, field.clone()))
                 .cloned()
         }
-        ExprKind::Unary { expr: inner, .. } => {
-            resolve_expr_type_name(inner, local_types, record_field_types, repr_tag_fns)
+        ExprKind::Unary { op, expr: inner } => {
+            if matches!(op, UnOp::Not) {
+                return Some("Bool".to_string());
+            }
+            resolve_expr_type_name_inner(
+                inner,
+                local_types,
+                record_field_types,
+                repr_tag_fns,
+                fn_ret_types,
+            )
         }
+        ExprKind::Binary { op, left, right }
+            if matches!(
+                op,
+                BinOp::Eq
+                    | BinOp::Ne
+                    | BinOp::Lt
+                    | BinOp::Le
+                    | BinOp::Gt
+                    | BinOp::Ge
+                    | BinOp::And
+                    | BinOp::Or
+                    | BinOp::Implies
+            ) =>
+        {
+            let _ = (left, right);
+            Some("Bool".to_string())
+        }
+        ExprKind::Binary {
+            op: BinOp::Concat,
+            left,
+            ..
+        } => resolve_expr_type_name_inner(
+            left,
+            local_types,
+            record_field_types,
+            repr_tag_fns,
+            fn_ret_types,
+        ),
         ExprKind::Binary { op, left, right }
             if matches!(
                 op,
@@ -935,8 +1147,20 @@ pub(super) fn resolve_expr_type_name(
                     | BinOp::Shr
             ) =>
         {
-            let lt = resolve_expr_type_name(left, local_types, record_field_types, repr_tag_fns);
-            let rt = resolve_expr_type_name(right, local_types, record_field_types, repr_tag_fns);
+            let lt = resolve_expr_type_name_inner(
+                left,
+                local_types,
+                record_field_types,
+                repr_tag_fns,
+                fn_ret_types,
+            );
+            let rt = resolve_expr_type_name_inner(
+                right,
+                local_types,
+                record_field_types,
+                repr_tag_fns,
+                fn_ret_types,
+            );
             match (lt, rt) {
                 (Some(l), Some(r)) => {
                     if super::is_unsigned_scalar_name(&l) || l != "Int" {
@@ -950,10 +1174,17 @@ pub(super) fn resolve_expr_type_name(
                 (None, None) => None,
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => b
-            .tail
-            .as_deref()
-            .and_then(|t| resolve_expr_type_name(t, local_types, record_field_types, repr_tag_fns)),
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+            b.tail.as_deref().and_then(|t| {
+                resolve_expr_type_name_inner(
+                    t,
+                    local_types,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                )
+            })
+        }
         ExprKind::If {
             then_block,
             else_branch,
@@ -961,12 +1192,35 @@ pub(super) fn resolve_expr_type_name(
         } => then_block
             .tail
             .as_deref()
-            .and_then(|t| resolve_expr_type_name(t, local_types, record_field_types, repr_tag_fns))
+            .and_then(|t| {
+                resolve_expr_type_name_inner(
+                    t,
+                    local_types,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                )
+            })
             .or_else(|| {
                 else_branch.as_deref().and_then(|e| {
-                    resolve_expr_type_name(e, local_types, record_field_types, repr_tag_fns)
+                    resolve_expr_type_name_inner(
+                        e,
+                        local_types,
+                        record_field_types,
+                        repr_tag_fns,
+                        fn_ret_types,
+                    )
                 })
             }),
+        ExprKind::Match { arms, .. } => arms.iter().find_map(|a| {
+            resolve_expr_type_name_inner(
+                &a.body,
+                local_types,
+                record_field_types,
+                repr_tag_fns,
+                fn_ret_types,
+            )
+        }),
         _ => None,
     }
 }
@@ -976,6 +1230,7 @@ fn collect_block_local_types(
     locals: &mut BTreeMap<String, String>,
     record_field_types: &BTreeMap<(String, String), String>,
     repr_tag_fns: &BTreeMap<String, String>,
+    fn_ret_types: Option<&BTreeMap<String, String>>,
 ) {
     for st in &blk.stmts {
         match st {
@@ -983,7 +1238,13 @@ fn collect_block_local_types(
                 name, ty, value, ..
             } => {
                 let resolved = ty.as_ref().and_then(short_named_type).or_else(|| {
-                    resolve_expr_type_name(value, locals, record_field_types, repr_tag_fns)
+                    resolve_expr_type_name_inner(
+                        value,
+                        locals,
+                        record_field_types,
+                        repr_tag_fns,
+                        fn_ret_types,
+                    )
                 });
                 if let Some(t) = resolved {
                     locals.insert(name.clone(), t);
@@ -992,13 +1253,25 @@ fn collect_block_local_types(
                 if let Some(t_expr) = ty.as_ref() {
                     insert_container_elem_type(locals, name, t_expr, true);
                 }
-                collect_expr_local_types(value, locals, record_field_types, repr_tag_fns);
+                collect_expr_local_types(
+                    value,
+                    locals,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                );
             }
             Stmt::LetRecord {
                 ty, fields, value, ..
             } => {
                 let rec_ty = short_named_type(ty).or_else(|| {
-                    resolve_expr_type_name(value, locals, record_field_types, repr_tag_fns)
+                    resolve_expr_type_name_inner(
+                        value,
+                        locals,
+                        record_field_types,
+                        repr_tag_fns,
+                        fn_ret_types,
+                    )
                 });
                 if let Some(rn) = rec_ty {
                     for (fname, bname, _) in fields {
@@ -1009,24 +1282,60 @@ fn collect_block_local_types(
                         }
                     }
                 }
-                collect_expr_local_types(value, locals, record_field_types, repr_tag_fns);
+                collect_expr_local_types(
+                    value,
+                    locals,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                );
             }
             Stmt::While { cond, body, .. } => {
-                collect_expr_local_types(cond, locals, record_field_types, repr_tag_fns);
-                collect_block_local_types(body, locals, record_field_types, repr_tag_fns);
+                collect_expr_local_types(
+                    cond,
+                    locals,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                );
+                collect_block_local_types(
+                    body,
+                    locals,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                );
             }
             Stmt::For { iter, body, .. } => {
-                collect_expr_local_types(iter, locals, record_field_types, repr_tag_fns);
-                collect_block_local_types(body, locals, record_field_types, repr_tag_fns);
+                collect_expr_local_types(
+                    iter,
+                    locals,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                );
+                collect_block_local_types(
+                    body,
+                    locals,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                );
             }
             Stmt::Expr { expr, .. } | Stmt::Return { value: Some(expr), .. } => {
-                collect_expr_local_types(expr, locals, record_field_types, repr_tag_fns);
+                collect_expr_local_types(
+                    expr,
+                    locals,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                );
             }
             _ => {}
         }
     }
     if let Some(t) = &blk.tail {
-        collect_expr_local_types(t, locals, record_field_types, repr_tag_fns);
+        collect_expr_local_types(t, locals, record_field_types, repr_tag_fns, fn_ret_types);
     }
 }
 
@@ -1035,24 +1344,43 @@ fn collect_expr_local_types(
     locals: &mut BTreeMap<String, String>,
     record_field_types: &BTreeMap<(String, String), String>,
     repr_tag_fns: &BTreeMap<String, String>,
+    fn_ret_types: Option<&BTreeMap<String, String>>,
 ) {
     match &expr.kind {
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) | ExprKind::Wrapping(b) => {
-            collect_block_local_types(b, locals, record_field_types, repr_tag_fns);
+            collect_block_local_types(b, locals, record_field_types, repr_tag_fns, fn_ret_types);
         }
         ExprKind::If {
             then_block,
             else_branch,
             ..
         } => {
-            collect_block_local_types(then_block, locals, record_field_types, repr_tag_fns);
+            collect_block_local_types(
+                then_block,
+                locals,
+                record_field_types,
+                repr_tag_fns,
+                fn_ret_types,
+            );
             if let Some(eb) = else_branch {
-                collect_expr_local_types(eb, locals, record_field_types, repr_tag_fns);
+                collect_expr_local_types(
+                    eb,
+                    locals,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                );
             }
         }
         ExprKind::Match { arms, .. } => {
             for arm in arms {
-                collect_expr_local_types(&arm.body, locals, record_field_types, repr_tag_fns);
+                collect_expr_local_types(
+                    &arm.body,
+                    locals,
+                    record_field_types,
+                    repr_tag_fns,
+                    fn_ret_types,
+                );
             }
         }
         _ => {}
@@ -1225,15 +1553,13 @@ pub(super) fn expr_is_unsigned_int(expr: &Expr, ctx: &super::LeanRenderCtx<'_>) 
                     .is_some_and(|e| expr_is_unsigned_int(e, ctx))
         }
         ExprKind::Index { target, .. } => {
-            if let ExprKind::Ident(v) = &target.kind {
-                if let Some(et) = ctx.local_types.get(&format!("__elem__{}", v)) {
-                    return is_unsigned_type_name(et, ctx.layout);
-                }
-                if ctx.local_types.get(v).is_some_and(|t| t == "Bytes") {
-                    return true;
-                }
+            if let ExprKind::Ident(v) = &target.kind
+                && let Some(et) = ctx.local_types.get(&format!("__elem__{}", v))
+            {
+                return is_unsigned_type_name(et, ctx.layout);
             }
-            false
+            resolve_expr_type_name_with_ctx(target, ctx)
+                .is_some_and(|t| is_lean_bytes_type(&t, ctx.layout))
         }
         ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_is_unsigned_int(&a.body, ctx)),
         _ => false,
@@ -1437,6 +1763,7 @@ pub(super) fn build_fn_local_types(
     f: &FnDecl,
     record_field_types: &BTreeMap<(String, String), String>,
     repr_tag_fns: &BTreeMap<String, String>,
+    fn_ret_types: Option<&BTreeMap<String, String>>,
 ) -> BTreeMap<String, String> {
     let mut locals = BTreeMap::new();
     for p in &f.params {
@@ -1445,7 +1772,13 @@ pub(super) fn build_fn_local_types(
         }
         insert_container_elem_type(&mut locals, &p.name, &p.ty, true);
     }
-    collect_block_local_types(&f.body, &mut locals, record_field_types, repr_tag_fns);
+    collect_block_local_types(
+        &f.body,
+        &mut locals,
+        record_field_types,
+        repr_tag_fns,
+        fn_ret_types,
+    );
     if !locals.contains_key("result")
         && let Some(rt) = &f.ret_ty
     {
@@ -1464,8 +1797,9 @@ pub(super) fn build_fn_post_local_types(
     f: &FnDecl,
     record_field_types: &BTreeMap<(String, String), String>,
     repr_tag_fns: &BTreeMap<String, String>,
+    fn_ret_types: Option<&BTreeMap<String, String>>,
 ) -> BTreeMap<String, String> {
-    let mut locals = build_fn_local_types(f, record_field_types, repr_tag_fns);
+    let mut locals = build_fn_local_types(f, record_field_types, repr_tag_fns, fn_ret_types);
     locals.remove("__elem__result");
     if let Some(rt) = &f.ret_ty {
         if let Some(t) = short_named_type(rt) {

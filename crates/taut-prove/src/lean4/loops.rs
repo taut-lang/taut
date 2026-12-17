@@ -425,8 +425,12 @@ pub(super) fn try_emit_loop_invariant_theorems(
         render_lean_expr_with_ctx(cond, true, render_ctx)
     ));
 
-    let pres_post_locals =
-        super::build_fn_post_local_types(f, render_ctx.record_field_types, render_ctx.repr_tag_fns);
+    let pres_post_locals = super::build_fn_post_local_types(
+        f,
+        render_ctx.record_field_types,
+        render_ctx.repr_tag_fns,
+        Some(render_ctx.fn_ret_types),
+    );
     let pres_post_ctx = LeanRenderCtx {
         local_types: &pres_post_locals,
         ..*render_ctx
@@ -556,8 +560,12 @@ pub(super) fn try_emit_loop_invariant_theorems(
         let mut exit_reads: Vec<(String, Expr)> = Vec::new();
         collect_array_reads(&ret_tail, &mut exit_reads);
 
-        let post_locals =
-            super::build_fn_post_local_types(f, render_ctx.record_field_types, render_ctx.repr_tag_fns);
+        let post_locals = super::build_fn_post_local_types(
+            f,
+            render_ctx.record_field_types,
+            render_ctx.repr_tag_fns,
+            Some(render_ctx.fn_ret_types),
+        );
         let post_render_ctx = LeanRenderCtx {
             local_types: &post_locals,
             ..*render_ctx
