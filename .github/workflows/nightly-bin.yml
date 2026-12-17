@@ -31,7 +31,9 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build-nightly:
+  # Stage 1: Fast Linux & Windows builds (~5m) published immediately so downstream repos
+  # never suffer a 30m source-rebuild blackout waiting on scarce macOS runner queues.
+  build-nightly-fast:
     name: Build Nightly (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
@@ -39,9 +41,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - target: aarch64-apple-darwin
-            os: macos-latest
-            ext: tar.gz
           - target: x86_64-unknown-linux-gnu
             os: ubuntu-latest
             ext: tar.gz
@@ -74,12 +73,6 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends z3 libsqlite3-dev libssl-dev libcurl4-openssl-dev pkg-config
-
-      - name: Install macOS Z3 for std_meta prewarm
-        if: runner.os == 'macOS'
-        shell: bash
-        run: |
-          brew list --formula z3 >/dev/null 2>&1 || brew install z3
 
       - name: Build release taut binary
         shell: bash
@@ -200,17 +193,14 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-  publish-nightly:
-    name: Publish Rolling Nightly Release
-    needs: [build-nightly]
-    # Publish all succeeded target archives even if a single scarce runner (e.g. macOS)
-    # is cancelled at queue time; SHA256SUMS.txt & nightly-manifest.json only list
-    # archives actually built at GITHUB_SHA, so missing targets fall back fail-closed.
-    if: ${{ always() && !cancelled() && needs.build-nightly.result != 'skipped' }}
+  publish-nightly-fast:
+    name: Publish Rolling Nightly (Linux & Windows Fast-Path)
+    needs: [build-nightly-fast]
+    if: ${{ always() && !cancelled() && needs.build-nightly-fast.result != 'skipped' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - name: Download all platform archives
+      - name: Download fast platform archives
         uses: actions/download-artifact@v4
         with:
           pattern: nightly-*
@@ -261,7 +251,184 @@ jobs:
           print(pathlib.Path("nightly-manifest.json").read_text(encoding="utf-8"))
           PY
 
-      - name: Atomically update rolling nightly prerelease
+      - name: Atomically update rolling nightly prerelease (fast targets)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA:0:12}"
+          NOTES="Rolling prebuilt \`taut\` CLI binaries from \`main\` commit \`${GITHUB_SHA}\`."
+          if gh release view nightly >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" -f sha="${GITHUB_SHA}" -F force=true >/dev/null 2>&1 || true
+            gh release edit nightly \
+              --target "${GITHUB_SHA}" \
+              --title "Taut Nightly (${SHORT_SHA})" \
+              --notes "${NOTES}" \
+              --prerelease
+          else
+            gh release create nightly \
+              --target "${GITHUB_SHA}" \
+              --title "Taut Nightly (${SHORT_SHA})" \
+              --notes "${NOTES}" \
+              --prerelease
+          fi
+          gh release upload nightly dist/* --clobber
+
+  # Stage 2: Scarce macOS ARM64 runner builds in parallel and merges its tarball into the
+  # same rolling nightly manifest as soon as it finishes without delaying Linux/Windows.
+  build-nightly-macos:
+    name: Build Nightly (aarch64-apple-darwin)
+    runs-on: macos-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: nightly-bin-aarch64-apple-darwin
+
+      - name: Install macOS Z3 for std_meta prewarm
+        shell: bash
+        run: |
+          brew list --formula z3 >/dev/null 2>&1 || brew install z3
+
+      - name: Build release taut binary
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p taut-cli --bin taut
+
+      - name: Package & smoke-test nightly archive (macOS ARM64)
+        shell: bash
+        run: |
+          set -euo pipefail
+          TARGET="aarch64-apple-darwin"
+          PKG_DIR="taut-nightly-${TARGET}"
+          mkdir -p dist "${PKG_DIR}/bin" "${PKG_DIR}/share/taut/packages"
+          cp target/release/taut "${PKG_DIR}/bin/taut"
+          chmod +x "${PKG_DIR}/bin/taut"
+          cp -R std "${PKG_DIR}/share/taut/std"
+          if [ -d api ]; then
+            cp -R api "${PKG_DIR}/share/taut/api"
+          fi
+          for tool_pkg in taut-kernel taut-pkg taut-polyglot taut-evolve taut-wasm taut-gpu; do
+            if [ -d "packages/${tool_pkg}" ]; then
+              cp -R "packages/${tool_pkg}" "${PKG_DIR}/share/taut/packages/${tool_pkg}"
+            fi
+          done
+          if [ -d packages/taut-compiler/syntax ]; then
+            mkdir -p "${PKG_DIR}/share/taut/packages/taut-compiler"
+            cp -R packages/taut-compiler/syntax "${PKG_DIR}/share/taut/packages/taut-compiler/syntax"
+            if [ -f packages/taut-compiler/taut.toml ]; then
+              cp packages/taut-compiler/taut.toml "${PKG_DIR}/share/taut/packages/taut-compiler/taut.toml"
+            fi
+          fi
+          test -f "${PKG_DIR}/share/taut/packages/taut-kernel/main.taut"
+          printf '%s\n' "${GITHUB_SHA}" > "${PKG_DIR}/COMMIT_SHA"
+
+          if command -v z3 >/dev/null 2>&1; then
+            TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check --prewarm-std-cache "${PKG_DIR}/share/taut/std_meta"
+          fi
+
+          TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" --version
+          TAUT_STD_DIR="${PWD}/${PKG_DIR}/share/taut/std" "${PKG_DIR}/bin/taut" check examples/refinements/percent.taut
+          if command -v clang >/dev/null 2>&1 || command -v cc >/dev/null 2>&1; then
+            SMOKE_DIR="$(mktemp -d)"
+            cp -R "${PKG_DIR}" "${SMOKE_DIR}/prefix"
+            mkdir -p "${SMOKE_DIR}/proj"
+            cat > "${SMOKE_DIR}/proj/smoke.taut" <<'EOF'
+          pub pure fn inc(x Int) Int
+              requires x >= 0 && x < 100
+              ensures result == x + 1
+          {
+              x + 1
+          }
+          EOF
+            (
+              cd "${SMOKE_DIR}/proj"
+              env -u TAUT_PACKAGES_DIR TAUT_STD_DIR="${SMOKE_DIR}/prefix/share/taut/std" \
+                "${SMOKE_DIR}/prefix/bin/taut" check --trust-report smoke.taut
+            )
+            rm -rf "${SMOKE_DIR}"
+          fi
+
+          tar -czf "dist/${PKG_DIR}.tar.gz" "${PKG_DIR}"
+          ls -lh "dist/${PKG_DIR}.tar.gz"
+
+      - name: Upload macOS nightly archive artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-aarch64-apple-darwin
+          path: dist/taut-nightly-aarch64-apple-darwin.tar.gz
+          retention-days: 1
+          if-no-files-found: error
+
+  publish-nightly-macos:
+    name: Publish Rolling Nightly (+ macOS ARM64)
+    needs: [publish-nightly-fast, build-nightly-macos]
+    if: ${{ always() && !cancelled() && needs.build-nightly-macos.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Download all platform archives from this run
+        uses: actions/download-artifact@v4
+        with:
+          pattern: nightly-*
+          path: dist
+          merge-multiple: true
+
+      - name: Regenerate SHA256SUMS.txt & nightly-manifest.json (all succeeded targets)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          shopt -s nullglob
+          archives=(taut-nightly-*.tar.gz taut-nightly-*.zip)
+          test "${#archives[@]}" -gt 0
+          LC_ALL=C sha256sum "${archives[@]}" | sort -k2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          python3 - <<'PY'
+          import datetime, hashlib, json, os, pathlib
+
+          sha = os.environ["GITHUB_SHA"]
+          built_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+          targets = {}
+          for p in sorted(pathlib.Path(".").glob("taut-nightly-*")):
+              name = p.name
+              if name.endswith(".tar.gz"):
+                  triple = name[len("taut-nightly-"):-len(".tar.gz")]
+              elif name.endswith(".zip"):
+                  triple = name[len("taut-nightly-"):-len(".zip")]
+              else:
+                  continue
+              digest = hashlib.sha256(p.read_bytes()).hexdigest()
+              targets[triple] = {
+                  "file": name,
+                  "sha256": digest,
+                  "size": p.stat().st_size,
+              }
+          manifest = {
+              "release_tag": "nightly",
+              "sha": sha,
+              "built_at": built_at,
+              "targets": targets,
+          }
+          pathlib.Path("nightly-manifest.json").write_text(
+              json.dumps(manifest, indent=2, sort_keys=True) + "\n",
+              encoding="utf-8",
+          )
+          print(pathlib.Path("nightly-manifest.json").read_text(encoding="utf-8"))
+          PY
+
+      - name: Atomically update rolling nightly prerelease (with macOS ARM64)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
