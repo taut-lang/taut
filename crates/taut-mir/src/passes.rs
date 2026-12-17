@@ -854,6 +854,125 @@ pub fn compute_reachable_mir_fns(
     }
 }
 
+/// Returns `true` iff `callee` is a pure read-only / scalar leaf builtin guaranteed NEVER to
+/// trigger a Perceus Copy-on-Write clone or invoke user code.
+fn is_pure_no_cow_leaf_builtin(callee: &str) -> bool {
+    if crate::rc_analysis::is_consuming_first_arg_call(
+        callee,
+        crate::rc_analysis::CallRcAbi::LLVM_AOT,
+    ) || callee.starts_with("buf_")
+        || callee.starts_with("rc_stat")
+    {
+        return false;
+    }
+    if let Some(decl) = taut_syntax::builtins::lookup_builtin_decl(callee) {
+        return decl.is_pure && !decl.allocates;
+    }
+    matches!(
+        callee,
+        "wrapping_add"
+            | "wrapping_sub"
+            | "wrapping_mul"
+            | "wrapping_neg"
+            | "saturating_add"
+            | "saturating_sub"
+            | "saturating_mul"
+            | "rotl"
+            | "rotr"
+            | "__ptr_add"
+            | "text_len"
+            | "text_byte_at"
+            | "str_len"
+            | "str_eq"
+            | "str_cmp"
+            | "text_eq"
+            | "text_cmp"
+            | "list_len"
+            | "span_len"
+            | "span_get"
+    )
+}
+
+/// Fail-closed static check: returns `true` if `f`'s body (or `inout` entry uniqueness guards)
+/// can possibly trigger a runtime Copy-on-Write clone (`taut_cow_record_abi`), either directly
+/// via container/record mutation (`StoreIndex`, `FieldStore`, FBIP reuse) or transitively via
+/// any call that is not a proven pure read-only leaf builtin.
+///
+/// Exhaustively matches every `MirInst` variant (zero wildcards) so any future instruction
+/// must be explicitly audited for CoW safety.
+pub fn mir_fn_body_may_cow(f: &MirFunction) -> bool {
+    if !f.inout_params.is_empty() {
+        return true;
+    }
+    for bb in &f.blocks {
+        for inst in &bb.insts {
+            let may_cow = match inst {
+                MirInst::ConstInt { .. }
+                | MirInst::ConstFloat { .. }
+                | MirInst::ConstBool { .. }
+                | MirInst::ConstText { .. }
+                | MirInst::ConstCStr { .. }
+                | MirInst::ConstUnit { .. }
+                | MirInst::LoadLocal { .. }
+                | MirInst::StoreLocal { .. }
+                | MirInst::UnaryOp { .. }
+                | MirInst::CastInt { .. }
+                | MirInst::LoadIndex { .. }
+                | MirInst::FieldLoad { .. }
+                | MirInst::EnumTagEq { .. }
+                | MirInst::EnumFieldLoad { .. }
+                | MirInst::TupleLoad { .. }
+                | MirInst::AllocEnum { .. }
+                | MirInst::AllocTuple { .. }
+                | MirInst::AllocList { .. }
+                | MirInst::RcMove { .. }
+                | MirInst::DropLocal { .. }
+                | MirInst::AddrOfLocal { .. }
+                | MirInst::MemLoad { .. }
+                | MirInst::MemStore { .. }
+                | MirInst::Trap { .. } => false,
+                MirInst::BinOp { op, .. } => op == "Concat",
+                MirInst::AllocRecord { reuse_from, .. } => reuse_from.is_some(),
+                MirInst::StoreIndex { .. }
+                | MirInst::FieldStore { .. }
+                | MirInst::Unsupported { .. } => true,
+                MirInst::Call { callee, .. } => !is_pure_no_cow_leaf_builtin(callee),
+                MirInst::MethodCall {
+                    method,
+                    inout_slot,
+                    inout_field,
+                    ..
+                } => {
+                    inout_slot.is_some()
+                        || inout_field.is_some()
+                        || !matches!(
+                            method.as_str(),
+                            "wrapping_add"
+                                | "wrapping_sub"
+                                | "wrapping_mul"
+                                | "saturating_add"
+                                | "saturating_sub"
+                                | "saturating_mul"
+                                | "rotl"
+                                | "rotr"
+                        )
+                }
+            };
+            if may_cow {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` iff `@mem.no_cow` function `f` requires emitting runtime TLS guard calls
+/// (`taut_no_cow_enter` / `taut_no_cow_exit`). Pure read-only leaf functions (e.g. `Bytes.get`,
+/// `Bytes.len`, `BitVec.get`) statically elide the TLS enter/exit pair with zero soundness loss.
+pub fn mir_fn_needs_runtime_no_cow_guard(f: &MirFunction) -> bool {
+    f.is_no_cow && mir_fn_body_may_cow(f)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -982,6 +1101,7 @@ pub fn let_early_ret() Int {
             val_origins: BTreeMap::new(),
             proved_no_overflow_vals: BTreeSet::new(),
             text_cmp_vals: BTreeSet::new(),
+            unit_enum_eq_vals: BTreeSet::new(),
             local_types: BTreeMap::new(),
             local_type_names: BTreeMap::new(),
             val_type_names: BTreeMap::new(),
@@ -1072,6 +1192,7 @@ pub fn let_early_ret() Int {
             val_origins: BTreeMap::new(),
             proved_no_overflow_vals: BTreeSet::new(),
             text_cmp_vals: BTreeSet::new(),
+            unit_enum_eq_vals: BTreeSet::new(),
             local_types: BTreeMap::new(),
             local_type_names: BTreeMap::new(),
             val_type_names: BTreeMap::new(),

@@ -321,11 +321,24 @@ impl<'a> FnLowerer<'a> {
                     && (self.hints.text_cmp_nodes.contains(&expr.id)
                         || self.val_ty(l) == MirType::Text
                         || self.val_ty(r) == MirType::Text);
-                let is_u64 = !is_fp && !is_hir_text_cmp && int_ty.is_u64();
+                let is_plain_unit_enum_eq = is_eq_op && {
+                    let is_pue = |v: MirVal| {
+                        self.val_ast_types.get(&v).is_some_and(|t| {
+                            let resolved = self.resolve_alias_ast(t);
+                            matches!(&resolved, TypeExpr::Named { name, args, .. }
+                                if args.is_empty() && self.plain_unit_enums.contains(name))
+                        })
+                    };
+                    is_pue(l) || is_pue(r)
+                };
+                let is_u64 = !is_fp && !is_hir_text_cmp && !is_plain_unit_enum_eq && int_ty.is_u64();
                 let op_name = binop_mir_name(*op, is_u64);
                 let d = self.fresh_val(ty);
                 if is_hir_text_cmp {
                     self.text_cmp_vals.insert(d);
+                }
+                if is_plain_unit_enum_eq {
+                    self.unit_enum_eq_vals.insert(d);
                 }
                 self.val_lines.insert(d, expr.span.line as u32);
                 if self.in_wrapping

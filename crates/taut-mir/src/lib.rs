@@ -593,6 +593,10 @@ pub struct MirFunction {
     /// lexicographical UTF-8 `Text` comparisons via `VerifiedHir.text_cmp_nodes` (`DEF-03`).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub text_cmp_vals: BTreeSet<MirVal>,
+    /// SSA `MirInst::BinOp` (`Eq`/`Ne`) destination values statically resolved as direct scalar
+    /// tag comparisons over plain (non-`@ffi.repr`) unit enums (zero helper call, zero `switch`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unit_enum_eq_vals: BTreeSet<MirVal>,
     pub local_types: BTreeMap<String, MirType>,
     /// Exact nominal AST type names keyed by alpha-renamed MIR slot (e.g. `ev` vs `ev$0`) so
     /// shadowed or reused lexical names in disjoint scopes never alias each other's types.
@@ -1320,6 +1324,7 @@ fn lower_program_core(
     let mut enum_variants: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut enum_variant_fields: BTreeMap<String, EnumVariantFieldSpec> = BTreeMap::new();
     let mut known_enums: BTreeSet<String> = BTreeSet::new();
+    let mut plain_unit_enums: BTreeSet<String> = BTreeSet::new();
     let mut known_type_names: BTreeSet<String> = BTreeSet::new();
     // Built-in Option / Result variants & standard collections
     enum_variants.insert("None".into(), ("Option".into(), 0));
@@ -1418,6 +1423,13 @@ fn lower_program_core(
                 }
                 let is_repr_int = en.type_params.is_empty()
                     && taut_syntax::layout::enum_repr_int_scalar(en).is_some();
+                if en.type_params.is_empty()
+                    && !is_repr_int
+                    && !en.variants.is_empty()
+                    && en.variants.iter().all(|v| v.fields.is_empty())
+                {
+                    plain_unit_enums.insert(en.name.clone());
+                }
                 if !is_repr_int {
                     for v in &en.variants {
                         let arity = v.fields.len();
@@ -1818,6 +1830,7 @@ fn lower_program_core(
             &bitfields,
             &known_records,
             &known_enums,
+            &plain_unit_enums,
             &c_value_records,
             &record_field_types,
             &record_field_ast_types,
@@ -1971,6 +1984,7 @@ fn lower_program_core(
             val_origins: lowerer.val_origins,
             proved_no_overflow_vals: lowerer.proved_no_overflow_vals,
             text_cmp_vals: lowerer.text_cmp_vals,
+            unit_enum_eq_vals: lowerer.unit_enum_eq_vals,
             local_types: lowerer.local_types,
             local_type_names: lowerer
                 .local_ast_types

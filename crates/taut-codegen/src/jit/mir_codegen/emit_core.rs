@@ -102,7 +102,8 @@ pub(super) fn compile_fn_impl(
         || f.attrs.iter().any(|a| a.name == "__taut_async_ctor");
     let is_async_poll = f.attrs.iter().any(|a| a.name == "__taut_async_poll");
     let trace_active = !f.name.starts_with("__") && !is_async_poll;
-    let no_cow_active = mfn.is_no_cow || f.attrs.iter().any(|a| a.name == "mem.no_cow");
+    let no_cow_active = (mfn.is_no_cow || f.attrs.iter().any(|a| a.name == "mem.no_cow"))
+        && taut_mir::mir_fn_body_may_cow(mfn);
 
     let mut emitter = MirJitEmitter {
         f,

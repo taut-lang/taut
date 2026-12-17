@@ -481,6 +481,7 @@ fn compute_exact_dominators_chk_matches_naive_reference() {
             val_origins: BTreeMap::new(),
             proved_no_overflow_vals: BTreeSet::new(),
             text_cmp_vals: BTreeSet::new(),
+            unit_enum_eq_vals: BTreeSet::new(),
             local_types: BTreeMap::new(),
             local_type_names: BTreeMap::new(),
             val_type_names: BTreeMap::new(),

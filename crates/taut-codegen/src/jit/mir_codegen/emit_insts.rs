@@ -509,6 +509,18 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             return Ok(self.builder.ins().uextend(types::I64, b));
         }
 
+        if self.mfn.unit_enum_eq_vals.contains(&dst) && matches!(op, "Eq" | "Ne") {
+            let ta = self.call_1(self.env.rt.rc_get_tag, lv);
+            let tb = self.call_1(self.env.rt.rc_get_tag, rv);
+            let cc = if op == "Eq" {
+                IntCC::Equal
+            } else {
+                IntCC::NotEqual
+            };
+            let b = self.builder.ins().icmp(cc, ta, tb);
+            return Ok(self.builder.ins().uextend(types::I64, b));
+        }
+
         // Float16 / BFloat16 arithmetic & comparisons via f64 conversion
         let half_kind = self
             .types

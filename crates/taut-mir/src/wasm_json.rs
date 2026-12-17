@@ -901,7 +901,11 @@ fn emit_fn_json(
                             dst.0, lhs.0, rhs.0
                         );
                     } else {
-                        let kind = if mfn.text_cmp_vals.contains(dst)
+                        let kind = if mfn.unit_enum_eq_vals.contains(dst)
+                            && matches!(op.as_str(), "Eq" | "Ne")
+                        {
+                            "unit_enum"
+                        } else if mfn.text_cmp_vals.contains(dst)
                             || lt == MirType::Text
                             || rt == MirType::Text
                             || op == "Concat"

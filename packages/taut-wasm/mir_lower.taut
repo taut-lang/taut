@@ -749,6 +749,23 @@ impl WasmMirFnEmitter {
             let bits = inst.get_int("bits").unwrap_or(64)
             let signed = inst.get_bool("signed").unwrap_or(true)
             let no_ov = inst.get_bool("no_ov").unwrap_or(false)
+            if kind == "unit_enum" {
+                let pa = self.alloc_local(ValI64)
+                let pb = self.alloc_local(ValI64)
+                discard self.emit_get_val_as(lhs, ValI64)?
+                self.buf.emit_local_set(pa)
+                discard self.emit_get_val_as(rhs, ValI64)?
+                self.buf.emit_local_set(pb)
+                self.emit_load_slot(pa, 0, ValI64)
+                self.emit_load_slot(pb, 0, ValI64)
+                if bop == "Eq" {
+                    self.buf.push_op(OpI64Eq)
+                } else {
+                    self.buf.push_op(OpI64Ne)
+                }
+                self.buf.push_op(OpI64ExtendI32U)
+                return self.emit_set_val(dst, ValI64)
+            }
             if kind == "text" {
                 discard self.emit_get_val_as(lhs, ValI64)?
                 discard self.emit_get_val_as(rhs, ValI64)?

@@ -234,7 +234,24 @@ fn eval_mir_block_insts(
                 ) {
                     *cur_trap = bv_or_bool(std::mem::replace(cur_trap, BvExpr::Const(0)), t);
                 }
-                let res = if is_fp {
+                let res = if f.unit_enum_eq_vals.contains(dst)
+                    && matches!(op.as_str(), "Eq" | "Ne")
+                {
+                    let want_eq = op.as_str() == "Eq";
+                    let lv = l.simplify();
+                    let rv = r.simplify();
+                    eval_mir_sym_handle(&lv, &|lid| {
+                        let (lvar, _) = enums.get(&lid)?;
+                        let lleaf = lvar.rsplit('.').next().unwrap_or(lvar.as_str());
+                        eval_mir_sym_handle(&rv, &|rid| {
+                            let (rvar, _) = enums.get(&rid)?;
+                            let rleaf = rvar.rsplit('.').next().unwrap_or(rvar.as_str());
+                            let same = lleaf == rleaf;
+                            Some(BvExpr::Const(if same == want_eq { 1 } else { 0 }))
+                        })
+                    })
+                    .ok_or_else(|| "symbolic enum handle in unit_enum Eq/Ne".to_string())?
+                } else if is_fp {
                     encode_mir_fp_binop(op.as_str(), l, r, false)?
                 } else if let Some(pure_res) = encode_mir_pure_int_binop(op.as_str(), l.clone(), r.clone()) {
                     pure_res

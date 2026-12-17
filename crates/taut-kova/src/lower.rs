@@ -231,6 +231,16 @@ pub fn emit_kir_from_mir(
         opts.meta.as_ref(),
     );
     let inline_int_ord_cmp = funcs.iter().any(|f| is_standard_int_ord_cmp(f));
+    let inline_scalar_eq_fns: BTreeSet<String> = funcs
+        .iter()
+        .filter(|f| is_trivial_scalar_eq_fn(f, sigs.get(&f.name)))
+        .map(|f| f.name.clone())
+        .collect();
+    let inline_unit_enum_eq_fns: BTreeSet<String> = funcs
+        .iter()
+        .filter(|f| is_trivial_unit_enum_ptr_eq_fn(f, sigs.get(&f.name)))
+        .map(|f| f.name.clone())
+        .collect();
 
     let mut record_drop_graph = RecordDropGraph::build(opts.meta.as_ref(), &flat_pod_enabled, &layouts, &unboxed_scalar_records);
     super::rc_cleanup::populate_graph_enum_descriptors(&mut record_drop_graph, &inferred_funcs, &sigs, &layouts, &flat_pod_enabled, &unboxed_scalar_records, opts.meta.as_ref());
@@ -607,7 +617,9 @@ pub fn emit_kir_from_mir(
         } else {
             None
         };
-        if uses_taut_rt && !opts.no_runtime && f.is_no_cow {
+        let emit_no_cow_guard =
+            uses_taut_rt && !opts.no_runtime && taut_mir::mir_fn_needs_runtime_no_cow_guard(f);
+        if emit_no_cow_guard {
             let sym = if let Some(existing) = str_blob_cache.get(&f.name) {
                 existing.clone()
             } else {
@@ -764,10 +776,10 @@ pub fn emit_kir_from_mir(
                 let is_final_step =
                     step_idx + 1 == chain.steps.len() && chain.override_jump.is_none();
 
-                // Detect tail-call opportunity (never tailcall across inout params, exit frees, escaping stack slots, `@mem.no_cow`/`@mem.arena` epilogues, or stack-arg calls!)
+                // Detect tail-call opportunity (never tailcall across inout params, exit frees, escaping stack slots, active `@mem.no_cow`/`@mem.arena` epilogues, or stack-arg calls!)
                 let tailcall_idx: Option<usize> = if is_final_step
                     && !has_escaping_stack_slot
-                    && !(uses_taut_rt && ((!opts.no_runtime && f.is_no_cow) || f.is_arena))
+                    && !(emit_no_cow_guard || (uses_taut_rt && f.is_arena))
                 {
                     bb.insts
                         .iter()
@@ -783,6 +795,8 @@ pub fn emit_kir_from_mir(
                                     && !fresh_cow_temp_plan.before_term_cow_drops.contains_key(&bb.id)
                                     && !rec_rc.blocks_tailcall_at(bb.id, idx)
                                     && !(callee == "__i__Int__Ord__cmp" && inline_int_ord_cmp)
+                                    && !inline_scalar_eq_fns.contains(callee)
+                                    && !inline_unit_enum_eq_fns.contains(callee)
                                     && sigs.get(callee).is_some_and(|csig| {
                                         csig.inout_indices.is_empty()
                                             && csig.ret == sig.ret
@@ -1459,6 +1473,8 @@ pub fn emit_kir_from_mir(
                             data_blobs: &mut data_blobs,
                             promoted_push_cur: &mut promoted_push_cur,
                             inline_int_ord_cmp,
+                            inline_scalar_eq_fns: &inline_scalar_eq_fns,
+                            inline_unit_enum_eq_fns: &inline_unit_enum_eq_fns,
                             int_cmp_origins: &mut int_cmp_origins,
                             slot_regs: &slot_regs,
                             inout_spill_slots: &inout_spill_slots,
@@ -1548,7 +1564,7 @@ pub fn emit_kir_from_mir(
                     opts.meta.as_ref(), uses_taut_rt, sig.ret,
                     (!sig.ret_ty_name.is_empty()).then_some(sig.ret_ty_name.as_str()),
                     &push_loops, &promoted_push_cur,
-                    f.is_no_cow && !opts.no_runtime, arena_mark_slot.as_deref(),
+                    emit_no_cow_guard, arena_mark_slot.as_deref(),
                 );
             }
         }

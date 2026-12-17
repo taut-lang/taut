@@ -267,13 +267,51 @@ impl LowerCtx {
         }
     }
 
+    fn place_indices_are_pure(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(_)
+            | ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_) => true,
+            ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
+                Self::place_indices_are_pure(target)
+            }
+            ExprKind::Index { target, index } => {
+                Self::place_indices_are_pure(target) && Self::place_indices_are_pure(index)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                Self::place_indices_are_pure(left) && Self::place_indices_are_pure(right)
+            }
+            ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => {
+                Self::place_indices_are_pure(expr)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_trivial_value_arg(e: &Expr) -> bool {
+        matches!(
+            &e.kind,
+            ExprKind::Ident(_)
+                | ExprKind::Int(_)
+                | ExprKind::Float(_)
+                | ExprKind::Bool(_)
+                | ExprKind::Str(_)
+                | ExprKind::CStr(_)
+                | ExprKind::ByteStr(_)
+        )
+    }
+
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_place_rmw_method_call(
         &mut self,
         raw_target: &Expr,
         final_fn: &str,
-        lowered_args: Vec<CallArg>,
+        mut lowered_args: Vec<CallArg>,
         callee_span: Span,
         sp: Span,
         var_types: &BTreeMap<String, TypeExpr>,
@@ -281,6 +319,54 @@ impl LowerCtx {
     ) -> Expr {
         let mut local_vt = var_types.clone();
         let mut bstmts: Vec<Stmt> = Vec::new();
+        // Hoist non-trivial non-`inout` value arguments BEFORE reading the nested RMW place
+        // (`matrix[r].push(parse_item(i)?)`, `a.b.c.push(f()?)`) whenever the place's index
+        // expressions are pure. Keeps `?` branches strictly outside the read-modify-write span
+        // so move-out stays `RC == 1` (0 CoW clones) and `Err` early returns never touch the place!
+        if !lowered_args.is_empty() && Self::place_indices_are_pure(raw_target) {
+            let inout_arg_flags: Vec<bool> = (0..lowered_args.len())
+                .map(|ai| {
+                    self.fn_sigs
+                        .get(final_fn)
+                        .and_then(|s| s.params.get(1 + ai))
+                        .is_some_and(|p| p.is_inout)
+                })
+                .collect();
+            let any_non_trivial = lowered_args
+                .iter()
+                .enumerate()
+                .any(|(ai, a)| !inout_arg_flags[ai] && !Self::is_trivial_value_arg(&a.value));
+            if any_non_trivial {
+                for (ai, arg) in lowered_args.iter_mut().enumerate() {
+                    if inout_arg_flags[ai] || Self::is_trivial_value_arg(&arg.value) {
+                        continue;
+                    }
+                    let arg_ty = self.infer_expr_ty(&arg.value, &local_vt);
+                    let aid = self.fresh_id();
+                    let aname = format!("__rmw_arg_{}", aid);
+                    let orig_val = std::mem::replace(
+                        &mut arg.value,
+                        Expr {
+                            kind: ExprKind::Ident(aname.clone()),
+                            span: sp,
+                            id: Default::default(),
+                        },
+                    );
+                    bstmts.push(Stmt::Let {
+                        name: aname.clone(),
+                        ty: if arg_ty.display_name() != "Any" {
+                            Some(arg_ty.clone())
+                        } else {
+                            None
+                        },
+                        value: orig_val,
+                        is_mut: false,
+                        span: sp,
+                    });
+                    local_vt.insert(aname, arg_ty);
+                }
+            }
+        }
         let final_fn_owned = final_fn.to_string();
         let res_opt = self.lower_place_rmw_stmts(
             raw_target,
@@ -438,6 +524,20 @@ impl LowerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         ret_ty: Option<&TypeExpr>,
     ) -> Expr {
+        if self.derived_eq_unit_enum_eq_syms.contains(&final_fn) && lowered_args.len() == 2 {
+            let mut it = lowered_args.into_iter();
+            let lhs = it.next().unwrap().value;
+            let rhs = it.next().unwrap().value;
+            return Expr {
+                kind: ExprKind::Binary {
+                    op: BinOp::Eq,
+                    left: Box::new(lhs),
+                    right: Box::new(rhs),
+                },
+                span: sp,
+                id: NodeId::DUMMY,
+            };
+        }
         let sig_opt = self.fn_sigs.get(&final_fn).cloned();
         let needs_projection = sig_opt.as_ref().is_some_and(|sig| {
             let inout_count = sig

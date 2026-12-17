@@ -588,6 +588,18 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
             return Ok(());
         }
 
+        if self.mfn.unit_enum_eq_vals.contains(&dst) && matches!(op, "Eq" | "Ne") {
+            let ta = self.fresh_tmp();
+            let tb = self.fresh_tmp();
+            let cmp = self.fresh_tmp();
+            let pred = if op == "Eq" { "eq" } else { "ne" };
+            self.code.push_str(&format!(
+                "  {} = call i64 @__tn_rc_tag(i64 {})\n  {} = call i64 @__tn_rc_tag(i64 {})\n  {} = icmp {} i64 {}, {}\n  %mv_{} = zext i1 {} to i64\n",
+                ta, lr, tb, rr, cmp, pred, ta, tb, dst.0, cmp
+            ));
+            return Ok(());
+        }
+
         if let Some(is_f16) = self
             .types
             .val_f16_or_bf16(lhs, self.env.alias_bases)
@@ -963,6 +975,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     && *dst == cval
                     && op == "Eq"
                     && !self.mfn.text_cmp_vals.contains(dst)
+                    && !self.mfn.unit_enum_eq_vals.contains(dst)
                     && !self
                         .types
                         .val_kinds

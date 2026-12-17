@@ -830,6 +830,7 @@ fn is_pure_diamond_arm(
     checked_overflow: bool,
     uses_taut_rt: bool,
     text_cmp_vals: &BTreeSet<MirVal>,
+    unit_enum_eq_vals: &BTreeSet<MirVal>,
     val_use_blocks: &BTreeMap<MirVal, BTreeSet<BlockId>>,
 ) -> bool {
     if !bb.params.is_empty() || bb.insts.len() > 14 {
@@ -898,6 +899,7 @@ fn is_pure_diamond_arm(
                     | "UGt" | "UGe" => {}
                     "Eq" | "Ne" | "Lt" | "Le" | "Gt" | "Ge" => {
                         if text_cmp_vals.contains(dst)
+                            || unit_enum_eq_vals.contains(dst)
                             || (uses_taut_rt && lt == KirScalar::Ptr && rt == KirScalar::Ptr)
                         {
                             return false;
@@ -1091,6 +1093,7 @@ pub(crate) fn build_block_chains(
             checked_overflow,
             uses_taut_rt,
             &f.text_cmp_vals,
+            &f.unit_enum_eq_vals,
             &val_use_blocks,
         ) {
             return None;
@@ -1108,6 +1111,7 @@ pub(crate) fn build_block_chains(
                     checked_overflow,
                     uses_taut_rt,
                     &f.text_cmp_vals,
+                    &f.unit_enum_eq_vals,
                     &val_use_blocks,
                 )
             {

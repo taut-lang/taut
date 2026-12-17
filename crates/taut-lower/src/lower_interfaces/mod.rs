@@ -243,6 +243,9 @@ struct LowerCtx {
     lifted_closures: Vec<FnDecl>,
     /// Top-level function names converted to C ABI function pointers via `c_fn_ptr(f)`.
     c_callbacks: BTreeSet<String>,
+    /// Mangled `__i__<Enum>__Eq__eq` symbols whose bodies are canonical bijective unit-enum tag
+    /// equality (eligible for direct scalar tag `BinOp::Eq`/`BinOp::Ne` lowering with zero calls).
+    derived_eq_unit_enum_eq_syms: BTreeSet<String>,
     /// Counter for unique synthetic temporary / closure names
     next_tmp_id: usize,
     next_closure_id: usize,
@@ -428,6 +431,7 @@ where
         mono_queue: VecDeque::new(),
         lifted_closures: Vec::new(),
         c_callbacks: BTreeSet::new(),
+        derived_eq_unit_enum_eq_syms: BTreeSet::new(),
         next_tmp_id: 0,
         next_closure_id: 0,
         dyn_interfaces: BTreeMap::new(),
@@ -694,6 +698,18 @@ where
 
     // Pass 2b: Lower all `impl Trait for Target { ... }` blocks, resolving omitted methods via
     // `VerifiedHir.trait_impl_method_targets` (inherent aggregation, zero duplicate symbols) or default methods.
+    let drop_target_types: BTreeSet<String> = expanded
+        .items
+        .iter()
+        .filter_map(|it| match it {
+            Item::Impl(imp) => imp.interface.as_ref().and_then(|iface_ty| {
+                let iname = type_head_name(iface_ty);
+                (iname == "Drop" || iname.ends_with(".Drop"))
+                    .then(|| type_head_name(&imp.target_ty))
+            }),
+            _ => None,
+        })
+        .collect();
     for item in &expanded.items {
         if let Item::Impl(imp) = item
             && let Some(iface_ty) = &imp.interface
@@ -756,6 +772,38 @@ where
                     }
                 }
                 if f.type_params.is_empty() && imp.type_params.is_empty() {
+                    if (iname == "Eq" || iname.ends_with(".Eq"))
+                        && m.name == "eq"
+                        && !drop_target_types.contains(&tname)
+                        && let Some(edecl) = ctx.enums.get(&tname)
+                        && is_canonical_unit_enum_eq(&f, edecl)
+                    {
+                        let sp = f.body.span;
+                        let p0 = f.params[0].name.clone();
+                        let p1 = f.params[1].name.clone();
+                        f.body = Block {
+                            stmts: Vec::new(),
+                            tail: Some(Box::new(Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Eq,
+                                    left: Box::new(Expr {
+                                        kind: ExprKind::Ident(p0),
+                                        span: sp,
+                                        id: Default::default(),
+                                    }),
+                                    right: Box::new(Expr {
+                                        kind: ExprKind::Ident(p1),
+                                        span: sp,
+                                        id: Default::default(),
+                                    }),
+                                },
+                                span: sp,
+                                id: Default::default(),
+                            })),
+                            span: sp,
+                        };
+                        ctx.derived_eq_unit_enum_eq_syms.insert(mangled.clone());
+                    }
                     ctx.fn_sigs.insert(mangled.clone(), f.clone());
                     flattened_fns.push(f);
                     if iname == "Drop" && m.name == "drop" {
@@ -1375,4 +1423,102 @@ fn item_contains_bytestr(item: &Item) -> bool {
         _ => {}
     }
     finder.0
+}
+
+/// Returns `true` iff `f` (`impl Eq for E { fn eq(self, other E) Bool }`) is canonical bijective
+/// unit-enum equality (either synthesized by `@derive(Eq)` or an equivalent two-`match` bijection
+/// over all unit variants of `edecl`). Custom non-injective `impl Eq` implementations return `false`.
+fn is_canonical_unit_enum_eq(f: &FnDecl, edecl: &EnumDecl) -> bool {
+    if !edecl.type_params.is_empty()
+        || edecl.variants.is_empty()
+        || !edecl.variants.iter().all(|v| v.fields.is_empty())
+    {
+        return false;
+    }
+    if f.params.len() != 2 || f.params[0].is_inout || f.params[1].is_inout {
+        return false;
+    }
+    let p0 = f.params[0].name.as_str();
+    let p1 = f.params[1].name.as_str();
+    let valid_variants: BTreeSet<&str> = edecl.variants.iter().map(|v| v.name.as_str()).collect();
+    let eval_int = |e: &Expr| -> Option<i64> {
+        match &e.kind {
+            ExprKind::Int(k) => Some(*k),
+            ExprKind::Unary {
+                op: UnOp::Neg,
+                expr,
+            } => match &expr.kind {
+                ExprKind::Int(k) => k.checked_neg(),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    let extract_bijection = |arms: &[MatchArm]| -> Option<BTreeMap<String, i64>> {
+        let mut map: BTreeMap<String, i64> = BTreeMap::new();
+        let mut vals: BTreeSet<i64> = BTreeSet::new();
+        for arm in arms {
+            if arm.guard.is_some() || arm.patterns.len() != 1 {
+                return None;
+            }
+            let Pattern::Variant {
+                name,
+                binding: None,
+                ..
+            } = &arm.patterns[0]
+            else {
+                return None;
+            };
+            let vleaf = name.rsplit('.').next().unwrap_or(name.as_str());
+            if !valid_variants.contains(vleaf) {
+                return None;
+            }
+            let c = eval_int(&arm.body)?;
+            if map.insert(vleaf.to_string(), c).is_some() || !vals.insert(c) {
+                return None;
+            }
+        }
+        if map.len() == valid_variants.len() {
+            Some(map)
+        } else {
+            None
+        }
+    };
+    if f.body.stmts.len() == 2
+        && let Stmt::Let {
+            name: a_name,
+            value: a_val,
+            ..
+        } = &f.body.stmts[0]
+        && let Stmt::Let {
+            name: b_name,
+            value: b_val,
+            ..
+        } = &f.body.stmts[1]
+        && let ExprKind::Match {
+            scrutinee: sa,
+            arms: arms_a,
+        } = &a_val.kind
+        && let ExprKind::Match {
+            scrutinee: sb,
+            arms: arms_b,
+        } = &b_val.kind
+        && let ExprKind::Ident(san) = &sa.kind
+        && let ExprKind::Ident(sbn) = &sb.kind
+        && ((san == p0 && sbn == p1) || (san == p1 && sbn == p0))
+        && let Some(tail) = f.body.tail.as_deref()
+        && let ExprKind::Binary {
+            op: BinOp::Eq,
+            left,
+            right,
+        } = &tail.kind
+        && let ExprKind::Ident(ln) = &left.kind
+        && let ExprKind::Ident(rn) = &right.kind
+        && ((ln == a_name && rn == b_name) || (ln == b_name && rn == a_name))
+        && let Some(map_a) = extract_bijection(arms_a)
+        && let Some(map_b) = extract_bijection(arms_b)
+    {
+        return map_a == map_b;
+    }
+    false
 }

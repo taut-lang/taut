@@ -206,6 +206,7 @@ fn codex_r6_multi_field_store_chain_swap_and_suppressed_reclaim_guards() {
         val_origins: BTreeMap::new(),
         proved_no_overflow_vals: BTreeSet::new(),
         text_cmp_vals: BTreeSet::new(),
+        unit_enum_eq_vals: BTreeSet::new(),
         local_types: BTreeMap::new(),
         local_type_names: BTreeMap::new(),
         val_type_names: BTreeMap::new(),
@@ -979,7 +980,7 @@ pub fn push_after_addr_of(inout h Holder) Int {
         &mir,
         &crate::KirEmitOptions {
             module_name: "r2_soundness_gates".into(),
-            meta: Some(meta),
+            meta: Some(meta.clone()),
             ..crate::KirEmitOptions::default()
         },
     )
@@ -1035,11 +1036,72 @@ pub fn push_after_addr_of(inout h Holder) Int {
         kir.kir_text.contains("@__kova_drop_list_Item("),
         "P1-2: expected `@__kova_drop_list_Item` in generated closure/cell destructors"
     );
-    // P1-3: `push_after_addr_of` MUST NOT use `@kova_taut_rc_inc_if_rec_shared` when `AddrOfLocal` escaped `h`!
+    // P1-3: Perf Pass #1 evaluates `touch_ptr(sp)` BEFORE loading `h.items`, so the normal MIR has
+    // zero intervening call between `FieldLoad(h, "items")` and `push`. Verify that ordering AND
+    // stress-test `local_mutated_between_cfg` (`AddrOfLocal` soundness gate) on the adversarial MIR
+    // where `LoadLocal(h)` + `FieldLoad(h, "items")` precede the intervening `touch_ptr(sp)` call.
     let paa_body = fn_body("push_after_addr_of");
+    let tp_pos = paa_body
+        .find("@taut_fn_touch_ptr(")
+        .expect("P1-3: expected call to touch_ptr");
+    let push_pos = paa_body
+        .find("@__kova_mk_list_push_ptr(")
+        .expect("P1-3: expected call to __kova_mk_list_push_ptr");
     assert!(
-        !paa_body.contains("@kova_taut_rc_inc_if_rec_shared("),
-        "P1-3: `AddrOfLocal` on `h` MUST disable field-RMW guard across intervening call:\n{paa_body}"
+        tp_pos < push_pos,
+        "P1-3: expected touch_ptr before push:\n{paa_body}"
+    );
+    let mut adv_mir = mir.clone();
+    for f in &mut adv_mir.functions {
+        if f.name == "push_after_addr_of" {
+            let bb = &mut f.blocks[0];
+            let tp_idx = bb
+                .insts
+                .iter()
+                .position(|i| matches!(i, taut_mir::MirInst::Call { callee, .. } if callee == "touch_ptr"))
+                .expect("find touch_ptr call in push_after_addr_of MIR");
+            let fl_idx = bb
+                .insts
+                .iter()
+                .position(|i| matches!(i, taut_mir::MirInst::FieldLoad { field, .. } if field == "items"))
+                .expect("find FieldLoad(h, items) in push_after_addr_of MIR");
+            assert!(
+                tp_idx < fl_idx,
+                "Perf Pass #1 should place touch_ptr before FieldLoad(h, items)"
+            );
+            let fl_target = match &bb.insts[fl_idx] {
+                taut_mir::MirInst::FieldLoad { target, .. } => *target,
+                _ => unreachable!(),
+            };
+            let ll_idx = bb
+                .insts
+                .iter()
+                .position(|i| matches!(i, taut_mir::MirInst::LoadLocal { dst, .. } if *dst == fl_target))
+                .expect("find LoadLocal(h) before FieldLoad(h, items)");
+            let fl_inst = bb.insts.remove(fl_idx);
+            let ll_inst = bb.insts.remove(ll_idx);
+            bb.insts.insert(tp_idx, fl_inst);
+            bb.insts.insert(tp_idx, ll_inst);
+        }
+    }
+    let adv_kir = crate::emit_kir_from_mir(
+        &adv_mir,
+        &crate::KirEmitOptions {
+            module_name: "r2_soundness_gates_p1_3_adv".into(),
+            meta: Some(meta),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("P1-3 adversarial KIR emit");
+    let paa_adv_start = adv_kir
+        .kir_text
+        .find("fn @taut_fn_push_after_addr_of(")
+        .expect("missing adversarial push_after_addr_of");
+    let paa_adv_rest = &adv_kir.kir_text[paa_adv_start..];
+    let paa_adv_body = &paa_adv_rest[..paa_adv_rest.find("\n}\n").unwrap_or(paa_adv_rest.len())];
+    assert!(
+        !paa_adv_body.contains("@kova_taut_rc_inc_if_rec_shared("),
+        "P1-3: `AddrOfLocal` on `h` MUST disable field-RMW guard across intervening call:\n{paa_adv_body}"
     );
 
     // P0-2: Direct MIR test of `get_ptr_and_replace(owner, inout owner)` where arg 0 aliases
