@@ -61,9 +61,11 @@ pub use taut_prove::lean4::{
     scaffold_external_proof_file_with_import, seal_lean4_receipt, seal_lean4_receipt_entry,
     sync_workspace_taut_spec_lean, verify_external_theorem_with_kernel,
     verify_fn_against_lean4_receipt, verify_fn_with_lean4_bridge, verify_lean4_certificates_dir,
-    verify_lean4_certificates_dir_with_opts, write_file_if_changed, write_lean4_export_dir,
-    audit_lean4_file_axioms_live, parse_lean4_print_axioms_per_theorem,
-    write_lean4_export_dir_with_context, write_lean4_receipt_atomic,
+    audit_lean4_file_axioms_live, lean_worker_disabled, parse_lean4_print_axioms_per_theorem,
+    set_lean_worker_disabled, shutdown_resident_lean_workers,
+    verify_lean4_certificates_dir_with_full_opts, verify_lean4_certificates_dir_with_opts,
+    write_file_if_changed, write_lean4_export_dir, write_lean4_export_dir_with_context,
+    write_lean4_receipt_atomic,
 };
 pub use taut_prove::modelcheck::{
     DistributedRoleSpec, DporConfig, DporReport, DporStep, MixedVersionReport, NetworkFaultModel,

@@ -87,7 +87,7 @@ fn run_main() -> ExitCode {
         return code;
     }
 
-    match subcmd {
+    let exit_code = match subcmd {
         "api" => cli::api::cmd_api(sub_args),
         "toolchain" => cli::api::cmd_toolchain(sub_args),
         "check" => cli::check::cmd_check(sub_args),
@@ -136,7 +136,9 @@ fn run_main() -> ExitCode {
             print_usage();
             ExitCode::from(2)
         }
-    }
+    };
+    taut_verify::shutdown_resident_lean_workers();
+    exit_code
 }
 
 fn has_help_flag(args: &[String]) -> bool {
@@ -334,6 +336,8 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --scan <path>               Scan .taut files/dirs for `@verify.pin(...)` attributes\n  \
                --update-pins               Recompute and write canonical token-hash pins manifest\n  \
                --strict-wired              Fail closed on unwired `@verify.pin` functions with 0 runtime call sites (D-67)\n  \
+               --require-lean-kernel       Fail closed if Lean 4 kernel is unavailable\n  \
+               --no-lean-worker            Run fresh one-shot `lean` subprocesses instead of resident worker (CI cross-check)\n  \
                --lean <file.lean>          Audit standalone Lean 4 proof file (`0 sorry`, `#print axioms`)\n  \
                --report-json <path>        Emit strict D-53 non-conflating verification receipt JSON\n  \
                -h, --help                  Print this help message",

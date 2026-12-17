@@ -26,6 +26,7 @@ mod pure_norm;
 pub mod receipt;
 mod synth;
 mod synth_transitive;
+pub mod worker;
 
 use crate::dep_kernel::{Level, Term};
 use crate::smt::ProofAuditReport;
@@ -1929,11 +1930,19 @@ pub use receipt::{
 /// together with a deterministic SHA-256 obligation manifest.
 #[cfg(test)]
 use export::contains_unsound_lean_token;
-pub use audit::{audit_lean4_file_axioms_live, parse_lean4_print_axioms_per_theorem};
+pub use audit::{
+    audit_lean4_file_axioms_live, parse_lean4_print_axioms_per_theorem,
+    verify_lean4_certificates_dir_with_full_opts,
+};
 pub use export::{
     export_program_to_lean4, export_program_to_lean4_with_context, verify_lean4_certificates_dir,
     verify_lean4_certificates_dir_with_opts, write_lean4_export_dir,
     write_lean4_export_dir_with_context,
+};
+pub use worker::{
+    LeanWorkerCheckResult, check_lean4_source_auto, check_lean4_source_oneshot,
+    check_lean4_source_via_worker_strict, lean_worker_disabled, resolve_lean_bin_for_spawn,
+    resolve_lean_binary_and_version, set_lean_worker_disabled, shutdown_resident_lean_workers,
 };
 
 #[cfg(test)]

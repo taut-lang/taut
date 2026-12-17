@@ -542,24 +542,9 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
             let mut hit_pub_ens: BTreeMap<(u32, String), Vec<Expr>> = BTreeMap::new();
             for &pid in &plan.topo_order {
                 if let Some((meta, reanchored, reanchored_warnings)) = plan.cached_hits.remove(&pid) {
-                    let mut saw_file = false;
-                    let mut all_std_files = true;
-                    for (fid, &fpid) in program.file_packages.iter().enumerate() {
-                        if fpid == pid {
-                            saw_file = true;
-                            if program
-                                .source_files
-                                .get(fid)
-                                .is_none_or(|p| crate::db::canonical_std_rel_path(p).is_none())
-                            {
-                                all_std_files = false;
-                                break;
-                            }
-                        }
-                    }
-                    if saw_file && all_std_files && !meta.public_interface_digest.is_empty() {
+                    if !meta.public_interface_digest.is_empty() {
                         ctx.acc
-                            .skipped_std_pub_digests
+                            .skipped_pkg_pub_digests
                             .insert(pid, meta.public_interface_digest.clone());
                     }
                     ctx.acc.proofs.extend(reanchored);
@@ -1091,6 +1076,14 @@ pub(crate) struct ItemCheckDelta {
     pub expected_node_count: usize,
     #[serde(default)]
     pub source_file_id: u32,
+    #[serde(default)]
+    pub source_item_start: usize,
+    #[serde(default)]
+    pub source_item_end: usize,
+    #[serde(default)]
+    pub source_item_line: usize,
+    #[serde(default)]
+    pub source_item_col: usize,
     /// Maps each `file_id` referenced in this cached delta (e.g. an `impl`'s own file plus
     /// sibling `std/` interface contract files) to its canonical path for exact cross-program
     /// `file_id` re-anchoring.

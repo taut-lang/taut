@@ -279,11 +279,13 @@ theorem fermat5_thm : taut_obl_fermat5_ensures := by
         String::from_utf8_lossy(&ci_chk.stderr)
     );
     let status_ok = run_taut_in(&pkg_dir, &cache_dir, &["lean", "status"]);
+    let status_ok_out = String::from_utf8_lossy(&status_ok.stdout);
     assert!(
         status_ok.status.success()
-            && String::from_utf8_lossy(&status_ok.stdout).contains("[OK:Lean4]"),
+            && status_ok_out.contains("[VERIFIED]")
+            && status_ok_out.contains("verified=2, pending=0"),
         "`taut lean status` failed:\nstdout:\n{}\nstderr:\n{}",
-        String::from_utf8_lossy(&status_ok.stdout),
+        status_ok_out,
         String::from_utf8_lossy(&status_ok.stderr)
     );
 

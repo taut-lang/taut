@@ -889,10 +889,19 @@ impl CheckerCtx {
                         .get(fid)
                         .is_some_and(|p| crate::db::canonical_std_rel_path(p).is_some())
                 });
+            let sem_env = crate::db::FnEnvSemantics {
+                all_fns: &self.defs.all_fns,
+                fn_modifies: Some(&self.defs.fn_modifies),
+                non_total_fns: Some(&self.defs.non_total_fns),
+                inferred_ghost_fns: Some(&self.defs.inferred_ghost_fns),
+                recursive_sccs: Some(&self.defs.recursive_sccs),
+                single_shot_hof_params: Some(&self.defs.single_shot_hof_params),
+                model_check_fns: Some(&self.defs.model_check_fns),
+            };
             Some(crate::db::compute_fn_env_index_with_opts(
                 program,
-                &self.defs.all_fns,
-                &self.acc.skipped_std_pub_digests,
+                &sem_env,
+                &self.acc.skipped_pkg_pub_digests,
                 need_std_keys,
             ))
         } else {

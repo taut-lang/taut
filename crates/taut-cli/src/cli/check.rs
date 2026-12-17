@@ -1587,6 +1587,7 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     let mut update_pins = false;
     let mut strict_wired = false;
     let mut require_lean_kernel = false;
+    let mut no_lean_worker = false;
     let mut paranoid_mode = false;
     let mut report_json: Option<PathBuf> = None;
     let mut i = 0usize;
@@ -1624,6 +1625,10 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
                 require_lean_kernel = true;
                 i += 1;
             }
+            "--no-lean-worker" => {
+                no_lean_worker = true;
+                i += 1;
+            }
             "--paranoid" => {
                 paranoid_mode = true;
                 i += 1;
@@ -1644,9 +1649,28 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     }
     if dir_arg.is_none() && pins_file.is_none() && lean_files.is_empty() {
         eprintln!(
-            "usage: taut verify-proofs [<proof_dir>] [--solver kernel|dep-kernel|lean4|lean4-kernel|z3|cvc5|all|auto] [--require-lean-kernel] [--pins <verify/pins.txt>] [--root <dir>] [--scan <path>]... [--update-pins] [--strict-wired] [--lean <file.lean>]... [--report-json <out.json>]"
+            "usage: taut verify-proofs [<proof_dir>] [--solver kernel|dep-kernel|lean4|lean4-kernel|z3|cvc5|all|auto] [--require-lean-kernel] [--no-lean-worker] [--pins <verify/pins.txt>] [--root <dir>] [--scan <path>]... [--update-pins] [--strict-wired] [--lean <file.lean>]... [--report-json <out.json>]"
         );
         return ExitCode::from(2);
+    }
+
+    struct LeanWorkerToggleGuard {
+        prev: bool,
+        active: bool,
+    }
+    impl Drop for LeanWorkerToggleGuard {
+        fn drop(&mut self) {
+            if self.active {
+                taut_verify::set_lean_worker_disabled(self.prev);
+            }
+        }
+    }
+    let _lean_worker_guard = LeanWorkerToggleGuard {
+        prev: taut_verify::lean_worker_disabled(),
+        active: no_lean_worker,
+    };
+    if no_lean_worker {
+        taut_verify::set_lean_worker_disabled(true);
     }
 
     let mut all_ok = true;
