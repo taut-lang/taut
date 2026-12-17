@@ -877,3 +877,13 @@
   - **`S041` (`no-legacy-strict-overflow-flag`, Error)**: Disallow retired `--strict-overflow`, retired `mutate x { ... }` (`D-65`), and deprecated `@verify.induct`.
 - **Standard Library File Modularity (`std/encoding/json/`)**:
   - Cohesive `std/` packages split across sibling Go-style directory files (`<= 1,000` LOC per file, e.g. `std/encoding/json/{value,stringify,parser,derive_helpers,derive,codec}.taut`) while preserving 100% exact `D-70` `api/taut*.txt` symbol and Liskov contract parity.
+
+### D-78 · Bootstrap Syntax & Compiler Freeze Baseline
+- **Frozen Bootstrap Syntax Surface (35 Lexer Hard Keywords, Zero Legacy Dual Syntax)**:
+  - The Taut syntax surface is frozen at the `0.6.1` / `packages/taut-compiler` `0.7.0` bootstrap baseline so self-hosting compiler work (`packages/taut-compiler`, `examples/bootstrap/stage3`) and downstream ecosystem projects (`kova`, `keel`, `carve`, `gantry`, `pivot`, `p9ir`, `wasmvm`, `taut-kit`, `taut-lean`) iterate on a single stable grammar.
+  - Canonical surface locked by both Stage-0 (`crates/taut-syntax`) and Pure-Taut (`packages/taut-compiler/syntax`): 35 hard keywords (`D-01`), default-nominal `type` + contextual `alias` (`D-54`), chained postfix `.await` / `.as(T)` / `.as!(T)` / `.as?(T)` / `.wrapping_as(T)` / `.match(Pat)` / `.match { ... }` / `T.type.*` (`D-76`), null-coalescing `??` including diverging `?? return` / `?? break` / `?? continue`, `@layout.niche(const_val)` proved `Option[T]` niche representation, `@verify.unique_result`, and hard parse rejection of retired `@distinct` (`E0452`), prefix `await` (`E0453`), and infix `as`/`as?` (`E0454`).
+  - Phase 3 formal verification, caching, and backend improvements strictly preserve this frozen syntax surface (zero new lexer keywords and zero grammar changes).
+- **Frozen Stage-0 & Self-Hosting Invariants**:
+  - `std/` public symbols and Liskov contracts remain locked against `api/taut0.6.txt` (`taut api check`: `2,176/2,176` symbols).
+  - Pure-Taut Stage-3 -> Stage-4 self-hosting fixed point (`examples/bootstrap/stage3/verify_fixed_point.sh`) MUST preserve bit-exact LLVM IR (`.ll`) and native object (`.o`) SHA-256 identity.
+  - All Phase 3 formal verification and caching work is benchmarked against `scripts/bench_formal_phase3.py` and tracked on the 5-class obligation & architecture-reduction scorecard.
