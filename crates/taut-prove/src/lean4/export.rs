@@ -495,11 +495,14 @@ pub fn export_program_to_lean4_with_context(
         .collect();
     let rec_order = topo_sort_indices(records.len(), &rec_edges);
     let mut known_records: BTreeSet<String> = BTreeSet::new();
+    let mut records_by_name: BTreeMap<String, &RecordDecl> = BTreeMap::new();
     for &idx in &rec_order {
         let rec = records[idx];
         let short = rec.name.rsplit('.').next().unwrap_or(rec.name.as_str());
         known_records.insert(rec.name.clone());
         known_records.insert(short.to_string());
+        records_by_name.insert(rec.name.clone(), rec);
+        records_by_name.entry(short.to_string()).or_insert(rec);
         let rname = sanitize_lean_ident(short);
         let tps = if rec.type_params.is_empty() {
             String::new()
@@ -631,6 +634,11 @@ pub fn export_program_to_lean4_with_context(
         }
         for e in &f.ensures {
             let _ = collect_expr_call_deps(e, &dctx, &spec_locals, &mut sdeps);
+        }
+        if f.params.iter().any(|p| p.is_inout) {
+            // Collect body pure-callee dependencies so pure helpers emit topologically before
+            // projected single-`inout` state-transition definitions (`D-78` Phase 3A.3).
+            inout_proj::collect_inout_body_pure_deps(&f.body, &dctx, &locals, &mut sdeps);
         }
         fn_spec_deps[i] = sdeps;
         let fn_is_pure = f.is_pure || inferred_pure_fns.contains(&f.name);
@@ -833,6 +841,48 @@ pub fn export_program_to_lean4_with_context(
                 &mut obligations,
             )
         {
+            continue;
+        }
+
+        if !emitted_def && !is_lemma && f.params.iter().any(|p| p.is_inout) {
+            let inout_dctx = CallDepCtx {
+                known_globals: &known_globals,
+                overloaded: &overloaded_names,
+                layout: Some(&layout),
+                local_types: &fn_local_types,
+                record_field_types: &record_field_types,
+                repr_tag_fns: &emitted_repr_tag_fns,
+                repr_from_tag_fns: &emitted_repr_from_tag_fns,
+                lifted_method_fns: &emitted_lifted_method_fns,
+            };
+            match inout_proj::try_emit_single_inout_projection(
+                f,
+                fn_key,
+                &fname,
+                &all_binders,
+                &records_by_name,
+                &refined_aliases,
+                &domain_resolver,
+                &scalar_int_consts,
+                &const_deps,
+                &pure_callees,
+                &fn_index,
+                &can_emit_def,
+                &render_ctx,
+                &inout_dctx,
+                &record_field_types,
+                &emitted_repr_tag_fns,
+                &mut lean,
+                &mut obligations,
+            ) {
+                Ok(()) => {}
+                Err(reason) => {
+                    lean.push_str(&format!(
+                        "-- Single-inout Lean 4 projection refused fail-closed for `{}`: {} (verified by Taut L0/L1)\n\n",
+                        f.name, reason
+                    ));
+                }
+            }
             continue;
         }
 

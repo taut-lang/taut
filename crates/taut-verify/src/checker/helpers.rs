@@ -367,8 +367,218 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
     }
 }
 
+fn rewrite_old_inner_to_prev(
+    expr: &Expr,
+    old_map: &BTreeMap<String, String>,
+    mutated_roots: &BTreeSet<String>,
+) -> Option<Expr> {
+    let sp = expr.span;
+    let id = expr.id;
+    let mk = |kind: ExprKind| Expr { kind, span: sp, id };
+    match &expr.kind {
+        ExprKind::Int(_)
+        | ExprKind::UnitValue { .. }
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Str(_) => Some(expr.clone()),
+        ExprKind::Old(nested) => rewrite_old_inner_to_prev(nested, old_map, mutated_roots),
+        ExprKind::Ident(s) => {
+            if let Some(prev) = old_map.get(s) {
+                Some(mk(ExprKind::Ident(prev.clone())))
+            } else if mutated_roots.contains(s) {
+                None
+            } else {
+                Some(expr.clone())
+            }
+        }
+        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
+            if let Some(p) = expr_simple_path(expr) {
+                if let Some(prev) = old_map.get(&p) {
+                    return Some(mk(ExprKind::Ident(prev.clone())));
+                }
+                let root = p.split('.').next().unwrap_or(p.as_str());
+                if mutated_roots.contains(root) {
+                    return None;
+                }
+                return Some(expr.clone());
+            }
+            None
+        }
+        ExprKind::Index { target, index } => {
+            let new_idx = rewrite_old_inner_to_prev(index, old_map, mutated_roots)?;
+            if let Some(p) = expr_simple_path(target) {
+                let flat = p.replace('.', "__");
+                let ak = format!("__arr__{}", flat);
+                let lk = format!("__len__{}", flat);
+                if let (Some(prev_ak), Some(prev_lk)) = (old_map.get(&ak), old_map.get(&lk)) {
+                    return Some(mk(ExprKind::Call {
+                        callee: Box::new(mk(ExprKind::Ident("__smt_list_get".into()))),
+                        args: vec![
+                            CallArg {
+                                name: None,
+                                value: mk(ExprKind::Ident(prev_ak.clone())),
+                            },
+                            CallArg {
+                                name: None,
+                                value: mk(ExprKind::Ident(prev_lk.clone())),
+                            },
+                            CallArg {
+                                name: None,
+                                value: new_idx,
+                            },
+                        ],
+                    }));
+                }
+                let root = p.split('.').next().unwrap_or(p.as_str());
+                if mutated_roots.contains(root) {
+                    return None;
+                }
+                return Some(mk(ExprKind::Index {
+                    target: target.clone(),
+                    index: Box::new(new_idx),
+                }));
+            }
+            None
+        }
+        ExprKind::Unary { op, expr: inner } => Some(mk(ExprKind::Unary {
+            op: *op,
+            expr: Box::new(rewrite_old_inner_to_prev(inner, old_map, mutated_roots)?),
+        })),
+        ExprKind::Binary { op, left, right } => Some(mk(ExprKind::Binary {
+            op: *op,
+            left: Box::new(rewrite_old_inner_to_prev(left, old_map, mutated_roots)?),
+            right: Box::new(rewrite_old_inner_to_prev(right, old_map, mutated_roots)?),
+        })),
+        ExprKind::Cast { expr: inner, ty, mode } => Some(mk(ExprKind::Cast {
+            expr: Box::new(rewrite_old_inner_to_prev(inner, old_map, mutated_roots)?),
+            ty: ty.clone(),
+            mode: *mode,
+        })),
+        ExprKind::Call { callee, args } => {
+            if let ExprKind::Ident(fname) = &callee.kind
+                && (fname == "len" || fname == "bytes_len")
+                && args.len() == 1
+                && let Some(p) = expr_simple_path(&args[0].value)
+            {
+                let lk = format!("__len__{}", p.replace('.', "__"));
+                if let Some(prev_lk) = old_map.get(&lk) {
+                    return Some(mk(ExprKind::Ident(prev_lk.clone())));
+                }
+                let root = p.split('.').next().unwrap_or(p.as_str());
+                if mutated_roots.contains(root) {
+                    return None;
+                }
+                return Some(expr.clone());
+            }
+            if let ExprKind::Field { target, field } = &callee.kind {
+                if matches!(field.as_str(), "len" | "byte_len")
+                    && args.is_empty()
+                    && let Some(p) = expr_simple_path(target)
+                {
+                    let lk = format!("__len__{}", p.replace('.', "__"));
+                    if let Some(prev_lk) = old_map.get(&lk) {
+                        return Some(mk(ExprKind::Ident(prev_lk.clone())));
+                    }
+                    let root = p.split('.').next().unwrap_or(p.as_str());
+                    if mutated_roots.contains(root) {
+                        return None;
+                    }
+                    return Some(expr.clone());
+                }
+                if field == "is_empty"
+                    && args.is_empty()
+                    && let Some(p) = expr_simple_path(target)
+                {
+                    let lk = format!("__len__{}", p.replace('.', "__"));
+                    if let Some(prev_lk) = old_map.get(&lk) {
+                        return Some(mk(ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(mk(ExprKind::Ident(prev_lk.clone()))),
+                            right: Box::new(mk(ExprKind::Int(0))),
+                        }));
+                    }
+                    let root = p.split('.').next().unwrap_or(p.as_str());
+                    if mutated_roots.contains(root) {
+                        return None;
+                    }
+                    return Some(expr.clone());
+                }
+                if (field == "raw" || field == "tag") && args.is_empty() {
+                    let nt = rewrite_old_inner_to_prev(target, old_map, mutated_roots)?;
+                    return Some(mk(ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Field {
+                                target: Box::new(nt),
+                                field: field.clone(),
+                            },
+                            span: callee.span,
+                            id: callee.id,
+                        }),
+                        args: Vec::new(),
+                    }));
+                }
+            }
+            if matches!(&callee.kind, ExprKind::Ident(_)) {
+                let mut nargs = Vec::with_capacity(args.len());
+                for a in args {
+                    nargs.push(CallArg {
+                        name: a.name.clone(),
+                        value: rewrite_old_inner_to_prev(&a.value, old_map, mutated_roots)?,
+                    });
+                }
+                return Some(mk(ExprKind::Call {
+                    callee: callee.clone(),
+                    args: nargs,
+                }));
+            }
+            None
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch: Some(eb),
+        } if then_block.stmts.is_empty() && then_block.tail.is_some() => {
+            let nc = rewrite_old_inner_to_prev(cond, old_map, mutated_roots)?;
+            let nt = rewrite_old_inner_to_prev(then_block.tail.as_deref()?, old_map, mutated_roots)?;
+            let ne = rewrite_old_inner_to_prev(eb, old_map, mutated_roots)?;
+            Some(mk(ExprKind::If {
+                cond: Box::new(nc),
+                then_block: Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(nt)),
+                    span: then_block.span,
+                },
+                else_branch: Some(Box::new(ne)),
+            }))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn rewrite_old_to_prev_in_expr(expr: &mut Expr, old_map: &BTreeMap<String, String>) {
-    struct OldToPrevRewriter<'a>(&'a BTreeMap<String, String>);
+    let mut mutated_roots = BTreeSet::new();
+    for k in old_map.keys() {
+        if let Some(rest) = k
+            .strip_prefix("__len__")
+            .or_else(|| k.strip_prefix("__arr__"))
+        {
+            if let Some((root, _)) = rest.split_once("__") {
+                if !root.is_empty() {
+                    mutated_roots.insert(root.to_string());
+                }
+            } else if !rest.is_empty() {
+                mutated_roots.insert(rest.to_string());
+            }
+        } else if let Some((root, _)) = k.split_once('.') {
+            mutated_roots.insert(root.to_string());
+        } else {
+            mutated_roots.insert(k.clone());
+        }
+    }
+    struct OldToPrevRewriter<'a> {
+        old_map: &'a BTreeMap<String, String>,
+        mutated_roots: &'a BTreeSet<String>,
+    }
     impl AstMutVisitor for OldToPrevRewriter<'_> {
         fn visit_type_expr_mut(&mut self, _: &mut TypeExpr) {}
         fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
@@ -388,10 +598,10 @@ pub(super) fn rewrite_old_to_prev_in_expr(expr: &mut Expr, old_map: &BTreeMap<St
         }
         fn visit_expr_mut(&mut self, expr: &mut Expr) {
             if let ExprKind::Old(inner) = &expr.kind {
-                if let Some(p) = expr_simple_path(inner)
-                    && let Some(prev) = self.0.get(&p)
+                if let Some(rewritten) =
+                    rewrite_old_inner_to_prev(inner, self.old_map, self.mutated_roots)
                 {
-                    expr.kind = ExprKind::Ident(prev.clone());
+                    *expr = rewritten;
                 }
                 return;
             }
@@ -407,7 +617,11 @@ pub(super) fn rewrite_old_to_prev_in_expr(expr: &mut Expr, old_map: &BTreeMap<St
             walk_expr_mut(self, expr);
         }
     }
-    OldToPrevRewriter(old_map).visit_expr_mut(expr);
+    OldToPrevRewriter {
+        old_map,
+        mutated_roots: &mutated_roots,
+    }
+    .visit_expr_mut(expr);
 }
 
 pub(super) fn expr_contains_old(expr: &Expr) -> bool {

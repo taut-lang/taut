@@ -40,6 +40,9 @@ impl CheckerCtx {
         let prev_obligation_ordinals = std::mem::take(&mut self.fn_state.cur_obligation_ordinals);
         let prev_abstract_call_spans = std::mem::take(&mut self.fn_state.cur_abstract_call_spans);
         let prev_abstract_vars = std::mem::take(&mut self.fn_state.cur_abstract_vars);
+        let prev_old_roots = std::mem::take(&mut self.fn_state.cur_old_roots);
+        let prev_immutable_vars = std::mem::take(&mut self.fn_state.cur_immutable_vars);
+        let prev_old_arr_vars = std::mem::take(&mut self.fn_state.cur_old_arr_vars);
         let prev_resolved_calls = std::mem::take(&mut self.fn_state.cur_resolved_calls);
         let prev_outer_mutable_vars = std::mem::take(&mut self.fn_state.cur_outer_mutable_vars);
         let prev_closure_mutated_vars = std::mem::take(&mut self.fn_state.cur_closure_mutated_vars);
@@ -556,12 +559,16 @@ impl CheckerCtx {
             }
             self.push_semantic_scope(fn_scope_span, fn_param_scope);
         }
+        let (fn_has_old, fn_has_old_array) = Self::scan_fn_old_usage(&f_canon);
         for p in &f_canon.params {
             let eff_ty = p.effective_type();
             self.check_dyn_type_valid(&eff_ty, p.span);
             var_types.insert(p.name.clone(), eff_ty.clone());
             if p.is_inout {
                 mutable_vars.insert(p.name.clone());
+                self.fn_state.cur_old_roots.insert(p.name.clone());
+            } else {
+                self.fn_state.cur_immutable_vars.insert(p.name.clone());
             }
             self.assume_type_facts(
                 &p.name,
@@ -579,111 +586,22 @@ impl CheckerCtx {
                 subst.insert("self".into(), p.name.clone());
                 smt_premises.push((pred.clone(), subst));
             }
-            // Snapshot entry state `old__p` (and `old__p__field`) for `inout` parameters so `ensures` can prove `old(...)`!
+            // Snapshot entry state `old__p`, `old__p__field`, `__len__old__*`, and (when indexed)
+            // `__arr__old__*` for `inout` parameters so `ensures` / `assert` can prove general pure
+            // `old(...)` expressions (`D-78` Phase 3A.3).
             if p.is_inout {
-                let old_k = format!("old__{}", p.name);
-                self.fn_state.cur_used_idents.insert(old_k.clone());
-                if let Some(tn) = self.fn_state.cur_var_type_names.get(&p.name).cloned() {
-                    self.fn_state.cur_var_type_names.insert(old_k.clone(), tn);
-                }
-                if let Some(esk) = self.container_elem_scalar_kind(&p.ty) {
-                    self.fn_state.cur_elem_int_kinds.insert(old_k.clone(), esk);
-                }
-                if self.is_repr_int_ty(&p.ty) {
-                    let cur_abs = env.get_int(&p.name);
-                    env.set_int(old_k.clone(), cur_abs);
-                    env.diffs.insert((p.name.clone(), old_k.clone()), 0);
-                    env.diffs.insert((old_k.clone(), p.name.clone()), 0);
-                    env.add_linear_var_eq(&old_k, &p.name);
-                    smt_int_vars.insert(old_k.clone());
-                    smt_premises.push((
-                        Expr {
-                            kind: ExprKind::Binary {
-                                op: BinOp::Eq,
-                                left: Box::new(Expr { kind: ExprKind::Ident(old_k.clone()), span: p.span , id: Default::default() }),
-                                right: Box::new(Expr { kind: ExprKind::Ident(p.name.clone()), span: p.span , id: Default::default() }),
-                            },
-                            span: p.span,
-                         id: Default::default() },
-                        BTreeMap::new(),
-                    ));
-                    self.propagate_int_var_kind(&old_k, &p.name, Some(&p.ty));
-                } else if let Some(fsort) = self.float_sort_of_ty(&p.ty) {
-                    if let Some((lo, hi)) = env.floats.get(&p.name).copied() {
-                        env.set_float(old_k.clone(), lo, hi);
-                    }
-                    self.fn_state.cur_float_sorts.insert(old_k.clone(), fsort);
-                    smt_premises.push((
-                        Self::make_bind_eq(
-                            old_k,
-                            Expr { kind: ExprKind::Ident(p.name.clone()), span: p.span , id: Default::default() },
-                            p.span,
-                        ),
-                        BTreeMap::new(),
-                    ));
-                } else if self.is_bool_ty(&p.ty) {
-                    self.fn_state.cur_bool_vars.insert(old_k.clone());
-                    smt_premises.push((
-                        Self::make_bind_eq(
-                            old_k,
-                            Expr { kind: ExprKind::Ident(p.name.clone()), span: p.span , id: Default::default() },
-                            p.span,
-                        ),
-                        BTreeMap::new(),
-                    ));
-                } else if let Some(gvs) = self.ghost_view_sort_of_ty(&p.ty) {
-                    self.fn_state.cur_ghost_view_sorts.insert(old_k.clone(), gvs);
-                    self.fn_state.cur_ghost_view_sorts.insert(p.name.clone(), gvs);
-                    smt_premises.push((
-                        Self::make_bind_eq(
-                            old_k,
-                            Expr { kind: ExprKind::Ident(p.name.clone()), span: p.span, id: Default::default() },
-                            p.span,
-                        ),
-                        BTreeMap::new(),
-                    ));
-                } else if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(&p.ty) {
-                    if let Some(rec) = self.defs.records.get(&rname).cloned() {
-                        for fld in &rec.fields {
-                            let fk = format!("{}.{}", p.name, fld.name);
-                            let ok = format!("old__{}__{}", p.name, fld.name);
-                            self.fn_state.cur_used_idents.insert(ok.clone());
-                            if let Some(esk) = self.container_elem_scalar_kind(&fld.ty) {
-                                self.fn_state.cur_elem_int_kinds.insert(ok.clone(), esk);
-                            }
-                            if self.is_int_type_name(&fld.ty.display_name()) {
-                                let cur_abs = env.get_int(&fk);
-                                env.set_int(ok.clone(), cur_abs);
-                                env.diffs.insert((fk.clone(), ok.clone()), 0);
-                                env.diffs.insert((ok.clone(), fk.clone()), 0);
-                                env.add_linear_var_eq(&ok, &fk);
-                                smt_int_vars.insert(ok.clone());
-                                smt_premises.push((
-                                    Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Eq,
-                                            left: Box::new(Expr { kind: ExprKind::Ident(ok), span: p.span , id: Default::default() }),
-                                            right: Box::new(Expr { kind: ExprKind::Ident(fk), span: p.span , id: Default::default() }),
-                                        },
-                                        span: p.span,
-                                     id: Default::default() },
-                                    BTreeMap::new(),
-                                ));
-                            } else if let Some(gvs) = self.ghost_view_sort_of_ty(&fld.ty) {
-                                self.fn_state.cur_ghost_view_sorts.insert(ok.clone(), gvs);
-                                self.fn_state.cur_ghost_view_sorts.insert(fk.clone(), gvs);
-                                smt_premises.push((
-                                    Self::make_bind_eq(
-                                        ok,
-                                        Expr { kind: ExprKind::Ident(fk), span: p.span, id: Default::default() },
-                                        p.span,
-                                    ),
-                                    BTreeMap::new(),
-                                ));
-                            }
-                        }
-                    }
-                }
+                self.seed_inout_old_snapshots(
+                    &p.name,
+                    &p.name,
+                    &eff_ty,
+                    p.span,
+                    0,
+                    fn_has_old,
+                    fn_has_old_array,
+                    &mut env,
+                    &mut smt_int_vars,
+                    &mut smt_premises,
+                );
             }
         }
         if let Some(rt) = &f_canon.ret_ty {
@@ -1785,6 +1703,9 @@ impl CheckerCtx {
         self.fn_state.cur_obligation_ordinals = prev_obligation_ordinals;
         self.fn_state.cur_abstract_call_spans = prev_abstract_call_spans;
         self.fn_state.cur_abstract_vars = prev_abstract_vars;
+        self.fn_state.cur_old_roots = prev_old_roots;
+        self.fn_state.cur_immutable_vars = prev_immutable_vars;
+        self.fn_state.cur_old_arr_vars = prev_old_arr_vars;
         self.fn_state.cur_resolved_calls = prev_resolved_calls;
         self.fn_state.cur_outer_mutable_vars = prev_outer_mutable_vars;
         self.fn_state.cur_closure_mutated_vars = prev_closure_mutated_vars;
@@ -1840,4 +1761,316 @@ impl CheckerCtx {
         }
     }
 
+    fn scan_fn_old_usage(f: &FnDecl) -> (bool, bool) {
+        struct OldUsageScan {
+            in_old: bool,
+            has_old: bool,
+            has_old_array: bool,
+        }
+        impl<'ast> AstVisitor<'ast> for OldUsageScan {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_pattern(&mut self, _: &'ast Pattern) {}
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                match &expr.kind {
+                    ExprKind::Old(inner) => {
+                        self.has_old = true;
+                        let prev = self.in_old;
+                        self.in_old = true;
+                        self.visit_expr(inner);
+                        self.in_old = prev;
+                    }
+                    ExprKind::Index { target, index } => {
+                        if self.in_old || matches!(target.kind, ExprKind::Old(_)) {
+                            self.has_old = true;
+                            self.has_old_array = true;
+                        }
+                        self.visit_expr(target);
+                        self.visit_expr(index);
+                    }
+                    ExprKind::Quantifier { lo, hi, body, .. } => {
+                        if self.in_old {
+                            self.has_old_array = true;
+                        }
+                        self.visit_expr(lo);
+                        self.visit_expr(hi);
+                        self.visit_expr(body);
+                    }
+                    ExprKind::Call { callee, .. } => {
+                        if self.in_old {
+                            if let ExprKind::Ident(fname) = &callee.kind
+                                && matches!(
+                                    fname.as_str(),
+                                    "bytes_read_u16_le"
+                                        | "bytes_read_u16_be"
+                                        | "bytes_read_u32_le"
+                                        | "bytes_read_u32_be"
+                                        | "bytes_read_u64_le"
+                                        | "bytes_read_u64_be"
+                                        | "bytes_get"
+                                )
+                            {
+                                self.has_old_array = true;
+                            } else if let ExprKind::Field { field, .. } = &callee.kind
+                                && matches!(
+                                    field.as_str(),
+                                    "get"
+                                        | "read_u16_le"
+                                        | "read_u16_be"
+                                        | "read_u32_le"
+                                        | "read_u32_be"
+                                        | "read_u64_le"
+                                        | "read_u64_be"
+                                )
+                            {
+                                self.has_old_array = true;
+                            }
+                        }
+                        walk_expr(self, expr);
+                    }
+                    ExprKind::QuoteExpr(_)
+                    | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_) => {}
+                    _ => walk_expr(self, expr),
+                }
+            }
+        }
+        let mut scan = OldUsageScan {
+            in_old: false,
+            has_old: false,
+            has_old_array: false,
+        };
+        for ens in &f.ensures {
+            scan.visit_expr(ens);
+        }
+        scan.visit_block(&f.body);
+        (scan.has_old, scan.has_old_array)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn seed_inout_old_snapshots(
+        &mut self,
+        dot_path: &str,
+        flat_path: &str,
+        ty: &TypeExpr,
+        span: Span,
+        depth: usize,
+        fn_has_old: bool,
+        fn_has_old_array: bool,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        let old_k = format!("old__{}", flat_path);
+        self.fn_state.cur_used_idents.insert(old_k.clone());
+        if let Some(tn) = self.fn_state.cur_var_type_names.get(dot_path).cloned() {
+            self.fn_state.cur_var_type_names.insert(old_k.clone(), tn);
+        }
+        if let Some(esk) = self.container_elem_scalar_kind(ty) {
+            self.fn_state.cur_elem_int_kinds.insert(old_k.clone(), esk);
+        }
+        if self.is_repr_int_ty(ty) {
+            let cur_abs = env.get_int(dot_path);
+            env.set_int(old_k.clone(), cur_abs);
+            env.diffs.insert((dot_path.to_string(), old_k.clone()), 0);
+            env.diffs.insert((old_k.clone(), dot_path.to_string()), 0);
+            env.add_linear_var_eq(&old_k, dot_path);
+            smt_int_vars.insert(old_k.clone());
+            smt_premises.push((
+                Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr {
+                            kind: ExprKind::Ident(old_k.clone()),
+                            span,
+                            id: Default::default(),
+                        }),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Ident(dot_path.to_string()),
+                            span,
+                            id: Default::default(),
+                        }),
+                    },
+                    span,
+                    id: Default::default(),
+                },
+                BTreeMap::new(),
+            ));
+            self.propagate_int_var_kind(&old_k, dot_path, Some(ty));
+            return;
+        }
+        if let Some(fsort) = self.float_sort_of_ty(ty) {
+            if let Some((lo, hi)) = env.floats.get(dot_path).copied() {
+                env.set_float(old_k.clone(), lo, hi);
+            }
+            self.fn_state.cur_float_sorts.insert(old_k.clone(), fsort);
+            smt_premises.push((
+                Self::make_bind_eq(
+                    old_k,
+                    Expr {
+                        kind: ExprKind::Ident(dot_path.to_string()),
+                        span,
+                        id: Default::default(),
+                    },
+                    span,
+                ),
+                BTreeMap::new(),
+            ));
+            return;
+        }
+        if self.is_bool_ty(ty) {
+            self.fn_state.cur_bool_vars.insert(old_k.clone());
+            smt_premises.push((
+                Self::make_bind_eq(
+                    old_k,
+                    Expr {
+                        kind: ExprKind::Ident(dot_path.to_string()),
+                        span,
+                        id: Default::default(),
+                    },
+                    span,
+                ),
+                BTreeMap::new(),
+            ));
+            return;
+        }
+        if let Some(gvs) = self.ghost_view_sort_of_ty(ty) {
+            self.fn_state.cur_ghost_view_sorts.insert(old_k.clone(), gvs);
+            self.fn_state
+                .cur_ghost_view_sorts
+                .insert(dot_path.to_string(), gvs);
+            smt_premises.push((
+                Self::make_bind_eq(
+                    old_k,
+                    Expr {
+                        kind: ExprKind::Ident(dot_path.to_string()),
+                        span,
+                        id: Default::default(),
+                    },
+                    span,
+                ),
+                BTreeMap::new(),
+            ));
+            return;
+        }
+        let base_ty = self.resolve_base_type(ty);
+        let (is_seq, is_indexable) = match &base_ty {
+            TypeExpr::Array { .. } => (true, true),
+            TypeExpr::Named { name, .. } => match name.as_str() {
+                "List" | "Bytes" | "BytesSlice" | "Span" | "MutSpan" => (true, true),
+                "Text" => (true, false),
+                _ => (false, false),
+            },
+            _ => (false, false),
+        };
+        if is_seq {
+            if fn_has_old {
+                let lk = format!("__len__{}", flat_path);
+                let old_lk = format!("__len__old__{}", flat_path);
+                self.fn_state.cur_used_idents.insert(old_lk.clone());
+                let cur_len = env.get_int(&lk);
+                env.set_int(old_lk.clone(), cur_len);
+                env.diffs.insert((lk.clone(), old_lk.clone()), 0);
+                env.diffs.insert((old_lk.clone(), lk.clone()), 0);
+                env.add_linear_var_eq(&old_lk, &lk);
+                smt_int_vars.insert(lk.clone());
+                smt_int_vars.insert(old_lk.clone());
+                smt_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Eq,
+                            left: Box::new(Expr {
+                                kind: ExprKind::Ident(old_lk),
+                                span,
+                                id: Default::default(),
+                            }),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Ident(lk),
+                                span,
+                                id: Default::default(),
+                            }),
+                        },
+                        span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
+                if fn_has_old_array && is_indexable {
+                    let ak = format!("__arr__{}", flat_path);
+                    let old_ak = format!("__arr__old__{}", flat_path);
+                    self.fn_state.cur_used_idents.insert(old_ak.clone());
+                    self.fn_state.cur_old_arr_vars.insert(old_ak.clone());
+                    if let Some(esk) = self.container_elem_scalar_kind(ty) {
+                        self.fn_state.cur_elem_int_kinds.insert(old_ak.clone(), esk);
+                    }
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            old_ak,
+                            Expr {
+                                kind: ExprKind::Ident(ak),
+                                span,
+                                id: Default::default(),
+                            },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+            // Note: do NOT `return` early here! `Span` / `MutSpan` / `Bytes` are defined as
+            // `record`s in `std/` with explicit fields (e.g. `MutSpan.len`), so we must also
+            // descend into `self.defs.records` below to seed `old__self__<field>` snapshots.
+        }
+        if let TypeExpr::Named { name: tname, args, .. } = base_ty {
+            if fn_has_old && self.smt.adt_registry.enums.contains_key(&tname) {
+                self.fn_state.cur_adt_vars.insert(old_k.clone(), tname.clone());
+                self.fn_state
+                    .cur_adt_vars
+                    .entry(dot_path.to_string())
+                    .or_insert(tname);
+                smt_premises.push((
+                    Self::make_bind_eq(
+                        old_k,
+                        Expr {
+                            kind: ExprKind::Ident(dot_path.to_string()),
+                            span,
+                            id: Default::default(),
+                        },
+                        span,
+                    ),
+                    BTreeMap::new(),
+                ));
+                return;
+            }
+            if depth < 3
+                && let Some(rec) = self.defs.records.get(&tname).cloned()
+            {
+                let bindings = if rec.type_params.is_empty() {
+                    BTreeMap::new()
+                } else {
+                    resolve_type_args(&rec.type_params, &rec.type_param_defaults, None, &args).0
+                };
+                for fld in &rec.fields {
+                    let fty = if bindings.is_empty() {
+                        fld.ty.clone()
+                    } else {
+                        instantiate_type_expr(&fld.ty, &bindings)
+                    };
+                    let fdot = format!("{}.{}", dot_path, fld.name);
+                    let fflat = format!("{}__{}", flat_path, fld.name);
+                    self.seed_inout_old_snapshots(
+                        &fdot,
+                        &fflat,
+                        &fty,
+                        span,
+                        depth + 1,
+                        fn_has_old,
+                        fn_has_old_array,
+                        env,
+                        smt_int_vars,
+                        smt_premises,
+                    );
+                }
+            }
+        }
+    }
 }

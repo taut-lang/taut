@@ -366,6 +366,21 @@ impl CheckerCtx {
             }
             q.declare_bool(bv.clone());
         }
+        for r in &self.fn_state.cur_old_roots {
+            if r != "_" {
+                q.mark_old_root(r.clone());
+            }
+        }
+        for iv in &self.fn_state.cur_immutable_vars {
+            if iv != "_" {
+                q.mark_immutable_var(iv.clone());
+            }
+        }
+        for av in &self.fn_state.cur_old_arr_vars {
+            if av != "_" {
+                q.declare_int_array(av.clone());
+            }
+        }
         for (gv, &sort) in &self.fn_state.cur_ghost_view_sorts {
             if gv == "_" {
                 continue;
@@ -533,7 +548,9 @@ impl CheckerCtx {
                 expr_simple_path(target).is_some()
             }
             ExprKind::Index { target, index } => {
-                expr_simple_path(target).is_some() && self.expr_smt_encodable(index)
+                (expr_simple_path(target).is_some()
+                    || matches!(&target.kind, ExprKind::Old(inner) if expr_simple_path(inner).is_some()))
+                    && self.expr_smt_encodable(index)
             }
             ExprKind::Quantifier { lo, hi, body, .. } => {
                 self.expr_smt_encodable(lo)
@@ -602,6 +619,7 @@ impl CheckerCtx {
                     if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
                         && args.is_empty()
                         && (expr_simple_path(target).is_some()
+                            || matches!(&target.kind, ExprKind::Old(inner) if expr_simple_path(inner).is_some())
                             || matches!(&target.kind, ExprKind::List(_) | ExprKind::Str(_))
                             || self.bytes_expr_smt_encodable(target))
                     {
@@ -700,6 +718,7 @@ impl CheckerCtx {
                 if (fname == "len" || fname == "bytes_len")
                     && args.len() == 1
                     && (expr_simple_path(&args[0].value).is_some()
+                        || matches!(&args[0].value.kind, ExprKind::Old(inner) if expr_simple_path(inner).is_some())
                         || self.bytes_expr_smt_encodable(&args[0].value))
                 {
                     return true;
@@ -1065,5 +1084,232 @@ fn collect_direct_callees_block(blk: &Block, out: &mut BTreeSet<String>) {
         }
     }
     DirectCalleeCollector(out).visit_block(blk);
+}
+
+#[cfg(test)]
+mod phase3a3_old_expr_tests {
+    use crate::check_program;
+    use taut_syntax::{expand_program, parse};
+
+    fn verify_src(src: &str) -> crate::CheckReport {
+        let mut prog = parse(src).unwrap_or_else(|e| panic!("parse failed: {:?}\nsrc:\n{}", e, src));
+        expand_program(&mut prog)
+            .unwrap_or_else(|e| panic!("expand failed: {}\nsrc:\n{}", e, src));
+        check_program(&prog)
+    }
+
+    #[test]
+    fn old_expr_sourcemap_add_file_and_caller_chaining() {
+        let src = r#"
+pub type FileId = Int where self >= 0
+
+record SourceFile {
+    id FileId
+    path Text
+    content Text
+}
+
+impl SourceFile {
+    pure fn new(id FileId, path Text, content Text) SourceFile {
+        SourceFile { id = id, path = path, content = content }
+    }
+}
+
+record SourceMap {
+    files List[SourceFile]
+}
+
+impl SourceMap {
+    fn add_file(inout self, path Text, content Text) FileId
+        ensures len(self.files) == old(len(self.files)) + 1 && result.raw() == old(len(self.files))
+    {
+        let id = len(self.files)
+        self.files.push(SourceFile.new(FileId.from(id), path, content))
+        FileId.from(id)
+    }
+}
+
+fn add_two_files(inout sm SourceMap, p1 Text, c1 Text, p2 Text, c2 Text) FileId
+    ensures len(sm.files) == old(len(sm.files)) + 2 && result.raw() == old(len(sm.files)) + 1
+{
+    discard sm.add_file(p1, c1)
+    sm.add_file(p2, c2)
+}
+"#;
+        let rep = verify_src(src);
+        assert!(
+            rep.ok,
+            "SourceMap.add_file + caller chaining should verify cleanly; diagnostics: {:?}",
+            rep.diagnostics
+        );
+    }
+
+    #[test]
+    fn old_expr_kova_add_eh_type_sym_conditional_dedup() {
+        let src = r#"
+record KirFn {
+    eh_type_syms List[Text]
+}
+
+impl KirFn {
+    fn add_eh_type_sym(inout self, sym Text) Int
+        ensures result >= 1 && len(self.eh_type_syms) >= old(len(self.eh_type_syms))
+    {
+        var i = 0
+        while i < len(self.eh_type_syms)
+            invariant i >= 0
+            invariant i <= len(self.eh_type_syms)
+            invariant len(self.eh_type_syms) == old(len(self.eh_type_syms))
+        {
+            if self.eh_type_syms[i] == sym {
+                return i + 1
+            }
+            i += 1
+        }
+        self.eh_type_syms.push(sym)
+        len(self.eh_type_syms)
+    }
+}
+"#;
+        let rep = verify_src(src);
+        assert!(
+            rep.ok,
+            "Kova add_eh_type_sym pattern should verify cleanly; diagnostics: {:?}",
+            rep.diagnostics
+        );
+    }
+
+    #[test]
+    fn old_expr_arithmetic_direct_list_indexing_nested_and_pure_helper() {
+        let src = r#"
+pure fn double_val(v Int) Int { v * 2 }
+
+record Inner {
+    count Int
+}
+
+record Bag {
+    a Int
+    b Int
+    count Int
+    items List[Int]
+    inner Inner
+}
+
+impl Bag {
+    fn transfer_and_push(inout self, qty Int, x Int)
+        requires qty >= 0
+        ensures self.a + self.b == old(self.a + self.b)
+        ensures self.count == old(self.count) + 1 && len(self.items) == old(len(self.items)) + 1
+    {
+        self.a -= qty
+        self.b += qty
+        self.count += 1
+        self.items.push(x)
+    }
+
+    fn copy_nested_plus_one(inout self)
+        ensures self.count == old(self.inner.count + 1)
+    {
+        self.count = self.inner.count + 1
+    }
+
+    fn push_preserves_index(inout self, i Int, x Int)
+        requires i >= 0 && i < len(self.items)
+        ensures self.items[i] == old(self.items[i])
+        ensures len(self.items) == old(len(self.items)) + 1
+    {
+        self.items.push(x)
+    }
+
+    fn double_count(inout self)
+        ensures self.count == old(double_val(self.count))
+    {
+        self.count = self.count * 2
+    }
+}
+
+fn push_direct(inout xs List[Int], v Int)
+    ensures len(xs) == old(len(xs)) + 1
+{
+    xs.push(v)
+}
+"#;
+        let rep = verify_src(src);
+        assert!(
+            rep.ok,
+            "general pure old(...) patterns should verify cleanly; diagnostics: {:?}",
+            rep.diagnostics
+        );
+    }
+
+    #[test]
+    fn old_expr_fail_closed_negative_controls() {
+        let buggy_len = r#"
+record SourceMap {
+    files List[Int]
+}
+impl SourceMap {
+    fn bad_add(inout self, x Int)
+        ensures len(self.files) == old(len(self.files)) + 2
+    {
+        self.files.push(x)
+    }
+}
+"#;
+        assert!(
+            !verify_src(buggy_len).ok,
+            "off-by-one old(len(self.files)) + 2 MUST fail closed"
+        );
+
+        let buggy_old_result = r#"
+record Box { v Int }
+impl Box {
+    fn bad_res(inout self) Int
+        ensures result == old(result)
+    {
+        self.v += 1
+        self.v
+    }
+}
+"#;
+        assert!(
+            !verify_src(buggy_old_result).ok,
+            "old(result) MUST fail closed"
+        );
+
+        let buggy_sum = r#"
+record Pair { a Int, b Int }
+impl Pair {
+    fn leak(inout self)
+        ensures self.a + self.b == old(self.a + self.b)
+    {
+        self.a -= 1
+    }
+}
+"#;
+        assert!(
+            !verify_src(buggy_sum).ok,
+            "broken conservation old(self.a + self.b) MUST fail closed"
+        );
+
+        let buggy_impure_old = r#"
+record Counter { v Int }
+fn bump(inout c Counter) Int {
+    c.v += 1
+    c.v
+}
+fn caller(inout c Counter) Int
+    ensures result == old(bump(c))
+{
+    c.v += 1
+    c.v
+}
+"#;
+        assert!(
+            !verify_src(buggy_impure_old).ok,
+            "impure call inside old(...) MUST fail closed"
+        );
+    }
 }
 

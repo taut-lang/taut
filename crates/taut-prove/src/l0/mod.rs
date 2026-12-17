@@ -2143,7 +2143,15 @@ pub fn expr_var_name(expr: &Expr, self_var: Option<&str>) -> Option<String> {
         }
         ExprKind::Old(inner) => {
             let base = expr_var_name(inner, self_var)?;
-            Some(format!("old__{}", base.replace('.', "__")))
+            if let Some(rest) = base.strip_prefix("__len__") {
+                Some(format!("__len__old__{}", rest))
+            } else if let Some(rest) = base.strip_prefix("__arr__") {
+                Some(format!("__arr__old__{}", rest))
+            } else if base.starts_with("old__") {
+                Some(base)
+            } else {
+                Some(format!("old__{}", base.replace('.', "__")))
+            }
         }
         ExprKind::Call { callee, args }
             if matches!(&callee.kind, ExprKind::Ident(s) if s == "len" || s == "bytes_len")

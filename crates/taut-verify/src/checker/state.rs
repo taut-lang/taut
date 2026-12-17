@@ -386,6 +386,12 @@ pub(crate) struct FnCheckState {
     pub(crate) cur_abstract_call_spans: BTreeMap<(usize, usize), AbstractCalleeInfo>,
     /// Variables / dotted fields whose SMT value depends on an unconstrained/uninterpreted callee.
     pub(crate) cur_abstract_vars: BTreeMap<String, Vec<AbstractCalleeInfo>>,
+    /// Canonical `inout` parameter names with entry-state `old__*` snapshots (`D-78` Phase 3A.3).
+    pub(crate) cur_old_roots: BTreeSet<String>,
+    /// Canonical non-`inout` immutable parameter names safe to reference inside `old(...)`.
+    pub(crate) cur_immutable_vars: BTreeSet<String>,
+    /// Entry-state array snapshots (`__arr__old__*`) declared as `SmtSort::IntArray` in `SmtQuery`.
+    pub(crate) cur_old_arr_vars: BTreeSet<String>,
 }
 
 impl FnCheckState {
@@ -440,6 +446,9 @@ impl FnCheckState {
         self.cur_obligation_ordinals.clear();
         self.cur_abstract_call_spans.clear();
         self.cur_abstract_vars.clear();
+        self.cur_old_roots.clear();
+        self.cur_immutable_vars.clear();
+        self.cur_old_arr_vars.clear();
     }
 }
 
