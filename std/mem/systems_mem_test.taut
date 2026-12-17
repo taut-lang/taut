@@ -1,8 +1,8 @@
 // Wave 7B Live Systems Stdlib Tests (`std.mem`):
 //   - Allocator C: `AllocErr`, `ScratchArena.{try_with_capacity, try_alloc, try_alloc_aligned, try_alloc_zeroed}`
 //   - Allocator B: `AllocScope` (linear typestate TLS bump scope) & `with_bump_scope` (including multi-threaded isolation)
-//   - Zero-RC Borrowed Views: `Span[T]` & `MutSpan[T]` (`@verify.checkfree`, `@no_heap`, `@no_cow`)
-//   - First-Class MMIO: `Volatile[T]` (`read`, `write`, `update`, `addr`, `@no_heap`)
+//   - Zero-RC Borrowed Views: `Span[T]` & `MutSpan[T]` (`@verify.checkfree`, `@mem.no_heap`, `@mem.no_cow`)
+//   - First-Class MMIO: `Volatile[T]` (`read`, `write`, `update`, `addr`, `@mem.no_heap`)
 //   (See `std/collections/fixed_vec_test.taut` for `FixedVec[T]` tests.)
 
 @no_heap
@@ -381,7 +381,7 @@ fn test_volatile_mmio_reads_writes_and_updates() {
     reg64.update(|x Int| { x | 0xFF })
     assert reg64.read() == 0x11223344556677FF
 
-    // Verified @no_heap @no_cow MMIO helper via Volatile.at(addr)
+    // Verified @mem.no_heap @mem.no_cow MMIO helper via Volatile.at(addr)
     let addr64 = buf64.as(Int)
     if addr64 != 0 {
         let reg_at = unsafe { Volatile[Int].at(addr64) }

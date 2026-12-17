@@ -55,7 +55,7 @@ impl Inventory {
 ### 2.2 Automatic Private Purity & Automatic Induction
 
 - **Private helpers do not need `pure`**: Module-local private `fn`s without side effects or `inout` parameters are automatically inferred pure and can be called directly in `requires`, `ensures`, `where`, `assert`, and `pub pure fn` bodies. Reserve explicit `pub pure fn` for public APIs that promise purity across package boundaries.
-- **Well-founded recursive pure functions do not need `@verify.induct`**: When direct L0/Z3 verification cannot discharge a postcondition involving a structurally decreasing recursive pure function, Taut automatically attempts base+step mathematical induction.
+- **Automatic well-founded structural induction**: When direct L0/Z3 verification cannot discharge a postcondition involving a structurally decreasing recursive pure function, Taut automatically attempts base+step mathematical induction with zero extra attributes.
 
 ```taut
 // Private helper: no `pure` keyword required
@@ -73,7 +73,7 @@ pub pure fn tri_sum(n Int) Int {
     if n <= 0 { 0 } else { n + tri_sum(n - 1) }
 }
 
-// Proved automatically via base+step induction (no `@verify.induct` required)
+// Proved automatically via base+step structural induction
 pub fn tri_sum_non_neg(n Int) Int
     requires n >= 0
     ensures tri_sum(n) >= 0
@@ -312,7 +312,7 @@ Run `verify_mixed_version_upgrade` in the protocol package's CI to exhaustively 
 - **Arithmetic / bounds / conservation invariant on a struct?** -> `record ... where` + direct field mutation (`D-65`, automatic restoration verification).
 - **Distinct IDs, FDs, pointers, ports, offsets, or word counts?** -> `pub type Name = Int [where ...]` (`D-54`, nominal distinct by default, 0-byte erased) — never bare `Int`; use `pub alias Name = Base [where ...]` only for transparent aliases.
 - **C-ABI tags, opcodes, or wire discriminants?** -> `@ffi.repr(UInt8|Int32)` unit `enum` (`D-59`) with `.tag()` / `from_tag(...)`.
-- **FFI/runtime struct offsets or zero-alloc C strings?** -> `comptime size_of[T]()` / `offset_of[T, field]()` (`D-56`) and `c"..."` / `b"..."` `.rodata` literals (`D-55`).
+- **FFI/runtime struct offsets or zero-alloc C strings?** -> `T.type.size` / `T.type.align` / `T.type.offset_of(field)` / `T.type.name` (`D-76`) and `c"..."` / `b"..."` `.rodata` literals (`D-55`).
 - **Helper needed inside `requires`/`ensures`/`where`?** -> Private `fn` (automatically inferred pure; add `pub pure fn` only on exported APIs).
 - **Recursive property over natural numbers?** -> Write `ensures` directly (automatic induction fallback).
 - **Multi-step proof hint inside a function?** -> `assert { ...; P }` (scoped, 0-byte erased).
@@ -348,8 +348,8 @@ For systems, runtime, compiler, FFI, and domain code, combine four zero-cost Tau
    - Replace untyped `const TAG_* Int` wire/C-ABI discriminants with `@ffi.repr(UInt8)` / `@ffi.repr(Int32)` unit enums and checked `.tag()` / `Enum.from_tag(raw)` conversions.
 3. **Must-Consume Protocol & Resource States (`@linear record`, `E0821`)**:
    - Model transactions, open leases, bump-allocation scopes (`AllocScope`), and capability handoffs as `@linear record` typestates so forgetting cleanup or consuming twice is a compile-time error across every control-flow path (`?`, `break`, `return`).
-4. **Compile-Time Layout & Zero-Alloc Static Literals (`D-55`, `D-56`)**:
-   - Use `comptime size_of[T]()`, `align_of[T]()`, and `offset_of[T, field]()` to pin C/kernel/ABI layouts without magic numbers, and `c"..."` / `b"..."` for static `.rodata` slices with zero heap allocation.
+4. **Compile-Time Layout & Zero-Alloc Static Literals (`D-55`, `D-76`)**:
+   - Use `T.type.size`, `T.type.align`, `T.type.offset_of(field)`, and `T.type.name` to pin C/kernel/ABI layouts without magic numbers, and `c"..."` / `b"..."` for static `.rodata` slices with zero heap allocation.
 
 ---
 
@@ -387,7 +387,7 @@ Empirical evidence across ~300k+ LOC of production compilers, runtimes, and micr
 
 | Tier | Tooling in Taut / Kova | Best Fit (High-ROI Sweet Spot) | Empirical Track Record |
 |---|---|---|---|
-| **Tier 1 · Taut Auto-FV (L0 + SMT + Model Check)** | `--strict-overflow`, `where` / `requires` / `ensures`, `@linear record`, `@verify.model_check`, exact `QF_BV` bitvector contracts | Bounds/overflow/div-zero safety, ledger/state conservation, bitfield encoder/decoder specs, bounded concurrent protocol exploration (`0` extra proof scripts) | **0 escaped OOB/overflow bugs** across ~180k+ LOC; **122/122** AArch64 encoder mutations refuted (`0 unknown`) |
+| **Tier 1 · Taut Auto-FV (L0 + SMT + Model Check)** | Unified checked overflow (`D-08`), `where` / `requires` / `ensures`, `@linear record`, `@verify.model_check`, exact `QF_BV` bitvector contracts | Bounds/overflow/div-zero safety, ledger/state conservation, bitfield encoder/decoder specs, bounded concurrent protocol exploration (`0` extra proof scripts) | **0 escaped OOB/overflow bugs** across ~180k+ LOC; **122/122** AArch64 encoder mutations refuted (`0 unknown`) |
 | **Tier 2 · Always-On Static IR & Machine-Code Validators** | `taut-llvm` `tbaa_verify.rs` + `rc_verify.rs`, `taut-kova` `validate.rs`, Kova Track-C `post_ra_verify` + `emit_clobber_{verify,rv64}.taut`, `build.rs` `kova.h` FFI check | Whole-compilation invariants across compiler lowering, Perceus RC/TBAA hygiene, C-ABI narrow-return extensions, physical-register clobbers, and FFI header drift — zero manual proofs, runs on every build | **Caught 12 real compiler bugs on first run** (`DEF-08`, `DEF-26`, `DEF-27` ×4, `DEF-29` ×6) |
 | **Tier 3 · Lean 4 (`--export-lean4` / `@verify.lean`)** | `taut check --export-lean4 <dir>`, `taut verify-proofs --solver lean4`, standalone Lean 4.36+ proofs | Properties crossing any of the **6 boundaries below** where SMT/L0 is incomplete, undecidable, or must be audited under a minimal dependent-type kernel | **0-`sorry`** kernel replay (`propext`, `Quot.sound` only) for compiler metatheory & universal pass soundness |
 
