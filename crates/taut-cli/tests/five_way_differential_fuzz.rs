@@ -133,7 +133,7 @@ fn fuzz_{fi}(seed Int) Int {{
     var u UInt64 = ({u_const}u64).wrapping_add(wrapping {{ seed.as!(UInt64) }})
     var i = 0
     while i < {iters} {{
-        let narrow = (wrapping {{ acc as {cast_ty} }}).as!(Int)
+        let narrow = acc.wrapping_as({cast_ty}).as!(Int)
         let ush = wrapping {{ (u >> {sh}).as!(Int) }}
         if (i & 1) == 0 {{
             acc = acc.wrapping_mul({k2}).wrapping_add(narrow ^ ush)

@@ -1038,11 +1038,11 @@ pub alias Imm12 = Int where -2048 &lt;= self &amp;&amp; self &lt;= 2047
 
 // 100% L0Fast mutual-inverse bitfield proof (0 Z3, compiles to shift/OR/mask):
 pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32
-    ensures (((result as Int) &gt;&gt; 20) &amp; 4095) == (imm &amp; 4095)
-    ensures (((result as Int) &gt;&gt; 15) &amp; 31) == rs1
-    ensures (((result as Int) &gt;&gt; 12) &amp; 1) == (flag as Int)
-    ensures (((result as Int) &gt;&gt; 7) &amp; 31) == rd
-    ensures ((result as Int) &amp; 127) == (op as Int)
+    ensures ((result.as(Int) &gt;&gt; 20) &amp; 4095) == (imm &amp; 4095)
+    ensures ((result.as(Int) &gt;&gt; 15) &amp; 31) == rs1
+    ensures ((result.as(Int) &gt;&gt; 12) &amp; 1) == flag.as(Int)
+    ensures ((result.as(Int) &gt;&gt; 7) &amp; 31) == rd
+    ensures (result.as(Int) &amp; 127) == op.as(Int)
 {
     pack_bits[UInt32](31..20: imm, 19..15: rs1, 12: flag, 11..7: rd, 6..0: op)
 }
@@ -1065,7 +1065,7 @@ pub fn main() Int {
     let Some(op) = RvOp.from_int(19) else { return 1 }
     assert op.name() == "OpImm" &amp;&amp; op_latency(op) == 1
     let w = encode_rv_i(-12, 2, 3, true, op)
-    assert ((w as Int) &amp; 127) == 19 &amp;&amp; (((w as Int) &gt;&gt; 7) &amp; 31) == 3
+    assert (w.as(Int) &amp; 127) == 19 &amp;&amp; ((w.as(Int) &gt;&gt; 7) &amp; 31) == 3
     0
 }</code></pre>
         </div>

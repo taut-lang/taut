@@ -164,7 +164,7 @@ import std.verify
     pub id Int
 }
 
-@distinct @derive(Eq) pub type KeyId = Int where self >= 0
+@allow(unused) @derive(Eq) pub type KeyId = Int where self >= 0
 
 @ffi.repr(UInt8) pub enum Code {
     Ok = 0,
@@ -192,7 +192,7 @@ pub fn main() Int {
     let formatted = fs::read_to_string(&f).unwrap();
     assert!(formatted.contains("@linear\npub record Tok {"), "got:\n{}", formatted);
     assert!(
-        formatted.contains("@distinct\n@derive(Eq)\npub type KeyId = Int where self >= 0"),
+        formatted.contains("@allow(unused)\n@derive(Eq)\npub type KeyId = Int where self >= 0"),
         "got:\n{}",
         formatted
     );

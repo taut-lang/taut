@@ -145,7 +145,7 @@ pub pure fn already_lean(x Int) Int
         .find(|(_, l)| l.starts_with("    @must_use"))
         .unwrap()
         .0;
-    let narrow_cast_line = src.lines().position(|l| l.contains("x as Pos")).unwrap();
+    let narrow_cast_line = src.lines().position(|l| l.contains("x.as!(Pos)")).unwrap();
     let already_lean_body_line = src
         .lines()
         .enumerate()

@@ -23,7 +23,7 @@ run_wasm "$tmp/mvp.wasm"
 "$taut" build tests/gpu/wasm_precision.taut --target wasm32 -o "$tmp/full.wasm"
 run_wasm "$tmp/full.wasm"
 # A sqrt-only program needs no target C math archive.
-echo 'pub fn main() Int { (gpu_sqrt(9.0 as Float32) as Int) - 3 }' > "$tmp/sqrt.taut"
+echo 'pub fn main() Int { gpu_sqrt(9.0f32).as!(Int) - 3 }' > "$tmp/sqrt.taut"
 WASI_SYSROOT="$tmp/missing" "$taut" build "$tmp/sqrt.taut" --target wasm32 -o "$tmp/sqrt.wasm"
 run_wasm "$tmp/sqrt.wasm"
 

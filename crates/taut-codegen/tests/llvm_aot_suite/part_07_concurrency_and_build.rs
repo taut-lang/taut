@@ -1022,7 +1022,7 @@ pub pure fn pack_business_state(st EffectBudget) Int {{
 }}
 
 pub pure fn eb_runtime_size() Int {{
-    size_of[EffectBudget]() as Int
+    EffectBudget.type.size
 }}
 
 pub pure fn replay_eb(init EffectBudget, evs List[EffectEvent]) Result[EffectBudget, EffectReject] {{

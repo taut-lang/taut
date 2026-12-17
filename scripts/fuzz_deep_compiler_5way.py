@@ -255,11 +255,11 @@ def gen_deep_cfg_arith(rng: random.Random, cid: int, fault: bool) -> DeepCase:
     sh = rng.randint(1, 6)
     if fault:
         # Fault: Int8 overflow not guarded
-        arith_line = "let bad Int8 = (100 as Int8) + (50 as Int8)\n    acc += bad as Int"
+        arith_line = "let bad Int8 = 100i8 + 50i8\n    acc += bad.as(Int)"
     else:
-        arith_line = f"""let w8 Int8 = ((i as Int8) + (5 as Int8))
-            let wu16 UInt16 = ((i as UInt16) + ({c1} as UInt16))
-            let mixed = ((w8 as Int) ^ ((wu16 as Int) << {sh})) & 1023
+        arith_line = f"""let w8 Int8 = (i.as!(Int8) + 5i8)
+            let wu16 UInt16 = (i.as!(UInt16) + ({c1}).as(UInt16))
+            let mixed = (w8.as(Int) ^ (wu16.as(Int) << {sh})) & 1023
             acc = acc.wrapping_add(mixed)"""
     src = f"""
 pub pure fn classify_{cid}(x Int) Int
@@ -291,8 +291,8 @@ pub pure fn run_cfg_{cid}(limit Int) Int
         }} else if i % 7 == 0 {{
             {arith_line}
         }} else {{
-            let u UInt32 = (i as UInt32).wrapping_mul({c1} as UInt32)
-            acc = acc.wrapping_add(((u as Int) >> 1) & 511)
+            let u UInt32 = i.as!(UInt32).wrapping_mul(({c1}).as(UInt32))
+            acc = acc.wrapping_add((u.as(Int) >> 1) & 511)
         }}
         if i == limit - 1 {{
             break
@@ -365,10 +365,10 @@ pub pure fn op_weight_{cid}(op Op_{cid}) Int
 }}
 
 pub pure fn encode_{cid}(op Op_{cid}, flag Bool, b FieldB_{cid}, a FieldA_{cid}) UInt32
-    ensures ((result as Int) & {mask_a}) == a
-    ensures (((result as Int) >> {b_lo}) & {mask_b}) == b
-    ensures (((result as Int) >> {flag_bit}) & 1) == (if flag {{ 1 }} else {{ 0 }})
-    ensures (((result as Int) >> {op_lo}) & 15) == (op as Int)
+    ensures (result.as(Int) & {mask_a}) == a
+    ensures ((result.as(Int) >> {b_lo}) & {mask_b}) == b
+    ensures ((result.as(Int) >> {flag_bit}) & 1) == (if flag {{ 1 }} else {{ 0 }})
+    ensures ((result.as(Int) >> {op_lo}) & 15) == op.as(Int)
 {{
     pack_bits[UInt32](
         {op_hi}..{op_lo}: op,
@@ -382,11 +382,11 @@ pub fn compute_{cid}() Int {{
     let w1 = encode_{cid}(Op_{cid}.Add, true, {rng.randint(0, mask_b)}, {rng.randint(0, mask_a)})
     let w2 = encode_{cid}(Op_{cid}.Mul, false, {rng.randint(0, mask_b)}, {rng.randint(0, mask_a)})
     let w3 = encode_{cid}(Op_{cid}.Xor, true, {rng.randint(0, mask_b)}, {rng.randint(0, mask_a)})
-    let dec = match Op_{cid}.from_int(((w2 as Int) >> {op_lo}) & 15) {{
+    let dec = match Op_{cid}.from_int((w2.as(Int) >> {op_lo}) & 15) {{
         Some(op) => op_weight_{cid}(op).wrapping_add(len(op.name()))
         None => 0
     }}
-    ((w1 as Int) ^ (w2 as Int) ^ (w3 as Int)).wrapping_add(dec)
+    (w1.as(Int) ^ w2.as(Int) ^ w3.as(Int)).wrapping_add(dec)
 }}
 
 @test
@@ -482,7 +482,7 @@ pub fn compute_{cid}() Int {{
     }} else {{
         assert false
     }}
-    var holder = CowHolder_{cid} {{ items = [CowBox_{cid} {{ v = {v2} }}], tags = [{v3} as Int32, {v4} as Int32] }}
+    var holder = CowHolder_{cid} {{ items = [CowBox_{cid} {{ v = {v2} }}], tags = [({v3}).as(Int32), ({v4}).as(Int32)] }}
     var hi = holder.items
     bump_cow_box_{cid}(hi, {v2 + delta})
     if len(holder.items) >= 1 && len(hi) >= 1 {{
@@ -500,10 +500,10 @@ pub fn compute_{cid}() Int {{
         assert false
     }}
     var ht = holder.tags
-    bump_cow_i32_{cid}(ht, ({v3 + delta}) as Int32)
+    bump_cow_i32_{cid}(ht, ({v3 + delta}).as(Int32))
     if len(holder.tags) >= 1 && len(ht) >= 1 {{
-        assert (holder.tags[0] as Int) == {v3} && (ht[0] as Int) == {v3 + delta}
-        cow_acc = cow_acc.wrapping_add((holder.tags[0] as Int).wrapping_mul(19))
+        assert holder.tags[0].as(Int) == {v3} && ht[0].as(Int) == {v3 + delta}
+        cow_acc = cow_acc.wrapping_add(holder.tags[0].as(Int).wrapping_mul(19))
     }} else {{
         assert false
     }}
@@ -602,7 +602,7 @@ pub fn compute_{cid}() Int {{
     let nan_v = pz / pz
     assert nan_v != nan_v
     let sum = (c1 + c2 + c3) * 10.0
-    sum as Int
+    sum.as!(Int)
 }}
 
 @test
@@ -751,8 +751,8 @@ pub pure fn scan_bitvec_{cid}(n Int, seed Int) Int
         decreases n - i
     {{
         let cur = buf[i]
-        let u16 UInt16 = ((cur & 255) as UInt16) + ((i & 31) as UInt16)
-        buf[i] = (u16 as Int) & 511
+        let u16 UInt16 = (cur & 255).as(UInt16) + (i & 31).as(UInt16)
+        buf[i] = u16.as(Int) & 511
         {shift_stmt}
         let q = match safe_div_opt_{cid}(buf[i], {div_v}) {{
             Some(v) => v
@@ -802,24 +802,24 @@ def gen_unsafe_typed_mem(rng: random.Random, cid: int, fault: bool) -> DeepCase:
 import std.ffi
 
 pub fn compute_{cid}() Int {{
-    var x8 Int8 = ({v8} as Int8)
-    var xu8 UInt8 = ({vu8} as UInt8)
-    var x16 Int16 = ({v16} as Int16)
-    var x32 Int32 = ({v32} as Int32)
+    var x8 Int8 = ({v8}).as(Int8)
+    var xu8 UInt8 = ({vu8}).as(UInt8)
+    var x16 Int16 = ({v16}).as(Int16)
+    var x32 Int32 = ({v32}).as(Int32)
     var x64 Int = {v64}
     var flg Bool = true
     unsafe {{
         let p8 = MutPtr.of(x8)
-        p8.write((({v8} + {delta}) as Int8))
+        p8.write(({v8} + {delta}).as(Int8))
         let pu8 = MutPtr.of(xu8)
-        pu8.write_volatile((({vu8} ^ 15) as UInt8))
+        pu8.write_volatile(({vu8} ^ 15).as(UInt8))
         let p16 = MutPtr.of(x16)
-        p16.write((({v16} - {delta}) as Int16))
+        p16.write(({v16} - {delta}).as(Int16))
         let p32 = MutPtr.of(x32)
-        p32.write_volatile((({v32} + {delta} * 3) as Int32))
+        p32.write_volatile(({v32} + {delta} * 3).as(Int32))
         let p64 = MutPtr.of(x64)
-        let lo_byte = (p64 as Ptr[UInt8]).read() as Int
-        let hi_byte = ((p64 as Ptr[UInt8]).add(1)).read() as Int
+        let lo_byte = p64.as(Ptr[UInt8]).read().as(Int)
+        let hi_byte = p64.as(Ptr[UInt8]).add(1).read().as(Int)
         p64.write(p64.read().wrapping_add(lo_byte).wrapping_add(hi_byte))
         let pf = MutPtr.of(flg)
         pf.write(false)
@@ -827,9 +827,9 @@ pub fn compute_{cid}() Int {{
     }}
     {read_line}
     let b_int = if flg {{ 1 }} else {{ 0 }}
-    (x8 as Int).wrapping_add((xu8 as Int).wrapping_mul(3))
-        .wrapping_add((x16 as Int).wrapping_mul(5))
-        .wrapping_add((x32 as Int).wrapping_mul(7))
+    x8.as(Int).wrapping_add(xu8.as(Int).wrapping_mul(3))
+        .wrapping_add(x16.as(Int).wrapping_mul(5))
+        .wrapping_add(x32.as(Int).wrapping_mul(7))
         .wrapping_add(bad.wrapping_mul(11))
         .wrapping_add(b_int)
 }}
@@ -878,29 +878,29 @@ fn cb_fn_{cid}(x Int, y Int) Int {{
 }}
 
 pub fn compute_{cid}() Int {{
-    let p = Pack_{cid} {{ tag = ({a_val} as UInt8), val = ({b_val} as Int32), seq = ({c_val} as UInt16) }}
-    let al = Aligned_{cid} {{ hdr = (7 as UInt8), payload = ({c_val} as Int64) }}
-    let layout_sum = (size_of[Pack_{cid}]() as Int)
-        .wrapping_add(align_of[Pack_{cid}]() as Int)
-        .wrapping_add(offset_of(Pack_{cid}, "seq") as Int)
-        .wrapping_add(size_of[Aligned_{cid}]() as Int)
-        .wrapping_add(align_of[Aligned_{cid}]() as Int)
+    let p = Pack_{cid} {{ tag = ({a_val}).as(UInt8), val = ({b_val}).as(Int32), seq = ({c_val}).as(UInt16) }}
+    let al = Aligned_{cid} {{ hdr = 7u8, payload = ({c_val}).as(Int64) }}
+    let layout_sum = Pack_{cid}.type.size
+        .wrapping_add(Pack_{cid}.type.align)
+        .wrapping_add(Pack_{cid}.type.offset_of(seq))
+        .wrapping_add(Aligned_{cid}.type.size)
+        .wrapping_add(Aligned_{cid}.type.align)
     var mem_sum = 0
     unsafe {{
         let buf1 = mem.alloc(32)
         let buf2 = mem.alloc(32)
         discard mem.memset(buf1, {fill_b}, 32)
-        discard mem.memcpy(buf2, buf1 as Ptr[UInt8], 32)
-        let cmp = mem.memcmp(buf1 as Ptr[UInt8], buf2 as Ptr[UInt8], 32)
-        let b0 = (buf2 as Ptr[UInt8]).read() as Int
-        let b31 = ((buf2 as Ptr[UInt8]).add(31)).read() as Int
+        discard mem.memcpy(buf2, buf1.as(Ptr[UInt8]), 32)
+        let cmp = mem.memcmp(buf1.as(Ptr[UInt8]), buf2.as(Ptr[UInt8]), 32)
+        let b0 = buf2.as(Ptr[UInt8]).read().as(Int)
+        let b31 = buf2.as(Ptr[UInt8]).add(31).read().as(Int)
         mem_sum = cmp.wrapping_add(b0).wrapping_add(b31)
         mem.free(buf1, 32)
         mem.free(buf2, 32)
     }}
     let fp = c_fn_ptr(cb_fn_{cid})
-    let cb_res = unsafe {{ c_call_ptr(fp, (p.val as Int), (al.payload as Int)) }}
-    layout_sum.wrapping_add(mem_sum).wrapping_add(cb_res).wrapping_add(p.seq as Int)
+    let cb_res = unsafe {{ c_call_ptr(fp, p.val.as(Int), al.payload.as(Int)) }}
+    layout_sum.wrapping_add(mem_sum).wrapping_add(cb_res).wrapping_add(p.seq.as(Int))
 }}
 
 @test

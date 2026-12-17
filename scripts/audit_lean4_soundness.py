@@ -313,7 +313,7 @@ pub pure fn oop_roundtrip_u16(b_in Bytes, off Int, x Int) Int
 {
     var b = b_in
     b.write_u16_le(off, x)
-    b.read_u16_le(off) as Int
+    b.read_u16_le(off).as(Int)
 }
 
 pub pure fn oop_roundtrip_u32(b_in Bytes, off Int, x Int) Int
@@ -322,7 +322,7 @@ pub pure fn oop_roundtrip_u32(b_in Bytes, off Int, x Int) Int
 {
     var b = b_in
     b.write_u32_le(off, x)
-    b.read_u32_le(off) as Int
+    b.read_u32_le(off).as(Int)
 }
 
 pub pure fn oop_roundtrip_u64_bounded(b_in Bytes, off Int, x Int) Int
@@ -332,7 +332,7 @@ pub pure fn oop_roundtrip_u64_bounded(b_in Bytes, off Int, x Int) Int
 {
     var b = b_in
     b.write_u64_le(off, x)
-    b.read_u64_le(off) as Int
+    b.read_u64_le(off).as(Int)
 }
 
 pub pure fn oop_disjoint_u32_u16_header(b_in Bytes, x Int, y Int) Int
@@ -342,7 +342,7 @@ pub pure fn oop_disjoint_u32_u16_header(b_in Bytes, x Int, y Int) Int
     var b = b_in
     b.write_u32_le(0, x)
     b.write_u16_le(4, y)
-    b.read_u32_le(0) as Int
+    b.read_u32_le(0).as(Int)
 }
 """
 

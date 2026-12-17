@@ -367,7 +367,7 @@ fn test_saturating_all_widths_live_zero() {
     assert (250u8).saturating_add(20u8) == 255u8
     assert (20u8).saturating_mul(20u8) == 255u8
     assert (-128i8).saturating_mul(-1i8) == 127i8
-    let msg = f"sat_ok_{sat_u64_sub(0u64, 1u64) as Int}"
+    let msg = f"sat_ok_{sat_u64_sub(0u64, 1u64).as!(Int)}"
     assert msg == "sat_ok_0"
 }
 "#,
@@ -548,7 +548,7 @@ fn main() Int {
     let cz = (0x0010000000000000u64).clz()
     let tz = (0x0010000000000000u64).ctz()
     let pc = (0x0123456789abcdefu64).popcnt()
-    let summary = f"{wrapping { acc as Int }}:{b16}:{b32}:{b64}:{cz}:{tz}:{pc}"
+    let summary = f"{acc.wrapping_as(Int)}:{b16}:{b32}:{b64}:{cz}:{tz}:{pc}"
     print(summary)
     0
 }

@@ -452,14 +452,14 @@ fn part_c_comptime_text_macro_preserves_call_site_span_not_line_1() {
 
 comptime fn reg_form(types List[TypeInfo]) Text {
     """
-    ((($0 as Int) >> 31) & 1) == ($1 as Int) &&
-    ((($0 as Int) >> 30) & 1) == $2 &&
-    ((($0 as Int) >> 29) & 1) == ($3 as Int) &&
-    ((($0 as Int) >> 21) & 255) == 88 &&
-    ((($0 as Int) >> 16) & 31) == $6 &&
-    ((($0 as Int) >> 10) & 63) == 0 &&
-    ((($0 as Int) >> 5) & 31) == $5 &&
-    (($0 as Int) & 31) == $4
+    ((($0.as(Int)) >> 31) & 1) == ($1.as(Int)) &&
+    ((($0.as(Int)) >> 30) & 1) == $2 &&
+    ((($0.as(Int)) >> 29) & 1) == ($3.as(Int)) &&
+    ((($0.as(Int)) >> 21) & 255) == 88 &&
+    ((($0.as(Int)) >> 16) & 31) == $6 &&
+    ((($0.as(Int)) >> 10) & 63) == 0 &&
+    ((($0.as(Int)) >> 5) & 31) == $5 &&
+    (($0.as(Int)) & 31) == $4
     """
 }
 

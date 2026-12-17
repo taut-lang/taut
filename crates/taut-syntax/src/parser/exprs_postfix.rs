@@ -683,9 +683,44 @@ impl<'a> Parser<'a> {
                 &expr.kind,
                 ExprKind::Field { field, .. } if field.chars().next().is_some_and(|c| c.is_ascii_uppercase())
             );
+            let is_all_caps_head = matches!(
+                &expr.kind,
+                ExprKind::Ident(s)
+                    if s.len() >= 2
+                        && s.chars().next().is_some_and(|c| c.is_ascii_uppercase())
+                        && s.chars().all(|c| !c.is_ascii_lowercase())
+            );
+            let next_dot_is_value_postfix = self.peek().kind == TokenKind::Dot
+                && match &self.peek_ahead_non_nl(1).kind {
+                    TokenKind::As | TokenKind::Await | TokenKind::Match => true,
+                    TokenKind::Ident(m) => m == "wrapping_as",
+                    _ => false,
+                };
+            let has_lowercase_type_arg = parsed_type_args.iter().any(|t| {
+                matches!(
+                    t,
+                    TypeExpr::Named { name, args, .. }
+                        if args.is_empty()
+                            && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                )
+            });
+            let is_all_caps_const_index = is_all_caps_head
+                && parsed_type_args.iter().all(|t| {
+                    matches!(
+                        t,
+                        TypeExpr::Named { name, args, .. }
+                            if args.is_empty()
+                                && !name.is_empty()
+                                && name.bytes().all(|b| b.is_ascii_digit())
+                    )
+                });
             if valid
                 && (self.peek().kind == TokenKind::LParen
-                    || (is_type_head && self.peek().kind == TokenKind::Dot))
+                    || (is_type_head
+                        && self.peek().kind == TokenKind::Dot
+                        && !next_dot_is_value_postfix
+                        && !has_lowercase_type_arg
+                        && !is_all_caps_const_index))
             {
                 ok_generic = true;
             }

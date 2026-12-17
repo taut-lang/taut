@@ -87,7 +87,7 @@ pub pure fn f_{cid}(a {ty}, b {ty}) Int
     ensures result >= {bad_lo}
 {{
     let s {ty} = a + b
-    s as Int
+    s.as(Int)
 }}
 """
     else:
@@ -107,9 +107,9 @@ pub pure fn f_{cid}(a {ty}, b {ty}) Int
     ensures result >= {min_sum} && result <= {max_sum + k}
 {{
     let s {ty} = a + b
-    let m = (s as Int) & {k}
-    let _q = (s as Int) / {k}
-    (s as Int) + (m - m)
+    let m = s.as(Int) & {k}
+    let _q = s.as(Int) / {k}
+    s.as(Int) + (m - m)
 }}
 """
 
@@ -122,7 +122,7 @@ pub pure fn f_{cid}(a {ty}, b {ty}) Int
     ]
     calls = []
     for idx, (av, bv) in enumerate(pts):
-        call = f"f_{cid}({av} as {ty}, {bv} as {ty})" if ty != "Int" else f"f_{cid}({av}, {bv})"
+        call = f"f_{cid}(({av}).as({ty}), ({bv}).as({ty}))" if ty != "Int" else f"f_{cid}({av}, {bv})"
         calls.append(f"    let r_{idx} = {call}\n    assert r_{idx} == {av + bv}")
     return FuzzCase(cid, "multiwidth_arith", fault, src, calls)
 
@@ -210,11 +210,11 @@ pub pure fn f_{cid}(a Int, b Int, c Int, flag Bool) UInt32
     requires 0 <= a && a <= {a_max}
     requires 0 <= b && b <= {m1}
     requires 0 <= c && c <= {m2}
-    ensures (((result as Int) >> 31) & 1) == (flag as Int)
-    ensures (((result as Int) >> {c_lo}) & 15) == {const_tag}
-    ensures (((result as Int) >> {lo2}) & {m2}) == c
-    ensures (((result as Int) >> {lo1}) & {m1}) == b
-    ensures ((result as Int) & {m0}) == a
+    ensures ((result.as(Int) >> 31) & 1) == flag.as(Int)
+    ensures ((result.as(Int) >> {c_lo}) & 15) == {const_tag}
+    ensures ((result.as(Int) >> {lo2}) & {m2}) == c
+    ensures ((result.as(Int) >> {lo1}) & {m1}) == b
+    ensures (result.as(Int) & {m0}) == a
 {{
     pack_bits[UInt32](
         31: flag,
@@ -227,8 +227,8 @@ pub pure fn f_{cid}(a Int, b Int, c Int, flag Bool) UInt32
 """
     a_test = a_max if fault else m0
     calls = [
-        f"    let w1 = f_{cid}(0, 0, 0, false)\n    assert ((w1 as Int) & {m0}) == 0 && (((w1 as Int) >> {c_lo}) & 15) == {const_tag}",
-        f"    let w2 = f_{cid}({a_test}, {m1}, {m2}, true)\n    assert ((w2 as Int) & {m0}) == {a_test} && (((w2 as Int) >> 31) & 1) == 1",
+        f"    let w1 = f_{cid}(0, 0, 0, false)\n    assert (w1.as(Int) & {m0}) == 0 && ((w1.as(Int) >> {c_lo}) & 15) == {const_tag}",
+        f"    let w2 = f_{cid}({a_test}, {m1}, {m2}, true)\n    assert (w2.as(Int) & {m0}) == {a_test} && ((w2.as(Int) >> 31) & 1) == 1",
     ]
     return FuzzCase(cid, "bitfield_pack_bits", fault, src, calls)
 

@@ -20,7 +20,7 @@ pub pure fn parse_small_reg_num(s Text, start Int, max_val Int where 0 <= self &
     if start >= n || n - start > 2 {
         return -1
     }
-    let d0 = (s.byte_at(start) as Int) - 48
+    let d0 = s.byte_at(start).as(Int) - 48
     if d0 < 0 || d0 > 9 {
         return -1
     }
@@ -28,7 +28,7 @@ pub pure fn parse_small_reg_num(s Text, start Int, max_val Int where 0 <= self &
         if d0 <= max_val { return d0 }
         return -1
     }
-    let d1 = (s.byte_at(start + 1) as Int) - 48
+    let d1 = s.byte_at(start + 1).as(Int) - 48
     if d1 < 0 || d1 > 9 {
         return -1
     }
@@ -46,7 +46,7 @@ pub pure fn riscv_gpr_direct(name Text) RegId
         "S0" | "FP" => 8
         "T6" => 31
         _ => {
-            if name.len() >= 2 && (name.byte_at(0) as Int) == 88 {
+            if name.len() >= 2 && name.byte_at(0).as(Int) == 88 {
                 let idx = parse_small_reg_num(name, 1, 31)
                 return RegId.from(idx)
             }
@@ -61,7 +61,7 @@ pub pure fn amd64_xmm_direct(name Text) RegId
     ensures result.raw() >= -1 && result.raw() <= 15
 {
     if name == "XMM15" { return RegId.from(15) }
-    if name.len() >= 2 && (name.byte_at(0) as Int) == 88 {
+    if name.len() >= 2 && name.byte_at(0).as(Int) == 88 {
         let idx = parse_small_reg_num(name, 1, 15)
         let r = RegId.from(idx)
         return r

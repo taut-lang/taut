@@ -31,9 +31,9 @@ import std.sync as sync
 import std.net.async_net as anet
 
 async fn mn_async_worker(id Int) Int {
-    let v = await sync.spawn_blocking(|| {
+    let v = sync.spawn_blocking(|| {
         id * 5 + 3
-    })
+    }).await
     v
 }
 

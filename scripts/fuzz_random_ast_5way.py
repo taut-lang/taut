@@ -155,8 +155,8 @@ def synth_int_expr(rng: random.Random, env: list[tuple[str, int, int]], depth: i
     # Multi-width safe cast roundtrip
     a = synth_int_expr(rng, env, depth - 1)
     if rng.random() < 0.5:
-        return SynthExpr(f"(((({a.code} & 63) as UInt16) + (7 as UInt16)) as Int)", 7, 70)
-    return SynthExpr(f"(((({a.code} & 31) as Int8) + (10 as Int8)) as Int)", 10, 41)
+        return SynthExpr(f"(({a.code} & 63).as(UInt16) + 7u16).as(Int)", 7, 70)
+    return SynthExpr(f"(({a.code} & 31).as(Int8) + 10i8).as(Int)", 10, 41)
 
 
 def generate_random_ast_program(rng: random.Random, cid: int, fault: bool) -> str:
@@ -192,7 +192,7 @@ def generate_random_ast_program(rng: random.Random, cid: int, fault: bool) -> st
         else:
             # Fault 3: Int8 overflow under --strict-overflow
             ens = f"ensures {final_e.lo - 1000000} <= result && result <= {final_e.hi + 1000000}"
-            extra_fault = "    let bad_i8 Int8 = (120 as Int8) + (20 as Int8)\n    acc = acc.wrapping_add(bad_i8 as Int)"
+            extra_fault = "    let bad_i8 Int8 = 120i8 + 20i8\n    acc = acc.wrapping_add(bad_i8.as(Int))"
     else:
         # Sound verified postcondition using compositional interval bounds
         lo_bound = final_e.lo - 100000

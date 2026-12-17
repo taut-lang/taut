@@ -1008,3 +1008,30 @@ pub pure fn encode_hdr() USize {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn const_array_index_followed_by_chained_cast_parses_as_index_not_generic_inst() {
+    let src = r#"
+const SQUARES List[UInt8] = [0u8, 1u8, 4u8, 9u8]
+
+pub record Wrap[T] { val T }
+impl[T] Wrap[T] {
+    pub pure fn of(v T) Wrap[T] { Wrap { val = v } }
+}
+
+pub pure fn sum_indexed(idx Int) Int
+    requires idx >= 0 && idx < 4
+{
+    let a = SQUARES[idx].as(Int)
+    let b = SQUARES[0].as(Int)
+    let w = Wrap[Int].of(a + b)
+    w.val
+}
+"#;
+    let rep = check_program(&parse_expanded(src));
+    assert!(
+        rep.ok,
+        "ALL_CAPS[idx].as(Int) and ALL_CAPS[0].as(Int) must parse as Index (not GenericInst), got: {:?}",
+        rep.diagnostics
+    );
+}

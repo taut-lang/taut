@@ -581,8 +581,8 @@ pure fn make_piece(n Int) Text {
 
 pure fn make_bytes_piece(n Int) Bytes {
     var b = Bytes.new(0)
-    b.push((65 + (n % 26)) as UInt8)
-    b.push((66 + (n % 26)) as UInt8)
+    b.push((65 + (n % 26)).as!(UInt8))
+    b.push((66 + (n % 26)).as!(UInt8))
     b
 }
 

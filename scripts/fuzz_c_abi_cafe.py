@@ -106,11 +106,11 @@ def taut_lit(ft: FieldType, val: int) -> str:
     if ft.kind == "bool":
         return "true" if val != 0 else "false"
     if ft.kind == "f32":
-        return f"({val}.5 as Float32)"
+        return f"{val}.5f32"
     if ft.kind == "f64":
         return f"{val}.25"
     if ft.taut_ty in ("Int8", "UInt8", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64"):
-        return f"({val} as {ft.taut_ty})"
+        return f"({val}).as({ft.taut_ty})"
     return str(val)
 
 
@@ -142,12 +142,12 @@ def taut_mutated_lit(ft: FieldType, val: int) -> str:
     if ft.kind == "bool":
         return "false" if val != 0 else "true"
     if ft.kind == "f32":
-        return f"({val + 3}.5 as Float32)"
+        return f"{val + 3}.5f32"
     if ft.kind == "f64":
         return f"{val + 5}.25"
     if ft.kind == "u":
-        return f"({val + 7} as {ft.taut_ty})"
-    return f"({val + 11} as {ft.taut_ty})"
+        return f"({val + 7}).as({ft.taut_ty})"
+    return f"({val + 11}).as({ft.taut_ty})"
 
 
 def gen_structs(seed: int) -> list[StructSpec]:
@@ -301,13 +301,13 @@ def emit_taut_aot_file(seed: int, specs: list[StructSpec]) -> str:
 
     for sp in specs:
         inits = ", ".join(f"{nm} = {taut_lit(ft, val)}" for nm, ft, val in sp.fields)
-        offs = ", ".join(f'offset_of({sp.name}, "{nm}") as Int64' for nm, _, _ in sp.fields)
+        offs = ", ".join(f"{sp.name}.type.offset_of({nm}).as(Int64)" for nm, _, _ in sp.fields)
         vname = f"s_{sp.name.lower()}"
         lines.append(f"    var {vname} = {sp.name} {{ {inits} }}")
         lines.append(
-            f"    let rc_{sp.name.lower()} = unsafe {{ c_check_{sp.name}(MutPtr.of({vname}), size_of[{sp.name}]() as Int64, align_of[{sp.name}]() as Int64, {offs}) }}"
+            f"    let rc_{sp.name.lower()} = unsafe {{ c_check_{sp.name}(MutPtr.of({vname}), {sp.name}.type.size.as(Int64), {sp.name}.type.align.as(Int64), {offs}) }}"
         )
-        lines.append(f"    assert (rc_{sp.name.lower()} as Int) == 1")
+        lines.append(f"    assert rc_{sp.name.lower()}.as(Int) == 1")
         for nm, ft, val in sp.fields:
             lines.append(f"    assert {vname}.{nm} == {taut_mutated_lit(ft, val)}")
         lines.append("    passed += 1")
@@ -317,10 +317,10 @@ def emit_taut_aot_file(seed: int, specs: list[StructSpec]) -> str:
     exp_c = x_val * k_mul + y_val + k_add
     exp_t = x_val * (k_mul + 1) - y_val + k_add
     lines.extend([
-        f"    let c_fp = unsafe {{ c_get_leaf_ptr_{seed}() as Int }}",
+        f"    let c_fp = unsafe {{ c_get_leaf_ptr_{seed}().as(Int) }}",
         f"    let r_c = unsafe {{ c_call_ptr(c_fp, {x_val}, {y_val}) }}",
         f"    assert r_c == {exp_c}",
-        f"    let r_t = unsafe {{ c_invoke_taut_cb_{seed}(c_fn_ptr(taut_cb_{seed}) as Int64, {x_val} as Int64, {y_val} as Int64) as Int }}",
+        f"    let r_t = unsafe {{ c_invoke_taut_cb_{seed}(c_fn_ptr(taut_cb_{seed}).as(Int64), ({x_val}).as(Int64), ({y_val}).as(Int64)).as(Int) }}",
         f"    assert r_t == {exp_t}",
         f"    assert passed == {len(specs)}",
         "    passed",
@@ -363,12 +363,12 @@ def emit_taut_jit_parity_file(seed: int, specs: list[StructSpec]) -> str:
         hname = f"h_{sp.name.lower()}"
         lines.append(f"    let {vname} = {sp.name} {{ {inits} }}")
         lines.append(f"    let {hname} = mk_{sp.name.lower()}()")
-        lines.append(f"    let al_{sp.name.lower()} = align_of[{sp.name}]() as Int")
-        lines.append(f"    assert ((unsafe {{ Ptr.of({vname}) as Int }}) & (al_{sp.name.lower()} - 1)) == 0")
-        lines.append(f"    assert ((unsafe {{ Ptr.of({hname}) as Int }}) & (al_{sp.name.lower()} - 1)) == 0")
-        lines.append(f"    acc += (size_of[{sp.name}]() as Int) + al_{sp.name.lower()}")
+        lines.append(f"    let al_{sp.name.lower()} = {sp.name}.type.align")
+        lines.append(f"    assert ((unsafe {{ Ptr.of({vname}).as!(Int) }}) & (al_{sp.name.lower()} - 1)) == 0")
+        lines.append(f"    assert ((unsafe {{ Ptr.of({hname}).as!(Int) }}) & (al_{sp.name.lower()} - 1)) == 0")
+        lines.append(f"    acc += {sp.name}.type.size + al_{sp.name.lower()}")
         for nm, ft, val in sp.fields:
-            lines.append(f'    acc += offset_of({sp.name}, "{nm}") as Int')
+            lines.append(f"    acc += {sp.name}.type.offset_of({nm})")
             lines.append(f"    assert {vname}.{nm} == {taut_lit(ft, val)}")
             lines.append(f"    assert {hname}.{nm} == {taut_lit(ft, val)}")
     lines.extend([
