@@ -19,7 +19,9 @@ pub mod ownership;
 
 pub use common::*;
 pub use layout::{
-    EnumVariantLayout, FieldLayout, FnMeta, LayoutTable, RcBitmap, RecordLayout,
+    CAbiArch, CAbiLeafKind, CAbiScalarClass, CAbiStructClass, EnumVariantLayout, FieldLayout,
+    FnMeta, LayoutTable, RcBitmap, RecordLayout, c_struct_layout_of_ty, classify_c_struct_abi,
+    collect_c_abi_leaves,
 };
 pub use ownership::OwnershipPlan;
 
@@ -193,5 +195,142 @@ pub fn run_test() Int {
         let res = eval_mir_fn(&mir, "run_test", &[]).expect("eval r30 cast");
         // (-1) as? Id[Positive] MUST fail at runtime (-999), while 7 MUST succeed (7)!
         assert_eq!(res, MirValue::Int(-999 * 10 + 7));
+    }
+
+    #[test]
+    fn r1a_hir_expr_type_drives_async_cfg_rc_and_niche_slots() {
+        let src = r#"
+@layout.niche(0)
+pub type NonZero = Int where self != 0
+
+pub async fn worker() Int {
+    let label = fetch_label().await
+    let niche = fetch_niche().await
+    0
+}
+"#;
+        let mut prog = taut_syntax::parse(src).expect("parse async hir test");
+        taut_syntax::assign_node_ids(&mut prog);
+        let prep = lower_interfaces::prepare_program_for_codegen(&prog).expect("prepare");
+        let layouts = LayoutTable::compute(&prep);
+        let worker = prep
+            .program
+            .items
+            .iter()
+            .find_map(|i| match i {
+                taut_syntax::Item::Fn(f) if f.name == "worker" => Some(f),
+                _ => None,
+            })
+            .expect("worker fn");
+
+        // Record `Text` on the first `await` inner call and `Option[NonZero]` on the second
+        // into `VerifiedHir`, leaving `fn_ret_tys` empty so only HIR supplies those types.
+        let mut hir = taut_syntax::VerifiedHir::default();
+        let mut await_inners = Vec::new();
+        for stmt in &worker.body.stmts {
+            if let taut_syntax::Stmt::Let { value, .. } = stmt
+                && let taut_syntax::ExprKind::Await(inner) = &value.kind
+            {
+                await_inners.push(inner.id);
+            }
+        }
+        assert_eq!(await_inners.len(), 2);
+        assert!(await_inners[0].is_valid() && await_inners[1].is_valid());
+        hir.record_expr_type(await_inners[0], &named_ty("Text"));
+        hir.record_expr_type(
+            await_inners[1],
+            &generic_ty("Option", vec![named_ty("NonZero")]),
+        );
+
+        let cfg = async_cfg::build_async_cfg_preempt_all_loops(
+            worker,
+            &layouts.alias_bases,
+            &layouts.record_names,
+            &layouts.enum_names,
+            &layouts.enum_tags,
+            &std::collections::BTreeMap::new(),
+            Some(&layouts.layout_engine),
+            Some(&hir),
+        );
+        assert!(
+            cfg.rc_vars.contains("label"),
+            "VerifiedHir `Text` expr_type must mark `label` as RC slot: {:?}",
+            cfg.rc_vars
+        );
+        assert!(
+            !cfg.rc_vars.contains("niche"),
+            "VerifiedHir `Option[NonZero]` niche type must remain non-RC scalar slot: {:?}",
+            cfg.rc_vars
+        );
+
+        // Also assert `NodeId::DUMMY` fails closed: a cloned worker with `NodeId::DUMMY`
+        // must NOT inherit the `Text` HIR entry even if `hir` contains an entry for `DUMMY`.
+        let mut dummy_worker = worker.clone();
+        for stmt in &mut dummy_worker.body.stmts {
+            if let taut_syntax::Stmt::Let { value, .. } = stmt {
+                value.id = taut_syntax::NodeId::DUMMY;
+                if let taut_syntax::ExprKind::Await(inner) = &mut value.kind {
+                    inner.id = taut_syntax::NodeId::DUMMY;
+                }
+            }
+        }
+        hir.record_expr_type(taut_syntax::NodeId::DUMMY, &named_ty("Text"));
+        let dummy_cfg = async_cfg::build_async_cfg_preempt_all_loops(
+            &dummy_worker,
+            &layouts.alias_bases,
+            &layouts.record_names,
+            &layouts.enum_names,
+            &layouts.enum_tags,
+            &std::collections::BTreeMap::new(),
+            Some(&layouts.layout_engine),
+            Some(&hir),
+        );
+        assert!(
+            !dummy_cfg.rc_vars.contains("label"),
+            "NodeId::DUMMY must fail closed and never match VerifiedHir.expr_type"
+        );
+    }
+
+    #[test]
+    fn r1a_def175_user_non_std_ffi_guard_preserved_in_mir_and_kova_prep() {
+        let src = r#"
+pub fn with_cstr(x Int, y Int) Int {
+    x + y
+}
+
+pub fn run_test() Int {
+    with_cstr(10, 32)
+}
+"#;
+        let prog = taut_syntax::parse(src).expect("parse def175 test");
+        let prep_mir = lower_interfaces::prepare_program_for_codegen(&prog).expect("prepare");
+        let layouts = LayoutTable::compute(&prep_mir);
+        let mut mir_prog = prep_mir.program.clone();
+        mir_prep::preprocess_program_for_mir_llvm(&mut mir_prog, &layouts, None);
+        let mut kova_prog = prep_mir.program.clone();
+        kova_prep::preprocess_program_for_kova(
+            &mut kova_prog,
+            &prep_mir.vtables,
+            &prep_mir.dyn_interfaces,
+        );
+
+        for (label, p) in [("mir_prep", &mir_prog), ("kova_prep", &kova_prog)] {
+            let run_fn = p
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    taut_syntax::Item::Fn(f) if f.name == "run_test" => Some(f),
+                    _ => None,
+                })
+                .expect("run_test");
+            assert!(
+                matches!(
+                    run_fn.body.tail.as_deref().map(|e| &e.kind),
+                    Some(taut_syntax::ExprKind::Call { callee, .. })
+                        if matches!(&callee.kind, taut_syntax::ExprKind::Ident(n) if n == "with_cstr")
+                ),
+                "{label} must NOT rewrite user-defined non-std `with_cstr` call"
+            );
+        }
     }
 }

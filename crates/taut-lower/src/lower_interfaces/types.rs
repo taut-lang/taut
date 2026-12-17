@@ -93,108 +93,98 @@ impl LowerCtx {
         {
             return false;
         }
-        match &expr.kind {
-            ExprKind::Ident(name) => self.erased_ghost_locals.contains(name),
-            ExprKind::Field { target, field } => {
-                self.is_ghost_field_target(target, field, var_types)
-                    || self.expr_uses_ghost_data(target, var_types)
-            }
-            ExprKind::Call { callee, args } => {
-                if let ExprKind::Ident(cname) = &callee.kind {
-                    if cname == "reveal" || self.ghost_fns.contains(cname) {
-                        return true;
-                    }
-                    // If calling an impure/inout function that returns a ghost linear token
-                    // (e.g. `reserve(inv, 5)`), do NOT drop the call in `lower_block` — Pass 5
-                    // keeps the runtime side-effect call and strips the ghost return value!
-                    if let Some(sig) = self.fn_sigs.get(cname) {
-                        if !sig.is_pure || sig.params.iter().any(|p| p.is_inout) {
-                            return false;
-                        }
-                    }
-                }
-                if let ExprKind::Field { target, .. } = &callee.kind {
-                    let tname = match &target.kind {
-                        ExprKind::Ident(n) => Some(n.as_str()),
-                        ExprKind::GenericInst { expr, .. } => match &expr.kind {
-                            ExprKind::Ident(n) => Some(n.as_str()),
-                            _ => None,
-                        },
-                        _ => None,
-                    };
-                    if let Some(tn) = tname {
-                        if matches!(
-                            tn,
-                            "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
-                        ) {
-                            return true;
-                        }
-                    }
-                }
-                self.expr_uses_ghost_data(callee, var_types)
-                    || args.iter().any(|a| self.expr_uses_ghost_data(&a.value, var_types))
-            }
-            ExprKind::RecordLit { name, fields, .. } => {
-                if matches!(
-                    name.as_str(),
-                    "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
-                ) {
-                    return true;
-                }
-                fields.iter().any(|(k, v)| {
-                    !self.is_ghost_record_field(name, k) && self.expr_uses_ghost_data(v, var_types)
-                })
-            }
-            ExprKind::Binary { left, right, .. } => {
-                self.expr_uses_ghost_data(left, var_types)
-                    || self.expr_uses_ghost_data(right, var_types)
-            }
-            ExprKind::Unary { expr: e, .. }
-            | ExprKind::Try(e)
-            | ExprKind::Cast { expr: e, .. }
-            | ExprKind::TryCast { expr: e, .. }
-            | ExprKind::Await(e)
-            | ExprKind::Old(e)
-            | ExprKind::GenericInst { expr: e, .. }
-            | ExprKind::TupleIndex { target: e, .. }
-            | ExprKind::ArrayRepeat { value: e, .. } => self.expr_uses_ghost_data(e, var_types),
-            ExprKind::Index { target, index } => {
-                self.expr_uses_ghost_data(target, var_types)
-                    || self.expr_uses_ghost_data(index, var_types)
-            }
-            ExprKind::Range { start, end } => {
-                self.expr_uses_ghost_data(start, var_types)
-                    || self.expr_uses_ghost_data(end, var_types)
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                es.iter().any(|e| self.expr_uses_ghost_data(e, var_types))
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.expr_uses_ghost_data(cond, var_types)
-                    || then_block
-                        .tail
-                        .as_ref()
-                        .is_some_and(|t| self.expr_uses_ghost_data(t, var_types))
-                    || else_branch
-                        .as_ref()
-                        .is_some_and(|e| self.expr_uses_ghost_data(e, var_types))
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.expr_uses_ghost_data(scrutinee, var_types)
-                    || arms
-                        .iter()
-                        .any(|a| self.expr_uses_ghost_data(&a.body, var_types))
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => b
-                .tail
-                .as_ref()
-                .is_some_and(|t| self.expr_uses_ghost_data(t, var_types)),
-            _ => false,
+        struct GhostDataFinder<'a> {
+            ctx: &'a LowerCtx,
+            var_types: &'a BTreeMap<String, TypeExpr>,
+            found: bool,
         }
+        impl<'ast> AstVisitor<'ast> for GhostDataFinder<'_> {
+            fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+            fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+            fn visit_block(&mut self, block: &'ast Block) {
+                if !self.found
+                    && let Some(t) = &block.tail
+                {
+                    self.visit_expr(t);
+                }
+            }
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                if self.found {
+                    return;
+                }
+                match &expr.kind {
+                    ExprKind::Ident(name) => {
+                        if self.ctx.erased_ghost_locals.contains(name) {
+                            self.found = true;
+                        }
+                    }
+                    ExprKind::Field { target, field } => {
+                        if self.ctx.is_ghost_field_target(target, field, self.var_types) {
+                            self.found = true;
+                        } else {
+                            self.visit_expr(target);
+                        }
+                    }
+                    ExprKind::Call { callee, .. } => {
+                        if let ExprKind::Ident(cname) = &callee.kind {
+                            if cname == "reveal" || self.ctx.ghost_fns.contains(cname) {
+                                self.found = true;
+                                return;
+                            }
+                            // If calling an impure/inout function returning a ghost linear token
+                            // (e.g. `reserve(inv, 5)`), do NOT drop the call in `lower_block` — Pass 5
+                            // keeps the runtime side-effect call and strips the ghost return value!
+                            if let Some(sig) = self.ctx.fn_sigs.get(cname)
+                                && (!sig.is_pure || sig.params.iter().any(|p| p.is_inout))
+                            {
+                                return;
+                            }
+                        }
+                        if let ExprKind::Field { target, .. } = &callee.kind {
+                            let tname = match &target.kind {
+                                ExprKind::Ident(n) => Some(n.as_str()),
+                                ExprKind::GenericInst { expr, .. } => match &expr.kind {
+                                    ExprKind::Ident(n) => Some(n.as_str()),
+                                    _ => None,
+                                },
+                                _ => None,
+                            };
+                            if matches!(tname, Some("GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset")) {
+                                self.found = true;
+                                return;
+                            }
+                        }
+                        walk_expr(self, expr);
+                    }
+                    ExprKind::RecordLit { name, fields, .. } => {
+                        if matches!(name.as_str(), "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset") {
+                            self.found = true;
+                            return;
+                        }
+                        for (k, v) in fields {
+                            if !self.ctx.is_ghost_record_field(name, k) {
+                                self.visit_expr(v);
+                            }
+                        }
+                    }
+                    ExprKind::Match { scrutinee, arms } => {
+                        self.visit_expr(scrutinee);
+                        for a in arms {
+                            self.visit_expr(&a.body);
+                        }
+                    }
+                    ExprKind::Lambda { .. } => {}
+                    _ => walk_expr(self, expr),
+                }
+            }
+        }
+        let mut finder = GhostDataFinder {
+            ctx: self,
+            var_types,
+            found: false,
+        };
+        finder.visit_expr(expr);
+        finder.found
     }
 
     pub(super) fn fresh_id(&mut self) -> usize {
@@ -436,6 +426,105 @@ impl LowerCtx {
             )
     }
 
+    /// Returns true iff `ty` contains no `Any`, `Self`, or unresolved type parameter.
+    fn ty_is_hir_usable(&self, ty: &TypeExpr) -> bool {
+        match ty {
+            TypeExpr::Named { name, args, .. } => {
+                if name == "Any" || name == "Self" {
+                    return false;
+                }
+                let known = self.is_known_type(name)
+                    || self.interfaces.contains_key(name)
+                    || matches!(
+                        name.as_str(),
+                        "Unit"
+                            | "Never"
+                            | "Cell"
+                            | "Span"
+                            | "MutSpan"
+                            | "GhostSeq"
+                            | "GhostMap"
+                            | "GhostSet"
+                            | "GhostMultiset"
+                    );
+                known && args.iter().all(|a| self.ty_is_hir_usable(a))
+            }
+            TypeExpr::Dyn { args, .. } => args.iter().all(|a| self.ty_is_hir_usable(a)),
+            TypeExpr::Tuple(es, _) => es.iter().all(|e| self.ty_is_hir_usable(e)),
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter().all(|p| self.ty_is_hir_usable(p))
+                    && ret.as_ref().is_none_or(|r| self.ty_is_hir_usable(r))
+            }
+            TypeExpr::Array { elem, .. } => self.ty_is_hir_usable(elem),
+        }
+    }
+
+    /// Consumes `VerifiedHir.expr_type(expr.id)` (strictly fail-closed on `NodeId::DUMMY`,
+    /// synthetic lowering callees, boxed closure cells, and unresolved generic placeholders),
+    /// applying active monomorphization substitutions via `instantiate_hir_ty`.
+    pub(super) fn hir_expr_ty(&self, expr: &Expr) -> Option<TypeExpr> {
+        if !expr.id.is_valid() {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Int(_)
+            | ExprKind::Float(_)
+            | ExprKind::Bool(_)
+            | ExprKind::Str(_)
+            | ExprKind::CStr(_)
+            | ExprKind::ByteStr(_)
+            | ExprKind::Cast { .. }
+            | ExprKind::TryCast { .. } => return None,
+            ExprKind::Ident(s) if self.boxed_cells.contains_key(s) => return None,
+            ExprKind::Call { callee, .. } => {
+                let skip = match &callee.kind {
+                    ExprKind::Ident(n) => matches!(
+                        n.as_str(),
+                        "__opt_chain_wrap"
+                            | "__cell_get"
+                            | "__make_closure"
+                            | "__call_closure"
+                            | "__box_dyn"
+                            | "refine_cast"
+                    ),
+                    ExprKind::GenericInst { expr: inner, .. } => {
+                        matches!(&inner.kind, ExprKind::Ident(n) if n == "refine_cast")
+                    }
+                    _ => false,
+                };
+                if skip {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        let raw = self.hir.expr_type(expr.id)?;
+        let inst = self.instantiate_hir_ty(raw);
+        self.ty_is_hir_usable(&inst).then_some(inst)
+    }
+
+    fn expected_container_arg(
+        &self,
+        type_args: &[TypeExpr],
+        expected: Option<&TypeExpr>,
+        allowed: &[&str],
+    ) -> Option<TypeExpr> {
+        type_args
+            .first()
+            .filter(|t| t.display_name() != "Any")
+            .cloned()
+            .or_else(|| {
+                expected.and_then(|e| match self.resolve_alias(e) {
+                    TypeExpr::Named { name, args: ea, .. }
+                        if ea.len() == 1 && allowed.contains(&name.as_str()) =>
+                    {
+                        Some(ea[0].clone())
+                    }
+                    _ => None,
+                })
+            })
+    }
+
     fn infer_builtin_assoc_ret(
         &self,
         tname: &str,
@@ -447,23 +536,14 @@ impl LowerCtx {
     ) -> Option<TypeExpr> {
         match (tname, field, args.len()) {
             ("List", "filled", 2) => {
-                let elem = if let Some(ta) = type_args.first() {
-                    if ta.display_name() != "Any" {
-                        ta.clone()
-                    } else {
-                        self.infer_expr_ty(&args[1].value, var_types)
-                    }
-                } else {
-                    let exp_elem = match expected.map(|t| self.resolve_alias(t)) {
-                        Some(TypeExpr::Named { name, args: ea, .. })
-                            if name == "List" && ea.len() == 1 =>
-                        {
-                            Some(ea[0].clone())
-                        }
-                        _ => None,
-                    };
-                    self.infer_expr_ty_expected(&args[1].value, exp_elem.as_ref(), var_types)
-                };
+                let elem = type_args
+                    .first()
+                    .filter(|t| t.display_name() != "Any")
+                    .cloned()
+                    .unwrap_or_else(|| {
+                        let exp_elem = self.expected_container_arg(&[], expected, &["List"]);
+                        self.infer_expr_ty_expected(&args[1].value, exp_elem.as_ref(), var_types)
+                    });
                 Some(generic_ty("List", vec![elem]))
             }
             ("Bytes", "new", 0 | 1) | ("Bytes", "filled", 2) | ("Bytes", "from_text", 1) => {
@@ -475,20 +555,8 @@ impl LowerCtx {
             ("Float" | "Float64", "from_bits" | "parse_lossy", 1) => Some(named_ty("Float")),
             ("Float32", "from_bits" | "parse_lossy", 1) => Some(named_ty("Float32")),
             ("Ptr" | "MutPtr", "null", 0) => {
-                let inner = type_args
-                    .first()
-                    .filter(|t| t.display_name() != "Any")
-                    .cloned()
-                    .or_else(|| {
-                        expected.and_then(|e| match self.resolve_alias(e) {
-                            TypeExpr::Named { name, args: ea, .. }
-                                if (name == "Ptr" || name == "MutPtr") && ea.len() == 1 =>
-                            {
-                                Some(ea[0].clone())
-                            }
-                            _ => None,
-                        })
-                    })
+                let inner = self
+                    .expected_container_arg(type_args, expected, &["Ptr", "MutPtr"])
                     .unwrap_or_else(|| named_ty("CVoid"));
                 Some(generic_ty(tname, vec![inner]))
             }
@@ -501,39 +569,19 @@ impl LowerCtx {
                 Some(generic_ty(tname, vec![inner]))
             }
             ("AtomicInt", "new", 1) => Some(named_ty("AtomicInt")),
-            ("Mutex", "new", 1) => {
+            ("Mutex" | "Weak", "new", 1) => {
                 let inner = type_args
                     .first()
                     .filter(|t| t.display_name() != "Any")
                     .cloned()
                     .unwrap_or_else(|| self.infer_expr_ty(&args[0].value, var_types));
-                Some(generic_ty("Mutex", vec![inner]))
+                Some(generic_ty(tname, vec![inner]))
             }
             ("Channel", "new", 0) | ("Channel", "bounded", 1) => {
-                let inner = type_args
-                    .first()
-                    .filter(|t| t.display_name() != "Any")
-                    .cloned()
-                    .or_else(|| {
-                        expected.and_then(|e| match self.resolve_alias(e) {
-                            TypeExpr::Named { name, args: ea, .. }
-                                if name == "Channel" && ea.len() == 1 =>
-                            {
-                                Some(ea[0].clone())
-                            }
-                            _ => None,
-                        })
-                    })
+                let inner = self
+                    .expected_container_arg(type_args, expected, &["Channel"])
                     .unwrap_or_else(|| named_ty("Any"));
                 Some(generic_ty("Channel", vec![inner]))
-            }
-            ("Weak", "new", 1) => {
-                let inner = type_args
-                    .first()
-                    .filter(|t| t.display_name() != "Any")
-                    .cloned()
-                    .unwrap_or_else(|| self.infer_expr_ty(&args[0].value, var_types));
-                Some(generic_ty("Weak", vec![inner]))
             }
             _ => None,
         }
@@ -550,21 +598,33 @@ impl LowerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
     ) -> TypeExpr {
         match &expr.kind {
-            ExprKind::Int(_) => named_ty("Int"),
-            ExprKind::Float(_) => named_ty("Float"),
-            ExprKind::Bool(_) => named_ty("Bool"),
-            ExprKind::Str(_) => named_ty("Text"),
-            ExprKind::CStr(_) => generic_ty("Ptr", vec![named_ty("UInt8")]),
-            ExprKind::ByteStr(_) => generic_ty("Span", vec![named_ty("UInt8")]),
+            ExprKind::Int(_) => return named_ty("Int"),
+            ExprKind::Float(_) => return named_ty("Float"),
+            ExprKind::Bool(_) | ExprKind::MatchPred { .. } => return named_ty("Bool"),
+            ExprKind::Str(_) => return named_ty("Text"),
+            ExprKind::CStr(_) => return generic_ty("Ptr", vec![named_ty("UInt8")]),
+            ExprKind::ByteStr(_) => return generic_ty("Span", vec![named_ty("UInt8")]),
+            ExprKind::Range { .. } => return generic_ty("Range", vec![named_ty("Int")]),
+            ExprKind::Cast { ty, .. } => return ty.clone(),
+            ExprKind::TryCast { ty, .. } => return generic_ty("Option", vec![ty.clone()]),
             ExprKind::Ident(s) => {
+                if !s.starts_with('.') && s != "None" {
+                    if let Some(t) = var_types.get(s)
+                        && (self.boxed_cells.contains_key(s) || t.display_name() != "Any")
+                    {
+                        return t.clone();
+                    }
+                }
+                if let Some(ty) = self.hir_expr_ty(expr) {
+                    return ty;
+                }
                 if s.starts_with('.') {
                     if let Some((en, _)) = self.resolve_dot_variant(expr.id, s, expected) {
-                        if let Some(exp) = expected {
-                            if let TypeExpr::Named { name: exp_n, .. } = self.resolve_alias(exp)
-                                && exp_n == en
-                            {
-                                return exp.clone();
-                            }
+                        if let Some(exp) = expected
+                            && let TypeExpr::Named { name: exp_n, .. } = self.resolve_alias(exp)
+                            && exp_n == en
+                        {
+                            return exp.clone();
                         }
                         if en == "Option" {
                             return generic_ty("Option", vec![named_ty("Any")]);
@@ -597,8 +657,16 @@ impl LowerCtx {
                     }
                     return named_ty(ename);
                 }
-                named_ty("Any")
+                return named_ty("Any");
             }
+            _ => {}
+        }
+        // Single-source-of-truth Typed HIR fast path for all verified compound expressions.
+        if let Some(ty) = self.hir_expr_ty(expr) {
+            return ty;
+        }
+        // Compact fallback strictly for synthetic `NodeId::DUMMY` lowering nodes and unverified tests.
+        match &expr.kind {
             ExprKind::RecordLit { name, fields, .. } => {
                 if let Some((ed, vd)) = self.resolve_enum_variant_lit_decl(expr.id, name, expected) {
                     if !ed.type_params.is_empty() {
@@ -662,14 +730,13 @@ impl LowerCtx {
             ),
             ExprKind::TupleIndex { target, index } => {
                 let t = self.resolve_alias(&self.infer_expr_ty(target, var_types));
-                if let TypeExpr::Tuple(es, _) = t {
-                    if let Some(et) = es.get(*index) {
-                        return et.clone();
-                    }
+                if let TypeExpr::Tuple(es, _) = t
+                    && let Some(et) = es.get(*index)
+                {
+                    return et.clone();
                 }
                 named_ty("Any")
             }
-            ExprKind::Range { .. } => generic_ty("Range", vec![named_ty("Int")]),
             ExprKind::Try(inner) => {
                 let t = self.resolve_alias(&self.infer_expr_ty(inner, var_types));
                 if let TypeExpr::Named { name, args, .. } = t {
@@ -792,9 +859,6 @@ impl LowerCtx {
                     named_ty("Int")
                 }
             }
-            ExprKind::Cast { ty, .. } => ty.clone(),
-            ExprKind::TryCast { ty, .. } => generic_ty("Option", vec![ty.clone()]),
-            ExprKind::MatchPred { .. } => named_ty("Bool"),
             ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
                 let mut local = var_types.clone();
                 self.infer_block_ty(b, &mut local)
@@ -1428,109 +1492,8 @@ impl LowerCtx {
                             }
                         }
                     }
-                    if (fname == "ptr_of" || fname == "mut_ptr_of") && args.len() == 1 {
-                        let raw_inner = self.infer_expr_ty(&args[0].value, var_types);
-                        let inner = match self.resolve_alias(&raw_inner) {
-                            TypeExpr::Array { elem, .. } => *elem,
-                            _ => raw_inner,
-                        };
-                        let pname = if fname == "mut_ptr_of" { "MutPtr" } else { "Ptr" };
-                        return generic_ty(pname, vec![inner]);
-                    }
-                    if (fname == "ptr_add" || fname == "__ptr_add") && !args.is_empty() {
-                        return self.infer_expr_ty(&args[0].value, var_types);
-                    }
-                    if (fname == "ptr_read" || fname == "volatile_read") && args.len() == 1 {
-                        if let TypeExpr::Named { name, args: pa, .. } =
-                            self.resolve_alias(&self.infer_expr_ty(&args[0].value, var_types))
-                        {
-                            if (name == "Ptr" || name == "MutPtr") && !pa.is_empty() {
-                                return pa[0].clone();
-                            }
-                        }
-                        return named_ty("Any");
-                    }
-                    if fname == "mutex_new" || fname == "__mutex_new" {
-                        return generic_ty(
-                            "Mutex",
-                            vec![args
-                                .first()
-                                .map(|a| self.infer_expr_ty(&a.value, var_types))
-                                .unwrap_or_else(|| named_ty("Any"))],
-                        );
-                    }
-                    if fname == "weak_new" {
-                        return generic_ty(
-                            "Weak",
-                            vec![args
-                                .first()
-                                .map(|a| self.infer_expr_ty(&a.value, var_types))
-                                .unwrap_or_else(|| named_ty("Any"))],
-                        );
-                    }
-                    if fname == "weak_upgrade" && args.len() == 1 {
-                        if let TypeExpr::Named { name, args: wa, .. } =
-                            self.resolve_alias(&self.infer_expr_ty(&args[0].value, var_types))
-                        {
-                            if name == "Weak" && !wa.is_empty() {
-                                return generic_ty("Option", vec![wa[0].clone()]);
-                            }
-                        }
-                        return generic_ty("Option", vec![named_ty("Any")]);
-                    }
-                    if fname == "rc_freeze_immortal" && args.len() == 1 {
-                        return self.infer_expr_ty(&args[0].value, var_types);
-                    }
-                    if fname == "async_task" && args.len() == 1 {
-                        return generic_ty(
-                            "Future",
-                            vec![self.infer_expr_ty(&args[0].value, var_types)],
-                        );
-                    }
-                    if fname == "future_result" && args.len() == 1 {
-                        if let TypeExpr::Named { name, args: fa, .. } =
-                            self.resolve_alias(&self.infer_expr_ty(&args[0].value, var_types))
-                        {
-                            if name == "Future" && !fa.is_empty() {
-                                return fa[0].clone();
-                            }
-                        }
-                        return named_ty("Any");
-                    }
-                    if fname == "c_fn_ptr" && args.len() == 1 {
-                        return generic_ty("Ptr", vec![named_ty("CVoid")]);
-                    }
-                    if fname == "mutex_get" && args.len() == 1 {
-                        if let TypeExpr::Named { name, args: ma, .. } =
-                            self.resolve_alias(&self.infer_expr_ty(&args[0].value, var_types))
-                        {
-                            if name == "Mutex" && !ma.is_empty() {
-                                return ma[0].clone();
-                            }
-                        }
-                        return named_ty("Any");
-                    }
-                    if (fname == "chan_recv" || fname == "chan_try_recv") && args.len() == 1 {
-                        if let TypeExpr::Named { name, args: ca, .. } =
-                            self.resolve_alias(&self.infer_expr_ty(&args[0].value, var_types))
-                        {
-                            if name == "Channel" && !ca.is_empty() {
-                                return generic_ty("Option", vec![ca[0].clone()]);
-                            }
-                        }
-                        return generic_ty("Option", vec![named_ty("Any")]);
-                    }
-                    if matches!(
-                        fname.as_str(),
-                        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
-                        | "saturating_sub" | "saturating_mul"
-                    ) && args.len() == 2
-                    {
-                        let a0_ty = self.infer_expr_ty(&args[0].value, var_types);
-                        if a0_ty.display_name() != "Any" {
-                            return a0_ty;
-                        }
-                        return named_ty("Int");
+                    if let Some(rt) = self.infer_builtin_fn_ret(fname, args, var_types) {
+                        return rt;
                     }
                     if let Some(spec) = crate::common::lookup_core_syscall(fname) {
                         return if spec.ret_ty == "CStr" {
@@ -1709,249 +1672,8 @@ impl LowerCtx {
                             return dst;
                         }
                     }
-                    if (field == "display" || field == "to_s")
-                        && args.is_empty()
-                        && matches!(
-                            self.resolve_alias(&self.infer_expr_ty(target, var_types)),
-                            TypeExpr::Named { ref name, .. }
-                                if matches!(
-                                    name.as_str(),
-                                    "Text" | "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize"
-                                    | "UInt8" | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte"
-                                    | "Float" | "Float64" | "Float32" | "Float16" | "BFloat16" | "Bool"
-                                    | "Ptr" | "MutPtr" | "CStr"
-                                )
-                        )
-                    {
-                        return named_ty("Text");
-                    }
-                    let resolved_recv = self.resolve_alias(&self.infer_expr_ty(target, var_types));
-                    if let TypeExpr::Array { .. } = &resolved_recv {
-                        match (field.as_str(), args.len()) {
-                            ("len", 0) => return named_ty("Int"),
-                            ("is_empty", 0) => return named_ty("Bool"),
-                            _ => {}
-                        }
-                    }
-                    if let TypeExpr::Named { name: rname, args: rargs, .. } = resolved_recv {
-                        match (rname.as_str(), field.as_str(), args.len()) {
-                            ("List", "len", 0) => return named_ty("Int"),
-                            ("List", "is_empty", 0) => return named_ty("Bool"),
-                            ("List", "pop", 0) => {
-                                let elem = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                return generic_ty("Option", vec![elem]);
-                            }
-                            ("List", "map", 1) => {
-                                let elem = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                let out_elem = self.infer_combinator_cb_ret_ty(&args[0].value, &[elem], var_types);
-                                return generic_ty("List", vec![out_elem]);
-                            }
-                            ("List", "filter", 1) => {
-                                let elem = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                return generic_ty("List", vec![elem]);
-                            }
-                            ("List", "fold", 2) => {
-                                let acc_ty = self.infer_expr_ty(&args[0].value, var_types);
-                                if acc_ty.display_name() != "Any" {
-                                    return acc_ty;
-                                }
-                                let elem = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                return self.infer_combinator_cb_ret_ty(&args[1].value, &[acc_ty, elem], var_types);
-                            }
-                            ("List", "any" | "all", 1) => return named_ty("Bool"),
-                            ("Option", "is_some" | "is_none", 0) => return named_ty("Bool"),
-                            ("Option", "unwrap", 0) | ("Option", "expect", 1) => {
-                                return rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                            }
-                            ("Option", "unwrap_or", 1) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                if inner.display_name() != "Any" {
-                                    return inner;
-                                }
-                                return self.infer_expr_ty(&args[0].value, var_types);
-                            }
-                            ("Option", "unwrap_or_else", 1) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                if inner.display_name() != "Any" {
-                                    return inner;
-                                }
-                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[], var_types);
-                            }
-                            ("Option", "map", 1) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                let out = self.infer_combinator_cb_ret_ty(&args[0].value, &[inner], var_types);
-                                return generic_ty("Option", vec![out]);
-                            }
-                            ("Option", "and_then", 1) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[inner], var_types);
-                            }
-                            ("Option", "filter", 1) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                return generic_ty("Option", vec![inner]);
-                            }
-                            ("Option", "or_else", 1) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                if inner.display_name() != "Any" {
-                                    return generic_ty("Option", vec![inner]);
-                                }
-                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[], var_types);
-                            }
-                            ("Option", "ok_or", 1) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                let err_ty = self.infer_expr_ty(&args[0].value, var_types);
-                                return generic_ty("Result", vec![inner, err_ty]);
-                            }
-                            ("Result", "is_ok" | "is_err", 0) => return named_ty("Bool"),
-                            ("Result", "unwrap", 0) | ("Result", "expect", 1) => {
-                                return rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                            }
-                            ("Result", "unwrap_or", 1) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                if inner.display_name() != "Any" {
-                                    return inner;
-                                }
-                                return self.infer_expr_ty(&args[0].value, var_types);
-                            }
-                            ("Result", "unwrap_or_else", 1) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                if inner.display_name() != "Any" {
-                                    return inner;
-                                }
-                                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
-                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[err_ty], var_types);
-                            }
-                            ("Result", "map", 1) => {
-                                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
-                                let out_ok = self.infer_combinator_cb_ret_ty(&args[0].value, &[ok_ty], var_types);
-                                return generic_ty("Result", vec![out_ok, err_ty]);
-                            }
-                            ("Result", "map_err", 1) => {
-                                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
-                                let out_err = self.infer_combinator_cb_ret_ty(&args[0].value, &[err_ty], var_types);
-                                return generic_ty("Result", vec![ok_ty, out_err]);
-                            }
-                            ("Result", "and_then", 1) => {
-                                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[ok_ty], var_types);
-                            }
-                            ("Result", "or_else", 1) => {
-                                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
-                                return self.infer_combinator_cb_ret_ty(&args[0].value, &[err_ty], var_types);
-                            }
-                            ("Result", "ok", 0) => {
-                                let ok_ty = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                return generic_ty("Option", vec![ok_ty]);
-                            }
-                            ("Result", "err", 0) => {
-                                let err_ty = rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
-                                return generic_ty("Option", vec![err_ty]);
-                            }
-                            ("List", "as_ptr", 0) => return generic_ty("Ptr", vec![named_ty("UInt8")]),
-                            ("Bytes", "len", 0) => return named_ty("Int"),
-                            ("Bytes", "is_empty", 0) => return named_ty("Bool"),
-                            ("Bytes", "as_ptr", 0) => return generic_ty("Ptr", vec![named_ty("UInt8")]),
-                            ("Bytes", "get", 1) => return named_ty("UInt8"),
-                            ("Bytes", "to_text", 0) | ("Bytes", "slice_to_text", 2) => return named_ty("Text"),
-                            ("Bytes", "eq_range", 4) | ("Bytes", "eq_text_range", 3) => return named_ty("Bool"),
-                            ("Bytes", "read_u16_le" | "read_u16_be", 1) => return named_ty("UInt16"),
-                            ("Bytes", "read_u32_le" | "read_u32_be", 1) => return named_ty("UInt32"),
-                            ("Bytes", "read_u64_le" | "read_u64_be", 1) => return named_ty("UInt64"),
-                            ("Text", "len", 0) => return named_ty("Int"),
-                            ("Text", "is_empty", 0) => return named_ty("Bool"),
-                            ("Text", "byte_at", 1) => return named_ty("Int"),
-                            ("Text", "to_bytes", 0) => return named_ty("Bytes"),
-                            ("Text", "as_cstr_ptr", 0) => return generic_ty("Ptr", vec![named_ty("UInt8")]),
-                            ("Bool", "to_text", 0) => return named_ty("Text"),
-                            (
-                                "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
-                                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
-                                "to_text",
-                                0,
-                            ) => return named_ty("Text"),
-                            (
-                                "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
-                                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
-                                "clz" | "ctz" | "popcnt",
-                                0,
-                            ) => return named_ty("Int"),
-                            ("UInt16" | "Int16", "bswap", 0) => return named_ty("UInt16"),
-                            ("UInt32" | "Int32", "bswap", 0) => return named_ty("UInt32"),
-                            (
-                                "Int" | "Int64" | "Int8" | "ISize" | "UInt64" | "UInt8" | "USize" | "Byte",
-                                "bswap",
-                                0,
-                            ) => return named_ty("UInt64"),
-                            (
-                                "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
-                                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
-                                "rotl" | "rotr",
-                                1,
-                            ) => return named_ty("UInt64"),
-                            (
-                                "Int" | "Int64" | "Int32" | "Int16" | "Int8" | "ISize"
-                                | "UInt64" | "UInt32" | "UInt16" | "UInt8" | "USize" | "Byte",
-                                "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
-                                | "saturating_sub" | "saturating_mul",
-                                1,
-                            ) => return named_ty(&rname),
-                            ("Float" | "Float64", "to_text", 0) => return named_ty("Text"),
-                            ("Float" | "Float64", "to_bits", 0) => return named_ty("Int"),
-                            ("Float" | "Float64", "is_nan" | "is_finite", 0) => return named_ty("Bool"),
-                            (
-                                "Float" | "Float64",
-                                "trunc_as_int" | "round_as_int" | "floor_as_int" | "ceil_as_int",
-                                0,
-                            ) => return generic_ty("Option", vec![named_ty("Int")]),
-                            (
-                                "Float" | "Float64",
-                                "abs" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tanh",
-                                0,
-                            )
-                            | ("Float" | "Float64", "pow", 1)
-                            | ("Float" | "Float64", "fma", 2) => return named_ty("Float"),
-                            ("Float32", "to_text", 0) => return named_ty("Text"),
-                            ("Float32", "to_bits", 0) => return named_ty("Int"),
-                            ("Float32", "is_nan" | "is_finite", 0) => return named_ty("Bool"),
-                            (
-                                "Float32",
-                                "trunc_as_int" | "round_as_int" | "floor_as_int" | "ceil_as_int",
-                                0,
-                            ) => return generic_ty("Option", vec![named_ty("Int")]),
-                            (
-                                "Float32",
-                                "abs" | "sqrt" | "rsqrt" | "exp" | "ln" | "sin" | "cos" | "tanh",
-                                0,
-                            )
-                            | ("Float32", "pow", 1)
-                            | ("Float32", "fma", 2) => return named_ty("Float32"),
-                            ("Ptr" | "MutPtr", "is_null", 0) => return named_ty("Bool"),
-                            ("Ptr" | "MutPtr", "add", 1) => return generic_ty(&rname, rargs.clone()),
-                            ("Ptr" | "MutPtr", "read" | "read_volatile", 0) => {
-                                return rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                            }
-                            ("AtomicInt", "load", 1)
-                            | ("AtomicInt", "fetch_add" | "fetch_sub" | "swap", 2) => {
-                                return named_ty("Int");
-                            }
-                            ("AtomicInt", "cas", 3) => return named_ty("Bool"),
-                            ("Mutex", "get", 0) => {
-                                return rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                            }
-                            ("Channel", "send" | "try_send", 1) => return named_ty("Bool"),
-                            ("Channel", "recv" | "try_recv", 0) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                return generic_ty("Option", vec![inner]);
-                            }
-                            ("Weak", "upgrade", 0) => {
-                                let inner = rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
-                                return generic_ty("Option", vec![inner]);
-                            }
-                            ("Weak", "is_alive", 0) => return named_ty("Bool"),
-                            _ => {}
-                        }
+                    if let Some(rt) = self.infer_builtin_method_ret(&rbase, field, args, var_types) {
+                        return rt;
                     }
                     let raw_fty = self.infer_expr_ty(callee, var_types);
                     if let TypeExpr::Fn { ret, .. } = self.resolve_alias(&raw_fty) {
@@ -1973,6 +1695,211 @@ impl LowerCtx {
                     }
                 }
         }
+    }
+
+    fn infer_builtin_fn_ret(
+        &self,
+        fname: &str,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<TypeExpr> {
+        let unwrap_arg0 = |expected: &[&str]| -> TypeExpr {
+            if let TypeExpr::Named { name, args: pa, .. } =
+                self.resolve_alias(&self.infer_expr_ty(&args[0].value, var_types))
+                && expected.contains(&name.as_str())
+                && !pa.is_empty()
+            {
+                pa[0].clone()
+            } else {
+                named_ty("Any")
+            }
+        };
+        let ty = match (fname, args.len()) {
+            ("ptr_of" | "mut_ptr_of", 1) => {
+                let raw = self.infer_expr_ty(&args[0].value, var_types);
+                let inner = match self.resolve_alias(&raw) {
+                    TypeExpr::Array { elem, .. } => *elem,
+                    _ => raw,
+                };
+                generic_ty(if fname == "mut_ptr_of" { "MutPtr" } else { "Ptr" }, vec![inner])
+            }
+            ("ptr_add" | "__ptr_add", n) if n >= 1 => self.infer_expr_ty(&args[0].value, var_types),
+            ("ptr_read" | "volatile_read", 1) => unwrap_arg0(&["Ptr", "MutPtr"]),
+            ("mutex_new" | "__mutex_new" | "weak_new", _) => {
+                let inner = args
+                    .first()
+                    .map(|a| self.infer_expr_ty(&a.value, var_types))
+                    .unwrap_or_else(|| named_ty("Any"));
+                generic_ty(if fname == "weak_new" { "Weak" } else { "Mutex" }, vec![inner])
+            }
+            ("weak_upgrade", 1) => generic_ty("Option", vec![unwrap_arg0(&["Weak"])]),
+            ("rc_freeze_immortal", 1) => self.infer_expr_ty(&args[0].value, var_types),
+            ("async_task", 1) => generic_ty("Future", vec![self.infer_expr_ty(&args[0].value, var_types)]),
+            ("future_result", 1) => unwrap_arg0(&["Future"]),
+            ("c_fn_ptr", 1) => generic_ty("Ptr", vec![named_ty("CVoid")]),
+            ("mutex_get", 1) => unwrap_arg0(&["Mutex"]),
+            ("chan_recv" | "chan_try_recv", 1) => generic_ty("Option", vec![unwrap_arg0(&["Channel"])]),
+            (
+                "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
+                | "saturating_sub" | "saturating_mul",
+                2,
+            ) => {
+                let a0 = self.infer_expr_ty(&args[0].value, var_types);
+                if a0.display_name() != "Any" { a0 } else { named_ty("Int") }
+            }
+            _ => return None,
+        };
+        Some(ty)
+    }
+
+    fn infer_builtin_method_ret(
+        &self,
+        rbase: &TypeExpr,
+        field: &str,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<TypeExpr> {
+        if matches!(rbase, TypeExpr::Array { .. }) {
+            return match (field, args.len()) {
+                ("len", 0) => Some(named_ty("Int")),
+                ("is_empty", 0) => Some(named_ty("Bool")),
+                _ => None,
+            };
+        }
+        let TypeExpr::Named { name: rname, args: rargs, .. } = rbase else {
+            return None;
+        };
+        let arg0 = || rargs.first().cloned().unwrap_or_else(|| named_ty("Any"));
+        let arg1 = || rargs.get(1).cloned().unwrap_or_else(|| named_ty("Any"));
+        if matches!(field, "display" | "to_s")
+            && args.is_empty()
+            && (ScalarKind::from_name(rname).is_some()
+                || matches!(rname.as_str(), "Text" | "Bool" | "Ptr" | "MutPtr" | "CStr"))
+        {
+            return Some(named_ty("Text"));
+        }
+        if let Some(sk) = ScalarKind::from_name(rname) {
+            if sk.is_int() {
+                return match (field, args.len()) {
+                    ("to_text", 0) => Some(named_ty("Text")),
+                    ("clz" | "ctz" | "popcnt", 0) => Some(named_ty("Int")),
+                    ("bswap", 0) => Some(match sk {
+                        ScalarKind::I16 | ScalarKind::U16 => named_ty("UInt16"),
+                        ScalarKind::I32 | ScalarKind::U32 => named_ty("UInt32"),
+                        _ => named_ty("UInt64"),
+                    }),
+                    ("rotl" | "rotr", 1) => Some(named_ty("UInt64")),
+                    (
+                        "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "saturating_add"
+                        | "saturating_sub" | "saturating_mul",
+                        1,
+                    ) => Some(named_ty(rname)),
+                    _ => None,
+                };
+            }
+            if matches!(sk, ScalarKind::F64 | ScalarKind::F32) {
+                let fty = if sk == ScalarKind::F32 { "Float32" } else { "Float" };
+                return match (field, args.len()) {
+                    ("to_text", 0) => Some(named_ty("Text")),
+                    ("to_bits", 0) => Some(named_ty("Int")),
+                    ("is_nan" | "is_finite", 0) => Some(named_ty("Bool")),
+                    ("trunc_as_int" | "round_as_int" | "floor_as_int" | "ceil_as_int", 0) => {
+                        Some(generic_ty("Option", vec![named_ty("Int")]))
+                    }
+                    ("abs" | "sqrt" | "exp" | "ln" | "sin" | "cos" | "tanh", 0)
+                    | ("pow", 1)
+                    | ("fma", 2) => Some(named_ty(fty)),
+                    ("rsqrt", 0) if sk == ScalarKind::F32 => Some(named_ty("Float32")),
+                    _ => None,
+                };
+            }
+        }
+        let ty = match (rname.as_str(), field, args.len()) {
+            ("List" | "Bytes" | "Text", "len", 0) | ("Text", "byte_at", 1) => named_ty("Int"),
+            ("List" | "Bytes" | "Text", "is_empty", 0)
+            | ("List", "any" | "all", 1)
+            | ("Option", "is_some" | "is_none", 0)
+            | ("Result", "is_ok" | "is_err", 0)
+            | ("Bytes", "eq_range", 4)
+            | ("Bytes", "eq_text_range", 3)
+            | ("Ptr" | "MutPtr", "is_null", 0)
+            | ("AtomicInt", "cas", 3)
+            | ("Channel", "send" | "try_send", 1)
+            | ("Weak", "is_alive", 0) => named_ty("Bool"),
+            ("List", "pop", 0) => generic_ty("Option", vec![arg0()]),
+            ("List", "map", 1) => {
+                generic_ty("List", vec![self.infer_combinator_cb_ret_ty(&args[0].value, &[arg0()], var_types)])
+            }
+            ("List", "filter", 1) => generic_ty("List", vec![arg0()]),
+            ("List", "fold", 2) => {
+                let acc = self.infer_expr_ty(&args[0].value, var_types);
+                if acc.display_name() != "Any" {
+                    acc
+                } else {
+                    self.infer_combinator_cb_ret_ty(&args[1].value, &[acc, arg0()], var_types)
+                }
+            }
+            ("List" | "Bytes", "as_ptr", 0) | ("Text", "as_cstr_ptr", 0) => {
+                generic_ty("Ptr", vec![named_ty("UInt8")])
+            }
+            ("Option" | "Result", "unwrap", 0)
+            | ("Option" | "Result", "expect", 1)
+            | ("Ptr" | "MutPtr", "read" | "read_volatile", 0)
+            | ("Mutex", "get", 0) => arg0(),
+            ("Option" | "Result", "unwrap_or", 1) => {
+                let inner = arg0();
+                if inner.display_name() != "Any" { inner } else { self.infer_expr_ty(&args[0].value, var_types) }
+            }
+            ("Option", "unwrap_or_else", 1) => {
+                let inner = arg0();
+                if inner.display_name() != "Any" { inner } else { self.infer_combinator_cb_ret_ty(&args[0].value, &[], var_types) }
+            }
+            ("Result", "unwrap_or_else", 1) => {
+                let inner = arg0();
+                if inner.display_name() != "Any" { inner } else { self.infer_combinator_cb_ret_ty(&args[0].value, &[arg1()], var_types) }
+            }
+            ("Option", "map", 1) => {
+                generic_ty("Option", vec![self.infer_combinator_cb_ret_ty(&args[0].value, &[arg0()], var_types)])
+            }
+            ("Option" | "Result", "and_then", 1) => {
+                self.infer_combinator_cb_ret_ty(&args[0].value, &[arg0()], var_types)
+            }
+            ("Option", "filter", 1) => generic_ty("Option", vec![arg0()]),
+            ("Option", "or_else", 1) => {
+                let inner = arg0();
+                if inner.display_name() != "Any" {
+                    generic_ty("Option", vec![inner])
+                } else {
+                    self.infer_combinator_cb_ret_ty(&args[0].value, &[], var_types)
+                }
+            }
+            ("Option", "ok_or", 1) => generic_ty("Result", vec![arg0(), self.infer_expr_ty(&args[0].value, var_types)]),
+            ("Result", "map", 1) => generic_ty(
+                "Result",
+                vec![self.infer_combinator_cb_ret_ty(&args[0].value, &[arg0()], var_types), arg1()],
+            ),
+            ("Result", "map_err", 1) => generic_ty(
+                "Result",
+                vec![arg0(), self.infer_combinator_cb_ret_ty(&args[0].value, &[arg1()], var_types)],
+            ),
+            ("Result", "or_else", 1) => self.infer_combinator_cb_ret_ty(&args[0].value, &[arg1()], var_types),
+            ("Result", "ok", 0) | ("Channel", "recv" | "try_recv", 0) | ("Weak", "upgrade", 0) => {
+                generic_ty("Option", vec![arg0()])
+            }
+            ("Result", "err", 0) => generic_ty("Option", vec![arg1()]),
+            ("Bytes", "get", 1) => named_ty("UInt8"),
+            ("Bytes" | "Bool", "to_text", 0) | ("Bytes", "slice_to_text", 2) => named_ty("Text"),
+            ("Bytes", "read_u16_le" | "read_u16_be", 1) => named_ty("UInt16"),
+            ("Bytes", "read_u32_le" | "read_u32_be", 1) => named_ty("UInt32"),
+            ("Bytes", "read_u64_le" | "read_u64_be", 1) => named_ty("UInt64"),
+            ("Text", "to_bytes", 0) => named_ty("Bytes"),
+            ("Ptr" | "MutPtr", "add", 1) => generic_ty(rname, rargs.clone()),
+            ("AtomicInt", "load", 1) | ("AtomicInt", "fetch_add" | "fetch_sub" | "swap", 2) => {
+                named_ty("Int")
+            }
+            _ => return None,
+        };
+        Some(ty)
     }
 
     #[allow(clippy::too_many_arguments)]

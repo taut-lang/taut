@@ -1162,42 +1162,36 @@ impl LowerCtx {
                     }
                 }
                 fn has_early_exit(e: &Expr) -> bool {
-                    match &e.kind {
-                        ExprKind::Try(_) => true,
-                        ExprKind::Binary { left, right, .. } => has_early_exit(left) || has_early_exit(right),
-                        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::TryCast { expr, .. } | ExprKind::Await(expr) => has_early_exit(expr),
-                        ExprKind::Call { callee, args } => has_early_exit(callee) || args.iter().any(|a| has_early_exit(&a.value)),
-                        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => has_early_exit(target),
-                        ExprKind::Index { target, index } => has_early_exit(target) || has_early_exit(index),
-                        ExprKind::If { cond, then_block, else_branch } => {
-                            has_early_exit(cond)
-                                || block_has_early_exit(then_block)
-                                || else_branch.as_deref().is_some_and(has_early_exit)
+                    struct EarlyExitFinder(bool);
+                    impl<'ast> AstVisitor<'ast> for EarlyExitFinder {
+                        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+                        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+                        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+                            if self.0 {
+                                return;
+                            }
+                            match stmt {
+                                Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {
+                                    self.0 = true;
+                                }
+                                Stmt::Ghost { .. } => {}
+                                _ => walk_stmt(self, stmt),
+                            }
                         }
-                        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_has_early_exit(b),
-                        ExprKind::Match { scrutinee, arms } => {
-                            has_early_exit(scrutinee) || arms.iter().any(|a| has_early_exit(&a.body))
+                        fn visit_expr(&mut self, expr: &'ast Expr) {
+                            if self.0 {
+                                return;
+                            }
+                            match &expr.kind {
+                                ExprKind::Try(_) => self.0 = true,
+                                ExprKind::Lambda { .. } => {}
+                                _ => walk_expr(self, expr),
+                            }
                         }
-                        _ => false,
                     }
-                }
-                fn block_has_early_exit(b: &Block) -> bool {
-                    b.stmts.iter().any(|s| match s {
-                        Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
-                        Stmt::Let { value, .. }
-                        | Stmt::LetTuple { value, .. }
-                        | Stmt::LetRecord { value, .. }
-                        | Stmt::Assign { value, .. } => has_early_exit(value),
-                        Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => has_early_exit(expr),
-                        Stmt::While { cond, body, .. } => has_early_exit(cond) || block_has_early_exit(body),
-                        Stmt::For { iter, step, body, .. } => {
-                            has_early_exit(iter)
-                                || step.as_deref().is_some_and(has_early_exit)
-                                || block_has_early_exit(body)
-                        }
-                        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => block_has_early_exit(body),
-                        Stmt::Ghost { .. } => false,
-                    }) || b.tail.as_deref().is_some_and(has_early_exit)
+                    let mut finder = EarlyExitFinder(false);
+                    finder.visit_expr(e);
+                    finder.0
                 }
 
                 let mut raw_parts = Vec::new();

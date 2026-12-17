@@ -757,7 +757,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
             });
 
         let mut sret_slot: Option<(String, usize)> = None;
-        if let Some((lay, CAbiStructMode::Indirect { size, align, .. })) = &ret_struct {
+        if let Some((lay, CAbiStructClass::Indirect { size, align, .. })) = &ret_struct {
             self.slot_id += 1;
             let sret_p = format!("%csret_{}", self.slot_id);
             self.entry_allocas.push_str(&format!(
@@ -789,10 +789,12 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     dpi, raw, dp, dpi
                 ));
                 match mode {
-                    CAbiStructMode::Direct {
-                        llvm_ty,
+                    CAbiStructClass::Direct {
+                        elem,
+                        count,
                         slot_bytes,
                     } => {
+                        let llvm_ty = CAbiStructClass::direct_llvm_ty(elem, count);
                         let alloc_sz = slot_bytes.max(lay.size).max(8);
                         self.slot_id += 1;
                         let tmp = format!("%carg_s_{}", self.slot_id);
@@ -809,7 +811,9 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                         ));
                         c_args.push(format!("{} {}", llvm_ty, val));
                     }
-                    CAbiStructMode::Pair { eb0, eb1 } => {
+                    CAbiStructClass::Pair { eb0, eb1 } => {
+                        let eb0 = eb0.llvm_ty();
+                        let eb1 = eb1.llvm_ty();
                         self.slot_id += 1;
                         let tmp = format!("%carg_p_{}", self.slot_id);
                         self.entry_allocas.push_str(&format!(
@@ -827,7 +831,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                         c_args.push(format!("{} {}", eb0, v0));
                         c_args.push(format!("{} {}", eb1, v1));
                     }
-                    CAbiStructMode::Indirect {
+                    CAbiStructClass::Indirect {
                         size,
                         align,
                         use_byval,
@@ -946,10 +950,12 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
             let dst_dpi = self.fresh_tmp();
             let dst_dp = self.fresh_tmp();
             match mode {
-                CAbiStructMode::Direct {
-                    llvm_ty,
+                CAbiStructClass::Direct {
+                    elem,
+                    count,
                     slot_bytes,
                 } => {
+                    let llvm_ty = CAbiStructClass::direct_llvm_ty(elem, count);
                     let rv = self.fresh_tmp();
                     self.slot_id += 1;
                     let tmp = format!("%cret_s_{}", self.slot_id);
@@ -977,7 +983,9 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     ));
                     res_obj
                 }
-                CAbiStructMode::Pair { eb0, eb1 } => {
+                CAbiStructClass::Pair { eb0, eb1 } => {
+                    let eb0 = eb0.llvm_ty();
+                    let eb1 = eb1.llvm_ty();
                     let rv = self.fresh_tmp();
                     let r0 = self.fresh_tmp();
                     let r1 = self.fresh_tmp();
@@ -1002,7 +1010,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     ));
                     res_obj
                 }
-                CAbiStructMode::Indirect { .. } => {
+                CAbiStructClass::Indirect { .. } => {
                     let (sret_p, copy_sz) = sret_slot.unwrap();
                     self.code.push_str(&format!(
                         "  call {} @{}({})\n",

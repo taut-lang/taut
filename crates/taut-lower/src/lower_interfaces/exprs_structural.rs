@@ -1131,138 +1131,46 @@ impl LowerCtx {
 }
 
 pub(super) fn subst_self_in_expr(expr: &Expr, var: &str) -> Expr {
-    let kind = match &expr.kind {
-        ExprKind::Ident(s) if s == "self" => ExprKind::Ident(var.to_string()),
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(subst_self_in_expr(left, var)),
-            right: Box::new(subst_self_in_expr(right, var)),
-        },
-        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
-            op: *op,
-            expr: Box::new(subst_self_in_expr(inner, var)),
-        },
-        ExprKind::Call { callee, args } => ExprKind::Call {
-            callee: Box::new(subst_self_in_expr(callee, var)),
-            args: args
-                .iter()
-                .map(|a| CallArg {
-                    name: a.name.clone(),
-                    value: subst_self_in_expr(&a.value, var),
-                })
-                .collect(),
-        },
-        ExprKind::Field { target, field } => ExprKind::Field {
-            target: Box::new(subst_self_in_expr(target, var)),
-            field: field.clone(),
-        },
-        ExprKind::Index { target, index } => ExprKind::Index {
-            target: Box::new(subst_self_in_expr(target, var)),
-            index: Box::new(subst_self_in_expr(index, var)),
-        },
-        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
-            expr: Box::new(subst_self_in_expr(inner, var)),
-            ty: ty.clone(),
-            mode: *mode,
-        },
-        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
-            scrutinee: Box::new(subst_self_in_expr(scrutinee, var)),
-            patterns: patterns.clone(),
-        },
-        other => other.clone(),
-    };
-    Expr {
-        kind,
-        span: expr.span,
-     id: Default::default() }
+    struct ClearNodeIds;
+    impl AstMutVisitor for ClearNodeIds {
+        fn visit_type_expr_mut(&mut self, _ty: &mut TypeExpr) {}
+        fn visit_pattern_mut(&mut self, _pat: &mut Pattern) {}
+        fn visit_expr_mut(&mut self, e: &mut Expr) {
+            e.id = NodeId::DUMMY;
+            walk_expr_mut(self, e);
+        }
+    }
+    let mut out = taut_syntax::subst_ident_in_expr(expr, "self", var);
+    ClearNodeIds.visit_expr_mut(&mut out);
+    out
 }
 
-pub(super) fn collect_pattern_names(pat: &Pattern, out: &mut BTreeSet<String>) {
-    match pat {
-        Pattern::Ident(s, _) if s != "_" => {
-            out.insert(s.clone());
+struct ReturnFinder(bool);
+impl<'ast> AstVisitor<'ast> for ReturnFinder {
+    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.0 {
+            return;
         }
-        Pattern::Variant { binding: Some(b), .. } if b != "_" => {
-            out.insert(b.clone());
+        match stmt {
+            Stmt::Return { .. } => self.0 = true,
+            Stmt::Assert { .. } | Stmt::Ghost { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
         }
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            for p in patterns {
-                collect_pattern_names(p, out);
-            }
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.0 || matches!(expr.kind, ExprKind::Lambda { .. }) {
+            return;
         }
-        Pattern::Record { fields, .. } => {
-            for (_, p) in fields {
-                collect_pattern_names(p, out);
-            }
-        }
-        Pattern::Bind { name, pat, .. } => {
-            if name != "_" {
-                out.insert(name.clone());
-            }
-            collect_pattern_names(pat, out);
-        }
-        _ => {}
+        walk_expr(self, expr);
     }
 }
 
 pub(super) fn expr_contains_return(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_return(b),
-        ExprKind::If { cond, then_block, else_branch } => {
-            expr_contains_return(cond)
-                || block_contains_return(then_block)
-                || else_branch.as_deref().is_some_and(expr_contains_return)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_contains_return(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_contains_return)
-                        || expr_contains_return(&a.body)
-                })
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            expr_contains_return(left) || expr_contains_return(right)
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Await(inner)
-        | ExprKind::Try(inner)
-        | ExprKind::ArrayRepeat { value: inner, .. } => expr_contains_return(inner),
-        ExprKind::Call { callee, args } => {
-            expr_contains_return(callee) || args.iter().any(|a| expr_contains_return(&a.value))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_contains_return),
-        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_contains_return(v)),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_contains_return(base) || fields.iter().any(|(_, v)| expr_contains_return(v))
-        }
-        ExprKind::Lambda { .. } => false,
-        _ => false,
-    }
-}
-
-pub(super) fn block_contains_return(blk: &Block) -> bool {
-    blk.stmts.iter().any(|s| match s {
-        Stmt::Return { .. } => true,
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. }
-        | Stmt::Assign { value, .. } => {
-            expr_contains_return(value)
-        }
-        Stmt::Expr { expr, .. } => expr_contains_return(expr),
-        Stmt::While { cond, body, .. } => expr_contains_return(cond) || block_contains_return(body),
-        Stmt::For { iter, body, .. } => expr_contains_return(iter) || block_contains_return(body),
-        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-            block_contains_return(body)
-        }
-        _ => false,
-    }) || blk.tail.as_deref().is_some_and(expr_contains_return)
+    let mut finder = ReturnFinder(false);
+    finder.visit_expr(expr);
+    finder.0
 }
 
 pub(super) fn find_mutably_captured_vars_in_block(blk: &Block) -> BTreeSet<String> {
@@ -1292,280 +1200,35 @@ pub(super) fn find_mutably_captured_vars_in_block(blk: &Block) -> BTreeSet<Strin
     if local_muts.is_empty() {
         return BTreeSet::new();
     }
+    struct LambdaFreeVarCollector<'a>(&'a mut BTreeSet<String>);
+    impl<'ast> AstVisitor<'ast> for LambdaFreeVarCollector<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if let ExprKind::Lambda { params, body, .. } = &expr.kind {
+                let bound: BTreeSet<String> = params
+                    .iter()
+                    .filter(|p| p.name != "_")
+                    .map(|p| p.name.clone())
+                    .collect();
+                taut_syntax::ast_visit::collect_free_idents_expr(body, &bound, self.0);
+                return;
+            }
+            walk_expr(self, expr);
+        }
+    }
     let mut lambda_captured = BTreeSet::new();
-    collect_lambda_free_vars_block(blk, &mut lambda_captured);
-    let mut out = BTreeSet::new();
-    for v in local_muts {
-        if lambda_captured.contains(&v) {
-            out.insert(v);
-        }
-    }
-    out
+    LambdaFreeVarCollector(&mut lambda_captured).visit_block(blk);
+    local_muts
+        .into_iter()
+        .filter(|v| lambda_captured.contains(v))
+        .collect()
 }
 
-pub(super) fn collect_lambda_free_vars_block(blk: &Block, out: &mut BTreeSet<String>) {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                collect_lambda_free_vars_expr(value, out);
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_lambda_free_vars_expr(target, out);
-                collect_lambda_free_vars_expr(value, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_lambda_free_vars_expr(cond, out);
-                collect_lambda_free_vars_block(body, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_lambda_free_vars_expr(iter, out);
-                collect_lambda_free_vars_block(body, out);
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                collect_lambda_free_vars_block(body, out);
-            }
-            Stmt::Return { value: Some(e), .. }
-            | Stmt::Assert { cond: e, .. }
-            | Stmt::Expr { expr: e, .. } => collect_lambda_free_vars_expr(e, out),
-            _ => {}
-        }
-    }
-    if let Some(t) = &blk.tail {
-        collect_lambda_free_vars_expr(t, out);
-    }
-}
-
-pub(super) fn collect_lambda_free_vars_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Lambda { params, body, .. } => {
-            let bound: BTreeSet<String> = params
-                .iter()
-                .filter(|p| p.name != "_")
-                .map(|p| p.name.clone())
-                .collect();
-            collect_free_vars_expr(body, &bound, out);
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_lambda_free_vars_block(b, out);
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            collect_lambda_free_vars_expr(cond, out);
-            collect_lambda_free_vars_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_lambda_free_vars_expr(eb, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_lambda_free_vars_expr(scrutinee, out);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    collect_lambda_free_vars_expr(g, out);
-                }
-                collect_lambda_free_vars_expr(&a.body, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            collect_lambda_free_vars_expr(left, out);
-            collect_lambda_free_vars_expr(right, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => collect_lambda_free_vars_expr(e, out),
-        ExprKind::Index { target, index } => {
-            collect_lambda_free_vars_expr(target, out);
-            collect_lambda_free_vars_expr(index, out);
-        }
-        ExprKind::Call { callee, args } => {
-            collect_lambda_free_vars_expr(callee, out);
-            for a in args {
-                collect_lambda_free_vars_expr(&a.value, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_lambda_free_vars_expr(v, out);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_lambda_free_vars_expr(base, out);
-            for (_, v) in fields {
-                collect_lambda_free_vars_expr(v, out);
-            }
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                collect_lambda_free_vars_expr(e, out);
-            }
-        }
-        _ => {}
-    }
-}
-
-pub(super) fn collect_free_vars_block(blk: &Block, bound: &BTreeSet<String>, free: &mut BTreeSet<String>) {
-    let mut local_bound = bound.clone();
-    for s in &blk.stmts {
-        match s {
-            Stmt::Let { name, value, .. } => {
-                collect_free_vars_expr(value, &local_bound, free);
-                if name != "_" {
-                    local_bound.insert(name.clone());
-                }
-            }
-            Stmt::LetTuple { names, value, .. } => {
-                collect_free_vars_expr(value, &local_bound, free);
-                for n in names {
-                    if n != "_" {
-                        local_bound.insert(n.clone());
-                    }
-                }
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                collect_free_vars_expr(value, &local_bound, free);
-                for (_, bname, _) in fields {
-                    if bname != "_" {
-                        local_bound.insert(bname.clone());
-                    }
-                }
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_free_vars_expr(target, &local_bound, free);
-                collect_free_vars_expr(value, &local_bound, free);
-            }
-            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => {
-                collect_free_vars_expr(e, &local_bound, free);
-            }
-            Stmt::Assert { cond, .. } => {
-                collect_free_vars_expr(cond, &local_bound, free);
-            }
-            Stmt::Phase { target, body, .. } => {
-                if !local_bound.contains(target) {
-                    free.insert(target.clone());
-                }
-                collect_free_vars_block(body, &local_bound, free);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_free_vars_expr(cond, &local_bound, free);
-                collect_free_vars_block(body, &local_bound, free);
-            }
-            Stmt::Defer { body, .. } => {
-                collect_free_vars_block(body, &local_bound, free);
-            }
-            Stmt::For { binding, iter, body, .. } => {
-                collect_free_vars_expr(iter, &local_bound, free);
-                let mut fbound = local_bound.clone();
-                match binding {
-                    ForBinding::Ident(v) if v != "_" => {
-                        fbound.insert(v.clone());
-                    }
-                    ForBinding::Tuple(ns) => {
-                        for n in ns {
-                            if n != "_" {
-                                fbound.insert(n.clone());
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-                collect_free_vars_block(body, &fbound, free);
-            }
-            _ => {}
-        }
-    }
-    if let Some(t) = &blk.tail {
-        collect_free_vars_expr(t, &local_bound, free);
-    }
-}
-
-pub(super) fn collect_free_vars_expr(expr: &Expr, bound: &BTreeSet<String>, free: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Ident(s) => {
-            if !bound.contains(s) {
-                free.insert(s.clone());
-            }
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            collect_free_vars_expr(left, bound, free);
-            collect_free_vars_expr(right, bound, free);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => {
-            collect_free_vars_expr(inner, bound, free);
-        }
-        ExprKind::Index { target, index } => {
-            collect_free_vars_expr(target, bound, free);
-            collect_free_vars_expr(index, bound, free);
-        }
-        ExprKind::Call { callee, args } => {
-            collect_free_vars_expr(callee, bound, free);
-            for a in args {
-                collect_free_vars_expr(&a.value, bound, free);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_free_vars_expr(v, bound, free);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_free_vars_expr(base, bound, free);
-            for (_, v) in fields {
-                collect_free_vars_expr(v, bound, free);
-            }
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                collect_free_vars_expr(e, bound, free);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            collect_free_vars_expr(cond, bound, free);
-            collect_free_vars_block(then_block, bound, free);
-            if let Some(eb) = else_branch {
-                collect_free_vars_expr(eb, bound, free);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_free_vars_expr(scrutinee, bound, free);
-            for arm in arms {
-                let mut abound = bound.clone();
-                for p in &arm.patterns {
-                    collect_pattern_names(p, &mut abound);
-                }
-                if let Some(g) = &arm.guard {
-                    collect_free_vars_expr(g, &abound, free);
-                }
-                collect_free_vars_expr(&arm.body, &abound, free);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => collect_free_vars_block(b, bound, free),
-        ExprKind::Lambda { params, body, .. } => {
-            let mut lbound = bound.clone();
-            for p in params {
-                if p.name != "_" {
-                    lbound.insert(p.name.clone());
-                }
-            }
-            collect_free_vars_expr(body, &lbound, free);
-        }
-        _ => {}
-    }
+pub(super) fn collect_free_vars_expr(
+    expr: &Expr,
+    bound: &BTreeSet<String>,
+    free: &mut BTreeSet<String>,
+) {
+    taut_syntax::ast_visit::collect_free_idents_expr(expr, bound, free);
 }

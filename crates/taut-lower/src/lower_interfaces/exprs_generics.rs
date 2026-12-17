@@ -346,6 +346,26 @@ impl LowerCtx {
         }
     }
 
+    pub(super) fn rewrite_fn_generic_records(&mut self, f: &mut FnDecl) {
+        let prev_subst = std::mem::replace(
+            &mut self.active_type_subst,
+            self.mono_type_substs.get(&f.name).cloned().unwrap_or_default(),
+        );
+        let mut vt = BTreeMap::new();
+        for p in &f.params {
+            vt.insert(p.name.clone(), p.ty.clone());
+        }
+        let orig_ret = f.ret_ty.clone();
+        self.rewrite_block_generic_records(&mut f.body, &mut vt, orig_ret.as_ref());
+        for p in &mut f.params {
+            p.ty = self.rewrite_generic_record_ty(&p.ty);
+        }
+        if let Some(rt) = &mut f.ret_ty {
+            *rt = self.rewrite_generic_record_ty(rt);
+        }
+        self.active_type_subst = prev_subst;
+    }
+
     pub(super) fn rewrite_block_generic_records(
         &mut self,
         blk: &mut Block,

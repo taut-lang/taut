@@ -5,9 +5,9 @@
 //! and frontier-drop passes in `taut-mir::rc_analysis`.
 
 use super::super::*;
-use super::compile::jit_c_struct_layout_of_ty;
 use super::types::{MirFnTypeTable, MirValKind};
 use std::collections::{BTreeMap, BTreeSet};
+use taut_lower::layout::c_struct_layout_of_ty;
 use taut_mir::rc_analysis::{
     CallRcAbi, MirRcConfig, MirRcHooks, RmwMoveOutPolicy, analyze_mir_rc_plan,
     find_rmw_move_out_loads,
@@ -30,7 +30,7 @@ pub(super) fn call_returns_fresh_rc(
     fn_metas: &BTreeMap<String, FnMeta>,
     extern_fns: &BTreeMap<String, ExternFnDecl>,
     alias_bases: &BTreeMap<String, TypeExpr>,
-    layout_engine: &LayoutEngine,
+    records: &BTreeMap<String, RecordLayout>,
     val_kind: Option<&MirValKind>,
 ) -> bool {
     let fn_meta = fn_metas
@@ -39,7 +39,7 @@ pub(super) fn call_returns_fresh_rc(
     let extern_c_struct = extern_fns.get(callee).map(|ef| {
         ef.ret_ty
             .as_ref()
-            .is_some_and(|rt| jit_c_struct_layout_of_ty(rt, alias_bases, layout_engine).is_some())
+            .is_some_and(|rt| c_struct_layout_of_ty(rt, alias_bases, records).is_some())
     });
     let syscall_rc = CORE_SYSCALLS
         .iter()
@@ -87,7 +87,6 @@ struct JitRcHooks<'a> {
     records: &'a BTreeMap<String, RecordLayout>,
     enum_tags: &'a BTreeMap<String, i64>,
     unit_enum_data_ids: &'a BTreeMap<i64, DataId>,
-    layout_engine: &'a LayoutEngine,
     fn_metas: &'a BTreeMap<String, FnMeta>,
     extern_fns: &'a BTreeMap<String, ExternFnDecl>,
 }
@@ -160,7 +159,7 @@ impl MirRcHooks for JitRcHooks<'_> {
             self.fn_metas,
             self.extern_fns,
             self.alias_bases,
-            self.layout_engine,
+            self.records,
             self.types.val_kinds.get(&dst),
         )
     }
@@ -252,7 +251,6 @@ pub(super) fn analyze_jit_rc_plan(
     enum_names: &BTreeSet<String>,
     enum_tags: &BTreeMap<String, i64>,
     unit_enum_data_ids: &BTreeMap<i64, DataId>,
-    layout_engine: &LayoutEngine,
     fn_metas: &BTreeMap<String, FnMeta>,
     extern_fns: &BTreeMap<String, ExternFnDecl>,
 ) -> MirRcPlan {
@@ -304,7 +302,6 @@ pub(super) fn analyze_jit_rc_plan(
         records,
         enum_tags,
         unit_enum_data_ids,
-        layout_engine,
         fn_metas,
         extern_fns,
     };

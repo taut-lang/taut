@@ -715,6 +715,10 @@ impl LowerCtx {
             },
             span: sp,
         };
+        if !self.active_type_subst.is_empty() {
+            self.mono_type_substs
+                .insert(cname.clone(), self.active_type_subst.clone());
+        }
         self.fn_sigs.insert(cname.clone(), closure_fn.clone());
         self.lifted_closures.push(closure_fn);
 
@@ -783,11 +787,7 @@ impl LowerCtx {
                 if !type_params.is_empty()
                     && let Some(p) = params.get(i)
                 {
-                    let pre_aty = self
-                        .hir
-                        .expr_type(a.value.id)
-                        .cloned()
-                        .unwrap_or_else(|| self.infer_expr_ty(&a.value, scope_vars));
+                    let pre_aty = self.infer_expr_ty(&a.value, scope_vars);
                     let p_eff = p.effective_type();
                     self.unify_type_params(&p_eff, &pre_aty, type_params, subst);
                 }

@@ -14,6 +14,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use crate::lower_interfaces::{DynInterfaceLayout, VtableSpec};
+use crate::mir_prep::{
+    collect_user_non_std_ffi_fns, is_std_ffi_source_file, synthesize_record_parser_fn_decl,
+    try_rewrite_scoped_ffi_view,
+};
+use taut_syntax::ast_visit::{
+    AstMutVisitor, AstVisitor, collect_pattern_bound_vars, walk_expr, walk_expr_mut, walk_stmt,
+    walk_stmt_mut,
+};
 use taut_syntax::*;
 
 #[derive(Debug, Clone, Default)]
@@ -61,12 +69,6 @@ pub struct KovaProgramMeta {
     /// Verified `std/ffi/ffi.taut` lexical-scoped slice view functions (`D-19` / `E0808`),
     /// where `taut-verify` statically guarantees callbacks cannot escape the raw slice pointer.
     pub std_ffi_scoped_view_fns: BTreeSet<String>,
-}
-
-fn is_std_ffi_source_file(prog: &Program, file_id: u32) -> bool {
-    prog.source_files
-        .get(file_id as usize)
-        .is_some_and(|p| p.ends_with("std/ffi/ffi.taut") || p.ends_with("std\\ffi\\ffi.taut"))
 }
 
 fn is_std_ffi_scoped_view_base_name(name: &str) -> bool {
@@ -514,11 +516,96 @@ fn collect_block_local_tys(
     layout_eng: &taut_syntax::layout::LayoutEngine,
     out: &mut BTreeMap<String, String>,
 ) {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut ambiguous: BTreeSet<String> = BTreeSet::new();
-    collect_block_local_tys_scoped(block, layout_eng, out, &mut seen, &mut ambiguous);
-    for dup in ambiguous {
-        out.remove(&dup);
+    struct LocalTyCollector<'a> {
+        layout_eng: &'a taut_syntax::layout::LayoutEngine,
+        out: &'a mut BTreeMap<String, String>,
+        seen: BTreeSet<String>,
+        ambiguous: BTreeSet<String>,
+    }
+    impl LocalTyCollector<'_> {
+        fn note(&mut self, name: &str, ty: Option<&TypeExpr>) {
+            if name == "_" {
+                return;
+            }
+            if !self.seen.insert(name.to_string()) {
+                // Bound in multiple lexical scopes (e.g. `Some(ev)` and `let (ek, ev) = ...`):
+                // MIR alpha-renames them (`ev` vs `ev$0`), so never emit an un-disambiguated slot type.
+                self.ambiguous.insert(name.to_string());
+                self.out.remove(name);
+                return;
+            }
+            if let Some(t) = ty {
+                self.out.insert(
+                    name.to_string(),
+                    type_expr_base_name(&self.layout_eng.erase_niche_option_ty(t)),
+                );
+            }
+        }
+    }
+    impl<'ast> AstVisitor<'ast> for LocalTyCollector<'_> {
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            match stmt {
+                Stmt::Ghost { .. } => return,
+                Stmt::Let { name, ty, .. } => self.note(name, ty.as_ref()),
+                Stmt::LetTuple { names, ty, .. } => {
+                    let resolved_ty =
+                        ty.as_ref().map(|t| self.layout_eng.resolve_transparent_alias(t));
+                    let elem_tys: Option<&[TypeExpr]> = match resolved_ty.as_ref() {
+                        Some(TypeExpr::Tuple(ts, _)) => Some(ts.as_slice()),
+                        _ => None,
+                    };
+                    for (idx, n) in names.iter().enumerate() {
+                        self.note(n, elem_tys.and_then(|ts| ts.get(idx)));
+                    }
+                }
+                Stmt::LetRecord { fields, .. } => {
+                    for (_, bname, _) in fields {
+                        self.note(bname, None);
+                    }
+                }
+                Stmt::For { binding, .. } => match binding {
+                    ForBinding::Ident(n) => self.note(n, None),
+                    ForBinding::Tuple(ns) => {
+                        for n in ns {
+                            self.note(n, None);
+                        }
+                    }
+                },
+                _ => {}
+            }
+            walk_stmt(self, stmt);
+        }
+
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if let ExprKind::Match { scrutinee, arms } = &expr.kind {
+                self.visit_expr(scrutinee);
+                for arm in arms {
+                    let mut pvars = Vec::new();
+                    for p in &arm.patterns {
+                        collect_pattern_bound_vars(p, &mut pvars);
+                    }
+                    for v in pvars {
+                        self.note(&v, None);
+                    }
+                    if let Some(g) = &arm.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&arm.body);
+                }
+                return;
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut c = LocalTyCollector {
+        layout_eng,
+        out,
+        seen: BTreeSet::new(),
+        ambiguous: BTreeSet::new(),
+    };
+    c.visit_block(block);
+    for dup in c.ambiguous {
+        c.out.remove(&dup);
     }
 }
 
@@ -548,337 +635,68 @@ fn collect_block_local_fixed_arrays(
     local_tys: &BTreeMap<String, String>,
     out: &mut BTreeMap<String, (String, usize)>,
 ) {
-    let mut seen: BTreeSet<String> = BTreeSet::new();
-    let mut ambiguous: BTreeSet<String> = BTreeSet::new();
-    collect_block_fixed_arrays_scoped(block, layout_eng, local_tys, out, &mut seen, &mut ambiguous);
-    for dup in ambiguous {
-        out.remove(&dup);
+    struct FixedArrayCollector<'a> {
+        layout_eng: &'a taut_syntax::layout::LayoutEngine,
+        local_tys: &'a BTreeMap<String, String>,
+        out: &'a mut BTreeMap<String, (String, usize)>,
+        seen: BTreeSet<String>,
+        ambiguous: BTreeSet<String>,
     }
-}
-
-fn collect_block_fixed_arrays_scoped(
-    block: &Block,
-    layout_eng: &taut_syntax::layout::LayoutEngine,
-    local_tys: &BTreeMap<String, String>,
-    out: &mut BTreeMap<String, (String, usize)>,
-    seen: &mut BTreeSet<String>,
-    ambiguous: &mut BTreeSet<String>,
-) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Let { name, ty, value, .. } => {
-                if name != "_" {
-                    if !seen.insert(name.clone()) {
-                        ambiguous.insert(name.clone());
-                        out.remove(name);
-                    } else if let Some(TypeExpr::Array { elem, len, .. }) = ty {
-                        out.insert(
-                            name.clone(),
-                            (type_expr_base_name(&layout_eng.erase_niche_option_ty(elem)), *len),
-                        );
-                    } else if let ExprKind::ArrayRepeat { value: elem_v, len } = &value.kind {
-                        if let Some(et) = infer_array_repeat_elem_ty(elem_v, layout_eng, local_tys)
-                        {
-                            out.insert(name.clone(), (et, *len));
-                        }
-                    } else if let ExprKind::Ident(src) = &value.kind {
-                        if !ambiguous.contains(src) {
-                            if let Some(spec) = out.get(src).cloned() {
-                                out.insert(name.clone(), spec);
+    impl<'ast> AstVisitor<'ast> for FixedArrayCollector<'_> {
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            match stmt {
+                Stmt::Ghost { .. } => return,
+                Stmt::Let { name, ty, value, .. } => {
+                    if name != "_" {
+                        if !self.seen.insert(name.clone()) {
+                            self.ambiguous.insert(name.clone());
+                            self.out.remove(name);
+                        } else if let Some(TypeExpr::Array { elem, len, .. }) = ty {
+                            self.out.insert(
+                                name.clone(),
+                                (
+                                    type_expr_base_name(&self.layout_eng.erase_niche_option_ty(elem)),
+                                    *len,
+                                ),
+                            );
+                        } else if let ExprKind::ArrayRepeat { value: elem_v, len } = &value.kind {
+                            if let Some(et) =
+                                infer_array_repeat_elem_ty(elem_v, self.layout_eng, self.local_tys)
+                            {
+                                self.out.insert(name.clone(), (et, *len));
                             }
+                        } else if let ExprKind::Ident(src) = &value.kind
+                            && !self.ambiguous.contains(src)
+                            && let Some(spec) = self.out.get(src).cloned()
+                        {
+                            self.out.insert(name.clone(), spec);
                         }
                     }
+                    self.visit_expr(value);
+                    return;
                 }
-                collect_expr_fixed_arrays(value, layout_eng, local_tys, out, seen, ambiguous);
+                _ => {}
             }
-            Stmt::While { body, .. }
-            | Stmt::For { body, .. }
-            | Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. } => {
-                collect_block_fixed_arrays_scoped(
-                    body,
-                    layout_eng,
-                    local_tys,
-                    out,
-                    seen,
-                    ambiguous,
-                );
-            }
-            Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => {
-                collect_expr_fixed_arrays(expr, layout_eng, local_tys, out, seen, ambiguous);
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_expr_fixed_arrays(target, layout_eng, local_tys, out, seen, ambiguous);
-                collect_expr_fixed_arrays(value, layout_eng, local_tys, out, seen, ambiguous);
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                collect_expr_fixed_arrays(v, layout_eng, local_tys, out, seen, ambiguous);
-            }
-            Stmt::Break { value: Some(v), .. } => {
-                collect_expr_fixed_arrays(v, layout_eng, local_tys, out, seen, ambiguous);
-            }
-            _ => {}
+            walk_stmt(self, stmt);
         }
-    }
-    if let Some(tail) = &block.tail {
-        collect_expr_fixed_arrays(tail, layout_eng, local_tys, out, seen, ambiguous);
-    }
-}
 
-fn collect_expr_fixed_arrays(
-    expr: &Expr,
-    layout_eng: &taut_syntax::layout::LayoutEngine,
-    local_tys: &BTreeMap<String, String>,
-    out: &mut BTreeMap<String, (String, usize)>,
-    seen: &mut BTreeSet<String>,
-    ambiguous: &mut BTreeSet<String>,
-) {
-    match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            collect_block_fixed_arrays_scoped(b, layout_eng, local_tys, out, seen, ambiguous);
-        }
-        ExprKind::If { then_block, else_branch, .. } => {
-            collect_block_fixed_arrays_scoped(
-                then_block,
-                layout_eng,
-                local_tys,
-                out,
-                seen,
-                ambiguous,
-            );
-            if let Some(eb) = else_branch {
-                collect_expr_fixed_arrays(eb, layout_eng, local_tys, out, seen, ambiguous);
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if matches!(expr.kind, ExprKind::Lambda { .. }) {
+                return;
             }
+            walk_expr(self, expr);
         }
-        ExprKind::Match { arms, .. } => {
-            for arm in arms {
-                collect_expr_fixed_arrays(&arm.body, layout_eng, local_tys, out, seen, ambiguous);
-            }
-        }
-        _ => {}
     }
-}
-
-fn note_local_binding_name(
-    name: &str,
-    ty: Option<&TypeExpr>,
-    layout_eng: &taut_syntax::layout::LayoutEngine,
-    out: &mut BTreeMap<String, String>,
-    seen: &mut BTreeSet<String>,
-    ambiguous: &mut BTreeSet<String>,
-) {
-    if name == "_" {
-        return;
-    }
-    if !seen.insert(name.to_string()) {
-        // Bound in multiple lexical scopes (e.g. `Some(ev)` and `let (ek, ev) = ...`):
-        // MIR alpha-renames them (`ev` vs `ev$0`), so never emit an un-disambiguated slot type.
-        ambiguous.insert(name.to_string());
-        out.remove(name);
-        return;
-    }
-    if let Some(t) = ty {
-        out.insert(
-            name.to_string(),
-            type_expr_base_name(&layout_eng.erase_niche_option_ty(t)),
-        );
-    }
-}
-
-fn note_pattern_binding_names(
-    pat: &Pattern,
-    layout_eng: &taut_syntax::layout::LayoutEngine,
-    out: &mut BTreeMap<String, String>,
-    seen: &mut BTreeSet<String>,
-    ambiguous: &mut BTreeSet<String>,
-) {
-    match pat {
-        Pattern::Ident(n, _) => note_local_binding_name(n, None, layout_eng, out, seen, ambiguous),
-        Pattern::Variant { binding: Some(b), .. } => {
-            note_local_binding_name(b, None, layout_eng, out, seen, ambiguous);
-        }
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            for p in patterns {
-                note_pattern_binding_names(p, layout_eng, out, seen, ambiguous);
-            }
-        }
-        Pattern::Record { fields, .. } => {
-            for (_, p) in fields {
-                note_pattern_binding_names(p, layout_eng, out, seen, ambiguous);
-            }
-        }
-        Pattern::Bind { name, pat, .. } => {
-            note_local_binding_name(name, None, layout_eng, out, seen, ambiguous);
-            note_pattern_binding_names(pat, layout_eng, out, seen, ambiguous);
-        }
-        _ => {}
-    }
-}
-
-fn collect_block_local_tys_scoped(
-    block: &Block,
-    layout_eng: &taut_syntax::layout::LayoutEngine,
-    out: &mut BTreeMap<String, String>,
-    seen: &mut BTreeSet<String>,
-    ambiguous: &mut BTreeSet<String>,
-) {
-    for stmt in &block.stmts {
-        collect_stmt_local_tys(stmt, layout_eng, out, seen, ambiguous);
-    }
-    if let Some(tail) = &block.tail {
-        collect_expr_local_tys(tail, layout_eng, out, seen, ambiguous);
-    }
-}
-
-fn collect_stmt_local_tys(
-    stmt: &Stmt,
-    layout_eng: &taut_syntax::layout::LayoutEngine,
-    out: &mut BTreeMap<String, String>,
-    seen: &mut BTreeSet<String>,
-    ambiguous: &mut BTreeSet<String>,
-) {
-    match stmt {
-        Stmt::Let { name, ty, value, .. } => {
-            note_local_binding_name(name, ty.as_ref(), layout_eng, out, seen, ambiguous);
-            collect_expr_local_tys(value, layout_eng, out, seen, ambiguous);
-        }
-        Stmt::LetTuple { names, ty, value, .. } => {
-            let resolved_ty = ty.as_ref().map(|t| layout_eng.resolve_transparent_alias(t));
-            let elem_tys: Option<&[TypeExpr]> = match resolved_ty.as_ref() {
-                Some(TypeExpr::Tuple(ts, _)) => Some(ts.as_slice()),
-                _ => None,
-            };
-            for (idx, n) in names.iter().enumerate() {
-                note_local_binding_name(
-                    n,
-                    elem_tys.and_then(|ts| ts.get(idx)),
-                    layout_eng,
-                    out,
-                    seen,
-                    ambiguous,
-                );
-            }
-            collect_expr_local_tys(value, layout_eng, out, seen, ambiguous);
-        }
-        Stmt::LetRecord { fields, value, .. } => {
-            for (_, bname, _) in fields {
-                if bname != "_" {
-                    note_local_binding_name(bname, None, layout_eng, out, seen, ambiguous);
-                }
-            }
-            collect_expr_local_tys(value, layout_eng, out, seen, ambiguous);
-        }
-        Stmt::Assign { target, value, .. } => {
-            collect_expr_local_tys(target, layout_eng, out, seen, ambiguous);
-            collect_expr_local_tys(value, layout_eng, out, seen, ambiguous);
-        }
-        Stmt::Return { value: Some(v), .. } => {
-            collect_expr_local_tys(v, layout_eng, out, seen, ambiguous);
-        }
-        Stmt::Break { value: Some(v), .. } => {
-            collect_expr_local_tys(v, layout_eng, out, seen, ambiguous);
-        }
-        Stmt::Assert { cond, .. } => collect_expr_local_tys(cond, layout_eng, out, seen, ambiguous),
-        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-            collect_block_local_tys_scoped(body, layout_eng, out, seen, ambiguous);
-        }
-        Stmt::While { cond, body, .. } => {
-            collect_expr_local_tys(cond, layout_eng, out, seen, ambiguous);
-            collect_block_local_tys_scoped(body, layout_eng, out, seen, ambiguous);
-        }
-        Stmt::For { binding, iter, body, .. } => {
-            match binding {
-                ForBinding::Ident(n) => {
-                    note_local_binding_name(n, None, layout_eng, out, seen, ambiguous)
-                }
-                ForBinding::Tuple(ns) => {
-                    for n in ns {
-                        note_local_binding_name(n, None, layout_eng, out, seen, ambiguous);
-                    }
-                }
-            }
-            collect_expr_local_tys(iter, layout_eng, out, seen, ambiguous);
-            collect_block_local_tys_scoped(body, layout_eng, out, seen, ambiguous);
-        }
-        Stmt::Expr { expr, .. } => collect_expr_local_tys(expr, layout_eng, out, seen, ambiguous),
-        _ => {}
-    }
-}
-
-fn collect_expr_local_tys(
-    expr: &Expr,
-    layout_eng: &taut_syntax::layout::LayoutEngine,
-    out: &mut BTreeMap<String, String>,
-    seen: &mut BTreeSet<String>,
-    ambiguous: &mut BTreeSet<String>,
-) {
-    match &expr.kind {
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            collect_block_local_tys_scoped(b, layout_eng, out, seen, ambiguous);
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_expr_local_tys(cond, layout_eng, out, seen, ambiguous);
-            collect_block_local_tys_scoped(then_block, layout_eng, out, seen, ambiguous);
-            if let Some(eb) = else_branch {
-                collect_expr_local_tys(eb, layout_eng, out, seen, ambiguous);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_expr_local_tys(scrutinee, layout_eng, out, seen, ambiguous);
-            for arm in arms {
-                for p in &arm.patterns {
-                    note_pattern_binding_names(p, layout_eng, out, seen, ambiguous);
-                }
-                if let Some(g) = &arm.guard {
-                    collect_expr_local_tys(g, layout_eng, out, seen, ambiguous);
-                }
-                collect_expr_local_tys(&arm.body, layout_eng, out, seen, ambiguous);
-            }
-        }
-        ExprKind::Call { callee, args } => {
-            collect_expr_local_tys(callee, layout_eng, out, seen, ambiguous);
-            for a in args {
-                collect_expr_local_tys(&a.value, layout_eng, out, seen, ambiguous);
-            }
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_expr_local_tys(left, layout_eng, out, seen, ambiguous);
-            collect_expr_local_tys(right, layout_eng, out, seen, ambiguous);
-        }
-        ExprKind::Unary { expr: inner, .. } => {
-            collect_expr_local_tys(inner, layout_eng, out, seen, ambiguous)
-        }
-        ExprKind::List(xs) | ExprKind::Tuple(xs) => {
-            for x in xs {
-                collect_expr_local_tys(x, layout_eng, out, seen, ambiguous);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_expr_local_tys(v, layout_eng, out, seen, ambiguous);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_expr_local_tys(base, layout_eng, out, seen, ambiguous);
-            for (_, v) in fields {
-                collect_expr_local_tys(v, layout_eng, out, seen, ambiguous);
-            }
-        }
-        ExprKind::Index { target, index } => {
-            collect_expr_local_tys(target, layout_eng, out, seen, ambiguous);
-            collect_expr_local_tys(index, layout_eng, out, seen, ambiguous);
-        }
-        ExprKind::Field { target, .. } => {
-            collect_expr_local_tys(target, layout_eng, out, seen, ambiguous)
-        }
-        ExprKind::Lambda { body, .. } => {
-            collect_expr_local_tys(body, layout_eng, out, seen, ambiguous)
-        }
-        _ => {}
+    let mut c = FixedArrayCollector {
+        layout_eng,
+        local_tys,
+        out,
+        seen: BTreeSet::new(),
+        ambiguous: BTreeSet::new(),
+    };
+    c.visit_block(block);
+    for dup in c.ambiguous {
+        c.out.remove(&dup);
     }
 }
 
@@ -923,9 +741,6 @@ struct KovaAstPrep {
     vtable_ids: BTreeMap<String, i64>,
     records: BTreeMap<String, RecordDecl>,
     alias_preds: BTreeMap<String, Expr>,
-    type_aliases: BTreeMap<String, String>,
-    fn_ret_tys: BTreeMap<String, String>,
-    cur_var_tys: BTreeMap<String, String>,
     generated_parsers: BTreeSet<String>,
     user_non_std_ffi_fns: BTreeSet<String>,
 }
@@ -935,8 +750,6 @@ impl KovaAstPrep {
         vtable_ids: BTreeMap<String, i64>,
         records: BTreeMap<String, RecordDecl>,
         alias_preds: BTreeMap<String, Expr>,
-        type_aliases: BTreeMap<String, String>,
-        fn_ret_tys: BTreeMap<String, String>,
         user_non_std_ffi_fns: BTreeSet<String>,
     ) -> Self {
         Self {
@@ -945,91 +758,8 @@ impl KovaAstPrep {
             vtable_ids,
             records,
             alias_preds,
-            type_aliases,
-            fn_ret_tys,
-            cur_var_tys: BTreeMap::new(),
             generated_parsers: BTreeSet::new(),
             user_non_std_ffi_fns,
-        }
-    }
-
-    fn resolve_alias_name(&self, ty_name: &str) -> String {
-        let mut cur = ty_name.trim().to_string();
-        for _ in 0..8 {
-            let short = cur.rsplit('.').next().unwrap_or(&cur);
-            if let Some(next) = self.type_aliases.get(&cur).or_else(|| self.type_aliases.get(short)) {
-                cur = next.clone();
-            } else {
-                break;
-            }
-        }
-        cur
-    }
-
-    fn extract_ptr_pointee<'a>(&self, ty_name: &'a str) -> Option<String> {
-        let resolved = self.resolve_alias_name(ty_name);
-        for prefix in ["Ptr[", "MutPtr["] {
-            if let Some(rest) = resolved.strip_prefix(prefix)
-                && let Some(inner) = rest.strip_suffix(']')
-            {
-                return Some(self.resolve_alias_name(inner.trim()));
-            }
-        }
-        None
-    }
-
-    fn infer_ast_ty_name(&self, expr: &Expr) -> Option<String> {
-        match &expr.kind {
-            ExprKind::Int(_) => Some("Int".to_string()),
-            ExprKind::Float(_) => Some("Float64".to_string()),
-            ExprKind::Bool(_) => Some("Bool".to_string()),
-            ExprKind::Str(_) => Some("Text".to_string()),
-            ExprKind::Ident(name) => self.cur_var_tys.get(name).cloned(),
-            ExprKind::Cast { ty, .. } | ExprKind::TryCast { ty, .. } => {
-                Some(type_expr_base_name(ty))
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                b.tail.as_deref().and_then(|t| self.infer_ast_ty_name(t))
-            }
-            ExprKind::If { then_block, else_branch, .. } => then_block
-                .tail
-                .as_deref()
-                .and_then(|t| self.infer_ast_ty_name(t))
-                .or_else(|| else_branch.as_deref().and_then(|e| self.infer_ast_ty_name(e))),
-            ExprKind::Field { target, field } => {
-                let tname = self.infer_ast_ty_name(target)?;
-                let base = tname.split('[').next().unwrap_or(&tname);
-                let rec = self.records.get(base)?;
-                rec.fields
-                    .iter()
-                    .find(|fd| fd.name == *field)
-                    .map(|fd| type_expr_base_name(&fd.ty))
-            }
-            ExprKind::Call { callee, args } => {
-                let cname = Self::callee_base_name(callee)?;
-                match cname {
-                    "ptr_of" | "mut_ptr_of" if args.len() == 1 => {
-                        let inner = self
-                            .infer_ast_ty_name(&args[0].value)
-                            .unwrap_or_else(|| "Int64".to_string());
-                        let wrap = if cname == "mut_ptr_of" { "MutPtr" } else { "Ptr" };
-                        Some(format!("{}[{}]", wrap, inner))
-                    }
-                    "__ptr_add" | "ptr_add" if !args.is_empty() => {
-                        self.infer_ast_ty_name(&args[0].value)
-                    }
-                    "bytes_ptr" | "__kova_bytes_data_ptr" | "text_cstr_ptr"
-                    | "__kova_text_cstr_ptr" => Some("Ptr[UInt8]".to_string()),
-                    "raw_alloc" | "raw_memcpy" | "raw_memset" => Some("MutPtr[UInt8]".to_string()),
-                    "null_ptr" => Some("MutPtr[CVoid]".to_string()),
-                    "ptr_read" | "volatile_read" if args.len() == 1 => {
-                        let pty = self.infer_ast_ty_name(&args[0].value)?;
-                        self.extract_ptr_pointee(&pty)
-                    }
-                    _ => self.fn_ret_tys.get(cname).cloned(),
-                }
-            }
-            _ => None,
         }
     }
 
@@ -1039,138 +769,29 @@ impl KovaAstPrep {
         if !self.generated_parsers.insert(rname.to_string()) {
             return Some(pname);
         }
-        let mut params = Vec::with_capacity(rec.fields.len());
-        let mut stmts = Vec::new();
-        let mut rec_fields = Vec::with_capacity(rec.fields.len());
-
-        for (idx, fd) in rec.fields.iter().enumerate() {
-            let err_code = (idx as i64) + 1;
-            params.push(ParamDecl {
-                is_inout: false,
-                is_comptime: false,
-                is_variadic: false,
-                name: fd.name.clone(),
-                ty: fd.ty.clone(),
-                predicate: None,
-                default: None,
-                span,
-            });
-            let mut checks: Vec<Expr> = Vec::new();
-            if let TypeExpr::Named { name: tname, .. } = &fd.ty {
-                if let Some(ap) = self.alias_preds.get(tname) {
-                    checks.push(subst_ident_in_expr(ap, "self", &fd.name));
+        let fields: Vec<(String, TypeExpr, Vec<Expr>)> = rec
+            .fields
+            .iter()
+            .map(|fd| {
+                let mut preds = Vec::new();
+                if let TypeExpr::Named { name: tname, .. } = &fd.ty
+                    && let Some(ap) = self.alias_preds.get(tname)
+                {
+                    preds.push(ap.clone());
                 }
-            }
-            if let Some(fp) = &fd.predicate {
-                checks.push(subst_ident_in_expr(fp, "self", &fd.name));
-            }
-            for chk in checks {
-                let not_chk = Expr::new(
-                    ExprKind::Unary {
-                        op: UnOp::Not,
-                        expr: Box::new(chk),
-                    },
-                    span,
-                );
-                let ret_err = Stmt::Return {
-                    value: Some(Expr::new(
-                        ExprKind::Call {
-                            callee: Box::new(Expr::new(ExprKind::Ident("Err".to_string()), span)),
-                            args: vec![CallArg {
-                                name: None,
-                                value: Expr::new(ExprKind::Int(err_code), span),
-                            }],
-                        },
-                        span,
-                    )),
-                    span,
-                };
-                stmts.push(Stmt::Expr {
-                    is_discard: false,
-                    expr: Expr::new(
-                        ExprKind::If {
-                            cond: Box::new(not_chk),
-                            then_block: Block {
-                                stmts: vec![ret_err],
-                                tail: None,
-                                span,
-                            },
-                            else_branch: None,
-                        },
-                        span,
-                    ),
-                    span,
-                });
-            }
-            rec_fields.push((
-                fd.name.clone(),
-                Expr::new(ExprKind::Ident(fd.name.clone()), span),
-            ));
-        }
-
-        let ok_rec = Expr::new(
-            ExprKind::Call {
-                callee: Box::new(Expr::new(ExprKind::Ident("Ok".to_string()), span)),
-                args: vec![CallArg {
-                    name: None,
-                    value: Expr::new(
-                        ExprKind::RecordLit {
-                            name: rname.to_string(),
-                            version: None,
-                            fields: rec_fields,
-                        },
-                        span,
-                    ),
-                }],
-            },
+                if let Some(fp) = &fd.predicate {
+                    preds.push(fp.clone());
+                }
+                (fd.name.clone(), fd.ty.clone(), preds)
+            })
+            .collect();
+        self.lifted_fns.push(Item::Fn(synthesize_record_parser_fn_decl(
+            pname.clone(),
+            rname,
+            &fields,
+            &rec.where_clauses,
             span,
-        );
-        let ret_ty = Some(TypeExpr::Named {
-            name: "Result".to_string(),
-            version: None,
-            args: vec![
-                TypeExpr::Named {
-                    name: rname.to_string(),
-                    version: None,
-                    args: vec![],
-                    span,
-                },
-                TypeExpr::Named {
-                    name: "Int".to_string(),
-                    version: None,
-                    args: vec![],
-                    span,
-                },
-            ],
-            span,
-        });
-        self.lifted_fns.push(Item::Fn(FnDecl {
-            attrs: vec![],
-            is_pub: false,
-            is_pub_pkg: false,
-            is_pure: false,
-            is_async: false,
-            is_test: false,
-            is_unsafe: false,
-            is_comptime: false,
-            is_ghost: false,
-            name: pname.clone(),
-            type_params: vec![],
-            type_param_bounds: BTreeMap::new(),
-            type_param_where: BTreeMap::new(),
-            params,
-            ret_ty,
-            effects: vec![],
-            requires: vec![],
-            ensures: vec![],
-            decreases: vec![],
-            body: Block {
-                stmts,
-                tail: Some(Box::new(ok_rec)),
-                span,
-            },
-            span,
-        }));
+        )));
         Some(pname)
     }
 
@@ -1179,347 +800,87 @@ impl KovaAstPrep {
         self.counter += 1;
         n
     }
+}
 
-    fn rewrite_block(&mut self, block: &mut Block) {
-        for stmt in &mut block.stmts {
-            self.rewrite_stmt(stmt);
+impl AstMutVisitor for KovaAstPrep {
+    fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
+        if matches!(stmt, Stmt::Ghost { .. }) {
+            return;
         }
-        if let Some(tail) = &mut block.tail {
-            self.rewrite_expr(tail);
-        }
+        walk_stmt_mut(self, stmt);
     }
 
-    fn rewrite_stmt(&mut self, stmt: &mut Stmt) {
-        match stmt {
-            Stmt::Let { name, ty, value, .. } => {
-                let inferred = ty
-                    .as_ref()
-                    .map(type_expr_base_name)
-                    .or_else(|| self.infer_ast_ty_name(value));
-                self.rewrite_expr(value);
-                if let Some(tn) = inferred {
-                    self.cur_var_tys.insert(name.clone(), tn);
-                }
-            }
-            Stmt::LetTuple { value, .. } | Stmt::LetRecord { value, .. } => self.rewrite_expr(value),
-            Stmt::Assign { target, value, .. } => {
-                self.rewrite_expr(target);
-                self.rewrite_expr(value);
-            }
-            Stmt::Return { value, .. } => {
-                if let Some(v) = value {
-                    self.rewrite_expr(v);
-                }
-            }
-            Stmt::Assert { cond, .. } => self.rewrite_expr(cond),
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                self.rewrite_block(body);
-            }
-            Stmt::While { cond, body, .. } => {
-                self.rewrite_expr(cond);
-                self.rewrite_block(body);
-            }
-            Stmt::For {
-                iter, step, body, ..
-            } => {
-                self.rewrite_expr(iter);
-                if let Some(s) = step {
-                    self.rewrite_expr(s);
-                }
-                self.rewrite_block(body);
-            }
-            Stmt::Break { value, .. } => {
-                if let Some(v) = value {
-                    self.rewrite_expr(v);
-                }
-            }
-            Stmt::Continue { .. } | Stmt::Ghost { .. } => {}
-            Stmt::Expr { expr, .. } => self.rewrite_expr(expr),
-        }
-    }
-
-    fn callee_base_name(callee: &Expr) -> Option<&str> {
-        match &callee.kind {
-            ExprKind::Ident(s) => Some(s.as_str()),
-            ExprKind::Field { field, .. } => Some(field.as_str()),
-            _ => None,
-        }
-    }
-
-    fn rewrite_expr(&mut self, expr: &mut Expr) {
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
         let span = expr.span;
 
-        // 1. Intercept `__box_dyn(data, "__vtable__...", is_rc)` -> `__kova_box_dyn(data, vt_id, is_rc)`
+        // 1. Intercept `__box_dyn`, `c_fn_ptr`, and auto-derived `Record.parse(...)`.
         if let ExprKind::Call { callee, args } = &mut expr.kind {
-            if matches!(&callee.kind, ExprKind::Ident(s) if s == "__box_dyn") && args.len() == 3 {
-                if let ExprKind::Str(vsym) = &args[1].value.kind {
-                    if let Some(&vtid) = self.vtable_ids.get(vsym) {
-                        self.rewrite_expr(&mut args[0].value);
-                        self.rewrite_expr(&mut args[2].value);
-                        callee.kind = ExprKind::Ident("__kova_box_dyn".to_string());
-                        args[1].value = Expr::new(ExprKind::Int(vtid), span);
-                        return;
-                    }
-                }
+            if matches!(&callee.kind, ExprKind::Ident(s) if s == "__box_dyn")
+                && args.len() == 3
+                && let ExprKind::Str(vsym) = &args[1].value.kind
+                && let Some(&vtid) = self.vtable_ids.get(vsym)
+            {
+                self.visit_expr_mut(&mut args[0].value);
+                self.visit_expr_mut(&mut args[2].value);
+                callee.kind = ExprKind::Ident("__kova_box_dyn".to_string());
+                args[1].value = Expr::new(ExprKind::Int(vtid), span);
+                return;
             }
-            // Rewrite `c_fn_ptr(fn_ident)` -> `__kova_fn_ptr("fn_ident")` so MIR lowering does not
-            // try to load `fn_ident` as a local variable.
-            if matches!(&callee.kind, ExprKind::Ident(s) if s == "c_fn_ptr") && args.len() == 1 {
-                if let ExprKind::Ident(target_fn) = &args[0].value.kind {
-                    let tname = target_fn.clone();
-                    callee.kind = ExprKind::Ident("__kova_fn_ptr".to_string());
-                    args[0].value = Expr::new(ExprKind::Str(tname), span);
+            if matches!(&callee.kind, ExprKind::Ident(s) if s == "c_fn_ptr")
+                && args.len() == 1
+                && let ExprKind::Ident(target_fn) = &args[0].value.kind
+            {
+                let tname = target_fn.clone();
+                callee.kind = ExprKind::Ident("__kova_fn_ptr".to_string());
+                args[0].value = Expr::new(ExprKind::Str(tname), span);
+                return;
+            }
+            if let ExprKind::Field { target, field } = &callee.kind
+                && field == "parse"
+                && let ExprKind::Ident(rname) = &target.kind
+                && let Some(rec) = self.records.get(rname)
+                && rec.fields.len() == args.len()
+            {
+                let rname_owned = rname.clone();
+                for a in args.iter_mut() {
+                    self.visit_expr_mut(&mut a.value);
+                }
+                if let Some(pname) = self.ensure_record_parser(&rname_owned, span) {
+                    callee.kind = ExprKind::Ident(pname);
                     return;
                 }
             }
-            // Note: D-37 width-typed `ptr_of`/`mut_ptr_of`/`ptr_read`/`volatile_read`/
-            // `ptr_write`/`volatile_write` now lower directly through single-source `taut-mir`
-            // `MirInst::{AddrOfLocal, MemLoad, MemStore}` into native KIR `load`/`store`!
-            let _ = &callee.kind;
-            // Intercept auto-derived `Record.parse(...)` -> synthesized `__kova_parse__Record(...)`
-            if let ExprKind::Field { target, field } = &callee.kind {
-                if field == "parse" {
-                    if let ExprKind::Ident(rname) = &target.kind {
-                        if let Some(rec) = self.records.get(rname) {
-                            if rec.fields.len() == args.len() {
-                                let rname_owned = rname.clone();
-                                for a in args.iter_mut() {
-                                    self.rewrite_expr(&mut a.value);
-                                }
-                                if let Some(pname) = self.ensure_record_parser(&rname_owned, span) {
-                                    callee.kind = ExprKind::Ident(pname);
-                                    return;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
         }
 
-        // 2. Intercept H10 scoped FFI views BEFORE lifting their lambda argument!
-        //    Skip if the callee resolves to a user-defined function outside `std/ffi/ffi.taut`
-        //    (`DEF-175` P0-3: never hijack user functions named `with_bytes_slice` etc.).
-        if let ExprKind::Call { callee, args } = &mut expr.kind {
-            if args.len() == 2
-                && !matches!(&callee.kind, ExprKind::Ident(s) if self.user_non_std_ffi_fns.contains(s))
-            {
-                let slice_spec = match Self::callee_base_name(callee) {
-                    Some("with_bytes_slice") => Some(("__kova_bytes_data_ptr", "Ptr[UInt8]")),
-                    Some("with_text_cstr") => Some(("__kova_text_cstr_ptr", "Ptr[UInt8]")),
-                    Some("with_list_i32_slice") => Some(("__kova_list_data_ptr", "Ptr[Int32]")),
-                    Some("with_list_u32_slice") => Some(("__kova_list_data_ptr", "Ptr[UInt32]")),
-                    Some("with_list_f32_slice") => Some(("__kova_list_data_ptr", "Ptr[Float32]")),
-                    Some("with_list_i64_slice") => Some(("__kova_list_data_ptr", "Ptr[Int64]")),
-                    Some("with_list_u64_slice") => Some(("__kova_list_data_ptr", "Ptr[UInt64]")),
-                    Some("with_list_f64_slice") => Some(("__kova_list_data_ptr", "Ptr[Float64]")),
-                    Some("with_list_int_slice") => Some(("__kova_list_data_ptr", "Ptr[Int]")),
-                    Some(n) if n.starts_with("with_list_") && n.ends_with("_slice") => {
-                        Some(("__kova_list_data_ptr", "Ptr[UInt8]"))
-                    }
-                    _ => None,
-                };
-                if let Some((ptr_helper, ptr_ty_name)) = slice_spec {
-                    if matches!(args[1].value.kind, ExprKind::Lambda { .. }) {
-                        let mut target_arg = args[0].value.clone();
-                        self.rewrite_expr(&mut target_arg);
-                        let lambda_arg = args[1].value.clone();
-                        if let ExprKind::Lambda { params, body, .. } = lambda_arg.kind {
-                            let cid = self.fresh_id();
-                            let tmp_var = format!("__kova_scope_obj_{}", cid);
-                            let ptr_param = params
-                                .first()
-                                .map(|p| p.name.clone())
-                                .unwrap_or_else(|| format!("__kova_p_{}", cid));
-                            let len_param = params
-                                .get(1)
-                                .map(|p| p.name.clone())
-                                .unwrap_or_else(|| format!("__kova_n_{}", cid));
-                            let prev_p = self.cur_var_tys.insert(ptr_param.clone(), ptr_ty_name.to_string());
-                            let prev_n = self.cur_var_tys.insert(len_param.clone(), "Int".to_string());
-                            let mut body_expr = *body;
-                            self.rewrite_expr(&mut body_expr);
-                            match prev_p {
-                                Some(v) => { self.cur_var_tys.insert(ptr_param.clone(), v); }
-                                None => { self.cur_var_tys.remove(&ptr_param); }
-                            }
-                            match prev_n {
-                                Some(v) => { self.cur_var_tys.insert(len_param.clone(), v); }
-                                None => { self.cur_var_tys.remove(&len_param); }
-                            }
-
-                            let stmts = vec![
-                                Stmt::Let {
-                                    name: tmp_var.clone(),
-                                    ty: None,
-                                    value: target_arg,
-                                    is_mut: false,
-                                    span,
-                                },
-                                Stmt::Let {
-                                    name: ptr_param,
-                                    ty: None,
-                                    value: Expr::new(
-                                        ExprKind::Call {
-                                            callee: Box::new(Expr::new(
-                                                ExprKind::Ident(ptr_helper.to_string()),
-                                                span,
-                                            )),
-                                            args: vec![CallArg {
-                                                name: None,
-                                                value: Expr::new(
-                                                    ExprKind::Ident(tmp_var.clone()),
-                                                    span,
-                                                ),
-                                            }],
-                                        },
-                                        span,
-                                    ),
-                                    is_mut: false,
-                                    span,
-                                },
-                                Stmt::Let {
-                                    name: len_param,
-                                    ty: None,
-                                    value: Expr::new(
-                                        ExprKind::Call {
-                                            callee: Box::new(Expr::new(
-                                                ExprKind::Ident("len".to_string()),
-                                                span,
-                                            )),
-                                            args: vec![CallArg {
-                                                name: None,
-                                                value: Expr::new(ExprKind::Ident(tmp_var), span),
-                                            }],
-                                        },
-                                        span,
-                                    ),
-                                    is_mut: false,
-                                    span,
-                                },
-                            ];
-                            expr.kind = ExprKind::Block(Block {
-                                stmts,
-                                tail: Some(Box::new(body_expr)),
-                                span,
-                            });
-                            return;
-                        }
-                    }
-                }
-            }
+        // 2. Intercept H10 scoped FFI views BEFORE lifting their lambda argument,
+        //    honoring the `DEF-175` `user_non_std_ffi_fns` guard.
+        let mut next_id = self.counter;
+        let user_fns = std::mem::take(&mut self.user_non_std_ffi_fns);
+        let rewrote_ffi =
+            try_rewrite_scoped_ffi_view(expr, &user_fns, "__kova", false, &mut next_id, |e| {
+                self.visit_expr_mut(e);
+            });
+        self.user_non_std_ffi_fns = user_fns;
+        if rewrote_ffi {
+            self.counter = next_id;
+            return;
         }
 
-        // 2. Recursively rewrite children
+        // 3. Unwrap verified `unsafe { ... }` blocks and lift non-capturing lambdas.
+        //    `ExprKind::Wrapping` is preserved (`DEF-180`) via `walk_expr_mut`.
         match &mut expr.kind {
-            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
-            | ExprKind::CStr(_) | ExprKind::ByteStr(_)
-            | ExprKind::Ident(_) | ExprKind::UnitValue { .. } | ExprKind::QuoteExpr(_)
-            | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
-            ExprKind::Binary { left, right, .. } => {
-                self.rewrite_expr(left);
-                self.rewrite_expr(right);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::GenericInst { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::MatchPred { scrutinee: inner, .. }
-            | ExprKind::Await(inner)
-            | ExprKind::Old(inner) => self.rewrite_expr(inner),
-            ExprKind::Call { callee, args } => {
-                self.rewrite_expr(callee);
-                for a in args {
-                    self.rewrite_expr(&mut a.value);
-                }
-            }
-            ExprKind::Index { target, index } => {
-                self.rewrite_expr(target);
-                self.rewrite_expr(index);
-            }
-            ExprKind::Range { start, end } => {
-                self.rewrite_expr(start);
-                self.rewrite_expr(end);
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, fe) in fields {
-                    self.rewrite_expr(fe);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                self.rewrite_expr(base);
-                for (_, fe) in fields {
-                    self.rewrite_expr(fe);
-                }
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) | ExprKind::MacroCall { args: es, .. } => {
-                for e in es {
-                    self.rewrite_expr(e);
-                }
-            }
-            ExprKind::ArrayRepeat { value, .. } => self.rewrite_expr(value),
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.rewrite_expr(cond);
-                self.rewrite_block(then_block);
-                if let Some(eb) = else_branch {
-                    self.rewrite_expr(eb);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.rewrite_expr(scrutinee);
-                for arm in arms {
-                    if let Some(g) = &mut arm.guard {
-                        self.rewrite_expr(g);
-                    }
-                    self.rewrite_expr(&mut arm.body);
-                }
-            }
-            ExprKind::Block(b) => self.rewrite_block(b),
             ExprKind::Unsafe(b) => {
                 let mut inner_b = b.clone();
-                self.rewrite_block(&mut inner_b);
+                self.visit_block_mut(&mut inner_b);
                 expr.kind = ExprKind::Block(inner_b);
-            }
-            // DEF-180: Preserve `ExprKind::Wrapping` through Kova pre-MIR lowering (matching
-            // `mir_prep.rs`) so inlined `const` RHS `wrapping { ... }` blocks and synthesized
-            // wrapping casts retain `in_wrapping = true` in `taut-mir` without trapping.
-            ExprKind::Wrapping(b) => self.rewrite_block(b),
-            ExprKind::Comptime(b) => self.rewrite_block(b),
-            ExprKind::ComptimeIf {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.rewrite_expr(cond);
-                self.rewrite_block(then_block);
-                if let Some(eb) = else_branch {
-                    self.rewrite_expr(eb);
-                }
-            }
-            ExprKind::ComptimeFor { iter, body, .. } => {
-                self.rewrite_expr(iter);
-                self.rewrite_block(body);
-            }
-            ExprKind::Quantifier { lo, hi, body, .. } => {
-                self.rewrite_expr(lo);
-                self.rewrite_expr(hi);
-                self.rewrite_expr(body);
             }
             ExprKind::Lambda {
                 params,
                 ret_ty,
                 body,
             } => {
-                // Lift non-capturing lambda into a synthetic top-level function + `__kova_fn_ptr`!
                 let mut body_expr = (**body).clone();
-                self.rewrite_expr(&mut body_expr);
+                self.visit_expr_mut(&mut body_expr);
                 let lid = self.fresh_id();
                 let lname = format!("__kova_lambda_{}", lid);
                 let fn_params: Vec<ParamDecl> = params
@@ -1588,6 +949,7 @@ impl KovaAstPrep {
                     }],
                 };
             }
+            _ => walk_expr_mut(self, expr),
         }
     }
 }
@@ -1825,55 +1187,24 @@ pub fn preprocess_program_for_kova(
     }
     let mut records = BTreeMap::new();
     let mut alias_preds = BTreeMap::new();
-    let mut type_aliases = BTreeMap::new();
-    let mut fn_ret_tys = BTreeMap::new();
-    let mut user_non_std_ffi_fns = BTreeSet::new();
     for item in &prog.items {
         match item {
             Item::Record(r) => {
                 records.insert(r.name.clone(), r.clone());
             }
             Item::TypeAlias(ta) => {
-                let base_name = type_expr_base_name(&ta.base);
-                type_aliases.insert(ta.name.clone(), base_name.clone());
-                let short = ta.name.rsplit('.').next().unwrap_or(&ta.name).to_string();
-                type_aliases.entry(short).or_insert(base_name);
                 if let Some(p) = &ta.predicate {
                     alias_preds.insert(ta.name.clone(), p.clone());
-                }
-            }
-            Item::Fn(f) => {
-                if let Some(rt) = &f.ret_ty {
-                    fn_ret_tys.insert(f.name.clone(), type_expr_base_name(rt));
-                }
-                if !is_std_ffi_source_file(prog, f.span.file_id) {
-                    user_non_std_ffi_fns.insert(f.name.clone());
-                }
-            }
-            Item::ExternFn(ef) => {
-                if let Some(rt) = &ef.ret_ty {
-                    fn_ret_tys.insert(ef.name.clone(), type_expr_base_name(rt));
                 }
             }
             _ => {}
         }
     }
-    let mut prep = KovaAstPrep::new(
-        vtable_ids,
-        records,
-        alias_preds,
-        type_aliases,
-        fn_ret_tys,
-        user_non_std_ffi_fns,
-    );
+    let user_non_std_ffi_fns = collect_user_non_std_ffi_fns(prog);
+    let mut prep = KovaAstPrep::new(vtable_ids, records, alias_preds, user_non_std_ffi_fns);
     for item in &mut prog.items {
         if let Item::Fn(f) = item {
-            prep.cur_var_tys.clear();
-            for p in &f.params {
-                prep.cur_var_tys
-                    .insert(p.name.clone(), type_expr_base_name(&p.ty));
-            }
-            prep.rewrite_block(&mut f.body);
+            prep.visit_block_mut(&mut f.body);
         }
     }
     prog.items.extend(prep.lifted_fns);

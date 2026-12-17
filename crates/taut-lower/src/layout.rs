@@ -7,10 +7,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::{
-    Expr, ExternFnDecl, Item, LayoutEngine, StructByteLayout, TypeExpr, is_c_layout_attrs,
+    Expr, ExternFnDecl, Item, LayoutEngine, ScalarKind, StructByteLayout, TypeExpr,
+    is_c_layout_attrs,
 };
 
-use crate::common::is_rc_type_expr;
+use crate::common::{is_rc_type_expr, resolve_alias_ty};
 use crate::lower_interfaces::PreparedProgram;
 
 /// Canonical runtime header tags (matching `taut_rt::perceus` & `taut_perceus_core.c`).
@@ -407,6 +408,355 @@ pub fn erase_niche_option_sigs(program: &mut taut_syntax::Program, engine: &Layo
     }
 }
 
+/// Target C-ABI architecture class shared across LLVM AOT and Cranelift JIT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CAbiArch {
+    Aarch64,
+    X86_64SysV,
+    X86_64Win64,
+    X86_32,
+}
+
+impl CAbiArch {
+    #[inline]
+    pub fn host() -> Self {
+        Self::from_triple(None)
+    }
+
+    pub fn from_triple(triple: Option<&str>) -> Self {
+        if let Some(t) = triple {
+            let tl = t.to_ascii_lowercase();
+            let first = tl.split('-').next().unwrap_or(&tl);
+            if matches!(first, "i386" | "i486" | "i586" | "i686" | "x86")
+                || first.starts_with("riscv32")
+                || first.starts_with("wasm32")
+                || (first.starts_with("arm") && !first.starts_with("arm64"))
+                || first.starts_with("thumb")
+            {
+                return Self::X86_32;
+            }
+            if tl.contains("aarch64") || tl.contains("arm64") {
+                return Self::Aarch64;
+            }
+            if tl.contains("windows") || tl.contains("msvc") || tl.contains("mingw") {
+                return Self::X86_64Win64;
+            }
+            if tl.contains("x86_64") || tl.contains("amd64") {
+                return Self::X86_64SysV;
+            }
+        }
+        if cfg!(target_pointer_width = "32") {
+            Self::X86_32
+        } else if cfg!(target_arch = "aarch64") {
+            Self::Aarch64
+        } else if cfg!(target_os = "windows") {
+            Self::X86_64Win64
+        } else {
+            Self::X86_64SysV
+        }
+    }
+
+    #[inline]
+    pub fn pointer_bits(self) -> u32 {
+        match self {
+            Self::X86_32 => 32,
+            _ => 64,
+        }
+    }
+
+    #[inline]
+    pub fn size_t_ty(self) -> &'static str {
+        if self.pointer_bits() == 32 { "i32" } else { "i64" }
+    }
+
+    #[inline]
+    pub fn memcpy_intrinsic(self) -> &'static str {
+        if self.pointer_bits() == 32 {
+            "llvm.memcpy.p0.p0.i32"
+        } else {
+            "llvm.memcpy.p0.p0.i64"
+        }
+    }
+}
+
+/// Flattened scalar field leaf kind for C-ABI HFA and eightbyte classification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CAbiLeafKind {
+    F32,
+    F64,
+    Int,
+}
+
+/// Backend-neutral register scalar class for passing/returning C-ABI structs directly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CAbiScalarClass {
+    I8,
+    I16,
+    I32,
+    I64,
+    F32,
+    F64,
+    /// SysV x86_64 packed pair of two `float` values in one 8-byte SSE eightbyte
+    /// (`<2 x float>` in LLVM IR, `F64` register in Cranelift JIT).
+    F32x2,
+}
+
+impl CAbiScalarClass {
+    #[inline]
+    pub fn llvm_ty(self) -> &'static str {
+        match self {
+            Self::I8 => "i8",
+            Self::I16 => "i16",
+            Self::I32 => "i32",
+            Self::I64 => "i64",
+            Self::F32 => "float",
+            Self::F64 => "double",
+            Self::F32x2 => "<2 x float>",
+        }
+    }
+}
+
+/// Unified C-ABI struct pass/return classification shared across LLVM AOT and Cranelift JIT.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CAbiStructClass {
+    /// Passed and returned directly in `count` homogeneous register(s) of type `elem`
+    /// (e.g. `i64` x1, `[2 x i64]`, `[2 x double]`, `[4 x float]`, or SysV single eightbyte).
+    Direct {
+        elem: CAbiScalarClass,
+        count: usize,
+        slot_bytes: usize,
+    },
+    /// SysV x86_64 two-eightbyte register pair: passed as 2 scalar params `(eb0, eb1)`,
+    /// returned as `{ eb0, eb1 }` (LLVM) / `(eb0, eb1)` at stack offsets `(0, 8)` (Cranelift).
+    Pair {
+        eb0: CAbiScalarClass,
+        eb1: CAbiScalarClass,
+    },
+    /// Indirect memory pass: param via pointer (or `byval` on SysV x86_64);
+    /// return via hidden first `sret` pointer parameter with `void` return.
+    Indirect {
+        size: usize,
+        align: usize,
+        use_byval: bool,
+    },
+}
+
+impl CAbiStructClass {
+    /// Formats the LLVM IR aggregate/scalar type for `CAbiStructClass::Direct`
+    /// (e.g. `"i64"`, `"float"`, `"[4 x float]"`, `"[2 x i64]"`).
+    pub fn direct_llvm_ty(elem: CAbiScalarClass, count: usize) -> String {
+        if count <= 1 {
+            elem.llvm_ty().to_string()
+        } else {
+            format!("[{} x {}]", count, elem.llvm_ty())
+        }
+    }
+}
+
+/// Resolves a `TypeExpr` (through aliases) to its C-ABI `StructByteLayout` if it names a
+/// `@ffi.repr(C)`/`@ffi.packed`/`@ffi.align` record or `union`.
+pub fn c_struct_layout_of_ty(
+    ty: &TypeExpr,
+    aliases: &BTreeMap<String, TypeExpr>,
+    records: &BTreeMap<String, RecordLayout>,
+) -> Option<StructByteLayout> {
+    match resolve_alias_ty(ty, aliases) {
+        TypeExpr::Named { name, args, .. } if args.is_empty() => {
+            records.get(&name).and_then(|r| r.c_layout.clone())
+        }
+        _ => None,
+    }
+}
+
+/// Recursively collects `(byte_offset, byte_size, CAbiLeafKind)` scalar leaves of a C-ABI type.
+/// `fallback_sz` supplies the exact field/element byte size from `StructByteLayout` for erased
+/// narrow niche wrappers (e.g. `Option[ValidFd]` with `Int32` backing -> 4 bytes) so SysV AMD64
+/// eightbyte merging never bleeds past the field's true width.
+pub fn collect_c_abi_leaves(
+    ty: &TypeExpr,
+    base_off: usize,
+    fallback_sz: usize,
+    aliases: &BTreeMap<String, TypeExpr>,
+    records: &BTreeMap<String, RecordLayout>,
+    out: &mut Vec<(usize, usize, CAbiLeafKind)>,
+) {
+    let resolved = resolve_alias_ty(ty, aliases);
+    let eff_fallback = fallback_sz.max(1);
+    match resolved {
+        TypeExpr::Named { name, args, .. } => {
+            if let Some(sk) = ScalarKind::from_name(&name) {
+                let kind = match sk {
+                    ScalarKind::F32 => CAbiLeafKind::F32,
+                    ScalarKind::F64 => CAbiLeafKind::F64,
+                    _ => CAbiLeafKind::Int,
+                };
+                out.push((base_off, sk.byte_size(), kind));
+            } else if name == "Bool" {
+                out.push((base_off, 1, CAbiLeafKind::Int));
+            } else if matches!(name.as_str(), "Ptr" | "MutPtr" | "CStr") {
+                out.push((base_off, 8, CAbiLeafKind::Int));
+            } else if args.is_empty() {
+                if let Some(cl) = records.get(&name).and_then(|r| r.c_layout.as_ref()) {
+                    for f in &cl.fields {
+                        collect_c_abi_leaves(
+                            &f.ty,
+                            base_off + f.byte_offset,
+                            f.byte_size.max(1),
+                            aliases,
+                            records,
+                            out,
+                        );
+                    }
+                } else {
+                    out.push((base_off, eff_fallback, CAbiLeafKind::Int));
+                }
+            } else {
+                out.push((base_off, eff_fallback, CAbiLeafKind::Int));
+            }
+        }
+        TypeExpr::Array { elem, len, .. } => {
+            let mut one = Vec::new();
+            let elem_fallback = if len > 0 && fallback_sz >= len {
+                (fallback_sz / len).max(1)
+            } else {
+                8
+            };
+            collect_c_abi_leaves(&elem, 0, elem_fallback, aliases, records, &mut one);
+            let elem_sz = c_struct_layout_of_ty(&elem, aliases, records)
+                .map(|cl| cl.size.max(1))
+                .unwrap_or_else(|| {
+                    one.iter()
+                        .map(|(o, s, _)| o + s)
+                        .max()
+                        .unwrap_or(elem_fallback)
+                });
+            for i in 0..len {
+                for &(o, s, k) in &one {
+                    out.push((base_off + i * elem_sz + o, s, k));
+                }
+            }
+        }
+        _ => out.push((base_off, eff_fallback, CAbiLeafKind::Int)),
+    }
+}
+
+/// Classifies a C-ABI struct/union layout into exact target passing/returning registers across
+/// AAPCS64 (HFA / <=16B GPR / indirect), SysV AMD64 (eightbyte merge / pairs / packed byval),
+/// and Win64 / 32-bit targets (power-of-2 <=8B scalar / indirect).
+pub fn classify_c_struct_abi(
+    arch: CAbiArch,
+    lay: &StructByteLayout,
+    aliases: &BTreeMap<String, TypeExpr>,
+    records: &BTreeMap<String, RecordLayout>,
+) -> CAbiStructClass {
+    let sz = lay.size.max(1);
+    let align = lay.align.max(1);
+    let mut leaves = Vec::new();
+    for f in &lay.fields {
+        collect_c_abi_leaves(
+            &f.ty,
+            f.byte_offset,
+            f.byte_size.max(1),
+            aliases,
+            records,
+            &mut leaves,
+        );
+    }
+    match arch {
+        CAbiArch::Aarch64 => {
+            if !lay.is_packed && !lay.is_union && !leaves.is_empty() && leaves.len() <= 4 {
+                if leaves.iter().all(|&(_, _, k)| k == CAbiLeafKind::F32) && sz == leaves.len() * 4 {
+                    return CAbiStructClass::Direct {
+                        elem: CAbiScalarClass::F32,
+                        count: leaves.len(),
+                        slot_bytes: sz,
+                    };
+                }
+                if leaves.iter().all(|&(_, _, k)| k == CAbiLeafKind::F64) && sz == leaves.len() * 8 {
+                    return CAbiStructClass::Direct {
+                        elem: CAbiScalarClass::F64,
+                        count: leaves.len(),
+                        slot_bytes: sz,
+                    };
+                }
+            }
+            if sz <= 1 {
+                CAbiStructClass::Direct { elem: CAbiScalarClass::I8, count: 1, slot_bytes: 1 }
+            } else if sz <= 2 {
+                CAbiStructClass::Direct { elem: CAbiScalarClass::I16, count: 1, slot_bytes: 2 }
+            } else if sz <= 4 {
+                CAbiStructClass::Direct { elem: CAbiScalarClass::I32, count: 1, slot_bytes: 4 }
+            } else if sz <= 8 {
+                CAbiStructClass::Direct { elem: CAbiScalarClass::I64, count: 1, slot_bytes: 8 }
+            } else if sz <= 16 {
+                CAbiStructClass::Direct { elem: CAbiScalarClass::I64, count: 2, slot_bytes: 16 }
+            } else {
+                CAbiStructClass::Indirect { size: sz, align, use_byval: false }
+            }
+        }
+        CAbiArch::X86_64SysV => {
+            if sz > 16 || lay.is_packed {
+                return CAbiStructClass::Indirect { size: sz, align, use_byval: true };
+            }
+            let classify_eb = |eb_idx: usize| -> CAbiScalarClass {
+                let start = eb_idx * 8;
+                let end = sz.min(start + 8);
+                let mut any_int = false;
+                let mut f32_cnt = 0usize;
+                let mut f64_cnt = 0usize;
+                let mut max_end = start;
+                for &(off, lsz, kind) in &leaves {
+                    let lend = off + lsz;
+                    if lend > start && off < end {
+                        if lend.min(end) > max_end {
+                            max_end = lend.min(end);
+                        }
+                        match kind {
+                            CAbiLeafKind::Int => any_int = true,
+                            CAbiLeafKind::F32 => f32_cnt += 1,
+                            CAbiLeafKind::F64 => f64_cnt += 1,
+                        }
+                    }
+                }
+                if !any_int && (f32_cnt > 0 || f64_cnt > 0) {
+                    if f64_cnt > 0 {
+                        CAbiScalarClass::F64
+                    } else if f32_cnt >= 2 {
+                        CAbiScalarClass::F32x2
+                    } else {
+                        CAbiScalarClass::F32
+                    }
+                } else {
+                    let span = max_end.saturating_sub(start).max(1);
+                    if span <= 1 {
+                        CAbiScalarClass::I8
+                    } else if span <= 2 {
+                        CAbiScalarClass::I16
+                    } else if span <= 4 {
+                        CAbiScalarClass::I32
+                    } else {
+                        CAbiScalarClass::I64
+                    }
+                }
+            };
+            let eb0 = classify_eb(0);
+            if sz <= 8 {
+                CAbiStructClass::Direct { elem: eb0, count: 1, slot_bytes: 8 }
+            } else {
+                let eb1 = classify_eb(1);
+                CAbiStructClass::Pair { eb0, eb1 }
+            }
+        }
+        CAbiArch::X86_64Win64 | CAbiArch::X86_32 => match sz {
+            1 => CAbiStructClass::Direct { elem: CAbiScalarClass::I8, count: 1, slot_bytes: 1 },
+            2 => CAbiStructClass::Direct { elem: CAbiScalarClass::I16, count: 1, slot_bytes: 2 },
+            4 => CAbiStructClass::Direct { elem: CAbiScalarClass::I32, count: 1, slot_bytes: 4 },
+            8 => CAbiStructClass::Direct { elem: CAbiScalarClass::I64, count: 1, slot_bytes: 8 },
+            _ => CAbiStructClass::Indirect { size: sz, align, use_byval: false },
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,5 +818,101 @@ mod tests {
         assert_eq!(wide.rc_mask_words.len(), 2);
         assert_eq!(wide.rc_mask_words[0], (1u64 << 0) | (1u64 << 63));
         assert_eq!(wide.rc_mask_words[1], (1u64 << 0) | (1u64 << 5));
+    }
+
+    #[test]
+    fn unified_c_abi_struct_classifier_covers_aapcs64_sysv_win64_and_niche() {
+        let src = r#"
+@layout.niche(-1)
+pub type ValidFd = Int32 where self >= 0
+
+@ffi.repr(C)
+pub record Vec3f { x Float32, y Float32, z Float32 }
+
+@ffi.repr(C)
+pub record PairD { a Float64, b Float64 }
+
+@ffi.repr(C)
+pub record FiveF { a Float32, b Float32, c Float32, d Float32, e Float32 }
+
+@ffi.repr(C)
+pub record Mixed16 { a Int64, b Float64 }
+
+@ffi.repr(C)
+@ffi.packed
+pub record Packed12 { a Int64, b Int32 }
+
+@ffi.repr(C)
+pub record Small3 { a UInt8, b UInt8, c UInt8 }
+
+@ffi.repr(C)
+pub record WithNicheFd { fd Option[ValidFd], flags Int32 }
+
+@ffi.repr(C)
+pub record PadNicheF64 { pad UInt8, fd Option[ValidFd], f Float64 }
+
+pub fn main() Int { 0 }
+"#;
+        let prog = parse(src).unwrap();
+        let prep = prepare_program_for_codegen(&prog).unwrap();
+        let table = LayoutTable::compute(&prep);
+
+        let classify = |arch: CAbiArch, name: &str| {
+            let lay = table.records[name].c_layout.as_ref().unwrap();
+            classify_c_struct_abi(arch, lay, &table.alias_bases, &table.records)
+        };
+
+        // AAPCS64 HFA max 4 floats; 5 floats is Indirect.
+        assert_eq!(
+            classify(CAbiArch::Aarch64, "Vec3f"),
+            CAbiStructClass::Direct { elem: CAbiScalarClass::F32, count: 3, slot_bytes: 12 }
+        );
+        assert_eq!(CAbiStructClass::direct_llvm_ty(CAbiScalarClass::F32, 3), "[3 x float]");
+        assert_eq!(
+            classify(CAbiArch::Aarch64, "PairD"),
+            CAbiStructClass::Direct { elem: CAbiScalarClass::F64, count: 2, slot_bytes: 16 }
+        );
+        assert!(matches!(
+            classify(CAbiArch::Aarch64, "FiveF"),
+            CAbiStructClass::Indirect { size: 20, use_byval: false, .. }
+        ));
+        assert_eq!(
+            classify(CAbiArch::Aarch64, "Mixed16"),
+            CAbiStructClass::Direct { elem: CAbiScalarClass::I64, count: 2, slot_bytes: 16 }
+        );
+
+        // SysV AMD64 eightbyte merge, F32x2 pair, packed byval.
+        assert_eq!(
+            classify(CAbiArch::X86_64SysV, "Vec3f"),
+            CAbiStructClass::Pair { eb0: CAbiScalarClass::F32x2, eb1: CAbiScalarClass::F32 }
+        );
+        assert_eq!(CAbiScalarClass::F32x2.llvm_ty(), "<2 x float>");
+        assert_eq!(
+            classify(CAbiArch::X86_64SysV, "Mixed16"),
+            CAbiStructClass::Pair { eb0: CAbiScalarClass::I64, eb1: CAbiScalarClass::F64 }
+        );
+        // Narrow `@layout.niche` `Option[ValidFd]` (4B at offset 4) must NOT bleed into eb1 (8..16).
+        assert_eq!(
+            classify(CAbiArch::X86_64SysV, "PadNicheF64"),
+            CAbiStructClass::Pair { eb0: CAbiScalarClass::I64, eb1: CAbiScalarClass::F64 }
+        );
+        assert!(matches!(
+            classify(CAbiArch::X86_64SysV, "Packed12"),
+            CAbiStructClass::Indirect { size: 12, use_byval: true, .. }
+        ));
+
+        // Win64 / X86_32 power-of-2 <= 8B direct vs non-power-of-2 indirect.
+        assert!(matches!(
+            classify(CAbiArch::X86_64Win64, "Small3"),
+            CAbiStructClass::Indirect { size: 3, use_byval: false, .. }
+        ));
+        assert_eq!(
+            classify(CAbiArch::X86_64Win64, "WithNicheFd"),
+            CAbiStructClass::Direct { elem: CAbiScalarClass::I64, count: 1, slot_bytes: 8 }
+        );
+        assert_eq!(
+            classify(CAbiArch::Aarch64, "WithNicheFd"),
+            CAbiStructClass::Direct { elem: CAbiScalarClass::I64, count: 1, slot_bytes: 8 }
+        );
     }
 }

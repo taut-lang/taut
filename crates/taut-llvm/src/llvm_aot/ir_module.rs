@@ -143,7 +143,11 @@ fn emit_llvm_ir_units_inner(
         |p| taut_lower::gpu_bridge::inline_embedded_gpu_shaders_with_analysis(p, &gpu_analysis),
     )?;
     let layouts = LayoutTable::compute(&prepared);
-    taut_lower::mir_prep::preprocess_program_for_mir_llvm(&mut prepared.program, &layouts);
+    taut_lower::mir_prep::preprocess_program_for_mir_llvm(
+        &mut prepared.program,
+        &layouts,
+        effective_mir.map(|m| &m.hir),
+    );
     let hints = taut_mir::MirProofHints {
         proved_safe_indices: proved_safe_indices.clone(),
         proved_no_overflow: proved_no_overflow.clone(),

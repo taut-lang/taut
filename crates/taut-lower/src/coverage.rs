@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 use taut_syntax::ast::*;
+use taut_syntax::ast_visit::{AstMutVisitor, AstVisitor, walk_block, walk_expr, walk_expr_mut, walk_stmt};
 use taut_syntax::{NodeId, Span};
 
 /// Symbol name of the single-source C11 / MIR coverage counter probe (`void taut_cov_hit(int64_t)`).
@@ -214,77 +215,29 @@ fn stmt_span(stmt: &Stmt) -> Span {
 }
 
 fn max_line_in_block(block: &Block) -> usize {
-    let mut best = block.span.line;
-    for s in &block.stmts {
-        best = best.max(stmt_span(s).line);
-        match s {
-            Stmt::While { body, .. }
-            | Stmt::For { body, .. }
-           
-            | Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. } => {
-                best = best.max(max_line_in_block(body));
+    struct MaxLineFinder(usize);
+    impl<'ast> AstVisitor<'ast> for MaxLineFinder {
+        fn visit_block(&mut self, block: &'ast Block) {
+            self.0 = self.0.max(block.span.line);
+            walk_block(self, block);
+        }
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            self.0 = self.0.max(stmt_span(stmt).line);
+            walk_stmt(self, stmt);
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            self.0 = self.0.max(expr.span.line);
+            if let ExprKind::Match { arms, .. } = &expr.kind {
+                for a in arms {
+                    self.0 = self.0.max(a.span.line);
+                }
             }
-            Stmt::Expr { expr, .. }
-            | Stmt::Let { value: expr, .. }
-            | Stmt::LetTuple { value: expr, .. }
-            | Stmt::LetRecord { value: expr, .. }
-            | Stmt::Assign { value: expr, .. }
-            | Stmt::Assert { cond: expr, .. } => {
-                best = best.max(max_line_in_expr(expr));
-            }
-            Stmt::Return { value: Some(expr), .. } => {
-                best = best.max(max_line_in_expr(expr));
-            }
-            _ => {}
+            walk_expr(self, expr);
         }
     }
-    if let Some(tail) = &block.tail {
-        best = best.max(max_line_in_expr(tail));
-    }
-    best
-}
-
-fn max_line_in_expr(expr: &Expr) -> usize {
-    let mut best = expr.span.line;
-    match &expr.kind {
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            best = best.max(max_line_in_expr(cond));
-            best = best.max(max_line_in_block(then_block));
-            if let Some(eb) = else_branch {
-                best = best.max(max_line_in_expr(eb));
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            best = best.max(max_line_in_expr(scrutinee));
-            for a in arms {
-                best = best.max(a.span.line);
-                best = best.max(max_line_in_expr(&a.body));
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            best = best.max(max_line_in_block(b));
-        }
-        ExprKind::Lambda { body, .. } => {
-            best = best.max(max_line_in_expr(body));
-        }
-        ExprKind::Binary { left, right, .. } => {
-            best = best.max(max_line_in_expr(left));
-            best = best.max(max_line_in_expr(right));
-        }
-        ExprKind::Call { callee, args } => {
-            best = best.max(max_line_in_expr(callee));
-            for a in args {
-                best = best.max(max_line_in_expr(&a.value));
-            }
-        }
-        _ => {}
-    }
-    best
+    let mut f = MaxLineFinder(0);
+    f.visit_block(block);
+    f.0
 }
 
 struct CoverageInstrumenter {
@@ -765,63 +718,7 @@ impl CoverageInstrumenter {
                     };
                 }
             }
-            ExprKind::Block(blk) | ExprKind::Unsafe(blk) | ExprKind::Wrapping(blk) => {
-                self.instrument_block(fn_name, blk);
-            }
-            ExprKind::Lambda { body, .. } => {
-                self.instrument_expr(fn_name, body);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::MatchPred { scrutinee: inner, .. }
-            | ExprKind::Await(inner)
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::GenericInst { expr: inner, .. }
-            | ExprKind::ArrayRepeat { value: inner, .. } => {
-                self.instrument_expr(fn_name, inner);
-            }
-            ExprKind::Index { target, index } => {
-                self.instrument_expr(fn_name, target);
-                self.instrument_expr(fn_name, index);
-            }
-            ExprKind::Range { start, end } => {
-                self.instrument_expr(fn_name, start);
-                self.instrument_expr(fn_name, end);
-            }
-            ExprKind::Call { callee, args } => {
-                self.instrument_expr(fn_name, callee);
-                for a in args {
-                    self.instrument_expr(fn_name, &mut a.value);
-                }
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, v) in fields {
-                    self.instrument_expr(fn_name, v);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                self.instrument_expr(fn_name, base);
-                for (_, v) in fields {
-                    self.instrument_expr(fn_name, v);
-                }
-            }
-            ExprKind::Tuple(elems) | ExprKind::List(elems) => {
-                for e in elems {
-                    self.instrument_expr(fn_name, e);
-                }
-            }
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
-            | ExprKind::CStr(_)
-            | ExprKind::ByteStr(_)
-            | ExprKind::Ident(_)
-            | ExprKind::UnitValue { .. }
-            | ExprKind::Old(_)
+            ExprKind::Old(_)
             | ExprKind::Quantifier { .. }
             | ExprKind::Comptime(_)
             | ExprKind::ComptimeIf { .. }
@@ -830,6 +727,21 @@ impl CoverageInstrumenter {
             | ExprKind::QuoteExpr(_)
             | ExprKind::QuoteItems(_)
             | ExprKind::QuoteMatchArms(_) => {}
+            _ => {
+                struct ExprSubInstrumenter<'a> {
+                    instr: &'a mut CoverageInstrumenter,
+                    fn_name: &'a str,
+                }
+                impl AstMutVisitor for ExprSubInstrumenter<'_> {
+                    fn visit_block_mut(&mut self, block: &mut Block) {
+                        self.instr.instrument_block(self.fn_name, block);
+                    }
+                    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+                        self.instr.instrument_expr(self.fn_name, expr);
+                    }
+                }
+                walk_expr_mut(&mut ExprSubInstrumenter { instr: self, fn_name }, expr);
+            }
         }
     }
 }
