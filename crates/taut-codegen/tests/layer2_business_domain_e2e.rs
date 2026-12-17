@@ -7,7 +7,7 @@
 //!   3. Unbounded typed quantifier `forall ... @verify.trigger(...)`
 //!   4. `ghost linear record ReservationToken` statically enforced single-consumption token
 //!   5. Automatic precise `modifies` frame inference (preserving `warehouse_id` with zero frame `ensures`)
-//!      + `@verify.induct` summation lemma
+//!      + automatic structural induction summation lemma
 //!   6. Executable `@verify.model_check(deadlock_free = true)` state-machine protocol check
 //!
 //! Then compiles the EXACT SAME verified program to BOTH Cranelift JIT and native LLVM AOT,
@@ -52,7 +52,6 @@ pub pure fn total_units(n Int) Int {
     if n <= 0 { 0 } else { n + total_units(n - 1) }
 }
 
-@verify.induct
 pub ghost fn lemma_total_units(n Int)
     requires n >= 0
     ensures 2 * total_units(n) == n * (n + 1)

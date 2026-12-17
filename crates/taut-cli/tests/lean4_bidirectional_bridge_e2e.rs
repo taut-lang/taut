@@ -126,7 +126,7 @@ fn bidirectional_lean4_sync_receipt_caller_feedback_and_fault_injection_e2e() {
 
     // Nonlinear modular number-theory theorems that Z3 NIA returns `Unknown` (V1005) on:
     // 1. Consecutive-triple divisibility: `n * (n + 1) * (n + 2) % 6 == 0` (`@verify.lean`)
-    // 2. Fermat's Little Theorem (p = 5): `(n^5 - n) % 5 == 0` (`@verify.pin`)
+    // 2. Fermat's Little Theorem (p = 5): `(n^5 - n) % 5 == 0` (`@verify.lean`)
     // Proved in Lean 4 via `taut lean sync` and fed back into an unannotated caller via
     // `.taut/lean4_receipt.json` (`ProofTier::Lean4Verified`).
     let main_src = r#"import std.verify
@@ -139,7 +139,7 @@ pub pure fn cube_div6(n Int) Int
     n * (n + 1) * (n + 2)
 }
 
-@verify.pin("proofs/lean4/MyProofs.lean#fermat5_thm")
+@verify.lean("proofs/lean4/MyProofs.lean#fermat5_thm")
 pub pure fn fermat5(n Int) Int
     requires n >= 0
     ensures result % 5 == 0
@@ -1021,7 +1021,7 @@ pub fn main() Int { cube_div6(5) }
 
     // -------------------------------------------------------------------------
     // P1-5: Early `return` consistency:
-    //  (a) `@verify.pin("...lean#...")` with early `return` + valid receipt PASSES `[OK:Lean4]`.
+    //  (a) `@verify.lean("...lean#...")` with early `return` + valid receipt PASSES `[OK:Lean4]`.
     //  (b) `@verify.lean("...lean#...")` with NO receipt & violating early `return` FAILS CLOSED `E0766`
     //      (never silently skipping early-return `ensures`!).
     // -------------------------------------------------------------------------
@@ -1038,7 +1038,7 @@ pub fn main() Int { cube_div6(5) }
             pkg.join("main.taut"),
             r#"import std.verify
 
-@verify.pin("proofs/lean4/EarlyRet.lean#pin_early_thm")
+@verify.lean("proofs/lean4/EarlyRet.lean#pin_early_thm")
 pub pure fn pin_early(n Int) Int
     requires n >= 0
     ensures result % 6 == 0
@@ -1070,7 +1070,7 @@ theorem pin_early_thm : TautObligation.pin_early_ensures := by
         let sync_res = run_taut_in(&pkg, &cache_dir, &["lean", "sync"]);
         assert!(
             sync_res.status.success(),
-            "P1-5a: early-return @verify.pin sync failed:\nstdout:\n{}\nstderr:\n{}",
+            "P1-5a: early-return @verify.lean sync failed:\nstdout:\n{}\nstderr:\n{}",
             String::from_utf8_lossy(&sync_res.stdout),
             String::from_utf8_lossy(&sync_res.stderr)
         );
@@ -1078,7 +1078,7 @@ theorem pin_early_thm : TautObligation.pin_early_ensures := by
         let chk_pin_out = String::from_utf8_lossy(&chk_pin.stdout);
         assert!(
             chk_pin.status.success() && chk_pin_out.contains("[OK:Lean4]"),
-            "P1-5a: early-return @verify.pin with valid receipt MUST pass with [OK:Lean4]:\nstdout:\n{}\nstderr:\n{}",
+            "P1-5a: early-return @verify.lean with valid receipt MUST pass with [OK:Lean4]:\nstdout:\n{}\nstderr:\n{}",
             chk_pin_out,
             String::from_utf8_lossy(&chk_pin.stderr)
         );

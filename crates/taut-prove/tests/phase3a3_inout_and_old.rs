@@ -45,7 +45,19 @@ fn parse_expr_from_ensures(expr_src: &str) -> Expr {
 }
 
 fn find_lean_bin() -> Option<PathBuf> {
-    let bin = std::env::var_os("TAUT_LEAN_BIN").unwrap_or_else(|| std::ffi::OsString::from("lean"));
+    let bin = std::env::var_os("TAUT_LEAN4_BIN")
+        .filter(|v| !v.is_empty())
+        .or_else(|| {
+            std::env::var_os("TAUT_LEAN_BIN").filter(|v| {
+                let s = PathBuf::from(v)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                !s.is_empty() && !s.contains("taut-lean") && !s.contains("taut_lean")
+            })
+        })
+        .unwrap_or_else(|| std::ffi::OsString::from("lean"));
     if let Ok(out) = Command::new(&bin).arg("--version").output()
         && out.status.success()
     {

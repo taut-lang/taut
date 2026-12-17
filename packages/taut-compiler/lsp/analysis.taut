@@ -3,10 +3,10 @@
 // `taut_compiler.syntax` and `taut_compiler.loader`:
 //   - publishDiagnostics (syntax errors + E0102 import cycles)
 //   - textDocument/documentSymbol (hierarchical functions, types, impl methods)
-//   - textDocument/hover (signatures, where refinements, @distinct/@linear/@verify.pin badges)
+//   - textDocument/hover (signatures, where refinements, @linear/@verify.lean badges)
 //   - textDocument/definition (same-file, open-doc, and cross-file loaded module resolution)
 //   - textDocument/formatting (delegated directly to `syntax.SyntaxFmt.format_program`)
-//   - taut/proofGoals (structured @verify.pin + requires/ensures/where/proof summary)
+//   - taut/proofGoals (structured @verify.lean + requires/ensures/where/proof summary)
 
 import std.encoding.json
 import std.text
@@ -258,7 +258,7 @@ impl DocAnalyzer {
         }
     }
 
-    /// Formats a rich hover signature + attribute badges (`@distinct`, `@linear`, `@verify.pin`, `where`, `requires`/`ensures`).
+    /// Formats a rich hover signature + attribute badges (`@linear`, `@verify.lean`, `where`, `requires`/`ensures`).
     pub pure fn format_hover_markdown(arena syntax.AstArena, d syntax.DeclNode, owner_type Text) Text {
         let b = text.TextBuilder.new()
         b.push("```taut\n")
@@ -286,8 +286,6 @@ impl DocAnalyzer {
                 badges.push("@linear")
             } else if ap == "verify.lean" {
                 badges.push("@verify.lean")
-            } else if ap == "verify.pin" {
-                badges.push("@verify.pin")
             } else if ap == "mem.no_heap" {
                 badges.push("@mem.no_heap")
             }
@@ -671,7 +669,7 @@ impl DocAnalyzer {
         None
     }
 
-    /// Handles `taut/proofGoals` returning structured proof/contract/@verify.pin summary at cursor.
+    /// Handles `taut/proofGoals` returning structured proof/contract/@verify.lean summary at cursor.
     pub pure fn proof_goals_json(doc OpenDoc, pos LspPos) json.JsonValue {
         let off = doc.mapper.pos_to_offset(pos)
         let arena = doc.parsed.arena
@@ -684,13 +682,10 @@ impl DocAnalyzer {
             }
             Some(d) => {
                 var pin_target = ""
-                var pin_kind = ""
                 var ai = 0
                 while ai < len(d.attrs) {
-                    if (d.attrs[ai].path == "verify.lean" || d.attrs[ai].path == "verify.pin")
-                        && len(d.attrs[ai].args) > 0 {
+                    if d.attrs[ai].path == "verify.lean" && len(d.attrs[ai].args) > 0 {
                         pin_target = DocAnalyzer.render_expr_short(arena, d.attrs[ai].args[0], 0)
-                        pin_kind = d.attrs[ai].path
                     }
                     ai = loader.sat_inc(ai)
                 }
@@ -700,7 +695,7 @@ impl DocAnalyzer {
                 if !pin_target.is_empty() {
                     var g = json.JsonValue.object()
                     g.put("id", json.JInt(gid))
-                    g.put("kind", json.JStr(pin_kind))
+                    g.put("kind", json.JStr("verify.lean"))
                     g.put("target", json.JStr(pin_target))
                     goals.append(g)
                     gid = loader.sat_inc(gid)

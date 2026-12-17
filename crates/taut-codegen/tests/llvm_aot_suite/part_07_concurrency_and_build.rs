@@ -648,7 +648,7 @@ impl StateMachine for WrapCounter {
     type Event = WrapEv
     type Rejection = WrapErr
 
-    @verify.strict_match
+    @deny(wildcard_match)
     pure fn step(self, event WrapEv) Result[WrapCounter, WrapErr] {
         match event {
             IncU => Ok(WrapCounter { u = wrapping { wrapping_add(self.u.as!(Int), 1).as!(UInt8) }, s = self.s })

@@ -378,7 +378,7 @@ pub fn program_fn_body_hashes(prog: &Program) -> BTreeMap<String, String> {
     out
 }
 
-/// Hashes external `@verify.lean(...)` and `.lean`-targeting `@verify.pin(...)` inputs
+/// Hashes external `@verify.lean(...)` inputs
 /// (resolved `.lean` proof bytes, `.taut/lean4_receipt.json` bytes, and referenced `TautSpecDefs.lean`
 /// bytes) into all verification caches (`verify_v*`, `fn_v*`, `.tautmeta`) so editing any Lean 4
 /// file or receipt IMMEDIATELY invalidates warm caches!
@@ -386,7 +386,7 @@ pub(crate) fn hash_verify_lean_inputs_for_fn(f: &FnDecl, prog: &Program, w: &mut
     let spec_opt = if taut_prove::lean4::has_verify_lean_attr(f) {
         taut_prove::lean4::parse_verify_lean_attr(f).ok().flatten()
     } else {
-        taut_prove::lean4::parse_verify_pin_lean_spec(f)
+        None
     };
     let Some(spec) = spec_opt else {
         return;
@@ -635,13 +635,13 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.json`.
 /// Bump whenever verifier semantics or proof attribution change so previously cached PASS
 /// reports from older verifier versions are explicitly invalidated and never reused.
-pub const VERIFY_CACHE_VERSION: &str = "v84";
+pub const VERIFY_CACHE_VERSION: &str = "v85";
 /// Cache format/semantics version for compact CLI summary sidecar `.taut-cache/verify_cli_summary_<ver>/<hash>.json`.
 pub const CLI_SUMMARY_CACHE_VERSION: &str = "v2";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.
 pub const MODELCHECK_CACHE_VERSION: &str = "v3";
 /// Cache format/semantics version for `.taut-cache/fn_<ver>/<hash>.json` (per-function transitive dep-graph early-cutoff cache).
-pub const FN_VERIFY_CACHE_VERSION: &str = "v75";
+pub const FN_VERIFY_CACHE_VERSION: &str = "v76";
 pub(crate) const MAX_SHARDED_CACHE_ENTRIES: usize = 512;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) const MAX_FN_SHARDED_CACHE_ENTRIES: usize = 8192;

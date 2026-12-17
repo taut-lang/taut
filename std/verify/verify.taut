@@ -1,23 +1,31 @@
 // Taut Standard Library — std/verify/verify.taut
-// Importable formal-verification attributes (`import std.verify` -> `@verify.model_check`, `@verify.lemma`, ...)
-// plus pure-Taut `@comptime.check` metadata validation for `@verify.model_check(...)` specs
+// Canonical importable formal-verification attributes (`import std.verify`):
+//   - Core verification: `@verify.lean`, `@verify.model_check`, `@verify.checkfree`,
+//     `@verify.opaque`, `@verify.trigger`, `@verify.unique_result`
+//   - Capability & security gates (`D-72`): `@verify.gate`, `@verify.requires_gate`,
+//     `@verify.gate_only_raw`
+//   - Wildcard-free match enforcement lives on core `@deny(wildcard_match)` (no import required).
+// Plus pure-Taut `@comptime.check` metadata validation for `@verify.model_check(...)` specs
 // (Shared-MIR BFS & Tarjan-SCC WF/SF liveness solver remains in `crates/taut-verify/src/modelcheck.rs`).
 
 @builtin_attr("verify.model_check")
 pub attr model_check(...args Any)
 
+// Deprecated alias for `ghost pure fn` (retained strictly for frozen `api/taut0.6.txt` ABI compatibility).
 @builtin_attr("verify.lemma")
 pub attr lemma()
 
 @builtin_attr("verify.checkfree")
 pub attr checkfree()
 
+// Retired (`E0457`, use `@deny(wildcard_match)`); retained strictly for frozen `api/taut0.6.txt` ABI compatibility.
 @builtin_attr("verify.strict_match")
 pub attr strict_match()
 
 @builtin_attr("verify.opaque")
 pub attr opaque()
 
+// Retired (`E0458`, structural induction is automatic); retained strictly for frozen `api/taut0.6.txt` ABI compatibility.
 @builtin_attr("verify.induct")
 pub attr induct()
 
@@ -27,6 +35,7 @@ pub attr trigger(...args Any)
 @builtin_attr("verify.lean")
 pub attr lean(...args Any)
 
+// Retired (`E0456`, use `@verify.lean("proofs/...#thm")`); retained strictly for frozen `api/taut0.6.txt` ABI compatibility.
 @builtin_attr("verify.pin")
 pub attr pin(...args Any)
 

@@ -1371,7 +1371,7 @@ impl CheckerCtx {
                 file_packages: Arc::new(program.file_packages.clone()),
                 file_pkg_roots: Arc::new(program.file_pkg_roots.clone()),
                 source_files: Arc::new(program.source_files.clone()),
-                lean_bridge_program: if taut_prove::lean4::program_has_verify_lean_or_pin(program) {
+                lean_bridge_program: if taut_prove::lean4::program_has_verify_lean(program) {
                     Some(Arc::new(program.clone()))
                 } else {
                     None

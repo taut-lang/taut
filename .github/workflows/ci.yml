@@ -140,6 +140,33 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
+      - name: Install prebuilt taut-lean nightly (Linux x86_64, SHA-256 verified)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_URL="https://github.com/taut-lang/taut-lean/releases/download/nightly"
+          ASSET="taut-lean-nightly-x86_64-unknown-linux-gnu.tar.gz"
+          DL_DIR="$RUNNER_TEMP/taut-lean-dl"
+          BIN_DIR="$RUNNER_TEMP/taut-lean-bin"
+          mkdir -p "$DL_DIR" "$BIN_DIR"
+          curl --retry 3 --retry-delay 2 -fsSL "${BASE_URL}/${ASSET}" -o "${DL_DIR}/${ASSET}"
+          curl --retry 3 --retry-delay 2 -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${DL_DIR}/SHA256SUMS.txt"
+          (
+            cd "$DL_DIR"
+            EXPECTED=$(grep -E "^[0-9a-f]{64} [ *]${ASSET}$" SHA256SUMS.txt || true)
+            if [ -z "$EXPECTED" ]; then
+              echo "ERROR: ${ASSET} missing from SHA256SUMS.txt" >&2
+              exit 1
+            fi
+            printf '%s\n' "$EXPECTED" | sha256sum -c -
+          )
+          tar -xzf "${DL_DIR}/${ASSET}" -C "$DL_DIR"
+          cp "${DL_DIR}/taut-lean-nightly-x86_64-unknown-linux-gnu/bin/taut-lean" "${BIN_DIR}/taut-lean"
+          chmod +x "${BIN_DIR}/taut-lean"
+          "${BIN_DIR}/taut-lean" --help >/dev/null
+          echo "Installed prebuilt taut-lean ($(cat "${DL_DIR}/taut-lean-nightly-x86_64-unknown-linux-gnu/COMMIT_SHA" 2>/dev/null || echo unknown))"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          echo "TAUT_LEAN_BIN=${BIN_DIR}/taut-lean" >> "$GITHUB_ENV"
       - name: Run sharded Cargo workspace tests (parallel nextest, shard ${{ matrix.shard }}/4)
         run: |
           # Exclude the 9 Python formal-eval suite wrappers from test nextest — `formal-eval-fuzz-linux`
@@ -360,6 +387,33 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev
+      - name: Install prebuilt taut-lean nightly (Linux x86_64, SHA-256 verified)
+        shell: bash
+        run: |
+          set -euo pipefail
+          BASE_URL="https://github.com/taut-lang/taut-lean/releases/download/nightly"
+          ASSET="taut-lean-nightly-x86_64-unknown-linux-gnu.tar.gz"
+          DL_DIR="$RUNNER_TEMP/taut-lean-dl"
+          BIN_DIR="$RUNNER_TEMP/taut-lean-bin"
+          mkdir -p "$DL_DIR" "$BIN_DIR"
+          curl --retry 3 --retry-delay 2 -fsSL "${BASE_URL}/${ASSET}" -o "${DL_DIR}/${ASSET}"
+          curl --retry 3 --retry-delay 2 -fsSL "${BASE_URL}/SHA256SUMS.txt" -o "${DL_DIR}/SHA256SUMS.txt"
+          (
+            cd "$DL_DIR"
+            EXPECTED=$(grep -E "^[0-9a-f]{64} [ *]${ASSET}$" SHA256SUMS.txt || true)
+            if [ -z "$EXPECTED" ]; then
+              echo "ERROR: ${ASSET} missing from SHA256SUMS.txt" >&2
+              exit 1
+            fi
+            printf '%s\n' "$EXPECTED" | sha256sum -c -
+          )
+          tar -xzf "${DL_DIR}/${ASSET}" -C "$DL_DIR"
+          cp "${DL_DIR}/taut-lean-nightly-x86_64-unknown-linux-gnu/bin/taut-lean" "${BIN_DIR}/taut-lean"
+          chmod +x "${BIN_DIR}/taut-lean"
+          "${BIN_DIR}/taut-lean" --help >/dev/null
+          echo "Installed prebuilt taut-lean ($(cat "${DL_DIR}/taut-lean-nightly-x86_64-unknown-linux-gnu/COMMIT_SHA" 2>/dev/null || echo unknown))"
+          echo "$BIN_DIR" >> "$GITHUB_PATH"
+          echo "TAUT_LEAN_BIN=${BIN_DIR}/taut-lean" >> "$GITHUB_ENV"
       - name: Run SV-COMP, Soundness Fuzzer, Alethe, Sanitizers, RT-Core/PAL & Lean 4 Audits
         run: |
           python3 scripts/eval_formal_benchmarks.py --check
@@ -369,6 +423,15 @@ jobs:
           python3 scripts/audit_rt_core_bootstrap.py
           python3 scripts/audit_rt_pal.py
           python3 scripts/audit_lean4_soundness.py
+      - name: Run live taut-lean proof verification & dual-oracle SMT soundness gate (M5.3d)
+        shell: bash
+        run: |
+          set -euo pipefail
+          ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean_ci_loop" benchmarks/verification/svcomp/sv05_coupled_loop_safe.taut
+          ./target/release/taut verify-proofs "$RUNNER_TEMP/taut_lean_ci_loop" --solver taut-lean
+          ./target/release/taut check --export-lean4 "$RUNNER_TEMP/taut_lean_ci_dma" examples/embedded/esp32_linear_dma.taut
+          ./target/release/taut verify-proofs "$RUNNER_TEMP/taut_lean_ci_dma" --solver taut-lean
+          TAUT_SMT_ENGINE=both TAUT_NO_CACHE=1 TAUT_SMT_STATS=1 ./target/release/taut check std/math std/encoding/json
 
   stdlib-and-bootstrap-linux:
     name: Stdlib, Benchmarks & Stage-3 Bootstrap (ubuntu-latest)

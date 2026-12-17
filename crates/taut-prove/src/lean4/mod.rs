@@ -1956,12 +1956,11 @@ pub use bridge::{
     LEAN4_BRIDGE_CERT_FORMAT, Lean4BridgeCert, Lean4BridgeOutcome, Lean4BridgeSpecOutput,
     Lean4FnObligationInfo, VerifyLeanSpec, compute_lean_vc_key, contains_unsound_bridge_token,
     default_taut_lean_spec_path, export_verify_lean_bridge_spec, find_workspace_root_for_file,
-    has_lean_verify_pin_attr, has_verify_lean_attr, is_verify_lean_attr_name,
-    is_verify_pin_attr_name, lean_version_tag, module_ident_for_program_file,
-    parse_and_validate_print_axioms, parse_verify_lean_attr, parse_verify_pin_lean_spec,
-    program_has_verify_lean, program_has_verify_lean_or_pin, resolve_lean_proof_path,
-    scaffold_external_proof_file, scaffold_external_proof_file_with_import,
-    strip_lean_comments_and_strings, sync_workspace_taut_spec_lean, verify_fn_with_lean4_bridge,
+    has_verify_lean_attr, is_verify_lean_attr_name, is_verify_pin_attr_name, lean_version_tag,
+    module_ident_for_program_file, parse_and_validate_print_axioms, parse_verify_lean_attr,
+    program_has_verify_lean, resolve_lean_proof_path, scaffold_external_proof_file,
+    scaffold_external_proof_file_with_import, strip_lean_comments_and_strings,
+    sync_workspace_taut_spec_lean, verify_fn_with_lean4_bridge,
     verify_fn_with_lean4_bridge_with_engine, write_file_if_changed,
 };
 pub use receipt::{

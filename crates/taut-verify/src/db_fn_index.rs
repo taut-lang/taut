@@ -75,7 +75,7 @@ pub(crate) struct FnEnvIndex {
     /// Layer-3 body-unfolding digests ONLY for unfoldable pure / generic / comptime / GPU items.
     body_dep_by_sym: BTreeMap<String, Vec<(u32, PureDepEntry)>>,
     /// Layer-3 body digests for `@verify.opaque` or loop-containing pure items (consulted ONLY
-    /// when the caller references `reveal` or carries `@verify.lean` / Lean `@verify.pin`).
+    /// when the caller references `reveal` or carries `@verify.lean`).
     opaque_or_loop_pure_by_sym: BTreeMap<String, Vec<(u32, PureDepEntry)>>,
     /// Program-independent per-`std/<pkg>` signature digests so `std/` items hit the persistent
     /// disk verification cache across EVERY distinct user program!
@@ -117,9 +117,7 @@ pub(crate) fn compute_fn_env_index(
 }
 
 fn item_uses_lean_attr(item: &Item) -> bool {
-    let fn_has = |f: &FnDecl| {
-        taut_prove::lean4::has_verify_lean_attr(f) || taut_prove::lean4::has_lean_verify_pin_attr(f)
-    };
+    let fn_has = |f: &FnDecl| taut_prove::lean4::has_verify_lean_attr(f);
     match item {
         Item::Fn(f) => fn_has(f),
         Item::Impl(imp) => imp.methods.iter().any(fn_has),

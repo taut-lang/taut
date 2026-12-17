@@ -135,7 +135,7 @@ pub pure fn op_qualified_label(op ir.KirOp) Text {
     }
 }
 
-@verify.strict_match
+@deny(wildcard_match)
 pub pure fn op_latency(op ir.KirOp) Int
     ensures result >= 1 && result <= 8
 {

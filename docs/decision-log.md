@@ -496,3 +496,18 @@ With Pure-Taut `kova` achieving native-speed AOT/JIT parity, `packages/taut-rt/`
    - `examples/bootstrap/stage3/verify_fixed_point.sh`: bit-exact `.ll` (`628f79e0...`) and `.o` (`d00bb63d...`) Stage-3 == Stage-4 fixed point PASS.
    - `scripts/bench_formal_phase3.py --quick`: `fib` warm `6.93ms` / edit `9.23ms`; `keel` RV64 `kernel/boot.taut` warm `1,792ms` (`285/285` hits) / 1-line edit `2,663ms` (`214` hit / `71` miss), `1,462` traps eliminated / `6` residual (`0.8 / KLOC`); inline `@verify.lean` warm `1,752ms`.
 
+---
+
+## 2026-12-17 · `@verify.*` Consolidation Step C (`E0456`–`E0458`) & M5.3d Live Prebuilt `taut-lean` CI Dual-Oracle Gate
+
+### Context & Rationale
+1. **Hard-Retiring Legacy `@verify.*` Aliases Without Breaking `api/taut0.6.txt` or `D-78` Frozen Grammar**:
+   - Step A (`400ae0c8`) brought `@verify.lean("proofs/...#thm")` to full parity with `@verify.pin` and introduced core `@deny(wildcard_match)` (on functions and `impl` blocks) replacing `@verify.strict_match`, while automatic well-founded recursion induction already removed any need for `@verify.induct`.
+   - **Decision**: Hard-retire `@verify.pin` (`E0456`), `@verify.strict_match` (`E0457`), and `@verify.induct` (`E0458`) fail-closed in `taut-verify::validate_attr_list` (plus `pins.rs::try_parse_pin_binding_attr` for standalone `taut verify-proofs --pins --scan`), delete legacy dual dispatch paths from `taut-prove`, `taut-verify`, `taut-cli`, and `packages/taut-compiler/lsp/analysis.taut`, and bump `VERIFY_CACHE_VERSION = v85` / `FN_VERIFY_CACHE_VERSION = v76`.
+   - **ABI Compatibility Trade-Off**: Retaining `pub attr pin`, `pub attr strict_match`, `pub attr induct`, and deprecated `pub attr lemma` (`ghost pure fn` alias) in `std/verify/verify.taut` (already filtered from website reference docs by `RETIRED_DOMAIN_ATTRS` in `scripts/sync_site.py`) keeps `taut api check --require-next` 100% green against frozen `api/taut0.6.txt` (`2,176/2,176` symbols) while ensuring aliased/direct imports (`import std.verify as v; @v.pin(...)`, `import std.verify.{strict_match}`) canonicalize and emit the exact actionable `E0456`–`E0458` diagnostic rather than an opaque `E0216` unknown-attribute error.
+   - **Remaining Deprecated / D-72 Surface**: `@verify.lemma` remains documented as a deprecated `api/taut0.6.txt` compatibility alias for `ghost pure fn`; `@verify.gate`, `@verify.requires_gate`, and `@verify.gate_only_raw` remain active `D-72` capability/security-gate attributes.
+2. **M5.3d — Live 1-Second Prebuilt `taut-lean` Nightly & Dual-Oracle Gate in `.github/workflows/ci.yml`**:
+   - Without `taut-lean` installed on Linux CI runners, `taut_lean_engine_e2e` and `taut_lean_smt_fastpath_e2e` skipped their live real-binary subtests.
+   - **Decision**: Download and SHA-256-verify `taut-lean-nightly-x86_64-unknown-linux-gnu.tar.gz` (~1s, fail-closed on checksum mismatch) in both `rust-tests-linux` (all 4 shards) and `formal-eval-audits-linux`, exporting `GITHUB_PATH` and `TAUT_LEAN_BIN`. Also updated pre-M5.1 Lean 4 unit-test helpers (`tests_phase3a2.rs`, `refactoring_invariance.rs`, `phase3a3_inout_and_old.rs`) to honor `TAUT_LEAN4_BIN` and ignore `taut-lean` paths in `TAUT_LEAN_BIN` (matching `worker.rs::official_lean_env_override()`), and wired live `--export-lean4` + `--solver taut-lean` and `TAUT_SMT_ENGINE=both` dual-oracle checks on `std/math` and `std/encoding/json` into `formal-eval-audits-linux`.
+
+

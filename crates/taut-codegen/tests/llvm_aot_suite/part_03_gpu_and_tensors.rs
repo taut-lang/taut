@@ -849,7 +849,7 @@ impl StateMachine for Door {
     type Event = DoorEvent
     type Rejection = DoorError
 
-    @verify.strict_match
+    @deny(wildcard_match)
     pure fn step(self, event DoorEvent) Result[Door, DoorError] {
         match (self, event) {
             (Closed, Push) => Ok(Open)
@@ -990,12 +990,11 @@ pure fn handle(c Cmd) Int {
         rep_guard.diagnostics
     );
 
-    // 5. Negative control: `@verify.strict_match` rejects catch-all `_` -> E0302!
+    // 5. Negative control: `@deny(wildcard_match)` rejects catch-all `_` -> E0302!
     let bad_strict = parse(
         r#"
-import std.verify
 enum Door { Closed, Open }
-@verify.strict_match
+@deny(wildcard_match)
 pure fn f(d Door) Int {
     match d {
         Closed => 1
@@ -1008,7 +1007,7 @@ pure fn f(d Door) Int {
     let rep_strict = taut_verify::check_program(&bad_strict);
     assert!(
         !rep_strict.ok && rep_strict.diagnostics.iter().any(|d| d.code == "E0302"),
-        "@verify.strict_match must reject catch-all wildcard with E0302: {:?}",
+        "@deny(wildcard_match) must reject catch-all wildcard with E0302: {:?}",
         rep_strict.diagnostics
     );
 

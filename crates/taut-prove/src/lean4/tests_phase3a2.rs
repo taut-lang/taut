@@ -3,7 +3,7 @@ use crate::diag::{LeanReceiptState, TheoremAxiomAudit};
 use std::path::PathBuf;
 
 fn locate_live_lean_bin() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("TAUT_LEAN_BIN") {
+    if let Some(p) = worker::official_lean_env_override() {
         let pb = PathBuf::from(p);
         if pb.is_file() {
             return Some(pb);

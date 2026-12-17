@@ -98,7 +98,7 @@ pub struct FunctionalSpecSummary {
     /// Honest breakdown (Phase 3.0): functions checked for runtime safety only (0 `ensures`, 0 `requires`).
     #[serde(default)]
     pub safety_only: usize,
-    /// Orthogonal count of functions anchored to Lean 4 domain theorem(s) via `@verify.pin` / `@verify.lean`.
+    /// Orthogonal count of functions anchored to Lean 4 domain theorem(s) via `@verify.lean`.
     #[serde(default)]
     pub domain_theorem_pinned: usize,
 }
@@ -638,10 +638,6 @@ pub fn build_formal_coverage_report(
             .attrs
             .iter()
             .any(|a| taut_prove::lean4::is_verify_lean_attr_name(&a.name));
-        let has_pin_attr = f
-            .attrs
-            .iter()
-            .any(|a| taut_prove::lean4::is_verify_pin_attr_name(&a.name));
 
         if f.is_unsafe {
             tb_summary.unsafe_fns += 1;
@@ -831,7 +827,7 @@ pub fn build_formal_coverage_report(
         });
         let has_precondition_only = !has_postcondition_spec
             && (!f.requires.is_empty() || !f.decreases.is_empty() || has_param_refinement);
-        let has_domain_theorem_pin = has_lean_attr || has_pin_attr;
+        let has_domain_theorem_pin = has_lean_attr;
         let has_explicit_spec =
             has_postcondition_spec || has_precondition_only || f.is_ghost || has_domain_theorem_pin;
         if has_explicit_spec {
@@ -1114,7 +1110,7 @@ impl FormalCoverageReport {
         out.push_str("\n### 2. Functional Spec Coverage\n\n");
         out.push_str("| Classification | Functions |\n|---|---:|\n");
         out.push_str(&format!(
-            "| `postcondition_proved` (`functional_spec_proved`) | {} |\n| `precondition_only` | {} |\n| `safety_only` (`safety_only_proved`) | {} |\n| `domain_theorem_pinned` (orthogonal `@verify.pin`/`@verify.lean`) | {} |\n| `unverified` | {} |\n| **Total non-test functions** | **{}** |\n",
+            "| `postcondition_proved` (`functional_spec_proved`) | {} |\n| `precondition_only` | {} |\n| `safety_only` (`safety_only_proved`) | {} |\n| `domain_theorem_pinned` (orthogonal `@verify.lean`) | {} |\n| `unverified` | {} |\n| **Total non-test functions** | **{}** |\n",
             fs.postcondition_proved,
             fs.precondition_only,
             fs.safety_only,

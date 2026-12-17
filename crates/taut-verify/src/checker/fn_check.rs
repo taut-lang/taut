@@ -78,19 +78,6 @@ impl CheckerCtx {
         if let Some(rt) = &f.ret_ty {
             self.check_type_bounds(rt, f.span);
         }
-        for pin_attr in f.attrs.iter().filter(|a| a.name == "verify.pin") {
-            if let Err(msg) = crate::pins::parse_verify_pin_attr(pin_attr) {
-                self.acc.diagnostics.push(Diagnostic {
-                    code: "E0806".into(),
-                    message: msg,
-                    span: pin_attr.span,
-                    notes: vec![
-                        "example: `@verify.pin(\"proofs/lean4/Foo.lean#theorem_name\")`".into(),
-                    ],
-                    counterexample: BTreeMap::new(), counterexample_kind: None,
-                });
-            }
-        }
         if let Some(mt_attr) = f
             .attrs
             .iter()
@@ -1143,10 +1130,6 @@ impl CheckerCtx {
                     ret_expr.span,
                 );
             }
-            let has_induct_attr = f.attrs.iter().any(|a| {
-                let n = a.name.as_str();
-                n == "verify.induct" || n == "induct" || n.ends_with(".induct")
-            });
             if !handled_by_lean && !vacuous_preconditions {
                 let diag_before_ensures = self.acc.diagnostics.len();
                 for ens in &f_canon.ensures {
@@ -1155,7 +1138,6 @@ impl CheckerCtx {
                         ens,
                         Some(ret_expr),
                         &alpha_body,
-                        has_induct_attr,
                         &env,
                         &smt_int_vars,
                         &smt_premises,
@@ -1172,7 +1154,6 @@ impl CheckerCtx {
                     attr_span,
                     ref proof_path,
                     ref theorem,
-                    is_pin,
                     ref receipt_reason,
                 } = lean_action
                 {
@@ -1183,16 +1164,11 @@ impl CheckerCtx {
                         attr_span,
                         proof_path,
                         theorem.as_deref(),
-                        is_pin,
                         receipt_reason,
                     );
                 }
             }
         } else if !block_always_diverges(&alpha_body) && !handled_by_lean && !vacuous_preconditions {
-            let has_induct_attr = f.attrs.iter().any(|a| {
-                let n = a.name.as_str();
-                n == "verify.induct" || n == "induct" || n.ends_with(".induct")
-            });
             let diag_before_ensures = self.acc.diagnostics.len();
             for ens in &f_canon.ensures {
                 self.check_ensures_with_auto_induction(
@@ -1200,7 +1176,6 @@ impl CheckerCtx {
                     ens,
                     None,
                     &alpha_body,
-                    has_induct_attr,
                     &env,
                     &smt_int_vars,
                     &smt_premises,
@@ -1217,7 +1192,6 @@ impl CheckerCtx {
                 attr_span,
                 ref proof_path,
                 ref theorem,
-                is_pin,
                 ref receipt_reason,
             } = lean_action
             {
@@ -1228,7 +1202,6 @@ impl CheckerCtx {
                     attr_span,
                     proof_path,
                     theorem.as_deref(),
-                    is_pin,
                     receipt_reason,
                 );
             }
@@ -1237,7 +1210,6 @@ impl CheckerCtx {
                 attr_span,
                 ref proof_path,
                 ref theorem,
-                is_pin,
                 ref receipt_reason,
             } = lean_action
             {
@@ -1249,7 +1221,6 @@ impl CheckerCtx {
                     attr_span,
                     proof_path,
                     theorem.as_deref(),
-                    is_pin,
                     receipt_reason,
                 );
             }

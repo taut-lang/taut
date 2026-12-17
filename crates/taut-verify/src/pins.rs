@@ -1,4 +1,4 @@
-//! Native compiler `@verify.pin` & Marmot-style source token-hash pin auditor + Lean 4 `#print axioms` gate.
+//! Native compiler `@verify.lean("...#thm")` & Marmot-style source token-hash pin auditor + Lean 4 `#print axioms` gate.
 //!
 //! Replaces per-repo duplicated `tools/check_pins` / `tools/verify_lean4` scripts with a single
 //! canonical compiler-native engine (`taut verify-proofs --pins <verify/pins.txt>`) backed by
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use taut_syntax::ast::{Attr, Block, Expr, ExprKind, FnDecl, Item, Program, Stmt, TypeExpr};
 use taut_syntax::lexer::{lex, TokenKind};
 
-/// Parsed `@verify.pin(...)` attribute specification.
+/// Parsed `@verify.lean("...#thm")` source-pin attribute specification.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PinAttrSpec {
     pub proof_ref: String,
@@ -24,21 +24,23 @@ fn is_verify_lean_attr_name(name: &str) -> bool {
     name == "verify.lean" || name == "lean" || name.ends_with(".verify.lean")
 }
 
-/// Returns `true` if `name` is the legacy `@verify.pin` attribute (qualified or imported).
+/// Returns `true` if `name` is the retired legacy `@verify.pin` attribute (qualified or imported).
 fn is_verify_pin_attr_name(name: &str) -> bool {
     name == "verify.pin" || name.ends_with(".verify.pin")
 }
 
 /// Attempts to parse an attribute as a source-pin binding:
-/// - Legacy `@verify.pin("...")` / `@verify.pin(proof = "...", theorem = "...")`: always parsed via
-///   `parse_verify_pin_attr`.
+/// - Retired `@verify.pin(...)`: fails closed with `E0456` directing users to `@verify.lean(...)`.
 /// - Canonical `@verify.lean("path/to/File.lean#thm")`: recognized as a pin binding ONLY for the
 ///   positional `.lean#thm` string-target form so inline tactics (`@verify.lean(by = "omega")`)
 ///   and named local-bridge bindings (`@verify.lean(proof = "...", theorem = "...")`) are never
 ///   mistaken for source pins.
 pub fn try_parse_pin_binding_attr(attr: &Attr) -> Result<Option<PinAttrSpec>, String> {
     if is_verify_pin_attr_name(&attr.name) {
-        return parse_verify_pin_attr(attr).map(Some);
+        return Err(
+            "`@verify.pin` has been retired (`E0456`): use `@verify.lean(\"proofs/lean4/File.lean#theorem_name\")` instead"
+                .into(),
+        );
     }
     if is_verify_lean_attr_name(&attr.name) {
         if attr.args.len() == 1
@@ -726,9 +728,6 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
                 }
                 let pin_ref = f.attrs.iter().find_map(|a| match try_parse_pin_binding_attr(a) {
                     Ok(Some(spec)) => Some((spec.proof_ref, a.name.clone(), a.span)),
-                    Err(_) if is_verify_pin_attr_name(&a.name) => {
-                        Some(("pinned".into(), a.name.clone(), a.span))
-                    }
                     _ => None,
                 });
                 known_fns.insert(f.name.clone());
@@ -757,9 +756,6 @@ pub fn find_unwired_verify_pins(program: &Program, strict_wired: bool) -> Vec<Un
                     let key = format!("{}::{}", tname, m.name);
                     let pin_ref = m.attrs.iter().find_map(|a| match try_parse_pin_binding_attr(a) {
                         Ok(Some(spec)) => Some((spec.proof_ref, a.name.clone(), a.span)),
-                        Err(_) if is_verify_pin_attr_name(&a.name) => {
-                            Some(("pinned".into(), a.name.clone(), a.span))
-                        }
                         _ => None,
                     });
                     known_fns.insert(key.clone());
@@ -1102,7 +1098,7 @@ pub fn run_pins_audit(opts: &PinsAuditOptions) -> Result<PinsAuditReport, String
                 } else if expected_hash.is_empty() {
                     missing += 1;
                     errors.push(format!(
-                        "PIN MISSING (FAIL-CLOSED): `{}` annotated with `@verify.lean`/`@verify.pin` is absent from `{}`",
+                        "PIN MISSING (FAIL-CLOSED): `{}` annotated with `@verify.lean` is absent from `{}`",
                         key,
                         opts.pins_file.display()
                     ));
@@ -1447,9 +1443,9 @@ mod tests {
 
     #[test]
     fn d67_wired_verify_pin_passes_and_dead_unwired_pin_fails_closed() {
-        // 1. Positive: `@verify.pin` called transitively from `main` passes!
+        // 1. Positive: `@verify.lean("...#thm")` called transitively from `main` passes!
         let wired_src = r#"
-@verify.pin("proofs/Spec.lean#add_ok")
+@verify.lean("proofs/Spec.lean#add_ok")
 pub pure fn core_add(x Int) Int { x + 1 }
 
 fn helper(x Int) Int { core_add(x) }
@@ -1458,11 +1454,11 @@ pub fn main() Int { helper(41) }
 "#;
         let wired_prog = taut_syntax::parse(wired_src).unwrap();
         let uw_ok = find_unwired_verify_pins(&wired_prog, false);
-        assert!(uw_ok.is_empty(), "wired @verify.pin must pass, got {:?}", uw_ok);
+        assert!(uw_ok.is_empty(), "wired @verify.lean must pass, got {:?}", uw_ok);
 
-        // 2. Negative: dead `@verify.pin` in binary (`main` never calls it, even if `@test` or `ghost` calls it!)
+        // 2. Negative: dead `@verify.lean("...#thm")` in binary (`main` never calls it, even if `@test` or `ghost` calls it!)
         let dead_src = r#"
-@verify.pin("proofs/Spec.lean#dead_thm")
+@verify.lean("proofs/Spec.lean#dead_thm")
 pub pure fn dead_spec(x Int) Int { x + 1 }
 
 @test
@@ -1479,16 +1475,16 @@ pub fn main() Int {
 "#;
         let dead_prog = taut_syntax::parse(dead_src).unwrap();
         let uw_bad = find_unwired_verify_pins(&dead_prog, false);
-        assert_eq!(uw_bad.len(), 1, "dead @verify.pin must be caught fail-closed: {:?}", uw_bad);
+        assert_eq!(uw_bad.len(), 1, "dead @verify.lean must be caught fail-closed: {:?}", uw_bad);
         assert_eq!(uw_bad[0].fn_name, "dead_spec");
 
         // 3. Library mode vs `--strict-wired`: `pub fn` passes in library mode, fails under `strict_wired`,
-        //    while private dead `@verify.pin` ALWAYS fails closed!
+        //    while private dead `@verify.lean` ALWAYS fails closed!
         let lib_src = r#"
-@verify.pin("proofs/Spec.lean#pub_api")
+@verify.lean("proofs/Spec.lean#pub_api")
 pub pure fn api_fn(x Int) Int { x + 1 }
 
-@verify.pin("proofs/Spec.lean#priv_dead")
+@verify.lean("proofs/Spec.lean#priv_dead")
 pure fn priv_dead(x Int) Int { x + 2 }
 "#;
         let lib_prog = taut_syntax::parse(lib_src).unwrap();
@@ -1509,14 +1505,14 @@ pub fn main() Int {
 }
 "#;
         let root_sub_src = r#"
-@verify.pin("proofs/Root.lean#used_ok")
+@verify.lean("proofs/Root.lean#used_ok")
 pub pure fn root_used(x Int) Int { x + 1 }
 
-@verify.pin("proofs/Root.lean#dead_local")
+@verify.lean("proofs/Root.lean#dead_local")
 pub pure fn root_dead_pin(x Int) Int { x + 2 }
 "#;
         let ext_lib_src = r#"
-@verify.pin("proofs/ExtLib.lean#ext_unused")
+@verify.lean("proofs/ExtLib.lean#ext_unused")
 pub pure fn ext_unused_pin(x Int) Int { x + 3 }
 "#;
         let p_main = taut_syntax::parse_with_file_id(root_main_src, 1).unwrap();
@@ -1689,6 +1685,21 @@ pub fn main() Int { core_add(41) }
                 && uw_rep.errors.iter().any(|e| e.contains("PIN UNWIRED")),
             "unwired @verify.lean pin must fail closed in run_pins_audit: {:?}",
             uw_rep
+        );
+
+        // 6. Step C negative control: retired `@verify.pin(...)` MUST fail closed in `discover_annotated_pins`
+        //    with `E0456` directing users to `@verify.lean("proofs/lean4/File.lean#theorem_name")`.
+        let retired_src = r#"
+@verify.pin("proofs/lean4/Foo.lean#add_ok")
+pub pure fn retired_pin(x Int) Int { x + 1 }
+"#;
+        std::fs::write(&src_path, retired_src).unwrap();
+        let retired_err = discover_annotated_pins(&dir, &[PathBuf::from("spec.taut")])
+            .expect_err("retired @verify.pin must fail closed in discover_annotated_pins");
+        assert!(
+            retired_err.contains("E0456") && retired_err.contains("@verify.lean"),
+            "expected E0456 and @verify.lean hint, got: {}",
+            retired_err
         );
 
         let _ = std::fs::remove_dir_all(&dir);

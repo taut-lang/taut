@@ -791,6 +791,57 @@ impl CheckerCtx {
     ) {
         let empty_vars = BTreeMap::new();
         for attr in attrs {
+            // Step C (@verify.* consolidation): fail closed on retired legacy `@verify.*` aliases
+            // with actionable migration errors (`E0456`–`E0458`), catching direct, qualified, and
+            // imported aliases regardless of whether `import std.verify` is present.
+            if attr.name == "verify.pin" || attr.name.ends_with(".verify.pin") {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0456".into(),
+                    message: format!(
+                        "`@{}` has been retired (`E0456`): use `@verify.lean(\"proofs/lean4/File.lean#theorem_name\")` instead",
+                        attr.display_name()
+                    ),
+                    span: attr.span,
+                    notes: vec![
+                        "replace `@verify.pin(...)` with `@verify.lean(\"proofs/...#thm\")` — `@verify.lean` unifies canonical token-hash source pinning, D-67 reachability, and Lean 4 kernel receipt discharge".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                    counterexample_kind: None,
+                });
+                continue;
+            }
+            if attr.name == "verify.strict_match" || attr.name.ends_with(".verify.strict_match") {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0457".into(),
+                    message: format!(
+                        "`@{}` has been retired (`E0457`): use `@deny(wildcard_match)` instead",
+                        attr.display_name()
+                    ),
+                    span: attr.span,
+                    notes: vec![
+                        "replace `@verify.strict_match` with core attribute `@deny(wildcard_match)` (no `import std.verify` required; also supported on `impl` blocks)".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                    counterexample_kind: None,
+                });
+                continue;
+            }
+            if attr.name == "verify.induct" || attr.name.ends_with(".verify.induct") {
+                self.acc.diagnostics.push(Diagnostic {
+                    code: "E0458".into(),
+                    message: format!(
+                        "`@{}` has been retired (`E0458`): structural well-founded recursion induction is automatic (no attribute needed)",
+                        attr.display_name()
+                    ),
+                    span: attr.span,
+                    notes: vec![
+                        "remove `@verify.induct`; the verifier automatically applies base+step induction on structurally well-founded recursive pure functions".into(),
+                    ],
+                    counterexample: BTreeMap::new(),
+                    counterexample_kind: None,
+                });
+                continue;
+            }
             if attr.source_name.is_some() {
                 if let Some(decl) = attr_decls.get(&attr.name) {
                     let is_variadic = decl.params.iter().any(|p| p.is_variadic);
