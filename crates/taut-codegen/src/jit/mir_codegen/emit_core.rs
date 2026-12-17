@@ -57,7 +57,6 @@ pub(super) fn compile_fn_impl(
         env.enum_names,
         env.enum_tags,
         env.unit_enum_data_ids,
-        env.layout_engine,
         env.fn_metas,
         env.extern_fns,
     );

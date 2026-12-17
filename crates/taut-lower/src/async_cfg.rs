@@ -6,6 +6,8 @@
 //! maintaining exact Perceus RC frame masks for zero-leak suspension & resumption.
 
 use std::collections::{BTreeMap, BTreeSet};
+use taut_syntax::ast_subst::{rename_idents_in_block, rename_idents_in_expr};
+use taut_syntax::ast_visit::{AstVisitor, walk_expr, walk_stmt};
 use taut_syntax::*;
 
 use crate::{generic_ty, is_rc_type_expr, named_ty, resolve_alias_ty};
@@ -47,106 +49,59 @@ pub enum AsyncCfgTerm {
     Return(Option<Expr>),
 }
 
+struct AwaitFinder(bool);
+impl<'ast> AstVisitor<'ast> for AwaitFinder {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.0 {
+            return;
+        }
+        walk_stmt(self, stmt);
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.0 {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Await(_) => self.0 = true,
+            ExprKind::Lambda { .. }
+            | ExprKind::Quantifier { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. } => {}
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
 pub fn block_contains_await(blk: &Block) -> bool {
-    blk.stmts.iter().any(stmt_contains_await)
-        || blk.tail.as_deref().is_some_and(expr_contains_await)
+    let mut f = AwaitFinder(false);
+    f.visit_block(blk);
+    f.0
 }
 
 pub fn stmt_contains_await(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assert { cond: value, .. } => expr_contains_await(value),
-        Stmt::Assign { target, value, .. } => {
-            expr_contains_await(target) || expr_contains_await(value)
-        }
-        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_contains_await),
-        Stmt::While { cond, body, .. } => {
-            expr_contains_await(cond) || block_contains_await(body)
-        }
-        Stmt::For { iter, body, .. } => {
-            expr_contains_await(iter) || block_contains_await(body)
-        }
-        Stmt::Phase { body, .. }
-        | Stmt::Defer { body, .. }
-        | Stmt::Ghost { body, .. } => {
-            block_contains_await(body)
-        }
-        Stmt::Break { .. } | Stmt::Continue { .. } => false,
-    }
+    let mut f = AwaitFinder(false);
+    f.visit_stmt(stmt);
+    f.0
 }
 
 pub fn expr_contains_await(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Await(_) => true,
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            expr_contains_await(left) || expr_contains_await(right)
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Old(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::MatchPred { scrutinee: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => expr_contains_await(e),
-        ExprKind::Index { target, index } => {
-            expr_contains_await(target) || expr_contains_await(index)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_contains_await(callee) || args.iter().any(|a| expr_contains_await(&a.value))
-        }
-        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_contains_await(v)),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_contains_await(base) || fields.iter().any(|(_, v)| expr_contains_await(v))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_contains_await),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_contains_await(cond)
-                || block_contains_await(then_block)
-                || else_branch.as_deref().is_some_and(expr_contains_await)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_contains_await(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_contains_await)
-                        || expr_contains_await(&a.body)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            block_contains_await(b)
-        }
-        ExprKind::Lambda { .. }
-        | ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::CStr(_)
-        | ExprKind::ByteStr(_)
-        | ExprKind::Ident(_)
-        | ExprKind::UnitValue { .. }
-        | ExprKind::Quantifier { .. }
-        | ExprKind::QuoteExpr(_)
-        | ExprKind::QuoteItems(_)
-        | ExprKind::QuoteMatchArms(_)
-        | ExprKind::ComptimeIf { .. }
-        | ExprKind::ComptimeFor { .. }
-        | ExprKind::MacroCall { .. } => false,
-    }
+    let mut f = AwaitFinder(false);
+    f.visit_expr(expr);
+    f.0
 }
 
 struct AsyncCfgBuilder<'a> {
     alias_bases: &'a BTreeMap<String, TypeExpr>,
+    record_names: &'a BTreeSet<String>,
+    enum_names: &'a BTreeSet<String>,
     enum_tags: &'a BTreeMap<String, i64>,
     fn_ret_tys: &'a BTreeMap<String, Option<TypeExpr>>,
+    layout_engine: Option<&'a taut_syntax::layout::LayoutEngine>,
+    hir: Option<&'a VerifiedHir>,
     frame_slots: BTreeMap<String, i64>,
     var_types: BTreeMap<String, TypeExpr>,
     next_slot: i64,
@@ -212,59 +167,159 @@ impl<'a> AsyncCfgBuilder<'a> {
         }
     }
 
+    fn resolve_alias_deep(&self, ty: &TypeExpr) -> TypeExpr {
+        if self.layout_engine.is_some_and(|le| le.niche_option_spec(ty).is_some()) {
+            return ty.clone();
+        }
+        match resolve_alias_ty(ty, self.alias_bases) {
+            TypeExpr::Named { name, version, args, span } => TypeExpr::Named {
+                name,
+                version,
+                args: args.iter().map(|a| self.resolve_alias_deep(a)).collect(),
+                span,
+            },
+            TypeExpr::Dyn { interface, args, span } => TypeExpr::Dyn {
+                interface,
+                args: args.iter().map(|a| self.resolve_alias_deep(a)).collect(),
+                span,
+            },
+            TypeExpr::Tuple(es, span) => {
+                TypeExpr::Tuple(es.iter().map(|e| self.resolve_alias_deep(e)).collect(), span)
+            }
+            TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn {
+                params: params.iter().map(|p| self.resolve_alias_deep(p)).collect(),
+                ret: ret.as_ref().map(|r| Box::new(self.resolve_alias_deep(r))),
+                effects,
+                contract,
+                span,
+            },
+            TypeExpr::Array { elem, len, span } => TypeExpr::Array {
+                elem: Box::new(self.resolve_alias_deep(&elem)),
+                len,
+                span,
+            },
+        }
+    }
+
+    fn ty_is_async_usable(&self, ty: &TypeExpr) -> bool {
+        if self.layout_engine.is_some_and(|le| le.niche_option_spec(ty).is_some()) {
+            return true;
+        }
+        match ty {
+            TypeExpr::Named { name, args, .. } => {
+                if matches!(name.as_str(), "Any" | "Self" | "Unit" | "Never") {
+                    return false;
+                }
+                let known = self.record_names.contains(name)
+                    || self.enum_names.contains(name)
+                    || ScalarKind::from_name(name).is_some()
+                    || SimdKind::from_name(name).is_some()
+                    || matches!(
+                        name.as_str(),
+                        "Bool"
+                            | "Text"
+                            | "Bytes"
+                            | "BytesSlice"
+                            | "Option"
+                            | "Result"
+                            | "List"
+                            | "Range"
+                            | "Array"
+                            | "Ptr"
+                            | "MutPtr"
+                            | "CStr"
+                            | "CVoid"
+                            | "AtomicInt"
+                            | "Mutex"
+                            | "Channel"
+                            | "Weak"
+                            | "Future"
+                            | "Cell"
+                            | "Span"
+                            | "MutSpan"
+                    );
+                known && args.iter().all(|a| self.ty_is_async_usable(a))
+            }
+            TypeExpr::Dyn { args, .. } => args.iter().all(|a| self.ty_is_async_usable(a)),
+            TypeExpr::Tuple(es, _) => es.iter().all(|e| self.ty_is_async_usable(e)),
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter().all(|p| self.ty_is_async_usable(p))
+                    && ret.as_ref().is_none_or(|r| self.ty_is_async_usable(r))
+            }
+            TypeExpr::Array { elem, .. } => self.ty_is_async_usable(elem),
+        }
+    }
+
+    fn hir_expr_ty(&self, expr: &Expr) -> Option<TypeExpr> {
+        if !expr.id.is_valid() {
+            return None;
+        }
+        let raw = self.hir?.expr_type(expr.id)?;
+        let resolved = self.resolve_alias_deep(raw);
+        self.ty_is_async_usable(&resolved).then_some(resolved)
+    }
+
+    fn infer_ty_preferring(&self, orig: &Expr, lowered: &Expr) -> TypeExpr {
+        self.hir_expr_ty(orig).unwrap_or_else(|| self.infer_ty(lowered))
+    }
+
     fn infer_ty(&self, expr: &Expr) -> TypeExpr {
+        if let ExprKind::Ident(s) = &expr.kind
+            && let Some(t) = self.var_types.get(s)
+            && t.display_name() != "Any"
+        {
+            return t.clone();
+        }
+        if let Some(ty) = self.hir_expr_ty(expr) {
+            return ty;
+        }
+        // Compact fallback for synthetic `NodeId::DUMMY` slots and unverified tests.
         match &expr.kind {
             ExprKind::Int(_) => named_ty("Int"),
             ExprKind::Float(_) => named_ty("Float"),
             ExprKind::Bool(_) => named_ty("Bool"),
             ExprKind::Str(_) => named_ty("Text"),
-            ExprKind::Ident(s) => self
-                .var_types
-                .get(s)
-                .cloned()
-                .unwrap_or_else(|| named_ty("Any")),
-            ExprKind::Await(inner) => self.infer_ty(inner),
+            ExprKind::Ident(s) => self.var_types.get(s).cloned().unwrap_or_else(|| named_ty("Any")),
+            ExprKind::Await(inner) | ExprKind::Unary { expr: inner, .. } if !matches!(expr.kind, ExprKind::Unary { op: UnOp::Not, .. }) => {
+                self.infer_ty(inner)
+            }
+            ExprKind::Unary { op: UnOp::Not, .. } => named_ty("Bool"),
             ExprKind::Cast { ty, .. } => ty.clone(),
             ExprKind::RecordLit { name, .. } => named_ty(name),
-            ExprKind::List(es) => {
-                let et = es
-                    .first()
-                    .map(|e| self.infer_ty(e))
-                    .unwrap_or_else(|| named_ty("Any"));
-                generic_ty("List", vec![et])
-            }
+            ExprKind::List(es) => generic_ty(
+                "List",
+                vec![es.first().map(|e| self.infer_ty(e)).unwrap_or_else(|| named_ty("Any"))],
+            ),
             ExprKind::Tuple(es) => {
                 TypeExpr::Tuple(es.iter().map(|e| self.infer_ty(e)).collect(), expr.span)
             }
             ExprKind::Call { callee, args } => {
                 if let ExprKind::Ident(fname) = &callee.kind {
-                    if fname == "__call_closure" && !args.is_empty() {
-                        let cty = resolve_alias_ty(&self.infer_ty(&args[0].value), self.alias_bases);
-                        if let TypeExpr::Fn { ret: Some(rt), .. } = cty {
-                            return (*rt).clone();
+                    match (fname.as_str(), args.len()) {
+                        ("__call_closure", n) if n >= 1 => {
+                            if let TypeExpr::Fn { ret: Some(rt), .. } =
+                                resolve_alias_ty(&self.infer_ty(&args[0].value), self.alias_bases)
+                            {
+                                return *rt;
+                            }
                         }
-                    }
-                    if fname == "yield_val" && args.len() == 1 {
-                        return self.infer_ty(&args[0].value);
-                    }
-                    if fname == "Some" && args.len() == 1 {
-                        return generic_ty("Option", vec![self.infer_ty(&args[0].value)]);
-                    }
-                    if fname == "Ok" && args.len() == 1 {
-                        return generic_ty("Result", vec![self.infer_ty(&args[0].value), named_ty("Any")]);
-                    }
-                    if fname == "Err" && args.len() == 1 {
-                        return generic_ty("Result", vec![named_ty("Any"), self.infer_ty(&args[0].value)]);
+                        ("yield_val", 1) => return self.infer_ty(&args[0].value),
+                        ("Some", 1) => return generic_ty("Option", vec![self.infer_ty(&args[0].value)]),
+                        ("Ok", 1) => {
+                            return generic_ty("Result", vec![self.infer_ty(&args[0].value), named_ty("Any")]);
+                        }
+                        ("Err", 1) => {
+                            return generic_ty("Result", vec![named_ty("Any"), self.infer_ty(&args[0].value)]);
+                        }
+                        _ => {}
                     }
                     if let Some(Some(rt)) = self.fn_ret_tys.get(fname) {
                         return rt.clone();
                     }
-                    if let Some(vty) = self.var_types.get(fname) {
-                        if let TypeExpr::Fn { ret: Some(rt), .. } =
-                            resolve_alias_ty(vty, self.alias_bases)
-                        {
-                            return (*rt).clone();
-                        }
+                    if let Some(vty) = self.var_types.get(fname)
+                        && let TypeExpr::Fn { ret: Some(rt), .. } = resolve_alias_ty(vty, self.alias_bases)
+                    {
+                        return *rt;
                     }
                 }
                 named_ty("Any")
@@ -275,9 +330,10 @@ impl<'a> AsyncCfgBuilder<'a> {
                 | BinOp::And | BinOp::Or | BinOp::Implies => named_ty("Bool"),
                 _ => self.infer_ty(left),
             },
-            ExprKind::Unary { op: UnOp::Not, .. } => named_ty("Bool"),
-            ExprKind::Unary { expr: e, .. } => self.infer_ty(e),
-            ExprKind::If { then_block, .. } => then_block
+            ExprKind::If { then_block, .. }
+            | ExprKind::Block(then_block)
+            | ExprKind::Unsafe(then_block)
+            | ExprKind::Wrapping(then_block) => then_block
                 .tail
                 .as_deref()
                 .map(|t| self.infer_ty(t))
@@ -285,11 +341,6 @@ impl<'a> AsyncCfgBuilder<'a> {
             ExprKind::Match { arms, .. } => arms
                 .first()
                 .map(|a| self.infer_ty(&a.body))
-                .unwrap_or_else(|| named_ty("Any")),
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => b
-                .tail
-                .as_deref()
-                .map(|t| self.infer_ty(t))
                 .unwrap_or_else(|| named_ty("Any")),
             _ => named_ty("Any"),
         }
@@ -338,7 +389,11 @@ impl<'a> AsyncCfgBuilder<'a> {
                 };
                 if let ExprKind::Await(inner) = &value.kind {
                     let child = self.lower_expr_to_sync(inner, rename);
-                    let vty = ty.clone().unwrap_or_else(|| self.infer_ty(&child));
+                    let vty = ty.clone().unwrap_or_else(|| {
+                        self.hir_expr_ty(inner)
+                            .or_else(|| self.hir_expr_ty(value))
+                            .unwrap_or_else(|| self.infer_ty(&child))
+                    });
                     let slot_name = self.alloc_slot(&eff_name, vty);
                     rename.insert(name.clone(), slot_name.clone());
                     let next_bb = self.new_block();
@@ -350,7 +405,9 @@ impl<'a> AsyncCfgBuilder<'a> {
                     self.switch_to(next_bb);
                 } else {
                     let lv = self.lower_expr_to_sync(value, rename);
-                    let vty = ty.clone().unwrap_or_else(|| self.infer_ty(&lv));
+                    let vty = ty
+                        .clone()
+                        .unwrap_or_else(|| self.infer_ty_preferring(value, &lv));
                     let slot_name = self.alloc_slot(&eff_name, vty);
                     rename.insert(name.clone(), slot_name.clone());
                     self.push_stmt(Stmt::Assign {
@@ -538,7 +595,10 @@ impl<'a> AsyncCfgBuilder<'a> {
         match &expr.kind {
             ExprKind::Await(inner) => {
                 let child = self.lower_expr_to_sync(inner, rename);
-                let ty = self.infer_ty(&child);
+                let ty = self
+                    .hir_expr_ty(expr)
+                    .or_else(|| self.hir_expr_ty(inner))
+                    .unwrap_or_else(|| self.infer_ty(&child));
                 let tmp = self.fresh_slot("await_v", ty);
                 let next_bb = self.new_block();
                 self.set_term(AsyncCfgTerm::Await {
@@ -640,7 +700,7 @@ impl<'a> AsyncCfgBuilder<'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 let ls = self.lower_expr_to_sync(scrutinee, rename);
-                let scrut_ty = self.infer_ty(&ls);
+                let scrut_ty = self.infer_ty_preferring(scrutinee, &ls);
                 let scrut_slot = self.fresh_slot("m_scrut", scrut_ty.clone());
                 self.push_stmt(Stmt::Assign {
                     target: Expr {
@@ -774,7 +834,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                 let ll = self.lower_expr_to_sync(left, rename);
                 // Spill LHS to a frame slot if RHS will suspend!
                 let ll_safe = if expr_contains_await(right) {
-                    let lty = self.infer_ty(&ll);
+                    let lty = self.infer_ty_preferring(left, &ll);
                     let tmp = self.fresh_slot("bin_l", lty);
                     self.push_stmt(Stmt::Assign {
                         target: Expr {
@@ -842,7 +902,7 @@ impl<'a> AsyncCfgBuilder<'a> {
             ExprKind::Index { target, index } => {
                 let lt = self.lower_expr_to_sync(target, rename);
                 let lt_safe = if expr_contains_await(index) {
-                    let tty = self.infer_ty(&lt);
+                    let tty = self.infer_ty_preferring(target, &lt);
                     let tmp = self.fresh_slot("idx_t", tty);
                     self.push_stmt(Stmt::Assign {
                         target: Expr {
@@ -876,7 +936,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                     let later_await = args[i + 1..].iter().any(|x| expr_contains_await(&x.value));
                     let lv = self.lower_expr_to_sync(&a.value, rename);
                     let safe_v = if later_await {
-                        let aty = self.infer_ty(&lv);
+                        let aty = self.infer_ty_preferring(&a.value, &lv);
                         let tmp = self.fresh_slot("arg", aty);
                         self.push_stmt(Stmt::Assign {
                             target: Expr {
@@ -913,7 +973,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                     let later = es[i + 1..].iter().any(expr_contains_await);
                     let lv = self.lower_expr_to_sync(e, rename);
                     les.push(if later {
-                        let ty = self.infer_ty(&lv);
+                        let ty = self.infer_ty_preferring(e, &lv);
                         let tmp = self.fresh_slot("el", ty);
                         self.push_stmt(Stmt::Assign {
                             target: Expr { kind: ExprKind::Ident(tmp.clone()), span: sp , id: Default::default() },
@@ -937,7 +997,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                     let later = es[i + 1..].iter().any(expr_contains_await);
                     let lv = self.lower_expr_to_sync(e, rename);
                     les.push(if later {
-                        let ty = self.infer_ty(&lv);
+                        let ty = self.infer_ty_preferring(e, &lv);
                         let tmp = self.fresh_slot("tup", ty);
                         self.push_stmt(Stmt::Assign {
                             target: Expr { kind: ExprKind::Ident(tmp.clone()), span: sp , id: Default::default() },
@@ -965,7 +1025,7 @@ impl<'a> AsyncCfgBuilder<'a> {
                     let later = fields[i + 1..].iter().any(|(_, x)| expr_contains_await(x));
                     let lv = self.lower_expr_to_sync(v, rename);
                     let sv = if later {
-                        let ty = self.infer_ty(&lv);
+                        let ty = self.infer_ty_preferring(v, &lv);
                         let tmp = self.fresh_slot("fld", ty);
                         self.push_stmt(Stmt::Assign {
                             target: Expr { kind: ExprKind::Ident(tmp.clone()), span: sp , id: Default::default() },
@@ -1125,429 +1185,72 @@ impl<'a> AsyncCfgBuilder<'a> {
     }
 }
 
-fn block_contains_return(blk: &Block) -> bool {
-    blk.stmts.iter().any(stmt_contains_return)
-        || blk.tail.as_deref().is_some_and(expr_contains_return)
+struct ReturnFinder(bool);
+impl<'ast> AstVisitor<'ast> for ReturnFinder {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.0 {
+            return;
+        }
+        if matches!(stmt, Stmt::Return { .. }) {
+            self.0 = true;
+            return;
+        }
+        walk_stmt(self, stmt);
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.0 || matches!(expr.kind, ExprKind::Lambda { .. }) {
+            return;
+        }
+        walk_expr(self, expr);
+    }
 }
 
-fn stmt_contains_return(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Return { .. } => true,
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assert { cond: value, .. } => expr_contains_return(value),
-        Stmt::Assign { target, value, .. } => {
-            expr_contains_return(target) || expr_contains_return(value)
-        }
-        Stmt::While { cond, body, .. } => {
-            expr_contains_return(cond) || block_contains_return(body)
-        }
-        Stmt::For { iter, body, .. } => {
-            expr_contains_return(iter) || block_contains_return(body)
-        }
-        Stmt::Phase { body, .. }
-        | Stmt::Defer { body, .. }
-        | Stmt::Ghost { body, .. } => {
-            block_contains_return(body)
-        }
-        Stmt::Break { .. } | Stmt::Continue { .. } => false,
-    }
+fn block_contains_return(blk: &Block) -> bool {
+    let mut f = ReturnFinder(false);
+    f.visit_block(blk);
+    f.0
 }
 
 fn expr_contains_return(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_contains_return(cond)
-                || block_contains_return(then_block)
-                || else_branch.as_deref().is_some_and(expr_contains_return)
+    let mut f = ReturnFinder(false);
+    f.visit_expr(expr);
+    f.0
+}
+
+struct LoopExitFinder(bool);
+impl<'ast> AstVisitor<'ast> for LoopExitFinder {
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.0 {
+            return;
         }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_contains_return(scrutinee)
-                || arms.iter().any(|a| expr_contains_return(&a.body))
+        match stmt {
+            Stmt::Break { .. } | Stmt::Continue { .. } => self.0 = true,
+            // Inner `while`/`for` captures its own `break`/`continue`.
+            Stmt::While { cond, .. } => self.visit_expr(cond),
+            Stmt::For { iter, .. } => self.visit_expr(iter),
+            _ => walk_stmt(self, stmt),
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_return(b),
-        _ => false,
     }
-}
-
-fn block_contains_loop_exit(blk: &Block) -> bool {
-    blk.stmts.iter().any(stmt_contains_loop_exit)
-        || blk.tail.as_deref().is_some_and(expr_contains_loop_exit)
-}
-
-fn stmt_contains_loop_exit(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Break { .. } | Stmt::Continue { .. } => true,
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assert { cond: value, .. } => expr_contains_loop_exit(value),
-        Stmt::Assign { target, value, .. } => {
-            expr_contains_loop_exit(target) || expr_contains_loop_exit(value)
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.0 || matches!(expr.kind, ExprKind::Lambda { .. }) {
+            return;
         }
-        Stmt::Return { value, .. } => value.as_ref().is_some_and(expr_contains_loop_exit),
-        // Inner `while`/`for` captures its own `break`/`continue`.
-        Stmt::While { cond, .. } => expr_contains_loop_exit(cond),
-        Stmt::For { iter, .. } => expr_contains_loop_exit(iter),
-        Stmt::Phase { body, .. }
-        | Stmt::Defer { body, .. }
-        | Stmt::Ghost { body, .. } => {
-            block_contains_loop_exit(body)
-        }
+        walk_expr(self, expr);
     }
 }
 
 fn expr_contains_loop_exit(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_contains_loop_exit(cond)
-                || block_contains_loop_exit(then_block)
-                || else_branch.as_deref().is_some_and(expr_contains_loop_exit)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_contains_loop_exit(scrutinee)
-                || arms.iter().any(|a| expr_contains_loop_exit(&a.body))
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_loop_exit(b),
-        _ => false,
-    }
+    let mut f = LoopExitFinder(false);
+    f.visit_expr(expr);
+    f.0
 }
 
 fn rename_block(blk: &Block, rename: &BTreeMap<String, String>) -> Block {
-    let mut local = rename.clone();
-    let mut stmts = Vec::with_capacity(blk.stmts.len());
-    for s in &blk.stmts {
-        stmts.push(rename_stmt(s, &mut local));
-    }
-    let tail = blk.tail.as_deref().map(|t| Box::new(rename_expr(t, &local)));
-    Block {
-        stmts,
-        tail,
-        span: blk.span,
-    }
-}
-
-fn rename_stmt(stmt: &Stmt, rename: &mut BTreeMap<String, String>) -> Stmt {
-    match stmt {
-        Stmt::Let {
-            name,
-            ty,
-            value,
-            is_mut,
-            span,
-        } => {
-            let lv = rename_expr(value, rename);
-            rename.remove(name);
-            Stmt::Let {
-                name: name.clone(),
-                ty: ty.clone(),
-                value: lv,
-                is_mut: *is_mut,
-                span: *span,
-            }
-        }
-        Stmt::LetTuple {
-            names,
-            ty,
-            value,
-            is_mut,
-            span,
-        } => {
-            let lv = rename_expr(value, rename);
-            for n in names {
-                rename.remove(n);
-            }
-            Stmt::LetTuple {
-                names: names.clone(),
-                ty: ty.clone(),
-                value: lv,
-                is_mut: *is_mut,
-                span: *span,
-            }
-        }
-        Stmt::LetRecord {
-            ty,
-            fields,
-            has_rest,
-            value,
-            is_mut,
-            span,
-        } => {
-            let lv = rename_expr(value, rename);
-            for (_, bname, _) in fields {
-                rename.remove(bname);
-            }
-            Stmt::LetRecord {
-                ty: ty.clone(),
-                fields: fields.clone(),
-                has_rest: *has_rest,
-                value: lv,
-                is_mut: *is_mut,
-                span: *span,
-            }
-        }
-        Stmt::Assign {
-            id,
-            target,
-            op,
-            value,
-            span,
-        } => Stmt::Assign {
-            id: *id,
-            target: rename_expr(target, rename),
-            op: *op,
-            value: rename_expr(value, rename),
-            span: *span,
-        },
-        Stmt::Return { value, span } => Stmt::Return {
-            value: value.as_ref().map(|e| rename_expr(e, rename)),
-            span: *span,
-        },
-        Stmt::Assert { cond, proof, span } => Stmt::Assert {
-            cond: rename_expr(cond, rename),
-            proof: proof.clone(),
-            span: *span,
-        },
-        Stmt::Expr {
-            expr,
-            is_discard,
-            span,
-        } => Stmt::Expr {
-            expr: rename_expr(expr, rename),
-            is_discard: *is_discard,
-            span: *span,
-        },
-        Stmt::While {
-            label,
-            cond,
-            invariants,
-            decreases,
-            body,
-            span,
-        } => Stmt::While {
-            label: label.clone(),
-            cond: rename_expr(cond, rename),
-            invariants: invariants.iter().map(|e| rename_expr(e, rename)).collect(),
-            decreases: decreases
-                .as_deref()
-                .map(|e| Box::new(rename_expr(e, rename))),
-            body: rename_block(body, rename),
-            span: *span,
-        },
-        Stmt::For {
-            label,
-            binding,
-            iter,
-            step,
-            invariants,
-            decreases,
-            body,
-            span,
-        } => {
-            let li = rename_expr(iter, rename);
-            let ls = step.as_deref().map(|e| Box::new(rename_expr(e, rename)));
-            let mut fb = rename.clone();
-            match binding {
-                ForBinding::Ident(v) => { fb.remove(v); }
-                ForBinding::Tuple(vs) => { for v in vs { fb.remove(v); } }
-            }
-            Stmt::For {
-                label: label.clone(),
-                binding: binding.clone(),
-                iter: li,
-                step: ls,
-                invariants: invariants.iter().map(|e| rename_expr(e, &fb)).collect(),
-                decreases: decreases
-                    .as_deref()
-                    .map(|e| Box::new(rename_expr(e, &fb))),
-                body: rename_block(body, &fb),
-                span: *span,
-            }
-        }
-        Stmt::Phase { target, body, span } => Stmt::Phase {
-            target: rename.get(target).cloned().unwrap_or_else(|| target.clone()),
-            body: rename_block(body, rename),
-            span: *span,
-        },
-        Stmt::Defer { body, span } => Stmt::Defer {
-            body: rename_block(body, rename),
-            span: *span,
-        },
-        Stmt::Ghost { body, proof_steps, span } => Stmt::Ghost {
-            body: rename_block(body, rename),
-            proof_steps: proof_steps.clone(),
-            span: *span,
-        },
-        Stmt::Break { label, value, span } => Stmt::Break {
-            label: label.clone(),
-            value: value.as_deref().map(|e| Box::new(rename_expr(e, rename))),
-            span: *span,
-        },
-        Stmt::Continue { label, span } => Stmt::Continue {
-            label: label.clone(),
-            span: *span,
-        },
-    }
+    rename_idents_in_block(blk, rename)
 }
 
 fn rename_expr(expr: &Expr, rename: &BTreeMap<String, String>) -> Expr {
-    let sp = expr.span;
-    let kind = match &expr.kind {
-        ExprKind::Ident(s) => ExprKind::Ident(rename.get(s).cloned().unwrap_or_else(|| s.clone())),
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(rename_expr(left, rename)),
-            right: Box::new(rename_expr(right, rename)),
-        },
-        ExprKind::Unary { op, expr: e } => ExprKind::Unary {
-            op: *op,
-            expr: Box::new(rename_expr(e, rename)),
-        },
-        ExprKind::Cast { expr: e, ty, mode } => ExprKind::Cast {
-            expr: Box::new(rename_expr(e, rename)),
-            ty: ty.clone(),
-            mode: *mode,
-        },
-        ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
-            expr: Box::new(rename_expr(e, rename)),
-            ty: ty.clone(),
-        },
-        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
-            scrutinee: Box::new(rename_expr(scrutinee, rename)),
-            patterns: patterns.clone(),
-        },
-        ExprKind::Try(e) => ExprKind::Try(Box::new(rename_expr(e, rename))),
-        ExprKind::Await(e) => ExprKind::Await(Box::new(rename_expr(e, rename))),
-        ExprKind::Old(e) => ExprKind::Old(Box::new(rename_expr(e, rename))),
-        ExprKind::Field { target, field } => ExprKind::Field {
-            target: Box::new(rename_expr(target, rename)),
-            field: field.clone(),
-        },
-        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
-            target: Box::new(rename_expr(target, rename)),
-            index: *index,
-        },
-        ExprKind::Index { target, index } => ExprKind::Index {
-            target: Box::new(rename_expr(target, rename)),
-            index: Box::new(rename_expr(index, rename)),
-        },
-        ExprKind::Range { start, end } => ExprKind::Range {
-            start: Box::new(rename_expr(start, rename)),
-            end: Box::new(rename_expr(end, rename)),
-        },
-        ExprKind::GenericInst { expr: e, type_args } => ExprKind::GenericInst {
-            expr: Box::new(rename_expr(e, rename)),
-            type_args: type_args.clone(),
-        },
-        ExprKind::ArrayRepeat { value, len } => ExprKind::ArrayRepeat {
-            value: Box::new(rename_expr(value, rename)),
-            len: *len,
-        },
-        ExprKind::Call { callee, args } => ExprKind::Call {
-            callee: Box::new(rename_expr(callee, rename)),
-            args: args
-                .iter()
-                .map(|a| CallArg {
-                    name: a.name.clone(),
-                    value: rename_expr(&a.value, rename),
-                })
-                .collect(),
-        },
-        ExprKind::RecordLit {
-            name,
-            version,
-            fields,
-        } => ExprKind::RecordLit {
-            name: name.clone(),
-            version: version.clone(),
-            fields: fields
-                .iter()
-                .map(|(k, v)| (k.clone(), rename_expr(v, rename)))
-                .collect(),
-        },
-        ExprKind::List(es) => ExprKind::List(es.iter().map(|e| rename_expr(e, rename)).collect()),
-        ExprKind::Tuple(es) => ExprKind::Tuple(es.iter().map(|e| rename_expr(e, rename)).collect()),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => ExprKind::If {
-            cond: Box::new(rename_expr(cond, rename)),
-            then_block: rename_block(then_block, rename),
-            else_branch: else_branch.as_deref().map(|e| Box::new(rename_expr(e, rename))),
-        },
-        ExprKind::Match { scrutinee, arms } => ExprKind::Match {
-            scrutinee: Box::new(rename_expr(scrutinee, rename)),
-            arms: arms
-                .iter()
-                .map(|a| {
-                    let mut ar = rename.clone();
-                    for p in &a.patterns {
-                        remove_pat_names(p, &mut ar);
-                    }
-                    MatchArm {
-                        patterns: a.patterns.clone(),
-                        guard: a.guard.as_ref().map(|g| rename_expr(g, &ar)),
-                        body: rename_expr(&a.body, &ar),
-                        span: a.span,
-                    }
-                })
-                .collect(),
-        },
-        ExprKind::Block(b) => ExprKind::Block(rename_block(b, rename)),
-        ExprKind::Unsafe(b) => ExprKind::Unsafe(rename_block(b, rename)),
-        ExprKind::Wrapping(b) => ExprKind::Wrapping(rename_block(b, rename)),
-        ExprKind::Lambda {
-            params,
-            ret_ty,
-            body,
-        } => {
-            let mut lr = rename.clone();
-            for p in params {
-                lr.remove(&p.name);
-            }
-            ExprKind::Lambda {
-                params: params.clone(),
-                ret_ty: ret_ty.clone(),
-                body: Box::new(rename_expr(body, &lr)),
-            }
-        }
-        other => other.clone(),
-    };
-    Expr { kind, span: sp , id: Default::default() }
-}
-
-fn remove_pat_names(pat: &Pattern, rename: &mut BTreeMap<String, String>) {
-    match pat {
-        Pattern::Ident(v, _) => { rename.remove(v); }
-        Pattern::Variant { binding: Some(b), .. } => { rename.remove(b); }
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            for p in patterns {
-                remove_pat_names(p, rename);
-            }
-        }
-        Pattern::Record { fields, .. } => {
-            for (_, p) in fields {
-                remove_pat_names(p, rename);
-            }
-        }
-        Pattern::Bind { name, pat, .. } => {
-            rename.remove(name);
-            remove_pat_names(pat, rename);
-        }
-        _ => {}
-    }
+    rename_idents_in_expr(expr, rename)
 }
 
 pub fn build_async_cfg(
@@ -1566,12 +1269,14 @@ pub fn build_async_cfg(
         enum_tags,
         fn_ret_tys,
         None,
+        None,
         false,
     )
 }
 
 /// Builds an `AsyncCfg` lifting ALL `while` loops (including await-free CPU-hog loops) into
 /// `PreemptBackEdge` states so MIR-only backends emit stackless M:N cooperative preemption hooks.
+#[allow(clippy::too_many_arguments)]
 pub fn build_async_cfg_preempt_all_loops(
     f: &FnDecl,
     alias_bases: &BTreeMap<String, TypeExpr>,
@@ -1580,6 +1285,7 @@ pub fn build_async_cfg_preempt_all_loops(
     enum_tags: &BTreeMap<String, i64>,
     fn_ret_tys: &BTreeMap<String, Option<TypeExpr>>,
     layout_engine: Option<&taut_syntax::layout::LayoutEngine>,
+    hir: Option<&VerifiedHir>,
 ) -> AsyncCfg {
     build_async_cfg_inner(
         f,
@@ -1589,10 +1295,12 @@ pub fn build_async_cfg_preempt_all_loops(
         enum_tags,
         fn_ret_tys,
         layout_engine,
+        hir,
         true,
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_async_cfg_inner(
     f: &FnDecl,
     alias_bases: &BTreeMap<String, TypeExpr>,
@@ -1601,12 +1309,17 @@ fn build_async_cfg_inner(
     enum_tags: &BTreeMap<String, i64>,
     fn_ret_tys: &BTreeMap<String, Option<TypeExpr>>,
     layout_engine: Option<&taut_syntax::layout::LayoutEngine>,
+    hir: Option<&VerifiedHir>,
     lift_sync_while_loops: bool,
 ) -> AsyncCfg {
     let mut builder = AsyncCfgBuilder {
         alias_bases,
+        record_names,
+        enum_names,
         enum_tags,
         fn_ret_tys,
+        layout_engine,
+        hir,
         frame_slots: BTreeMap::new(),
         var_types: BTreeMap::new(),
         next_slot: 4,

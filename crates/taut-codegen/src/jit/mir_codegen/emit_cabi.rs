@@ -2,10 +2,11 @@
 //! Ops, and Rodata Array Indexing for Single-Source `taut-mir` -> Cranelift JIT Codegen.
 
 use super::super::*;
-use super::compile::{JitCStructAbi, jit_c_struct_layout_of_ty, jit_classify_c_struct_abi};
+use super::compile::c_abi_scalar_to_clif;
 use super::types::MirValKind;
 use super::MirJitEmitter;
 use std::collections::BTreeMap;
+use taut_lower::layout::{CAbiArch, CAbiStructClass, c_struct_layout_of_ty, classify_c_struct_abi};
 use taut_mir::MirVal;
 
 impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
@@ -15,16 +16,17 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
         fid: FuncId,
         args: &[MirVal],
     ) -> Result<Value, String> {
+        let host_c_abi = CAbiArch::host();
         let ret_cstruct = ef.ret_ty.as_ref().and_then(|rt| {
-            jit_c_struct_layout_of_ty(rt, self.env.alias_bases, self.env.layout_engine)
+            c_struct_layout_of_ty(rt, self.env.alias_bases, self.env.records)
         });
-        let ret_abi = ret_cstruct
-            .as_ref()
-            .map(|lay| jit_classify_c_struct_abi(lay, self.env.alias_bases, self.env.layout_engine));
+        let ret_abi = ret_cstruct.as_ref().map(|lay| {
+            classify_c_struct_abi(host_c_abi, lay, self.env.alias_bases, self.env.records)
+        });
 
         let mut c_args = Vec::with_capacity(args.len() + 2);
         let mut sret_obj: Option<Value> = None;
-        if let (Some(rlay), Some(JitCStructAbi::Indirect { .. })) = (&ret_cstruct, &ret_abi) {
+        if let (Some(rlay), Some(CAbiStructClass::Indirect { .. })) = (&ret_cstruct, &ret_abi) {
             let out_obj = self.call_cstruct_alloc(rlay.size.max(1), rlay.align);
             let out_ptr = self.call_1(self.env.rt.cstruct_data_ptr, out_obj);
             c_args.push(out_ptr);
@@ -36,7 +38,7 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             let pty = ef.params.get(i).map(|p| &p.ty);
             if let Some(pt) = pty {
                 if let Some(play) =
-                    jit_c_struct_layout_of_ty(pt, self.env.alias_bases, self.env.layout_engine)
+                    c_struct_layout_of_ty(pt, self.env.alias_bases, self.env.records)
                 {
                     let src_ptr = self.call_1(self.env.rt.cstruct_data_ptr, raw);
                     let sz = play.size.max(1);
@@ -56,20 +58,28 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                     }
                     let sz_v = self.builder.ins().iconst(types::I64, sz as i64);
                     let _ = self.call_3(self.env.rt.raw_memcpy, slot_addr, src_ptr, sz_v);
-                    match jit_classify_c_struct_abi(
+                    match classify_c_struct_abi(
+                        host_c_abi,
                         &play,
                         self.env.alias_bases,
-                        self.env.layout_engine,
+                        self.env.records,
                     ) {
-                        JitCStructAbi::Direct(ref ptys) => {
+                        CAbiStructClass::Direct { elem, count, .. } => {
+                            let cty = c_abi_scalar_to_clif(elem);
                             let mut off = 0i32;
-                            for &cty in ptys {
+                            for _ in 0..count {
                                 let v = self.builder.ins().stack_load(cty, slot, off);
                                 c_args.push(v);
                                 off += cty.bytes() as i32;
                             }
                         }
-                        JitCStructAbi::Indirect { .. } => {
+                        CAbiStructClass::Pair { eb0, eb1 } => {
+                            let v0 = self.builder.ins().stack_load(c_abi_scalar_to_clif(eb0), slot, 0);
+                            let v1 = self.builder.ins().stack_load(c_abi_scalar_to_clif(eb1), slot, 8);
+                            c_args.push(v0);
+                            c_args.push(v1);
+                        }
+                        CAbiStructClass::Indirect { .. } => {
                             c_args.push(slot_addr);
                         }
                     }
@@ -109,7 +119,9 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
         if let Some(out_obj) = sret_obj {
             return Ok(out_obj);
         }
-        if let (Some(rlay), Some(JitCStructAbi::Direct(rtys))) = (&ret_cstruct, &ret_abi) {
+        if let (Some(rlay), Some(ret_class @ (CAbiStructClass::Direct { .. } | CAbiStructClass::Pair { .. }))) =
+            (&ret_cstruct, &ret_abi)
+        {
             let sz = rlay.size.max(1);
             let padded = ((sz + 7) & !7).max(16) as u32;
             let align_shift = rlay.align.max(8).trailing_zeros() as u8;
@@ -118,12 +130,26 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                 padded,
                 align_shift,
             ));
-            let mut off = 0i32;
-            for (idx, &cty) in rtys.iter().enumerate() {
-                if let Some(&rv) = results.get(idx) {
-                    self.builder.ins().stack_store(rv, slot, off);
+            match ret_class {
+                CAbiStructClass::Direct { elem, count, .. } => {
+                    let cty = c_abi_scalar_to_clif(*elem);
+                    let mut off = 0i32;
+                    for idx in 0..*count {
+                        if let Some(&rv) = results.get(idx) {
+                            self.builder.ins().stack_store(rv, slot, off);
+                        }
+                        off += cty.bytes() as i32;
+                    }
                 }
-                off += cty.bytes() as i32;
+                CAbiStructClass::Pair { .. } => {
+                    if let Some(&rv0) = results.first() {
+                        self.builder.ins().stack_store(rv0, slot, 0);
+                    }
+                    if let Some(&rv1) = results.get(1) {
+                        self.builder.ins().stack_store(rv1, slot, 8);
+                    }
+                }
+                CAbiStructClass::Indirect { .. } => unreachable!(),
             }
             let sz_v = self.builder.ins().iconst(types::I64, sz as i64);
             let out_obj = self.call_cstruct_alloc(sz, rlay.align);

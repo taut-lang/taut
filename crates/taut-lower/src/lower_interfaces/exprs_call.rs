@@ -1300,7 +1300,12 @@ impl LowerCtx {
                         );
                     }
                 };
-        Expr { kind, span: sp , id: Default::default() }
+        let out_id = if matches!(&kind, ExprKind::Call { .. }) {
+            expr_id
+        } else {
+            NodeId::DUMMY
+        };
+        Expr { kind, span: sp, id: out_id }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1394,7 +1399,7 @@ impl LowerCtx {
                 args: lowered_args,
             },
             span: sp,
-            id: Default::default(),
+            id: expr_id,
         }
     }
 

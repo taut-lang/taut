@@ -71,7 +71,7 @@ impl JitProgram {
         let mut prepared =
             prepare_program_for_codegen_with_hir(program, infallible_casts, hir, |_| Ok(()))?;
         let layouts = LayoutTable::compute(&prepared);
-        taut_lower::mir_prep::preprocess_program_for_mir_llvm(&mut prepared.program, &layouts);
+        taut_lower::mir_prep::preprocess_program_for_mir_llvm(&mut prepared.program, &layouts, hir);
         // Lower single-source SSA MIR before erasing `@layout.niche` Option signatures and
         // before declaring Cranelift functions, vtables, and C callback trampolines so
         // dead-function pruning (`DEF-194`) skips unreachable imported functions and ABI/RC
@@ -761,21 +761,27 @@ impl JitProgram {
 
         // Declare resolved `extern "C"` functions with exact C ABI Cranelift signatures
         // (including by-value `@ffi.repr(C)` structs: AAPCS64 HFA/16B/sret, SysV x86_64 eightbyte pairs/byval/sret, Win64)!
+        let host_c_abi = CAbiArch::host();
         let mut extern_func_ids: BTreeMap<String, FuncId> = BTreeMap::new();
         for (ename, ef) in &extern_fns {
             let ret_cstruct = ef.ret_ty.as_ref().and_then(|rt| {
-                jit_c_struct_layout_of_ty(rt, &alias_bases, &layout_engine)
+                c_struct_layout_of_ty(rt, &alias_bases, &records)
             });
             if resolved_externs.contains(ename) {
                 let mut sig = module.make_signature();
                 if let Some(ref rlay) = ret_cstruct {
-                    match jit_classify_c_struct_abi(rlay, &alias_bases, &layout_engine) {
-                        JitCStructAbi::Direct(ref rtys) => {
-                            for &t in rtys {
+                    match classify_c_struct_abi(host_c_abi, rlay, &alias_bases, &records) {
+                        CAbiStructClass::Direct { elem, count, .. } => {
+                            let t = c_abi_scalar_to_clif(elem);
+                            for _ in 0..count {
                                 sig.returns.push(AbiParam::new(t));
                             }
                         }
-                        JitCStructAbi::Indirect { .. } => {
+                        CAbiStructClass::Pair { eb0, eb1 } => {
+                            sig.returns.push(AbiParam::new(c_abi_scalar_to_clif(eb0)));
+                            sig.returns.push(AbiParam::new(c_abi_scalar_to_clif(eb1)));
+                        }
+                        CAbiStructClass::Indirect { .. } => {
                             sig.params.push(AbiParam::special(types::I64, ArgumentPurpose::StructReturn));
                         }
                     }
@@ -786,14 +792,19 @@ impl JitProgram {
                     }
                 }
                 for p in &ef.params {
-                    if let Some(play) = jit_c_struct_layout_of_ty(&p.ty, &alias_bases, &layout_engine) {
-                        match jit_classify_c_struct_abi(&play, &alias_bases, &layout_engine) {
-                            JitCStructAbi::Direct(ref ptys) => {
-                                for &t in ptys {
+                    if let Some(play) = c_struct_layout_of_ty(&p.ty, &alias_bases, &records) {
+                        match classify_c_struct_abi(host_c_abi, &play, &alias_bases, &records) {
+                            CAbiStructClass::Direct { elem, count, .. } => {
+                                let t = c_abi_scalar_to_clif(elem);
+                                for _ in 0..count {
                                     sig.params.push(AbiParam::new(t));
                                 }
                             }
-                            JitCStructAbi::Indirect { size, use_byval, .. } => {
+                            CAbiStructClass::Pair { eb0, eb1 } => {
+                                sig.params.push(AbiParam::new(c_abi_scalar_to_clif(eb0)));
+                                sig.params.push(AbiParam::new(c_abi_scalar_to_clif(eb1)));
+                            }
+                            CAbiStructClass::Indirect { size, use_byval, .. } => {
                                 if use_byval {
                                     let aligned = ((size + 7) & !7).max(8) as u32;
                                     sig.params.push(AbiParam::special(
@@ -1406,160 +1417,14 @@ pub(super) fn c_abi_clif_type(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr
     }
 }
 
-#[derive(Debug, Clone)]
-pub(in crate::jit) enum JitCStructAbi {
-    Direct(Vec<Type>),
-    Indirect { size: usize, use_byval: bool },
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::jit) enum JitCAbiLeafKind {
-    Int,
-    F32,
-    F64,
-}
-
-pub(in crate::jit) fn jit_c_struct_layout_of_ty(
-    ty: &TypeExpr,
-    aliases: &BTreeMap<String, TypeExpr>,
-    layout_engine: &LayoutEngine,
-) -> Option<StructByteLayout> {
-    match resolve_alias_ty(ty, aliases) {
-        TypeExpr::Named { name, args, .. } if args.is_empty() => {
-            layout_engine.struct_layout(&name)
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn jit_collect_c_abi_leaves(
-    ty: &TypeExpr,
-    base_off: usize,
-    aliases: &BTreeMap<String, TypeExpr>,
-    layout_engine: &LayoutEngine,
-    out: &mut Vec<(usize, usize, JitCAbiLeafKind)>,
-) {
-    match resolve_alias_ty(ty, aliases) {
-        TypeExpr::Named { name, args, .. } => {
-            if args.is_empty() {
-                if let Some(sub) = layout_engine.struct_layout(&name) {
-                    for f in &sub.fields {
-                        jit_collect_c_abi_leaves(&f.ty, base_off + f.byte_offset, aliases, layout_engine, out);
-                    }
-                    return;
-                }
-            }
-            match ScalarKind::from_name(&name) {
-                Some(ScalarKind::F32) => out.push((base_off, 4, JitCAbiLeafKind::F32)),
-                Some(ScalarKind::F64) => out.push((base_off, 8, JitCAbiLeafKind::F64)),
-                Some(sk) => out.push((base_off, sk.byte_size(), JitCAbiLeafKind::Int)),
-                None => {
-                    let sz = if name == "Bool" { 1 } else { 8 };
-                    out.push((base_off, sz, JitCAbiLeafKind::Int));
-                }
-            }
-        }
-        TypeExpr::Array { elem, len, .. } => {
-            let esz = layout_engine.size_and_align(&elem).0.max(1);
-            for i in 0..len {
-                jit_collect_c_abi_leaves(&elem, base_off + i * esz, aliases, layout_engine, out);
-            }
-        }
-        _ => out.push((base_off, 8, JitCAbiLeafKind::Int)),
-    }
-}
-
-pub(in crate::jit) fn jit_classify_c_struct_abi(
-    lay: &StructByteLayout,
-    aliases: &BTreeMap<String, TypeExpr>,
-    layout_engine: &LayoutEngine,
-) -> JitCStructAbi {
-    let sz = lay.size.max(1);
-    let mut leaves = Vec::new();
-    for f in &lay.fields {
-        jit_collect_c_abi_leaves(&f.ty, f.byte_offset, aliases, layout_engine, &mut leaves);
-    }
-    if cfg!(target_arch = "aarch64") {
-        if !lay.is_packed && !lay.is_union && !leaves.is_empty() && leaves.len() <= 4 {
-            if leaves.iter().all(|&(_, _, k)| k == JitCAbiLeafKind::F32) && sz == leaves.len() * 4 {
-                return JitCStructAbi::Direct(vec![types::F32; leaves.len()]);
-            }
-            if leaves.iter().all(|&(_, _, k)| k == JitCAbiLeafKind::F64) && sz == leaves.len() * 8 {
-                return JitCStructAbi::Direct(vec![types::F64; leaves.len()]);
-            }
-        }
-        if sz <= 1 {
-            JitCStructAbi::Direct(vec![types::I8])
-        } else if sz <= 2 {
-            JitCStructAbi::Direct(vec![types::I16])
-        } else if sz <= 4 {
-            JitCStructAbi::Direct(vec![types::I32])
-        } else if sz <= 8 {
-            JitCStructAbi::Direct(vec![types::I64])
-        } else if sz <= 16 {
-            JitCStructAbi::Direct(vec![types::I64, types::I64])
-        } else {
-            JitCStructAbi::Indirect { size: sz, use_byval: false }
-        }
-    } else if cfg!(target_os = "windows") {
-        match sz {
-            1 => JitCStructAbi::Direct(vec![types::I8]),
-            2 => JitCStructAbi::Direct(vec![types::I16]),
-            4 => JitCStructAbi::Direct(vec![types::I32]),
-            8 => JitCStructAbi::Direct(vec![types::I64]),
-            _ => JitCStructAbi::Indirect { size: sz, use_byval: false },
-        }
-    } else {
-        // SysV x86_64
-        if sz > 16 || lay.is_packed {
-            return JitCStructAbi::Indirect { size: sz, use_byval: true };
-        }
-        let classify_eb = |eb_idx: usize| -> Type {
-            let start = eb_idx * 8;
-            let end = sz.min(start + 8);
-            let mut any_int = false;
-            let mut f32_cnt = 0usize;
-            let mut f64_cnt = 0usize;
-            let mut max_end = start;
-            for &(off, lsz, kind) in &leaves {
-                let lend = off + lsz;
-                if lend > start && off < end {
-                    if lend.min(end) > max_end {
-                        max_end = lend.min(end);
-                    }
-                    match kind {
-                        JitCAbiLeafKind::Int => any_int = true,
-                        JitCAbiLeafKind::F32 => f32_cnt += 1,
-                        JitCAbiLeafKind::F64 => f64_cnt += 1,
-                    }
-                }
-            }
-            if !any_int && (f32_cnt > 0 || f64_cnt > 0) {
-                if f64_cnt > 0 || f32_cnt >= 2 {
-                    types::F64
-                } else {
-                    types::F32
-                }
-            } else {
-                let span = max_end.saturating_sub(start).max(1);
-                if span <= 1 {
-                    types::I8
-                } else if span <= 2 {
-                    types::I16
-                } else if span <= 4 {
-                    types::I32
-                } else {
-                    types::I64
-                }
-            }
-        };
-        let eb0 = classify_eb(0);
-        if sz <= 8 {
-            JitCStructAbi::Direct(vec![eb0])
-        } else {
-            let eb1 = classify_eb(1);
-            JitCStructAbi::Direct(vec![eb0, eb1])
-        }
+pub(in crate::jit) fn c_abi_scalar_to_clif(sc: CAbiScalarClass) -> Type {
+    match sc {
+        CAbiScalarClass::I8 => types::I8,
+        CAbiScalarClass::I16 => types::I16,
+        CAbiScalarClass::I32 => types::I32,
+        CAbiScalarClass::I64 => types::I64,
+        CAbiScalarClass::F32 => types::F32,
+        CAbiScalarClass::F64 | CAbiScalarClass::F32x2 => types::F64,
     }
 }
 

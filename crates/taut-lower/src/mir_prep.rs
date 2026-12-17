@@ -8,11 +8,221 @@
 //! 3. Stackless `async fn` -> `(ctor_fn, poll_fn)` sync functions via `async_cfg::build_async_cfg`
 
 use std::collections::{BTreeMap, BTreeSet};
+use taut_syntax::ast_visit::{AstMutVisitor, walk_expr_mut, walk_stmt_mut};
 use taut_syntax::*;
 
 use crate::async_cfg::{AsyncCfgTerm, build_async_cfg_preempt_all_loops};
 use crate::layout::{LayoutTable, RecordLayout};
 use crate::{generic_ty, is_rc_type_expr, named_ty, rewrite_self_fields_to_idents};
+
+pub(crate) fn is_std_ffi_source_file(prog: &Program, file_id: u32) -> bool {
+    prog.source_files
+        .get(file_id as usize)
+        .is_some_and(|p| p.ends_with("std/ffi/ffi.taut") || p.ends_with("std\\ffi\\ffi.taut"))
+}
+
+pub(crate) fn collect_user_non_std_ffi_fns(prog: &Program) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for item in &prog.items {
+        if let Item::Fn(f) = item
+            && !is_std_ffi_source_file(prog, f.span.file_id)
+        {
+            out.insert(f.name.clone());
+        }
+    }
+    out
+}
+
+pub(crate) fn callee_base_name(callee: &Expr) -> Option<&str> {
+    match &callee.kind {
+        ExprKind::Ident(s) => Some(s.as_str()),
+        ExprKind::Field { field, .. } => Some(field.as_str()),
+        _ => None,
+    }
+}
+
+/// Shared H10 lexical FFI scoped-view expansion (`with_bytes_slice`, `with_text_cstr`,
+/// `with_list_*_slice`) used by both `mir_prep` (`prefix = "__mir"`) and `kova_prep`
+/// (`prefix = "__kova"`), preserving the `DEF-175` `user_non_std_ffi_fns` guard.
+pub(crate) fn try_rewrite_scoped_ffi_view<F>(
+    expr: &mut Expr,
+    user_non_std_ffi_fns: &BTreeSet<String>,
+    prefix: &str,
+    typed_bindings: bool,
+    fresh_id: &mut usize,
+    mut rewrite_subexpr: F,
+) -> bool
+where
+    F: FnMut(&mut Expr),
+{
+    let span = expr.span;
+    let ExprKind::Call { callee, args } = &mut expr.kind else {
+        return false;
+    };
+    if args.len() != 2
+        || matches!(&callee.kind, ExprKind::Ident(s) if user_non_std_ffi_fns.contains(s))
+        || !matches!(args[1].value.kind, ExprKind::Lambda { .. })
+    {
+        return false;
+    }
+    let helper_suffix = match callee_base_name(callee) {
+        Some("with_bytes_slice") => "bytes_data_ptr",
+        Some("with_text_cstr") => "text_cstr_ptr",
+        Some(n) if n.starts_with("with_list_") && n.ends_with("_slice") => "list_data_ptr",
+        _ => return false,
+    };
+    let ptr_helper = format!("{prefix}_{helper_suffix}");
+    let mut target_arg = args[0].value.clone();
+    rewrite_subexpr(&mut target_arg);
+    let lambda_arg = args[1].value.clone();
+    let ExprKind::Lambda { params, body, .. } = lambda_arg.kind else {
+        return false;
+    };
+    let cid = *fresh_id;
+    *fresh_id += 1;
+    let tmp_var = format!("{prefix}_scope_obj_{cid}");
+    let ptr_param = params
+        .first()
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| format!("{prefix}_p_{cid}"));
+    let len_param = params
+        .get(1)
+        .map(|p| p.name.clone())
+        .unwrap_or_else(|| format!("{prefix}_n_{cid}"));
+    let mut body_expr = *body;
+    rewrite_subexpr(&mut body_expr);
+    let stmts = vec![
+        Stmt::Let {
+            name: tmp_var.clone(),
+            ty: None,
+            value: target_arg,
+            is_mut: false,
+            span,
+        },
+        Stmt::Let {
+            name: ptr_param,
+            ty: typed_bindings.then(|| generic_ty("Ptr", vec![named_ty("UInt8")])),
+            value: mk_call(&ptr_helper, vec![mk_ident(&tmp_var, span)], span),
+            is_mut: false,
+            span,
+        },
+        Stmt::Let {
+            name: len_param,
+            ty: typed_bindings.then(|| named_ty("Int")),
+            value: mk_call("len", vec![mk_ident(&tmp_var, span)], span),
+            is_mut: false,
+            span,
+        },
+    ];
+    expr.kind = ExprKind::Block(Block {
+        stmts,
+        tail: Some(Box::new(body_expr)),
+        span,
+    });
+    true
+}
+
+/// Shared `Record.parse(...)` parser function synthesizer used by both `mir_prep` and `kova_prep`
+/// (error codes `idx + 1` for field predicates and `99` for record `where` clauses).
+pub(crate) fn synthesize_record_parser_fn_decl(
+    fn_name: String,
+    rname: &str,
+    fields: &[(String, TypeExpr, Vec<Expr>)],
+    where_clauses: &[Expr],
+    span: Span,
+) -> FnDecl {
+    let mut stmts: Vec<Stmt> = Vec::new();
+    let push_check = |stmts: &mut Vec<Stmt>, cond: Expr, err_code: i64| {
+        let neg = Expr::new(
+            ExprKind::Unary {
+                op: UnOp::Not,
+                expr: Box::new(cond),
+            },
+            span,
+        );
+        let ret_err = Stmt::Return {
+            value: Some(mk_call("Err", vec![mk_int(err_code, span)], span)),
+            span,
+        };
+        stmts.push(mk_expr_stmt(
+            Expr::new(
+                ExprKind::If {
+                    cond: Box::new(neg),
+                    then_block: Block {
+                        stmts: vec![ret_err],
+                        tail: None,
+                        span,
+                    },
+                    else_branch: None,
+                },
+                span,
+            ),
+            span,
+        ));
+    };
+    for (idx, (fname, _, preds)) in fields.iter().enumerate() {
+        for pred in preds {
+            let cond = taut_syntax::subst_ident_in_expr(pred, "self", fname);
+            push_check(&mut stmts, cond, (idx + 1) as i64);
+        }
+    }
+    let rec_field_names: BTreeSet<String> = fields.iter().map(|(n, _, _)| n.clone()).collect();
+    for wc in where_clauses {
+        let cond = rewrite_self_fields_to_idents(wc, &rec_field_names);
+        push_check(&mut stmts, cond, 99);
+    }
+    let rec_lit = Expr::new(
+        ExprKind::RecordLit {
+            name: rname.to_string(),
+            version: None,
+            fields: fields
+                .iter()
+                .map(|(fname, _, _)| (fname.clone(), mk_ident(fname, span)))
+                .collect(),
+        },
+        span,
+    );
+    let tail = mk_call("Ok", vec![rec_lit], span);
+    FnDecl {
+        attrs: Vec::new(),
+        is_pub: false,
+        is_pub_pkg: false,
+        is_pure: false,
+        is_async: false,
+        is_test: false,
+        is_unsafe: false,
+        is_comptime: false,
+        is_ghost: false,
+        name: fn_name,
+        type_params: Vec::new(),
+        type_param_bounds: BTreeMap::new(),
+        type_param_where: BTreeMap::new(),
+        params: fields
+            .iter()
+            .map(|(fname, fty, _)| ParamDecl {
+                is_inout: false,
+                is_comptime: false,
+                is_variadic: false,
+                name: fname.clone(),
+                ty: fty.clone(),
+                predicate: None,
+                default: None,
+                span,
+            })
+            .collect(),
+        ret_ty: Some(generic_ty("Result", vec![named_ty(rname), named_ty("Int")])),
+        effects: Vec::new(),
+        requires: Vec::new(),
+        ensures: Vec::new(),
+        decreases: Vec::new(),
+        body: Block {
+            stmts,
+            tail: Some(Box::new(tail)),
+            span,
+        },
+        span,
+    }
+}
 
 /// Preprocess `prog` in place so every sync/async function, `Record.parse(...)`,
 /// and H10 scoped FFI view lowers cleanly through `taut-mir::lower_program_to_ssa_mir`
@@ -20,7 +230,11 @@ use crate::{generic_ty, is_rc_type_expr, named_ty, rewrite_self_fields_to_idents
 ///
 /// NOTE: Preserves `ExprKind::Wrapping` (for `taut-mir` `in_wrapping` overflow proof flags)
 /// and `__box_dyn` / `__make_closure` / `__call_closure` (already lowered by `lower_interfaces`).
-pub fn preprocess_program_for_mir_llvm(prog: &mut Program, layouts: &LayoutTable) {
+pub fn preprocess_program_for_mir_llvm(
+    prog: &mut Program,
+    layouts: &LayoutTable,
+    hir: Option<&VerifiedHir>,
+) {
     let mut fn_ret_tys: BTreeMap<String, Option<TypeExpr>> = BTreeMap::new();
     for spec in crate::common::CORE_SYSCALLS {
         if spec.ret_ty != "Any" && !spec.ret_ty.is_empty() {
@@ -42,9 +256,12 @@ pub fn preprocess_program_for_mir_llvm(prog: &mut Program, layouts: &LayoutTable
         }
     }
 
-    // 1. Expand H10 lexical FFI scopes & collect referenced `Record.parse(...)` calls.
+    // 1. Expand H10 lexical FFI scopes (guarded by DEF-175 `user_non_std_ffi_fns`)
+    //    & collect referenced `Record.parse(...)` calls.
+    let user_non_std_ffi_fns = collect_user_non_std_ffi_fns(prog);
     let mut prep = MirPrepRewriter {
         records: &layouts.records,
+        user_non_std_ffi_fns: &user_non_std_ffi_fns,
         needed_parsers: BTreeSet::new(),
         next_id: 0,
     };
@@ -52,7 +269,7 @@ pub fn preprocess_program_for_mir_llvm(prog: &mut Program, layouts: &LayoutTable
         if let Item::Fn(f) = item
             && f.type_params.is_empty()
         {
-            prep.rewrite_block(&mut f.body);
+            prep.visit_block_mut(&mut f.body);
         }
     }
     let needed_parsers = prep.needed_parsers;
@@ -63,7 +280,7 @@ pub fn preprocess_program_for_mir_llvm(prog: &mut Program, layouts: &LayoutTable
     for item in old_items {
         match item {
             Item::Fn(f) if f.is_async && f.type_params.is_empty() => {
-                let (ctor_fn, poll_fn) = lower_async_fn_to_sync_fns(&f, layouts, &fn_ret_tys);
+                let (ctor_fn, poll_fn) = lower_async_fn_to_sync_fns(&f, layouts, &fn_ret_tys, hir);
                 new_items.push(Item::Fn(ctor_fn));
                 new_items.push(Item::Fn(poll_fn));
             }
@@ -107,76 +324,20 @@ fn parse_simple_type_str(s: &str) -> TypeExpr {
 
 struct MirPrepRewriter<'a> {
     records: &'a BTreeMap<String, RecordLayout>,
+    user_non_std_ffi_fns: &'a BTreeSet<String>,
     needed_parsers: BTreeSet<String>,
     next_id: usize,
 }
 
-impl<'a> MirPrepRewriter<'a> {
-    fn fresh_id(&mut self) -> usize {
-        let id = self.next_id;
-        self.next_id += 1;
-        id
+impl AstMutVisitor for MirPrepRewriter<'_> {
+    fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
+        if matches!(stmt, Stmt::Ghost { .. }) {
+            return;
+        }
+        walk_stmt_mut(self, stmt);
     }
 
-    fn callee_base_name(callee: &Expr) -> Option<&str> {
-        match &callee.kind {
-            ExprKind::Ident(s) => Some(s.as_str()),
-            ExprKind::Field { field, .. } => Some(field.as_str()),
-            _ => None,
-        }
-    }
-
-    fn rewrite_block(&mut self, block: &mut Block) {
-        for stmt in &mut block.stmts {
-            self.rewrite_stmt(stmt);
-        }
-        if let Some(tail) = &mut block.tail {
-            self.rewrite_expr(tail);
-        }
-    }
-
-    fn rewrite_stmt(&mut self, stmt: &mut Stmt) {
-        match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Expr { expr: value, .. } => self.rewrite_expr(value),
-            Stmt::Assign { target, value, .. } => {
-                self.rewrite_expr(target);
-                self.rewrite_expr(value);
-            }
-            Stmt::Return { value, .. } => {
-                if let Some(v) = value {
-                    self.rewrite_expr(v);
-                }
-            }
-            Stmt::Break { value, .. } => {
-                if let Some(v) = value {
-                    self.rewrite_expr(v);
-                }
-            }
-            Stmt::Assert { cond, .. } => self.rewrite_expr(cond),
-            Stmt::While { cond, body, .. } => {
-                self.rewrite_expr(cond);
-                self.rewrite_block(body);
-            }
-            Stmt::For {
-                iter, step, body, ..
-            } => {
-                self.rewrite_expr(iter);
-                if let Some(st) = step {
-                    self.rewrite_expr(st);
-                }
-                self.rewrite_block(body);
-            }
-            Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => self.rewrite_block(body),
-            Stmt::Continue { .. } | Stmt::Ghost { .. } => {}
-        }
-    }
-
-    fn rewrite_expr(&mut self, expr: &mut Expr) {
-        let span = expr.span;
-
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
         // 1. Auto-derived `Record.parse(...)` -> `<Record>__parse(...)`
         if let ExprKind::Call { callee, args } = &mut expr.kind
             && let ExprKind::Field { target, field } = &callee.kind
@@ -189,7 +350,7 @@ impl<'a> MirPrepRewriter<'a> {
         {
             let rname_owned = rname.clone();
             for a in args.iter_mut() {
-                self.rewrite_expr(&mut a.value);
+                self.visit_expr_mut(&mut a.value);
             }
             self.needed_parsers.insert(rname_owned.clone());
             callee.kind = ExprKind::Ident(format!("{}__parse", rname_owned));
@@ -197,167 +358,16 @@ impl<'a> MirPrepRewriter<'a> {
         }
 
         // 2. H10 lexical FFI scoped views (`with_bytes_slice`, `with_text_cstr`, `with_list_*_slice`)
-        if let ExprKind::Call { callee, args } = &mut expr.kind
-            && args.len() == 2
-        {
-            let ptr_helper = match Self::callee_base_name(callee) {
-                Some("with_bytes_slice") => Some("__mir_bytes_data_ptr"),
-                Some("with_text_cstr") => Some("__mir_text_cstr_ptr"),
-                Some(n) if n.starts_with("with_list_") && n.ends_with("_slice") => {
-                    Some("__mir_list_data_ptr")
-                }
-                _ => None,
-            };
-            if let Some(ptr_helper) = ptr_helper
-                && matches!(args[1].value.kind, ExprKind::Lambda { .. })
-            {
-                let mut target_arg = args[0].value.clone();
-                self.rewrite_expr(&mut target_arg);
-                let lambda_arg = args[1].value.clone();
-                if let ExprKind::Lambda { params, body, .. } = lambda_arg.kind {
-                    let cid = self.fresh_id();
-                    let tmp_var = format!("__mir_scope_obj_{}", cid);
-                    let ptr_param = params
-                        .first()
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| format!("__mir_p_{}", cid));
-                    let len_param = params
-                        .get(1)
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| format!("__mir_n_{}", cid));
-                    let mut body_expr = *body;
-                    self.rewrite_expr(&mut body_expr);
-                    let stmts = vec![
-                        Stmt::Let {
-                            name: tmp_var.clone(),
-                            ty: None,
-                            value: target_arg,
-                            is_mut: false,
-                            span,
-                        },
-                        Stmt::Let {
-                            name: ptr_param,
-                            ty: Some(generic_ty("Ptr", vec![named_ty("UInt8")])),
-                            value: mk_call(ptr_helper, vec![mk_ident(&tmp_var, span)], span),
-                            is_mut: false,
-                            span,
-                        },
-                        Stmt::Let {
-                            name: len_param,
-                            ty: Some(named_ty("Int")),
-                            value: mk_call("len", vec![mk_ident(&tmp_var, span)], span),
-                            is_mut: false,
-                            span,
-                        },
-                    ];
-                    expr.kind = ExprKind::Block(Block {
-                        stmts,
-                        tail: Some(Box::new(body_expr)),
-                        span,
-                    });
-                    return;
-                }
-            }
+        let mut next_id = self.next_id;
+        let user_fns = self.user_non_std_ffi_fns;
+        if try_rewrite_scoped_ffi_view(expr, user_fns, "__mir", true, &mut next_id, |e| {
+            self.visit_expr_mut(e);
+        }) {
+            self.next_id = next_id;
+            return;
         }
 
-        // 3. Recurse into children
-        match &mut expr.kind {
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
-            | ExprKind::CStr(_)
-            | ExprKind::ByteStr(_)
-            | ExprKind::Ident(_)
-            | ExprKind::UnitValue { .. }
-            | ExprKind::QuoteExpr(_)
-            | ExprKind::QuoteItems(_)
-            | ExprKind::QuoteMatchArms(_) => {}
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Range {
-                start: left,
-                end: right,
-            } => {
-                self.rewrite_expr(left);
-                self.rewrite_expr(right);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::GenericInst { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::MatchPred { scrutinee: inner, .. }
-            | ExprKind::Await(inner)
-            | ExprKind::Old(inner)
-            | ExprKind::ArrayRepeat { value: inner, .. } => self.rewrite_expr(inner),
-            ExprKind::Call { callee, args } => {
-                self.rewrite_expr(callee);
-                for a in args {
-                    self.rewrite_expr(&mut a.value);
-                }
-            }
-            ExprKind::Index { target, index } => {
-                self.rewrite_expr(target);
-                self.rewrite_expr(index);
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, fe) in fields {
-                    self.rewrite_expr(fe);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                self.rewrite_expr(base);
-                for (_, fe) in fields {
-                    self.rewrite_expr(fe);
-                }
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) | ExprKind::MacroCall { args: es, .. } => {
-                for e in es {
-                    self.rewrite_expr(e);
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            }
-            | ExprKind::ComptimeIf {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.rewrite_expr(cond);
-                self.rewrite_block(then_block);
-                if let Some(eb) = else_branch {
-                    self.rewrite_expr(eb);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.rewrite_expr(scrutinee);
-                for arm in arms {
-                    if let Some(g) = &mut arm.guard {
-                        self.rewrite_expr(g);
-                    }
-                    self.rewrite_expr(&mut arm.body);
-                }
-            }
-            ExprKind::Block(b)
-            | ExprKind::Unsafe(b)
-            | ExprKind::Wrapping(b)
-            | ExprKind::Comptime(b) => self.rewrite_block(b),
-            ExprKind::ComptimeFor { iter, body, .. } => {
-                self.rewrite_expr(iter);
-                self.rewrite_block(body);
-            }
-            ExprKind::Quantifier { lo, hi, body, .. } => {
-                self.rewrite_expr(lo);
-                self.rewrite_expr(hi);
-                self.rewrite_expr(body);
-            }
-            ExprKind::Lambda { body, .. } => self.rewrite_expr(body),
-        }
+        walk_expr_mut(self, expr);
     }
 }
 
@@ -395,122 +405,18 @@ fn mk_call(callee: &str, args: Vec<Expr>, span: Span) -> Expr {
 }
 
 fn synthesize_record_parser_fn(rname: &str, layout: &RecordLayout) -> FnDecl {
-    let span = Span::default();
-    let mut stmts: Vec<Stmt> = Vec::new();
-    for (idx, fl) in layout.fields.iter().enumerate() {
-        for pred in &fl.preds {
-            let cond = taut_syntax::subst_ident_in_expr(pred, "self", &fl.name);
-            let neg = Expr::new(
-                ExprKind::Unary {
-                    op: UnOp::Not,
-                    expr: Box::new(cond),
-                },
-                span,
-            );
-            let ret_err = Stmt::Return {
-                value: Some(mk_call("Err", vec![mk_int((idx + 1) as i64, span)], span)),
-                span,
-            };
-            stmts.push(mk_expr_stmt(
-                Expr::new(
-                    ExprKind::If {
-                        cond: Box::new(neg),
-                        then_block: Block {
-                            stmts: vec![ret_err],
-                            tail: None,
-                            span,
-                        },
-                        else_branch: None,
-                    },
-                    span,
-                ),
-                span,
-            ));
-        }
-    }
-    let rec_field_names: BTreeSet<String> = layout.fields.iter().map(|f| f.name.clone()).collect();
-    for wc in &layout.where_clauses {
-        let cond = rewrite_self_fields_to_idents(wc, &rec_field_names);
-        let neg = Expr::new(
-            ExprKind::Unary {
-                op: UnOp::Not,
-                expr: Box::new(cond),
-            },
-            span,
-        );
-        let ret_err = Stmt::Return {
-            value: Some(mk_call("Err", vec![mk_int(99, span)], span)),
-            span,
-        };
-        stmts.push(mk_expr_stmt(
-            Expr::new(
-                ExprKind::If {
-                    cond: Box::new(neg),
-                    then_block: Block {
-                        stmts: vec![ret_err],
-                        tail: None,
-                        span,
-                    },
-                    else_branch: None,
-                },
-                span,
-            ),
-            span,
-        ));
-    }
-    let rec_lit = Expr::new(
-        ExprKind::RecordLit {
-            name: rname.to_string(),
-            version: None,
-            fields: layout
-                .fields
-                .iter()
-                .map(|fl| (fl.name.clone(), mk_ident(&fl.name, span)))
-                .collect(),
-        },
-        span,
-    );
-    let tail = mk_call("Ok", vec![rec_lit], span);
-    FnDecl {
-        attrs: Vec::new(),
-        is_pub: false,
-        is_pub_pkg: false,
-        is_pure: false,
-        is_async: false,
-        is_test: false,
-        is_unsafe: false,
-        is_comptime: false,
-        is_ghost: false,
-        name: format!("{}__parse", rname),
-        type_params: Vec::new(),
-        type_param_bounds: BTreeMap::new(),
-        type_param_where: BTreeMap::new(),
-        params: layout
-            .fields
-            .iter()
-            .map(|fl| ParamDecl {
-                is_inout: false,
-                is_comptime: false,
-                is_variadic: false,
-                name: fl.name.clone(),
-                ty: fl.ty.clone(),
-                predicate: None,
-                default: None,
-                span,
-            })
-            .collect(),
-        ret_ty: Some(generic_ty("Result", vec![named_ty(rname), named_ty("Int")])),
-        effects: Vec::new(),
-        requires: Vec::new(),
-        ensures: Vec::new(),
-        decreases: Vec::new(),
-        body: Block {
-            stmts,
-            tail: Some(Box::new(tail)),
-            span,
-        },
-        span,
-    }
+    let fields: Vec<(String, TypeExpr, Vec<Expr>)> = layout
+        .fields
+        .iter()
+        .map(|fl| (fl.name.clone(), fl.ty.clone(), fl.preds.clone()))
+        .collect();
+    synthesize_record_parser_fn_decl(
+        format!("{}__parse", rname),
+        rname,
+        &fields,
+        &layout.where_clauses,
+        Span::default(),
+    )
 }
 
 /// Lowers `async fn f(params...) -> R` into two synchronous `FnDecl`s:
@@ -523,6 +429,7 @@ fn lower_async_fn_to_sync_fns(
     f: &FnDecl,
     layouts: &LayoutTable,
     fn_ret_tys: &BTreeMap<String, Option<TypeExpr>>,
+    hir: Option<&VerifiedHir>,
 ) -> (FnDecl, FnDecl) {
     let span = f.span;
     let cfg = build_async_cfg_preempt_all_loops(
@@ -533,6 +440,7 @@ fn lower_async_fn_to_sync_fns(
         &layouts.enum_tags,
         fn_ret_tys,
         Some(&layouts.layout_engine),
+        hir,
     );
     let fn_returns_rc = f.ret_ty.as_ref().is_some_and(|t| {
         let eff = layouts.layout_engine.erase_niche_option_ty(t);

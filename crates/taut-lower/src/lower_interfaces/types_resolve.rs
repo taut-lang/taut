@@ -876,7 +876,15 @@ impl LowerCtx {
         let tmpl = self.generic_templates.get(tmpl_name)?.clone();
         let mono_name = taut_syntax::mangle_mono_fn_name(tmpl_name, &tmpl.type_params, subst);
         if self.mono_emitted.insert(mono_name.clone()) {
-            self.mono_type_substs.insert(mono_name.clone(), subst.clone());
+            let mut eff_subst = subst.clone();
+            if let Some(base_subst) = self.mono_type_substs.get(tmpl_name) {
+                for (k, v) in base_subst {
+                    eff_subst
+                        .entry(k.clone())
+                        .or_insert_with(|| subst_type(v, subst));
+                }
+            }
+            self.mono_type_substs.insert(mono_name.clone(), eff_subst);
             let mut spec = subst_fn_types(&tmpl, subst);
             spec.name = mono_name.clone();
             spec.type_params.clear();

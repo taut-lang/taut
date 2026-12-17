@@ -88,499 +88,99 @@ fn mangle_ty(ty: &TypeExpr) -> String {
 }
 
 fn subst_type(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
-    match ty {
-        TypeExpr::Named {
-            name,
-            version,
-            args,
-            span,
-        } => {
-            if args.is_empty() {
-                if let Some(rep) = subst.get(name) {
-                    return rep.clone();
-                }
-                if let Some((head, assoc)) = name.split_once('.') {
-                    if let Some(TypeExpr::Named {
-                        name: hname,
-                        args: hargs,
-                        ..
-                    }) = subst.get(head)
-                    {
-                        if hargs.is_empty() {
-                            return TypeExpr::Named {
-                                name: format!("{hname}.{assoc}"),
-                                version: None,
-                                args: Vec::new(),
-                                span: *span,
-                            };
-                        }
-                    }
-                }
-            }
-            TypeExpr::Named {
-                name: name.clone(),
-                version: version.clone(),
-                args: args.iter().map(|a| subst_type(a, subst)).collect(),
-                span: *span,
-            }
-        }
-        TypeExpr::Dyn {
-            interface,
-            args,
-            span,
-        } => TypeExpr::Dyn {
-            interface: interface.clone(),
-            args: args.iter().map(|a| subst_type(a, subst)).collect(),
-            span: *span,
-        },
-        TypeExpr::Tuple(es, span) => TypeExpr::Tuple(
-            es.iter().map(|e| subst_type(e, subst)).collect(),
-            *span,
-        ),
-        TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn {
-            params: params.iter().map(|p| subst_type(p, subst)).collect(),
-            ret: ret.as_ref().map(|r| Box::new(subst_type(r, subst))),
-            effects: effects.clone(),
-            contract: contract.clone(),
-            span: *span,
-        },
-        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
-            elem: Box::new(subst_type(elem, subst)),
-            len: *len,
-            span: *span,
-        },
-    }
+    taut_syntax::subst_type_expr(ty, subst)
 }
 
-fn subst_pattern_types(pat: &Pattern, subst: &BTreeMap<String, TypeExpr>) -> Pattern {
-    match pat {
-        Pattern::Record {
-            name,
-            fields,
-            has_rest,
-            span,
-        } => {
-            let new_name = subst
-                .get(name)
-                .map(type_head_name)
-                .unwrap_or_else(|| name.clone());
-            Pattern::Record {
-                name: new_name,
-                fields: fields
-                    .iter()
-                    .map(|(f, b)| (f.clone(), subst_pattern_types(b, subst)))
-                    .collect(),
-                has_rest: *has_rest,
-                span: *span,
-            }
+fn type_expr_to_syntax_expr(ty: &TypeExpr, sp: Span) -> Expr {
+    let kind = match ty {
+        TypeExpr::Named { name, args, .. } if args.is_empty() => ExprKind::Ident(name.clone()),
+        TypeExpr::Named { name, args, .. } => ExprKind::GenericInst {
+            expr: Box::new(Expr::new(ExprKind::Ident(name.clone()), sp)),
+            type_args: args.clone(),
+        },
+        TypeExpr::Array { elem, len, .. } => ExprKind::ArrayRepeat {
+            value: Box::new(type_expr_to_syntax_expr(elem, sp)),
+            len: *len,
+        },
+        TypeExpr::Tuple(ts, _) => {
+            ExprKind::Tuple(ts.iter().map(|t| type_expr_to_syntax_expr(t, sp)).collect())
         }
-        Pattern::VariantMulti {
-            name,
-            patterns,
-            span,
-        } => Pattern::VariantMulti {
-            name: name.clone(),
-            patterns: patterns.iter().map(|p| subst_pattern_types(p, subst)).collect(),
-            span: *span,
-        },
-        Pattern::Bind { name, pat, span } => Pattern::Bind {
-            name: name.clone(),
-            pat: Box::new(subst_pattern_types(pat, subst)),
-            span: *span,
-        },
-        Pattern::Tuple(ps, span) => Pattern::Tuple(
-            ps.iter().map(|p| subst_pattern_types(p, subst)).collect(),
-            *span,
-        ),
-        other => other.clone(),
+        other => ExprKind::Ident(type_head_name(other)),
+    };
+    Expr::new(kind, sp)
+}
+
+struct TypeSubstVisitor<'a> {
+    subst: &'a BTreeMap<String, TypeExpr>,
+}
+
+impl AstMutVisitor for TypeSubstVisitor<'_> {
+    fn visit_type_expr_mut(&mut self, ty: &mut TypeExpr) {
+        *ty = subst_type(ty, self.subst);
+    }
+
+    fn visit_pattern_mut(&mut self, pat: &mut Pattern) {
+        if let Pattern::Record { name, .. } = pat
+            && let Some(rep) = self.subst.get(name)
+        {
+            *name = type_head_name(rep);
+        }
+        walk_pattern_mut(self, pat);
+    }
+
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        match &mut expr.kind {
+            ExprKind::Field { target, .. } => {
+                // Rewrite static generic calls `T.deserialize(d)` -> `Concrete.deserialize(d)`
+                // and comptime type projections `T.type` -> `Concrete.type`.
+                if let ExprKind::Ident(s) = &target.kind
+                    && let Some(rep) = self.subst.get(s)
+                {
+                    **target = type_expr_to_syntax_expr(rep, target.span);
+                    return;
+                }
+            }
+            ExprKind::RecordLit { name, .. } | ExprKind::RecordUpdate { name, .. } => {
+                if let Some(rep) = self.subst.get(name) {
+                    *name = type_head_name(rep);
+                }
+            }
+            ExprKind::Ident(s) => {
+                if let Some(rep) = self.subst.get(s) {
+                    *s = type_head_name(rep);
+                }
+                return;
+            }
+            _ => {}
+        }
+        walk_expr_mut(self, expr);
     }
 }
 
 fn subst_expr_types(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {
-    let kind = match &expr.kind {
-        ExprKind::Field { target, field } => {
-            fn type_expr_to_syntax_expr(ty: &TypeExpr, sp: Span) -> Expr {
-                let kind = match ty {
-                    TypeExpr::Named { name, args, .. } if args.is_empty() => {
-                        ExprKind::Ident(name.clone())
-                    }
-                    TypeExpr::Named { name, args, .. } => ExprKind::GenericInst {
-                        expr: Box::new(Expr::new(ExprKind::Ident(name.clone()), sp)),
-                        type_args: args.clone(),
-                    },
-                    TypeExpr::Array { elem, len, .. } => ExprKind::ArrayRepeat {
-                        value: Box::new(type_expr_to_syntax_expr(elem, sp)),
-                        len: *len,
-                    },
-                    TypeExpr::Tuple(ts, _) => ExprKind::Tuple(
-                        ts.iter().map(|t| type_expr_to_syntax_expr(t, sp)).collect(),
-                    ),
-                    other => ExprKind::Ident(type_head_name(other)),
-                };
-                Expr::new(kind, sp)
-            }
-            // Rewrite static generic calls `T.deserialize(d)` -> `Concrete.deserialize(d)`
-            // and comptime type projections `T.type` -> `Concrete.type`.
-            let new_target = if let ExprKind::Ident(s) = &target.kind {
-                if let Some(rep) = subst.get(s) {
-                    Box::new(type_expr_to_syntax_expr(rep, target.span))
-                } else {
-                    Box::new(subst_expr_types(target, subst))
-                }
-            } else {
-                Box::new(subst_expr_types(target, subst))
-            };
-            ExprKind::Field {
-                target: new_target,
-                field: field.clone(),
-            }
-        }
-        ExprKind::GenericInst { expr: inner, type_args } => ExprKind::GenericInst {
-            expr: Box::new(subst_expr_types(inner, subst)),
-            type_args: type_args.iter().map(|t| subst_type(t, subst)).collect(),
-        },
-        ExprKind::Call { callee, args } => ExprKind::Call {
-            callee: Box::new(subst_expr_types(callee, subst)),
-            args: args
-                .iter()
-                .map(|a| CallArg {
-                    name: a.name.clone(),
-                    value: subst_expr_types(&a.value, subst),
-                })
-                .collect(),
-        },
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(subst_expr_types(left, subst)),
-            right: Box::new(subst_expr_types(right, subst)),
-        },
-        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
-            op: *op,
-            expr: Box::new(subst_expr_types(inner, subst)),
-        },
-        ExprKind::Index { target, index } => ExprKind::Index {
-            target: Box::new(subst_expr_types(target, subst)),
-            index: Box::new(subst_expr_types(index, subst)),
-        },
-        ExprKind::RecordLit {
-            name,
-            version,
-            fields,
-        } => {
-            let new_name = subst
-                .get(name)
-                .map(type_head_name)
-                .unwrap_or_else(|| name.clone());
-            ExprKind::RecordLit {
-                name: new_name,
-                version: version.clone(),
-                fields: fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), subst_expr_types(v, subst)))
-                    .collect(),
-            }
-        }
-        ExprKind::RecordUpdate {
-            name,
-            version,
-            base,
-            fields,
-        } => {
-            let new_name = subst
-                .get(name)
-                .map(type_head_name)
-                .unwrap_or_else(|| name.clone());
-            ExprKind::RecordUpdate {
-                name: new_name,
-                version: version.clone(),
-                base: Box::new(subst_expr_types(base, subst)),
-                fields: fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), subst_expr_types(v, subst)))
-                    .collect(),
-            }
-        }
-        ExprKind::Tuple(es) => ExprKind::Tuple(es.iter().map(|e| subst_expr_types(e, subst)).collect()),
-        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
-            target: Box::new(subst_expr_types(target, subst)),
-            index: *index,
-        },
-        ExprKind::Try(inner) => ExprKind::Try(Box::new(subst_expr_types(inner, subst))),
-        ExprKind::Range { start, end } => ExprKind::Range {
-            start: Box::new(subst_expr_types(start, subst)),
-            end: Box::new(subst_expr_types(end, subst)),
-        },
-        ExprKind::Lambda {
-            params,
-            ret_ty,
-            body,
-        } => ExprKind::Lambda {
-            params: params
-                .iter()
-                .map(|p| LambdaParam {
-                    is_inout: p.is_inout,
-                    name: p.name.clone(),
-                    ty: p.ty.as_ref().map(|t| subst_type(t, subst)),
-                    span: p.span,
-                })
-                .collect(),
-            ret_ty: ret_ty.as_ref().map(|t| subst_type(t, subst)),
-            body: Box::new(subst_expr_types(body, subst)),
-        },
-        ExprKind::List(es) => ExprKind::List(es.iter().map(|e| subst_expr_types(e, subst)).collect()),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => ExprKind::If {
-            cond: Box::new(subst_expr_types(cond, subst)),
-            then_block: subst_block_types(then_block, subst),
-            else_branch: else_branch
-                .as_ref()
-                .map(|e| Box::new(subst_expr_types(e, subst))),
-        },
-        ExprKind::Match { scrutinee, arms } => ExprKind::Match {
-            scrutinee: Box::new(subst_expr_types(scrutinee, subst)),
-            arms: arms
-                .iter()
-                .map(|a| MatchArm {
-                    patterns: a
-                        .patterns
-                        .iter()
-                        .map(|p| subst_pattern_types(p, subst))
-                        .collect(),
-                    guard: a.guard.as_ref().map(|g| subst_expr_types(g, subst)),
-                    body: subst_expr_types(&a.body, subst),
-                    span: a.span,
-                })
-                .collect(),
-        },
-        ExprKind::Block(b) => ExprKind::Block(subst_block_types(b, subst)),
-        ExprKind::Unsafe(b) => ExprKind::Unsafe(subst_block_types(b, subst)),
-        ExprKind::Wrapping(b) => ExprKind::Wrapping(subst_block_types(b, subst)),
-        ExprKind::Comptime(b) => ExprKind::Comptime(subst_block_types(b, subst)),
-        ExprKind::ComptimeIf {
-            cond,
-            then_block,
-            else_branch,
-        } => ExprKind::ComptimeIf {
-            cond: Box::new(subst_expr_types(cond, subst)),
-            then_block: subst_block_types(then_block, subst),
-            else_branch: else_branch
-                .as_ref()
-                .map(|e| Box::new(subst_expr_types(e, subst))),
-        },
-        ExprKind::ComptimeFor {
-            binding,
-            iter,
-            body,
-        } => ExprKind::ComptimeFor {
-            binding: binding.clone(),
-            iter: Box::new(subst_expr_types(iter, subst)),
-            body: subst_block_types(body, subst),
-        },
-        ExprKind::MacroCall { name, args } => ExprKind::MacroCall {
-            name: name.clone(),
-            args: args.iter().map(|a| subst_expr_types(a, subst)).collect(),
-        },
-        ExprKind::Ident(s) => {
-            if let Some(rep) = subst.get(s) {
-                ExprKind::Ident(type_head_name(rep))
-            } else {
-                ExprKind::Ident(s.clone())
-            }
-        }
-        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
-            expr: Box::new(subst_expr_types(inner, subst)),
-            ty: subst_type(ty, subst),
-            mode: *mode,
-        },
-        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
-            expr: Box::new(subst_expr_types(inner, subst)),
-            ty: subst_type(ty, subst),
-        },
-        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
-            scrutinee: Box::new(subst_expr_types(scrutinee, subst)),
-            patterns: patterns.clone(),
-        },
-        ExprKind::ArrayRepeat { value, len } => ExprKind::ArrayRepeat {
-            value: Box::new(subst_expr_types(value, subst)),
-            len: *len,
-        },
-        ExprKind::Await(inner) => ExprKind::Await(Box::new(subst_expr_types(inner, subst))),
-        ExprKind::Old(inner) => ExprKind::Old(Box::new(subst_expr_types(inner, subst))),
-        other => other.clone(),
-    };
-    Expr {
-        kind,
-        span: expr.span,
-        id: expr.id,
+    let mut out = expr.clone();
+    if !subst.is_empty() {
+        TypeSubstVisitor { subst }.visit_expr_mut(&mut out);
     }
-}
-
-fn subst_block_types(blk: &Block, subst: &BTreeMap<String, TypeExpr>) -> Block {
-    Block {
-        stmts: blk
-            .stmts
-            .iter()
-            .map(|s| match s {
-                Stmt::Let {
-                    name,
-                    ty,
-                    value,
-                    is_mut,
-                    span,
-                } => Stmt::Let {
-                    name: name.clone(),
-                    ty: ty.as_ref().map(|t| subst_type(t, subst)),
-                    value: subst_expr_types(value, subst),
-                    is_mut: *is_mut,
-                    span: *span,
-                },
-                Stmt::LetTuple {
-                    names,
-                    ty,
-                    value,
-                    is_mut,
-                    span,
-                } => Stmt::LetTuple {
-                    names: names.clone(),
-                    ty: ty.as_ref().map(|t| subst_type(t, subst)),
-                    value: subst_expr_types(value, subst),
-                    is_mut: *is_mut,
-                    span: *span,
-                },
-                Stmt::LetRecord {
-                    ty,
-                    fields,
-                    has_rest,
-                    value,
-                    is_mut,
-                    span,
-                } => Stmt::LetRecord {
-                    ty: subst_type(ty, subst),
-                    fields: fields.clone(),
-                    has_rest: *has_rest,
-                    value: subst_expr_types(value, subst),
-                    is_mut: *is_mut,
-                    span: *span,
-                },
-                Stmt::For {
-                    label,
-                    binding,
-                    iter,
-                    step,
-                    invariants,
-                    decreases,
-                    body,
-                    span,
-                } => Stmt::For {
-                    label: label.clone(),
-                    binding: binding.clone(),
-                    iter: subst_expr_types(iter, subst),
-                    step: step.as_deref().map(|e| Box::new(subst_expr_types(e, subst))),
-                    invariants: invariants.iter().map(|e| subst_expr_types(e, subst)).collect(),
-                    decreases: decreases
-                        .as_deref()
-                        .map(|e| Box::new(subst_expr_types(e, subst))),
-                    body: subst_block_types(body, subst),
-                    span: *span,
-                },
-                Stmt::Assign {
-                    id,
-                    target,
-                    op,
-                    value,
-                    span,
-                } => Stmt::Assign {
-                    id: *id,
-                    target: subst_expr_types(target, subst),
-                    op: *op,
-                    value: subst_expr_types(value, subst),
-                    span: *span,
-                },
-                Stmt::Return { value, span } => Stmt::Return {
-                    value: value.as_ref().map(|e| subst_expr_types(e, subst)),
-                    span: *span,
-                },
-                Stmt::Assert { cond, proof, span } => Stmt::Assert {
-                    cond: subst_expr_types(cond, subst),
-                    proof: proof.as_ref().map(|b| subst_block_types(b, subst)),
-                    span: *span,
-                },
-                Stmt::Phase { target, body, span } => Stmt::Phase {
-                    target: target.clone(),
-                    body: subst_block_types(body, subst),
-                    span: *span,
-                },
-                Stmt::Defer { body, span } => Stmt::Defer {
-                    body: subst_block_types(body, subst),
-                    span: *span,
-                },
-                Stmt::Ghost { body, proof_steps, span } => Stmt::Ghost {
-                    body: subst_block_types(body, subst),
-                    proof_steps: proof_steps.clone(),
-                    span: *span,
-                },
-                Stmt::While {
-                    label,
-                    cond,
-                    invariants,
-                    decreases,
-                    body,
-                    span,
-                } => Stmt::While {
-                    label: label.clone(),
-                    cond: subst_expr_types(cond, subst),
-                    invariants: invariants
-                        .iter()
-                        .map(|e| subst_expr_types(e, subst))
-                        .collect(),
-                    decreases: decreases
-                        .as_deref()
-                        .map(|e| Box::new(subst_expr_types(e, subst))),
-                    body: subst_block_types(body, subst),
-                    span: *span,
-                },
-                Stmt::Break { label, value, span } => Stmt::Break {
-                    label: label.clone(),
-                    value: value
-                        .as_deref()
-                        .map(|e| Box::new(subst_expr_types(e, subst))),
-                    span: *span,
-                },
-                Stmt::Expr {
-                    expr,
-                    is_discard,
-                    span,
-                } => Stmt::Expr {
-                    expr: subst_expr_types(expr, subst),
-                    is_discard: *is_discard,
-                    span: *span,
-                },
-                other => other.clone(),
-            })
-            .collect(),
-        tail: blk
-            .tail
-            .as_ref()
-            .map(|t| Box::new(subst_expr_types(t, subst))),
-        span: blk.span,
-    }
+    out
 }
 
 fn subst_fn_types(f: &FnDecl, subst: &BTreeMap<String, TypeExpr>) -> FnDecl {
     let mut out = f.clone();
+    if subst.is_empty() {
+        return out;
+    }
+    let mut vis = TypeSubstVisitor { subst };
     for p in &mut out.params {
-        p.ty = subst_type(&p.ty, subst);
+        vis.visit_type_expr_mut(&mut p.ty);
         if let Some(def) = &mut p.default {
-            *def = subst_expr_types(def, subst);
+            vis.visit_expr_mut(def);
         }
     }
-    if let Some(rt) = &out.ret_ty {
-        out.ret_ty = Some(subst_type(rt, subst));
+    if let Some(rt) = &mut out.ret_ty {
+        vis.visit_type_expr_mut(rt);
     }
-    out.body = subst_block_types(&f.body, subst);
+    vis.visit_block_mut(&mut out.body);
     out
 }
 
@@ -1074,6 +674,9 @@ where
                     &ctx.type_aliases,
                 );
                 f.name = mangled.clone();
+                if !self_subst.is_empty() {
+                    ctx.mono_type_substs.insert(mangled.clone(), self_subst.clone());
+                }
                 if f.type_params.is_empty() && imp.type_params.is_empty() {
                     ctx.fn_sigs.insert(mangled.clone(), f.clone());
                     flattened_fns.push(f);
@@ -1123,6 +726,9 @@ where
                 let mangled = taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &m.name);
                 let mut f = subst_fn_types(m, &self_subst);
                 f.name = mangled.clone();
+                if !self_subst.is_empty() {
+                    ctx.mono_type_substs.insert(mangled.clone(), self_subst.clone());
+                }
                 let is_inout_self = f.params.first().is_some_and(|p| p.is_inout);
                 if is_from_iface && m.name == "from" {
                     if let TypeExpr::Named { args: iargs, .. } = iface_ty {
@@ -1285,6 +891,9 @@ where
                             span: im.span,
                         };
                         let f = subst_fn_types(&raw, &self_subst);
+                        if !self_subst.is_empty() {
+                            ctx.mono_type_substs.insert(mangled.clone(), self_subst.clone());
+                        }
                         ctx.fn_sigs.insert(mangled.clone(), f.clone());
                         flattened_fns.push(f);
                         method_fn_map.insert(im.name.clone(), mangled.clone());
@@ -1432,18 +1041,7 @@ where
                     }
                 }
                 Item::Fn(f) => {
-                    let mut vt = BTreeMap::new();
-                    for p in &f.params {
-                        vt.insert(p.name.clone(), p.ty.clone());
-                    }
-                    let orig_ret = f.ret_ty.clone();
-                    ctx.rewrite_block_generic_records(&mut f.body, &mut vt, orig_ret.as_ref());
-                    for p in &mut f.params {
-                        p.ty = ctx.rewrite_generic_record_ty(&p.ty);
-                    }
-                    if let Some(rt) = &mut f.ret_ty {
-                        *rt = ctx.rewrite_generic_record_ty(rt);
-                    }
+                    ctx.rewrite_fn_generic_records(f);
                 }
                 _ => {}
             }
@@ -1473,42 +1071,12 @@ where
                             });
                             while let Some(mono_f) = ctx.mono_queue.pop_front() {
                                 let mut lowered = ctx.lower_fn(&mono_f);
-                                let mut vt = BTreeMap::new();
-                                for p in &lowered.params {
-                                    vt.insert(p.name.clone(), p.ty.clone());
-                                }
-                                let orig_ret = lowered.ret_ty.clone();
-                                ctx.rewrite_block_generic_records(
-                                    &mut lowered.body,
-                                    &mut vt,
-                                    orig_ret.as_ref(),
-                                );
-                                for p in &mut lowered.params {
-                                    p.ty = ctx.rewrite_generic_record_ty(&p.ty);
-                                }
-                                if let Some(rt) = &mut lowered.ret_ty {
-                                    *rt = ctx.rewrite_generic_record_ty(rt);
-                                }
+                                ctx.rewrite_fn_generic_records(&mut lowered);
                                 rewritten_items.push(Item::Fn(lowered));
                             }
                             let lifted: Vec<_> = ctx.lifted_closures.drain(..).collect();
                             for mut cf in lifted {
-                                let mut vt = BTreeMap::new();
-                                for p in &cf.params {
-                                    vt.insert(p.name.clone(), p.ty.clone());
-                                }
-                                let orig_ret = cf.ret_ty.clone();
-                                ctx.rewrite_block_generic_records(
-                                    &mut cf.body,
-                                    &mut vt,
-                                    orig_ret.as_ref(),
-                                );
-                                for p in &mut cf.params {
-                                    p.ty = ctx.rewrite_generic_record_ty(&p.ty);
-                                }
-                                if let Some(rt) = &mut cf.ret_ty {
-                                    *rt = ctx.rewrite_generic_record_ty(rt);
-                                }
+                                ctx.rewrite_fn_generic_records(&mut cf);
                                 rewritten_items.push(Item::Fn(cf));
                             }
                         }
@@ -1732,227 +1300,79 @@ fn find_lingering_distinct_raw_calls_in_items(
     distinct_raw_nodes: &BTreeSet<NodeId>,
     check_unverified: bool,
 ) -> Vec<(String, Span)> {
-    fn walk_expr(
-        expr: &Expr,
-        owner: &str,
-        distinct_raw_nodes: &BTreeSet<NodeId>,
+    struct DistinctRawFinder<'a> {
+        owner: &'a str,
+        distinct_raw_nodes: &'a BTreeSet<NodeId>,
         check_unverified: bool,
-        out: &mut Vec<(String, Span)>,
-    ) {
-        match &expr.kind {
-            ExprKind::Call { callee, args } => {
-                if args.is_empty()
-                    && let ExprKind::Field { field, .. } = &callee.kind
-                    && field == "raw"
-                    && (distinct_raw_nodes.contains(&expr.id)
-                        || (check_unverified && (!expr.id.is_valid() || distinct_raw_nodes.is_empty())))
-                {
-                    out.push((owner.to_string(), expr.span));
-                }
-                walk_expr(callee, owner, distinct_raw_nodes, check_unverified, out);
-                for a in args {
-                    walk_expr(&a.value, owner, distinct_raw_nodes, check_unverified, out);
-                }
+        out: Vec<(String, Span)>,
+    }
+    impl<'ast> AstVisitor<'ast> for DistinctRawFinder<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if let ExprKind::Call { callee, args } = &expr.kind
+                && args.is_empty()
+                && matches!(&callee.kind, ExprKind::Field { field, .. } if field == "raw")
+                && (self.distinct_raw_nodes.contains(&expr.id)
+                    || (self.check_unverified
+                        && (!expr.id.is_valid() || self.distinct_raw_nodes.is_empty())))
+            {
+                self.out.push((self.owner.to_string(), expr.span));
             }
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Range { start: left, end: right }
-            | ExprKind::Index { target: left, index: right } => {
-                walk_expr(left, owner, distinct_raw_nodes, check_unverified, out);
-                walk_expr(right, owner, distinct_raw_nodes, check_unverified, out);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Await(inner)
-            | ExprKind::Old(inner)
-            | ExprKind::GenericInst { expr: inner, .. }
-            | ExprKind::ArrayRepeat { value: inner, .. } => {
-                walk_expr(inner, owner, distinct_raw_nodes, check_unverified, out);
-            }
-            ExprKind::Lambda { body, .. } => {
-                walk_expr(body, owner, distinct_raw_nodes, check_unverified, out)
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, v) in fields {
-                    walk_expr(v, owner, distinct_raw_nodes, check_unverified, out);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                walk_expr(base, owner, distinct_raw_nodes, check_unverified, out);
-                for (_, v) in fields {
-                    walk_expr(v, owner, distinct_raw_nodes, check_unverified, out);
-                }
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                for e in es {
-                    walk_expr(e, owner, distinct_raw_nodes, check_unverified, out);
-                }
-            }
-            ExprKind::If { cond, then_block, else_branch } => {
-                walk_expr(cond, owner, distinct_raw_nodes, check_unverified, out);
-                walk_block(then_block, owner, distinct_raw_nodes, check_unverified, out);
-                if let Some(eb) = else_branch {
-                    walk_expr(eb, owner, distinct_raw_nodes, check_unverified, out);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                walk_expr(scrutinee, owner, distinct_raw_nodes, check_unverified, out);
-                for arm in arms {
-                    if let Some(g) = &arm.guard {
-                        walk_expr(g, owner, distinct_raw_nodes, check_unverified, out);
-                    }
-                    walk_expr(&arm.body, owner, distinct_raw_nodes, check_unverified, out);
-                }
-            }
-            ExprKind::Block(b)
-            | ExprKind::Unsafe(b)
-            | ExprKind::Wrapping(b)
-            | ExprKind::Comptime(b) => {
-                walk_block(b, owner, distinct_raw_nodes, check_unverified, out)
-            }
-            _ => {}
+            walk_expr(self, expr);
         }
     }
-
-    fn walk_block(
-        blk: &Block,
-        owner: &str,
-        distinct_raw_nodes: &BTreeSet<NodeId>,
-        check_unverified: bool,
-        out: &mut Vec<(String, Span)>,
-    ) {
-        for stmt in &blk.stmts {
-            match stmt {
-                Stmt::Let { value, .. }
-                | Stmt::LetTuple { value, .. }
-                | Stmt::LetRecord { value, .. }
-                | Stmt::Expr { expr: value, .. }
-                | Stmt::Assert { cond: value, .. } => {
-                    walk_expr(value, owner, distinct_raw_nodes, check_unverified, out);
-                }
-                Stmt::Assign { target, value, .. } => {
-                    walk_expr(target, owner, distinct_raw_nodes, check_unverified, out);
-                    walk_expr(value, owner, distinct_raw_nodes, check_unverified, out);
-                }
-                Stmt::Return { value: Some(v), .. } => {
-                    walk_expr(v, owner, distinct_raw_nodes, check_unverified, out);
-                }
-                Stmt::Break { value: Some(v), .. } => {
-                    walk_expr(v, owner, distinct_raw_nodes, check_unverified, out);
-                }
-                Stmt::While { cond, body, .. } => {
-                    walk_expr(cond, owner, distinct_raw_nodes, check_unverified, out);
-                    walk_block(body, owner, distinct_raw_nodes, check_unverified, out);
-                }
-                Stmt::For { iter, step, body, .. } => {
-                    walk_expr(iter, owner, distinct_raw_nodes, check_unverified, out);
-                    if let Some(s) = step {
-                        walk_expr(s, owner, distinct_raw_nodes, check_unverified, out);
-                    }
-                    walk_block(body, owner, distinct_raw_nodes, check_unverified, out);
-                }
-                Stmt::Phase { body, .. }
-                | Stmt::Defer { body, .. }
-                | Stmt::Ghost { body, .. } => {
-                    walk_block(body, owner, distinct_raw_nodes, check_unverified, out)
-                }
-                _ => {}
-            }
-        }
-        if let Some(t) = &blk.tail {
-            walk_expr(t, owner, distinct_raw_nodes, check_unverified, out);
-        }
-    }
-
-    let mut out = Vec::new();
+    let mut finder = DistinctRawFinder {
+        owner: "",
+        distinct_raw_nodes,
+        check_unverified,
+        out: Vec::new(),
+    };
     for item in items {
         match item {
             Item::Fn(f) => {
-                walk_block(&f.body, &f.name, distinct_raw_nodes, check_unverified, &mut out)
+                finder.owner = &f.name;
+                finder.visit_block(&f.body);
             }
             Item::Const(c) => {
-                walk_expr(&c.value, &c.name, distinct_raw_nodes, check_unverified, &mut out)
+                finder.owner = &c.name;
+                finder.visit_expr(&c.value);
             }
             _ => {}
         }
     }
-    out
+    finder.out
 }
 
 fn item_contains_bytestr(item: &Item) -> bool {
+    struct ByteStrFinder(bool);
+    impl<'ast> AstVisitor<'ast> for ByteStrFinder {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            if matches!(expr.kind, ExprKind::ByteStr(_)) {
+                self.0 = true;
+                return;
+            }
+            walk_expr(self, expr);
+        }
+    }
+    let mut finder = ByteStrFinder(false);
     match item {
-        Item::Fn(f) => block_contains_bytestr(&f.body),
-        Item::Impl(imp) => imp.methods.iter().any(|m| block_contains_bytestr(&m.body)),
-        Item::Const(c) => expr_contains_bytestr(&c.value),
-        _ => false,
+        Item::Fn(f) => finder.visit_block(&f.body),
+        Item::Impl(imp) => {
+            for m in &imp.methods {
+                finder.visit_block(&m.body);
+                if finder.0 {
+                    break;
+                }
+            }
+        }
+        Item::Const(c) => finder.visit_expr(&c.value),
+        _ => {}
     }
-}
-
-fn block_contains_bytestr(b: &Block) -> bool {
-    b.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assign { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. } => expr_contains_bytestr(value),
-        Stmt::Return { value: Some(v), .. } => expr_contains_bytestr(v),
-        Stmt::While { cond, body, .. } => {
-            expr_contains_bytestr(cond) || block_contains_bytestr(body)
-        }
-        Stmt::For { iter, body, .. } => {
-            expr_contains_bytestr(iter) || block_contains_bytestr(body)
-        }
-        Stmt::Defer { body, .. } | Stmt::Phase { body, .. } => {
-            block_contains_bytestr(body)
-        }
-        _ => false,
-    }) || b.tail.as_deref().is_some_and(expr_contains_bytestr)
-}
-
-fn expr_contains_bytestr(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::ByteStr(_) => true,
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            expr_contains_bytestr(left) || expr_contains_bytestr(right)
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::GenericInst { expr: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. } => expr_contains_bytestr(inner),
-        ExprKind::Call { callee, args } => {
-            expr_contains_bytestr(callee) || args.iter().any(|a| expr_contains_bytestr(&a.value))
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            expr_contains_bytestr(cond)
-                || block_contains_bytestr(then_block)
-                || else_branch.as_deref().is_some_and(expr_contains_bytestr)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_contains_bytestr(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_contains_bytestr)
-                        || expr_contains_bytestr(&a.body)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Comptime(b) => {
-            block_contains_bytestr(b)
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_contains_bytestr),
-        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, v)| expr_contains_bytestr(v)),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_contains_bytestr(base) || fields.iter().any(|(_, v)| expr_contains_bytestr(v))
-        }
-        ExprKind::Lambda { body, .. } => expr_contains_bytestr(body),
-        _ => false,
-    }
+    finder.0
 }
