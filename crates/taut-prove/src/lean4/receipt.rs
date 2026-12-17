@@ -207,9 +207,17 @@ pub fn compute_lean4_receipt_sha256(r: &Lean4Receipt) -> String {
 }
 
 pub fn seal_lean4_receipt_entry(e: &mut Lean4ReceiptEntry) {
+    seal_lean4_receipt_entry_with_allowlist(e, ALLOWED_LEAN4_AXIOMS);
+}
+
+pub fn seal_lean4_receipt_entry_with_allowlist(e: &mut Lean4ReceiptEntry, allowed: &[&str]) {
     e.axioms_used.sort();
     e.axioms_used.dedup();
-    let audit = crate::diag::TheoremAxiomAudit::from_axioms(&e.theorem, e.axioms_used.clone());
+    let audit = crate::diag::TheoremAxiomAudit::from_axioms_with_allowlist(
+        &e.theorem,
+        e.axioms_used.clone(),
+        allowed,
+    );
     for ex in audit.extra_axioms {
         if !e.extra_axioms.contains(&ex) {
             e.extra_axioms.push(ex);
@@ -349,8 +357,9 @@ pub fn collect_local_imported_lean_digests(
 }
 
 pub fn seal_lean4_receipt(r: &mut Lean4Receipt) {
+    let allowed = super::taut_lean::allowed_axioms_for_receipt_version(&r.lean_version);
     for e in &mut r.entries {
-        seal_lean4_receipt_entry(e);
+        seal_lean4_receipt_entry_with_allowlist(e, allowed);
     }
     r.entries.sort_by(|a, b| {
         a.fn_name
@@ -360,8 +369,11 @@ pub fn seal_lean4_receipt(r: &mut Lean4Receipt) {
     });
     r.theorem_axioms.clear();
     for e in &r.entries {
-        let mut audit =
-            crate::diag::TheoremAxiomAudit::from_axioms(e.theorem.clone(), e.axioms_used.clone());
+        let mut audit = crate::diag::TheoremAxiomAudit::from_axioms_with_allowlist(
+            e.theorem.clone(),
+            e.axioms_used.clone(),
+            allowed,
+        );
         if !e.extra_axioms.is_empty() {
             for ex in &e.extra_axioms {
                 if !audit.extra_axioms.contains(ex) {
@@ -564,12 +576,13 @@ pub fn verify_fn_against_lean4_receipt(
             ),
         };
     }
+    let allowed_axioms = super::taut_lean::allowed_axioms_for_receipt_version(&receipt.lean_version);
     if !entry.axioms_clean
         || !entry.extra_axioms.is_empty()
         || entry
             .axioms_used
             .iter()
-            .any(|a| !ALLOWED_LEAN4_AXIOMS.contains(&a.as_str()))
+            .any(|a| !allowed_axioms.contains(&a.as_str()))
     {
         return Lean4ReceiptVerdict::Drifted {
             receipt_path,

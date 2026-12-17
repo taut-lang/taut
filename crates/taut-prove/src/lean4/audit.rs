@@ -871,6 +871,131 @@ pub fn verify_lean4_certificates_dir_with_opts(
     verify_lean4_certificates_dir_with_full_opts(dir, require_kernel, false)
 }
 
+/// Loads and validates `lean4_manifest.json` in `dir`, rejecting missing files, malformed JSON,
+/// or unsupported manifest formats fail-closed.
+pub(super) fn load_and_validate_lean4_manifest(dir: &Path) -> Result<Lean4Manifest, String> {
+    let manifest_path = dir.join("lean4_manifest.json");
+    let raw = fs::read_to_string(&manifest_path)
+        .map_err(|e| format!("failed to read `{}`: {}", manifest_path.display(), e))?;
+    let manifest: Lean4Manifest = serde_json::from_str(&raw)
+        .map_err(|e| format!("invalid lean4_manifest.json: {}", e))?;
+    if manifest.format != LEAN4_BRIDGE_FORMAT {
+        return Err(format!(
+            "unsupported lean4 manifest format `{}` (expected `{}`)",
+            manifest.format, LEAN4_BRIDGE_FORMAT
+        ));
+    }
+    Ok(manifest)
+}
+
+/// Shared static integrity & hygiene audit result for an exported Lean 4 proof directory,
+/// reused identically by both official `lean` (`audit.rs`) and native `taut-lean` (`taut_lean.rs`).
+pub(super) struct Lean4StaticDirCheck {
+    pub spec_path: std::path::PathBuf,
+    pub lean_src: String,
+    pub has_module_ns: bool,
+    pub expected_kernel_checks: Vec<(String, String, String)>,
+    pub failed: Vec<String>,
+    pub verified: usize,
+    pub static_hit_sorry: bool,
+    pub static_hit_external: bool,
+}
+
+/// Runs the canonical fail-closed static integrity checks on `manifest.spec_file`:
+/// - Strips comments & strings (`strip_lean_comments_ex`)
+/// - Rejects forbidden unsound tokens (`sorry`, `admit`, `axiom`, `unsafe`, `implemented_by`,
+///   `extern`, `csimp`, `native_decide`, `sorryAx`, `Lean.ofReduceBool`, `Lean.trustCompiler`)
+/// - Rejects forbidden string-interpolation / meta-imports and syntax/notation hijack commands
+/// - Verifies every manifest obligation's `statement_sha256`, top-level theorem declaration
+///   presence, and parseable proposition signature.
+pub(super) fn run_static_lean4_spec_audit(
+    dir: &Path,
+    manifest: &Lean4Manifest,
+) -> Result<Lean4StaticDirCheck, String> {
+    let spec_path = dir.join(&manifest.spec_file);
+    let lean_src = fs::read_to_string(&spec_path)
+        .map_err(|e| format!("failed to read `{}`: {}", spec_path.display(), e))?;
+    let lean_no_comments_or_strings = strip_lean_comments_ex(&lean_src, true);
+    let mut failed: Vec<String> = Vec::new();
+    let mut verified = 0usize;
+    let mut static_hit_sorry = false;
+    let mut static_hit_external = false;
+    if let Some(bad) = contains_unsound_lean_token_in_stripped(&lean_no_comments_or_strings) {
+        if matches!(bad, "sorry" | "admit" | "sorryAx") {
+            static_hit_sorry = true;
+        } else {
+            static_hit_external = true;
+        }
+        failed.push(format!(
+            "{}: contains forbidden incomplete/unsound Lean 4 token `{}`",
+            manifest.spec_file, bad
+        ));
+    }
+    if let Some(bad_interp) =
+        contains_forbidden_lean_interpolator_or_meta_import(&lean_no_comments_or_strings)
+    {
+        static_hit_external = true;
+        failed.push(format!(
+            "{}: contains disallowed Lean 4 string-interpolation/meta construct `{}`",
+            manifest.spec_file, bad_interp
+        ));
+    }
+    if let Some(bad_cmd) = contains_forbidden_lean_syntax_command(&lean_no_comments_or_strings) {
+        static_hit_external = true;
+        failed.push(format!(
+            "{}: contains forbidden syntax/notation command `{}` that could hijack elaboration",
+            manifest.spec_file, bad_cmd
+        ));
+    }
+    let mut expected_kernel_checks: Vec<(String, String, String)> = Vec::new();
+    let has_module_ns =
+        has_lean_module_namespace(&lean_no_comments_or_strings, &manifest.module_name);
+    for obl in &manifest.obligations {
+        let expected_stmt_sha = sha256_hex(&obl.lean_statement);
+        if expected_stmt_sha != obl.statement_sha256 {
+            failed.push(format!(
+                "{}: manifest statement_sha256 tampered",
+                obl.obligation_id
+            ));
+            continue;
+        }
+        if !contains_lean_theorem_decl(&lean_no_comments_or_strings, &obl.lean_statement) {
+            failed.push(format!(
+                "{}: theorem statement missing, commented out, inside a string literal, or modified in `{}`",
+                obl.obligation_id, manifest.spec_file
+            ));
+            continue;
+        }
+        let Some(prop_ty) = statement_to_lean_prop_type(&obl.lean_statement, &obl.lean_theorem_name)
+        else {
+            failed.push(format!(
+                "{}: unparseable Lean 4 theorem signature `{}`",
+                obl.obligation_id, obl.lean_statement
+            ));
+            continue;
+        };
+        let thm_ref = if has_module_ns {
+            format!("{}.{}", manifest.module_name, obl.lean_theorem_name)
+        } else {
+            obl.lean_theorem_name.clone()
+        };
+        expected_kernel_checks.push((obl.obligation_id.clone(), thm_ref, prop_ty));
+        if failed.is_empty() {
+            verified += 1;
+        }
+    }
+    Ok(Lean4StaticDirCheck {
+        spec_path,
+        lean_src,
+        has_module_ns,
+        expected_kernel_checks,
+        failed,
+        verified,
+        static_hit_sorry,
+        static_hit_external,
+    })
+}
+
 /// Fail-closed Lean 4 certificate auditor with explicit `require_kernel` and `no_lean_worker`
 /// clean-process replay control (`taut verify-proofs --no-lean-worker`).
 pub fn verify_lean4_certificates_dir_with_full_opts(
@@ -882,7 +1007,7 @@ pub fn verify_lean4_certificates_dir_with_full_opts(
     if no_lean_worker {
         super::worker::set_lean_worker_disabled(true);
     }
-    let lean_bin = std::env::var_os("TAUT_LEAN_BIN")
+    let lean_bin = super::worker::official_lean_env_override()
         .unwrap_or_else(|| std::ffi::OsString::from("lean"));
     let res = verify_lean4_certificates_dir_inner(dir, require_kernel, &lean_bin);
     if no_lean_worker {
@@ -896,17 +1021,7 @@ pub(super) fn verify_lean4_certificates_dir_inner(
     require_kernel: bool,
     lean_bin: &std::ffi::OsStr,
 ) -> Result<ProofAuditReport, String> {
-    let manifest_path = dir.join("lean4_manifest.json");
-    let raw = fs::read_to_string(&manifest_path)
-        .map_err(|e| format!("failed to read `{}`: {}", manifest_path.display(), e))?;
-    let manifest: Lean4Manifest = serde_json::from_str(&raw)
-        .map_err(|e| format!("invalid lean4_manifest.json: {}", e))?;
-    if manifest.format != LEAN4_BRIDGE_FORMAT {
-        return Err(format!(
-            "unsupported lean4 manifest format `{}` (expected `{}`)",
-            manifest.format, LEAN4_BRIDGE_FORMAT
-        ));
-    }
+    let manifest = load_and_validate_lean4_manifest(dir)?;
 
     let total = manifest.obligations.len();
     let mut verified = 0usize;
@@ -1023,77 +1138,15 @@ pub(super) fn verify_lean4_certificates_dir_inner(
         });
     }
 
-    let spec_path = dir.join(&manifest.spec_file);
-    let lean_src = fs::read_to_string(&spec_path)
-        .map_err(|e| format!("failed to read `{}`: {}", spec_path.display(), e))?;
-    let lean_no_comments_or_strings = strip_lean_comments_ex(&lean_src, true);
-    let mut static_hit_sorry = false;
-    let mut static_hit_external = false;
-    if let Some(bad) = contains_unsound_lean_token_in_stripped(&lean_no_comments_or_strings) {
-        if matches!(bad, "sorry" | "admit" | "sorryAx") {
-            static_hit_sorry = true;
-        } else {
-            static_hit_external = true;
-        }
-        failed.push(format!(
-            "{}: contains forbidden incomplete/unsound Lean 4 token `{}`",
-            manifest.spec_file, bad
-        ));
-    }
-    if let Some(bad_interp) =
-        contains_forbidden_lean_interpolator_or_meta_import(&lean_no_comments_or_strings)
-    {
-        static_hit_external = true;
-        failed.push(format!(
-            "{}: contains disallowed Lean 4 string-interpolation/meta construct `{}`",
-            manifest.spec_file, bad_interp
-        ));
-    }
-    if let Some(bad_cmd) = contains_forbidden_lean_syntax_command(&lean_no_comments_or_strings) {
-        static_hit_external = true;
-        failed.push(format!(
-            "{}: contains forbidden syntax/notation command `{}` that could hijack elaboration",
-            manifest.spec_file, bad_cmd
-        ));
-    }
+    let static_check = run_static_lean4_spec_audit(dir, &manifest)?;
+    let lean_src = static_check.lean_src;
+    let static_hit_sorry = static_check.static_hit_sorry;
+    let static_hit_external = static_check.static_hit_external;
+    let has_module_ns = static_check.has_module_ns;
+    let expected_kernel_checks = static_check.expected_kernel_checks;
+    failed.extend(static_check.failed);
+    verified = static_check.verified;
     let mut theorem_axioms: BTreeMap<String, crate::diag::TheoremAxiomAudit> = BTreeMap::new();
-    let mut expected_kernel_checks: Vec<(String, String, String)> = Vec::new();
-    let has_module_ns =
-        has_lean_module_namespace(&lean_no_comments_or_strings, &manifest.module_name);
-    for obl in &manifest.obligations {
-        let expected_stmt_sha = sha256_hex(&obl.lean_statement);
-        if expected_stmt_sha != obl.statement_sha256 {
-            failed.push(format!(
-                "{}: manifest statement_sha256 tampered",
-                obl.obligation_id
-            ));
-            continue;
-        }
-        if !contains_lean_theorem_decl(&lean_no_comments_or_strings, &obl.lean_statement) {
-            failed.push(format!(
-                "{}: theorem statement missing, commented out, inside a string literal, or modified in `{}`",
-                obl.obligation_id, manifest.spec_file
-            ));
-            continue;
-        }
-        let Some(prop_ty) = statement_to_lean_prop_type(&obl.lean_statement, &obl.lean_theorem_name)
-        else {
-            failed.push(format!(
-                "{}: unparseable Lean 4 theorem signature `{}`",
-                obl.obligation_id, obl.lean_statement
-            ));
-            continue;
-        };
-        let thm_ref = if has_module_ns {
-            format!("{}.{}", manifest.module_name, obl.lean_theorem_name)
-        } else {
-            obl.lean_theorem_name.clone()
-        };
-        expected_kernel_checks.push((obl.obligation_id.clone(), thm_ref, prop_ty));
-        if failed.is_empty() {
-            verified += 1;
-        }
-    }
 
     #[cfg(not(target_arch = "wasm32"))]
     let mut solver_name = "lean4-static-auditor".to_string();

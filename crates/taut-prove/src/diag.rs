@@ -244,8 +244,21 @@ impl TheoremAxiomAudit {
     /// Classifies a Lean 4 theorem's reported `#print axioms` list into standard core axioms
     /// (`propext`, `Quot.sound`, `Classical.choice`) vs non-core/unsound axioms (`sorryAx`,
     /// `Lean.ofReduceBool`, `Lean.trustCompiler`, custom `axiom`s).
-    pub fn from_axioms(theorem: impl Into<String>, mut axioms: Vec<String>) -> Self {
+    pub fn from_axioms(theorem: impl Into<String>, axioms: Vec<String>) -> Self {
         const STANDARD: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
+        Self::from_axioms_with_allowlist(theorem, axioms, STANDARD)
+    }
+
+    /// Classifies a theorem's reported axioms against an explicit engine allowlist (e.g.
+    /// `taut-lean`'s certified solver bridge axioms `Taut.CertifiedOmega` / `Taut.CertifiedBv`
+    /// plus standard core axioms). Unsound / compiler-trust axioms (`sorryAx`,
+    /// `Lean.ofReduceBool`, `Lean.trustCompiler`, `._native.`) are ALWAYS rejected regardless of
+    /// `allowed`.
+    pub fn from_axioms_with_allowlist(
+        theorem: impl Into<String>,
+        mut axioms: Vec<String>,
+        allowed: &[&str],
+    ) -> Self {
         axioms.sort();
         axioms.dedup();
         let mut standard_axioms = Vec::new();
@@ -253,18 +266,22 @@ impl TheoremAxiomAudit {
         let mut uses_sorry = false;
         let mut uses_compiler_trust = false;
         for a in &axioms {
-            if STANDARD.contains(&a.as_str()) {
+            if a == "sorryAx" {
+                uses_sorry = true;
+                extra_axioms.push(a.clone());
+                continue;
+            }
+            if a == "Lean.ofReduceBool"
+                || a == "Lean.trustCompiler"
+                || a.contains("._native.")
+            {
+                uses_compiler_trust = true;
+                extra_axioms.push(a.clone());
+                continue;
+            }
+            if allowed.contains(&a.as_str()) {
                 standard_axioms.push(a.clone());
             } else {
-                if a == "sorryAx" {
-                    uses_sorry = true;
-                }
-                if a == "Lean.ofReduceBool"
-                    || a == "Lean.trustCompiler"
-                    || a.contains("._native.")
-                {
-                    uses_compiler_trust = true;
-                }
                 extra_axioms.push(a.clone());
             }
         }

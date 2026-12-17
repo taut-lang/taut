@@ -756,7 +756,7 @@ pub fn scaffold_external_proof_file_with_import(
 /// Splits user `.lean` proof source into `(hoisted_non_tautspec_imports, body_without_imports)`.
 /// Supports multi-module lines (`import TautSpecDefs HelperA`), Lean 4.22+/4.36 module-system
 /// prefixes (`public`/`private`/`meta`/`import all`), and header block comments (`/- ... -/`).
-fn split_user_lean_imports(user_src: &str) -> (Vec<String>, String) {
+pub(super) fn split_user_lean_imports(user_src: &str) -> (Vec<String>, String) {
     let mut hoisted = Vec::new();
     let mut body_lines = Vec::new();
     let mut in_header = true;
@@ -854,6 +854,33 @@ pub(super) fn assemble_audit_lean_file(
     spec: &VerifyLeanSpec,
     external_user_src: Option<&str>,
 ) -> String {
+    assemble_audit_lean_file_inner(spec_out, info, spec, external_user_src, true)
+}
+
+/// Assembles the same anti-split-brain verification file targeting native `taut-lean`
+/// (adapting the verbatim unused core prelude lines and omitting Lean 4's `_root_.` prefix).
+pub(super) fn assemble_audit_lean_file_for_taut_lean(
+    spec_out: &Lean4BridgeSpecOutput,
+    info: &Lean4FnObligationInfo,
+    spec: &VerifyLeanSpec,
+    external_user_src: Option<&str>,
+) -> String {
+    assemble_audit_lean_file_inner(spec_out, info, spec, external_user_src, false)
+}
+
+fn assemble_audit_lean_file_inner(
+    spec_out: &Lean4BridgeSpecOutput,
+    info: &Lean4FnObligationInfo,
+    spec: &VerifyLeanSpec,
+    external_user_src: Option<&str>,
+    use_root_prefix: bool,
+) -> String {
+    let obl_prefix = if use_root_prefix {
+        "_root_.TautObligation."
+    } else {
+        "TautObligation."
+    };
+    let thm_prefix = if use_root_prefix { "@_root_." } else { "@" };
     let mut out = String::with_capacity(spec_out.spec_lean.len() + 2048);
     let mut body_without_imports = String::new();
     if let Some(usrc) = external_user_src {
@@ -864,7 +891,13 @@ pub(super) fn assemble_audit_lean_file(
         }
         body_without_imports = body;
     }
-    out.push_str(&spec_out.spec_lean);
+    if use_root_prefix {
+        out.push_str(&spec_out.spec_lean);
+    } else {
+        out.push_str(&super::taut_lean::prepare_lean_source_for_taut_lean(
+            &spec_out.spec_lean,
+        ));
+    }
     out.push('\n');
 
     match spec {
@@ -882,9 +915,9 @@ pub(super) fn assemble_audit_lean_file(
                 .join("\n");
             if info.clause_prop_names.len() == 1 || user_handles_intro {
                 let unfold_list = {
-                    let mut names = vec![format!("_root_.TautObligation.{}", info.combined_prop_name)];
+                    let mut names = vec![format!("{}{}", obl_prefix, info.combined_prop_name)];
                     for c in &info.clause_prop_names {
-                        names.push(format!("_root_.TautObligation.{}", c));
+                        names.push(format!("{}{}", obl_prefix, c));
                     }
                     if !user_handles_intro {
                         names.push(info.lean_fn_name.clone());
@@ -892,8 +925,8 @@ pub(super) fn assemble_audit_lean_file(
                     names.join(", ")
                 };
                 out.push_str(&format!(
-                    "theorem _taut_audit_check : _root_.TautObligation.{} := by\n",
-                    info.combined_prop_name
+                    "theorem _taut_audit_check : {}{} := by\n",
+                    obl_prefix, info.combined_prop_name
                 ));
                 out.push_str(&format!("  try dsimp only [{}]\n", unfold_list));
                 if user_handles_intro {
@@ -911,12 +944,12 @@ pub(super) fn assemble_audit_lean_file(
                 // Multi-clause inline tactic: prove each clause independently and conjoin.
                 for (idx, cname) in info.clause_prop_names.iter().enumerate() {
                     out.push_str(&format!(
-                        "theorem _taut_inline_clause_{} : _root_.TautObligation.{} := by\n",
-                        idx, cname
+                        "theorem _taut_inline_clause_{} : {}{} := by\n",
+                        idx, obl_prefix, cname
                     ));
                     out.push_str(&format!(
-                        "  try dsimp only [_root_.TautObligation.{}, {}]\n",
-                        cname, info.lean_fn_name
+                        "  try dsimp only [{}{}, {}]\n",
+                        obl_prefix, cname, info.lean_fn_name
                     ));
                     out.push_str("  all_goals (\n    intros\n");
                     out.push_str(&indented_tactic);
@@ -927,8 +960,8 @@ pub(super) fn assemble_audit_lean_file(
                     conj = format!("⟨_taut_inline_clause_{}, {}⟩", idx, conj);
                 }
                 out.push_str(&format!(
-                    "theorem _taut_audit_check : _root_.TautObligation.{} :=\n  {}\n",
-                    info.combined_prop_name, conj
+                    "theorem _taut_audit_check : {}{} :=\n  {}\n",
+                    obl_prefix, info.combined_prop_name, conj
                 ));
             }
             out.push_str("#print axioms _taut_audit_check\n");
@@ -941,8 +974,8 @@ pub(super) fn assemble_audit_lean_file(
             out.push_str(&body_without_imports);
             out.push_str("\n\n-- Taut Anti-Split-Brain Audit Stub (machine-generated)\n");
             out.push_str(&format!(
-                "theorem _taut_audit_check : _root_.TautObligation.{} := @_root_.{}\n",
-                info.combined_prop_name, thm_name
+                "theorem _taut_audit_check : {}{} := {}{}\n",
+                obl_prefix, info.combined_prop_name, thm_prefix, thm_name
             ));
             out.push_str("#print axioms _taut_audit_check\n");
         }
@@ -1191,5 +1224,60 @@ pub fn verify_fn_with_lean4_bridge(
             elapsed_ms: t0.elapsed().as_secs_f64() * 1000.0,
             proof_target,
         })
+    }
+}
+
+/// Verifies a single `@verify.lean(...)` function (inline tactic or external proof) using the
+/// requested `LeanSyncEngine` (`auto`, `taut-lean`, `lean4`, or `both`).
+pub fn verify_fn_with_lean4_bridge_with_engine(
+    program: &Program,
+    f: &FnDecl,
+    spec: &VerifyLeanSpec,
+    engine: super::taut_lean::LeanSyncEngine,
+) -> Result<(Lean4BridgeOutcome, &'static str), String> {
+    use super::taut_lean::{LeanSyncEngine, verify_fn_inline_or_external_with_taut_lean};
+
+    match engine {
+        LeanSyncEngine::Lean4 => {
+            let out = verify_fn_with_lean4_bridge(program, f, spec)?;
+            Ok((out, "lean4"))
+        }
+        LeanSyncEngine::TautLean => {
+            let out = verify_fn_inline_or_external_with_taut_lean(program, f, spec, false)?;
+            Ok((out, "taut-lean"))
+        }
+        LeanSyncEngine::Both => {
+            let tl_out = verify_fn_inline_or_external_with_taut_lean(program, f, spec, false)?;
+            let lean_out = verify_fn_with_lean4_bridge(program, f, spec)?;
+            Ok((
+                Lean4BridgeOutcome {
+                    vc_key: lean_out.vc_key,
+                    cached: lean_out.cached,
+                    axioms: lean_out.axioms,
+                    elapsed_ms: tl_out.elapsed_ms + lean_out.elapsed_ms,
+                    proof_target: lean_out.proof_target,
+                },
+                "taut-lean+lean4",
+            ))
+        }
+        LeanSyncEngine::Auto => {
+            if super::taut_lean::find_taut_lean_bin().is_some() {
+                match verify_fn_inline_or_external_with_taut_lean(program, f, spec, false) {
+                    Ok(out) => return Ok((out, "taut-lean")),
+                    Err(tl_err) => {
+                        if super::taut_lean::is_hard_soundness_error(&tl_err) {
+                            return Err(tl_err);
+                        }
+                        if lean_version_tag() != "lean-unavailable" {
+                            let out = verify_fn_with_lean4_bridge(program, f, spec)?;
+                            return Ok((out, "lean4"));
+                        }
+                        return Err(tl_err);
+                    }
+                }
+            }
+            let out = verify_fn_with_lean4_bridge(program, f, spec)?;
+            Ok((out, "lean4"))
+        }
     }
 }

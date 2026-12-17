@@ -41,10 +41,13 @@ pub use type_domain::{
 };
 pub use l0::AffineFloat;
 pub use lean4::{
-    LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportContext, Lean4ExportOutput, Lean4Manifest,
-    Lean4ObligationEntry, Lean4ProofCert, compute_lean4_proof_sha256, export_program_to_lean4,
-    export_program_to_lean4_with_context, lean_worker_disabled, set_lean_worker_disabled,
-    shutdown_resident_lean_workers, verify_lean4_certificates_dir,
+    ALLOWED_TAUT_LEAN_AXIOMS, LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportContext,
+    Lean4ExportOutput, Lean4Manifest, Lean4ObligationEntry, Lean4ProofCert,
+    LeanEngineTheoremOutcome, LeanSyncEngine, TAUT_LEAN_ENGINE_TAG, TAUT_LEAN_STRICT_ENGINE_TAG,
+    TautLeanVerifyResult, audit_lean4_dir_cross_check, audit_lean4_dir_with_taut_lean,
+    compute_lean4_proof_sha256, export_program_to_lean4, export_program_to_lean4_with_context,
+    find_taut_lean_bin, lean_worker_disabled, parse_taut_lean_verify_output,
+    set_lean_worker_disabled, shutdown_resident_lean_workers, verify_lean4_certificates_dir,
     verify_lean4_certificates_dir_with_full_opts, verify_lean4_certificates_dir_with_opts,
     write_lean4_export_dir, write_lean4_export_dir_with_context,
 };

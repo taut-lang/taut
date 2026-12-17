@@ -498,3 +498,65 @@ pub(crate) fn run_paranoid_dual_kernel_audit_dir(dir: &Path) -> Result<ParanoidA
 
     Ok(summary)
 }
+
+/// Audits standalone `--lean <file.lean>` files via native `taut-lean` (and optional official
+/// `lean` cross-check), returning `(all_ok, optional_pins_report)`.
+pub(crate) fn run_standalone_taut_lean_audit(
+    lean_files: &[PathBuf],
+    strict_zero: bool,
+    cross_check_lean: bool,
+    root_dir: Option<&PathBuf>,
+    scan_paths: &[PathBuf],
+    strict_wired: bool,
+) -> Result<(bool, Option<taut_verify::pins::PinsAuditReport>), String> {
+    let mut ok = true;
+    for lf in lean_files {
+        let t0 = std::time::Instant::now();
+        match taut_verify::verify_standalone_lean_file_with_taut_lean(lf, &[], strict_zero) {
+            Ok(res) => {
+                println!(
+                    "Taut Native `taut-lean` Auditor (`{}`): PASS (mode={}, decls={}, thms={}, axioms={:?}, {:.1}ms)",
+                    lf.display(),
+                    res.mode,
+                    res.decls,
+                    res.thms,
+                    res.transitive_axioms,
+                    t0.elapsed().as_secs_f64() * 1000.0
+                );
+            }
+            Err(e) => {
+                eprintln!("  FAILED `{}` (`taut-lean`): {}", lf.display(), e);
+                ok = false;
+            }
+        }
+    }
+    let mut pins_report = None;
+    if cross_check_lean {
+        let rdir = root_dir.cloned().unwrap_or_else(|| {
+            std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+        });
+        let opts = taut_verify::pins::PinsAuditOptions {
+            pins_file: rdir.join("verify/pins.txt"),
+            root_dir: rdir,
+            scan_paths: scan_paths.to_vec(),
+            update_pins: false,
+            lean_files: lean_files.to_vec(),
+            run_lean: true,
+            strict_wired,
+        };
+        let rep = taut_verify::pins::run_pins_audit(&opts)?;
+        println!(
+            "Taut Cross-Check Lean 4 Kernel Auditor: {} ({} Lean 4 file(s) audited)",
+            if rep.ok { "PASS" } else { "FAIL" },
+            rep.lean4_audits.len()
+        );
+        for e in &rep.errors {
+            eprintln!("  {}", e);
+        }
+        if !rep.ok {
+            ok = false;
+        }
+        pins_report = Some(rep);
+    }
+    Ok((ok, pins_report))
+}

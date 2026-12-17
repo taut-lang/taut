@@ -188,6 +188,15 @@ pub fn verify_proof_certificates_dir(
     {
         return crate::dep_kernel::verify_dep_kernel_bundle_dir(dir);
     }
+    if solver == "taut-lean" {
+        return crate::lean4::audit_lean4_dir_with_taut_lean(dir, &[], false);
+    }
+    if solver == "taut-lean-strict" {
+        return crate::lean4::audit_lean4_dir_with_taut_lean(dir, &[], true);
+    }
+    if solver == "taut-lean+lean4" {
+        return crate::lean4::audit_lean4_dir_cross_check(dir, &[], false);
+    }
     if solver == "lean4-kernel" {
         return crate::lean4::verify_lean4_certificates_dir_with_opts(dir, true);
     }
@@ -223,6 +232,15 @@ pub fn verify_proof_certificates_dir(
     {
         return crate::dep_kernel::verify_dep_kernel_bundle_dir(dir);
     }
+    if solver == "taut-lean" {
+        return crate::lean4::audit_lean4_dir_with_taut_lean(dir, &[], false);
+    }
+    if solver == "taut-lean-strict" {
+        return crate::lean4::audit_lean4_dir_with_taut_lean(dir, &[], true);
+    }
+    if solver == "taut-lean+lean4" {
+        return crate::lean4::audit_lean4_dir_cross_check(dir, &[], false);
+    }
     if solver == "lean4-kernel" {
         return crate::lean4::verify_lean4_certificates_dir_with_opts(dir, true);
     }
@@ -234,6 +252,12 @@ pub fn verify_proof_certificates_dir(
         return crate::lean4::verify_lean4_certificates_dir(dir);
     }
     if solver == "all" {
+        if dir.join("lean4_manifest.json").is_file()
+            && !dir.join("kernel_proofs.json").is_file()
+            && !dir.join("proof_manifest.json").is_file()
+        {
+            return crate::lean4::audit_lean4_dir_cross_check(dir, &[], false);
+        }
         let k_rep = crate::proof_kernel::verify_kernel_proof_bundle_dir(dir)?;
         let s_rep = verify_proof_certificates_dir(dir, "auto")?;
         let mut failed = k_rep.failed;
