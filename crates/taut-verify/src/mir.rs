@@ -122,19 +122,10 @@ impl VerifiedMir {
 
 /// Returns the inclusive mathematical `[min, max]` range for a scalar integer type.
 pub fn scalar_int_bounds(sk: Option<ScalarKind>) -> (i128, i128) {
-    match sk {
-        Some(ScalarKind::I8) => (i8::MIN as i128, i8::MAX as i128),
-        Some(ScalarKind::I16) => (i16::MIN as i128, i16::MAX as i128),
-        Some(ScalarKind::I32) => (i32::MIN as i128, i32::MAX as i128),
-        Some(ScalarKind::I64) | None => (i64::MIN as i128, i64::MAX as i128),
-        Some(ScalarKind::U8) => (0, u8::MAX as i128),
-        Some(ScalarKind::U16) => (0, u16::MAX as i128),
-        Some(ScalarKind::U32) => (0, u32::MAX as i128),
-        Some(ScalarKind::U64) => (0, u64::MAX as i128),
-        Some(ScalarKind::F16) | Some(ScalarKind::BF16) | Some(ScalarKind::F32) | Some(ScalarKind::F64) => {
-            (i64::MIN as i128, i64::MAX as i128)
-        }
-    }
+    let dom = sk
+        .and_then(taut_prove::IntRangeDomain::from_scalar_kind)
+        .unwrap_or(taut_prove::IntRangeDomain::I64);
+    (dom.min, dom.max)
 }
 
 /// Statically proves that integer `left op right` cannot overflow its target scalar bit width

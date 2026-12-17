@@ -37,8 +37,9 @@ pub(crate) mod verify_gate_linear;
 pub(crate) mod verify_gate_trait;
 
 pub use taut_prove::{
+    IntRangeDomain, ObligationClassCounts, ObligationKind, ResolvedTypeDomain, TypeDomainResolver,
     dep_kernel, ghost, l0, lean4, mir_verify, modelcheck, proof_kernel, sep_logic, smt,
-    sync_solver, tactic,
+    sync_solver, tactic, type_domain,
 };
 pub use taut_prove::lean4::{
     LEAN4_BRIDGE_CERT_FORMAT, LEAN4_BRIDGE_FORMAT, LEAN4_DEFAULT_TOOLCHAIN,
@@ -110,9 +111,10 @@ pub use std_meta_bundle::{
 };
 pub use receipt::{
     AssumptionEntry, FunctionVerificationBreakdown, ModuleVerificationBreakdown, RECEIPT_FORMAT,
-    RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff, ReceiptProofSummary, ReceiptVerdict,
-    SpecConeDelta, SpecSurfaceEntry, TCB_MODULES, VerificationReceipt, build_verification_receipt,
-    compute_receipt_sha256, diff_receipts, verify_receipt_integrity,
+    RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff, ReceiptFunctionCoverage,
+    ReceiptProofSummary, ReceiptVerdict, SpecConeDelta, SpecSurfaceEntry, TCB_MODULES,
+    VerificationReceipt, build_verification_receipt, compute_receipt_sha256, diff_receipts,
+    verify_receipt_integrity,
 };
 pub use autoharness::{
     AUTOHARNESS_FORMAT, AutoharnessFnResult, AutoharnessOptions, AutoharnessReport,

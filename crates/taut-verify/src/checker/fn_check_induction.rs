@@ -1272,93 +1272,44 @@ impl CheckerCtx {
                 }
                 return;
             }
-            if let Some(sk) = ScalarKind::from_name(name) {
+            if let Some(ir) = self.target_int_domain(name) {
+                let sk = ir.to_scalar_kind();
                 if var_name != "_" && args.is_empty() {
                     self.fn_state
                         .cur_var_type_names
                         .insert(var_name.to_string(), name.clone());
                 }
-                if sk.is_int() {
+                if var_name != "_" {
+                    smt_int_vars.insert(var_name.to_string());
+                    env.int_kinds.insert(var_name.to_string(), sk);
+                    self.fn_state
+                        .cur_int_var_kinds
+                        .insert(var_name.to_string(), sk);
+                }
+                if ir.is_narrow_or_unsigned() {
+                    env.set_int(
+                        var_name,
+                        AbsInt::from_interval(Interval {
+                            min: ir.min,
+                            max: ir.max,
+                        }),
+                    );
                     if var_name != "_" {
-                        smt_int_vars.insert(var_name.to_string());
-                    }
-                    if var_name != "_" {
-                        env.int_kinds.insert(var_name.to_string(), sk);
-                        self.fn_state
-                            .cur_int_var_kinds
-                            .insert(var_name.to_string(), sk);
-                    }
-                    if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
-                        if sk != ScalarKind::I64 {
-                            env.set_int(
-                                var_name,
-                                AbsInt::from_interval(Interval { min: lo, max: hi }),
-                            );
-                            if var_name != "_" {
-                                if let Ok(lo64) = i64::try_from(lo) {
-                                    smt_premises.push((
-                                        Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::Ge,
-                                                left: Box::new(Expr { kind: ExprKind::Ident(var_name.to_string()), span: *span, id: Default::default() }),
-                                                right: Box::new(Expr { kind: ExprKind::Int(lo64), span: *span, id: Default::default() }),
-                                            },
-                                            span: *span,
-                                            id: Default::default(),
-                                        },
-                                        BTreeMap::new(),
-                                    ));
-                                }
-                                if let Ok(hi64) = i64::try_from(hi) {
-                                    smt_premises.push((
-                                        Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::Le,
-                                                left: Box::new(Expr { kind: ExprKind::Ident(var_name.to_string()), span: *span, id: Default::default() }),
-                                                right: Box::new(Expr { kind: ExprKind::Int(hi64), span: *span, id: Default::default() }),
-                                            },
-                                            span: *span,
-                                            id: Default::default(),
-                                        },
-                                        BTreeMap::new(),
-                                    ));
-                                } else if sk == ScalarKind::U64 {
-                                    self.fn_state.cur_uint64_vars.insert(var_name.to_string());
-                                    // Exact u64::MAX = 2 * i64::MAX + 1 = 18446744073709551615
-                                    let max_u64_expr = Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Add,
-                                            left: Box::new(Expr { kind: ExprKind::Int(i64::MAX), span: *span, id: Default::default() }),
-                                            right: Box::new(Expr {
-                                                kind: ExprKind::Binary {
-                                                    op: BinOp::Add,
-                                                    left: Box::new(Expr { kind: ExprKind::Int(i64::MAX), span: *span, id: Default::default() }),
-                                                    right: Box::new(Expr { kind: ExprKind::Int(1), span: *span, id: Default::default() }),
-                                                },
-                                                span: *span,
-                                                id: Default::default(),
-                                            }),
-                                        },
-                                        span: *span,
-                                        id: Default::default(),
-                                    };
-                                    smt_premises.push((
-                                        Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::Le,
-                                                left: Box::new(Expr { kind: ExprKind::Ident(var_name.to_string()), span: *span, id: Default::default() }),
-                                                right: Box::new(max_u64_expr),
-                                            },
-                                            span: *span,
-                                            id: Default::default(),
-                                        },
-                                        BTreeMap::new(),
-                                    ));
-                                }
-                            }
+                        if sk == ScalarKind::U64 {
+                            self.fn_state.cur_uint64_vars.insert(var_name.to_string());
                         }
+                        let (ge_expr, le_expr) = ir.to_bounds_exprs(var_name, *span);
+                        smt_premises.push((ge_expr, BTreeMap::new()));
+                        smt_premises.push((le_expr, BTreeMap::new()));
                     }
-                } else if sk.is_float() {
+                }
+            } else if let Some(sk) = ScalarKind::from_name(name) {
+                if var_name != "_" && args.is_empty() {
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
+                }
+                if sk.is_float() {
                     if var_name != "_" {
                         env.float_precisions.insert(var_name.to_string(), sk);
                         let fsort = if sk == ScalarKind::F32 {

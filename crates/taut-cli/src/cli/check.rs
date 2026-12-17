@@ -484,6 +484,7 @@ fn cmd_check_with_artifact_tracker(
                 mir_verify_enabled: mir_verify_mode,
                 include_std: verbose_std,
                 taint_reasons: Vec::new(),
+                ..Default::default()
             },
         );
         if let Some(parent) = rec_path.parent()
@@ -624,6 +625,7 @@ fn cmd_check_with_artifact_tracker(
                 target: file.to_string(),
                 include_std: show_std_proofs,
                 include_tests,
+                ..Default::default()
             },
         ) {
             Ok(out) => {

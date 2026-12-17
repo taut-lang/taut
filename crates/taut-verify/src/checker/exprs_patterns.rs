@@ -282,17 +282,11 @@ impl CheckerCtx {
         // Case 3: Bounded integer domain coverage via integer + range patterns (e.g. UInt8 `0..=127 | 128..=255`).
         if tail_tys.is_empty() {
             if let TypeExpr::Named { name, .. } = &head_ty {
-                let dom_bounds: Option<(i128, i128)> = match name.as_str() {
-                    "UInt8" | "Byte" => Some((0, 255)),
-                    "Int8" => Some((-128, 127)),
-                    "UInt16" => Some((0, 65535)),
-                    "Int16" => Some((-32768, 32767)),
-                    "UInt32" => Some((0, u32::MAX as i128)),
-                    "Int32" => Some((i32::MIN as i128, i32::MAX as i128)),
-                    "Int" | "Int64" | "ISize" => Some((i64::MIN as i128, i64::MAX as i128)),
-                    "UInt64" | "USize" => Some((0, u64::MAX as i128)),
-                    _ => None,
-                };
+                let dom_bounds: Option<(i128, i128)> = taut_prove::IntRangeDomain::from_scalar_name(
+                    name,
+                    taut_prove::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+                )
+                .map(|d| (d.min, d.max));
                 if let Some((dom_lo, dom_hi)) = dom_bounds {
                     let mut ivs: Vec<(i128, i128)> = Vec::new();
                     for row in rows {

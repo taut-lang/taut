@@ -60,8 +60,13 @@ impl SafetyCategoryCounts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FunctionalSpecClass {
+    /// Has >= 1 proved `ensures` postcondition (or `record ... where` invariant preservation/establishment).
     FunctionalSpecProved,
+    /// Has `requires` / parameter type refinements (or `decreases`) only, with 0 `ensures`.
+    PreconditionOnly,
+    /// Checked for runtime safety only (0 `ensures`, 0 `requires`, 0 parameter refinements).
     SafetyOnlyProved,
+    /// Contains unverified trust boundaries (`unsafe`, `extern`, `@verify.assume`) or unknown/refuted obligations.
     Unverified,
 }
 
@@ -69,6 +74,7 @@ impl FunctionalSpecClass {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::FunctionalSpecProved => "functional_spec_proved",
+            Self::PreconditionOnly => "precondition_only",
             Self::SafetyOnlyProved => "safety_only_proved",
             Self::Unverified => "unverified",
         }
@@ -77,10 +83,24 @@ impl FunctionalSpecClass {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FunctionalSpecSummary {
+    /// Legacy alias for `postcondition_proved` (now honestly excludes `requires`-only functions).
     pub functional_spec_proved: usize,
+    /// Legacy alias for `safety_only` (functions with 0 `ensures` and 0 `requires`).
     pub safety_only_proved: usize,
     pub unverified: usize,
     pub total_functions: usize,
+    /// Honest breakdown (Phase 3.0): functions with >= 1 `ensures` (or record `where` preservation) proved.
+    #[serde(default)]
+    pub postcondition_proved: usize,
+    /// Honest breakdown (Phase 3.0): functions with `requires`/type refinements only (0 `ensures`).
+    #[serde(default)]
+    pub precondition_only: usize,
+    /// Honest breakdown (Phase 3.0): functions checked for runtime safety only (0 `ensures`, 0 `requires`).
+    #[serde(default)]
+    pub safety_only: usize,
+    /// Orthogonal count of functions anchored to Lean 4 domain theorem(s) via `@verify.pin` / `@verify.lean`.
+    #[serde(default)]
+    pub domain_theorem_pinned: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -115,6 +135,12 @@ pub struct FunctionFormalCoverage {
     pub is_pub: bool,
     pub is_pure: bool,
     pub has_explicit_spec: bool,
+    #[serde(default)]
+    pub has_postcondition_spec: bool,
+    #[serde(default)]
+    pub has_precondition_only: bool,
+    #[serde(default)]
+    pub has_domain_theorem_pin: bool,
     pub has_lean4_proof: bool,
     pub has_unsafe: bool,
     pub has_extern_call: bool,
@@ -614,7 +640,13 @@ pub fn build_formal_coverage_report(
                     {
                         continue;
                     }
-                    fn_entries.push((format!("{}.{}", owner, m.name), m, owner_has_where));
+                    let preserves_where = owner_has_where
+                        && (m.params.iter().any(|p| p.is_inout && p.name == "self")
+                            || m.ret_ty.as_ref().is_some_and(|rt| {
+                                let d = rt.display_name();
+                                d == owner || d == "Self"
+                            }));
+                    fn_entries.push((format!("{}.{}", owner, m.name), m, preserves_where));
                 }
             }
             _ => {}
@@ -623,6 +655,7 @@ pub fn build_formal_coverage_report(
 
     let mut global_safety = empty_category_map();
     let mut func_summary = FunctionalSpecSummary::default();
+    let domain_resolver = taut_prove::TypeDomainResolver::from_program(program);
     let mut functions_out: Vec<FunctionFormalCoverage> = Vec::new();
     let mut mod_acc: BTreeMap<
         String,
@@ -657,7 +690,14 @@ pub fn build_formal_coverage_report(
             .attrs
             .iter()
             .any(|a| matches!(a.name.as_str(), "verify.assume" | "verify.trusted" | "verify.skip"));
-        let has_lean_attr = f.attrs.iter().any(|a| a.name == "verify.lean");
+        let has_lean_attr = f
+            .attrs
+            .iter()
+            .any(|a| taut_prove::lean4::is_verify_lean_attr_name(&a.name));
+        let has_pin_attr = f
+            .attrs
+            .iter()
+            .any(|a| taut_prove::lean4::is_verify_pin_attr_name(&a.name));
 
         if f.is_unsafe {
             tb_summary.unsafe_fns += 1;
@@ -841,12 +881,15 @@ pub fn build_formal_coverage_report(
 
         let has_unsafe = f.is_unsafe || !scan.unsafe_block_spans.is_empty();
         let has_extern_call = !scan.extern_call_sites.is_empty();
-        let has_explicit_spec = !f.requires.is_empty()
-            || !f.ensures.is_empty()
-            || !f.decreases.is_empty()
-            || f.is_ghost
-            || has_lean_attr
-            || owner_has_where;
+        let has_postcondition_spec = !f.ensures.is_empty() || owner_has_where;
+        let has_param_refinement = f.params.iter().any(|p| {
+            p.predicate.is_some() || domain_resolver.resolve(&p.ty).has_alias_refinements()
+        });
+        let has_precondition_only = !has_postcondition_spec
+            && (!f.requires.is_empty() || !f.decreases.is_empty() || has_param_refinement);
+        let has_domain_theorem_pin = has_lean_attr || has_pin_attr;
+        let has_explicit_spec =
+            has_postcondition_spec || has_precondition_only || f.is_ghost || has_domain_theorem_pin;
         if has_explicit_spec {
             push_line_badge(&mut fn_line_badges, f.span.line, "Spec");
         }
@@ -856,16 +899,30 @@ pub fn build_formal_coverage_report(
 
         let spec_class = if fn_unknown > 0 || fn_refuted > 0 || has_unsafe || has_extern_call || has_assume {
             FunctionalSpecClass::Unverified
-        } else if has_explicit_spec {
+        } else if has_postcondition_spec {
             FunctionalSpecClass::FunctionalSpecProved
+        } else if has_precondition_only {
+            FunctionalSpecClass::PreconditionOnly
         } else {
             FunctionalSpecClass::SafetyOnlyProved
         };
 
         func_summary.total_functions += 1;
+        if has_domain_theorem_pin {
+            func_summary.domain_theorem_pinned += 1;
+        }
         match spec_class {
-            FunctionalSpecClass::FunctionalSpecProved => func_summary.functional_spec_proved += 1,
-            FunctionalSpecClass::SafetyOnlyProved => func_summary.safety_only_proved += 1,
+            FunctionalSpecClass::FunctionalSpecProved => {
+                func_summary.functional_spec_proved += 1;
+                func_summary.postcondition_proved += 1;
+            }
+            FunctionalSpecClass::PreconditionOnly => {
+                func_summary.precondition_only += 1;
+            }
+            FunctionalSpecClass::SafetyOnlyProved => {
+                func_summary.safety_only_proved += 1;
+                func_summary.safety_only += 1;
+            }
             FunctionalSpecClass::Unverified => func_summary.unverified += 1,
         }
 
@@ -893,9 +950,21 @@ pub fn build_formal_coverage_report(
                 .add_assign(counts);
         }
         mod_entry.2.total_functions += 1;
+        if has_domain_theorem_pin {
+            mod_entry.2.domain_theorem_pinned += 1;
+        }
         match spec_class {
-            FunctionalSpecClass::FunctionalSpecProved => mod_entry.2.functional_spec_proved += 1,
-            FunctionalSpecClass::SafetyOnlyProved => mod_entry.2.safety_only_proved += 1,
+            FunctionalSpecClass::FunctionalSpecProved => {
+                mod_entry.2.functional_spec_proved += 1;
+                mod_entry.2.postcondition_proved += 1;
+            }
+            FunctionalSpecClass::PreconditionOnly => {
+                mod_entry.2.precondition_only += 1;
+            }
+            FunctionalSpecClass::SafetyOnlyProved => {
+                mod_entry.2.safety_only_proved += 1;
+                mod_entry.2.safety_only += 1;
+            }
             FunctionalSpecClass::Unverified => mod_entry.2.unverified += 1,
         }
         mod_entry.3 += fn_tb_count;
@@ -920,6 +989,9 @@ pub fn build_formal_coverage_report(
             is_pub: f.is_pub,
             is_pure: f.is_pure,
             has_explicit_spec,
+            has_postcondition_spec,
+            has_precondition_only,
+            has_domain_theorem_pin,
             has_lean4_proof: fn_has_lean4,
             has_unsafe,
             has_extern_call,
@@ -1040,8 +1112,15 @@ impl FormalCoverageReport {
         }
         let fs = &self.functional_spec_summary;
         out.push_str(&format!(
-            "  Functional Spec Coverage ({} functions): functional_spec_proved={}, safety_only_proved={}, unverified={}\n",
-            fs.total_functions, fs.functional_spec_proved, fs.safety_only_proved, fs.unverified
+            "  Functional Spec Coverage ({} functions): postcondition_proved={} (functional_spec_proved={}), precondition_only={}, safety_only={} (safety_only_proved={}), domain_theorem_pinned={}, unverified={}\n",
+            fs.total_functions,
+            fs.postcondition_proved,
+            fs.functional_spec_proved,
+            fs.precondition_only,
+            fs.safety_only,
+            fs.safety_only_proved,
+            fs.domain_theorem_pinned,
+            fs.unverified
         ));
         let tb = &self.trust_boundary_summary;
         out.push_str(&format!(
@@ -1085,8 +1164,13 @@ impl FormalCoverageReport {
         out.push_str("\n### 2. Functional Spec Coverage\n\n");
         out.push_str("| Classification | Functions |\n|---|---:|\n");
         out.push_str(&format!(
-            "| `functional_spec_proved` | {} |\n| `safety_only_proved` | {} |\n| `unverified` | {} |\n| **Total non-test functions** | **{}** |\n",
-            fs.functional_spec_proved, fs.safety_only_proved, fs.unverified, fs.total_functions
+            "| `postcondition_proved` (`functional_spec_proved`) | {} |\n| `precondition_only` | {} |\n| `safety_only` (`safety_only_proved`) | {} |\n| `domain_theorem_pinned` (orthogonal `@verify.pin`/`@verify.lean`) | {} |\n| `unverified` | {} |\n| **Total non-test functions** | **{}** |\n",
+            fs.postcondition_proved,
+            fs.precondition_only,
+            fs.safety_only,
+            fs.domain_theorem_pinned,
+            fs.unverified,
+            fs.total_functions
         ));
         let tb = &self.trust_boundary_summary;
         out.push_str("\n### 3. Trust Boundary Surface\n\n");

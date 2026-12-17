@@ -65,12 +65,30 @@ fn cmd_receipt_inspect(args: &[String]) -> ExitCode {
             &receipt.receipt_sha256[..16.min(receipt.receipt_sha256.len())]
         );
         println!(
-            "  proofs: {} L0-fast, {} L1-Z3 (total {}, diagnostics={}, cache_hit={})",
+            "  proofs: {} L0-fast, {} L1-Z3, {} Lean4-certified (total {}, diagnostics={}, cache_hit={})",
             receipt.proof_summary.l0_fast,
             receipt.proof_summary.l1_smt,
+            receipt.proof_summary.lean4_certified,
             receipt.proof_summary.total_proofs,
             receipt.proof_summary.diagnostics_count,
             receipt.proof_summary.disk_cache_hit,
+        );
+        println!(
+            "  obligations (5-class): safety={}, functional_contract={}, state_transition={}, domain_theorem={}, translation_validation={}",
+            receipt.obligation_classes.safety,
+            receipt.obligation_classes.functional_contract,
+            receipt.obligation_classes.state_transition,
+            receipt.obligation_classes.domain_theorem,
+            receipt.obligation_classes.translation_validation,
+        );
+        println!(
+            "  coverage (honest): postcondition_proved={}, precondition_only={}, safety_only={}, domain_theorem_pinned={}, lean4_certified_contracts={}, unverified={}",
+            receipt.function_coverage.postcondition_proved,
+            receipt.function_coverage.precondition_only,
+            receipt.function_coverage.safety_only,
+            receipt.function_coverage.domain_theorem_pinned,
+            receipt.function_coverage.lean4_certified_contracts,
+            receipt.function_coverage.unverified,
         );
         println!(
             "  spec_surface: {} item(s) (sha256={})",

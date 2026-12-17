@@ -323,58 +323,61 @@ impl CheckerCtx {
             }
         }
         // Check exact-width scalar range bounds (e.g. `let x UInt8 = 256` rejected at L0!)
-        if let Some(sk) = ScalarKind::from_name(name) {
-            if sk.is_int() && sk != ScalarKind::I64 {
-                if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
-                    let abs = if sk == ScalarKind::U64 {
-                        if let ExprKind::Int(n) = &expr.kind {
-                            AbsInt::exact((*n as u64) as i128)
-                        } else {
-                            self.eval_checked_expr_abs_int(expr, env)
-                        }
+        if let Some(ir) = self.target_int_domain(name) {
+            let sk = ir.to_scalar_kind();
+            if ir.is_narrow_or_unsigned() {
+                let (lo, hi) = (ir.min, ir.max);
+                let abs = if sk == ScalarKind::U64 {
+                    if let ExprKind::Int(n) = &expr.kind {
+                        AbsInt::exact((*n as u64) as i128)
                     } else {
                         self.eval_checked_expr_abs_int(expr, env)
-                    };
-                    if abs.interval.max < lo || abs.interval.min > hi {
-                        self.acc.diagnostics.push(Diagnostic {
-                            code: "E0410".into(),
-                            message: format!(
-                                "{} violates range of `{}` ({}..={})",
-                                context, name, lo, hi
-                            ),
-                            span,
-                            notes: vec![format!(
-                                "value interval [{}, {}] is outside {}..={}",
-                                abs.interval.min, abs.interval.max, lo, hi
-                            )],
-                            counterexample: BTreeMap::new(),
-                        });
-                    } else if abs.interval.min >= lo && abs.interval.max <= hi {
-                        let ob = format!("{} fits in `{}` ({}..={})", context, name, lo, hi);
-                        if let (Ok(alo), Ok(ahi), Ok(rlo), Ok(rhi)) = (
-                            i64::try_from(abs.interval.min),
-                            i64::try_from(abs.interval.max),
-                            i64::try_from(lo),
-                            i64::try_from(hi),
-                        ) {
-                            let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
-                                lo: alo,
-                                hi: ahi,
-                                req_lo: Some(rlo),
-                                req_hi: Some(rhi),
-                            };
-                            if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
-                                self.record_farkas_audit(ob.clone(), rule);
-                            }
-                        }
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: ob,
-                            tier: ProofTier::L0Fast,
-                            span,
-                        });
                     }
+                } else {
+                    self.eval_checked_expr_abs_int(expr, env)
+                };
+                if abs.interval.max < lo || abs.interval.min > hi {
+                    self.acc.diagnostics.push(Diagnostic {
+                        code: "E0410".into(),
+                        message: format!(
+                            "{} violates range of `{}` ({}..={})",
+                            context, name, lo, hi
+                        ),
+                        span,
+                        notes: vec![format!(
+                            "value interval [{}, {}] is outside {}..={}",
+                            abs.interval.min, abs.interval.max, lo, hi
+                        )],
+                        counterexample: BTreeMap::new(),
+                    });
+                } else if abs.interval.min >= lo && abs.interval.max <= hi {
+                    let ob = format!("{} fits in `{}` ({}..={})", context, name, lo, hi);
+                    if let (Ok(alo), Ok(ahi), Ok(rlo), Ok(rhi)) = (
+                        i64::try_from(abs.interval.min),
+                        i64::try_from(abs.interval.max),
+                        i64::try_from(lo),
+                        i64::try_from(hi),
+                    ) {
+                        let rule = taut_prove::proof_kernel::KernelRule::IntervalContains {
+                            lo: alo,
+                            hi: ahi,
+                            req_lo: Some(rlo),
+                            req_hi: Some(rhi),
+                        };
+                        if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
+                            self.record_farkas_audit(ob.clone(), rule);
+                        }
+                    }
+                    self.acc.proofs.push(ProofRecord {
+                        obligation: ob,
+                        tier: ProofTier::L0Fast,
+                        span,
+                    });
                 }
             }
+            return;
+        }
+        if ScalarKind::from_name(name).is_some() {
             return;
         }
         // DEF-95 / DEF-99: A pure nominal `@distinct` type with a `where` refinement (no stricter

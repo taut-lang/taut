@@ -90,6 +90,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             && fid != 0
     };
     let refined_aliases = build_refined_alias_map(program);
+    let domain_resolver = TypeDomainResolver::from_program(program);
     let distinct_types = build_distinct_type_set(program);
     let layout = LayoutEngine::from_program(program);
 
@@ -311,12 +312,17 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 enum_variant_sets: &enum_variant_sets,
                 ret_enum_hint: None,
             };
+            let ta_dom = domain_resolver.resolve(&TypeExpr::Named {
+                name: ta.name.clone(),
+                version: None,
+                args: Vec::new(),
+                span: ta.span,
+            });
+            let pred_prop = render_domain_alias_prop(&ta_dom, "value", "value", &ta_ctx)
+                .unwrap_or_else(|| render_lean_expr_with_ctx(&norm_pred, true, &ta_ctx));
             lean.push_str(&format!(
                 "def {}{} := {{ value : {} // {} }}\n",
-                lname,
-                tps,
-                base,
-                render_lean_expr_with_ctx(&norm_pred, true, &ta_ctx)
+                lname, tps, base, pred_prop
             ));
         } else {
             lean.push_str(&format!("abbrev {}{} := {}\n", lname, tps, base));
@@ -759,6 +765,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 &fname,
                 &all_binders,
                 &refined_aliases,
+                &domain_resolver,
                 &render_ctx,
                 &mut lean,
                 &mut obligations,
@@ -844,36 +851,31 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             let mut hyps = Vec::new();
             for p in &f.params {
                 let pname_raw = sanitize_lean_ident_raw(&p.name);
-                // Inject predicates from refined / `@distinct` type aliases (including phantom generics like `Id[Expr]`)
-                if let TypeExpr::Named { name, .. } = &p.ty {
-                    let short = name.rsplit('.').next().unwrap_or(name.as_str());
-                    if let Some((_, alias_preds)) =
-                        refined_aliases.get(name).or_else(|| refined_aliases.get(short))
-                    {
-                        for (aidx, apred) in alias_preds.iter().enumerate() {
-                            let s1 = subst_ident_in_expr(apred, "self", &p.name);
-                            let s2 = subst_ident_in_expr(&s1, "value", &p.name);
-                            let hname = if alias_preds.len() == 1 {
-                                format!("h_alias_{}", pname_raw)
-                            } else {
-                                format!("h_alias_{}_{}", pname_raw, aidx)
-                            };
-                            hyps.push(format!(
-                                "({} : {})",
-                                hname,
-                                render_lean_expr_with_ctx(&s2, true, &render_ctx)
-                            ));
-                        }
-                    }
+                let pname_lean = sanitize_lean_ident(&p.name);
+                let pdom = domain_resolver.resolve(&p.ty);
+                if let Some(alias_prop) =
+                    render_domain_alias_prop(&pdom, &p.name, &pname_lean, &render_ctx)
+                {
+                    hyps.push(format!("(h_alias_{} : {})", pname_raw, alias_prop));
+                }
+                if let Some(ed) = pdom.elem_domain.as_deref()
+                    && let Some(elem_prop) =
+                        render_domain_elem_prop(ed, &p.name, "k_idx", &render_ctx)
+                {
+                    hyps.push(format!(
+                        "(h_elem_{} : ∀ (k_idx : Int), (0 ≤ k_idx ∧ k_idx < (Int.ofNat ({}).length)) → {})",
+                        pname_raw, pname_lean, elem_prop
+                    ));
                 }
                 if let Some(pred) = &p.predicate {
-                    let subst_pred = subst_ident_in_expr(pred, "self", &p.name);
-                    let subst_pred = subst_ident_in_expr(&subst_pred, "value", &p.name);
-                    hyps.push(format!(
-                        "(h_ref_{} : {})",
-                        pname_raw,
-                        render_lean_expr_with_ctx(&subst_pred, true, &render_ctx)
-                    ));
+                    let ref_prop = render_param_inline_ref_prop(
+                        &pdom,
+                        pred,
+                        &p.name,
+                        &pname_lean,
+                        &render_ctx,
+                    );
+                    hyps.push(format!("(h_ref_{} : {})", pname_raw, ref_prop));
                 }
             }
             for (ridx, req) in f.requires.iter().enumerate() {
@@ -904,6 +906,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 emitted_def,
                 is_self_rec,
                 &refined_aliases,
+                &domain_resolver,
                 &scalar_int_consts,
                 &repr_tag_fns,
                 &pure_callees,
@@ -1117,6 +1120,7 @@ pub(super) fn export_verify_lean_bridge_spec(
             && fid != 0
     };
     let refined_aliases = build_refined_alias_map(program);
+    let domain_resolver = TypeDomainResolver::from_program(program);
     let distinct_types = build_distinct_type_set(program);
     let layout = LayoutEngine::from_program(program);
 
@@ -1451,7 +1455,14 @@ pub(super) fn export_verify_lean_bridge_spec(
                 enum_variant_sets: &bridge_enum_variant_sets,
                 ret_enum_hint: None,
             };
-            let p_str = render_lean_expr_with_ctx(pred, true, &ta_ctx);
+            let ta_dom = domain_resolver.resolve(&TypeExpr::Named {
+                name: ta.name.clone(),
+                version: None,
+                args: Vec::new(),
+                span: ta.span,
+            });
+            let p_str = render_domain_alias_prop(&ta_dom, "self", "self", &ta_ctx)
+                .unwrap_or_else(|| render_lean_expr_with_ctx(pred, true, &ta_ctx));
             let pred_tps = if ta.type_params.is_empty() {
                 String::new()
             } else {
@@ -1824,22 +1835,30 @@ pub(super) fn export_verify_lean_bridge_spec(
 
             let mut preconds: Vec<String> = Vec::new();
             for p in &f.params {
-                if let TypeExpr::Named { name, .. } = &p.ty {
-                    let short = name.rsplit('.').next().unwrap_or(name.as_str());
-                    if let Some((_, alias_preds)) =
-                        refined_aliases.get(name).or_else(|| refined_aliases.get(short))
-                    {
-                        for apred in alias_preds {
-                            let s1 = subst_ident_in_expr(apred, "self", &p.name);
-                            let s2 = subst_ident_in_expr(&s1, "value", &p.name);
-                            preconds.push(render_lean_expr_with_ctx(&s2, true, &bridge_render_ctx));
-                        }
-                    }
+                let pname_lean = sanitize_lean_ident(&p.name);
+                let pdom = domain_resolver.resolve(&p.ty);
+                if let Some(alias_prop) =
+                    render_domain_alias_prop(&pdom, &p.name, &pname_lean, &bridge_render_ctx)
+                {
+                    preconds.push(alias_prop);
+                }
+                if let Some(ed) = pdom.elem_domain.as_deref()
+                    && let Some(elem_prop) =
+                        render_domain_elem_prop(ed, &p.name, "k_idx", &bridge_render_ctx)
+                {
+                    preconds.push(format!(
+                        "∀ (k_idx : Int), (0 ≤ k_idx ∧ k_idx < (Int.ofNat ({}).length)) → {}",
+                        pname_lean, elem_prop
+                    ));
                 }
                 if let Some(pred) = &p.predicate {
-                    let s1 = subst_ident_in_expr(pred, "self", &p.name);
-                    let s2 = subst_ident_in_expr(&s1, "value", &p.name);
-                    preconds.push(render_lean_expr_with_ctx(&s2, true, &bridge_render_ctx));
+                    preconds.push(render_param_inline_ref_prop(
+                        &pdom,
+                        pred,
+                        &p.name,
+                        &pname_lean,
+                        &bridge_render_ctx,
+                    ));
                 }
             }
             for req in &f.requires {

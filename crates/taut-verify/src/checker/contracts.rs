@@ -888,21 +888,22 @@ impl CheckerCtx {
             let TypeExpr::Named { name, args, .. } = cur else {
                 break;
             };
-            if let Some(sk) = ScalarKind::from_name(&name) {
-                if sk.is_int() {
-                    if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
-                        if sk != ScalarKind::I64 {
-                            let base_iv = AbsInt::from_interval(Interval { min: lo, max: hi });
-                            let next = if tmp.ints.contains_key("__elem__") {
-                                tmp.get_int("__elem__").meet_preserving_wide(base_iv)
-                            } else {
-                                base_iv
-                            };
-                            tmp.set_int("__elem__", next);
-                            refined = true;
-                        }
-                    }
+            if let Some(ir) = self.target_int_domain(&name) {
+                if ir.is_narrow_or_unsigned() {
+                    let base_iv = AbsInt::from_interval(Interval {
+                        min: ir.min,
+                        max: ir.max,
+                    });
+                    let next = if tmp.ints.contains_key("__elem__") {
+                        tmp.get_int("__elem__").meet_preserving_wide(base_iv)
+                    } else {
+                        base_iv
+                    };
+                    tmp.set_int("__elem__", next);
+                    refined = true;
                 }
+                break;
+            } else if ScalarKind::from_name(&name).is_some() {
                 break;
             } else if let Some(alias) = self.defs.type_aliases.get(&name) {
                 if let Some(pred) = instantiate_alias_predicate(alias, &args) {
@@ -1109,51 +1110,28 @@ impl CheckerCtx {
                 }
                 return;
             }
-            if let Some(sk) = ScalarKind::from_name(name) {
-                if sk.is_int() {
+            if let Some(ir) = self.target_int_domain(name) {
+                let sk = ir.to_scalar_kind();
+                if var_name != "_" {
+                    env.int_kinds.insert(var_name.to_string(), sk);
+                }
+                smt_int_vars.insert(var_name.to_string());
+                if ir.is_narrow_or_unsigned() {
+                    env.set_int(
+                        var_name,
+                        AbsInt::from_interval(Interval {
+                            min: ir.min,
+                            max: ir.max,
+                        }),
+                    );
                     if var_name != "_" {
-                        env.int_kinds.insert(var_name.to_string(), sk);
+                        let (ge_expr, le_expr) = ir.to_bounds_exprs(var_name, *span);
+                        smt_premises.push((ge_expr, BTreeMap::new()));
+                        smt_premises.push((le_expr, BTreeMap::new()));
                     }
-                    smt_int_vars.insert(var_name.to_string());
-                    if let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) {
-                        if sk != ScalarKind::I64 {
-                            env.set_int(
-                                var_name,
-                                AbsInt::from_interval(Interval { min: lo, max: hi }),
-                            );
-                            if var_name != "_" {
-                                if let Ok(lo64) = i64::try_from(lo) {
-                                    smt_premises.push((
-                                        Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::Ge,
-                                                left: Box::new(Expr { kind: ExprKind::Ident(var_name.to_string()), span: *span, id: Default::default() }),
-                                                right: Box::new(Expr { kind: ExprKind::Int(lo64), span: *span, id: Default::default() }),
-                                            },
-                                            span: *span,
-                                            id: Default::default(),
-                                        },
-                                        BTreeMap::new(),
-                                    ));
-                                }
-                                if let Ok(hi64) = i64::try_from(hi) {
-                                    smt_premises.push((
-                                        Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::Le,
-                                                left: Box::new(Expr { kind: ExprKind::Ident(var_name.to_string()), span: *span, id: Default::default() }),
-                                                right: Box::new(Expr { kind: ExprKind::Int(hi64), span: *span, id: Default::default() }),
-                                            },
-                                            span: *span,
-                                            id: Default::default(),
-                                        },
-                                        BTreeMap::new(),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                } else if sk.is_float() {
+                }
+            } else if let Some(sk) = ScalarKind::from_name(name) {
+                if sk.is_float() {
                     env.float_precisions.insert(var_name.to_string(), sk);
                     real_vars.insert(var_name.to_string());
                 }
@@ -1227,9 +1205,9 @@ impl CheckerCtx {
         let dst_base_resolved = self.resolve_repr_type(dst_ty);
         if let TypeExpr::Named { name, args, .. } = &dst_base_resolved {
             if args.is_empty() {
-                if let Some(dsk) = ScalarKind::from_name(name).filter(|k| k.is_int()) {
-                    let dlo = dsk.min_i128().unwrap();
-                    let dhi = dsk.max_i128().unwrap();
+                if let Some(ir) = self.target_int_domain(name) {
+                    let dlo = ir.min;
+                    let dhi = ir.max;
                     let abs = corrected_abs;
                     if abs.interval.max < dlo || abs.interval.min > dhi {
                         if has_explicit_refinement {

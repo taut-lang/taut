@@ -19,6 +19,7 @@ pub mod smt;
 pub mod sync_solver;
 pub mod tactic;
 pub(crate) mod tactic_bridge;
+pub mod type_domain;
 
 pub use alethe::{
     ALETHE_MANIFEST_FORMAT, AletheCheckStats, AletheExpr, AletheManifest, AletheManifestEntry,
@@ -29,7 +30,13 @@ pub use dep_kernel::{
     KernelDecl, KernelEnv, KernelError, Level, LocalCtx, RecursorInfo, RecursorRule, Term,
     compute_dep_kernel_bundle_sha256, export_dep_kernel_bundle, verify_dep_kernel_bundle_dir,
 };
-pub use diag::{CastVerdict, Diagnostic, ProofRecord, ProofTier};
+pub use diag::{
+    CastVerdict, Diagnostic, ObligationClassCounts, ObligationKind, ProofRecord, ProofTier,
+};
+pub use type_domain::{
+    IntRangeDomain, ResolvedTypeDomain, TypeDomainResolver, collect_comptime_type_props,
+    collect_comptime_type_props_with_layout,
+};
 pub use l0::AffineFloat;
 pub use lean4::{
     LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportOutput, Lean4Manifest, Lean4ObligationEntry,

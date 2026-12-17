@@ -28,6 +28,7 @@ mod synth_transitive;
 use crate::dep_kernel::{Level, Term};
 use crate::smt::ProofAuditReport;
 use crate::tactic::{build_default_proof_kernel_env, check_proof_fn_tactic_block};
+use crate::type_domain::{ResolvedTypeDomain, TypeDomainResolver};
 use prelude::{LEAN4_BITWISE_PRELUDE, LEAN4_BYTES_PRELUDE, LEAN4_CORE_PRELUDE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -508,6 +509,166 @@ fn render_lean_type(ty: &TypeExpr) -> String {
 
 pub(super) fn render_lean_type_erased(ty: &TypeExpr, refined_aliases: &RefinedAliasMap) -> String {
     render_lean_type_inner(ty, Some(refined_aliases))
+}
+
+fn conjoin_lean_props(parts: &[String]) -> Option<String> {
+    let mut it = parts.iter();
+    let first = it.next()?.clone();
+    Some(it.fold(first, |acc, next| format!("({} ∧ {})", acc, next)))
+}
+
+fn subst_expr_ident_with_expr(expr: &Expr, target_ident: &str, replacement: &Expr) -> Expr {
+    let kind = match &expr.kind {
+        ExprKind::Ident(s) if s == target_ident => return replacement.clone(),
+        ExprKind::Binary { op, left, right } => ExprKind::Binary {
+            op: *op,
+            left: Box::new(subst_expr_ident_with_expr(left, target_ident, replacement)),
+            right: Box::new(subst_expr_ident_with_expr(right, target_ident, replacement)),
+        },
+        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
+            op: *op,
+            expr: Box::new(subst_expr_ident_with_expr(inner, target_ident, replacement)),
+        },
+        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
+            expr: Box::new(subst_expr_ident_with_expr(inner, target_ident, replacement)),
+            ty: ty.clone(),
+            mode: *mode,
+        },
+        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
+            expr: Box::new(subst_expr_ident_with_expr(inner, target_ident, replacement)),
+            ty: ty.clone(),
+        },
+        ExprKind::Field { target, field } => ExprKind::Field {
+            target: Box::new(subst_expr_ident_with_expr(target, target_ident, replacement)),
+            field: field.clone(),
+        },
+        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
+            target: Box::new(subst_expr_ident_with_expr(target, target_ident, replacement)),
+            index: *index,
+        },
+        ExprKind::Index { target, index } => ExprKind::Index {
+            target: Box::new(subst_expr_ident_with_expr(target, target_ident, replacement)),
+            index: Box::new(subst_expr_ident_with_expr(index, target_ident, replacement)),
+        },
+        ExprKind::Call { callee, args } => ExprKind::Call {
+            callee: Box::new(subst_expr_ident_with_expr(callee, target_ident, replacement)),
+            args: args
+                .iter()
+                .map(|a| CallArg {
+                    name: a.name.clone(),
+                    value: subst_expr_ident_with_expr(&a.value, target_ident, replacement),
+                })
+                .collect(),
+        },
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => ExprKind::If {
+            cond: Box::new(subst_expr_ident_with_expr(cond, target_ident, replacement)),
+            then_block: Block {
+                stmts: then_block.stmts.clone(),
+                tail: then_block
+                    .tail
+                    .as_ref()
+                    .map(|t| Box::new(subst_expr_ident_with_expr(t, target_ident, replacement))),
+                span: then_block.span,
+            },
+            else_branch: else_branch
+                .as_ref()
+                .map(|e| Box::new(subst_expr_ident_with_expr(e, target_ident, replacement))),
+        },
+        other => other.clone(),
+    };
+    Expr {
+        kind,
+        span: expr.span,
+        id: expr.id,
+    }
+}
+
+/// Renders the canonical conjoined Lean 4 hypothesis proposition for a refined nominal/alias
+/// parameter (underlying machine-integer bounds + all transitive `where` predicates).
+/// Returns `None` when the alias has no `where` refinements (preserving exact binder arity for
+/// unrefined nominal handles and bare scalars).
+pub(super) fn render_domain_alias_prop(
+    dom: &ResolvedTypeDomain,
+    var_name: &str,
+    var_lean: &str,
+    render_ctx: &LeanRenderCtx<'_>,
+) -> Option<String> {
+    if dom.refinements.is_empty() {
+        return None;
+    }
+    let mut parts: Vec<String> = Vec::with_capacity(dom.refinements.len() + 1);
+    if let Some(mb) = dom.lean_machine_bounds(var_lean) {
+        parts.push(mb);
+    }
+    for apred in &dom.refinements {
+        let s1 = subst_ident_in_expr(apred, "self", var_name);
+        let s2 = subst_ident_in_expr(&s1, "value", var_name);
+        parts.push(render_lean_expr_with_ctx(&s2, true, render_ctx));
+    }
+    conjoin_lean_props(&parts)
+}
+
+/// Renders the universal element constraint proposition for container types (`List[T]`, `[T; N]`,
+/// `Span[T]`, `MutSpan[T]`) combining underlying machine-integer bounds AND transitive `where`
+/// predicates of the element domain.
+pub(super) fn render_domain_elem_prop(
+    elem_dom: &ResolvedTypeDomain,
+    arr_name: &str,
+    idx_var_name: &str,
+    render_ctx: &LeanRenderCtx<'_>,
+) -> Option<String> {
+    if elem_dom.is_repr_unit_enum {
+        return None;
+    }
+    let arr_idx = Expr::new(
+        ExprKind::Index {
+            target: Box::new(Expr::new(
+                ExprKind::Ident(arr_name.to_string()),
+                Span::new(0, 0, 0, 0),
+            )),
+            index: Box::new(Expr::new(
+                ExprKind::Ident(idx_var_name.to_string()),
+                Span::new(0, 0, 0, 0),
+            )),
+        },
+        Span::new(0, 0, 0, 0),
+    );
+    let elem_lean = render_lean_expr_with_ctx(&arr_idx, false, render_ctx);
+    let mut parts: Vec<String> = Vec::with_capacity(elem_dom.refinements.len() + 1);
+    if let Some(mb) = elem_dom.lean_machine_bounds(&elem_lean) {
+        parts.push(mb);
+    }
+    for apred in &elem_dom.refinements {
+        let s1 = subst_expr_ident_with_expr(apred, "self", &arr_idx);
+        let s2 = subst_expr_ident_with_expr(&s1, "value", &arr_idx);
+        parts.push(render_lean_expr_with_ctx(&s2, true, render_ctx));
+    }
+    conjoin_lean_props(&parts)
+}
+
+/// Renders an inline parameter refinement (`fn f(x UInt32 where x < 4)`), conjoining the
+/// underlying machine-integer bounds when they were not already emitted via an alias hypothesis.
+pub(super) fn render_param_inline_ref_prop(
+    dom: &ResolvedTypeDomain,
+    pred: &Expr,
+    var_name: &str,
+    var_lean: &str,
+    render_ctx: &LeanRenderCtx<'_>,
+) -> String {
+    let s1 = subst_ident_in_expr(pred, "self", var_name);
+    let s2 = subst_ident_in_expr(&s1, "value", var_name);
+    let pred_s = render_lean_expr_with_ctx(&s2, true, render_ctx);
+    if dom.refinements.is_empty()
+        && let Some(mb) = dom.lean_machine_bounds(var_lean)
+    {
+        format!("({} ∧ {})", mb, pred_s)
+    } else {
+        pred_s
+    }
 }
 
 pub(super) fn map_lean_ctor_name(name: &str) -> Option<&'static str> {

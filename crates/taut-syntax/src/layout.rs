@@ -1423,8 +1423,12 @@ fn subst_layout_type(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeE
 
 impl LayoutEngine {
     pub fn from_program(program: &Program) -> Self {
-        let cfg = crate::active_target_cfg();
-        Self::from_program_for_target(program, &cfg)
+        if program.target_cfg.pointer_width != 0 {
+            Self::from_program_for_target(program, &program.target_cfg)
+        } else {
+            let cfg = crate::active_target_cfg();
+            Self::from_program_for_target(program, &cfg)
+        }
     }
 
     pub fn from_program_for_target(program: &Program, cfg: &crate::TargetCfg) -> Self {

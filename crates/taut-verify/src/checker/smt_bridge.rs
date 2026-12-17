@@ -168,9 +168,23 @@ impl CheckerCtx {
         cur
     }
 
+    pub(super) fn target_int_domain(&self, name: &str) -> Option<taut_prove::IntRangeDomain> {
+        taut_prove::IntRangeDomain::from_scalar_name(
+            name,
+            taut_prove::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+        )
+    }
+
+    pub(super) fn target_scalar_kind(&self, name: &str) -> Option<ScalarKind> {
+        if let Some(ir) = self.target_int_domain(name) {
+            return Some(ir.to_scalar_kind());
+        }
+        ScalarKind::from_name(name)
+    }
+
     pub(crate) fn repr_scalar_kind_of_ty(&self, ty: &TypeExpr) -> Option<ScalarKind> {
         match self.resolve_repr_type(ty) {
-            TypeExpr::Named { ref name, .. } => ScalarKind::from_name(name),
+            TypeExpr::Named { ref name, .. } => self.target_scalar_kind(name),
             _ => None,
         }
     }
@@ -246,13 +260,13 @@ impl CheckerCtx {
     }
 
     pub(super) fn scalar_kind_of_name(&self, name: &str) -> Option<ScalarKind> {
-        if let Some(sk) = ScalarKind::from_name(name) {
+        if let Some(sk) = self.target_scalar_kind(name) {
             return Some(sk);
         }
         if let Some(alias) = self.defs.type_aliases.get(name) {
             if !alias.is_distinct {
                 if let TypeExpr::Named { name: base, .. } = self.resolve_base_type(&alias.base) {
-                    return ScalarKind::from_name(&base);
+                    return self.target_scalar_kind(&base);
                 }
             }
         }
@@ -261,7 +275,7 @@ impl CheckerCtx {
 
     pub(crate) fn scalar_kind_of_ty(&self, ty: &TypeExpr) -> Option<ScalarKind> {
         match self.resolve_base_type(ty) {
-            TypeExpr::Named { ref name, .. } => ScalarKind::from_name(name),
+            TypeExpr::Named { ref name, .. } => self.target_scalar_kind(name),
             _ => None,
         }
     }

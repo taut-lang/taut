@@ -8,9 +8,10 @@
 //!   3. `taut_obl_<fn>_ensures_<eidx>`: Precondition ∧ `I ∧ ¬cond` → postcondition on tail return
 
 use super::{
-    Lean4ObligationEntry, LeanRenderCtx, RefinedAliasMap, expr_mentions_ident,
-    render_lean_expr_with_ctx, render_lean_type_erased, sanitize_lean_ident, sanitize_lean_ident_raw,
-    sha256_hex, subst_ident_in_expr,
+    Lean4ObligationEntry, LeanRenderCtx, RefinedAliasMap, TypeDomainResolver, expr_mentions_ident,
+    render_domain_alias_prop, render_domain_elem_prop, render_lean_expr_with_ctx,
+    render_lean_type_erased, render_param_inline_ref_prop, sanitize_lean_ident,
+    sanitize_lean_ident_raw, sha256_hex,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
@@ -42,6 +43,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
     fname: &str,
     all_binders: &[String],
     refined_aliases: &RefinedAliasMap,
+    domain_resolver: &TypeDomainResolver,
     render_ctx: &LeanRenderCtx<'_>,
     lean: &mut String,
     obligations: &mut Vec<Lean4ObligationEntry>,
@@ -150,80 +152,49 @@ pub(super) fn try_emit_loop_invariant_theorems(
     for p in &f.params {
         let pname = sanitize_lean_ident(&p.name);
         let pname_raw = sanitize_lean_ident_raw(&p.name);
-        if let TypeExpr::Named { name, args, .. } = &p.ty {
-            if name == "List" {
-                list_params.push(pname.clone());
-            }
-            if args.is_empty() {
-                let short = name.rsplit('.').next().unwrap_or(name.as_str());
-                if let Some((_, alias_preds)) = refined_aliases
-                    .get(name)
-                    .or_else(|| refined_aliases.get(short))
-                {
-                    for (aidx, apred) in alias_preds.iter().enumerate() {
-                        let s1 = subst_ident_in_expr(apred, "self", &p.name);
-                        let s2 = subst_ident_in_expr(&s1, "value", &p.name);
-                        let hname = if alias_preds.len() == 1 {
-                            format!("h_alias_{}", pname_raw)
-                        } else {
-                            format!("h_alias_{}_{}", pname_raw, aidx)
-                        };
-                        base_hyps.push(format!("({} : {})", hname, render_lean_expr_with_ctx(&s2, true, render_ctx)));
-                    }
-                }
-            } else if name == "List"
-                && let Some(TypeExpr::Named {
-                    name: ename,
-                    args: eargs,
-                    ..
-                }) = args.first()
-                && eargs.is_empty()
-            {
-                let short = ename.rsplit('.').next().unwrap_or(ename.as_str());
-                if let Some((_, alias_preds)) = refined_aliases
-                    .get(ename)
-                    .or_else(|| refined_aliases.get(short))
-                    && !alias_preds.is_empty()
-                {
-                    let combined = conjoin_exprs(alias_preds);
-                    let hyp_name = format!("h_elem_{}", pname_raw);
-                    let idx_var = Expr::new(ExprKind::Ident("k_idx".into()), Span::new(0, 0, 0, 0));
-                    let arr_idx = Expr::new(
-                        ExprKind::Index {
-                            target: Box::new(Expr::new(
-                                ExprKind::Ident(p.name.clone()),
-                                Span::new(0, 0, 0, 0),
-                            )),
-                            index: Box::new(idx_var),
-                        },
-                        Span::new(0, 0, 0, 0),
-                    );
-                    let mut m = BTreeMap::new();
-                    m.insert("self".into(), arr_idx.clone());
-                    m.insert("value".into(), arr_idx);
-                    let pred_on_idx = subst_env_in_expr(&combined, &m);
-                    base_hyps.push(format!(
-                        "({} : ∀ (k_idx : Int), (0 ≤ k_idx ∧ k_idx < (Int.ofNat ({}).length)) → {})",
-                        hyp_name,
-                        pname,
-                        render_lean_expr_with_ctx(&pred_on_idx, true, render_ctx)
-                    ));
-                    elem_refs.push(ElemRefinement {
-                        param_name: p.name.clone(),
-                        hyp_name,
-                        pred_on_elem: combined,
-                    });
-                }
-            }
+        let pdom = domain_resolver.resolve(&p.ty);
+        let is_seq_param = matches!(&pdom.base_ty, TypeExpr::Array { .. })
+            || matches!(
+                &pdom.base_ty,
+                TypeExpr::Named { name, args, .. }
+                    if args.len() == 1
+                        && matches!(
+                            name.rsplit('.').next().unwrap_or(name.as_str()),
+                            "List" | "Span" | "MutSpan"
+                        )
+            );
+        if is_seq_param {
+            list_params.push(pname.clone());
+        }
+        if let Some(alias_prop) =
+            render_domain_alias_prop(&pdom, &p.name, &pname, render_ctx)
+        {
+            base_hyps.push(format!("(h_alias_{} : {})", pname_raw, alias_prop));
+        }
+        if let Some(ed) = pdom.elem_domain.as_deref()
+            && let Some(elem_prop) =
+                render_domain_elem_prop(ed, &p.name, "k_idx", render_ctx)
+        {
+            let hyp_name = format!("h_elem_{}", pname_raw);
+            base_hyps.push(format!(
+                "({} : ∀ (k_idx : Int), (0 ≤ k_idx ∧ k_idx < (Int.ofNat ({}).length)) → {})",
+                hyp_name, pname, elem_prop
+            ));
+            let combined = if ed.refinements.is_empty() {
+                Expr::new(ExprKind::Bool(true), Span::new(0, 0, 0, 0))
+            } else {
+                conjoin_exprs(&ed.refinements)
+            };
+            elem_refs.push(ElemRefinement {
+                param_name: p.name.clone(),
+                hyp_name,
+                pred_on_elem: combined,
+            });
         }
         if let Some(pred) = &p.predicate {
-            let s1 = subst_ident_in_expr(pred, "self", &p.name);
-            let s2 = subst_ident_in_expr(&s1, "value", &p.name);
-            base_hyps.push(format!(
-                "(h_ref_{} : {})",
-                pname_raw,
-                render_lean_expr_with_ctx(&s2, true, render_ctx)
-            ));
+            let ref_prop =
+                render_param_inline_ref_prop(&pdom, pred, &p.name, &pname, render_ctx);
+            base_hyps.push(format!("(h_ref_{} : {})", pname_raw, ref_prop));
         }
     }
     for (ridx, req) in f.requires.iter().enumerate() {
@@ -1039,8 +1010,16 @@ fn expr_has_unsupported_loop_feature(expr: &Expr) -> bool {
             expr_has_unsupported_loop_feature(target)
         }
         ExprKind::Call { callee, args } => {
-            // Only allow `len(x)` inside loop VCs so unknown function calls do not break `omega`.
+            // Allow `len(x)` and zero-cost nominal `.raw()` unwrapping inside loop VCs.
             let is_len = matches!(&callee.kind, ExprKind::Ident(s) if s == "len" && args.len() == 1);
+            let is_raw = args.is_empty()
+                && matches!(&callee.kind, ExprKind::Field { field, .. } if field == "raw");
+            if is_raw {
+                let ExprKind::Field { target, .. } = &callee.kind else {
+                    unreachable!()
+                };
+                return expr_has_unsupported_loop_feature(target);
+            }
             if !is_len {
                 return true;
             }
@@ -1222,7 +1201,8 @@ fn collect_array_reads(expr: &Expr, out: &mut Vec<(String, Expr)>) {
             collect_array_reads(left, out);
             collect_array_reads(right, out);
         }
-        ExprKind::Call { args, .. } => {
+        ExprKind::Call { callee, args } => {
+            collect_array_reads(callee, out);
             for a in args {
                 collect_array_reads(&a.value, out);
             }

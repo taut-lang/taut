@@ -129,6 +129,20 @@ fn test_trust_report_aggregator_gold_vs_warning_and_d53_separation() {
     .set("l1_smt_count", json.JInt(2))
     .set("kernel_rechecked", json.JInt(16))
     .set("lean4_pinned_count", json.JInt(2))
+    .set("lean4_certified_contracts", json.JInt(1))
+    .set("safety_only_fns", json.JInt(3))
+    .set("precondition_only_fns", json.JInt(2))
+    .set("postcondition_proved_fns", json.JInt(5))
+    .set("domain_theorem_pinned_fns", json.JInt(2))
+    .set(
+        "obligation_classes",
+        json.JsonValue.object()
+        .set("safety", json.JInt(12))
+        .set("functional_contract", json.JInt(6))
+        .set("state_transition", json.JInt(1))
+        .set("domain_theorem", json.JInt(2))
+        .set("translation_validation", json.JInt(0))
+    )
     .stringify()
 
     match agg.aggregate_json(gold_json) {
@@ -142,9 +156,18 @@ fn test_trust_report_aggregator_gold_vs_warning_and_d53_separation() {
             testing.assert_eq_int(rep.l1_smt_pct.raw(), 100, "10.0% L1-SMT")
             testing.assert_eq_int(rep.kernel_rechecked_pct.raw(), 800, "80.0% kernel rechecked")
             testing.assert_eq_int(rep.input.lean4_pinned_count.raw(), 2, "2 Lean 4 pinned kept separate (D-53)")
+            testing.assert_eq_int(rep.input.lean4_certified_contracts.raw(), 1, "1 Lean 4 certified contract distinct from pinned")
+            testing.assert_eq_int(rep.input.precondition_only_fns.raw(), 2, "2 precondition-only fns separate from postcondition_proved")
+            testing.assert_eq_int(rep.input.postcondition_proved_fns.raw(), 5, "5 postcondition-proved fns")
+            testing.assert_eq_int(rep.input.obl_safety.raw(), 12, "12 safety obligations")
+            testing.assert_eq_int(rep.input.obl_functional_contract.raw(), 6, "6 functional contract obligations")
             let tbl = rep.render_table()
             testing.assert_true(tbl.contains("[GOLD]"), "table renders GOLD badge")
             testing.assert_true(tbl.contains("D-53"), "table affirms D-53 non-conflating")
+            testing.assert_true(tbl.contains("5-Class Obligation Taxonomy"), "table renders 5-class taxonomy")
+            let jout = rep.to_json()
+            testing.assert_true(jout.contains("\"function_coverage\""), "json has function_coverage")
+            testing.assert_true(jout.contains("\"obligation_classes\""), "json has obligation_classes")
         }
     }
 
