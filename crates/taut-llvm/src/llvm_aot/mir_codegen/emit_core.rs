@@ -6,7 +6,7 @@ use super::opt_passes::MirOptPlan;
 use super::rc::{
     ConsumeSite, DropLocalAction, SlotOwnership, ValOwnership, analyze_llvm_rc_plan,
 };
-use super::types::{MirFnTypeTable, MirValKind};
+use super::types::{MirValKind, analyze_llvm_fn_types};
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use taut_mir::rc_analysis::compute_reachable_bfs_and_preds;
@@ -44,7 +44,7 @@ pub(super) fn emit_fn_impl(
     env: &mut MirCodegenEnv<'_>,
 ) -> Result<String, String> {
     let (reachable, block_pred_counts) = compute_reachable_bfs_and_preds(mfn);
-    let types = MirFnTypeTable::analyze(
+    let types = analyze_llvm_fn_types(
         f,
         mfn,
         &reachable,
@@ -63,6 +63,7 @@ pub(super) fn emit_fn_impl(
         mfn,
         &reachable,
         &types,
+        env.alias_bases,
         env.records,
         env.sret_pod_fns,
         env.opt_unboxed_fns,

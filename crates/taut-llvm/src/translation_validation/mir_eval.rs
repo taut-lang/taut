@@ -135,130 +135,6 @@ pub(super) fn encode_mir_fn(
     encode_mir_fn_with_args(f, mir_ctx, &args, 0)
 }
 
-#[inline(never)]
-pub(super) fn compute_mir_unary_trap(
-    f: &MirFunction,
-    dst: MirVal,
-    op: &str,
-    v: &BvExpr,
-    is_fp: bool,
-    checked_overflow: bool,
-) -> Option<BvExpr> {
-    if !is_fp
-        && matches!(op, "-" | "Neg")
-        && checked_overflow
-        && !f.proved_no_overflow_vals.contains(&dst)
-    {
-        let min_v = match f.val_int_widths.get(&dst).copied() {
-            Some((bits @ (8 | 16 | 32), true)) => -(1i64 << (bits - 1)),
-            _ => i64::MIN,
-        };
-        return Some(BvExpr::Cmp("eq", Box::new(v.clone()), Box::new(BvExpr::Const(min_v))).simplify_shallow());
-    }
-    None
-}
-
-#[inline(never)]
-pub(super) fn compute_mir_binop_trap(
-    f: &MirFunction,
-    dst: MirVal,
-    op: &str,
-    l: &BvExpr,
-    r: &BvExpr,
-    is_fp: bool,
-    checked_overflow: bool,
-    proved_no_overflow: bool,
-    proved_nonzero_div: bool,
-) -> Option<BvExpr> {
-    if is_fp || !checked_overflow {
-        return None;
-    }
-    let width = f.val_int_widths.get(&dst).copied();
-    match op {
-        "+" | "Add" if !proved_no_overflow => {
-            let (bits, signed) = width.unwrap_or((64, true));
-            Some(
-                BvExpr::AddOverflow {
-                    lhs: Box::new(l.clone()),
-                    rhs: Box::new(r.clone()),
-                    bits,
-                    signed,
-                }
-                .simplify_shallow(),
-            )
-        }
-        "-" | "Sub" if !proved_no_overflow => {
-            let (bits, signed) = width.unwrap_or((64, true));
-            Some(
-                BvExpr::SubOverflow {
-                    lhs: Box::new(l.clone()),
-                    rhs: Box::new(r.clone()),
-                    bits,
-                    signed,
-                }
-                .simplify_shallow(),
-            )
-        }
-        "*" | "Mul" if !proved_no_overflow => {
-            let trap_c = match width {
-                Some((64, false)) => BvExpr::MulOverflow {
-                    lhs: Box::new(l.clone()),
-                    rhs: Box::new(r.clone()),
-                    signed: false,
-                },
-                Some((bits @ (8 | 16 | 32), true)) => {
-                    let raw = BvExpr::Bin("bvmul", Box::new(l.clone()), Box::new(r.clone())).simplify_shallow();
-                    BvExpr::SignedRangeOverflow {
-                        expr: Box::new(raw),
-                        bits,
-                    }
-                }
-                Some((bits @ (8 | 16 | 32), false)) => {
-                    let hi = ((1u64 << bits) - 1) as i64;
-                    let raw = BvExpr::Bin("bvmul", Box::new(l.clone()), Box::new(r.clone())).simplify_shallow();
-                    BvExpr::Cmp("bvugt", Box::new(raw), Box::new(BvExpr::Const(hi)))
-                }
-                _ => BvExpr::MulOverflow {
-                    lhs: Box::new(l.clone()),
-                    rhs: Box::new(r.clone()),
-                    signed: true,
-                },
-            };
-            Some(trap_c.simplify_shallow())
-        }
-        "/" | "Div" | "%" | "Mod" => {
-            let is_unsigned = width.is_some_and(|(_, signed)| !signed);
-            let mut acc = BvExpr::Const(0);
-            if !proved_nonzero_div {
-                let zc = BvExpr::Cmp("eq", Box::new(r.clone()), Box::new(BvExpr::Const(0))).simplify_shallow();
-                acc = bv_or_bool(acc, zc);
-            }
-            if !proved_no_overflow && !is_unsigned {
-                let min_val = match width {
-                    Some((bits @ (8 | 16 | 32), true)) => -(1i64 << (bits - 1)),
-                    _ => i64::MIN,
-                };
-                let is_min = BvExpr::Cmp("eq", Box::new(l.clone()), Box::new(BvExpr::Const(min_val))).simplify_shallow();
-                let is_m1 = BvExpr::Cmp("eq", Box::new(r.clone()), Box::new(BvExpr::Const(-1))).simplify_shallow();
-                acc = bv_or_bool(acc, bv_and_bool(is_min, is_m1));
-            }
-            (acc != BvExpr::Const(0)).then_some(acc)
-        }
-        "UDiv" | "UMod" => {
-            if !proved_nonzero_div {
-                Some(BvExpr::Cmp("eq", Box::new(r.clone()), Box::new(BvExpr::Const(0))).simplify_shallow())
-            } else {
-                None
-            }
-        }
-        "<<" | "Shl" | ">>" | "Shr" | "UShr" if !proved_no_overflow => {
-            let shift_bits = width.map(|(b, _)| b as i64).unwrap_or(64);
-            Some(BvExpr::Cmp("bvuge", Box::new(r.clone()), Box::new(BvExpr::Const(shift_bits))).simplify_shallow())
-        }
-        _ => None,
-    }
-}
-
 pub(super) const MAX_TV_BLOCK_VISITS: usize = 32;
 pub(super) const MAX_TV_DEPTH: usize = 160;
 pub(super) const MAX_TV_SYM_BRANCHES: usize = 64;
@@ -359,19 +235,9 @@ fn eval_mir_block_insts(
                     *cur_trap = bv_or_bool(std::mem::replace(cur_trap, BvExpr::Const(0)), t);
                 }
                 let res = if is_fp {
-                    match op.as_str() {
-                        "+" | "Add" => BvExpr::FpBin("fp.add", Box::new(l), Box::new(r)),
-                        "-" | "Sub" => BvExpr::FpBin("fp.sub", Box::new(l), Box::new(r)),
-                        "*" | "Mul" => BvExpr::FpBin("fp.mul", Box::new(l), Box::new(r)),
-                        "/" | "Div" => BvExpr::FpBin("fp.div", Box::new(l), Box::new(r)),
-                        "==" | "Eq" => BvExpr::FpCmp("oeq", Box::new(l), Box::new(r)),
-                        "!=" | "Ne" => BvExpr::FpCmp("une", Box::new(l), Box::new(r)),
-                        "<" | "Lt" => BvExpr::FpCmp("olt", Box::new(l), Box::new(r)),
-                        "<=" | "Le" => BvExpr::FpCmp("ole", Box::new(l), Box::new(r)),
-                        ">" | "Gt" => BvExpr::FpCmp("ogt", Box::new(l), Box::new(r)),
-                        ">=" | "Ge" => BvExpr::FpCmp("oge", Box::new(l), Box::new(r)),
-                        other => return Err(format!("unsupported MIR float binop `{}`", other)),
-                    }
+                    encode_mir_fp_binop(op.as_str(), l, r, false)?
+                } else if let Some(pure_res) = encode_mir_pure_int_binop(op.as_str(), l.clone(), r.clone()) {
+                    pure_res
                 } else {
                     match op.as_str() {
                         "+" | "Add" => BvExpr::Bin("bvadd", Box::new(l), Box::new(r)),
@@ -381,32 +247,9 @@ fn eval_mir_block_insts(
                         "UDiv" => BvExpr::Bin("bvudiv", Box::new(l), Box::new(r)),
                         "%" | "Mod" => BvExpr::Bin("bvsrem", Box::new(l), Box::new(r)),
                         "UMod" => BvExpr::Bin("bvurem", Box::new(l), Box::new(r)),
-                        "&" | "BitAnd" => BvExpr::Bin("bvand", Box::new(l), Box::new(r)),
-                        "|" | "BitOr" => BvExpr::Bin("bvor", Box::new(l), Box::new(r)),
-                        "^" | "BitXor" => BvExpr::Bin("bvxor", Box::new(l), Box::new(r)),
                         "<<" | "Shl" => BvExpr::Bin("bvshl", Box::new(l), Box::new(r)),
                         ">>" | "Shr" => BvExpr::Bin("bvashr", Box::new(l), Box::new(r)),
                         "UShr" => BvExpr::Bin("bvlshr", Box::new(l), Box::new(r)),
-                        "==" | "Eq" => BvExpr::Cmp("eq", Box::new(l), Box::new(r)),
-                        "!=" | "Ne" => BvExpr::Cmp("ne", Box::new(l), Box::new(r)),
-                        "<" | "Lt" => BvExpr::Cmp("bvslt", Box::new(l), Box::new(r)),
-                        "<=" | "Le" => BvExpr::Cmp("bvsle", Box::new(l), Box::new(r)),
-                        ">" | "Gt" => BvExpr::Cmp("bvsgt", Box::new(l), Box::new(r)),
-                        ">=" | "Ge" => BvExpr::Cmp("bvsge", Box::new(l), Box::new(r)),
-                        "ULt" => BvExpr::Cmp("bvult", Box::new(l), Box::new(r)),
-                        "ULe" => BvExpr::Cmp("bvule", Box::new(l), Box::new(r)),
-                        "UGt" => BvExpr::Cmp("bvugt", Box::new(l), Box::new(r)),
-                        "UGe" => BvExpr::Cmp("bvuge", Box::new(l), Box::new(r)),
-                        "&&" | "And" => BvExpr::Ite(
-                            Box::new(l),
-                            Box::new(BvExpr::Cmp("ne", Box::new(r), Box::new(BvExpr::Const(0)))),
-                            Box::new(BvExpr::Const(0)),
-                        ),
-                        "||" | "Or" => BvExpr::Ite(
-                            Box::new(l),
-                            Box::new(BvExpr::Const(1)),
-                            Box::new(BvExpr::Cmp("ne", Box::new(r), Box::new(BvExpr::Const(0)))),
-                        ),
                         other => return Err(format!("unsupported MIR binop `{}`", other)),
                     }
                 };

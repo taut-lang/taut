@@ -5,7 +5,7 @@ use super::super::*;
 use super::rc::{
     ConsumeSite, DropLocalAction, SlotOwnership, ValOwnership, analyze_jit_rc_plan,
 };
-use super::types::{MirFnTypeTable, MirValKind, stack_array_layout};
+use super::types::{MirValKind, analyze_jit_fn_types, stack_array_layout};
 use super::{MirJitEmitter, MirJitEnv};
 use cranelift_codegen::ir::BlockArg;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,7 +32,7 @@ pub(super) fn compile_fn_impl(
         return Ok(());
     }
 
-    let types_tbl = MirFnTypeTable::analyze(
+    let types_tbl = analyze_jit_fn_types(
         f,
         mfn,
         &reachable,

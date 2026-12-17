@@ -7,7 +7,7 @@
 //! `taut_mir::MirFunction` + `LayoutTable`.
 //!
 //! Submodule organization (each <= 1,500 LOC):
-//! - `types.rs` / `types_prop.rs` / `types_calls.rs`: pure MIR nominal type, flat-list, SIMD & C-struct analysis
+//! - `types.rs`                                     : thin LLVM adapter over shared `taut_mir::type_analysis::MirFnTypeTable`
 //! - `rc.rs`                                        : thin LLVM adapter over shared `taut_mir::rc_analysis::MirRcPlan`
 //! - `emit_core.rs` / `emit_insts.rs`               : prologue/epilogue, allocas, CFG/phi/switch, unary/binary/cast/mem/drop insts
 //! - `emit_aggr.rs` / `emit_flat.rs`                : records (heap/C-struct/union), enums, tuples, lists & flat-list/stack-array indexing
@@ -31,8 +31,6 @@ pub(super) mod opt_passes;
 pub(super) mod opt_proofs;
 pub(super) mod rc;
 pub(super) mod types;
-pub(super) mod types_calls;
-pub(super) mod types_prop;
 
 use opt_passes::MirOptPlan;
 use rc::{ConsumeSite, MirRcPlan, SlotOwnership, ValOwnership};

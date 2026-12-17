@@ -1,8 +1,6 @@
 //! MIR symbolic segment & loop-header evaluators for unbounded loop inductive cutpoint TV.
 
-use super::mir_eval::{
-    TvMirCtx, compute_mir_binop_trap, compute_mir_unary_trap, encode_mir_fn_with_args,
-};
+use super::mir_eval::{TvMirCtx, encode_mir_fn_with_args};
 use super::*;
 
 pub(super) struct MirSegOut {
@@ -774,87 +772,7 @@ pub(super) fn eval_mir_header_cond(
 }
 
 fn subst_bv_param(expr: &BvExpr, target_idx: usize, rep: &BvExpr) -> BvExpr {
-    match expr {
-        BvExpr::Param(i) if *i == target_idx => rep.clone(),
-        BvExpr::Param(i) => BvExpr::Param(*i),
-        BvExpr::Const(k) => BvExpr::Const(*k),
-        BvExpr::SymAddr(s) => BvExpr::SymAddr(s.clone()),
-        BvExpr::HeapHandle(h) => BvExpr::HeapHandle(*h),
-        BvExpr::Neg(a) => BvExpr::Neg(Box::new(subst_bv_param(a, target_idx, rep))),
-        BvExpr::BitNot(a) => BvExpr::BitNot(Box::new(subst_bv_param(a, target_idx, rep))),
-        BvExpr::BoolNot(a) => BvExpr::BoolNot(Box::new(subst_bv_param(a, target_idx, rep))),
-        BvExpr::Bin(op, a, b) => BvExpr::Bin(
-            op,
-            Box::new(subst_bv_param(a, target_idx, rep)),
-            Box::new(subst_bv_param(b, target_idx, rep)),
-        ),
-        BvExpr::Cmp(op, a, b) => BvExpr::Cmp(
-            op,
-            Box::new(subst_bv_param(a, target_idx, rep)),
-            Box::new(subst_bv_param(b, target_idx, rep)),
-        ),
-        BvExpr::Ite(c, t, e) => BvExpr::Ite(
-            Box::new(subst_bv_param(c, target_idx, rep)),
-            Box::new(subst_bv_param(t, target_idx, rep)),
-            Box::new(subst_bv_param(e, target_idx, rep)),
-        ),
-        BvExpr::CastInt { expr, bits, signed } => BvExpr::CastInt {
-            expr: Box::new(subst_bv_param(expr, target_idx, rep)),
-            bits: *bits,
-            signed: *signed,
-        },
-        BvExpr::FpNeg(a) => BvExpr::FpNeg(Box::new(subst_bv_param(a, target_idx, rep))),
-        BvExpr::FpBin(op, a, b) => BvExpr::FpBin(
-            op,
-            Box::new(subst_bv_param(a, target_idx, rep)),
-            Box::new(subst_bv_param(b, target_idx, rep)),
-        ),
-        BvExpr::FpCmp(op, a, b) => BvExpr::FpCmp(
-            op,
-            Box::new(subst_bv_param(a, target_idx, rep)),
-            Box::new(subst_bv_param(b, target_idx, rep)),
-        ),
-        BvExpr::AddOverflow { lhs, rhs, bits, signed } => BvExpr::AddOverflow {
-            lhs: Box::new(subst_bv_param(lhs, target_idx, rep)),
-            rhs: Box::new(subst_bv_param(rhs, target_idx, rep)),
-            bits: *bits,
-            signed: *signed,
-        },
-        BvExpr::SubOverflow { lhs, rhs, bits, signed } => BvExpr::SubOverflow {
-            lhs: Box::new(subst_bv_param(lhs, target_idx, rep)),
-            rhs: Box::new(subst_bv_param(rhs, target_idx, rep)),
-            bits: *bits,
-            signed: *signed,
-        },
-        BvExpr::MulOverflow { lhs, rhs, signed } => BvExpr::MulOverflow {
-            lhs: Box::new(subst_bv_param(lhs, target_idx, rep)),
-            rhs: Box::new(subst_bv_param(rhs, target_idx, rep)),
-            signed: *signed,
-        },
-        BvExpr::SignedRangeOverflow { expr, bits } => BvExpr::SignedRangeOverflow {
-            expr: Box::new(subst_bv_param(expr, target_idx, rep)),
-            bits: *bits,
-        },
-        BvExpr::Trunc65To64(w) => {
-            BvExpr::Trunc65To64(Box::new(subst_bv65_param(w, target_idx, rep)))
-        }
-        BvExpr::Bit64Of65(w) => {
-            BvExpr::Bit64Of65(Box::new(subst_bv65_param(w, target_idx, rep)))
-        }
-    }
-}
-
-fn subst_bv65_param(w: &Bv65Expr, target_idx: usize, rep: &BvExpr) -> Bv65Expr {
-    match w {
-        Bv65Expr::Const(v) => Bv65Expr::Const(*v),
-        Bv65Expr::Zext64(e) => Bv65Expr::Zext64(Box::new(subst_bv_param(e, target_idx, rep))),
-        Bv65Expr::Sext64(e) => Bv65Expr::Sext64(Box::new(subst_bv_param(e, target_idx, rep))),
-        Bv65Expr::Bin(op, a, b) => Bv65Expr::Bin(
-            op,
-            Box::new(subst_bv65_param(a, target_idx, rep)),
-            Box::new(subst_bv65_param(b, target_idx, rep)),
-        ),
-    }
+    expr.subst_param(target_idx, rep)
 }
 
 /// Sound mathematical induction proof (`QF_BV`) validating that a straight-line closed-form

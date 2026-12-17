@@ -13,9 +13,11 @@ use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
-use sha2::{Digest, Sha256};
-use taut_syntax::ast::Item;
-use taut_syntax::{TargetCfg, eval_cfg_attrs_checked, expand_program, parse_with_file_id};
+use taut_verify::pure_rt::{
+    build_def124_priv_renames, collect_at_refs, compute_pure_rt_contract_digest,
+    compute_reachable_ir_globals, compute_reachable_ir_syms, extract_at_ident_after,
+    load_and_verify_pure_rt_unit, replace_at_idents,
+};
 
 use crate::driver::{
     find_kova_binary, invoke_kova_compile_wire, kova_bin_fingerprint, map_target_to_kova,
@@ -125,42 +127,14 @@ fn compute_unit_obj_cache_digest(
     required_exports: &[&str],
     rename_exports: &[(&str, &str)],
 ) -> String {
-    let mut h = Sha256::new();
-    h.update(KOVA_PURE_RT_CACHE_VERSION.as_bytes());
-    h.update(b"\0");
-    h.update(env!("CARGO_PKG_VERSION").as_bytes());
-    h.update(b"\0");
-    h.update(unit_tag.as_bytes());
-    h.update(b"\0");
-    h.update(kova_target.as_bytes());
-    h.update(b"\0");
-    h.update(opt_level.as_bytes());
-    h.update(b"\0");
-    h.update(kova_fp.as_bytes());
-    h.update(b"\0");
-    h.update(exe_fp.as_bytes());
-    h.update(b"\0");
-    h.update((sources.len() as u64).to_le_bytes());
-    for (name, body) in sources {
-        h.update((name.len() as u64).to_le_bytes());
-        h.update(name.as_bytes());
-        h.update((body.len() as u64).to_le_bytes());
-        h.update(body.as_bytes());
-    }
-    h.update((required_exports.len() as u64).to_le_bytes());
-    for exp in required_exports {
-        h.update((exp.len() as u64).to_le_bytes());
-        h.update(exp.as_bytes());
-    }
-    h.update((rename_exports.len() as u64).to_le_bytes());
-    for (old_s, new_s) in rename_exports {
-        h.update((old_s.len() as u64).to_le_bytes());
-        h.update(old_s.as_bytes());
-        h.update((new_s.len() as u64).to_le_bytes());
-        h.update(new_s.as_bytes());
-    }
-    let dig = h.finalize();
-    dig.iter().map(|b| format!("{:02x}", b)).collect()
+    compute_pure_rt_contract_digest(
+        KOVA_PURE_RT_CACHE_VERSION,
+        env!("CARGO_PKG_VERSION"),
+        &[unit_tag, kova_target, opt_level, kova_fp, exe_fp],
+        sources,
+        required_exports,
+        rename_exports,
+    )
 }
 
 fn unit_obj_cache_digest(unit: KovaPureRtUnit, kova_target: &str, kova_fp: &str) -> String {
@@ -291,85 +265,11 @@ fn compile_unit_kir_inner(
     target_str: &str,
     kova_target_name: &str,
 ) -> Result<String, String> {
-    taut_syntax::set_active_target_cfg(Some(TargetCfg::from_target_str(target_str)));
-
-    let srcs = unit.sources();
-    let mut merged = parse_with_file_id("", 0)
-        .map_err(|e| format!("failed to initialize empty Program for {}: {}", unit.tag(), e))?;
-    merged.items.clear();
-    merged.source_files.clear();
-    merged.source_files.reserve(srcs.len());
-    let mut seen_externs: HashSet<String> = HashSet::new();
-
-    for (idx, (rel_path, src)) in srcs.iter().enumerate() {
-        let fid = idx as u32;
-        merged.source_files.push((*rel_path).to_string());
-        let mut fprog = parse_with_file_id(src, fid)
-            .map_err(|e| format!("failed to parse embedded `{}`: {}", rel_path, e))?;
-        eval_cfg_attrs_checked(&mut fprog)
-            .map_err(|e| format!("failed @target eval in embedded `{}`: {}", rel_path, e))?;
-        for item in fprog.items {
-            match item {
-                Item::Fn(ref f) if f.is_test => {}
-                Item::ExternFn(ref ef) => {
-                    if seen_externs.insert(ef.name.clone()) {
-                        merged.items.push(item);
-                    }
-                }
-                other => merged.items.push(other),
-            }
-        }
-    }
-
-    taut_syntax::virtual_std::resolve_virtual_std_imports(&mut merged)
-        .map_err(|e| format!("failed virtual std resolution for {}: {}", unit.tag(), e))?;
-    let pkg_file_count = srcs.len() as u32;
-    merged.items.retain(|it| match it {
-        Item::AttrDecl(_) => true,
-        Item::Fn(f) => f.span.file_id < pkg_file_count,
-        Item::ExternFn(ef) => ef.span.file_id < pkg_file_count,
-        Item::Record(r) => r.span.file_id < pkg_file_count,
-        Item::Enum(e) => e.span.file_id < pkg_file_count,
-        Item::Interface(i) => i.span.file_id < pkg_file_count,
-        Item::Impl(im) => im.span.file_id < pkg_file_count,
-        Item::TypeAlias(ta) => ta.span.file_id < pkg_file_count,
-        Item::Const(c) => c.span.file_id < pkg_file_count,
-        _ => true,
-    });
-    merged.file_packages = (0..merged.source_files.len())
-        .map(|i| if (i as u32) < pkg_file_count { 1 } else { (i as u32) + 2 })
-        .collect();
-    expand_program(&mut merged)
-        .map_err(|e| format!("failed AST expansion for {}: {}", unit.tag(), e))?;
-
-    let vcfg = taut_verify::CheckConfig {
-        use_meta_cache: false,
-        ..taut_verify::CheckConfig::default()
-    };
-    let report = taut_verify::check_program_with_config(&merged, vcfg);
-    if !report.ok {
-        let errs: Vec<String> = report
-            .diagnostics
-            .iter()
-            .take(8)
-            .map(|d| format!("[{}] {}", d.code, d.message))
-            .collect();
-        taut_syntax::set_active_target_cfg(None);
-        return Err(format!(
-            "embedded Pure-Taut RT `{}` failed verification:\n{}",
-            unit.tag(),
-            errs.join("\n")
-        ));
-    }
+    let loaded = load_and_verify_pure_rt_unit(unit.tag(), target_str, unit.sources())?;
 
     let (ssa_mir, meta) =
-        match prepare_ssa_mir_and_meta_for_kova(&merged, &report, Some(target_str)) {
-            Ok(v) => v,
-            Err(e) => {
-                taut_syntax::set_active_target_cfg(None);
-                return Err(format!("prepare MIR for Kova RT `{}` failed: {e}", unit.tag()));
-            }
-        };
+        prepare_ssa_mir_and_meta_for_kova(&loaded.program, &loaded.report, Some(target_str))
+            .map_err(|e| format!("prepare MIR for Kova RT `{}` failed: {e}", unit.tag()))?;
     let kir_opts = KirEmitOptions {
         module_name: format!("taut_rt_{}", unit.tag()),
         checked_overflow: false,
@@ -383,70 +283,10 @@ fn compile_unit_kir_inner(
         no_runtime: true,
         lib_export_mode: true,
     };
-    let out = emit_kir_from_mir(&ssa_mir, &kir_opts);
-    taut_syntax::set_active_target_cfg(None);
-    let kir = out.map_err(|e| format!("failed KIR emit for `{}`: {e}", unit.tag()))?;
+    let kir = emit_kir_from_mir(&ssa_mir, &kir_opts)
+        .map_err(|e| format!("failed KIR emit for `{}`: {e}", unit.tag()))?;
+    drop(loaded);
     sanitize_kova_pure_rt_kir(unit, &kir.kir_text)
-}
-
-fn is_kir_ident_byte(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'$')
-}
-
-fn extract_at_ident_after(s: &str, at_pos: usize) -> Option<&str> {
-    let bytes = s.as_bytes();
-    let start = at_pos + 1;
-    let mut end = start;
-    while end < bytes.len() && is_kir_ident_byte(bytes[end]) {
-        end += 1;
-    }
-    if end > start {
-        Some(&s[start..end])
-    } else {
-        None
-    }
-}
-
-fn collect_kir_at_refs(text: &str, out: &mut HashSet<String>) {
-    let bytes = text.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'@' {
-            if let Some(sym) = extract_at_ident_after(text, i) {
-                out.insert(sym.to_string());
-                i += 1 + sym.len();
-                continue;
-            }
-        }
-        i += 1;
-    }
-}
-
-fn replace_kir_at_idents(text: &str, renames: &HashMap<String, String>) -> String {
-    if renames.is_empty() {
-        return text.to_string();
-    }
-    let bytes = text.as_bytes();
-    let mut out = String::with_capacity(text.len() + 256);
-    let mut i = 0;
-    let mut last = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'@' {
-            if let Some(sym) = extract_at_ident_after(text, i) {
-                let end = i + 1 + sym.len();
-                if let Some(new_sym) = renames.get(sym) {
-                    out.push_str(&text[last..=i]);
-                    out.push_str(new_sym);
-                    last = end;
-                }
-                i = end;
-                continue;
-            }
-        }
-        i += 1;
-    }
-    out.push_str(&text[last..]);
-    out
 }
 
 fn extract_kir_decl_sym(line: &str) -> Option<&str> {
@@ -515,7 +355,7 @@ fn sanitize_kova_pure_rt_kir(unit: KovaPureRtUnit, raw_kir: &str) -> Result<Stri
             continue;
         }
         if trimmed.starts_with("extern fn ") {
-            let renamed = replace_kir_at_idents(trimmed, &rename_map);
+            let renamed = replace_at_idents(trimmed, &rename_map);
             if let Some(sym) = extract_kir_decl_sym(&renamed) {
                 extern_lines.push((sym.to_string(), renamed));
             }
@@ -523,7 +363,7 @@ fn sanitize_kova_pure_rt_kir(unit: KovaPureRtUnit, raw_kir: &str) -> Result<Stri
             continue;
         }
         if is_kir_data_line(trimmed) {
-            let renamed = replace_kir_at_idents(trimmed, &rename_map);
+            let renamed = replace_at_idents(trimmed, &rename_map);
             if let Some(sym) = extract_kir_decl_sym(&renamed) {
                 data_lines.push((sym.to_string(), renamed));
             }
@@ -547,7 +387,7 @@ fn sanitize_kova_pure_rt_kir(unit: KovaPureRtUnit, raw_kir: &str) -> Result<Stri
                 .get(raw_sym)
                 .cloned()
                 .unwrap_or_else(|| raw_sym.to_string());
-            let joined = replace_kir_at_idents(&block.join("\n"), &rename_map);
+            let joined = replace_at_idents(&block.join("\n"), &rename_map);
             fn_blocks.push((sym, joined));
         }
         i += 1;
@@ -570,22 +410,7 @@ fn sanitize_kova_pure_rt_kir(unit: KovaPureRtUnit, raw_kir: &str) -> Result<Stri
     }
 
     // Reachability pruning from `required_exports`
-    let mut kept_fns: HashSet<String> = HashSet::new();
-    let mut work: Vec<String> = required_exports.iter().map(|s| (*s).to_string()).collect();
-    while let Some(cur) = work.pop() {
-        if !kept_fns.insert(cur.clone()) {
-            continue;
-        }
-        if let Some(body) = by_sym.get(cur.as_str()) {
-            let mut refs = HashSet::new();
-            collect_kir_at_refs(body, &mut refs);
-            for r in refs {
-                if by_sym.contains_key(r.as_str()) && !kept_fns.contains(&r) {
-                    work.push(r);
-                }
-            }
-        }
-    }
+    let kept_fns = compute_reachable_ir_syms(&by_sym, required_exports);
 
     let kept_raw_blocks: Vec<(&str, &str)> = fn_blocks
         .iter()
@@ -598,50 +423,22 @@ fn sanitize_kova_pure_rt_kir(unit: KovaPureRtUnit, raw_kir: &str) -> Result<Stri
         .iter()
         .map(|(n, l)| (n.as_str(), l.as_str()))
         .collect();
-    let mut refs_all: HashSet<String> = HashSet::new();
-    for (_, b) in &kept_raw_blocks {
-        collect_kir_at_refs(b, &mut refs_all);
-    }
-    let mut dwork: Vec<String> = refs_all
-        .iter()
-        .filter(|s| data_by_name.contains_key(s.as_str()))
-        .cloned()
-        .collect();
-    let mut kept_data: HashSet<String> = HashSet::new();
-    while let Some(d) = dwork.pop() {
-        if !kept_data.insert(d.clone()) {
-            continue;
-        }
-        if let Some(dl) = data_by_name.get(d.as_str()) {
-            let mut drefs = HashSet::new();
-            collect_kir_at_refs(dl, &mut drefs);
-            for r in drefs {
-                refs_all.insert(r.clone());
-                if data_by_name.contains_key(r.as_str()) && !kept_data.contains(&r) {
-                    dwork.push(r);
-                }
-            }
-        }
-    }
+    let (kept_data, _refs_all) = compute_reachable_ir_globals(&kept_raw_blocks, &data_by_name);
 
     // DEF-124 strict isolation: prefix + `local` every non-export function and every data blob.
     let priv_prefix = format!("__taut_rt_priv_kova_{}__", tag);
-    let mut priv_renames: HashMap<String, String> = HashMap::new();
-    for (sym, _) in &kept_raw_blocks {
-        if !required_set.contains(sym) {
-            priv_renames.insert((*sym).to_string(), format!("{}{}", priv_prefix, sym));
-        }
-    }
-    for (dname, _) in &data_lines {
-        if kept_data.contains(dname) && !required_set.contains(dname.as_str()) {
-            priv_renames.insert(dname.clone(), format!("{}{}", priv_prefix, dname));
-        }
-    }
+    let priv_renames = build_def124_priv_renames(
+        &priv_prefix,
+        &required_set,
+        &kept_raw_blocks,
+        &data_lines,
+        &kept_data,
+    );
 
     let mut isolated_data: Vec<String> = Vec::new();
     for (dname, dline) in &data_lines {
         if kept_data.contains(dname) {
-            let renamed = replace_kir_at_idents(dline, &priv_renames);
+            let renamed = replace_at_idents(dline, &priv_renames);
             if renamed.starts_with("local ") {
                 isolated_data.push(renamed);
             } else {
@@ -652,7 +449,7 @@ fn sanitize_kova_pure_rt_kir(unit: KovaPureRtUnit, raw_kir: &str) -> Result<Stri
 
     let mut isolated_fns: Vec<String> = Vec::with_capacity(kept_raw_blocks.len());
     for (sym, body) in &kept_raw_blocks {
-        let renamed = replace_kir_at_idents(body, &priv_renames);
+        let renamed = replace_at_idents(body, &priv_renames);
         if required_set.contains(sym) {
             isolated_fns.push(renamed);
         } else {
@@ -697,9 +494,9 @@ fn sanitize_kova_pure_rt_kir(unit: KovaPureRtUnit, raw_kir: &str) -> Result<Stri
 
     // Prune `extern fn` declarations to only referenced, non-defined symbols
     let mut final_refs: HashSet<String> = HashSet::new();
-    collect_kir_at_refs(&fns_text, &mut final_refs);
+    collect_at_refs(&fns_text, &mut final_refs);
     for dl in &isolated_data {
-        collect_kir_at_refs(dl, &mut final_refs);
+        collect_at_refs(dl, &mut final_refs);
     }
     let mut defined_final: HashSet<String> = HashSet::new();
     for (sym, _) in &kept_raw_blocks {
@@ -825,7 +622,7 @@ const NEG_TAG Int = wrapping { (0xFFF8000000000000u64).as!(Int) }
 pub fn main() Int { NEG_TAG }
 "#;
         let mut prog = taut_syntax::parse(src).expect("parse DEF-180");
-        expand_program(&mut prog).expect("expand DEF-180");
+        taut_syntax::expand_program(&mut prog).expect("expand DEF-180");
         let rep = taut_verify::check_program(&prog);
         assert!(rep.ok, "DEF-180 verify failed: {:?}", rep.diagnostics);
         let (ssa_mir, meta) =

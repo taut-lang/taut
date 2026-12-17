@@ -9,7 +9,8 @@ use super::compile::jit_c_struct_layout_of_ty;
 use super::types::{MirFnTypeTable, MirValKind};
 use std::collections::{BTreeMap, BTreeSet};
 use taut_mir::rc_analysis::{
-    MirRcConfig, MirRcHooks, RmwMoveOutPolicy, analyze_mir_rc_plan, find_rmw_move_out_loads,
+    CallRcAbi, MirRcConfig, MirRcHooks, RmwMoveOutPolicy, analyze_mir_rc_plan,
+    find_rmw_move_out_loads,
 };
 use taut_mir::{MirFunction, MirInst, MirVal};
 
@@ -19,13 +20,9 @@ pub(super) use taut_mir::rc_analysis::{
 
 /// True if `callee` consumes its `args[0]` by ownership in Cranelift JIT (`taut-rt`).
 /// Note: `task_spawn` / `task_spawn_async` in `taut-rt` (`taut_sched_spawn*`) BORROW `args[0]`
-/// (they `taut_rc_inc` internally), so they are intentionally NOT listed here.
+/// (they `taut_rc_inc` internally), so they are intentionally excluded by `CallRcAbi::CRANELIFT_JIT`.
 pub(super) fn is_consuming_first_arg_call(callee: &str) -> bool {
-    is_consuming_cow_builtin(callee)
-        || matches!(
-            callee,
-            "push" | "list_push" | "list_pop_shrink" | "block_on" | "async_task"
-        )
+    taut_mir::rc_analysis::is_consuming_first_arg_call(callee, CallRcAbi::CRANELIFT_JIT)
 }
 
 pub(super) fn call_returns_fresh_rc(
@@ -36,45 +33,26 @@ pub(super) fn call_returns_fresh_rc(
     layout_engine: &LayoutEngine,
     val_kind: Option<&MirValKind>,
 ) -> bool {
-    if matches!(val_kind, Some(MirValKind::FixedArray(_))) {
-        return false;
-    }
-    // DEF-148: A Taut function defined in this program ALWAYS determines RC
-    // return ownership from its verified return type (`meta.returns_rc`), NEVER
-    // from builtin name/prefix heuristics (e.g. `atomic_*`, `wrapping_*`, `simd_*`).
-    if let Some(meta) = fn_metas.get(callee)
-        && meta.is_defined_taut_fn
-    {
-        return meta.returns_rc;
-    }
-    if is_consuming_cow_builtin(callee) {
-        return true;
-    }
-    if let Some(kind) = taut_mir::rc_analysis::classify_common_builtin_rc_return(callee) {
-        return match kind {
-            taut_mir::rc_analysis::BuiltinRcReturn::FreshOwned => true,
-            taut_mir::rc_analysis::BuiltinRcReturn::NonRc => false,
-            taut_mir::rc_analysis::BuiltinRcReturn::FollowsValKindRc => {
-                val_kind.is_some_and(MirValKind::is_rc)
-            }
-            taut_mir::rc_analysis::BuiltinRcReturn::CstructPtrRead => {
-                matches!(val_kind, Some(MirValKind::Record { is_c_struct: true, .. }))
-            }
-        };
-    }
-    if let Some(meta) = fn_metas.get(callee) {
-        return meta.returns_rc;
-    }
-    if let Some(ef) = extern_fns.get(callee) {
-        return ef
-            .ret_ty
+    let fn_meta = fn_metas
+        .get(callee)
+        .map(|m| (m.is_defined_taut_fn, m.returns_rc));
+    let extern_c_struct = extern_fns.get(callee).map(|ef| {
+        ef.ret_ty
             .as_ref()
-            .is_some_and(|rt| jit_c_struct_layout_of_ty(rt, alias_bases, layout_engine).is_some());
-    }
-    if let Some(spec) = CORE_SYSCALLS.iter().find(|s| s.taut_name == callee) {
-        return spec.returns_rc;
-    }
-    val_kind.is_some_and(MirValKind::is_rc)
+            .is_some_and(|rt| jit_c_struct_layout_of_ty(rt, alias_bases, layout_engine).is_some())
+    });
+    let syscall_rc = CORE_SYSCALLS
+        .iter()
+        .find(|s| s.taut_name == callee)
+        .map(|s| s.returns_rc);
+    taut_mir::rc_analysis::call_returns_fresh_rc(
+        callee,
+        CallRcAbi::CRANELIFT_JIT,
+        fn_meta,
+        extern_c_struct,
+        syscall_rc,
+        val_kind,
+    )
 }
 
 fn resolve_enum_tag_static(enum_tags: &BTreeMap<String, i64>, enum_name: &str, variant: &str) -> i64 {
@@ -213,13 +191,11 @@ impl MirRcHooks for JitRcHooks<'_> {
         if is_fixed_arr {
             return false;
         }
-        let list_elem_rc = matches!(
-            self.types.val_kinds.get(&list_dst),
-            Some(MirValKind::List {
-                elem_is_rc: true,
-                ..
-            })
-        );
+        let list_elem_rc = self
+            .types
+            .val_kinds
+            .get(&list_dst)
+            .is_some_and(MirValKind::list_elem_is_rc);
         let any_elem_rc = list_elem_rc || elems.iter().any(|e| self.types.is_val_rc(*e));
         any_elem_rc && (self.types.is_val_rc(elem_val) || list_elem_rc)
     }
@@ -242,31 +218,25 @@ impl MirRcHooks for JitRcHooks<'_> {
             Some(MirValKind::FixedArray(_) | MirValKind::Bytes)
         );
         !is_fixed_or_bytes
-            && (matches!(
-                self.types.slot_kinds.get(target_slot),
-                Some(MirValKind::List {
-                    elem_is_rc: true,
-                    ..
-                })
-            ) || self.types.is_val_rc(val))
+            && (self
+                .types
+                .slot_kinds
+                .get(target_slot)
+                .is_some_and(MirValKind::list_elem_is_rc)
+                || self.types.is_val_rc(val))
     }
     fn store_index_slot_allows_move_out(&self, target_slot: &str) -> bool {
-        matches!(
-            self.types.slot_kinds.get(target_slot),
-            Some(MirValKind::List {
-                elem_is_rc: true,
-                ..
-            })
-        )
+        self.types
+            .slot_kinds
+            .get(target_slot)
+            .is_some_and(MirValKind::list_elem_is_rc)
     }
     fn push_elem_is_rc(&self, list_val: MirVal, elem_val: MirVal) -> bool {
-        matches!(
-            self.types.val_kinds.get(&list_val),
-            Some(MirValKind::List {
-                elem_is_rc: true,
-                ..
-            })
-        ) || self.types.is_val_rc(elem_val)
+        self.types
+            .val_kinds
+            .get(&list_val)
+            .is_some_and(MirValKind::list_elem_is_rc)
+            || self.types.is_val_rc(elem_val)
     }
 }
 
@@ -306,13 +276,10 @@ pub(super) fn analyze_jit_rc_plan(
             }
             MirInst::LoadIndex { dst, target, .. } => {
                 types.is_val_rc(*dst)
-                    && matches!(
-                        types.val_kinds.get(target),
-                        Some(MirValKind::List {
-                            elem_is_rc: true,
-                            ..
-                        })
-                    )
+                    && types
+                        .val_kinds
+                        .get(target)
+                        .is_some_and(MirValKind::list_elem_is_rc)
             }
             _ => false,
         }

@@ -11,6 +11,10 @@ pub(crate) fn emit_one_rt_bridge_helper(
     extern_decls: &mut BTreeMap<String, String>,
     out: &mut String,
 ) {
+    if let Some(spec) = THUNK_SPECS.iter().find(|s| s.name == name) {
+        emit_c_thunk(out, extern_decls, spec);
+        return;
+    }
     match name {
         // =========================================================================
         // Group D: Container, Closure, Dyn Box, RC, Wave-5 Guards & Thin Thunks
@@ -254,61 +258,6 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
-        "kova_taut_chan_bounded" => {
-            decl(
-                extern_decls,
-                "taut_chan_bounded",
-                "extern fn @taut_chan_bounded(i64, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_chan_bounded(i64, i64) -> (ptr<as0>) cc(c) {\n\
-                 entry(i64 %cap, i64 %_rc):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     %z = const.i64 0\n\
-                     %h = call.i64 @taut_chan_bounded(%cap, %z)\n\
-                     store %b, %h, align 8\n\
-                     %p = load.ptr<as0> %b, align 8\n\
-                     ret %p\n\
-                 }\n",
-            );
-        }
-        "kova_taut_chan_new" => {
-            decl(
-                extern_decls,
-                "taut_chan_new",
-                "extern fn @taut_chan_new(i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_chan_new(i64) -> (ptr<as0>) cc(c) {\n\
-                 entry(i64 %_rc):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     %z = const.i64 0\n\
-                     %h = call.i64 @taut_chan_new(%z)\n\
-                     store %b, %h, align 8\n\
-                     %p = load.ptr<as0> %b, align 8\n\
-                     ret %p\n\
-                 }\n",
-            );
-        }
-        "kova_taut_list_new" => {
-            decl(
-                extern_decls,
-                "taut_rc_alloc",
-                "extern fn @taut_rc_alloc(i64, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_list_new(i64) -> (ptr<as0>) cc(c) {\n\
-                 entry(i64 %_cap):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     %c4 = const.i64 4\n\
-                     %z = const.i64 0\n\
-                     %h = call.i64 @taut_rc_alloc(%c4, %z)\n\
-                     store %b, %h, align 8\n\
-                     %p = load.ptr<as0> %b, align 8\n\
-                     ret %p\n\
-                 }\n",
-            );
-        }
         "kova_taut_list_new_rc" => {
             decl(
                 extern_decls,
@@ -438,224 +387,16 @@ pub(crate) fn emit_one_rt_bridge_helper(
             );
         }
         "kova_taut_rc_inc" => {
-            decl(
-                extern_decls,
-                "taut_rc_inc",
-                "extern fn @taut_rc_inc(i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_rc_inc(ptr<as0>) -> () cc(c) {\n\
-                 entry(ptr<as0> %p):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %p, align 8\n\
-                     %pi = load.i64 %b, align 8\n\
-                     %z = const.i64 0\n\
-                     %nz = icmp.ne.i1 %pi, %z\n\
-                     br %nz, do_inc(), done()\n\
-                 do_inc():\n\
-                     %_ = call.i64 @taut_rc_inc(%pi)\n\
-                     jmp done()\n\
-                 done():\n\
-                     ret\n\
-                 }\n",
-            );
+            emit_null_guarded_ptr_thunk(out, extern_decls, name, "taut_rc_inc", NullGuardRet::VoidIgnoreI64);
         }
         "kova_taut_rc_dec" => {
-            decl(
-                extern_decls,
-                "taut_rc_dec",
-                "extern fn @taut_rc_dec(i64) -> () cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_rc_dec(ptr<as0>) -> () cc(c) {\n\
-                 entry(ptr<as0> %p):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %p, align 8\n\
-                     %pi = load.i64 %b, align 8\n\
-                     %z = const.i64 0\n\
-                     %nz = icmp.ne.i1 %pi, %z\n\
-                     br %nz, do_dec(), done()\n\
-                 do_dec():\n\
-                     call.void @taut_rc_dec(%pi)\n\
-                     jmp done()\n\
-                 done():\n\
-                     ret\n\
-                 }\n",
-            );
+            emit_null_guarded_ptr_thunk(out, extern_decls, name, "taut_rc_dec", NullGuardRet::VoidCall);
         }
         "kova_taut_rc_freeze_immortal" => {
-            decl(
-                extern_decls,
-                "taut_rc_freeze_immortal",
-                "extern fn @taut_rc_freeze_immortal(i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_rc_freeze_immortal(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
-                 entry(ptr<as0> %p):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %p, align 8\n\
-                     %pi = load.i64 %b, align 8\n\
-                     %z = const.i64 0\n\
-                     %isn = icmp.eq.i1 %pi, %z\n\
-                     br %isn, retn(), do_fr()\n\
-                 retn():\n\
-                     ret %p\n\
-                 do_fr():\n\
-                     %r = call.i64 @taut_rc_freeze_immortal(%pi)\n\
-                     store %b, %r, align 8\n\
-                     %rp = load.ptr<as0> %b, align 8\n\
-                     ret %rp\n\
-                 }\n",
-            );
+            emit_null_guarded_ptr_thunk(out, extern_decls, name, "taut_rc_freeze_immortal", NullGuardRet::I64ToPtrOrOrig);
         }
         "kova_taut_rc_is_immortal" => {
-            decl(
-                extern_decls,
-                "taut_rc_is_immortal",
-                "extern fn @taut_rc_is_immortal(i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_rc_is_immortal(ptr<as0>) -> (i64) cc(c) {\n\
-                 entry(ptr<as0> %p):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %p, align 8\n\
-                     %pi = load.i64 %b, align 8\n\
-                     %z = const.i64 0\n\
-                     %isn = icmp.eq.i1 %pi, %z\n\
-                     br %isn, ret0(), chk()\n\
-                 ret0():\n\
-                     ret %z\n\
-                 chk():\n\
-                     %r = call.i64 @taut_rc_is_immortal(%pi)\n\
-                     ret %r\n\
-                 }\n",
-            );
-        }
-        "kova_taut_no_cow_enter" => {
-            decl(
-                extern_decls,
-                "taut_no_cow_enter",
-                "extern fn @taut_no_cow_enter(i64) -> () cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_no_cow_enter(ptr<as0>) -> () cc(c) {\n\
-                 entry(ptr<as0> %p):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %p, align 8\n\
-                     %pi = load.i64 %b, align 8\n\
-                     call.void @taut_no_cow_enter(%pi)\n\
-                     ret\n\
-                 }\n",
-            );
-        }
-        "kova_taut_no_cow_exit" => {
-            decl(
-                extern_decls,
-                "taut_no_cow_exit",
-                "extern fn @taut_no_cow_exit() -> () cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_no_cow_exit() -> () cc(c) {\n\
-                 entry():\n\
-                     call.void @taut_no_cow_exit()\n\
-                     ret\n\
-                 }\n",
-            );
-        }
-        "kova_taut_arena_enter" => {
-            decl(
-                extern_decls,
-                "taut_arena_enter",
-                "extern fn @taut_arena_enter() -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_arena_enter() -> (i64) cc(c) {\n\
-                 entry():\n\
-                     %r = call.i64 @taut_arena_enter()\n\
-                     ret %r\n\
-                 }\n",
-            );
-        }
-        "kova_taut_arena_exit" => {
-            decl(
-                extern_decls,
-                "taut_arena_exit",
-                "extern fn @taut_arena_exit(i64) -> () cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_arena_exit(i64) -> () cc(c) {\n\
-                 entry(i64 %m):\n\
-                     call.void @taut_arena_exit(%m)\n\
-                     ret\n\
-                 }\n",
-            );
-        }
-        "kova_taut_bytes_new" => {
-            decl(
-                extern_decls,
-                "taut_bytes_new",
-                "extern fn @taut_bytes_new(i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_bytes_new() -> (ptr<as0>) cc(c) {\n\
-                 entry():\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     %z = const.i64 0\n\
-                     %h = call.i64 @taut_bytes_new(%z)\n\
-                     store %b, %h, align 8\n\
-                     %p = load.ptr<as0> %b, align 8\n\
-                     ret %p\n\
-                 }\n",
-            );
-        }
-        "kova_taut_bytes_new_cap" | "kova_taut_flat_u8_list_new" => {
-            emit_i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_new");
-        }
-        "kova_taut_int_to_text" => {
-            emit_i64_to_ptr_thunk(out, extern_decls, name, "taut_int_to_text");
-        }
-        "kova_taut_bytes_filled" => {
-            emit_2i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_filled");
-        }
-        "kova_taut_flat_u8_filled" => {
-            decl(
-                extern_decls,
-                "taut_bytes_filled",
-                "extern fn @taut_bytes_filled(i64, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_flat_u8_filled(i64, i64) -> (ptr<as0>) cc(c) {\n\
-                 entry(i64 %n, i64 %v):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     %m = const.i64 255\n\
-                     %vm = and.i64 %v, %m\n\
-                     %h = call.i64 @taut_bytes_filled(%n, %vm)\n\
-                     store %b, %h, align 8\n\
-                     %p = load.ptr<as0> %b, align 8\n\
-                     ret %p\n\
-                 }\n",
-            );
-        }
-        "kova_taut_flat_u8_push" => {
-            decl(
-                extern_decls,
-                "taut_bytes_push",
-                "extern fn @taut_bytes_push(i64, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_flat_u8_push(ptr<as0>, i64) -> (ptr<as0>) cc(c) {\n\
-                 entry(ptr<as0> %p, i64 %v):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %p, align 8\n\
-                     %pi = load.i64 %b, align 8\n\
-                     %m = const.i64 255\n\
-                     %vm = and.i64 %v, %m\n\
-                     %h = call.i64 @taut_bytes_push(%pi, %vm)\n\
-                     store %b, %h, align 8\n\
-                     %rp = load.ptr<as0> %b, align 8\n\
-                     ret %rp\n\
-                 }\n",
-            );
+            emit_null_guarded_ptr_thunk(out, extern_decls, name, "taut_rc_is_immortal", NullGuardRet::I64OrZero);
         }
         "kova_taut_bytes_clear" => {
             decl(
@@ -787,27 +528,6 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
-        "kova_taut_bytes_push_u16_le" => {
-            emit_ptr_i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_push_u16_le");
-        }
-        "kova_taut_bytes_push_u32_le" => {
-            emit_ptr_i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_push_u32_le");
-        }
-        "kova_taut_bytes_push_u64_le" => {
-            emit_ptr_i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_push_u64_le");
-        }
-        "kova_taut_bytes_write_u16_le" => {
-            emit_ptr_2i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_write_u16_le");
-        }
-        "kova_taut_bytes_write_u32_le" => {
-            emit_ptr_2i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_write_u32_le");
-        }
-        "kova_taut_bytes_write_u64_le" => {
-            emit_ptr_2i64_to_ptr_thunk(out, extern_decls, name, "taut_bytes_write_u64_le");
-        }
-        "kova_taut_bytes_read_u16_le" => {
-            emit_ptr_i64_to_i64_thunk(out, extern_decls, name, "taut_bytes_read_u16_le");
-        }
         "kova_taut_bytes_read_u32_le" => {
             out.push_str(
                 "\nfn @kova_taut_bytes_read_u32_le(ptr<as0>, i64) -> (i64) cc(c) {\n\
@@ -839,15 +559,6 @@ pub(crate) fn emit_one_rt_bridge_helper(
                      ret %r\n\
                  }\n",
             );
-        }
-        "kova_taut_bytes_read_u64_le" => {
-            emit_ptr_i64_to_i64_thunk(out, extern_decls, name, "taut_bytes_read_u64_le");
-        }
-        "kova_taut_text_new" => {
-            emit_ptr_i64_to_ptr_thunk(out, extern_decls, name, "taut_text_new");
-        }
-        "kova_taut_text_concat" => {
-            emit_2ptr_to_ptr_thunk(out, extern_decls, name, "taut_str_concat");
         }
         "kova_taut_bytes_to_text" => {
             decl(
@@ -958,25 +669,6 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
-        "kova_taut_text_cmp" => {
-            decl(
-                extern_decls,
-                "taut_text_cmp",
-                "extern fn @taut_text_cmp(i64, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_text_cmp(ptr<as0>, ptr<as0>) -> (i64) cc(c) {\n\
-                 entry(ptr<as0> %a, ptr<as0> %b):\n\
-                     %s = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %s, %a, align 8\n\
-                     %ua = load.i64 %s, align 8\n\
-                     store %s, %b, align 8\n\
-                     %ub = load.i64 %s, align 8\n\
-                     %r = call.i64 @taut_text_cmp(%ua, %ub)\n\
-                     ret %r\n\
-                 }\n",
-            );
-        }
         "kova_taut_ptr_cmp" => {
             decl(
                 extern_decls,
@@ -1031,64 +723,6 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  cmp_txt():\n\
                      %r = call.i64 @taut_text_cmp(%ua, %ub)\n\
                      ret %r\n\
-                 }\n",
-            );
-        }
-        "kova_taut_list_filled_i64" => {
-            decl(
-                extern_decls,
-                "taut_list_filled",
-                "extern fn @taut_list_filled(i64, i64, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_list_filled_i64(i64, i64) -> (ptr<as0>) cc(c) {\n\
-                 entry(i64 %len, i64 %val):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     %z = const.i64 0\n\
-                     %h = call.i64 @taut_list_filled(%len, %val, %z)\n\
-                     store %b, %h, align 8\n\
-                     %p = load.ptr<as0> %b, align 8\n\
-                     ret %p\n\
-                 }\n",
-            );
-        }
-        "kova_taut_list_filled_ptr" => {
-            decl(
-                extern_decls,
-                "taut_list_filled",
-                "extern fn @taut_list_filled(i64, i64, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_list_filled_ptr(i64, ptr<as0>) -> (ptr<as0>) cc(c) {\n\
-                 entry(i64 %len, ptr<as0> %val):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %val, align 8\n\
-                     %vi = load.i64 %b, align 8\n\
-                     %z = const.i64 0\n\
-                     %h = call.i64 @taut_list_filled(%len, %vi, %z)\n\
-                     store %b, %h, align 8\n\
-                     %p = load.ptr<as0> %b, align 8\n\
-                     ret %p\n\
-                 }\n",
-            );
-        }
-        "kova_taut_list_filled_ptr_rc" => {
-            decl(
-                extern_decls,
-                "taut_list_filled",
-                "extern fn @taut_list_filled(i64, i64, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_list_filled_ptr_rc(i64, ptr<as0>) -> (ptr<as0>) cc(c) {\n\
-                 entry(i64 %len, ptr<as0> %val):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %val, align 8\n\
-                     %vi = load.i64 %b, align 8\n\
-                     %c1 = const.i64 1\n\
-                     %h = call.i64 @taut_list_filled(%len, %vi, %c1)\n\
-                     store %b, %h, align 8\n\
-                     %p = load.ptr<as0> %b, align 8\n\
-                     ret %p\n\
                  }\n",
             );
         }
@@ -1160,31 +794,6 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
-        "kova_taut_push_ptr" => {
-            emit_2ptr_to_ptr_thunk(out, extern_decls, name, "taut_list_push");
-        }
-        "kova_taut_push_f64" => {
-            decl(
-                extern_decls,
-                "taut_list_push",
-                "extern fn @taut_list_push(i64, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_push_f64(ptr<as0>, f64) -> (ptr<as0>) cc(c) {\n\
-                 entry(ptr<as0> %p, f64 %v):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %p, align 8\n\
-                     %pi = load.i64 %b, align 8\n\
-                     %bits = bitcast.i64 %v\n\
-                     %h = call.i64 @taut_list_push(%pi, %bits)\n\
-                     store %b, %h, align 8\n\
-                     %rp = load.ptr<as0> %b, align 8\n\
-                     ret %rp\n\
-                 }\n",
-            );
-        }
-        "kova_taut_flat_i32_list_new" => emit_flat_scalar_list_new(out, extern_decls, name, 4),
-        "kova_taut_flat_i16_list_new" => emit_flat_scalar_list_new(out, extern_decls, name, 2),
         "kova_taut_flat_i32_filled" => emit_flat_scalar_filled(out, extern_decls, name, 4, "i32"),
         "kova_taut_flat_i16_filled" => emit_flat_scalar_filled(out, extern_decls, name, 2, "i16"),
         "kova_taut_flat_i32_push" => emit_flat_scalar_push(out, extern_decls, name, 4, "i32"),
@@ -1215,25 +824,6 @@ pub(crate) fn emit_one_rt_bridge_helper(
                      %c40 = const.i64 40\n\
                      %sp = ptr_add.ptr<as0> %rp, %c40\n\
                      store %sp, %eb, align 8\n\
-                     ret %rp\n\
-                 }\n",
-            );
-        }
-        "kova_taut_flat_pod_push" => {
-            decl(
-                extern_decls,
-                "taut_flat_pod_list_push",
-                "extern fn @taut_flat_pod_list_push(i64, i64, ptr<as0>) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_flat_pod_push(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c) {\n\
-                 entry(ptr<as0> %p, i64 %eb, ptr<as0> %vp):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %p, align 8\n\
-                     %pi = load.i64 %b, align 8\n\
-                     %h = call.i64 @taut_flat_pod_list_push(%pi, %eb, %vp)\n\
-                     store %b, %h, align 8\n\
-                     %rp = load.ptr<as0> %b, align 8\n\
                      ret %rp\n\
                  }\n",
             );
@@ -1296,38 +886,6 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
-        "kova_taut_index_get_ptr" => {
-            decl(
-                extern_decls,
-                "kova_taut_index_get_i64",
-                "extern fn @kova_taut_index_get_i64(ptr<as0>, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_index_get_ptr(ptr<as0>, i64) -> (ptr<as0>) cc(c) {\n\
-                 entry(ptr<as0> %p, i64 %idx):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     %r = call.i64 @kova_taut_index_get_i64(%p, %idx)\n\
-                     store %b, %r, align 8\n\
-                     %rp = load.ptr<as0> %b, align 8\n\
-                     ret %rp\n\
-                 }\n",
-            );
-        }
-        "kova_taut_index_get_f64" => {
-            decl(
-                extern_decls,
-                "kova_taut_index_get_i64",
-                "extern fn @kova_taut_index_get_i64(ptr<as0>, i64) -> (i64) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_index_get_f64(ptr<as0>, i64) -> (f64) cc(c) {\n\
-                 entry(ptr<as0> %p, i64 %idx):\n\
-                     %r = call.i64 @kova_taut_index_get_i64(%p, %idx)\n\
-                     %d = bitcast.f64 %r\n\
-                     ret %d\n\
-                 }\n",
-            );
-        }
         "kova_taut_index_set_i64" => {
             decl(
                 extern_decls,
@@ -1384,236 +942,314 @@ pub(crate) fn emit_one_rt_bridge_helper(
                  }\n",
             );
         }
-        "kova_taut_index_set_ptr" => {
-            decl(
-                extern_decls,
-                "kova_taut_index_set_i64",
-                "extern fn @kova_taut_index_set_i64(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_index_set_ptr(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c) {\n\
-                 entry(ptr<as0> %p, i64 %idx, ptr<as0> %val):\n\
-                     %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-                     store %b, %val, align 8\n\
-                     %vi = load.i64 %b, align 8\n\
-                     %r = call.ptr<as0> @kova_taut_index_set_i64(%p, %idx, %vi)\n\
-                     ret %r\n\
-                 }\n",
-            );
-        }
-        "kova_taut_index_set_f64" => {
-            decl(
-                extern_decls,
-                "kova_taut_index_set_i64",
-                "extern fn @kova_taut_index_set_i64(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c)",
-            );
-            out.push_str(
-                "\nfn @kova_taut_index_set_f64(ptr<as0>, i64, f64) -> (ptr<as0>) cc(c) {\n\
-                 entry(ptr<as0> %p, i64 %idx, f64 %val):\n\
-                     %bits = bitcast.i64 %val\n\
-                     %r = call.ptr<as0> @kova_taut_index_set_i64(%p, %idx, %bits)\n\
-                     ret %r\n\
-                 }\n",
-            );
-        }
         _ => {}
     }
 }
 
 // =========================================================================
-// Parameterized Emitter Helpers
+// Table-Driven Thin KIR -> C Runtime Thunk Emitter
 // =========================================================================
-// =========================================================================
 
-fn emit_i64_to_ptr_thunk(
-    out: &mut String,
-    extern_decls: &mut BTreeMap<String, String>,
-    name: &str,
-    c_sym: &str,
-) {
-    decl(
-        extern_decls,
-        c_sym,
-        &format!("extern fn @{}(i64) -> (i64) cc(c)", c_sym),
-    );
-    let _ = write!(
-        out,
-        "\nfn @{}(i64) -> (ptr<as0>) cc(c) {{\n\
-         entry(i64 %a0):\n\
-             %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-             %h = call.i64 @{}(%a0)\n\
-             store %b, %h, align 8\n\
-             %p = load.ptr<as0> %b, align 8\n\
-             ret %p\n\
-         }}\n",
-        name, c_sym
-    );
+#[derive(Clone, Copy)]
+enum ThunkParam {
+    I64,
+    Ptr,
+    F64,
 }
 
-fn emit_2i64_to_ptr_thunk(
-    out: &mut String,
-    extern_decls: &mut BTreeMap<String, String>,
-    name: &str,
-    c_sym: &str,
-) {
-    decl(
-        extern_decls,
-        c_sym,
-        &format!("extern fn @{}(i64, i64) -> (i64) cc(c)", c_sym),
-    );
-    let _ = write!(
-        out,
-        "\nfn @{}(i64, i64) -> (ptr<as0>) cc(c) {{\n\
-         entry(i64 %a0, i64 %a1):\n\
-             %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-             %h = call.i64 @{}(%a0, %a1)\n\
-             store %b, %h, align 8\n\
-             %p = load.ptr<as0> %b, align 8\n\
-             ret %p\n\
-         }}\n",
-        name, c_sym
-    );
+impl ThunkParam {
+    const fn kir_ty(self) -> &'static str {
+        match self {
+            Self::I64 => "i64",
+            Self::Ptr => "ptr<as0>",
+            Self::F64 => "f64",
+        }
+    }
 }
 
-fn emit_ptr_i64_to_ptr_thunk(
-    out: &mut String,
-    extern_decls: &mut BTreeMap<String, String>,
-    name: &str,
-    c_sym: &str,
-) {
-    decl(
-        extern_decls,
-        c_sym,
-        &format!("extern fn @{}(i64, i64) -> (i64) cc(c)", c_sym),
-    );
-    let _ = write!(
-        out,
-        "\nfn @{}(ptr<as0>, i64) -> (ptr<as0>) cc(c) {{\n\
-         entry(ptr<as0> %p, i64 %a1):\n\
-             %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-             store %b, %p, align 8\n\
-             %pi = load.i64 %b, align 8\n\
-             %h = call.i64 @{}(%pi, %a1)\n\
-             store %b, %h, align 8\n\
-             %rp = load.ptr<as0> %b, align 8\n\
-             ret %rp\n\
-         }}\n",
-        name, c_sym
-    );
+#[derive(Clone, Copy)]
+enum CallArg {
+    Param(usize),
+    PtrToI64(usize),
+    F64ToI64(usize),
+    ParamMaskU8(usize),
+    ConstI64(i64),
 }
 
-fn emit_ptr_i64_to_i64_thunk(
-    out: &mut String,
-    extern_decls: &mut BTreeMap<String, String>,
-    name: &str,
-    c_sym: &str,
-) {
-    decl(
-        extern_decls,
-        c_sym,
-        &format!("extern fn @{}(i64, i64) -> (i64) cc(c)", c_sym),
-    );
-    let _ = write!(
-        out,
-        "\nfn @{}(ptr<as0>, i64) -> (i64) cc(c) {{\n\
-         entry(ptr<as0> %p, i64 %a1):\n\
-             %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-             store %b, %p, align 8\n\
-             %pi = load.i64 %b, align 8\n\
-             %r = call.i64 @{}(%pi, %a1)\n\
-             ret %r\n\
-         }}\n",
-        name, c_sym
-    );
+#[derive(Clone, Copy)]
+enum ThunkRet {
+    Void,
+    I64,
+    I64ToPtr,
+    I64ToF64,
+    Ptr,
 }
 
-fn emit_ptr_2i64_to_ptr_thunk(
-    out: &mut String,
-    extern_decls: &mut BTreeMap<String, String>,
-    name: &str,
-    c_sym: &str,
-) {
-    decl(
-        extern_decls,
-        c_sym,
-        &format!("extern fn @{}(i64, i64, i64) -> (i64) cc(c)", c_sym),
-    );
-    let _ = write!(
-        out,
-        "\nfn @{}(ptr<as0>, i64, i64) -> (ptr<as0>) cc(c) {{\n\
-         entry(ptr<as0> %p, i64 %a1, i64 %a2):\n\
-             %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-             store %b, %p, align 8\n\
-             %pi = load.i64 %b, align 8\n\
-             %h = call.i64 @{}(%pi, %a1, %a2)\n\
-             store %b, %h, align 8\n\
-             %rp = load.ptr<as0> %b, align 8\n\
-             ret %rp\n\
-         }}\n",
-        name, c_sym
-    );
+struct ThunkSpec {
+    name: &'static str,
+    params: &'static [ThunkParam],
+    c_sym: &'static str,
+    c_args: &'static [CallArg],
+    ret: ThunkRet,
 }
 
-fn emit_2ptr_to_ptr_thunk(
-    out: &mut String,
-    extern_decls: &mut BTreeMap<String, String>,
-    name: &str,
-    c_sym: &str,
-) {
-    decl(
-        extern_decls,
-        c_sym,
-        &format!("extern fn @{}(i64, i64) -> (i64) cc(c)", c_sym),
-    );
-    let _ = write!(
-        out,
-        "\nfn @{}(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c) {{\n\
-         entry(ptr<as0> %p0, ptr<as0> %p1):\n\
-             %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-             store %b, %p0, align 8\n\
-             %i0 = load.i64 %b, align 8\n\
-             store %b, %p1, align 8\n\
-             %i1 = load.i64 %b, align 8\n\
-             %h = call.i64 @{}(%i0, %i1)\n\
-             store %b, %h, align 8\n\
-             %rp = load.ptr<as0> %b, align 8\n\
-             ret %rp\n\
-         }}\n",
-        name, c_sym
-    );
-}
+const THUNK_SPECS: &[ThunkSpec] = &[
+    // Channels & lists
+    ThunkSpec { name: "kova_taut_chan_bounded", params: &[ThunkParam::I64, ThunkParam::I64], c_sym: "taut_chan_bounded", c_args: &[CallArg::Param(0), CallArg::ConstI64(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_chan_new", params: &[ThunkParam::I64], c_sym: "taut_chan_new", c_args: &[CallArg::ConstI64(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_list_new", params: &[ThunkParam::I64], c_sym: "taut_rc_alloc", c_args: &[CallArg::ConstI64(4), CallArg::ConstI64(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_list_filled_i64", params: &[ThunkParam::I64, ThunkParam::I64], c_sym: "taut_list_filled", c_args: &[CallArg::Param(0), CallArg::Param(1), CallArg::ConstI64(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_list_filled_ptr", params: &[ThunkParam::I64, ThunkParam::Ptr], c_sym: "taut_list_filled", c_args: &[CallArg::Param(0), CallArg::PtrToI64(1), CallArg::ConstI64(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_list_filled_ptr_rc", params: &[ThunkParam::I64, ThunkParam::Ptr], c_sym: "taut_list_filled", c_args: &[CallArg::Param(0), CallArg::PtrToI64(1), CallArg::ConstI64(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_push_ptr", params: &[ThunkParam::Ptr, ThunkParam::Ptr], c_sym: "taut_list_push", c_args: &[CallArg::PtrToI64(0), CallArg::PtrToI64(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_push_f64", params: &[ThunkParam::Ptr, ThunkParam::F64], c_sym: "taut_list_push", c_args: &[CallArg::PtrToI64(0), CallArg::F64ToI64(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_flat_i32_list_new", params: &[ThunkParam::I64], c_sym: "taut_rc_alloc_raw_abi", c_args: &[CallArg::ConstI64(19), CallArg::ConstI64(0), CallArg::ConstI64(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_flat_i16_list_new", params: &[ThunkParam::I64], c_sym: "taut_rc_alloc_raw_abi", c_args: &[CallArg::ConstI64(20), CallArg::ConstI64(0), CallArg::ConstI64(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_flat_pod_push", params: &[ThunkParam::Ptr, ThunkParam::I64, ThunkParam::Ptr], c_sym: "taut_flat_pod_list_push", c_args: &[CallArg::PtrToI64(0), CallArg::Param(1), CallArg::Param(2)], ret: ThunkRet::I64ToPtr },
+    // Guards & arenas
+    ThunkSpec { name: "kova_taut_no_cow_enter", params: &[ThunkParam::Ptr], c_sym: "taut_no_cow_enter", c_args: &[CallArg::PtrToI64(0)], ret: ThunkRet::Void },
+    ThunkSpec { name: "kova_taut_no_cow_exit", params: &[], c_sym: "taut_no_cow_exit", c_args: &[], ret: ThunkRet::Void },
+    ThunkSpec { name: "kova_taut_arena_enter", params: &[], c_sym: "taut_arena_enter", c_args: &[], ret: ThunkRet::I64 },
+    ThunkSpec { name: "kova_taut_arena_exit", params: &[ThunkParam::I64], c_sym: "taut_arena_exit", c_args: &[CallArg::Param(0)], ret: ThunkRet::Void },
+    // Bytes & text
+    ThunkSpec { name: "kova_taut_bytes_new", params: &[], c_sym: "taut_bytes_new", c_args: &[CallArg::ConstI64(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_bytes_new_cap", params: &[ThunkParam::I64], c_sym: "taut_bytes_new", c_args: &[CallArg::Param(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_flat_u8_list_new", params: &[ThunkParam::I64], c_sym: "taut_bytes_new", c_args: &[CallArg::Param(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_int_to_text", params: &[ThunkParam::I64], c_sym: "taut_int_to_text", c_args: &[CallArg::Param(0)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_bytes_filled", params: &[ThunkParam::I64, ThunkParam::I64], c_sym: "taut_bytes_filled", c_args: &[CallArg::Param(0), CallArg::Param(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_flat_u8_filled", params: &[ThunkParam::I64, ThunkParam::I64], c_sym: "taut_bytes_filled", c_args: &[CallArg::Param(0), CallArg::ParamMaskU8(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_flat_u8_push", params: &[ThunkParam::Ptr, ThunkParam::I64], c_sym: "taut_bytes_push", c_args: &[CallArg::PtrToI64(0), CallArg::ParamMaskU8(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_bytes_push_u16_le", params: &[ThunkParam::Ptr, ThunkParam::I64], c_sym: "taut_bytes_push_u16_le", c_args: &[CallArg::PtrToI64(0), CallArg::Param(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_bytes_push_u32_le", params: &[ThunkParam::Ptr, ThunkParam::I64], c_sym: "taut_bytes_push_u32_le", c_args: &[CallArg::PtrToI64(0), CallArg::Param(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_bytes_push_u64_le", params: &[ThunkParam::Ptr, ThunkParam::I64], c_sym: "taut_bytes_push_u64_le", c_args: &[CallArg::PtrToI64(0), CallArg::Param(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_bytes_write_u16_le", params: &[ThunkParam::Ptr, ThunkParam::I64, ThunkParam::I64], c_sym: "taut_bytes_write_u16_le", c_args: &[CallArg::PtrToI64(0), CallArg::Param(1), CallArg::Param(2)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_bytes_write_u32_le", params: &[ThunkParam::Ptr, ThunkParam::I64, ThunkParam::I64], c_sym: "taut_bytes_write_u32_le", c_args: &[CallArg::PtrToI64(0), CallArg::Param(1), CallArg::Param(2)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_bytes_write_u64_le", params: &[ThunkParam::Ptr, ThunkParam::I64, ThunkParam::I64], c_sym: "taut_bytes_write_u64_le", c_args: &[CallArg::PtrToI64(0), CallArg::Param(1), CallArg::Param(2)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_bytes_read_u16_le", params: &[ThunkParam::Ptr, ThunkParam::I64], c_sym: "taut_bytes_read_u16_le", c_args: &[CallArg::PtrToI64(0), CallArg::Param(1)], ret: ThunkRet::I64 },
+    ThunkSpec { name: "kova_taut_bytes_read_u64_le", params: &[ThunkParam::Ptr, ThunkParam::I64], c_sym: "taut_bytes_read_u64_le", c_args: &[CallArg::PtrToI64(0), CallArg::Param(1)], ret: ThunkRet::I64 },
+    ThunkSpec { name: "kova_taut_text_new", params: &[ThunkParam::Ptr, ThunkParam::I64], c_sym: "taut_text_new", c_args: &[CallArg::PtrToI64(0), CallArg::Param(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_text_concat", params: &[ThunkParam::Ptr, ThunkParam::Ptr], c_sym: "taut_str_concat", c_args: &[CallArg::PtrToI64(0), CallArg::PtrToI64(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_text_cmp", params: &[ThunkParam::Ptr, ThunkParam::Ptr], c_sym: "taut_text_cmp", c_args: &[CallArg::PtrToI64(0), CallArg::PtrToI64(1)], ret: ThunkRet::I64 },
+    // Index accessors
+    ThunkSpec { name: "kova_taut_index_get_ptr", params: &[ThunkParam::Ptr, ThunkParam::I64], c_sym: "kova_taut_index_get_i64", c_args: &[CallArg::Param(0), CallArg::Param(1)], ret: ThunkRet::I64ToPtr },
+    ThunkSpec { name: "kova_taut_index_get_f64", params: &[ThunkParam::Ptr, ThunkParam::I64], c_sym: "kova_taut_index_get_i64", c_args: &[CallArg::Param(0), CallArg::Param(1)], ret: ThunkRet::I64ToF64 },
+    ThunkSpec { name: "kova_taut_index_set_ptr", params: &[ThunkParam::Ptr, ThunkParam::I64, ThunkParam::Ptr], c_sym: "kova_taut_index_set_i64", c_args: &[CallArg::Param(0), CallArg::Param(1), CallArg::PtrToI64(2)], ret: ThunkRet::Ptr },
+    ThunkSpec { name: "kova_taut_index_set_f64", params: &[ThunkParam::Ptr, ThunkParam::I64, ThunkParam::F64], c_sym: "kova_taut_index_set_i64", c_args: &[CallArg::Param(0), CallArg::Param(1), CallArg::F64ToI64(2)], ret: ThunkRet::Ptr },
+];
 
-fn emit_flat_scalar_list_new(
-    out: &mut String,
-    extern_decls: &mut BTreeMap<String, String>,
-    name: &str,
-    elem_bytes: usize,
-) {
-    let tag: i64 = match elem_bytes {
-        2 => 20,
-        4 => 19,
-        16 => 17,
-        _ => 18,
+fn emit_c_thunk(out: &mut String, extern_decls: &mut BTreeMap<String, String>, spec: &ThunkSpec) {
+    let ext_params: Vec<&'static str> = spec
+        .c_args
+        .iter()
+        .map(|arg| match *arg {
+            CallArg::Param(i) => spec.params[i].kir_ty(),
+            CallArg::PtrToI64(_)
+            | CallArg::F64ToI64(_)
+            | CallArg::ParamMaskU8(_)
+            | CallArg::ConstI64(_) => "i64",
+        })
+        .collect();
+    let ext_ret = match spec.ret {
+        ThunkRet::Void => "",
+        ThunkRet::I64 | ThunkRet::I64ToPtr | ThunkRet::I64ToF64 => "i64",
+        ThunkRet::Ptr => "ptr<as0>",
     };
     decl(
         extern_decls,
-        "taut_rc_alloc_raw_abi",
-        "extern fn @taut_rc_alloc_raw_abi(i64, i64, i64) -> (i64) cc(c)",
+        spec.c_sym,
+        &format!(
+            "extern fn @{}({}) -> ({}) cc(c)",
+            spec.c_sym,
+            ext_params.join(", "),
+            ext_ret
+        ),
+    );
+
+    let fn_params: Vec<&'static str> = spec.params.iter().map(|p| p.kir_ty()).collect();
+    let entry_params: Vec<String> = spec
+        .params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| format!("{} %a{}", p.kir_ty(), i))
+        .collect();
+    let fn_ret = match spec.ret {
+        ThunkRet::Void => "",
+        ThunkRet::I64 => "i64",
+        ThunkRet::I64ToPtr | ThunkRet::Ptr => "ptr<as0>",
+        ThunkRet::I64ToF64 => "f64",
+    };
+    let _ = writeln!(
+        out,
+        "\nfn @{}({}) -> ({}) cc(c) {{",
+        spec.name,
+        fn_params.join(", "),
+        fn_ret
+    );
+    let _ = writeln!(out, "entry({}):", entry_params.join(", "));
+
+    let needs_slot = matches!(spec.ret, ThunkRet::I64ToPtr)
+        || spec.c_args.iter().any(|a| matches!(a, CallArg::PtrToI64(_)));
+    if needs_slot {
+        out.push_str("    %b = stack_slot.noescape.ptr<as0> 8, align 8\n");
+    }
+
+    let mut const_regs: BTreeMap<i64, String> = BTreeMap::new();
+    let mut call_regs: Vec<String> = Vec::with_capacity(spec.c_args.len());
+    for (idx, arg) in spec.c_args.iter().enumerate() {
+        match *arg {
+            CallArg::Param(i) => call_regs.push(format!("%a{}", i)),
+            CallArg::PtrToI64(i) => {
+                let r = format!("%i{}", idx);
+                let _ = writeln!(out, "    store %b, %a{}, align 8", i);
+                let _ = writeln!(out, "    {} = load.i64 %b, align 8", r);
+                call_regs.push(r);
+            }
+            CallArg::F64ToI64(i) => {
+                let r = format!("%bits{}", idx);
+                let _ = writeln!(out, "    {} = bitcast.i64 %a{}", r, i);
+                call_regs.push(r);
+            }
+            CallArg::ParamMaskU8(i) => {
+                let m = const_regs
+                    .entry(255)
+                    .or_insert_with(|| {
+                        out.push_str("    %m255 = const.i64 255\n");
+                        "%m255".to_string()
+                    })
+                    .clone();
+                let r = format!("%vm{}", idx);
+                let _ = writeln!(out, "    {} = and.i64 %a{}, {}", r, i, m);
+                call_regs.push(r);
+            }
+            CallArg::ConstI64(v) => {
+                let c = const_regs
+                    .entry(v)
+                    .or_insert_with(|| {
+                        let name = format!("%c{}", idx);
+                        let _ = writeln!(out, "    {} = const.i64 {}", name, v);
+                        name
+                    })
+                    .clone();
+                call_regs.push(c);
+            }
+        }
+    }
+
+    let arg_list = call_regs.join(", ");
+    match spec.ret {
+        ThunkRet::Void => {
+            let _ = writeln!(out, "    call.void @{}({})", spec.c_sym, arg_list);
+            out.push_str("    ret\n}\n");
+        }
+        ThunkRet::I64 => {
+            let _ = writeln!(out, "    %r = call.i64 @{}({})", spec.c_sym, arg_list);
+            out.push_str("    ret %r\n}\n");
+        }
+        ThunkRet::Ptr => {
+            let _ = writeln!(out, "    %r = call.ptr<as0> @{}({})", spec.c_sym, arg_list);
+            out.push_str("    ret %r\n}\n");
+        }
+        ThunkRet::I64ToPtr => {
+            let _ = writeln!(out, "    %h = call.i64 @{}({})", spec.c_sym, arg_list);
+            out.push_str("    store %b, %h, align 8\n");
+            out.push_str("    %rp = load.ptr<as0> %b, align 8\n");
+            out.push_str("    ret %rp\n}\n");
+        }
+        ThunkRet::I64ToF64 => {
+            let _ = writeln!(out, "    %r = call.i64 @{}({})", spec.c_sym, arg_list);
+            out.push_str("    %d = bitcast.f64 %r\n");
+            out.push_str("    ret %d\n}\n");
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum NullGuardRet {
+    VoidIgnoreI64,
+    VoidCall,
+    I64ToPtrOrOrig,
+    I64OrZero,
+}
+
+fn emit_null_guarded_ptr_thunk(
+    out: &mut String,
+    extern_decls: &mut BTreeMap<String, String>,
+    name: &str,
+    c_sym: &str,
+    ret: NullGuardRet,
+) {
+    let (ext_ret, fn_ret) = match ret {
+        NullGuardRet::VoidIgnoreI64 => ("i64", ""),
+        NullGuardRet::VoidCall => ("", ""),
+        NullGuardRet::I64ToPtrOrOrig => ("i64", "ptr<as0>"),
+        NullGuardRet::I64OrZero => ("i64", "i64"),
+    };
+    decl(
+        extern_decls,
+        c_sym,
+        &format!("extern fn @{}(i64) -> ({}) cc(c)", c_sym, ext_ret),
     );
     let _ = write!(
         out,
-        "\nfn @{}(i64) -> (ptr<as0>) cc(c) {{\n\
-         entry(i64 %_cap):\n\
+        "\nfn @{}(ptr<as0>) -> ({}) cc(c) {{\n\
+         entry(ptr<as0> %p):\n\
              %b = stack_slot.noescape.ptr<as0> 8, align 8\n\
-             %tag = const.i64 {}\n\
+             store %b, %p, align 8\n\
+             %pi = load.i64 %b, align 8\n\
              %z = const.i64 0\n\
-             %h = call.i64 @taut_rc_alloc_raw_abi(%tag, %z, %z)\n\
-             store %b, %h, align 8\n\
-             %rp = load.ptr<as0> %b, align 8\n\
-             ret %rp\n\
-         }}\n",
-        name, tag
+             %isn = icmp.eq.i1 %pi, %z\n\
+             br %isn, on_null(), on_nonnull()\n\
+         on_null():\n",
+        name, fn_ret
     );
+    match ret {
+        NullGuardRet::VoidIgnoreI64 => {
+            let _ = write!(
+                out,
+                "    ret\n\
+                 on_nonnull():\n\
+                     %_ = call.i64 @{}(%pi)\n\
+                     ret\n\
+                 }}\n",
+                c_sym
+            );
+        }
+        NullGuardRet::VoidCall => {
+            let _ = write!(
+                out,
+                "    ret\n\
+                 on_nonnull():\n\
+                     call.void @{}(%pi)\n\
+                     ret\n\
+                 }}\n",
+                c_sym
+            );
+        }
+        NullGuardRet::I64ToPtrOrOrig => {
+            let _ = write!(
+                out,
+                "    ret %p\n\
+                 on_nonnull():\n\
+                     %r = call.i64 @{}(%pi)\n\
+                     store %b, %r, align 8\n\
+                     %rp = load.ptr<as0> %b, align 8\n\
+                     ret %rp\n\
+                 }}\n",
+                c_sym
+            );
+        }
+        NullGuardRet::I64OrZero => {
+            let _ = write!(
+                out,
+                "    ret %z\n\
+                 on_nonnull():\n\
+                     %r = call.i64 @{}(%pi)\n\
+                     ret %r\n\
+                 }}\n",
+                c_sym
+            );
+        }
+    }
 }
 
 fn emit_flat_scalar_filled(

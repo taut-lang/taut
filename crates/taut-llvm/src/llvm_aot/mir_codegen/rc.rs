@@ -8,7 +8,7 @@ use super::super::*;
 use super::opt_passes::MirOptPlan;
 use super::types::{ListFlatKind, MirFnTypeTable, MirValKind};
 use std::collections::{BTreeMap, BTreeSet};
-use taut_mir::rc_analysis::{MirRcConfig, MirRcHooks, analyze_mir_rc_plan};
+use taut_mir::rc_analysis::{CallRcAbi, MirRcConfig, MirRcHooks, analyze_mir_rc_plan};
 use taut_mir::{MirFunction, MirVal};
 
 pub(super) use taut_mir::rc_analysis::{
@@ -18,83 +18,39 @@ pub(super) use taut_mir::rc_analysis::{
 /// True if `callee` consumes its `args[0]` by ownership in LLVM AOT (takes +1; either frees
 /// internally or returns an owned +1 handle after in-place/COW mutation).
 pub(super) fn is_consuming_first_arg_call(callee: &str) -> bool {
-    is_consuming_cow_builtin(callee)
-        || matches!(
-            callee,
-            "push"
-                | "list_push"
-                | "list_pop_shrink"
-                | "bytes_push_u8"
-                | "bytes_set_u8"
-                | "bytes_write_text"
-                | "bytes_resize"
-                | "block_on"
-                | "async_task"
-                | "task_spawn"
-        )
+    taut_mir::rc_analysis::is_consuming_first_arg_call(callee, CallRcAbi::LLVM_AOT)
 }
 
 /// True if `callee` returns a freshly owned (+1) RC object in LLVM AOT.
 pub(super) fn call_returns_fresh_rc(
     callee: &str,
-    args_len: usize,
+    _args_len: usize,
     fn_metas: &BTreeMap<String, LlvmFnMeta>,
     extern_fns: &BTreeMap<String, ExternFnDecl>,
     alias_bases: &BTreeMap<String, TypeExpr>,
     records: &BTreeMap<String, LlvmRecordLayout>,
     val_kind: Option<&MirValKind>,
 ) -> bool {
-    if matches!(val_kind, Some(MirValKind::FixedArray(_))) {
-        return false;
-    }
-    // DEF-148: A Taut function defined in this program ALWAYS determines RC
-    // return ownership from its verified return type (`meta.returns_rc`), NEVER
-    // from builtin name/prefix heuristics (e.g. `atomic_*`, `wrapping_*`, `simd_*`).
-    if let Some(meta) = fn_metas.get(callee)
-        && meta.is_defined_taut_fn
-    {
-        return meta.returns_rc;
-    }
-    if is_consuming_cow_builtin(callee)
-        || matches!(
-            callee,
-            "bytes_push_u8" | "bytes_set_u8" | "bytes_write_text" | "bytes_resize"
-        )
-    {
-        return true;
-    }
-    if callee == "task_spawn" {
-        return false;
-    }
-    if let Some(kind) = taut_mir::rc_analysis::classify_common_builtin_rc_return(callee) {
-        return match kind {
-            taut_mir::rc_analysis::BuiltinRcReturn::FreshOwned => true,
-            taut_mir::rc_analysis::BuiltinRcReturn::NonRc => false,
-            taut_mir::rc_analysis::BuiltinRcReturn::FollowsValKindRc => {
-                val_kind.is_some_and(MirValKind::is_rc)
-            }
-            taut_mir::rc_analysis::BuiltinRcReturn::CstructPtrRead => {
-                matches!(val_kind, Some(MirValKind::Record { is_c_struct: true, .. }))
-            }
-        };
-    }
-    if callee.starts_with("simd_") {
-        return val_kind.is_some_and(|k| matches!(k, MirValKind::Simd { .. }));
-    }
-    if let Some(meta) = fn_metas.get(callee) {
-        return meta.returns_rc;
-    }
-    if let Some(ef) = extern_fns.get(callee) {
-        return ef
-            .ret_ty
+    let fn_meta = fn_metas
+        .get(callee)
+        .map(|m| (m.is_defined_taut_fn, m.returns_rc));
+    let extern_c_struct = extern_fns.get(callee).map(|ef| {
+        ef.ret_ty
             .as_ref()
-            .is_some_and(|rt| c_struct_layout_of_ty(rt, alias_bases, records).is_some());
-    }
-    if let Some(spec) = CORE_SYSCALLS.iter().find(|s| s.taut_name == callee) {
-        return spec.returns_rc;
-    }
-    let _ = args_len;
-    val_kind.is_some_and(MirValKind::is_rc)
+            .is_some_and(|rt| c_struct_layout_of_ty(rt, alias_bases, records).is_some())
+    });
+    let syscall_rc = CORE_SYSCALLS
+        .iter()
+        .find(|s| s.taut_name == callee)
+        .map(|s| s.returns_rc);
+    taut_mir::rc_analysis::call_returns_fresh_rc(
+        callee,
+        CallRcAbi::LLVM_AOT,
+        fn_meta,
+        extern_c_struct,
+        syscall_rc,
+        val_kind,
+    )
 }
 
 struct LlvmRcHooks<'a> {
@@ -170,7 +126,7 @@ impl MirRcHooks for LlvmRcHooks<'_> {
         matches!(
             self.types.val_kinds.get(&target),
             Some(MirValKind::List {
-                flat: ListFlatKind::Pod { .. } | ListFlatKind::Simd { .. },
+                flat: ListFlatKind::Pod { .. } | ListFlatKind::Simd(_),
                 ..
             })
         ) || (matches!(
@@ -254,7 +210,7 @@ impl MirRcHooks for LlvmRcHooks<'_> {
             Some(MirValKind::List {
                 flat:
                     ListFlatKind::Pod { .. }
-                    | ListFlatKind::Simd { .. }
+                    | ListFlatKind::Simd(_)
                     | ListFlatKind::Scalar2 { .. }
                     | ListFlatKind::Scalar4 { .. },
                 ..

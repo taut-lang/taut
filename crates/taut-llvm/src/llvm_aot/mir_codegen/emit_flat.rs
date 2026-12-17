@@ -253,11 +253,8 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     }
                 }
             }
-            ListFlatKind::Simd {
-                llvm_vec_ty,
-                elem_bytes,
-                ..
-            } => {
+            ListFlatKind::Simd(kind) => {
+                let (llvm_vec_ty, elem_bytes, _) = super::types::simd_llvm_meta(kind);
                 self.code.push_str(&format!(
                     "  %mv_{} = call i64 @taut_flat_list_filled(i64 {}, i64 {}, ptr null)\n",
                     dst.0,
@@ -281,7 +278,11 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     }
                 }
             }
-            ListFlatKind::Pod { layout: fpod, .. } => {
+            ListFlatKind::Pod { record_name } => {
+                let fpod = super::types::compute_flat_pod_layout(
+                    &self.env.records[&record_name],
+                    self.env.alias_bases,
+                );
                 let elem_bytes = fpod.elem_bytes;
                 self.code.push_str(&format!(
                     "  %mv_{} = call i64 @taut_flat_pod_list_filled(i64 {}, i64 {}, ptr null)\n",
@@ -412,11 +413,8 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                         .push_str(&format!("  %mv_{} = add i64 {}, 0\n", dst.0, v));
                     return Ok(());
                 }
-                ListFlatKind::Simd {
-                    llvm_vec_ty,
-                    elem_bytes,
-                    ..
-                } => {
+                ListFlatKind::Simd(kind) => {
+                    let (llvm_vec_ty, elem_bytes, _) = super::types::simd_llvm_meta(kind);
                     let vec_v = self.emit_flat_simd_load_vec(&tr, &ir, llvm_vec_ty, proved_in_bounds);
                     self.simd_vec_regs.insert(dst, (vec_v.clone(), llvm_vec_ty));
                     let obj = self.emit_box_simd_vec(&vec_v, llvm_vec_ty, elem_bytes);
@@ -424,10 +422,11 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                         .push_str(&format!("  %mv_{} = add i64 {}, 0\n", dst.0, obj));
                     return Ok(());
                 }
-                ListFlatKind::Pod {
-                    record_name,
-                    layout: fpod,
-                } => {
+                ListFlatKind::Pod { record_name } => {
+                    let fpod = super::types::compute_flat_pod_layout(
+                        &self.env.records[&record_name],
+                        self.env.alias_bases,
+                    );
                     if self.opt.fused_pod_loads.contains_key(&dst) {
                         let elem_bytes = fpod.elem_bytes;
                         let base = self.fresh_tmp();
@@ -618,12 +617,17 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                         self.emit_flat_scalar_store(&uniq, &ir, &vr, 4, "i32", proved_in_bounds);
                         return Ok(());
                     }
-                    ListFlatKind::Simd { llvm_vec_ty, .. } => {
+                    ListFlatKind::Simd(kind) => {
+                        let (llvm_vec_ty, _, _) = super::types::simd_llvm_meta(kind);
                         let vv = self.load_simd_val_as_vec(val, llvm_vec_ty);
                         self.emit_flat_simd_store_vec(&uniq, &ir, &vv, llvm_vec_ty, proved_in_bounds);
                         return Ok(());
                     }
-                    ListFlatKind::Pod { layout: fpod, .. } => {
+                    ListFlatKind::Pod { record_name } => {
+                        let fpod = super::types::compute_flat_pod_layout(
+                            &self.env.records[&record_name],
+                            self.env.alias_bases,
+                        );
                         if let Some((rname, fields)) = self.opt.fused_pod_allocs.get(&val).cloned()
                             && let Some(lay) = self.env.records.get(&rname).cloned()
                         {

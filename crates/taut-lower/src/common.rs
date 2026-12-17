@@ -22,34 +22,6 @@ impl CoreSyscallSpec {
     }
 }
 
-pub fn is_consuming_cow_builtin(name: &str) -> bool {
-    matches!(
-        name,
-        "bytes_set"
-            | "bytes_push"
-            | "bytes_write_u16_le"
-            | "bytes_write_u16_be"
-            | "bytes_write_u32_le"
-            | "bytes_write_u32_be"
-            | "bytes_write_u64_le"
-            | "bytes_write_u64_be"
-            | "bytes_push_u16_le"
-            | "bytes_push_u16_be"
-            | "bytes_push_u32_le"
-            | "bytes_push_u32_be"
-            | "bytes_push_u64_le"
-            | "bytes_push_u64_be"
-            | "bytes_copy_range"
-            | "bytes_append"
-            | "bytes_push_text"
-            | "bytes_append_range"
-            | "bytes_clear"
-            | "list_clear"
-            | "list_extend"
-            | "simd_u8x16_set_lane"
-    )
-}
-
 /// Returns `true` iff evaluating `expr` cannot mutate `var` and cannot exit early
 /// via control flow (`return`/`break`/`continue`/`?`/`await`/`defer`/`unsafe`).
 ///

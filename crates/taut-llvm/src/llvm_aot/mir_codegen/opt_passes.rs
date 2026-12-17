@@ -91,6 +91,7 @@ impl MirOptPlan {
         mfn: &MirFunction,
         reachable: &[usize],
         types: &MirFnTypeTable,
+        alias_bases: &BTreeMap<String, TypeExpr>,
         records: &BTreeMap<String, LlvmRecordLayout>,
         sret_pod_fns: &BTreeMap<String, LlvmRecordLayout>,
         opt_unboxed_fns: &BTreeSet<String>,
@@ -212,12 +213,10 @@ impl MirOptPlan {
             for (ii, inst) in bb.insts.iter().enumerate() {
                 if let MirInst::LoadIndex { dst, target, .. } = inst
                     && let Some(MirValKind::List {
-                        flat: ListFlatKind::Pod {
-                            record_name,
-                            layout,
-                        },
+                        flat: ListFlatKind::Pod { record_name },
                         ..
                     }) = types.val_kinds.get(target)
+                    && let Some(rec_lay) = records.get(record_name)
                     && let Some(uses) = val_uses.get(dst)
                     && !uses.is_empty()
                 {
@@ -258,8 +257,10 @@ impl MirOptPlan {
                             _ => true,
                         });
                         if safe_window {
+                            let layout =
+                                super::types::compute_flat_pod_layout(rec_lay, alias_bases);
                             plan.fused_pod_loads
-                                .insert(*dst, (record_name.clone(), layout.clone()));
+                                .insert(*dst, (record_name.clone(), layout));
                         }
                     }
                 }
@@ -550,6 +551,8 @@ impl MirOptPlan {
             &id_to_idx,
             &param_names,
             types,
+            alias_bases,
+            records,
             &plan.fused_pod_allocs,
             &val_uses,
         );
@@ -564,12 +567,15 @@ impl MirOptPlan {
 
 /// Computes natural loops over reachable MIR blocks and identifies flat-POD `List[PodRec]` locals
 /// whose ONLY operation inside a loop is `xs = push(xs, PodRec { ... })` (never read in cond/body).
+#[allow(clippy::too_many_arguments)]
 fn find_flat_pod_push_loops(
     mfn: &MirFunction,
     reachable: &[usize],
     id_to_idx: &BTreeMap<u32, usize>,
     param_names: &BTreeSet<&str>,
     types: &MirFnTypeTable,
+    alias_bases: &BTreeMap<String, TypeExpr>,
+    records: &BTreeMap<String, LlvmRecordLayout>,
     fused_pod_allocs: &BTreeMap<MirVal, (String, Vec<(String, MirVal)>)>,
     val_uses: &BTreeMap<MirVal, Vec<UseSite>>,
 ) -> Vec<FlatPodLoopCache> {
@@ -675,12 +681,16 @@ fn find_flat_pod_push_loops(
         // Check each flat-POD `List[PodRec]` local touched in `body_bbs`.
         for (lname, kind) in &types.slot_kinds {
             let MirValKind::List {
-                flat: ListFlatKind::Pod { layout, .. },
+                flat: ListFlatKind::Pod { record_name },
                 ..
             } = kind
             else {
                 continue;
             };
+            let Some(rec_lay) = records.get(record_name) else {
+                continue;
+            };
+            let layout = super::types::compute_flat_pod_layout(rec_lay, alias_bases);
             if param_names.contains(lname.as_str())
                 || claimed_locals.contains(lname)
                 || layout.fields.is_empty()

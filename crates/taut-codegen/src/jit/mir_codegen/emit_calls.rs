@@ -731,10 +731,12 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             // Collections & Perceus primitives
             "push" | "list_push" if args.len() == 2 => {
                 let xs = self.emit_acquire_owned(args[0], ConsumeSite::Inst(bid, ii, 0))?;
-                let elem_rc = matches!(
-                    self.types.val_kinds.get(&args[0]),
-                    Some(MirValKind::List { elem_is_rc: true, .. })
-                ) || self.types.is_val_rc(args[1]);
+                let elem_rc = self
+                    .types
+                    .val_kinds
+                    .get(&args[0])
+                    .is_some_and(MirValKind::list_elem_is_rc)
+                    || self.types.is_val_rc(args[1]);
                 let ev = if elem_rc {
                     let mv = self.builder.ins().iconst(types::I64, RC_MASK_ALL as i64);
                     self.call_2_void(self.env.rt.rc_set_rc_mask, xs, mv);
@@ -778,7 +780,7 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
                 let count = self.get_val(args[0])?;
                 let init_v = self.get_val(args[1])?;
                 let elem_rc = match self.types.val_kinds.get(&dst) {
-                    Some(MirValKind::List { elem_is_rc, .. }) => *elem_is_rc,
+                    Some(MirValKind::List { flat, .. }) => flat.is_rc_ptr(),
                     _ => self.types.is_val_rc(args[1]),
                 };
                 let flag = self.builder.ins().iconst(types::I64, if elem_rc { 1 } else { 0 });
@@ -863,7 +865,7 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
         }
 
         // 5. Consuming COW builtins registered in `func_ids` (via `CORE_SYSCALLS`)
-        if is_consuming_cow_builtin(callee)
+        if taut_mir::rc_analysis::is_consuming_cow_builtin(callee)
             && !args.is_empty()
             && let Some(&fid) = self.env.func_ids.get(callee)
         {

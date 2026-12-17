@@ -14,9 +14,10 @@ use taut_rt_src::abi::{
 };
 use crate::targets::{ResolvedTarget, taut_aot_freestanding_rt_c};
 use crate::{
-    CORE_SYSCALLS, generic_ty, is_consuming_cow_builtin, is_rc_type_expr, named_ty,
-    parse_syscall_ret_ty, resolve_alias_ty, scalar_kind_of_ty,
+    CORE_SYSCALLS, generic_ty, is_rc_type_expr, named_ty, parse_syscall_ret_ty, resolve_alias_ty,
+    scalar_kind_of_ty,
 };
+use taut_mir::rc_analysis::is_consuming_cow_builtin;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;

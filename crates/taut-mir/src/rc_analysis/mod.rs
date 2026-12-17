@@ -22,10 +22,10 @@ pub use borrow_passes::{
 };
 pub use cfg::{
     block_always_traps, can_reach_avoiding, compute_can_reach, compute_exact_dominators,
-    compute_reachable_bfs_and_preds, compute_reachable_block_ids,
-    compute_reachable_block_ids_trap_pruned, compute_reachable_rpo, compute_single_trap_preds,
-    compute_val_use_counts, compute_val_use_counts_in_blocks, single_trap_chain, visit_inst_uses,
-    visit_term_uses,
+    compute_exact_dominators_indexed, compute_reachable_bfs_and_preds,
+    compute_reachable_block_ids, compute_reachable_block_ids_trap_pruned, compute_reachable_rpo,
+    compute_single_trap_preds, compute_val_use_counts, compute_val_use_counts_in_blocks,
+    single_trap_chain, visit_inst_uses, visit_term_uses,
 };
 pub use move_and_drop::{
     FreshOwnedSchedule, compute_slot_move_outs_and_frontier_drops,
@@ -37,8 +37,97 @@ pub use rmw_move_out::{RmwMoveOutPolicy, find_rmw_move_out_loads};
 pub use rmw_pass_c::compute_local_alias_vals;
 pub use stack_promote::compute_stack_promoted_and_immortal_slots;
 
+use crate::type_analysis::MirValKind;
 use crate::MirVal;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Builtins that consume their `args[0]` COW container handle and return a freshly owned (`+1`) handle.
+pub fn is_consuming_cow_builtin(name: &str) -> bool {
+    matches!(
+        name,
+        "bytes_set" | "bytes_push" | "bytes_write_u16_le" | "bytes_write_u16_be"
+        | "bytes_write_u32_le" | "bytes_write_u32_be" | "bytes_write_u64_le" | "bytes_write_u64_be"
+        | "bytes_push_u16_le" | "bytes_push_u16_be" | "bytes_push_u32_le" | "bytes_push_u32_be"
+        | "bytes_push_u64_le" | "bytes_push_u64_be" | "bytes_copy_range" | "bytes_append"
+        | "bytes_push_text" | "bytes_append_range" | "bytes_clear" | "list_clear" | "list_extend"
+        | "simd_u8x16_set_lane"
+    )
+}
+
+/// Target ABI nuances for RC call ownership queries shared between LLVM AOT and Cranelift JIT.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallRcAbi {
+    pub bytes_mut_consumes_and_returns_rc: bool,
+    pub task_spawn_consumes_arg0: bool,
+    pub simd_returns_rc_when_simd_val: bool,
+}
+
+impl CallRcAbi {
+    pub const LLVM_AOT: Self = Self {
+        bytes_mut_consumes_and_returns_rc: true,
+        task_spawn_consumes_arg0: true,
+        simd_returns_rc_when_simd_val: true,
+    };
+    pub const CRANELIFT_JIT: Self = Self {
+        bytes_mut_consumes_and_returns_rc: false,
+        task_spawn_consumes_arg0: false,
+        simd_returns_rc_when_simd_val: false,
+    };
+}
+
+/// True if `callee` consumes its `args[0]` by ownership (`+1`) under `abi`.
+pub fn is_consuming_first_arg_call(callee: &str, abi: CallRcAbi) -> bool {
+    is_consuming_cow_builtin(callee)
+        || matches!(callee, "push" | "list_push" | "list_pop_shrink" | "block_on" | "async_task")
+        || (abi.bytes_mut_consumes_and_returns_rc
+            && matches!(callee, "bytes_push_u8" | "bytes_set_u8" | "bytes_write_text" | "bytes_resize"))
+        || (abi.task_spawn_consumes_arg0 && callee == "task_spawn")
+}
+
+/// True if `callee` returns a freshly owned (`+1`) RC object under `abi`.
+pub fn call_returns_fresh_rc(
+    callee: &str,
+    abi: CallRcAbi,
+    fn_meta: Option<(bool, bool)>,
+    extern_returns_c_struct: Option<bool>,
+    syscall_returns_rc: Option<bool>,
+    val_kind: Option<&MirValKind>,
+) -> bool {
+    if matches!(val_kind, Some(MirValKind::FixedArray(_))) {
+        return false;
+    }
+    // DEF-148: A defined Taut fn always determines RC ownership from its verified return type.
+    if let Some((true, returns_rc)) = fn_meta {
+        return returns_rc;
+    }
+    if is_consuming_cow_builtin(callee)
+        || (abi.bytes_mut_consumes_and_returns_rc
+            && matches!(callee, "bytes_push_u8" | "bytes_set_u8" | "bytes_write_text" | "bytes_resize"))
+    {
+        return true;
+    }
+    if abi.task_spawn_consumes_arg0 && callee == "task_spawn" {
+        return false;
+    }
+    if let Some(kind) = classify_common_builtin_rc_return(callee) {
+        return match kind {
+            BuiltinRcReturn::FreshOwned => true,
+            BuiltinRcReturn::NonRc => false,
+            BuiltinRcReturn::FollowsValKindRc => val_kind.is_some_and(MirValKind::is_rc),
+            BuiltinRcReturn::CstructPtrRead => {
+                matches!(val_kind, Some(MirValKind::Record { is_c_struct: true, .. }))
+            }
+        };
+    }
+    if abi.simd_returns_rc_when_simd_val && callee.starts_with("simd_") {
+        return matches!(val_kind, Some(MirValKind::Simd(_)));
+    }
+    fn_meta
+        .map(|(_, rc)| rc)
+        .or(extern_returns_c_struct)
+        .or(syscall_returns_rc)
+        .unwrap_or_else(|| val_kind.is_some_and(MirValKind::is_rc))
+}
 
 /// Ownership classification for well-known compiler/stdlib builtin call returns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

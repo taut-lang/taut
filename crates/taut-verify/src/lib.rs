@@ -22,6 +22,7 @@ pub mod pins;
 pub(crate) mod pkg_digest;
 pub mod pkg_meta;
 pub mod pkg_meta_plan;
+pub mod pure_rt;
 pub mod receipt;
 pub mod resolve;
 pub mod rss_profile;
