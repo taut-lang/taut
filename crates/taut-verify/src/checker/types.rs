@@ -432,7 +432,7 @@ impl CheckerCtx {
         }
     }
 
-    pub(super) fn infer_expr_type(
+    pub(crate) fn infer_expr_type(
         &self,
         expr: &Expr,
         var_types: &BTreeMap<String, TypeExpr>,

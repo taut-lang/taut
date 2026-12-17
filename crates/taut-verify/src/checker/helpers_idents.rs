@@ -191,7 +191,7 @@ pub(super) fn collect_all_idents_expr(expr: &Expr, out: &mut BTreeSet<String>) {
     }
 }
 
-pub(super) fn premise_mentions_target(
+pub(crate) fn premise_mentions_target(
     expr: &Expr,
     subst: &BTreeMap<String, String>,
     target: &str,
@@ -884,7 +884,7 @@ pub(super) fn inline_int_consts_in_expr(
     }
 }
 
-pub(super) fn expr_simple_path(expr: &Expr) -> Option<String> {
+pub(crate) fn expr_simple_path(expr: &Expr) -> Option<String> {
     match &expr.kind {
         ExprKind::Ident(s) => Some(s.clone()),
         ExprKind::Field { target, field } => {

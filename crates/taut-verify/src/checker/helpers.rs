@@ -4,7 +4,7 @@ pub(super) fn paths_overlap(a: &str, b: &str) -> bool {
     crate::l0::key_matches_var(a, b) || crate::l0::key_matches_var(b, a)
 }
 
-pub(super) fn rename_ident_in_premises(
+pub(crate) fn rename_ident_in_premises(
     premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
     old_name: &str,
     new_name: &str,
@@ -609,7 +609,7 @@ pub(super) fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>
     crate::l0::collect_pattern_bindings(pat, out);
 }
 
-pub(super) fn block_always_diverges(blk: &Block) -> bool {
+pub(crate) fn block_always_diverges(blk: &Block) -> bool {
     if blk.stmts.iter().any(|s| match s {
         Stmt::Return { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => true,
         Stmt::Expr { expr, .. } => expr_always_diverges(expr),
@@ -623,7 +623,7 @@ pub(super) fn block_always_diverges(blk: &Block) -> bool {
     false
 }
 
-pub(super) fn expr_always_diverges(expr: &Expr) -> bool {
+pub(crate) fn expr_always_diverges(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Block(b) => block_always_diverges(b),
         ExprKind::Call { callee, .. } => {

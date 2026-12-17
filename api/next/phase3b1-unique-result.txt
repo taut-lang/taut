@@ -1,0 +1,2 @@
+# Phase 3B.1: Spec Sufficiency Auditor (`@verify.unique_result`)
+pkg std.verify, attr unique_result() #phase3b1

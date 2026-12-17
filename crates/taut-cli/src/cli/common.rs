@@ -40,7 +40,7 @@ pub(crate) fn is_verification_diag_code(code: &str) -> bool {
     code.starts_with("V10")
         || matches!(
             code,
-            "E0410" | "E0411" | "E0412" | "E0413" | "E0420" | "E0421" | "E0430" | "E0440" | "E0441" | "E0442" | "E0443"
+            "E0410" | "E0411" | "E0412" | "E0413" | "E0420" | "E0421" | "E0430" | "E0440" | "E0441" | "E0442" | "E0443" | "E0461" | "E0462"
         )
 }
 
