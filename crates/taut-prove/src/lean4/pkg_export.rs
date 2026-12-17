@@ -304,7 +304,15 @@ pub(super) fn collect_package_export_fns(
     // `@derive` impls (if ever parsed with file_id 0) are never spuriously lifted as user methods.
     let mut std_defined_types: BTreeSet<String> = BTreeSet::new();
     let mut user_defined_types: BTreeSet<String> = BTreeSet::new();
+    let mut records_with_where_inv: BTreeSet<String> = BTreeSet::new();
     for item in &program.items {
+        if let Item::Record(r) = item
+            && !r.where_clauses.is_empty()
+        {
+            let short = r.name.rsplit('.').next().unwrap_or(r.name.as_str());
+            records_with_where_inv.insert(r.name.clone());
+            records_with_where_inv.insert(short.to_string());
+        }
         let (tname, fid) = match item {
             Item::Record(r) => (&r.name, r.span.file_id),
             Item::Bitfield(bf) => (&bf.name, bf.span.file_id),
@@ -383,11 +391,18 @@ pub(super) fn collect_package_export_fns(
                     continue;
                 }
                 let target_san = sanitize_lean_ident_raw(&target_base);
+                let target_has_inv = records_with_where_inv.contains(&target_base);
                 for m in &imp.methods {
-                    if !m.is_pure || m.ensures.is_empty() && m.requires.is_empty() {
+                    let has_inout = m.params.iter().any(|p| p.is_inout);
+                    let collect_inout_method = has_inout
+                        && !m.is_unsafe
+                        && !m.is_async
+                        && !m.is_ghost
+                        && (!m.ensures.is_empty() || !m.requires.is_empty() || target_has_inv);
+                    if !collect_inout_method && (!m.is_pure || m.ensures.is_empty() && m.requires.is_empty()) {
                         // Still include pure helper methods without contracts if they don't use `inout`
                         // so caller theorems referencing them can resolve dependencies.
-                        if !m.is_pure || m.params.iter().any(|p| p.is_inout) {
+                        if !m.is_pure || has_inout {
                             continue;
                         }
                     }

@@ -18,6 +18,9 @@ pub mod audit;
 pub mod bridge;
 mod deps;
 mod export;
+pub mod inout_proj;
+mod inout_proj_emit;
+mod inout_proj_lower;
 mod loop_infer;
 mod loops;
 mod pkg_export;
@@ -27,6 +30,8 @@ pub mod receipt;
 mod synth;
 mod synth_transitive;
 pub mod worker;
+
+pub use inout_proj::{InoutRejectReason, check_single_inout_lean_eligibility};
 
 use crate::dep_kernel::{Level, Term};
 use crate::smt::ProofAuditReport;
@@ -1365,6 +1370,16 @@ pub(super) fn render_lean_expr_with_ctx(
             }
         }
     }
+}
+
+pub(super) fn render_lean_pattern_with_ctx(
+    pat: &Pattern,
+    scrutinee: &Expr,
+    arms: &[MatchArm],
+    ctx: &LeanRenderCtx<'_>,
+) -> String {
+    let scrutinee_enum = resolve_match_scrutinee_enum(scrutinee, arms, ctx);
+    render_lean_pattern_with_enum(pat, scrutinee_enum.as_deref(), ctx.enum_variant_sets)
 }
 
 fn render_lean_pattern_with_enum(

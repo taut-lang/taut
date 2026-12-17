@@ -106,6 +106,9 @@ pub(super) fn insert_var_and_root(v: &str, out: &mut BTreeSet<String>) {
     }
     for pfx in ["__len__", "__arr__", "__set__"] {
         if let Some(rest) = v.strip_prefix(pfx) {
+            if rest.starts_with("old__") {
+                continue;
+            }
             out.insert(rest.to_string());
             if let Some((root, _)) = rest.split_once("__") {
                 if !root.is_empty() {
@@ -164,17 +167,49 @@ impl<'ast> AstVisitor<'ast> for VarRefsVisitor<'_> {
                 }
             }
             ExprKind::Old(inner) => {
-                if let Some(p) = expr_simple_path(inner) {
-                    self.out.insert(format!("old__{}", p.replace('.', "__")));
+                let mut inner_refs = BTreeSet::new();
+                VarRefsVisitor {
+                    subst: self.subst,
+                    out: &mut inner_refs,
+                }
+                .visit_expr(inner);
+                for r in inner_refs {
+                    if let Some(rest) = r.strip_prefix("__len__") {
+                        if rest.starts_with("old__") {
+                            self.out.insert(r);
+                        } else {
+                            self.out.insert(format!("__len__old__{}", rest));
+                        }
+                    } else if let Some(rest) = r.strip_prefix("__arr__") {
+                        if rest.starts_with("old__") {
+                            self.out.insert(r);
+                        } else {
+                            self.out.insert(format!("__arr__old__{}", rest));
+                        }
+                    } else if let Some(rest) = r.strip_prefix("__set__") {
+                        if rest.starts_with("old__") {
+                            self.out.insert(r);
+                        } else {
+                            self.out.insert(format!("__set__old__{}", rest));
+                        }
+                    } else if r.starts_with("old__") {
+                        self.out.insert(r);
+                    } else {
+                        self.out.insert(format!("old__{}", r.replace('.', "__")));
+                        self.out.insert(r);
+                    }
                 }
             }
             ExprKind::Call { callee, args } => {
-                if matches!(&callee.kind, ExprKind::Ident(f) if f == "len") && args.len() == 1 {
+                if matches!(&callee.kind, ExprKind::Ident(f) if f == "len" || f == "bytes_len")
+                    && args.len() == 1
+                {
                     if let Some(lp) = expr_simple_path(&args[0].value) {
                         self.out.insert(format!("__len__{}", lp.replace('.', "__")));
                     }
                 } else if let ExprKind::Field { target, field } = &callee.kind {
-                    if matches!(field.as_str(), "len" | "byte_len") && args.is_empty() {
+                    if matches!(field.as_str(), "len" | "byte_len" | "is_empty") && args.is_empty()
+                    {
                         if let Some(lp) = expr_simple_path(target) {
                             self.out.insert(format!("__len__{}", lp.replace('.', "__")));
                         }

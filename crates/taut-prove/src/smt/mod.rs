@@ -683,6 +683,11 @@ pub struct SmtQuery {
     /// Outermost Taut type head name per variable/dotted-field (`var -> TypeName`, e.g. `Port`, `LangStd`).
     pub var_type_names: BTreeMap<String, String>,
     pub vars: BTreeMap<String, SmtSort>,
+    /// Explicit `inout` parameter root names with entry-state `old__*` snapshots (`D-78` Phase 3A.3).
+    pub old_roots: BTreeSet<String>,
+    /// Immutable entry-state variables (non-`inout` parameters & immutable constants) safe to
+    /// reference directly inside general pure `old(...)` expressions.
+    pub immutable_vars: BTreeSet<String>,
     /// Variables with unsigned 64-bit (`UInt64`/`USize`) semantics for exact `QF_BV` encoding.
     pub uint64_vars: BTreeSet<String>,
     /// Exact integer scalar width & signedness (`I8..I64`, `U8..U64`) for variables, ensuring
@@ -818,6 +823,8 @@ impl SmtQuery {
             adt_vars: BTreeMap::new(),
             var_type_names: BTreeMap::new(),
             vars: BTreeMap::new(),
+            old_roots: BTreeSet::new(),
+            immutable_vars: BTreeSet::new(),
             uint64_vars: BTreeSet::new(),
             int_var_kinds: BTreeMap::new(),
             elem_int_kinds: BTreeMap::new(),
@@ -911,6 +918,14 @@ impl SmtQuery {
     ) -> Self {
         self.bitfields = bitfields.into();
         self
+    }
+
+    pub fn mark_old_root(&mut self, name: impl Into<String>) {
+        self.old_roots.insert(name.into());
+    }
+
+    pub fn mark_immutable_var(&mut self, name: impl Into<String>) {
+        self.immutable_vars.insert(name.into());
     }
 
     pub fn mark_uint64_var(&mut self, name: impl Into<String>) {

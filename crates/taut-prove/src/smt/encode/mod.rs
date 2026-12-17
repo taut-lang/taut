@@ -855,28 +855,35 @@ pub(in crate::smt) fn infer_ghost_view_sort(
             }
             None
         }
-        ExprKind::Old(inner) => match &inner.kind {
-            ExprKind::Ident(s) => {
-                let old_k = format!("old__{}", s);
-                var_sorts
-                    .get(&old_k)
-                    .copied()
-                    .filter(|sr| sr.is_ghost_view())
-                    .or_else(|| infer_ghost_view_sort(inner, subst, var_sorts))
+        ExprKind::Old(inner) => {
+            if let Ok(rewritten) = rewrite_old_inner_expr(inner, subst, &BTreeMap::new()) {
+                if let Some(sr) = infer_ghost_view_sort(&rewritten, subst, var_sorts) {
+                    return Some(sr);
+                }
             }
-            ExprKind::Field { target, field } => {
-                if let ExprKind::Ident(b) = &target.kind {
-                    let old_k = format!("old__{}__{}", b, field);
-                    if let Some(&sr) = var_sorts.get(&old_k) {
-                        if sr.is_ghost_view() {
-                            return Some(sr);
+            match &inner.kind {
+                ExprKind::Ident(s) => {
+                    let old_k = format!("old__{}", s);
+                    var_sorts
+                        .get(&old_k)
+                        .copied()
+                        .filter(|sr| sr.is_ghost_view())
+                        .or_else(|| infer_ghost_view_sort(inner, subst, var_sorts))
+                }
+                ExprKind::Field { target, field } => {
+                    if let ExprKind::Ident(b) = &target.kind {
+                        let old_k = format!("old__{}__{}", b, field);
+                        if let Some(&sr) = var_sorts.get(&old_k) {
+                            if sr.is_ghost_view() {
+                                return Some(sr);
+                            }
                         }
                     }
+                    infer_ghost_view_sort(inner, subst, var_sorts)
                 }
-                infer_ghost_view_sort(inner, subst, var_sorts)
+                _ => infer_ghost_view_sort(inner, subst, var_sorts),
             }
-            _ => infer_ghost_view_sort(inner, subst, var_sorts),
-        },
+        }
         ExprKind::Call { callee, args } => {
             if let ExprKind::Field { target, field } = &callee.kind {
                 if field == "empty" && args.is_empty() {
@@ -1392,10 +1399,12 @@ pub fn encode_smt_tmod(l: &str, r: &str) -> String {
 
 mod bytes;
 mod exprs;
+mod old_expr;
 mod sorts_and_blocks;
 mod triggers;
 
 pub(in crate::smt) use bytes::*;
 pub use exprs::*;
+pub(in crate::smt) use old_expr::*;
 pub use sorts_and_blocks::*;
 use triggers::encode_quantifier_with_auto_triggers;

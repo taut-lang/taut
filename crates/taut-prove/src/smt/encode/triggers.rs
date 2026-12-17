@@ -1159,17 +1159,20 @@ pub(super) fn encode_quantifier_with_auto_triggers(
                 inner_elem_kinds.insert(v_s.clone(), esk);
             }
         }
-        let body_s = with_active_int_var_kinds(&inner_int_kinds, || {
-            with_active_elem_int_kinds(&inner_elem_kinds, || {
-                encode_expr_with_float_env_and_aliases(
-                    body,
-                    &inner_subst,
-                    &inner_sorts,
-                    float_fns,
-                    fn_param_sorts,
-                    type_aliases,
-                    default_fp,
-                )
+        let q_binders = [var.to_string(), v_s.clone()];
+        let body_s = with_active_local_binders(&q_binders, || {
+            with_active_int_var_kinds(&inner_int_kinds, || {
+                with_active_elem_int_kinds(&inner_elem_kinds, || {
+                    encode_expr_with_float_env_and_aliases(
+                        body,
+                        &inner_subst,
+                        &inner_sorts,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                    )
+                })
             })
         })?;
         let mut binder_guards = Vec::new();
@@ -1197,34 +1200,36 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         } else {
             format!("(and {} {})", binder_guards.join(" "), body_s)
         };
-        let enc_trigs = with_active_int_var_kinds(&inner_int_kinds, || {
-            with_active_elem_int_kinds(&inner_elem_kinds, || -> Result<Vec<String>, String> {
-                let mut out = Vec::with_capacity(triggers.len());
-                for t in triggers {
-                    let enc = if matches!(t.kind, ExprKind::Index { .. }) {
-                        encode_pattern_term(
-                            t,
-                            &inner_subst,
-                            &inner_sorts,
-                            float_fns,
-                            fn_param_sorts,
-                            type_aliases,
-                            default_fp,
-                        )?
-                    } else {
-                        encode_expr_with_float_env_and_aliases(
-                            t,
-                            &inner_subst,
-                            &inner_sorts,
-                            float_fns,
-                            fn_param_sorts,
-                            type_aliases,
-                            default_fp,
-                        )?
-                    };
-                    out.push(enc);
-                }
-                Ok(out)
+        let enc_trigs = with_active_local_binders(&q_binders, || {
+            with_active_int_var_kinds(&inner_int_kinds, || {
+                with_active_elem_int_kinds(&inner_elem_kinds, || -> Result<Vec<String>, String> {
+                    let mut out = Vec::with_capacity(triggers.len());
+                    for t in triggers {
+                        let enc = if matches!(t.kind, ExprKind::Index { .. }) {
+                            encode_pattern_term(
+                                t,
+                                &inner_subst,
+                                &inner_sorts,
+                                float_fns,
+                                fn_param_sorts,
+                                type_aliases,
+                                default_fp,
+                            )?
+                        } else {
+                            encode_expr_with_float_env_and_aliases(
+                                t,
+                                &inner_subst,
+                                &inner_sorts,
+                                float_fns,
+                                fn_param_sorts,
+                                type_aliases,
+                                default_fp,
+                            )?
+                        };
+                        out.push(enc);
+                    }
+                    Ok(out)
+                })
             })
         })?;
         return Ok(format!(
@@ -1446,17 +1451,24 @@ pub(super) fn encode_quantifier_with_auto_triggers(
         break;
     }
 
-    let body_s = with_active_int_var_kinds(&inner_int_kinds, || {
-        with_active_elem_int_kinds(&inner_elem_kinds, || {
-            encode_expr_with_float_env_and_aliases(
-                cur_body,
-                &inner_subst,
-                &inner_sorts,
-                float_fns,
-                fn_param_sorts,
-                type_aliases,
-                default_fp,
-            )
+    let coalesced_binders: Vec<String> = bound_raw_set
+        .iter()
+        .chain(bound_smt_set.iter())
+        .cloned()
+        .collect();
+    let body_s = with_active_local_binders(&coalesced_binders, || {
+        with_active_int_var_kinds(&inner_int_kinds, || {
+            with_active_elem_int_kinds(&inner_elem_kinds, || {
+                encode_expr_with_float_env_and_aliases(
+                    cur_body,
+                    &inner_subst,
+                    &inner_sorts,
+                    float_fns,
+                    fn_param_sorts,
+                    type_aliases,
+                    default_fp,
+                )
+            })
         })
     })?;
 

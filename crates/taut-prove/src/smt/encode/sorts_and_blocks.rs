@@ -214,19 +214,22 @@ pub(in crate::smt) fn encode_stmts(
                     next_elem_kinds.insert(binder.clone(), esk);
                 }
             }
-            let body = with_active_int_var_kinds(&next_int_kinds, || {
-                with_active_elem_int_kinds(&next_elem_kinds, || {
-                    encode_stmts(
-                        rest,
-                        tail,
-                        &next_subst,
-                        &next_floats,
-                        float_fns,
-                        fn_param_sorts,
-                        type_aliases,
-                        default_fp,
-                        mode,
-                    )
+            let let_binders = [name.clone(), binder.clone()];
+            let body = with_active_local_binders(&let_binders, || {
+                with_active_int_var_kinds(&next_int_kinds, || {
+                    with_active_elem_int_kinds(&next_elem_kinds, || {
+                        encode_stmts(
+                            rest,
+                            tail,
+                            &next_subst,
+                            &next_floats,
+                            float_fns,
+                            fn_param_sorts,
+                            type_aliases,
+                            default_fp,
+                            mode,
+                        )
+                    })
                 })
             })?;
             Ok(format!("(let (({} {})) {})", binder, v, body))
@@ -773,48 +776,21 @@ pub(in crate::smt) fn expr_float_sort_core(
             }
             None
         }
-        ExprKind::Old(inner) => match &inner.kind {
-            ExprKind::Ident(s) => {
-                let old_name = format!("old__{}", s);
-                float_vars.get(&old_name).copied().filter(|sr| sr.is_float_like()).or_else(|| {
-                    expr_float_sort_core(
-                        inner,
-                        subst,
-                        float_vars,
-                        float_fns,
-                        type_aliases,
-                        ieee_fp_mode,
-                        literal_fp,
-                    )
-                })
-            }
-            ExprKind::Field { target, field } => {
-                if let ExprKind::Ident(base) = &target.kind {
-                    let old_name = format!("old__{}__{}", base, field);
-                    float_vars.get(&old_name).copied().filter(|sr| sr.is_float_like()).or_else(|| {
-                        expr_float_sort_core(
-                            inner,
-                            subst,
-                            float_vars,
-                            float_fns,
-                            type_aliases,
-                            ieee_fp_mode,
-                            literal_fp,
-                        )
-                    })
-                } else {
-                    expr_float_sort_core(
-                        inner,
-                        subst,
-                        float_vars,
-                        float_fns,
-                        type_aliases,
-                        ieee_fp_mode,
-                        literal_fp,
-                    )
+        ExprKind::Old(inner) => {
+            if let Ok(rewritten) = rewrite_old_inner_expr(inner, subst, type_aliases) {
+                if let Some(sr) = expr_float_sort_core(
+                    &rewritten,
+                    subst,
+                    float_vars,
+                    float_fns,
+                    type_aliases,
+                    ieee_fp_mode,
+                    literal_fp,
+                ) {
+                    return Some(sr);
                 }
             }
-            _ => expr_float_sort_core(
+            expr_float_sort_core(
                 inner,
                 subst,
                 float_vars,
@@ -822,8 +798,8 @@ pub(in crate::smt) fn expr_float_sort_core(
                 type_aliases,
                 ieee_fp_mode,
                 literal_fp,
-            ),
-        },
+            )
+        }
         ExprKind::Unary {
             op: UnOp::Neg,
             expr: inner,

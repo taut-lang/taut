@@ -179,17 +179,19 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 Ok(smt_ident(s))
             }
         }
-        ExprKind::Old(inner) => match &inner.kind {
-            ExprKind::Ident(s) => Ok(smt_ident(&format!("old__{}", s))),
-            ExprKind::Field { target, field } => {
-                if let ExprKind::Ident(base) = &target.kind {
-                    Ok(smt_ident(&format!("old__{}__{}", base, field)))
-                } else {
-                    Err("complex old(...) target in SMT".into())
-                }
-            }
-            _ => Err("old(...) expects variable or field in SMT".into()),
-        },
+        ExprKind::Old(inner) => {
+            let rewritten = rewrite_old_inner_expr(inner, subst, type_aliases)?;
+            encode_expr_with_mode(
+                &rewritten,
+                subst,
+                float_vars,
+                float_fns,
+                fn_param_sorts,
+                type_aliases,
+                default_fp,
+                mode,
+            )
+        }
         ExprKind::Cast {
             expr: inner,
             ty,
@@ -852,6 +854,24 @@ pub(in crate::smt) fn encode_expr_with_mode(
                         Err("complex array field target in SMT".into())
                     }
                 }
+                ExprKind::Old(inner_target) => {
+                    let rew_target = rewrite_old_inner_expr(inner_target, subst, type_aliases)?;
+                    if let Some(flat) = flatten_smt_field_path(&rew_target, subst) {
+                        let ak = format!("__arr__{}", flat);
+                        let lk = format!("__len__{}", flat);
+                        let arr_s = subst
+                            .get(&ak)
+                            .map(|r| smt_ident(r))
+                            .unwrap_or_else(|| smt_ident(&ak));
+                        let len_s = subst
+                            .get(&lk)
+                            .map(|r| smt_ident(r))
+                            .unwrap_or_else(|| smt_ident(&lk));
+                        Ok(encode_list_get_guarded(&arr_s, &len_s, &idx_s))
+                    } else {
+                        Err("complex old(...) array target in SMT".into())
+                    }
+                }
                 _ => Err("complex array target in SMT".into()),
             }
         }
@@ -974,6 +994,34 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     }
                     ExprKind::Field { .. } => flatten_smt_field_path(target, subst)
                         .map(|full| smt_ident(&format!("__len__{}", full.replace('.', "__")))),
+                    ExprKind::Old(inner_t) => {
+                        let rew_call = Expr {
+                            kind: ExprKind::Call {
+                                callee: Box::new(Expr {
+                                    kind: ExprKind::Field {
+                                        target: inner_t.clone(),
+                                        field: field.clone(),
+                                    },
+                                    span: callee.span,
+                                    id: callee.id,
+                                }),
+                                args: Vec::new(),
+                            },
+                            span: expr.span,
+                            id: expr.id,
+                        };
+                        let rew = rewrite_old_inner_expr(&rew_call, subst, type_aliases)?;
+                        return encode_expr_with_mode(
+                            &rew,
+                            subst,
+                            float_vars,
+                            float_fns,
+                            fn_param_sorts,
+                            type_aliases,
+                            default_fp,
+                            mode,
+                        );
+                    }
                     _ => None,
                 };
                 if let Some(ls) = len_s {
@@ -1012,16 +1060,41 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 if let ExprKind::Str(s) = &len_target.kind {
                     return Ok(s.len().to_string());
                 }
+                if let ExprKind::Old(inner_t) = &len_target.kind {
+                    let rew_len = Expr {
+                        kind: ExprKind::Call {
+                            callee: Box::new(Expr {
+                                kind: ExprKind::Ident("len".into()),
+                                span: callee.span,
+                                id: callee.id,
+                            }),
+                            args: vec![CallArg {
+                                name: None,
+                                value: (**inner_t).clone(),
+                            }],
+                        },
+                        span: expr.span,
+                        id: expr.id,
+                    };
+                    let rew = rewrite_old_inner_expr(&rew_len, subst, type_aliases)?;
+                    return encode_expr_with_mode(
+                        &rew,
+                        subst,
+                        float_vars,
+                        float_fns,
+                        fn_param_sorts,
+                        type_aliases,
+                        default_fp,
+                        mode,
+                    );
+                }
                 if let ExprKind::Ident(var) = &len_target.kind {
                     let resolved = subst.get(var).map(|s| s.as_str()).unwrap_or(var.as_str());
                     return Ok(smt_ident(&format!("__len__{}", resolved.replace('.', "__"))));
                 }
-                if let ExprKind::Field { target, field } = &len_target.kind {
-                    if let ExprKind::Ident(base) = &target.kind {
-                        let resolved_base = subst.get(base).map(|s| s.as_str()).unwrap_or(base.as_str());
-                        let full = format!("{}.{}", resolved_base, field);
-                        let resolved = subst.get(&full).map(|s| s.as_str()).unwrap_or(full.as_str());
-                        return Ok(smt_ident(&format!("__len__{}", resolved.replace('.', "__"))));
+                if let ExprKind::Field { .. } = &len_target.kind {
+                    if let Some(flat) = flatten_smt_field_path(len_target, subst) {
+                        return Ok(smt_ident(&format!("__len__{}", flat.replace('.', "__"))));
                     }
                 }
                 if let Ok((_, l_s)) = encode_bytes_expr_arr_len(
@@ -2042,9 +2115,10 @@ pub(in crate::smt) fn infer_smt_int_scalar_kind(
                 active_int_var_kind(raw).or_else(|| active_int_var_kind(&smt_ident(raw)))
             }
         }
+        ExprKind::Old(inner) => infer_smt_int_scalar_kind(inner, subst, type_aliases),
         ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
             let (path, _) = resolve_smt_field_path(expr, subst)?;
-            active_int_var_kind(&path)
+            active_int_var_kind(&path).or_else(|| active_int_var_kind(&smt_ident(&path)))
         }
         ExprKind::Index { .. } => infer_smt_index_elem_scalar_kind(expr, subst),
         ExprKind::Call { callee, args } => {

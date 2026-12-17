@@ -265,7 +265,7 @@ impl CheckerCtx {
                         for fld in &rec.fields {
                             let fk = format!("{}.{}", v, fld.name);
                             let gv_sort = self.ghost_view_sort_of_ty(&fld.ty);
-                            if self.is_int_ty(&fld.ty)
+                            if self.is_repr_int_ty(&fld.ty)
                                 || self.is_float_ty(&fld.ty)
                                 || self.is_bool_ty(&fld.ty)
                                 || gv_sort.is_some()
@@ -322,6 +322,22 @@ impl CheckerCtx {
                                 inout_prev_map.insert(ak, prev_ak);
                             }
                         }
+                    } else if matches!(
+                        rname.as_str(),
+                        "List" | "Bytes" | "BytesSlice" | "Text" | "Span" | "MutSpan"
+                    ) {
+                        let flat = v.replace('.', "__");
+                        let lk = format!("__len__{}", flat);
+                        let ak = format!("__arr__{}", flat);
+                        let prev_lk = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                        let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+                        self.copy_elem_int_kind(&prev_ak, v);
+                        smt_int_vars.insert(lk.clone());
+                        smt_int_vars.insert(prev_lk.clone());
+                        rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                        rename_ident_in_premises(smt_premises, &lk, &prev_lk);
+                        inout_prev_map.insert(lk, prev_lk);
+                        inout_prev_map.insert(ak, prev_ak);
                     }
                 }
                 smt_premises.retain(|(p, s)| !premise_mentions_target(p, s, v));

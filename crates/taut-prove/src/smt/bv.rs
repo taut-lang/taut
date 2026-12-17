@@ -504,23 +504,52 @@ impl<'a> BvEncoder<'a> {
                 }
                 Err(format!("undeclared var `{}` in QF_BV", mapped))
             }
+            ExprKind::Old(inner) => {
+                let old_roots = derive_old_roots(&self.q.old_roots, &self.q.vars, &self.q.adt_vars);
+                let mut imm_vars = self.q.immutable_vars.clone();
+                imm_vars.extend(self.q.const_ints.keys().cloned());
+                let declared_vars: BTreeSet<String> = self
+                    .q
+                    .vars
+                    .keys()
+                    .chain(self.q.adt_vars.keys())
+                    .cloned()
+                    .collect();
+                let local_vec: Vec<String> = locals.keys().cloned().collect();
+                let rew = with_active_old_scope(&old_roots, &imm_vars, &declared_vars, || {
+                    with_active_local_binders(&local_vec, || {
+                        rewrite_old_inner_expr(inner, subst, &self.q.type_aliases)
+                    })
+                })?;
+                self.encode_expr(&rew, subst, locals)
+            }
             ExprKind::Field { target, field } => {
                 if let ExprKind::Ident(base) = &target.kind {
                     let mapped_base = subst.get(base).map(String::as_str).unwrap_or(base.as_str());
                     let flat_key = format!("{}.{}", mapped_base, field);
-                    if let Some(&ls) = locals.get(&flat_key) {
-                        return Ok((smt_ident(&flat_key), ls));
+                    let flat_smt = smt_ident(&flat_key);
+                    if let Some(&ls) = locals.get(&flat_key).or_else(|| locals.get(&flat_smt)) {
+                        return Ok((flat_smt, ls));
                     }
-                    if let Some(sort) = self.q.vars.get(&flat_key).copied() {
+                    let lookup_key = if self.q.vars.contains_key(&flat_key) {
+                        Some(flat_key.as_str())
+                    } else if self.q.vars.contains_key(&flat_smt) {
+                        Some(flat_smt.as_str())
+                    } else {
+                        None
+                    };
+                    if let Some(lk) = lookup_key
+                        && let Some(sort) = self.q.vars.get(lk).copied()
+                    {
                         let bsort = match sort {
-                            SmtSort::Int => self.var_int_bv_sort(&flat_key)?,
+                            SmtSort::Int => self.var_int_bv_sort(lk)?,
                             SmtSort::Bool => BvSort::Bool,
                             other => {
-                                return Err(format!("non-BV sort {:?} for `{}`", other, flat_key));
+                                return Err(format!("non-BV sort {:?} for `{}`", other, lk));
                             }
                         };
-                        self.referenced_vars.insert(flat_key.clone(), bsort);
-                        return Ok((smt_ident(&flat_key), bsort));
+                        self.referenced_vars.insert(lk.to_string(), bsort);
+                        return Ok((smt_ident(lk), bsort));
                     }
                     if let Some(bfn) = self.local_bitfields.get(base).cloned()
                         && let Some(bfl) = self.q.bitfields.get(&bfn)

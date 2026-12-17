@@ -562,7 +562,11 @@ impl SmtQuery {
         });
         let eff_subst_owned;
         let eff_subst = if !subst.contains_key("self")
-            && self.vars.keys().any(|k| k.starts_with("self."))
+            && (self
+                .vars
+                .keys()
+                .any(|k| k.starts_with("self.") || k.starts_with("self__"))
+                || self.old_roots.contains("self"))
         {
             let mut s = subst.clone();
             s.insert("self".into(), "self".into());
@@ -582,16 +586,21 @@ impl SmtQuery {
             .chain(self.adt_vars.keys())
             .cloned()
             .collect();
-        with_active_adt_registry(&self.adt_registry, || {
-            with_active_adt_vars(&self.adt_vars, || {
-                with_active_bound_vars(&bound_vars, || {
-                    with_active_bool_vars(&bool_vars, || {
-                        with_active_const_int_kinds(&self.const_int_kinds, || {
-                            with_active_int_var_kinds(&self.int_var_kinds, || {
-                                with_active_elem_int_kinds(&self.elem_int_kinds, || {
-                                    encode_expr_with_float_env_and_aliases(
-                                        expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
-                                    )
+        let old_roots = derive_old_roots(&self.old_roots, &self.vars, &self.adt_vars);
+        let mut imm_vars = self.immutable_vars.clone();
+        imm_vars.extend(self.const_ints.keys().cloned());
+        with_active_old_scope(&old_roots, &imm_vars, &bound_vars, || {
+            with_active_adt_registry(&self.adt_registry, || {
+                with_active_adt_vars(&self.adt_vars, || {
+                    with_active_bound_vars(&bound_vars, || {
+                        with_active_bool_vars(&bool_vars, || {
+                            with_active_const_int_kinds(&self.const_int_kinds, || {
+                                with_active_int_var_kinds(&self.int_var_kinds, || {
+                                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                                        encode_expr_with_float_env_and_aliases(
+                                            expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                                        )
+                                    })
                                 })
                             })
                         })
@@ -637,7 +646,11 @@ impl SmtQuery {
         });
         let eff_subst_owned;
         let eff_subst = if !subst.contains_key("self")
-            && self.vars.keys().any(|k| k.starts_with("self."))
+            && (self
+                .vars
+                .keys()
+                .any(|k| k.starts_with("self.") || k.starts_with("self__"))
+                || self.old_roots.contains("self"))
         {
             let mut s = subst.clone();
             s.insert("self".into(), "self".into());
@@ -696,7 +709,11 @@ impl SmtQuery {
         let ffns = self.float_fn_sorts();
         let eff_subst_owned;
         let eff_subst = if !subst.contains_key("self")
-            && self.vars.keys().any(|k| k.starts_with("self."))
+            && (self
+                .vars
+                .keys()
+                .any(|k| k.starts_with("self.") || k.starts_with("self__"))
+                || self.old_roots.contains("self"))
         {
             let mut s = subst.clone();
             s.insert("self".into(), "self".into());
@@ -896,22 +913,44 @@ impl SmtQuery {
                         .lookup_variant(s)
                         .is_some_and(|vi| vi.field_sorts.is_empty())
             }
-            ExprKind::Old(inner) => match &inner.kind {
-                ExprKind::Ident(s) => self.vars.contains_key(&format!("old__{}", s)),
-                ExprKind::Field { target, field } => {
-                    matches!(&target.kind, ExprKind::Ident(b) if self.vars.contains_key(&format!("old__{}__{}", b, field)))
+            ExprKind::Old(inner) => {
+                let old_roots = derive_old_roots(&self.old_roots, &self.vars, &self.adt_vars);
+                let mut imm_vars = self.immutable_vars.clone();
+                imm_vars.extend(self.const_ints.keys().cloned());
+                let declared_vars: BTreeSet<String> = self
+                    .vars
+                    .keys()
+                    .chain(self.adt_vars.keys())
+                    .cloned()
+                    .collect();
+                let bound_vec: Vec<String> = bound.iter().cloned().collect();
+                let rew = with_active_adt_registry(&self.adt_registry, || {
+                    with_active_old_scope(&old_roots, &imm_vars, &declared_vars, || {
+                        with_active_local_binders(&bound_vec, || {
+                            rewrite_old_inner_expr(inner, subst, &self.type_aliases)
+                        })
+                    })
+                });
+                match rew {
+                    Ok(rewritten) => self.expr_vars_declared(&rewritten, subst, bound),
+                    Err(_) => false,
                 }
-                _ => false,
-            },
+            }
             ExprKind::Field { target, field } => {
                 if let ExprKind::Ident(base) = &target.kind {
                     let full = format!("{}.{}", base, field);
-                    if subst.contains_key(&full) || self.vars.contains_key(&full) {
+                    let flat_full = smt_ident(&full);
+                    if subst.contains_key(&full)
+                        || self.vars.contains_key(&full)
+                        || self.vars.contains_key(&flat_full)
+                    {
                         return true;
                     }
                     if base == "self" {
                         if let Some(prefix) = subst.get("self") {
-                            return self.vars.contains_key(&format!("{}.{}", prefix, field));
+                            let resolved = format!("{}.{}", prefix, field);
+                            return self.vars.contains_key(&resolved)
+                                || self.vars.contains_key(&smt_ident(&resolved));
                         }
                         return self.vars.contains_key(field);
                     }
@@ -919,7 +958,8 @@ impl SmtQuery {
                         if !prefix.starts_with('(') {
                             let resolved = format!("{}.{}", prefix, field);
                             return subst.contains_key(&resolved)
-                                || self.vars.contains_key(&resolved);
+                                || self.vars.contains_key(&resolved)
+                                || self.vars.contains_key(&smt_ident(&resolved));
                         }
                     }
                     if self
@@ -938,10 +978,15 @@ impl SmtQuery {
                             field: field.clone(),
                         },
                         span: expr.span,
-                     id: Default::default() },
+                        id: Default::default(),
+                    },
                     subst,
                 ) {
-                    if is_raw || subst.contains_key(&full) || self.vars.contains_key(&full) {
+                    if is_raw
+                        || subst.contains_key(&full)
+                        || self.vars.contains_key(&full)
+                        || self.vars.contains_key(&smt_ident(&full))
+                    {
                         return true;
                     }
                 }
@@ -982,7 +1027,23 @@ impl SmtQuery {
             }
             ExprKind::Index { target, index } => {
                 let target_ok = matches!(&target.kind, ExprKind::Ident(_))
-                    || matches!(&target.kind, ExprKind::Field { target: obj, .. } if matches!(&obj.kind, ExprKind::Ident(_)));
+                    || flatten_smt_field_path(target, subst).is_some()
+                    || matches!(&target.kind, ExprKind::Old(inner_t) if self.expr_vars_declared(
+                        &Expr {
+                            kind: ExprKind::Old(Box::new(Expr {
+                                kind: ExprKind::Index {
+                                    target: inner_t.clone(),
+                                    index: Box::new(Expr { kind: ExprKind::Int(0), span: index.span, id: Default::default() }),
+                                },
+                                span: expr.span,
+                                id: Default::default(),
+                            })),
+                            span: expr.span,
+                            id: Default::default(),
+                        },
+                        subst,
+                        bound,
+                    ));
                 target_ok && self.expr_vars_declared(index, subst, bound)
             }
             ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
@@ -1063,6 +1124,28 @@ impl SmtQuery {
                     if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
                         && args.is_empty()
                     {
+                        if let ExprKind::Old(inner_t) = &target.kind {
+                            let wrapped = Expr {
+                                kind: ExprKind::Old(Box::new(Expr {
+                                    kind: ExprKind::Call {
+                                        callee: Box::new(Expr {
+                                            kind: ExprKind::Field {
+                                                target: inner_t.clone(),
+                                                field: field.clone(),
+                                            },
+                                            span: callee.span,
+                                            id: callee.id,
+                                        }),
+                                        args: Vec::new(),
+                                    },
+                                    span: expr.span,
+                                    id: expr.id,
+                                })),
+                                span: expr.span,
+                                id: expr.id,
+                            };
+                            return self.expr_vars_declared(&wrapped, subst, bound);
+                        }
                         if matches!(
                             &target.kind,
                             ExprKind::Ident(_)
@@ -1098,6 +1181,24 @@ impl SmtQuery {
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
                     if (fname == "len" || fname == "bytes_len") && args.len() == 1 {
+                        if let ExprKind::Old(inner_t) = &args[0].value.kind {
+                            let wrapped = Expr {
+                                kind: ExprKind::Old(Box::new(Expr {
+                                    kind: ExprKind::Call {
+                                        callee: callee.clone(),
+                                        args: vec![CallArg {
+                                            name: None,
+                                            value: (**inner_t).clone(),
+                                        }],
+                                    },
+                                    span: expr.span,
+                                    id: expr.id,
+                                })),
+                                span: expr.span,
+                                id: expr.id,
+                            };
+                            return self.expr_vars_declared(&wrapped, subst, bound);
+                        }
                         if matches!(
                             &args[0].value.kind,
                             ExprKind::Ident(_)
