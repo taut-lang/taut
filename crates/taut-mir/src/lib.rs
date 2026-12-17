@@ -235,9 +235,27 @@ pub struct MirProofHints {
     /// `x.type.{...}` constant value (`D-76`, 0 runtime bytes, 0 RTTI).
     #[serde(default)]
     pub comptime_type_props: BTreeMap<NodeId, taut_syntax::ComptimeTypePropVal>,
+    /// Compact interned pool of span-stripped `TypeExpr`s projected from `VerifiedHir`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_pool: Vec<TypeExpr>,
+    /// Authoritative checker-resolved expression type (`Expr.id -> index into type_pool`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub expr_type_ids: BTreeMap<NodeId, u32>,
     /// Disables runtime overflow/narrowing-cast trap checks (`--unchecked-overflow`).
     #[serde(default)]
     pub unchecked_overflow: bool,
+}
+
+impl MirProofHints {
+    /// Looks up the authoritative checker-resolved `TypeExpr` for `id` (`None` on `NodeId::DUMMY`).
+    #[inline]
+    pub fn expr_type(&self, id: NodeId) -> Option<&TypeExpr> {
+        if !id.is_valid() {
+            return None;
+        }
+        let idx = *self.expr_type_ids.get(&id)? as usize;
+        self.type_pool.get(idx)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

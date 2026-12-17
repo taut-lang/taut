@@ -659,6 +659,8 @@ impl JitProgram {
                 try_error_conversions: hir.map(|h| h.try_error_conversions.clone()).unwrap_or_default(),
                 cast_conversions: hir.map(|h| h.cast_conversions.clone()).unwrap_or_default(),
                 comptime_type_props: comptime_type_props.cloned().unwrap_or_default(),
+                type_pool: hir.map(|h| h.type_pool.clone()).unwrap_or_default(),
+                expr_type_ids: hir.map(|h| h.expr_type_ids.clone()).unwrap_or_default(),
                 unchecked_overflow: !checked_overflow,
                 text_cmp_nodes: text_cmp_nodes.cloned().unwrap_or_default(),
                 ..Default::default()

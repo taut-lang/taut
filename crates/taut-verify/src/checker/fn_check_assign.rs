@@ -29,6 +29,7 @@ impl CheckerCtx {
                         active_mutate,
                         saw_return,
                     );
+                    self.record_assign_target_types(target, var_types);
                     self.check_unsealed_record_escape(
                         value,
                         active_mutate,
@@ -67,6 +68,7 @@ impl CheckerCtx {
                                             Some(&cdecl.ty),
                                             var_types,
                                         );
+                                        self.record_hir_expr_type(value, &rhs_ty);
                                         if !self.is_reported_dot_variant_expr(value)
                                             && !self.types_compatible(&cdecl.ty, &rhs_ty)
                                         {
@@ -138,6 +140,7 @@ impl CheckerCtx {
                                     Some(&expected_ty),
                                     var_types,
                                 );
+                                self.record_hir_expr_type(value, &rhs_ty);
                                 if !self.is_reported_dot_variant_expr(value)
                                     && !self.types_compatible(&expected_ty, &rhs_ty)
                                 {
@@ -1231,5 +1234,20 @@ impl CheckerCtx {
                         }
                         _ => {}
                     }
+    }
+
+    fn record_assign_target_types(&mut self, target: &Expr, var_types: &BTreeMap<String, TypeExpr>) {
+        if target.id.is_valid() {
+            let ty = self.infer_expr_type(target, var_types);
+            self.record_hir_expr_type(target, &ty);
+        }
+        match &target.kind {
+            ExprKind::Field { target: inner, .. }
+            | ExprKind::Index { target: inner, .. }
+            | ExprKind::TupleIndex { target: inner, .. } => {
+                self.record_assign_target_types(inner, var_types);
+            }
+            _ => {}
+        }
     }
 }

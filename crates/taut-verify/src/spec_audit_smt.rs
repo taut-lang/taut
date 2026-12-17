@@ -416,7 +416,6 @@ pub(crate) fn check_unique_result_in_ctx(
 }
 
 pub(crate) struct ContractEnvSetup {
-    pub(crate) env: L0Env,
     pub(crate) smt_int_vars: BTreeSet<String>,
     pub(crate) base_premises: Vec<(Expr, BTreeMap<String, String>)>,
     pub(crate) full_premises: Vec<(Expr, BTreeMap<String, String>)>,
@@ -541,7 +540,6 @@ pub(crate) fn build_standalone_contract_env(ctx: &mut CheckerCtx, f: &FnDecl) ->
         }
     }
     ContractEnvSetup {
-        env,
         smt_int_vars,
         base_premises,
         full_premises,

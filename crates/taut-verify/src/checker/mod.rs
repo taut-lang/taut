@@ -771,7 +771,10 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     // Ensures `taut check`, `taut build`, `taut test`, and `taut lsp` NEVER silently exit 0
     // on violated protocol invariants, invalid negative controls, or fail-closed `Unknown` outcomes.
     let has_comptime_lock_diag = program.comptime_diagnostics.iter().any(|d| d.code == "E0953");
-    let proto_report = crate::modelcheck::check_program_protocols(program);
+    let proto_report = crate::modelcheck::check_program_protocols_with_comptime_props(
+        program,
+        &ctx.acc.hir.comptime_type_props,
+    );
     crate::rss_profile::checkpoint("verify:after_modelcheck");
     for c in &proto_report.cases {
         let span = c.diagnostic_span.unwrap_or(Span::new(0, 0, 1, 1));
@@ -892,6 +895,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         needed_node_ids.insert(nid);
     }
     let node_spans = audit_stream::collect_needed_node_spans(program, &needed_node_ids);
+    ctx.acc.hir.canonicalize_type_pool();
     let hir_for_semantic = if cfg.collect_semantic {
         ctx.acc.hir.clone()
     } else {

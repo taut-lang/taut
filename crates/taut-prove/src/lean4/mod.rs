@@ -517,76 +517,6 @@ fn conjoin_lean_props(parts: &[String]) -> Option<String> {
     Some(it.fold(first, |acc, next| format!("({} ∧ {})", acc, next)))
 }
 
-fn subst_expr_ident_with_expr(expr: &Expr, target_ident: &str, replacement: &Expr) -> Expr {
-    let kind = match &expr.kind {
-        ExprKind::Ident(s) if s == target_ident => return replacement.clone(),
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(subst_expr_ident_with_expr(left, target_ident, replacement)),
-            right: Box::new(subst_expr_ident_with_expr(right, target_ident, replacement)),
-        },
-        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
-            op: *op,
-            expr: Box::new(subst_expr_ident_with_expr(inner, target_ident, replacement)),
-        },
-        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
-            expr: Box::new(subst_expr_ident_with_expr(inner, target_ident, replacement)),
-            ty: ty.clone(),
-            mode: *mode,
-        },
-        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
-            expr: Box::new(subst_expr_ident_with_expr(inner, target_ident, replacement)),
-            ty: ty.clone(),
-        },
-        ExprKind::Field { target, field } => ExprKind::Field {
-            target: Box::new(subst_expr_ident_with_expr(target, target_ident, replacement)),
-            field: field.clone(),
-        },
-        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
-            target: Box::new(subst_expr_ident_with_expr(target, target_ident, replacement)),
-            index: *index,
-        },
-        ExprKind::Index { target, index } => ExprKind::Index {
-            target: Box::new(subst_expr_ident_with_expr(target, target_ident, replacement)),
-            index: Box::new(subst_expr_ident_with_expr(index, target_ident, replacement)),
-        },
-        ExprKind::Call { callee, args } => ExprKind::Call {
-            callee: Box::new(subst_expr_ident_with_expr(callee, target_ident, replacement)),
-            args: args
-                .iter()
-                .map(|a| CallArg {
-                    name: a.name.clone(),
-                    value: subst_expr_ident_with_expr(&a.value, target_ident, replacement),
-                })
-                .collect(),
-        },
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => ExprKind::If {
-            cond: Box::new(subst_expr_ident_with_expr(cond, target_ident, replacement)),
-            then_block: Block {
-                stmts: then_block.stmts.clone(),
-                tail: then_block
-                    .tail
-                    .as_ref()
-                    .map(|t| Box::new(subst_expr_ident_with_expr(t, target_ident, replacement))),
-                span: then_block.span,
-            },
-            else_branch: else_branch
-                .as_ref()
-                .map(|e| Box::new(subst_expr_ident_with_expr(e, target_ident, replacement))),
-        },
-        other => other.clone(),
-    };
-    Expr {
-        kind,
-        span: expr.span,
-        id: expr.id,
-    }
-}
-
 /// Renders the canonical conjoined Lean 4 hypothesis proposition for a refined nominal/alias
 /// parameter (underlying machine-integer bounds + all transitive `where` predicates).
 /// Returns `None` when the alias has no `where` refinements (preserving exact binder arity for
@@ -643,8 +573,8 @@ pub(super) fn render_domain_elem_prop(
         parts.push(mb);
     }
     for apred in &elem_dom.refinements {
-        let s1 = subst_expr_ident_with_expr(apred, "self", &arr_idx);
-        let s2 = subst_expr_ident_with_expr(&s1, "value", &arr_idx);
+        let s1 = taut_syntax::subst_ident_with_expr(apred, "self", &arr_idx);
+        let s2 = taut_syntax::subst_ident_with_expr(&s1, "value", &arr_idx);
         parts.push(render_lean_expr_with_ctx(&s2, true, render_ctx));
     }
     conjoin_lean_props(&parts)
@@ -1922,33 +1852,7 @@ fn expr_uses_old_recursive(expr: &Expr) -> bool {
 
 
 
-pub(super) fn subst_ident_in_expr(expr: &Expr, from: &str, to: &str) -> Expr {
-    let mut out = expr.clone();
-    match &mut out.kind {
-        ExprKind::Ident(s) if s == from => {
-            *s = to.to_string();
-        }
-        ExprKind::Binary { left, right, .. } => {
-            *left = Box::new(subst_ident_in_expr(left, from, to));
-            *right = Box::new(subst_ident_in_expr(right, from, to));
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::Old(inner) => {
-            *inner = Box::new(subst_ident_in_expr(inner, from, to));
-        }
-        ExprKind::Call { callee, args } => {
-            *callee = Box::new(subst_ident_in_expr(callee, from, to));
-            for a in args {
-                a.value = subst_ident_in_expr(&a.value, from, to);
-            }
-        }
-        _ => {}
-    }
-    out
-}
+pub(super) use taut_syntax::subst_ident_in_expr;
 
 fn prefix_record_fields_in_expr(expr: &Expr, fields: &BTreeSet<String>) -> Expr {
     let mut out = expr.clone();
@@ -2030,107 +1934,41 @@ fn topo_sort_indices(n: usize, edges: &[Vec<usize>]) -> Vec<usize> {
     order
 }
 
-pub(super) fn expr_has_unsafe_or_raw_ptr(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Unsafe(_) => true,
-        ExprKind::Call { callee, args } => {
-            let is_raw = match &callee.kind {
-                ExprKind::Ident(s) => {
-                    s.starts_with("raw_")
+struct UnsafeOrRawPtrVisitor(bool);
+
+impl taut_syntax::AstVisitor for UnsafeOrRawPtrVisitor {
+    fn visit_expr(&mut self, expr: &Expr) {
+        if self.0 {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Unsafe(_) => {
+                self.0 = true;
+                return;
+            }
+            ExprKind::Call { callee, .. } => {
+                if let ExprKind::Ident(s) = &callee.kind
+                    && (s.starts_with("raw_")
                         || s.starts_with("ptr_")
                         || matches!(
                             s.as_str(),
                             "alloc_raw" | "free_raw" | "mem_copy" | "mem_zero" | "mem_set"
-                        )
+                        ))
+                {
+                    self.0 = true;
+                    return;
                 }
-                _ => false,
-            };
-            is_raw
-                || expr_has_unsafe_or_raw_ptr(callee)
-                || args.iter().any(|a| expr_has_unsafe_or_raw_ptr(&a.value))
+            }
+            _ => {}
         }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => expr_has_unsafe_or_raw_ptr(left) || expr_has_unsafe_or_raw_ptr(right),
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Old(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. } => expr_has_unsafe_or_raw_ptr(e),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_has_unsafe_or_raw_ptr(cond)
-                || block_has_unsafe_or_raw_ptr(then_block)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(expr_has_unsafe_or_raw_ptr)
-        }
-        ExprKind::MatchPred { scrutinee, .. } => expr_has_unsafe_or_raw_ptr(scrutinee),
-        ExprKind::Match { scrutinee, arms } => {
-            expr_has_unsafe_or_raw_ptr(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard
-                        .as_ref()
-                        .is_some_and(expr_has_unsafe_or_raw_ptr)
-                        || expr_has_unsafe_or_raw_ptr(&a.body)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_has_unsafe_or_raw_ptr(b),
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().any(expr_has_unsafe_or_raw_ptr),
-        ExprKind::ArrayRepeat { value, .. } => expr_has_unsafe_or_raw_ptr(value),
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().any(|(_, v)| expr_has_unsafe_or_raw_ptr(v))
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_has_unsafe_or_raw_ptr(base)
-                || fields.iter().any(|(_, v)| expr_has_unsafe_or_raw_ptr(v))
-        }
-        ExprKind::Lambda { body, .. } => expr_has_unsafe_or_raw_ptr(body),
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_has_unsafe_or_raw_ptr(lo)
-                || expr_has_unsafe_or_raw_ptr(hi)
-                || expr_has_unsafe_or_raw_ptr(body)
-        }
-        _ => false,
+        taut_syntax::walk_expr(self, expr);
     }
 }
 
 pub(super) fn block_has_unsafe_or_raw_ptr(blk: &Block) -> bool {
-    blk.stmts.iter().any(|st| match st {
-        Stmt::Let { value, .. }
-        | Stmt::Expr { expr: value, .. }
-        | Stmt::Assign { value, .. } => expr_has_unsafe_or_raw_ptr(value),
-        Stmt::LetTuple { value, .. } | Stmt::LetRecord { value, .. } => {
-            expr_has_unsafe_or_raw_ptr(value)
-        }
-        Stmt::Return { value: Some(v), .. } => expr_has_unsafe_or_raw_ptr(v),
-        Stmt::Assert { cond, .. } => expr_has_unsafe_or_raw_ptr(cond),
-        Stmt::While { cond, body, .. } => {
-            expr_has_unsafe_or_raw_ptr(cond) || block_has_unsafe_or_raw_ptr(body)
-        }
-        Stmt::For { iter, body, .. } => {
-            expr_has_unsafe_or_raw_ptr(iter) || block_has_unsafe_or_raw_ptr(body)
-        }
-        Stmt::Defer { body, .. }
-       
-        | Stmt::Ghost { body, .. } => block_has_unsafe_or_raw_ptr(body),
-        _ => false,
-    }) || blk
-        .tail
-        .as_deref()
-        .is_some_and(expr_has_unsafe_or_raw_ptr)
+    let mut v = UnsafeOrRawPtrVisitor(false);
+    v.visit_block(blk);
+    v.0
 }
 
 pub use bridge::{

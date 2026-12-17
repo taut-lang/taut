@@ -581,23 +581,8 @@ impl CheckerCtx {
         };
         let mut raw_invs = Vec::new();
         self.synthesize_push_length_invariants(&aug_body, synth_iv, &tmp_env, var_types, sp, &mut raw_invs);
-        fn subst_ident(e: &Expr, name: &str, repl: &Expr) -> Expr {
-            match &e.kind {
-                ExprKind::Ident(id) if id == name => repl.clone(),
-                ExprKind::Binary { op, left, right } => Expr {
-                    kind: ExprKind::Binary {
-                        op: *op,
-                        left: Box::new(subst_ident(left, name, repl)),
-                        right: Box::new(subst_ident(right, name, repl)),
-                    },
-                    span: e.span,
-                    id: Default::default(),
-                },
-                _ => e.clone(),
-            }
-        }
         for inv in raw_invs {
-            out.push(subst_ident(&inv, synth_iv, end_expr));
+            out.push(taut_syntax::subst_ident_with_expr(&inv, synth_iv, end_expr));
         }
         out
     }

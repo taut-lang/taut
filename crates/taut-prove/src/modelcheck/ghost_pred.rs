@@ -566,48 +566,12 @@ impl GhostPredEnv {
         }
     }
 
-    fn subst_type_expr(&self, ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
-        if subst.is_empty() {
-            return ty.clone();
-        }
-        match ty {
-            TypeExpr::Named {
-                name,
-                version,
-                args,
-                span,
-            } => {
-                if args.is_empty()
-                    && let Some(rep) = subst.get(name)
-                {
-                    return rep.clone();
-                }
-                TypeExpr::Named {
-                    name: name.clone(),
-                    version: version.clone(),
-                    args: args.iter().map(|a| self.subst_type_expr(a, subst)).collect(),
-                    span: *span,
-                }
-            }
-            TypeExpr::Tuple(elems, span) => TypeExpr::Tuple(
-                elems.iter().map(|e| self.subst_type_expr(e, subst)).collect(),
-                *span,
-            ),
-            TypeExpr::Array { elem, len, span } => TypeExpr::Array {
-                elem: Box::new(self.subst_type_expr(elem, subst)),
-                len: *len,
-                span: *span,
-            },
-            other => other.clone(),
-        }
-    }
-
     fn resolve_type(
         &self,
         ty: &TypeExpr,
         subst: &BTreeMap<String, TypeExpr>,
     ) -> Result<TypeExpr, String> {
-        let mut cur = self.subst_type_expr(ty, subst);
+        let mut cur = taut_syntax::subst_type_expr(ty, subst);
         for _ in 0..16 {
             if let TypeExpr::Named { name, args, .. } = &cur
                 && let Some((tps, base)) = self.aliases.get(name)
@@ -615,7 +579,7 @@ impl GhostPredEnv {
                 if tps.len() == args.len() {
                     let alias_subst: BTreeMap<String, TypeExpr> =
                         tps.iter().cloned().zip(args.iter().cloned()).collect();
-                    cur = self.subst_type_expr(base, &alias_subst);
+                    cur = taut_syntax::subst_type_expr(base, &alias_subst);
                     continue;
                 }
             }

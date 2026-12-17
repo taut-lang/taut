@@ -275,6 +275,15 @@ pub fn verify_runtime_trace(events: &[TraceEvent]) -> TraceRefinementReport {
 /// pure-Taut `std/lock/lock.taut`'s `@lock.lattice` / `@lock.acquires` direct + transitive
 /// deadlock checks) AND executable `impl StateMachine` + `@verify.model_check(...)` specs!
 pub fn check_program_protocols(program: &Program) -> ModelCheckSuiteReport {
+    check_program_protocols_with_comptime_props(program, &BTreeMap::new())
+}
+
+/// Like [`check_program_protocols`], seeding executable MIR model checking with authoritative
+/// `VerifiedHir.comptime_type_props` resolved by `taut-verify` (including local `x.type.*`).
+pub fn check_program_protocols_with_comptime_props(
+    program: &Program,
+    comptime_type_props: &BTreeMap<NodeId, ComptimeTypePropVal>,
+) -> ModelCheckSuiteReport {
     let mut cases = Vec::new();
 
     // 1. Ingest structured `ModelCheckCaseResult` cases emitted by pure-Taut `@comptime.check`
@@ -288,7 +297,7 @@ pub fn check_program_protocols(program: &Program) -> ModelCheckSuiteReport {
     // 2. Shared-MIR Executable `StateMachine` Model Checking (`@verify.model_check(...)`)!
     //    Explores the EXACT production `pure fn step(self, event) Result[Self, Rejection]`
     //    via `taut-mir` CFG evaluation, producing Taut-replayable event counterexamples.
-    cases.extend(check_executable_state_machines(program));
+    cases.extend(check_executable_state_machines(program, comptime_type_props));
 
     let ok = cases.iter().all(|c| c.passed);
     ModelCheckSuiteReport { ok, cases }

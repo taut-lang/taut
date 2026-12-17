@@ -167,6 +167,12 @@ fn emit_llvm_ir_units_inner(
         comptime_type_props: effective_mir
             .map(|m| m.hir.comptime_type_props.clone())
             .unwrap_or_default(),
+        type_pool: effective_mir
+            .map(|m| m.hir.type_pool.clone())
+            .unwrap_or_default(),
+        expr_type_ids: effective_mir
+            .map(|m| m.hir.expr_type_ids.clone())
+            .unwrap_or_default(),
         unchecked_overflow: !checked_overflow,
         stack_promotable_vars: stack_promotable_vars.clone(),
         arena_verified_fns: BTreeSet::new(),

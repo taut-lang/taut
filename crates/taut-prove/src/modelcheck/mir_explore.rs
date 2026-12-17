@@ -750,7 +750,10 @@ fn resolve_mc_ty_display(ty: &TypeExpr, aliases: &BTreeMap<String, TypeExpr>, se
     ty.display_name()
 }
 
-pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelCheckCaseResult> {
+pub(super) fn check_executable_state_machines(
+    program: &Program,
+    provided_comptime_props: &BTreeMap<NodeId, ComptimeTypePropVal>,
+) -> Vec<ModelCheckCaseResult> {
     let mut plain_aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
     for item in &program.items {
         if let Item::TypeAlias(ta) = item
@@ -917,9 +920,12 @@ pub(super) fn check_executable_state_machines(program: &Program) -> Vec<ModelChe
     }
     let (mut synth_prog, record_where_fns) =
         synthesize_record_where_helpers(program, &target_records, &auto_events);
-    taut_syntax::assign_node_ids(&mut synth_prog);
+    taut_syntax::assign_missing_node_ids(&mut synth_prog);
     let mut mir_hints = taut_mir::MirProofHints::default();
-    mir_hints.comptime_type_props = crate::type_domain::collect_comptime_type_props(&synth_prog);
+    mir_hints.comptime_type_props = provided_comptime_props.clone();
+    for (nid, val) in crate::type_domain::collect_comptime_type_props(&synth_prog) {
+        mir_hints.comptime_type_props.entry(nid).or_insert(val);
+    }
     let mir = taut_mir::lower_program_to_mir_with_hints(&synth_prog, &mir_hints);
     let ghost_env = super::ghost_pred::GhostPredEnv::from_program(program);
 

@@ -207,6 +207,14 @@ pub(crate) struct SmtConfigState {
     pub(crate) record_kernel_witnesses: bool,
     pub(crate) is_worker: bool,
     pub(crate) collect_pkg_meta: bool,
+    /// Opt-in `--audit-specs` hook: check branch/arm reachability (`W0463`) inside `CheckerCtx`.
+    /// Default `false` so normal `taut check` pays zero overhead.
+    pub(crate) audit_branch_reachability: bool,
+    /// When `true`, `check_fn` exits right after checking `alpha_body` (skipping `ensures`,
+    /// Lean 4 bridge, linear/GPU checks, and Spacer retries) for fast `--audit-specs` passes.
+    pub(crate) branch_audit_only: bool,
+    /// AST `NodeId`s produced by parser desugaring (e.g. `?.`/`??`), skipped by `W0463`.
+    pub(crate) audit_desugared_nodes: Arc<BTreeSet<NodeId>>,
 }
 
 impl SmtConfigState {
@@ -228,6 +236,9 @@ impl SmtConfigState {
             record_kernel_witnesses: self.record_kernel_witnesses,
             is_worker: true,
             collect_pkg_meta: false,
+            audit_branch_reachability: self.audit_branch_reachability,
+            branch_audit_only: self.branch_audit_only,
+            audit_desugared_nodes: Arc::clone(&self.audit_desugared_nodes),
         }
     }
 
@@ -307,8 +318,16 @@ pub(crate) struct FnCheckState {
     /// Sound post-check L0 integer intervals for checked compound expressions (`if`/`match`/`block`),
     /// keyed strictly by valid `NodeId` (`NodeId::DUMMY` is never stored or queried; wrapping contexts clear).
     pub(crate) expr_abs_ints: HashMap<NodeId, AbsInt>,
+    /// Per-function memoized concrete `TypeExpr`s for compound expressions checked in the active
+    /// function (avoids O(depth^2) re-inference while staying strictly isolated across functions
+    /// and trait default methods that share `NodeId`s).
+    pub(crate) cur_expr_types: HashMap<NodeId, TypeExpr>,
     /// True when the enclosing `impl` block carries `@allow(redundant_check)` (`W0451`).
     pub(crate) cur_allow_redundant_check: bool,
+    /// True when the enclosing `impl` or `fn` carries `@allow(unreachable_branch)` (`W0463`).
+    pub(crate) cur_allow_unreachable_branch: bool,
+    /// True while actively recording `W0463` unreachable-branch findings in the current branch.
+    pub(crate) cur_branch_audit_active: bool,
     /// Immutable `let r = p.raw()` bindings -> originating `@distinct` type (`W0451` tracking).
     pub(crate) cur_distinct_raw_origins: BTreeMap<String, TypeExpr>,
     /// Unproved narrowing/sign-changing `as` integer casts encountered in the current function
@@ -379,6 +398,9 @@ impl FnCheckState {
         self.cur_closure_mutated_vars = BTreeSet::new();
         self.cur_inferred_ensures = Vec::new();
         self.expr_abs_ints.clear();
+        self.cur_expr_types.clear();
+        self.cur_allow_unreachable_branch = false;
+        self.cur_branch_audit_active = false;
         self.cur_distinct_raw_origins.clear();
         self.cur_pending_dot_variants.clear();
         self.cur_reported_dot_variants.clear();
@@ -425,6 +447,7 @@ pub(crate) struct ProofAccumState {
     pub(crate) proofs: Vec<ProofRecord>,
     pub(crate) diagnostics: Vec<Diagnostic>,
     pub(crate) warnings: Vec<Diagnostic>,
+    pub(crate) audit_branch_findings: Vec<crate::spec_audit::SpecAuditFinding>,
     pub(crate) skipped_pkg_ids: BTreeSet<u32>,
     /// Verified `public_interface_digest` for every real `std/` package skipped via `.tautmeta` /
     /// `std_meta.bin`, allowing `compute_fn_env_index_with_opts` to bypass re-formatting hundreds

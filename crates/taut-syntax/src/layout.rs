@@ -1375,52 +1375,6 @@ impl Default for LayoutEngine {
     }
 }
 
-fn subst_layout_type(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
-    match ty {
-        TypeExpr::Named {
-            name,
-            version,
-            args,
-            span,
-        } => {
-            if args.is_empty()
-                && let Some(rep) = subst.get(name)
-            {
-                return rep.clone();
-            }
-            TypeExpr::Named {
-                name: name.clone(),
-                version: version.clone(),
-                args: args.iter().map(|a| subst_layout_type(a, subst)).collect(),
-                span: *span,
-            }
-        }
-        TypeExpr::Tuple(items, span) => TypeExpr::Tuple(
-            items.iter().map(|a| subst_layout_type(a, subst)).collect(),
-            *span,
-        ),
-        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
-            elem: Box::new(subst_layout_type(elem, subst)),
-            len: *len,
-            span: *span,
-        },
-        TypeExpr::Fn {
-            params,
-            ret,
-            effects,
-            contract,
-            span,
-        } => TypeExpr::Fn {
-            params: params.iter().map(|a| subst_layout_type(a, subst)).collect(),
-            ret: ret.as_ref().map(|r| Box::new(subst_layout_type(r, subst))),
-            effects: effects.clone(),
-            contract: contract.clone(),
-            span: *span,
-        },
-        TypeExpr::Dyn { .. } => ty.clone(),
-    }
-}
-
 impl LayoutEngine {
     pub fn from_program(program: &Program) -> Self {
         if program.target_cfg.pointer_width != 0 {
@@ -1490,7 +1444,7 @@ impl LayoutEngine {
                         for (tp, arg) in tps.iter().zip(args.iter()) {
                             subst.insert(tp.clone(), arg.clone());
                         }
-                        cur = subst_layout_type(base, &subst);
+                        cur = crate::ast_visit::subst_type_expr(base, &subst);
                         continue;
                     }
                 }

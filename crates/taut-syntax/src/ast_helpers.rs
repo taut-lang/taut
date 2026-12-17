@@ -5,6 +5,9 @@
 //! downstream crates (`taut-cli`, `taut-pkg`, etc.) avoid duplicating `ExprKind::` matches.
 
 use crate::ast::*;
+use crate::ast_visit::{
+    AstVisitor, collect_pattern_bound_vars, walk_expr, walk_stmt,
+};
 use crate::span::Span;
 use std::collections::BTreeMap;
 
@@ -172,120 +175,69 @@ pub fn infer_expr_display_type(
     }
 }
 
+struct CallSitesVisitor<'a>(&'a mut Vec<(String, Span)>);
+
+impl AstVisitor for CallSitesVisitor<'_> {
+    fn visit_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, body, .. } => {
+                self.visit_expr(iter);
+                self.visit_block(body);
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                match &callee.kind {
+                    ExprKind::Ident(name) => self.0.push((name.clone(), callee.span)),
+                    ExprKind::Field { target, field } => {
+                        self.0.push((field.clone(), callee.span));
+                        self.visit_expr(target);
+                    }
+                    ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                        ExprKind::Ident(name) => self.0.push((name.clone(), inner.span)),
+                        ExprKind::Field { target, field } => {
+                            self.0.push((field.clone(), inner.span));
+                            self.visit_expr(target);
+                        }
+                        _ => self.visit_expr(inner),
+                    },
+                    _ => self.visit_expr(callee),
+                }
+                for a in args {
+                    self.visit_expr(&a.value);
+                }
+            }
+            ExprKind::Quantifier { .. }
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
 /// Collects every direct/method/generic call site `(callee_name, span)` inside an expression.
 pub fn collect_call_sites_expr(expr: &Expr, out: &mut Vec<(String, Span)>) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            match &callee.kind {
-                ExprKind::Ident(name) => out.push((name.clone(), callee.span)),
-                ExprKind::Field { target, field } => {
-                    out.push((field.clone(), callee.span));
-                    collect_call_sites_expr(target, out);
-                }
-                ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
-                    ExprKind::Ident(name) => out.push((name.clone(), inner.span)),
-                    ExprKind::Field { target, field } => {
-                        out.push((field.clone(), inner.span));
-                        collect_call_sites_expr(target, out);
-                    }
-                    _ => collect_call_sites_expr(inner, out),
-                },
-                _ => collect_call_sites_expr(callee, out),
-            }
-            for a in args {
-                collect_call_sites_expr(&a.value, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_call_sites_expr(left, out);
-            collect_call_sites_expr(right, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::MatchPred { scrutinee: e, .. } => collect_call_sites_expr(e, out),
-        ExprKind::Index { target, index } => {
-            collect_call_sites_expr(target, out);
-            collect_call_sites_expr(index, out);
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                collect_call_sites_expr(e, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_call_sites_expr(v, out);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_call_sites_expr(cond, out);
-            collect_call_sites_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_call_sites_expr(eb, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => collect_call_sites_block(b, out),
-        ExprKind::Match { scrutinee, arms } => {
-            collect_call_sites_expr(scrutinee, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_call_sites_expr(g, out);
-                }
-                collect_call_sites_expr(&arm.body, out);
-            }
-        }
-        ExprKind::Lambda { body, .. } => collect_call_sites_expr(body, out),
-        _ => {}
-    }
+    CallSitesVisitor(out).visit_expr(expr);
 }
 
 /// Collects every call site `(callee_name, span)` inside a block.
 pub fn collect_call_sites_block(blk: &Block, out: &mut Vec<(String, Span)>) {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                collect_call_sites_expr(value, out);
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_call_sites_expr(target, out);
-                collect_call_sites_expr(value, out);
-            }
-            Stmt::Expr { expr, .. }
-            | Stmt::Assert { cond: expr, .. }
-            | Stmt::Return { value: Some(expr), .. } => {
-                collect_call_sites_expr(expr, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_call_sites_expr(cond, out);
-                collect_call_sites_block(body, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_call_sites_expr(iter, out);
-                collect_call_sites_block(body, out);
-            }
-            Stmt::Defer { body, .. }
-           
-            | Stmt::Phase { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                collect_call_sites_block(body, out);
-            }
-            _ => {}
-        }
-    }
-    if let Some(t) = &blk.tail {
-        collect_call_sites_expr(t, out);
-    }
+    CallSitesVisitor(out).visit_block(blk);
 }
 
 /// Pushes `Stmt::Return` down through trailing `Block` / `If` / `Match` arms so every
@@ -404,18 +356,9 @@ pub fn rewrite_block_tail_return_for_musttail(body: &Block) -> Block {
 
 /// Returns true iff `pat` introduces a binding named `name`.
 pub fn pattern_binds_name(pat: &Pattern, name: &str) -> bool {
-    match pat {
-        Pattern::Ident(s, _) => s == name,
-        Pattern::Variant { binding: Some(b), .. } => b == name,
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            patterns.iter().any(|p| pattern_binds_name(p, name))
-        }
-        Pattern::Record { fields, .. } => {
-            fields.iter().any(|(_, p)| pattern_binds_name(p, name))
-        }
-        Pattern::Bind { name: bn, pat, .. } => bn == name || pattern_binds_name(pat, name),
-        _ => false,
-    }
+    let mut vars = Vec::new();
+    collect_pattern_bound_vars(pat, &mut vars);
+    vars.iter().any(|b| b == name)
 }
 
 /// Visits direct child expressions/blocks of standard compound expression forms.
@@ -586,86 +529,67 @@ pub fn count_ident_occurrences_block(blk: &Block, name: &str) -> usize {
     n
 }
 
+struct IdentMentionVisitor<'a> {
+    name: &'a str,
+    found: bool,
+}
+
+impl AstVisitor for IdentMentionVisitor<'_> {
+    fn visit_stmt(&mut self, stmt: &Stmt) {
+        if self.found {
+            return;
+        }
+        match stmt {
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, body, .. } => {
+                self.visit_expr(iter);
+                self.visit_block(body);
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::Phase { target, body, .. } => {
+                if target == self.name {
+                    self.found = true;
+                } else {
+                    self.visit_block(body);
+                }
+            }
+            Stmt::Ghost { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        if self.found {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Ident(s) if s == self.name => self.found = true,
+            ExprKind::Quantifier { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
 /// Returns true iff `expr` mentions identifier `name`.
 pub fn expr_mentions_ident(name: &str, expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Ident(s) => s == name,
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            expr_mentions_ident(name, left) || expr_mentions_ident(name, right)
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::Old(e)
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::MatchPred { scrutinee: e, .. } => expr_mentions_ident(name, e),
-        ExprKind::Call { callee, args } => {
-            expr_mentions_ident(name, callee)
-                || args.iter().any(|a| expr_mentions_ident(name, &a.value))
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().any(|(_, v)| expr_mentions_ident(name, v))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
-            es.iter().any(|e| expr_mentions_ident(name, e))
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_mentions_ident(name, cond)
-                || block_mentions_ident(name, then_block)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_mentions_ident(name, e))
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            block_mentions_ident(name, b)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_mentions_ident(name, scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(|g| expr_mentions_ident(name, g))
-                        || expr_mentions_ident(name, &a.body)
-                })
-        }
-        ExprKind::Lambda { body, .. } => expr_mentions_ident(name, body),
-        _ => false,
-    }
+    let mut v = IdentMentionVisitor { name, found: false };
+    v.visit_expr(expr);
+    v.found
 }
 
 /// Returns true iff `blk` mentions identifier `name`.
 pub fn block_mentions_ident(name: &str, blk: &Block) -> bool {
-    blk.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. } => expr_mentions_ident(name, value),
-        Stmt::Assign { target, value, .. } => {
-            expr_mentions_ident(name, target) || expr_mentions_ident(name, value)
-        }
-        Stmt::Return { value: Some(v), .. }
-        | Stmt::Expr { expr: v, .. }
-        | Stmt::Assert { cond: v, .. } => expr_mentions_ident(name, v),
-        Stmt::While { cond, body, .. } => {
-            expr_mentions_ident(name, cond) || block_mentions_ident(name, body)
-        }
-        Stmt::For { iter, body, .. } => {
-            expr_mentions_ident(name, iter) || block_mentions_ident(name, body)
-        }
-        Stmt::Phase { target, body, .. } => {
-            target == name || block_mentions_ident(name, body)
-        }
-        Stmt::Defer { body, .. } => block_mentions_ident(name, body),
-        _ => false,
-    }) || blk.tail.as_deref().is_some_and(|t| expr_mentions_ident(name, t))
+    let mut v = IdentMentionVisitor { name, found: false };
+    v.visit_block(blk);
+    v.found
 }
 
 /// Returns true iff `e` contains no `return` or `break` control transfer (fail-closed on exotic forms).
@@ -2074,6 +1998,61 @@ pub fn collect_type_expr_names(ty: &TypeExpr, out: &mut std::collections::BTreeS
     }
 }
 
+struct SymbolRefsVisitor<'a> {
+    idents: &'a mut std::collections::BTreeSet<String>,
+    fields: &'a mut std::collections::BTreeSet<String>,
+    ty_names: &'a mut std::collections::BTreeSet<String>,
+}
+
+impl AstVisitor for SymbolRefsVisitor<'_> {
+    fn visit_type_expr(&mut self, ty: &TypeExpr) {
+        collect_type_expr_names(ty, self.ty_names);
+    }
+
+    fn visit_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::LetRecord { fields, .. } => {
+                for (fname, _, _) in fields {
+                    self.fields.insert(fname.clone());
+                }
+                walk_stmt(self, stmt);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, step, body, .. } => {
+                self.visit_expr(iter);
+                if let Some(s) = step {
+                    self.visit_expr(s);
+                }
+                self.visit_block(body);
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::Ghost { .. } => {}
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Ident(s) => {
+                self.idents.insert(s.clone());
+            }
+            ExprKind::Field { field, .. } => {
+                self.fields.insert(field.clone());
+                walk_expr(self, expr);
+            }
+            ExprKind::RecordLit { name, .. } | ExprKind::RecordUpdate { name, .. } => {
+                self.ty_names.insert(name.clone());
+                walk_expr(self, expr);
+            }
+            ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
 /// Collects all identifier, field/method name, and type/interface references inside `blk`.
 pub fn collect_block_symbol_refs(
     blk: &Block,
@@ -2081,57 +2060,7 @@ pub fn collect_block_symbol_refs(
     fields: &mut std::collections::BTreeSet<String>,
     ty_names: &mut std::collections::BTreeSet<String>,
 ) {
-    for stmt in &blk.stmts {
-        match stmt {
-            Stmt::Let { ty, value, .. } | Stmt::LetTuple { ty, value, .. } => {
-                if let Some(t) = ty {
-                    collect_type_expr_names(t, ty_names);
-                }
-                collect_expr_symbol_refs(value, idents, fields, ty_names);
-            }
-            Stmt::LetRecord { ty, fields: rfields, value, .. } => {
-                collect_type_expr_names(ty, ty_names);
-                for (fname, _, _) in rfields {
-                    fields.insert(fname.clone());
-                }
-                collect_expr_symbol_refs(value, idents, fields, ty_names);
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_expr_symbol_refs(target, idents, fields, ty_names);
-                collect_expr_symbol_refs(value, idents, fields, ty_names);
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                collect_expr_symbol_refs(v, idents, fields, ty_names);
-            }
-            Stmt::Break { value: Some(v), .. } => {
-                collect_expr_symbol_refs(v, idents, fields, ty_names);
-            }
-            Stmt::Assert { cond: e, .. } | Stmt::Expr { expr: e, .. } => {
-                collect_expr_symbol_refs(e, idents, fields, ty_names);
-            }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                collect_block_symbol_refs(body, idents, fields, ty_names);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_expr_symbol_refs(cond, idents, fields, ty_names);
-                collect_block_symbol_refs(body, idents, fields, ty_names);
-            }
-            Stmt::For { iter, step, body, .. } => {
-                collect_expr_symbol_refs(iter, idents, fields, ty_names);
-                if let Some(s) = step {
-                    collect_expr_symbol_refs(s, idents, fields, ty_names);
-                }
-                collect_block_symbol_refs(body, idents, fields, ty_names);
-            }
-            Stmt::Return { value: None, .. }
-            | Stmt::Break { value: None, .. }
-            | Stmt::Continue { .. }
-            | Stmt::Ghost { .. } => {}
-        }
-    }
-    if let Some(tail) = &blk.tail {
-        collect_expr_symbol_refs(tail, idents, fields, ty_names);
-    }
+    SymbolRefsVisitor { idents, fields, ty_names }.visit_block(blk);
 }
 
 /// Exhaustively collects all identifier, field/method name, and type/interface references in `expr`.
@@ -2141,86 +2070,5 @@ pub fn collect_expr_symbol_refs(
     fields: &mut std::collections::BTreeSet<String>,
     ty_names: &mut std::collections::BTreeSet<String>,
 ) {
-    match &expr.kind {
-        ExprKind::Ident(s) => { idents.insert(s.clone()); }
-        ExprKind::Call { callee, args } => {
-            collect_expr_symbol_refs(callee, idents, fields, ty_names);
-            args.iter().for_each(|a| collect_expr_symbol_refs(&a.value, idents, fields, ty_names));
-        }
-        ExprKind::Field { target, field } => {
-            collect_expr_symbol_refs(target, idents, fields, ty_names);
-            fields.insert(field.clone());
-        }
-        ExprKind::Lambda { params, ret_ty, body } => {
-            for p in params {
-                if let Some(t) = &p.ty { collect_type_expr_names(t, ty_names); }
-            }
-            if let Some(r) = ret_ty { collect_type_expr_names(r, ty_names); }
-            collect_expr_symbol_refs(body, idents, fields, ty_names);
-        }
-        ExprKind::RecordLit { name, fields: rfields, .. } => {
-            ty_names.insert(name.clone());
-            rfields.iter().for_each(|(_, v)| collect_expr_symbol_refs(v, idents, fields, ty_names));
-        }
-        ExprKind::RecordUpdate { name, base, fields: rfields, .. } => {
-            ty_names.insert(name.clone());
-            collect_expr_symbol_refs(base, idents, fields, ty_names);
-            rfields.iter().for_each(|(_, v)| collect_expr_symbol_refs(v, idents, fields, ty_names));
-        }
-        ExprKind::Cast { expr: e, ty, .. } | ExprKind::TryCast { expr: e, ty, .. } => {
-            collect_type_expr_names(ty, ty_names);
-            collect_expr_symbol_refs(e, idents, fields, ty_names);
-        }
-        ExprKind::MatchPred { scrutinee, .. } => {
-            collect_expr_symbol_refs(scrutinee, idents, fields, ty_names);
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_expr_symbol_refs(scrutinee, idents, fields, ty_names);
-            for arm in arms {
-                if let Some(g) = &arm.guard { collect_expr_symbol_refs(g, idents, fields, ty_names); }
-                collect_expr_symbol_refs(&arm.body, idents, fields, ty_names);
-            }
-        }
-        ExprKind::ComptimeFor { iter, body, .. } => {
-            collect_expr_symbol_refs(iter, idents, fields, ty_names);
-            collect_block_symbol_refs(body, idents, fields, ty_names);
-        }
-        ExprKind::QuoteExpr(b)
-        | ExprKind::Block(b)
-        | ExprKind::Unsafe(b)
-        | ExprKind::Wrapping(b)
-        | ExprKind::Comptime(b) => collect_block_symbol_refs(b, idents, fields, ty_names),
-        ExprKind::Quantifier { var_ty, triggers, lo, hi, body, .. } => {
-            if let Some(t) = var_ty { collect_type_expr_names(t, ty_names); }
-            triggers.iter().for_each(|tr| collect_expr_symbol_refs(tr, idents, fields, ty_names));
-            collect_expr_symbol_refs(lo, idents, fields, ty_names);
-            collect_expr_symbol_refs(hi, idents, fields, ty_names);
-            collect_expr_symbol_refs(body, idents, fields, ty_names);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::Await(e)
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::Old(e) => collect_expr_symbol_refs(e, idents, fields, ty_names),
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            collect_expr_symbol_refs(left, idents, fields, ty_names);
-            collect_expr_symbol_refs(right, idents, fields, ty_names);
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
-            es.iter().for_each(|e| collect_expr_symbol_refs(e, idents, fields, ty_names));
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            collect_expr_symbol_refs(cond, idents, fields, ty_names);
-            collect_block_symbol_refs(then_block, idents, fields, ty_names);
-            if let Some(eb) = else_branch { collect_expr_symbol_refs(eb, idents, fields, ty_names); }
-        }
-        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_)
-        | ExprKind::CStr(_) | ExprKind::ByteStr(_) | ExprKind::UnitValue { .. }
-        | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
-    }
+    SymbolRefsVisitor { idents, fields, ty_names }.visit_expr(expr);
 }

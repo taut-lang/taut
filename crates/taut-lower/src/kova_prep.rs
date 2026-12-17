@@ -876,42 +876,6 @@ struct KovaAstPrep {
     user_non_std_ffi_fns: BTreeSet<String>,
 }
 
-fn subst_ident_in_expr(expr: &Expr, from: &str, to: &str) -> Expr {
-    let mut out = expr.clone();
-    match &mut out.kind {
-        ExprKind::Ident(s) => {
-            if s == from {
-                *s = to.to_string();
-            }
-        }
-        ExprKind::Unary { expr: inner, .. } => {
-            *inner = Box::new(subst_ident_in_expr(inner, from, to));
-        }
-        ExprKind::Binary { left, right, .. } => {
-            *left = Box::new(subst_ident_in_expr(left, from, to));
-            *right = Box::new(subst_ident_in_expr(right, from, to));
-        }
-        ExprKind::Call { callee, args } => {
-            *callee = Box::new(subst_ident_in_expr(callee, from, to));
-            for a in args {
-                a.value = subst_ident_in_expr(&a.value, from, to);
-            }
-        }
-        ExprKind::Field { target, .. } => {
-            *target = Box::new(subst_ident_in_expr(target, from, to));
-        }
-        ExprKind::Index { target, index } => {
-            *target = Box::new(subst_ident_in_expr(target, from, to));
-            *index = Box::new(subst_ident_in_expr(index, from, to));
-        }
-        ExprKind::Cast { expr: inner, .. } | ExprKind::TryCast { expr: inner, .. } => {
-            *inner = Box::new(subst_ident_in_expr(inner, from, to));
-        }
-        _ => {}
-    }
-    out
-}
-
 impl KovaAstPrep {
     fn new(
         vtable_ids: BTreeMap<String, i64>,

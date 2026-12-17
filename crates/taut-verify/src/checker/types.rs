@@ -446,6 +446,12 @@ impl CheckerCtx {
         expected: Option<&TypeExpr>,
         var_types: &BTreeMap<String, TypeExpr>,
     ) -> TypeExpr {
+        if expected.is_none()
+            && expr.id.is_valid()
+            && let Some(cached) = self.fn_state.cur_expr_types.get(&expr.id)
+        {
+            return cached.clone();
+        }
         match &expr.kind {
             ExprKind::Int(_) | ExprKind::UnitValue { .. } => {
                 if let Some(exp) = expected {

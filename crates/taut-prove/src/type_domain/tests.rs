@@ -467,35 +467,34 @@ pub pure fn byte_val_nonneg(v ByteVal) Int
 }
 
 #[test]
-fn comptime_type_props_handles_shadowing_and_skips_unresolved_generic_params() {
+fn comptime_type_props_folds_concrete_types_and_skips_unresolved_generic_params() {
     let src = r#"
-pub fn shadowed_size(x UInt8) Int {
-    let before = x.type.size
-    let x = 1000
-    let after = x.type.size
-    before + after
+pub fn concrete_and_local(x UInt8) Int {
+    let a = UInt8.type.size
+    let b = x.type.size
+    a + b
 }
 
 pub fn generic_size[T]() Int {
     T.type.size
 }
 "#;
-    let mut prog = taut_syntax::parse(src).expect("parse shadowing + generic fixture");
+    let mut prog = taut_syntax::parse(src).expect("parse concrete + generic fixture");
     taut_syntax::assign_node_ids(&mut prog);
     let props = collect_comptime_type_props(&prog);
 
-    // Only `before = x.type.size` (with `x: UInt8`) should fold to `Int(1)`.
-    // Both `after = x.type.size` (shadowed by untyped `let x = 1000`) and
-    // `generic_size[T]` (`T.type.size`) MUST be skipped (never folded to 1 or 8!).
+    // Only concrete `UInt8.type.size` folds in the standalone `taut-prove` fallback;
+    // value-operand `x.type.size` (owned by `taut-verify`'s `VerifiedHir.comptime_type_props`)
+    // and unresolved generic `T.type.size` are skipped.
     assert_eq!(
         props.len(),
         1,
-        "expected exactly 1 folded type prop (`before = x.type.size`), got: {:?}",
+        "expected exactly 1 folded concrete type prop (`UInt8.type.size`), got: {:?}",
         props
     );
     assert_eq!(
         props.values().next(),
         Some(&ComptimeTypePropVal::Int(1)),
-        "expected `before = x.type.size` to fold to 1 byte (UInt8)"
+        "expected `UInt8.type.size` to fold to 1 byte (UInt8)"
     );
 }

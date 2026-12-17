@@ -35,68 +35,7 @@ pub(crate) fn type_head_name(ty: &TypeExpr) -> String {
 }
 
 pub(crate) fn subst_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
-    match ty {
-        TypeExpr::Named {
-            name,
-            version,
-            args,
-            span,
-        } => {
-            if args.is_empty() {
-                if let Some(rep) = subst.get(name) {
-                    return rep.clone();
-                }
-                if let Some((head, assoc)) = name.split_once('.') {
-                    if let Some(TypeExpr::Named {
-                        name: hname,
-                        args: hargs,
-                        ..
-                    }) = subst.get(head)
-                    {
-                        if hargs.is_empty() {
-                            return TypeExpr::Named {
-                                name: format!("{hname}.{assoc}"),
-                                version: None,
-                                args: Vec::new(),
-                                span: *span,
-                            };
-                        }
-                    }
-                }
-            }
-            TypeExpr::Named {
-                name: name.clone(),
-                version: version.clone(),
-                args: args.iter().map(|a| subst_type_expr(a, subst)).collect(),
-                span: *span,
-            }
-        }
-        TypeExpr::Dyn {
-            interface,
-            args,
-            span,
-        } => TypeExpr::Dyn {
-            interface: interface.clone(),
-            args: args.iter().map(|a| subst_type_expr(a, subst)).collect(),
-            span: *span,
-        },
-        TypeExpr::Tuple(es, span) => TypeExpr::Tuple(
-            es.iter().map(|e| subst_type_expr(e, subst)).collect(),
-            *span,
-        ),
-        TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn {
-            params: params.iter().map(|p| subst_type_expr(p, subst)).collect(),
-            ret: ret.as_ref().map(|r| Box::new(subst_type_expr(r, subst))),
-            effects: effects.clone(),
-            contract: contract.clone(),
-            span: *span,
-        },
-        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
-            elem: Box::new(subst_type_expr(elem, subst)),
-            len: *len,
-            span: *span,
-        },
-    }
+    taut_syntax::subst_type_expr(ty, subst)
 }
 
 pub(super) fn subst_expr_self(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -> Expr {

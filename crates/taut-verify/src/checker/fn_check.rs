@@ -49,6 +49,7 @@ impl CheckerCtx {
         let prev_adt_subterms = std::mem::take(&mut self.fn_state.cur_adt_subterms);
         let prev_fn_decreases = std::mem::take(&mut self.fn_state.cur_fn_decreases);
         let prev_expr_abs_ints = std::mem::take(&mut self.fn_state.expr_abs_ints);
+        let prev_expr_types = std::mem::take(&mut self.fn_state.cur_expr_types);
         let prev_pending_dots = std::mem::take(&mut self.fn_state.cur_pending_dot_variants);
         let prev_reported_dots = std::mem::take(&mut self.fn_state.cur_reported_dot_variants);
         let prev_spacer_snapshots = std::mem::take(&mut self.fn_state.spacer_loop_snapshots);
@@ -876,7 +877,7 @@ impl CheckerCtx {
                 inferred_ret_interval: None,
             },
         );
-        if !effective_ghost {
+        if !effective_ghost && !self.smt.branch_audit_only {
             let prev_io_caps = self.fn_state.cur_io_caps.clone();
             self.fn_state.cur_io_caps = f.declared_io_caps();
             self.check_block_effects(&f.body, f.is_async, f.is_pure, no_heap, &f.name, false);
@@ -965,7 +966,10 @@ impl CheckerCtx {
         let pre_body_var_types = var_types.clone();
         let pre_body_mut_vars = mutable_vars.clone();
         let pre_body_adt_vars = self.fn_state.cur_adt_vars.clone();
-        if !vacuous_preconditions && crate::spec_audit::has_unique_result_attr(&f.attrs) {
+        if !self.smt.branch_audit_only
+            && !vacuous_preconditions
+            && crate::spec_audit::has_unique_result_attr(&f.attrs)
+        {
             crate::spec_audit::enforce_unique_result_in_check_fn(
                 self,
                 f,
@@ -976,15 +980,23 @@ impl CheckerCtx {
                 &pre_body_var_types,
             );
         }
-        let lean_action = self.try_verify_fn_via_lean4(f);
+        let lean_action = if self.smt.branch_audit_only {
+            lean_bridge::LeanVerifyAction::NotAnnotated
+        } else {
+            self.try_verify_fn_via_lean4(f)
+        };
         let handled_by_lean = matches!(lean_action, lean_bridge::LeanVerifyAction::Handled);
         let prev_handled_by_lean = self.fn_state.cur_fn_handled_by_lean;
         let prev_lean_fallback = self.fn_state.cur_fn_lean_fallback_active;
         let prev_early_ret_diags =
             std::mem::take(&mut self.fn_state.cur_fn_early_return_ensures_diags);
-        self.fn_state.cur_fn_handled_by_lean = handled_by_lean;
+        self.fn_state.cur_fn_handled_by_lean = handled_by_lean || self.smt.branch_audit_only;
         self.fn_state.cur_fn_lean_fallback_active =
             matches!(lean_action, lean_bridge::LeanVerifyAction::FallbackAfterL0L1 { .. });
+        let prev_branch_audit_active = self.fn_state.cur_branch_audit_active;
+        self.fn_state.cur_branch_audit_active = self.smt.audit_branch_reachability
+            && !self.fn_state.cur_allow_unreachable_branch
+            && !effective_ghost;
         let mut saw_return = false;
         let tail_expr = self.check_block(
             &alpha_body,
@@ -997,6 +1009,7 @@ impl CheckerCtx {
             &mut active_mutate,
             &mut saw_return,
         );
+        self.fn_state.cur_branch_audit_active = prev_branch_audit_active;
         let early_return_ensures_diags = std::mem::replace(
             &mut self.fn_state.cur_fn_early_return_ensures_diags,
             prev_early_ret_diags,
@@ -1018,6 +1031,7 @@ impl CheckerCtx {
         }
         self.fn_state.cur_unsealed_records = prev_unsealed;
 
+        if !self.smt.branch_audit_only {
         // Verify `@mem.no_cow` AFTER Step 4 so `self.hir.method_calls` (keyed by `NodeId`)
         // carries exact resolved `(receiver_ty, method_name)` for every call in `f`'s body,
         // preventing cross-type method-name collisions (e.g. `ReNfa.add(inout self)` vs
@@ -1163,6 +1177,7 @@ impl CheckerCtx {
                     &var_types,
                 );
                 let actual_ty = self.infer_expr_type_expected(ret_expr, Some(ret_ty), &var_types);
+                self.record_hir_expr_type(ret_expr, &actual_ty);
                 if !self.is_reported_dot_variant_expr(ret_expr)
                     && !self.types_compatible(ret_ty, &actual_ty)
                 {
@@ -1728,6 +1743,7 @@ impl CheckerCtx {
             }
         }
         self.flush_unresolved_dot_variants();
+        }
         let fn_spacer_snapshots = std::mem::take(&mut self.fn_state.spacer_loop_snapshots);
         self.fn_state.cur_type_params = prev_tp;
         self.fn_state.cur_type_param_bounds = prev_bounds;
@@ -1756,6 +1772,7 @@ impl CheckerCtx {
         self.fn_state.cur_adt_subterms = prev_adt_subterms;
         self.fn_state.cur_fn_decreases = prev_fn_decreases;
         self.fn_state.expr_abs_ints = prev_expr_abs_ints;
+        self.fn_state.cur_expr_types = prev_expr_types;
         self.fn_state.cur_pending_dot_variants = prev_pending_dots;
         self.fn_state.cur_reported_dot_variants = prev_reported_dots;
         self.fn_state.spacer_loop_snapshots = prev_spacer_snapshots;
@@ -1763,7 +1780,8 @@ impl CheckerCtx {
         // S2 Fallback: If verification failed ONLY on contract/safety obligations in a function
         // with pure-scalar `while` loops, query Z3 Spacer CHC as an UNTRUSTED invariant oracle
         // and re-verify the entire function (including Base Case + Inductive Step) in a fresh worker!
-        if !self.fn_state.in_spacer_retry
+        if !self.smt.branch_audit_only
+            && !self.fn_state.in_spacer_retry
             && !fn_spacer_snapshots.is_empty()
             && self.acc.diagnostics.len() > diag_start
             && self.acc.diagnostics[diag_start..]

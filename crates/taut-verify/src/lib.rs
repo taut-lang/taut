@@ -25,8 +25,6 @@ pub mod receipt;
 pub mod resolve;
 pub mod rss_profile;
 pub mod spec_audit;
-pub(crate) mod spec_audit_branches;
-pub(crate) mod spec_audit_patterns;
 pub(crate) mod spec_audit_smt;
 pub(crate) mod spec_audit_witness;
 pub mod std_meta_bundle;
@@ -799,5 +797,20 @@ pub fn bad_nested_cow(r ReNfa, flag Bool) {
             mir_m5.full,
             mir_m5.applicable()
         );
+    }
+
+    #[test]
+    fn verified_hir_expr_types_json_serde_roundtrip() {
+        let prog = taut_syntax::parse(
+            "pub fn f(x UInt8) Option[UInt8] { let a Option[UInt8] = None\n if x > 0u8 { Some(x) } else { a } }",
+        )
+        .unwrap();
+        let rep = check_program(&prog);
+        assert!(rep.ok, "unexpected diagnostics: {:?}", rep.diagnostics);
+        assert!(!rep.mir.hir.type_pool.is_empty());
+        assert!(!rep.mir.hir.expr_type_ids.is_empty());
+        let json = serde_json::to_string(&rep.mir.hir).unwrap();
+        let decoded: taut_syntax::VerifiedHir = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, rep.mir.hir);
     }
 }

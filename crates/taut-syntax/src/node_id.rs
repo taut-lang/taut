@@ -229,6 +229,7 @@ impl ProofSet {
 
 struct NodeIdAssigner {
     next: u32,
+    preserve_existing: bool,
     old_prov: BTreeMap<NodeId, NodeProvenance>,
     new_prov: BTreeMap<NodeId, NodeProvenance>,
     active_expansion_call_span: Option<Span>,
@@ -240,6 +241,7 @@ impl NodeIdAssigner {
     fn new(old_prov: BTreeMap<NodeId, NodeProvenance>) -> Self {
         Self {
             next: 1,
+            preserve_existing: false,
             old_prov,
             new_prov: BTreeMap::new(),
             active_expansion_call_span: None,
@@ -249,6 +251,12 @@ impl NodeIdAssigner {
     }
 
     fn alloc(&mut self, prev_id: NodeId, span: Span) -> NodeId {
+        if self.preserve_existing && prev_id.is_valid() {
+            if let Some(prev) = self.old_prov.get(&prev_id) {
+                self.new_prov.insert(prev_id, prev.clone());
+            }
+            return prev_id;
+        }
         let id = NodeId(self.next);
         self.next = self.next.checked_add(1).expect("AST NodeId overflow (> u32::MAX)");
         if let Some(call_span) = self.active_expansion_call_span {
@@ -693,6 +701,39 @@ pub fn assign_node_ids(program: &mut Program) {
     program.node_provenance = assigner.new_prov;
 }
 
+/// Assigns fresh non-zero `NodeId`s ONLY to nodes currently carrying `NodeId::DUMMY`,
+/// preserving every existing valid `NodeId` (and its `NodeProvenance` / `VerifiedHir` keys).
+pub fn assign_missing_node_ids(program: &mut Program) {
+    let mut max_id = 0u32;
+    for item in &program.items {
+        for id in collect_item_node_ids(item) {
+            max_id = max_id.max(id.0);
+        }
+    }
+    for item in &program.comptime_items {
+        for id in collect_item_node_ids(item) {
+            max_id = max_id.max(id.0);
+        }
+    }
+    let old_prov = std::mem::take(&mut program.node_provenance);
+    let mut assigner = NodeIdAssigner {
+        next: max_id.checked_add(1).expect("AST NodeId overflow"),
+        preserve_existing: true,
+        old_prov,
+        new_prov: BTreeMap::new(),
+        active_expansion_call_span: None,
+        active_expansion_parent: None,
+        active_desugar_origin: None,
+    };
+    for item in &mut program.items {
+        assigner.visit_item(item);
+    }
+    for item in &mut program.comptime_items {
+        assigner.visit_item(item);
+    }
+    program.node_provenance = assigner.new_prov;
+}
+
 /// Deterministically renumbers `NodeId`s within a single `FnDecl` starting at `NodeId(1)`.
 /// Used when checking structural AST identity of a function parsed in isolation against a
 /// function loaded as part of a larger multi-file `Program`.
@@ -731,6 +772,7 @@ pub fn mark_desugared_expr_provenance(
 ) {
     let mut assigner = NodeIdAssigner {
         next: *next_temp_id,
+        preserve_existing: false,
         old_prov: BTreeMap::new(),
         new_prov: BTreeMap::new(),
         active_expansion_call_span: Some(call_span),
@@ -753,6 +795,7 @@ pub fn mark_expanded_items_provenance(
 ) {
     let mut assigner = NodeIdAssigner {
         next: *next_temp_id,
+        preserve_existing: false,
         old_prov: BTreeMap::new(),
         new_prov: BTreeMap::new(),
         active_expansion_call_span: Some(call_span),
