@@ -66,29 +66,32 @@ pub fn parse_bytes_write_call(expr: &Expr) -> Option<(&Expr, &Expr, &Expr, usize
     Some((&args[0].value, &args[1].value, &args[2].value, w, le))
 }
 
-pub fn parse_bytes_read_op_name(name: &str) -> Option<(usize, bool)> {
-    match name {
-        "read_u16_le" | "bytes_read_u16_le" => Some((2, true)),
-        "read_u16_be" | "bytes_read_u16_be" => Some((2, false)),
-        "read_u32_le" | "bytes_read_u32_le" => Some((4, true)),
-        "read_u32_be" | "bytes_read_u32_be" => Some((4, false)),
-        "read_u64_le" | "bytes_read_u64_le" => Some((8, true)),
-        "read_u64_be" | "bytes_read_u64_be" => Some((8, false)),
+pub fn parse_bytes_endian_suffix(suffix: &str) -> Option<(usize, bool)> {
+    match suffix {
+        "u16_le" => Some((2, true)),
+        "u16_be" => Some((2, false)),
+        "u32_le" => Some((4, true)),
+        "u32_be" => Some((4, false)),
+        "u64_le" => Some((8, true)),
+        "u64_be" => Some((8, false)),
         _ => None,
     }
 }
 
+pub fn parse_bytes_read_op_name(name: &str) -> Option<(usize, bool)> {
+    name.strip_prefix("bytes_read_")
+        .or_else(|| name.strip_prefix("read_"))
+        .and_then(parse_bytes_endian_suffix)
+}
+
 pub fn parse_bytes_write_op_name(name: &str) -> Option<(usize, bool)> {
-    match name {
-        "write_u16_le" | "bytes_write_u16_le" | "__smt_bytes_write_u16_le" => Some((2, true)),
-        "write_u16_be" | "bytes_write_u16_be" | "__smt_bytes_write_u16_be" => Some((2, false)),
-        "write_u32_le" | "bytes_write_u32_le" | "__smt_bytes_write_u32_le" => Some((4, true)),
-        "write_u32_be" | "bytes_write_u32_be" | "__smt_bytes_write_u32_be" => Some((4, false)),
-        "write_u64_le" | "bytes_write_u64_le" | "__smt_bytes_write_u64_le" => Some((8, true)),
-        "write_u64_be" | "bytes_write_u64_be" | "__smt_bytes_write_u64_be" => Some((8, false)),
-        "bytes_set" | "__smt_bytes_set_guarded" => Some((1, true)),
-        _ => None,
+    if matches!(name, "bytes_set" | "__smt_bytes_set_guarded") {
+        return Some((1, true));
     }
+    name.strip_prefix("__smt_bytes_write_")
+        .or_else(|| name.strip_prefix("bytes_write_"))
+        .or_else(|| name.strip_prefix("write_"))
+        .and_then(parse_bytes_endian_suffix)
 }
 
 /// Peels any chain of length-preserving `Bytes` writes (`bytes_write_u*` / `bytes_set`) down to

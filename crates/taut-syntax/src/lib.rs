@@ -25,9 +25,7 @@ pub mod span;
 pub mod virtual_std;
 
 pub use ast::*;
-pub use ast_helpers::{
-    collect_call_sites_block, collect_call_sites_expr, expr_brief, infer_expr_display_type,
-};
+pub use ast_helpers::{collect_call_sites_block, collect_call_sites_expr, expr_brief};
 pub use ast_visit::{
     AstMutVisitor, AstVisitor, collect_all_idents_block, collect_all_idents_expr,
     collect_all_idents_pattern, collect_all_idents_stmt, collect_all_idents_type_expr,

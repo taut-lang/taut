@@ -1124,124 +1124,6 @@ impl L0Env {
         }
     }
 
-    /// Substitutes parameter identifiers in a pure predicate body with resolved argument
-    /// expressions while respecting inner shadowed bindings (e.g. `let`, quantifiers, lambdas).
-    pub(super) fn subst_pure_pred_expr(
-        expr: &Expr,
-        subst: &BTreeMap<String, Expr>,
-        depth: usize,
-    ) -> Expr {
-        if depth > 24 || subst.is_empty() {
-            return expr.clone();
-        }
-        let kind = match &expr.kind {
-            ExprKind::Ident(n) => {
-                if let Some(repl) = subst.get(n) {
-                    return repl.clone();
-                }
-                expr.kind.clone()
-            }
-            ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
-                op: *op,
-                expr: Box::new(Self::subst_pure_pred_expr(inner, subst, depth + 1)),
-            },
-            ExprKind::Binary { op, left, right } => ExprKind::Binary {
-                op: *op,
-                left: Box::new(Self::subst_pure_pred_expr(left, subst, depth + 1)),
-                right: Box::new(Self::subst_pure_pred_expr(right, subst, depth + 1)),
-            },
-            ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
-                expr: Box::new(Self::subst_pure_pred_expr(inner, subst, depth + 1)),
-                ty: ty.clone(),
-                mode: *mode,
-            },
-            ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
-                scrutinee: Box::new(Self::subst_pure_pred_expr(scrutinee, subst, depth + 1)),
-                patterns: patterns.clone(),
-            },
-            ExprKind::Field { target, field } => ExprKind::Field {
-                target: Box::new(Self::subst_pure_pred_expr(target, subst, depth + 1)),
-                field: field.clone(),
-            },
-            ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
-                target: Box::new(Self::subst_pure_pred_expr(target, subst, depth + 1)),
-                index: *index,
-            },
-            ExprKind::Index { target, index } => ExprKind::Index {
-                target: Box::new(Self::subst_pure_pred_expr(target, subst, depth + 1)),
-                index: Box::new(Self::subst_pure_pred_expr(index, subst, depth + 1)),
-            },
-            ExprKind::Call { callee, args } => ExprKind::Call {
-                callee: Box::new(Self::subst_pure_pred_expr(callee, subst, depth + 1)),
-                args: args
-                    .iter()
-                    .map(|a| CallArg {
-                        name: a.name.clone(),
-                        value: Self::subst_pure_pred_expr(&a.value, subst, depth + 1),
-                    })
-                    .collect(),
-            },
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => ExprKind::If {
-                cond: Box::new(Self::subst_pure_pred_expr(cond, subst, depth + 1)),
-                then_block: Self::subst_pure_pred_block(then_block, subst, depth + 1),
-                else_branch: else_branch
-                    .as_deref()
-                    .map(|e| Box::new(Self::subst_pure_pred_expr(e, subst, depth + 1))),
-            },
-            ExprKind::Block(blk) => ExprKind::Block(Self::subst_pure_pred_block(blk, subst, depth + 1)),
-            ExprKind::Wrapping(blk) => ExprKind::Wrapping(Self::subst_pure_pred_block(blk, subst, depth + 1)),
-            other => other.clone(),
-        };
-        Expr {
-            kind,
-            span: expr.span,
-            id: expr.id,
-        }
-    }
-
-    fn subst_pure_pred_block(
-        blk: &Block,
-        subst: &BTreeMap<String, Expr>,
-        depth: usize,
-    ) -> Block {
-        let mut active = subst.clone();
-        let mut stmts = Vec::with_capacity(blk.stmts.len());
-        for s in &blk.stmts {
-            match s {
-                Stmt::Let {
-                    name,
-                    ty,
-                    value,
-                    is_mut,
-                    span,
-                } => {
-                    let nv = Self::subst_pure_pred_expr(value, &active, depth + 1);
-                    active.remove(name);
-                    stmts.push(Stmt::Let {
-                        name: name.clone(),
-                        ty: ty.clone(),
-                        value: nv,
-                        is_mut: *is_mut,
-                        span: *span,
-                    });
-                }
-                other => stmts.push(other.clone()),
-            }
-        }
-        Block {
-            stmts,
-            tail: blk
-                .tail
-                .as_deref()
-                .map(|t| Box::new(Self::subst_pure_pred_expr(t, &active, depth + 1))),
-            span: blk.span,
-        }
-    }
-
     /// Unfolds a call to a non-opaque, non-recursive pure boolean predicate helper
     /// (e.g. `reg_form(result, is64, set_flags, rd, rn, rm)`) into its substituted body expression
     /// so `L0Fast` proves/disproves shared pure predicates identically to inline conjunctions.
@@ -1260,12 +1142,7 @@ impl L0Env {
         let mut subst = BTreeMap::new();
         for (p, s) in fdecl.params.iter().zip(slots.iter()) {
             let arg_expr = if let Some(sv) = self_var {
-                let mut sm = BTreeMap::new();
-                sm.insert(
-                    "self".to_string(),
-                    Expr::new(ExprKind::Ident(sv.to_string()), s.arg.value.span),
-                );
-                Self::subst_pure_pred_expr(&s.arg.value, &sm, 0)
+                taut_syntax::subst_ident_in_expr(&s.arg.value, "self", sv)
             } else {
                 s.arg.value.clone()
             };
@@ -1273,7 +1150,7 @@ impl L0Env {
         }
         Some((
             fdecl.name.clone(),
-            Self::subst_pure_pred_expr(body_tail, &subst, 0),
+            taut_syntax::subst_expr_map(body_tail, &subst),
         ))
     }
 

@@ -27,64 +27,31 @@ pub(in crate::smt) fn flatten_smt_field_path(
 }
 
 pub(in crate::smt) fn parse_bytes_read_name(name: &str) -> Option<(usize, bool)> {
-    match name {
-        "read_u16_le" | "bytes_read_u16_le" => Some((2, true)),
-        "read_u16_be" | "bytes_read_u16_be" => Some((2, false)),
-        "read_u32_le" | "bytes_read_u32_le" => Some((4, true)),
-        "read_u32_be" | "bytes_read_u32_be" => Some((4, false)),
-        "read_u64_le" | "bytes_read_u64_le" => Some((8, true)),
-        "read_u64_be" | "bytes_read_u64_be" => Some((8, false)),
-        _ => None,
-    }
+    crate::l0::parse_bytes_read_op_name(name)
 }
 
 pub(in crate::smt) fn parse_bytes_write_name(name: &str) -> Option<(usize, bool)> {
-    match name {
-        "write_u16_le" | "bytes_write_u16_le" => Some((2, true)),
-        "write_u16_be" | "bytes_write_u16_be" => Some((2, false)),
-        "write_u32_le" | "bytes_write_u32_le" => Some((4, true)),
-        "write_u32_be" | "bytes_write_u32_be" => Some((4, false)),
-        "write_u64_le" | "bytes_write_u64_le" => Some((8, true)),
-        "write_u64_be" | "bytes_write_u64_be" => Some((8, false)),
-        _ => None,
-    }
+    name.strip_prefix("bytes_write_")
+        .or_else(|| name.strip_prefix("write_"))
+        .and_then(crate::l0::parse_bytes_endian_suffix)
 }
 
 pub(in crate::smt) fn parse_smt_bytes_read_helper(name: &str) -> Option<(usize, bool)> {
-    match name {
-        "__smt_bytes_read_u16_le" => Some((2, true)),
-        "__smt_bytes_read_u16_be" => Some((2, false)),
-        "__smt_bytes_read_u32_le" => Some((4, true)),
-        "__smt_bytes_read_u32_be" => Some((4, false)),
-        "__smt_bytes_read_u64_le" => Some((8, true)),
-        "__smt_bytes_read_u64_be" => Some((8, false)),
-        _ => None,
-    }
+    name.strip_prefix("__smt_bytes_read_")
+        .and_then(crate::l0::parse_bytes_endian_suffix)
 }
 
 pub(in crate::smt) fn parse_smt_bytes_write_helper(name: &str) -> Option<(usize, bool)> {
-    match name {
-        "__smt_bytes_write_u16_le" => Some((2, true)),
-        "__smt_bytes_write_u16_be" => Some((2, false)),
-        "__smt_bytes_write_u32_le" => Some((4, true)),
-        "__smt_bytes_write_u32_be" => Some((4, false)),
-        "__smt_bytes_write_u64_le" => Some((8, true)),
-        "__smt_bytes_write_u64_be" => Some((8, false)),
-        _ => None,
-    }
+    name.strip_prefix("__smt_bytes_write_")
+        .and_then(crate::l0::parse_bytes_endian_suffix)
 }
 
 pub(in crate::smt) fn parse_smt_bytes_push_helper(name: &str) -> Option<(usize, bool)> {
-    match name {
-        "__smt_bytes_push_u8" => Some((1, true)),
-        "__smt_bytes_push_u16_le" => Some((2, true)),
-        "__smt_bytes_push_u16_be" => Some((2, false)),
-        "__smt_bytes_push_u32_le" => Some((4, true)),
-        "__smt_bytes_push_u32_be" => Some((4, false)),
-        "__smt_bytes_push_u64_le" => Some((8, true)),
-        "__smt_bytes_push_u64_be" => Some((8, false)),
-        _ => None,
+    if name == "__smt_bytes_push_u8" {
+        return Some((1, true));
     }
+    name.strip_prefix("__smt_bytes_push_")
+        .and_then(crate::l0::parse_bytes_endian_suffix)
 }
 
 /// Returns `true` when `expr` is a functional `Bytes` constructor/write expression

@@ -35,6 +35,7 @@ impl ExprInfo {
 
 struct GhostAnalyzer<'a> {
     program: &'a Program,
+    hir: Option<&'a VerifiedHir>,
     /// Record name -> ghost field names.
     ghost_fields: BTreeMap<String, BTreeSet<String>>,
     /// Whole `ghost record` / `ghost linear record` type names (0-byte erased at runtime).
@@ -50,8 +51,8 @@ struct GhostAnalyzer<'a> {
     aliases: BTreeMap<String, TypeExpr>,
     /// Top-level function metadata.
     fns: BTreeMap<String, &'a FnDecl>,
-    /// Inherent / interface impl method return types & purity: `(record_name, method_name)`.
-    method_meta: BTreeMap<(String, String), (Option<TypeExpr>, bool)>,
+    /// Pure non-`inout` inherent / interface impl methods: `(record_name, method_name)`.
+    pure_methods: BTreeSet<(String, String)>,
     /// Functions referenced strictly as specification-only ghost observers.
     ghost_observing_fns: BTreeSet<String>,
     /// Functions referenced as `@verify.model_check` runtime entrypoints (`init`, `events`).
@@ -60,7 +61,7 @@ struct GhostAnalyzer<'a> {
 }
 
 impl<'a> GhostAnalyzer<'a> {
-    fn new(program: &'a Program) -> Self {
+    fn new(program: &'a Program, hir: Option<&'a VerifiedHir>) -> Self {
         let mut ghost_fields: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         let mut ghost_records: BTreeSet<String> = BTreeSet::new();
         let mut non_ghost_field_names: BTreeSet<String> = BTreeSet::new();
@@ -69,7 +70,7 @@ impl<'a> GhostAnalyzer<'a> {
         let mut record_type_params: BTreeMap<String, Vec<String>> = BTreeMap::new();
         let mut aliases: BTreeMap<String, TypeExpr> = BTreeMap::new();
         let mut fns: BTreeMap<String, &'a FnDecl> = BTreeMap::new();
-        let mut method_meta: BTreeMap<(String, String), (Option<TypeExpr>, bool)> = BTreeMap::new();
+        let mut pure_methods: BTreeSet<(String, String)> = BTreeSet::new();
 
         for item in &program.items {
             if let Item::Record(r) = item {
@@ -132,15 +133,9 @@ impl<'a> GhostAnalyzer<'a> {
                 Item::Impl(imp) => {
                     let tname = base_type_name(&imp.target_ty);
                     for m in &imp.methods {
-                        let ret = m.ret_ty.as_ref().map(|rt| {
-                            if rt.display_name() == "Self" {
-                                imp.target_ty.clone()
-                            } else {
-                                rt.clone()
-                            }
-                        });
-                        let method_pure = m.is_pure && !m.params.iter().any(|p| p.is_inout);
-                        method_meta.insert((tname.clone(), m.name.clone()), (ret, method_pure));
+                        if m.is_pure && !m.params.iter().any(|p| p.is_inout) {
+                            pure_methods.insert((tname.clone(), m.name.clone()));
+                        }
                     }
                 }
                 _ => {}
@@ -154,6 +149,7 @@ impl<'a> GhostAnalyzer<'a> {
 
         Self {
             program,
+            hir,
             ghost_fields,
             ghost_records,
             ghost_only_field_names,
@@ -161,7 +157,7 @@ impl<'a> GhostAnalyzer<'a> {
             record_type_params,
             aliases,
             fns,
-            method_meta,
+            pure_methods,
             ghost_observing_fns: BTreeSet::new(),
             modelcheck_runtime_fns: BTreeSet::new(),
             diagnostics: Vec::new(),
@@ -251,7 +247,7 @@ impl<'a> GhostAnalyzer<'a> {
         field: &str,
         var_tys: &BTreeMap<String, TypeExpr>,
     ) -> Option<String> {
-        if let Some(ty) = self.infer_ty(target, var_tys) {
+        if let Some(ty) = self.expr_ty(target, var_tys) {
             if let Some(rname) = self.resolve_record_name(&ty) {
                 if self
                     .ghost_fields
@@ -276,149 +272,33 @@ impl<'a> GhostAnalyzer<'a> {
         None
     }
 
-    fn infer_ty(&self, expr: &Expr, var_tys: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {
+    fn expr_ty(&self, expr: &Expr, var_tys: &BTreeMap<String, TypeExpr>) -> Option<TypeExpr> {
+        if let Some(ty) = self.hir.and_then(|h| h.expr_type(expr.id)) {
+            return Some(ty.clone());
+        }
+        // Minimal fallback only when `hir` is None (standalone unit tests) or `expr.id` is DUMMY.
         match &expr.kind {
-            ExprKind::Int(_) => Some(named_ty("Int")),
-            ExprKind::Float(_) => Some(named_ty("Float")),
-            ExprKind::Bool(_) => Some(named_ty("Bool")),
-            ExprKind::Str(_) => Some(named_ty("Text")),
             ExprKind::Ident(name) => var_tys.get(name).cloned(),
             ExprKind::RecordLit { name, .. } => Some(named_ty(name)),
+            ExprKind::Cast { ty, .. } => Some(ty.clone()),
             ExprKind::Field { target, field } => {
-                let tty = self.resolve_alias(&self.infer_ty(target, var_tys)?);
+                let tty = self.resolve_alias(&self.expr_ty(target, var_tys)?);
                 let rname = self.resolve_record_name(&tty)?;
-                let raw_fty = self.record_field_tys.get(&rname).and_then(|fs| fs.get(field))?;
+                let raw_fty = self.record_field_tys.get(&rname)?.get(field)?;
                 if let TypeExpr::Named { args, .. } = &tty
                     && !args.is_empty()
                     && let Some(tps) = self.record_type_params.get(&rname)
                 {
-                    let tp_map: BTreeMap<String, TypeExpr> =
-                        tps.iter().cloned().zip(args.iter().cloned()).collect();
-                    return Some(subst_type_params_in_ty(raw_fty, &tp_map));
+                    let tp_map = tps.iter().cloned().zip(args.iter().cloned()).collect();
+                    return Some(taut_syntax::subst_type_expr(raw_fty, &tp_map));
                 }
                 Some(raw_fty.clone())
             }
-            ExprKind::Call { callee, args } => match &callee.kind {
-                ExprKind::Ident(fname) => {
-                    if fname == "Ok" && args.len() == 1 {
-                        let inner = self
-                            .infer_ty(&args[0].value, var_tys)
-                            .unwrap_or_else(|| named_ty("Any"));
-                        return Some(TypeExpr::Named {
-                            name: "Result".into(),
-                            version: None,
-                            args: vec![inner, named_ty("Any")],
-                            span: expr.span,
-                        });
-                    }
-                    if fname == "Some" && args.len() == 1 {
-                        let inner = self
-                            .infer_ty(&args[0].value, var_tys)
-                            .unwrap_or_else(|| named_ty("Any"));
-                        return Some(TypeExpr::Named {
-                            name: "Option".into(),
-                            version: None,
-                            args: vec![inner],
-                            span: expr.span,
-                        });
-                    }
-                    if fname == "replay" && !args.is_empty() {
-                        if let Some(init_ty) = self.infer_ty(&args[0].value, var_tys) {
-                            return Some(TypeExpr::Named {
-                                name: "Result".into(),
-                                version: None,
-                                args: vec![init_ty, named_ty("Any")],
-                                span: expr.span,
-                            });
-                        }
-                    }
-                    self.fns.get(fname).and_then(|f| f.ret_ty.clone())
-                }
-                ExprKind::Field { target, field } => {
-                    if let Some(tty) = self.infer_ty(target, var_tys) {
-                        let rname = base_type_name(&self.resolve_alias(&tty));
-                        if let Some((ret, _)) = self.method_meta.get(&(rname, field.clone())) {
-                            return ret.clone();
-                        }
-                    }
-                    None
-                }
+            ExprKind::Call { callee, .. } => match &callee.kind {
+                ExprKind::Ident(fname) => self.fns.get(fname).and_then(|f| f.ret_ty.clone()),
                 _ => None,
             },
-            ExprKind::If {
-                then_block,
-                else_branch,
-                ..
-            } => then_block
-                .tail
-                .as_ref()
-                .and_then(|t| self.infer_ty(t, var_tys))
-                .or_else(|| else_branch.as_ref().and_then(|e| self.infer_ty(e, var_tys))),
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-                b.tail.as_ref().and_then(|t| self.infer_ty(t, var_tys))
-            }
-            ExprKind::Match { arms, .. } => arms
-                .first()
-                .and_then(|arm| self.infer_ty(&arm.body, var_tys)),
-            ExprKind::Try(inner) => {
-                let ity = self.infer_ty(inner, var_tys)?;
-                match self.resolve_alias(&ity) {
-                    TypeExpr::Named { name, args, .. }
-                        if (name == "Result" || name == "Option") && !args.is_empty() =>
-                    {
-                        Some(args[0].clone())
-                    }
-                    _ => None,
-                }
-            }
-            ExprKind::Cast { ty, .. } => Some(ty.clone()),
             _ => None,
-        }
-    }
-
-    fn bind_pattern_types(
-        &self,
-        pat: &Pattern,
-        scrut_ty: Option<&TypeExpr>,
-        var_tys: &mut BTreeMap<String, TypeExpr>,
-    ) {
-        match pat {
-            Pattern::Ident(name, _) => {
-                if let Some(ty) = scrut_ty {
-                    var_tys.insert(name.clone(), ty.clone());
-                }
-            }
-            Pattern::Variant {
-                name,
-                binding: Some(b),
-                ..
-            } => {
-                if let Some(sty) = scrut_ty {
-                    let resolved = self.resolve_alias(sty);
-                    if let TypeExpr::Named {
-                        name: tname, args, ..
-                    } = resolved
-                    {
-                        if (name == "Ok" && tname == "Result" && !args.is_empty())
-                            || (name == "Some" && tname == "Option" && !args.is_empty())
-                        {
-                            var_tys.insert(b.clone(), args[0].clone());
-                        } else if name == "Err" && tname == "Result" && args.len() >= 2 {
-                            var_tys.insert(b.clone(), args[1].clone());
-                        }
-                    }
-                }
-            }
-            Pattern::Tuple(ps, _) => {
-                if let Some(sty) = scrut_ty {
-                    if let TypeExpr::Tuple(elems, _) = self.resolve_alias(sty) {
-                        for (p, ety) in ps.iter().zip(elems.iter()) {
-                            self.bind_pattern_types(p, Some(ety), var_tys);
-                        }
-                    }
-                }
-            }
-            _ => {}
         }
     }
 
@@ -566,199 +446,120 @@ impl<'a> GhostAnalyzer<'a> {
     }
 
     fn fn_reads_ghost_or_calls_observer(&self, f: &FnDecl) -> bool {
-        let mut var_tys = BTreeMap::new();
-        for p in &f.params {
-            var_tys.insert(p.name.clone(), p.ty.clone());
+        struct ObserverReadVisitor<'a, 'b> {
+            analyzer: &'a GhostAnalyzer<'b>,
+            var_tys: BTreeMap<String, TypeExpr>,
+            found: bool,
         }
-        self.block_reads_ghost_or_calls_observer(&f.body, &mut var_tys)
-    }
-
-    fn block_reads_ghost_or_calls_observer(
-        &self,
-        block: &Block,
-        var_tys: &mut BTreeMap<String, TypeExpr>,
-    ) -> bool {
-        for stmt in &block.stmts {
-            match stmt {
-                Stmt::Let { name, ty, value, .. } => {
-                    if self.expr_reads_ghost_or_calls_observer(value, var_tys) {
-                        return true;
-                    }
-                    if let Some(t) = ty.clone().or_else(|| self.infer_ty(value, var_tys)) {
-                        var_tys.insert(name.clone(), t);
-                    }
+        impl<'ast> AstVisitor<'ast> for ObserverReadVisitor<'_, '_> {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_pattern(&mut self, _: &'ast Pattern) {}
+            fn visit_block(&mut self, blk: &'ast Block) {
+                if self.found {
+                    return;
                 }
-                Stmt::LetTuple { value, .. } | Stmt::LetRecord { value, .. } => {
-                    if self.expr_reads_ghost_or_calls_observer(value, var_tys) {
-                        return true;
-                    }
+                let saved = self.var_tys.clone();
+                walk_block(self, blk);
+                self.var_tys = saved;
+            }
+            fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+                if self.found {
+                    return;
                 }
-                Stmt::Assign { target, value, .. } => {
-                    // Writing to a ghost field (e.g. `next.ever_settled = ...`) does NOT make
-                    // a function a ghost observer; reading a ghost field outside a ghost sink does.
-                    if let ExprKind::Field { target: obj, field } = &target.kind {
-                        if self.is_ghost_field_access(obj, field, var_tys).is_some() {
-                            continue;
+                match stmt {
+                    Stmt::Let { name, ty, value, .. } => {
+                        self.visit_expr(value);
+                        if !self.found
+                            && let Some(t) =
+                                ty.clone().or_else(|| self.analyzer.expr_ty(value, &self.var_tys))
+                        {
+                            self.var_tys.insert(name.clone(), t);
                         }
                     }
-                    if self.expr_reads_ghost_or_calls_observer(target, var_tys)
-                        || self.expr_reads_ghost_or_calls_observer(value, var_tys)
-                    {
-                        return true;
+                    Stmt::Assign { target, value, .. } => {
+                        if let ExprKind::Field { target: obj, field } = &target.kind
+                            && self
+                                .analyzer
+                                .is_ghost_field_access(obj, field, &self.var_tys)
+                                .is_some()
+                        {
+                            return;
+                        }
+                        self.visit_expr(target);
+                        self.visit_expr(value);
                     }
+                    Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                    Stmt::While { cond, body, .. } => {
+                        self.visit_expr(cond);
+                        self.visit_block(body);
+                    }
+                    Stmt::For { iter, body, .. } => {
+                        self.visit_expr(iter);
+                        self.visit_block(body);
+                    }
+                    Stmt::Break { .. } | Stmt::Continue { .. } => {}
+                    _ => walk_stmt(self, stmt),
                 }
-                Stmt::Return { value, .. } => {
-                    if value
-                        .as_ref()
-                        .is_some_and(|v| self.expr_reads_ghost_or_calls_observer(v, var_tys))
-                    {
-                        return true;
-                    }
+            }
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                if self.found {
+                    return;
                 }
-                Stmt::Assert { cond, .. } => {
-                    if self.expr_reads_ghost_or_calls_observer(cond, var_tys) {
-                        return true;
+                match &expr.kind {
+                    ExprKind::Field { target, field } => {
+                        if self
+                            .analyzer
+                            .is_ghost_field_access(target, field, &self.var_tys)
+                            .is_some()
+                        {
+                            self.found = true;
+                            return;
+                        }
+                        self.visit_expr(target);
                     }
+                    ExprKind::Call { callee, .. } => {
+                        if let ExprKind::Ident(fname) = &callee.kind
+                            && self.analyzer.ghost_observing_fns.contains(fname)
+                        {
+                            self.found = true;
+                            return;
+                        }
+                        walk_expr(self, expr);
+                    }
+                    ExprKind::RecordLit { name, fields, .. } => {
+                        for (fname, fval) in fields {
+                            let is_g = self
+                                .analyzer
+                                .ghost_fields
+                                .get(name)
+                                .is_some_and(|fs| fs.contains(fname));
+                            if !is_g {
+                                self.visit_expr(fval);
+                            }
+                        }
+                    }
+                    ExprKind::ComptimeIf { .. }
+                    | ExprKind::ComptimeFor { .. }
+                    | ExprKind::MacroCall { .. }
+                    | ExprKind::QuoteExpr(_)
+                    | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_) => {}
+                    _ => walk_expr(self, expr),
                 }
-                Stmt::Phase { body, .. }
-                | Stmt::Defer { body, .. }
-                | Stmt::Ghost { body, .. } => {
-                    let mut inner = var_tys.clone();
-                    if self.block_reads_ghost_or_calls_observer(body, &mut inner) {
-                        return true;
-                    }
-                }
-                Stmt::While { cond, body, .. } => {
-                    if self.expr_reads_ghost_or_calls_observer(cond, var_tys) {
-                        return true;
-                    }
-                    let mut inner = var_tys.clone();
-                    if self.block_reads_ghost_or_calls_observer(body, &mut inner) {
-                        return true;
-                    }
-                }
-                Stmt::For { iter, body, .. } => {
-                    if self.expr_reads_ghost_or_calls_observer(iter, var_tys) {
-                        return true;
-                    }
-                    let mut inner = var_tys.clone();
-                    if self.block_reads_ghost_or_calls_observer(body, &mut inner) {
-                        return true;
-                    }
-                }
-                Stmt::Expr { expr, .. } => {
-                    if self.expr_reads_ghost_or_calls_observer(expr, var_tys) {
-                        return true;
-                    }
-                }
-                Stmt::Break { .. } | Stmt::Continue { .. } => {}
             }
         }
-        block
-            .tail
-            .as_ref()
-            .is_some_and(|t| self.expr_reads_ghost_or_calls_observer(t, var_tys))
-    }
-
-    fn expr_reads_ghost_or_calls_observer(
-        &self,
-        expr: &Expr,
-        var_tys: &BTreeMap<String, TypeExpr>,
-    ) -> bool {
-        match &expr.kind {
-            ExprKind::Field { target, field } => {
-                self.is_ghost_field_access(target, field, var_tys).is_some()
-                    || self.expr_reads_ghost_or_calls_observer(target, var_tys)
-            }
-            ExprKind::Call { callee, args } => {
-                if let ExprKind::Ident(fname) = &callee.kind {
-                    if self.ghost_observing_fns.contains(fname) {
-                        return true;
-                    }
-                }
-                self.expr_reads_ghost_or_calls_observer(callee, var_tys)
-                    || args
-                        .iter()
-                        .any(|a| self.expr_reads_ghost_or_calls_observer(&a.value, var_tys))
-            }
-            ExprKind::RecordLit { name, fields, .. } => fields.iter().any(|(fname, fval)| {
-                let is_g = self
-                    .ghost_fields
-                    .get(name)
-                    .is_some_and(|fs| fs.contains(fname));
-                !is_g && self.expr_reads_ghost_or_calls_observer(fval, var_tys)
-            }),
-            ExprKind::Binary { left, right, .. } => {
-                self.expr_reads_ghost_or_calls_observer(left, var_tys)
-                    || self.expr_reads_ghost_or_calls_observer(right, var_tys)
-            }
-            ExprKind::Unary { expr: e, .. }
-            | ExprKind::Try(e)
-            | ExprKind::Cast { expr: e, .. }
-            | ExprKind::TryCast { expr: e, .. }
-            | ExprKind::Await(e)
-            | ExprKind::Old(e)
-            | ExprKind::GenericInst { expr: e, .. }
-            | ExprKind::TupleIndex { target: e, .. }
-            | ExprKind::ArrayRepeat { value: e, .. } => {
-                self.expr_reads_ghost_or_calls_observer(e, var_tys)
-            }
-            ExprKind::Index { target, index } => {
-                self.expr_reads_ghost_or_calls_observer(target, var_tys)
-                    || self.expr_reads_ghost_or_calls_observer(index, var_tys)
-            }
-            ExprKind::Range { start, end } => {
-                self.expr_reads_ghost_or_calls_observer(start, var_tys)
-                    || self.expr_reads_ghost_or_calls_observer(end, var_tys)
-            }
-            ExprKind::Lambda { body, .. } => self.expr_reads_ghost_or_calls_observer(body, var_tys),
-            ExprKind::Tuple(es) | ExprKind::List(es) => es
-                .iter()
-                .any(|e| self.expr_reads_ghost_or_calls_observer(e, var_tys)),
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                let mut tv = var_tys.clone();
-                self.expr_reads_ghost_or_calls_observer(cond, var_tys)
-                    || self.block_reads_ghost_or_calls_observer(then_block, &mut tv)
-                    || else_branch
-                        .as_ref()
-                        .is_some_and(|e| self.expr_reads_ghost_or_calls_observer(e, var_tys))
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                if self.expr_reads_ghost_or_calls_observer(scrutinee, var_tys) {
-                    return true;
-                }
-                let sty = self.infer_ty(scrutinee, var_tys);
-                for arm in arms {
-                    let mut av = var_tys.clone();
-                    for p in &arm.patterns {
-                        self.bind_pattern_types(p, sty.as_ref(), &mut av);
-                    }
-                    if arm
-                        .guard
-                        .as_ref()
-                        .is_some_and(|g| self.expr_reads_ghost_or_calls_observer(g, &av))
-                        || self.expr_reads_ghost_or_calls_observer(&arm.body, &av)
-                    {
-                        return true;
-                    }
-                }
-                false
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-                let mut bv = var_tys.clone();
-                self.block_reads_ghost_or_calls_observer(b, &mut bv)
-            }
-            ExprKind::Quantifier { lo, hi, body, .. } => {
-                self.expr_reads_ghost_or_calls_observer(lo, var_tys)
-                    || self.expr_reads_ghost_or_calls_observer(hi, var_tys)
-                    || self.expr_reads_ghost_or_calls_observer(body, var_tys)
-            }
-            _ => false,
-        }
+        let var_tys = f
+            .params
+            .iter()
+            .map(|p| (p.name.clone(), p.ty.clone()))
+            .collect();
+        let mut v = ObserverReadVisitor {
+            analyzer: self,
+            var_tys,
+            found: false,
+        };
+        v.visit_block(&f.body);
+        v.found
     }
 
     fn emit_e0703(&mut self, span: Span, msg: String, note: impl Into<String>) {
@@ -882,7 +683,7 @@ impl<'a> GhostAnalyzer<'a> {
                     let vinfo =
                         self.check_expr(value, fn_name, var_tys, tainted, pc_ghost, in_ghost_sink, false);
                     block_side_effect |= vinfo.side_effect;
-                    if let Some(t) = ty.clone().or_else(|| self.infer_ty(value, var_tys)) {
+                    if let Some(t) = ty.clone().or_else(|| self.expr_ty(value, var_tys)) {
                         var_tys.insert(name.clone(), t);
                     }
                     if pc_ghost || in_ghost_sink || vinfo.ghost {
@@ -913,7 +714,7 @@ impl<'a> GhostAnalyzer<'a> {
                     block_side_effect |= vinfo.side_effect;
                     if let Some(TypeExpr::Tuple(elems, _)) = ty
                         .clone()
-                        .or_else(|| self.infer_ty(value, var_tys))
+                        .or_else(|| self.expr_ty(value, var_tys))
                         .map(|t| self.resolve_alias(&t))
                     {
                         for (n, ety) in names.iter().zip(elems.iter()) {
@@ -949,7 +750,7 @@ impl<'a> GhostAnalyzer<'a> {
                         self.check_expr(value, fn_name, var_tys, tainted, pc_ghost, in_ghost_sink, false);
                     block_side_effect |= vinfo.side_effect;
                     let resolved_pat_ty = self.resolve_alias(ty);
-                    let inferred_val_ty = self.infer_ty(value, var_tys).map(|t| self.resolve_alias(&t));
+                    let inferred_val_ty = self.expr_ty(value, var_tys).map(|t| self.resolve_alias(&t));
                     let (rec_name, rec_args) = match (&resolved_pat_ty, &inferred_val_ty) {
                         (
                             TypeExpr::Named { name, args, .. },
@@ -993,7 +794,7 @@ impl<'a> GhostAnalyzer<'a> {
                             let fty = if tp_map.is_empty() {
                                 raw_fty.clone()
                             } else {
-                                subst_type_params_in_ty(raw_fty, &tp_map)
+                                taut_syntax::subst_type_expr(raw_fty, &tp_map)
                             };
                             if self.is_ghost_type(&fty) {
                                 field_ghost = true;
@@ -1467,7 +1268,7 @@ impl<'a> GhostAnalyzer<'a> {
                     self.check_expr(target, fn_name, var_tys, tainted, pc_ghost, in_ghost_sink, false);
                 let is_ghost_field = self.is_ghost_field_access(target, field, var_tys).is_some()
                     || self
-                        .infer_ty(expr, var_tys)
+                        .expr_ty(expr, var_tys)
                         .is_some_and(|fty| self.is_ghost_type(&fty));
                 ExprInfo {
                     ghost: base_info.ghost || is_ghost_field,
@@ -1532,7 +1333,7 @@ impl<'a> GhostAnalyzer<'a> {
                 let li = self.check_expr(left, fn_name, var_tys, tainted, pc_ghost, in_ghost_sink, false);
                 let ri = self.check_expr(right, fn_name, var_tys, tainted, pc_ghost, in_ghost_sink, false);
                 if matches!(op, BinOp::Eq | BinOp::Ne) && !in_ghost_sink {
-                    if let Some(lty) = self.infer_ty(left, var_tys) {
+                    if let Some(lty) = self.expr_ty(left, var_tys) {
                         if let Some(rname) = self.resolve_record_name(&lty) {
                             if self.ghost_fields.contains_key(&rname) {
                                 self.emit_e0703(
@@ -1669,17 +1470,14 @@ impl<'a> GhostAnalyzer<'a> {
                                 )
                             };
                             let is_pure = is_ghost_view_ctor
-                                || if let Some(tty) = self.infer_ty(target, var_tys) {
+                                || if let Some(tty) = self.expr_ty(target, var_tys) {
                                     let rname = base_type_name(&self.resolve_alias(&tty));
                                     self.ghost_records.contains(&rname)
                                         || matches!(
                                             rname.as_str(),
                                             "GhostSeq" | "GhostMap" | "GhostSet" | "GhostMultiset"
                                         )
-                                        || self
-                                            .method_meta
-                                            .get(&(rname, field.clone()))
-                                            .is_some_and(|(_, p)| *p)
+                                        || self.pure_methods.contains(&(rname, field.clone()))
                                         || is_pure_collection_method(field)
                                 } else {
                                     is_pure_collection_method(field)
@@ -1797,13 +1595,11 @@ impl<'a> GhostAnalyzer<'a> {
                         "non-interference forbids ghost state from controlling production `match` branches",
                     );
                 }
-                let sty = self.infer_ty(scrutinee, var_tys);
                 let mut acc = sinfo;
                 for arm in arms {
-                    let mut av = var_tys.clone();
+                    let av = var_tys.clone();
                     let mut at = tainted.clone();
                     for p in &arm.patterns {
-                        self.bind_pattern_types(p, sty.as_ref(), &mut av);
                         if sinfo.ghost {
                             bind_pattern_taint(p, &mut at);
                         } else {
@@ -2054,14 +1850,14 @@ fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
     CalledFnNamesVisitor(out).visit_expr(expr);
 }
 
-fn subst_type_params_in_ty(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
-    taut_syntax::subst_type_expr(ty, subst)
-}
-
-/// Runs compile-time ghost field non-interference checking once and returns both diagnostics
-/// and the verified runtime erasure plan (attached to `VerifiedHir.ghost_plan` when diagnostics are empty).
-pub fn analyze_ghost_fields(program: &Program) -> (Vec<Diagnostic>, GhostErasurePlan) {
-    let mut analyzer = GhostAnalyzer::new(program);
+/// Runs compile-time ghost field non-interference checking using authoritative `VerifiedHir`
+/// expression types when available (`hir: Some(&hir)`), falling back to minimal syntactic lookup
+/// only for standalone calls without a verified HIR.
+pub fn analyze_ghost_fields_with_hir(
+    program: &Program,
+    hir: Option<&VerifiedHir>,
+) -> (Vec<Diagnostic>, GhostErasurePlan) {
+    let mut analyzer = GhostAnalyzer::new(program, hir);
     if !analyzer.has_any_ghost_fields() {
         return (Vec::new(), GhostErasurePlan::default());
     }
@@ -2073,6 +1869,12 @@ pub fn analyze_ghost_fields(program: &Program) -> (Vec<Diagnostic>, GhostErasure
         erased_spec_fns: analyzer.ghost_observing_fns,
     };
     (analyzer.diagnostics, plan)
+}
+
+/// Runs compile-time ghost field non-interference checking once and returns both diagnostics
+/// and the verified runtime erasure plan (attached to `VerifiedHir.ghost_plan` when diagnostics are empty).
+pub fn analyze_ghost_fields(program: &Program) -> (Vec<Diagnostic>, GhostErasurePlan) {
+    analyze_ghost_fields_with_hir(program, None)
 }
 
 /// Runs compile-time ghost field non-interference checking across the program.

@@ -100,44 +100,43 @@ fn is_triggerable_fn_name(fname: &str) -> bool {
 }
 
 fn expr_mentions_any_var(expr: &Expr, vars: &BTreeSet<String>, shadowed: &BTreeSet<String>) -> bool {
-    match &expr.kind {
-        ExprKind::Ident(s) => !shadowed.contains(s) && vars.contains(s),
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            expr_mentions_any_var(left, vars, shadowed)
-                || expr_mentions_any_var(right, vars, shadowed)
-        }
-        ExprKind::Unary { expr: i, .. }
-        | ExprKind::Cast { expr: i, .. }
-        | ExprKind::TryCast { expr: i, .. }
-        | ExprKind::Old(i)
-        | ExprKind::Field { target: i, .. }
-        | ExprKind::TupleIndex { target: i, .. } => expr_mentions_any_var(i, vars, shadowed),
-        ExprKind::Index { target, index } => {
-            expr_mentions_any_var(target, vars, shadowed)
-                || expr_mentions_any_var(index, vars, shadowed)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_mentions_any_var(callee, vars, shadowed)
-                || args
-                    .iter()
-                    .any(|a| expr_mentions_any_var(&a.value, vars, shadowed))
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_mentions_any_var(cond, vars, shadowed)
-                || then_block
-                    .tail
-                    .as_deref()
-                    .is_some_and(|t| expr_mentions_any_var(t, vars, shadowed))
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_mentions_any_var(e, vars, shadowed))
-        }
-        _ => false,
+    struct AnyVarFinder<'a> {
+        vars: &'a BTreeSet<String>,
+        shadowed: &'a BTreeSet<String>,
+        found: bool,
     }
+    impl<'ast> AstVisitor<'ast> for AnyVarFinder<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_stmt(&mut self, _: &'ast Stmt) {}
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.found {
+                return;
+            }
+            match &expr.kind {
+                ExprKind::Ident(s) => {
+                    if !self.shadowed.contains(s) && self.vars.contains(s) {
+                        self.found = true;
+                    }
+                }
+                ExprKind::Binary { .. }
+                | ExprKind::Range { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Cast { .. }
+                | ExprKind::TryCast { .. }
+                | ExprKind::Old(_)
+                | ExprKind::Field { .. }
+                | ExprKind::TupleIndex { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Call { .. }
+                | ExprKind::If { .. } => walk_expr(self, expr),
+                _ => {}
+            }
+        }
+    }
+    let mut v = AnyVarFinder { vars, shadowed, found: false };
+    v.visit_expr(expr);
+    v.found
 }
 
 fn expr_is_compound_with_bound(
@@ -165,228 +164,94 @@ fn collect_looping_heads(
     looping_arrs: &mut BTreeSet<String>,
     looping_ghosts: &mut BTreeSet<(String, String)>,
 ) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(fname) = &callee.kind {
-                if args
-                    .iter()
-                    .any(|a| expr_is_compound_with_bound(&a.value, bound_set, shadowed))
-                {
-                    looping_fns.insert(smt_ident(fname));
+    struct LoopingHeadVisitor<'a> {
+        bound_set: &'a BTreeSet<String>,
+        shadowed: BTreeSet<String>,
+        looping_fns: &'a mut BTreeSet<String>,
+        looping_arrs: &'a mut BTreeSet<String>,
+        looping_ghosts: &'a mut BTreeSet<(String, String)>,
+    }
+    impl<'ast> AstVisitor<'ast> for LoopingHeadVisitor<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_block(&mut self, blk: &'ast Block) {
+            let saved = self.shadowed.clone();
+            walk_block(self, blk);
+            self.shadowed = saved;
+        }
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            match stmt {
+                Stmt::Let { name, value, .. } => {
+                    self.visit_expr(value);
+                    self.shadowed.insert(name.clone());
                 }
-            }
-            if let ExprKind::Field { target, field } = &callee.kind
-                && matches!(field.as_str(), "get" | "contains" | "count")
-                && args.len() == 1
-                && expr_is_compound_with_bound(&args[0].value, bound_set, shadowed)
-                && let Some(raw_recv) = raw_smt_field_path(target)
-            {
-                looping_ghosts.insert((field.clone(), smt_ident(&raw_recv)));
-            }
-            collect_looping_heads(
-                callee,
-                bound_set,
-                shadowed,
-                looping_fns,
-                looping_arrs,
-                looping_ghosts,
-            );
-            for a in args {
-                collect_looping_heads(
-                    &a.value,
-                    bound_set,
-                    shadowed,
-                    looping_fns,
-                    looping_arrs,
-                    looping_ghosts,
-                );
-            }
-        }
-        ExprKind::Index { target, index } => {
-            if expr_is_compound_with_bound(index, bound_set, shadowed) {
-                if let Some(raw) = raw_smt_field_path(target) {
-                    looping_arrs.insert(smt_ident(&raw));
+                Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => {
+                    self.visit_expr(e);
                 }
-            }
-            collect_looping_heads(
-                target,
-                bound_set,
-                shadowed,
-                looping_fns,
-                looping_arrs,
-                looping_ghosts,
-            );
-            collect_looping_heads(
-                index,
-                bound_set,
-                shadowed,
-                looping_fns,
-                looping_arrs,
-                looping_ghosts,
-            );
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            collect_looping_heads(
-                left,
-                bound_set,
-                shadowed,
-                looping_fns,
-                looping_arrs,
-                looping_ghosts,
-            );
-            collect_looping_heads(
-                right,
-                bound_set,
-                shadowed,
-                looping_fns,
-                looping_arrs,
-                looping_ghosts,
-            );
-        }
-        ExprKind::Unary { expr: i, .. }
-        | ExprKind::Cast { expr: i, .. }
-        | ExprKind::TryCast { expr: i, .. }
-        | ExprKind::Old(i)
-        | ExprKind::Field { target: i, .. }
-        | ExprKind::TupleIndex { target: i, .. } => {
-            collect_looping_heads(
-                i,
-                bound_set,
-                shadowed,
-                looping_fns,
-                looping_arrs,
-                looping_ghosts,
-            );
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_looping_heads(
-                cond,
-                bound_set,
-                shadowed,
-                looping_fns,
-                looping_arrs,
-                looping_ghosts,
-            );
-            collect_looping_heads_block(
-                then_block,
-                bound_set,
-                shadowed,
-                looping_fns,
-                looping_arrs,
-                looping_ghosts,
-            );
-            if let Some(eb) = else_branch {
-                collect_looping_heads(
-                    eb,
-                    bound_set,
-                    shadowed,
-                    looping_fns,
-                    looping_arrs,
-                    looping_ghosts,
-                );
+                _ => {}
             }
         }
-        ExprKind::Block(b) | ExprKind::Wrapping(b) => {
-            collect_looping_heads_block(
-                b,
-                bound_set,
-                shadowed,
-                looping_fns,
-                looping_arrs,
-                looping_ghosts,
-            );
-        }
-        ExprKind::Quantifier {
-            var,
-            var_ty,
-            lo,
-            hi,
-            body,
-            ..
-        } => {
-            if var_ty.is_none() {
-                // Range bounds are evaluated in the outer lexical scope (before `var` is bound).
-                collect_looping_heads(
-                    lo,
-                    bound_set,
-                    shadowed,
-                    looping_fns,
-                    looping_arrs,
-                    looping_ghosts,
-                );
-                collect_looping_heads(
-                    hi,
-                    bound_set,
-                    shadowed,
-                    looping_fns,
-                    looping_arrs,
-                    looping_ghosts,
-                );
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            match &expr.kind {
+                ExprKind::Call { callee, args } => {
+                    if let ExprKind::Ident(fname) = &callee.kind
+                        && args
+                            .iter()
+                            .any(|a| expr_is_compound_with_bound(&a.value, self.bound_set, &self.shadowed))
+                    {
+                        self.looping_fns.insert(smt_ident(fname));
+                    }
+                    if let ExprKind::Field { target, field } = &callee.kind
+                        && matches!(field.as_str(), "get" | "contains" | "count")
+                        && args.len() == 1
+                        && expr_is_compound_with_bound(&args[0].value, self.bound_set, &self.shadowed)
+                        && let Some(raw_recv) = raw_smt_field_path(target)
+                    {
+                        self.looping_ghosts.insert((field.clone(), smt_ident(&raw_recv)));
+                    }
+                    walk_expr(self, expr);
+                }
+                ExprKind::Index { target, index } => {
+                    if expr_is_compound_with_bound(index, self.bound_set, &self.shadowed)
+                        && let Some(raw) = raw_smt_field_path(target)
+                    {
+                        self.looping_arrs.insert(smt_ident(&raw));
+                    }
+                    walk_expr(self, expr);
+                }
+                ExprKind::Quantifier { var, var_ty, lo, hi, body, .. } => {
+                    if var_ty.is_none() {
+                        self.visit_expr(lo);
+                        self.visit_expr(hi);
+                    }
+                    let saved = self.shadowed.clone();
+                    self.shadowed.insert(var.clone());
+                    self.visit_expr(body);
+                    self.shadowed = saved;
+                }
+                ExprKind::Binary { .. }
+                | ExprKind::Range { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Cast { .. }
+                | ExprKind::TryCast { .. }
+                | ExprKind::Old(_)
+                | ExprKind::Field { .. }
+                | ExprKind::TupleIndex { .. }
+                | ExprKind::If { .. }
+                | ExprKind::Block(_)
+                | ExprKind::Wrapping(_) => walk_expr(self, expr),
+                _ => {}
             }
-            let mut sh = shadowed.clone();
-            sh.insert(var.clone());
-            collect_looping_heads(
-                body,
-                bound_set,
-                &sh,
-                looping_fns,
-                looping_arrs,
-                looping_ghosts,
-            );
-        }
-        _ => {}
-    }
-}
-
-fn collect_looping_heads_block(
-    blk: &Block,
-    bound_set: &BTreeSet<String>,
-    shadowed: &BTreeSet<String>,
-    looping_fns: &mut BTreeSet<String>,
-    looping_arrs: &mut BTreeSet<String>,
-    looping_ghosts: &mut BTreeSet<(String, String)>,
-) {
-    let mut sh = shadowed.clone();
-    for s in &blk.stmts {
-        match s {
-            Stmt::Let { name, value, .. } => {
-                collect_looping_heads(
-                    value,
-                    bound_set,
-                    &sh,
-                    looping_fns,
-                    looping_arrs,
-                    looping_ghosts,
-                );
-                sh.insert(name.clone());
-            }
-            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => {
-                collect_looping_heads(
-                    e,
-                    bound_set,
-                    &sh,
-                    looping_fns,
-                    looping_arrs,
-                    looping_ghosts,
-                );
-            }
-            _ => {}
         }
     }
-    if let Some(t) = &blk.tail {
-        collect_looping_heads(
-            t,
-            bound_set,
-            &sh,
-            looping_fns,
-            looping_arrs,
-            looping_ghosts,
-        );
-    }
+    let mut v = LoopingHeadVisitor {
+        bound_set,
+        shadowed: shadowed.clone(),
+        looping_fns,
+        looping_arrs,
+        looping_ghosts,
+    };
+    v.visit_expr(expr);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1054,18 +919,15 @@ fn resolve_quantifier_binder_domain(
                 alias_predicates,
             });
         }
-        if let Some(sk) = taut_syntax::ScalarKind::from_name(name)
-            && sk.is_int()
+        if !name.contains('.')
+            && let Some(ir) = crate::IntRangeDomain::from_scalar_name(
+                name,
+                crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+            )
         {
-            let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) else {
-                return Err(format!(
-                    "missing integer bounds for quantifier binder `{}`",
-                    name
-                ));
-            };
             return Ok(ResolvedQuantifierDomain {
-                int_bounds: Some((lo, hi)),
-                int_sk: Some(sk),
+                int_bounds: Some((ir.min, ir.max)),
+                int_sk: Some(ir.to_scalar_kind()),
                 elem_sk,
                 alias_predicates,
             });

@@ -67,15 +67,8 @@ impl M5Shape {
     }
 
     pub(super) fn int_bounds_smt(&self) -> Option<(&'static str, &'static str)> {
-        match self {
-            M5Shape::Int { bits: 64, signed: true } => Some((I64_MIN_SMT, I64_MAX_SMT)),
-            M5Shape::Int { bits: 64, signed: false } => Some(("0", "18446744073709551615")),
-            M5Shape::Int { bits: 32, signed: true } => Some(("(- 2147483648)", "2147483647")),
-            M5Shape::Int { bits: 32, signed: false } => Some(("0", "4294967295")),
-            M5Shape::Int { bits: 16, signed: true } => Some(("(- 32768)", "32767")),
-            M5Shape::Int { bits: 16, signed: false } => Some(("0", "65535")),
-            M5Shape::Int { bits: 8, signed: true } => Some(("(- 128)", "127")),
-            M5Shape::Int { bits: 8, signed: false } => Some(("0", "255")),
+        match *self {
+            M5Shape::Int { bits, signed } => crate::IntRangeDomain::smt_bounds_for(bits, signed),
             _ => None,
         }
     }

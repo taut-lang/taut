@@ -2,10 +2,10 @@ use super::format::{
     attribute_hover, builtin_hover, find_any_impl_method_span, find_attr_at_position,
     find_attr_decl, find_member_span, find_top_level_item_span, format_attr_decl_hover,
     format_attr_decl_sig, format_fn_hover, format_fn_sig, format_iface_method_sig,
-    format_item_hover, format_member_hover, impl_matches_receiver_type, infer_receiver_type,
-    is_item_pub, item_completion_info, type_head_base,
+    format_item_hover, format_member_hover, impl_matches_receiver_type,
+    infer_receiver_type_fallback, is_item_pub, item_completion_info, type_head_base,
 };
-use super::hints::{collect_call_sites_block, guess_var_type_in_source};
+use super::hints::collect_call_sites_block;
 use super::protocol::{
     collect_workspace_tn_files, extract_text_doc_pos, find_word_occurrences, line_col_to_offset,
     line_prefix_before_cursor, line_start_offset, make_doc_symbol, path_to_uri, span_file_uri,
@@ -494,7 +494,7 @@ impl LspServer {
                     .or_else(|| {
                         tok.qual_prefix.as_deref().and_then(|pref| {
                             Self::semantic_var_type(analyzed, &doc.text, line, ch, pref)
-                                .or_else(|| infer_receiver_type(&doc.text, pref, prog))
+                                .or_else(|| infer_receiver_type_fallback(analyzed, &doc.text, pref))
                         })
                     });
                 if let Some(rty) = &recv_ty {
@@ -862,7 +862,9 @@ impl LspServer {
                         .or_else(|| {
                             tok.qual_prefix.as_deref().and_then(|pref| {
                                 Self::semantic_var_type(Some(analyzed), &doc.text, line, ch, pref)
-                                    .or_else(|| infer_receiver_type(&doc.text, pref, prog))
+                                    .or_else(|| {
+                                        infer_receiver_type_fallback(Some(analyzed), &doc.text, pref)
+                                    })
                             })
                         });
                     recv_ty.as_deref().and_then(|rty| {
@@ -1265,8 +1267,13 @@ impl LspServer {
                                 None
                             } else {
                                 Self::semantic_var_type(analyzed, &doc.text, line, ch, &receiver_ident)
-                                    .or_else(|| infer_receiver_type(&doc.text, &receiver_ident, prog))
-                                    .or_else(|| guess_var_type_in_source(&doc.text, &receiver_ident))
+                                    .or_else(|| {
+                                        infer_receiver_type_fallback(
+                                            analyzed,
+                                            &doc.text,
+                                            &receiver_ident,
+                                        )
+                                    })
                             }
                         });
                         let resolved_recv_ty = resolved_recv_ty.map(|ty| {

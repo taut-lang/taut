@@ -196,7 +196,7 @@ fn blank_guillemet_interiors(s: &str) -> String {
 /// unconditionally disallowed in audited proof files by
 /// `contains_forbidden_lean_interpolator_or_meta_import`, making mixed shadowed/genuine
 /// interpolation polyglots structurally impossible!
-pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
+pub fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
     let bytes = src.as_bytes();
     let n = bytes.len();
     let mut out = String::with_capacity(n);
@@ -368,7 +368,7 @@ pub(super) fn strip_lean_comments_ex(src: &str, blank_strings: bool) -> String {
 /// plain-string lexing in `strip_lean_comments_ex`, this permanently prevents mixed shadowed +
 /// genuine interpolation polyglots and metaprogramming imports while allowing harmless user
 /// identifiers like `℘s!`, `foo.s!`, `«Foo».s!`, `a!s!`, or `keep!` with ordinary strings.
-fn contains_forbidden_lean_interpolator_or_meta_import(
+pub fn contains_forbidden_lean_interpolator_or_meta_import(
     stripped_no_strings: &str,
 ) -> Option<&'static str> {
     const FORBIDDEN_INTERP: &[&str] = &[
@@ -729,7 +729,83 @@ fn statement_to_lean_prop_type(lean_statement: &str, expected_thm_name: &str) ->
     }
 }
 
-fn contains_unsound_lean_token_in_stripped(stripped: &str) -> Option<&'static str> {
+/// Returns `true` iff `stripped_no_strings` (produced by `strip_lean_comments_ex(_, true)`)
+/// declares a `theorem` or `lemma` named `thm` (or `<Ns>.<thm>`) outside comments, string /
+/// raw-string literals, and guillemet-escaped identifier interiors (`«...»`).
+pub fn lean_source_declares_theorem_name(stripped_no_strings: &str, thm: &str) -> bool {
+    let target = canonicalize_lean_axiom_thm_name(thm.trim());
+    if target.is_empty() {
+        return false;
+    }
+    let target_suffix = format!(".{}", target);
+    let bytes = stripped_no_strings.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut prev_was_kw = false;
+    while i < n {
+        if let Some(char_end) = scan_lean_char_literal(stripped_no_strings, i) {
+            prev_was_kw = false;
+            i = char_end;
+            continue;
+        }
+        let b = bytes[i];
+        if b.is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        // Scan one Lean identifier / dotted name token (preserving `«...»` components).
+        let preceded_by_dot = i > 0 && bytes[i - 1] == b'.';
+        let start = i;
+        let mut saw_guillemet_only = false;
+        while i < n {
+            if stripped_no_strings[i..].starts_with('«') {
+                if i == start {
+                    saw_guillemet_only = true;
+                }
+                i += '«'.len_utf8();
+                while i < n && !stripped_no_strings[i..].starts_with('»') {
+                    i += stripped_no_strings[i..]
+                        .chars()
+                        .next()
+                        .map_or(1, char::len_utf8);
+                }
+                if i < n && stripped_no_strings[i..].starts_with('»') {
+                    i += '»'.len_utf8();
+                }
+            } else {
+                let ch = stripped_no_strings[i..].chars().next().unwrap_or('\0');
+                if is_lean_id_part(ch) || ch == '.' {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+        }
+        if i == start {
+            prev_was_kw = false;
+            i += stripped_no_strings[i..]
+                .chars()
+                .next()
+                .map_or(1, char::len_utf8);
+            continue;
+        }
+        let tok = &stripped_no_strings[start..i];
+        if prev_was_kw {
+            let canon = canonicalize_lean_axiom_thm_name(tok);
+            if canon == target || canon.ends_with(&target_suffix) {
+                return true;
+            }
+            prev_was_kw = false;
+        } else {
+            prev_was_kw = !preceded_by_dot
+                && !saw_guillemet_only
+                && (tok == "theorem" || tok == "lemma");
+        }
+    }
+    false
+}
+
+pub fn contains_unsound_lean_token_in_stripped(stripped: &str) -> Option<&'static str> {
     const FORBIDDEN: &[&str] = &[
         "sorry",
         "admit",
@@ -739,7 +815,14 @@ fn contains_unsound_lean_token_in_stripped(stripped: &str) -> Option<&'static st
         "extern",
         "csimp",
         "native_decide",
+        "sorryAx",
     ];
+    const FORBIDDEN_SUBSTRS: &[&str] = &["Lean.ofReduceBool", "Lean.trustCompiler"];
+    for sub in FORBIDDEN_SUBSTRS {
+        if stripped.contains(sub) {
+            return Some(sub);
+        }
+    }
     for line in stripped.lines() {
         let mut word = String::new();
         for ch in line.chars() {
@@ -761,7 +844,7 @@ fn contains_unsound_lean_token_in_stripped(stripped: &str) -> Option<&'static st
     None
 }
 
-pub(super) fn contains_unsound_lean_token(src: &str) -> Option<&'static str> {
+pub fn contains_unsound_lean_token(src: &str) -> Option<&'static str> {
     let stripped = strip_lean_comments_ex(src, true);
     contains_unsound_lean_token_in_stripped(&stripped)
         .or_else(|| contains_forbidden_lean_interpolator_or_meta_import(&stripped))
@@ -1167,7 +1250,7 @@ pub(super) fn verify_lean4_certificates_dir_inner(
 /// - Strips `«` / `»` ONLY on a single plain-identifier component (e.g. `M.«where»` -> `M.where`).
 /// - Preserves `«...»` intact on any component containing dots, brackets, whitespace, or quotes
 ///   (so `M.«a.b»` != `M.a.b` and `M.«A].b»` != `M.«A]».b`!).
-pub(super) fn canonicalize_lean_axiom_thm_name(s: &str) -> String {
+pub fn canonicalize_lean_axiom_thm_name(s: &str) -> String {
     let mut parts: Vec<&str> = Vec::new();
     let mut in_g = false;
     let mut start = 0usize;
@@ -1236,9 +1319,13 @@ fn find_axiom_list_marker_outside_guillemets(line: &str) -> Option<usize> {
 /// Strictly parses Lean 4 `#print axioms` stdout lines (handling multi-line wrapped axiom lists
 /// even when theorem names contain `]` or `'`, ignoring guillemet-escaped interiors, and failing
 /// closed on ANY empty/malformed/unclosed axiom list or forbidden axiom dependency).
-pub(super) fn parse_lean4_print_axioms_stdout(stdout: &str) -> (BTreeSet<String>, Vec<String>) {
-    const ALLOWED_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
+/// Returns `(certified_theorems, allowed_axioms_used, errors)`.
+pub fn parse_lean4_print_axioms_detailed(
+    stdout: &str,
+) -> (BTreeSet<String>, BTreeSet<String>, Vec<String>) {
+    let allowed_axioms = super::bridge::ALLOWED_LEAN4_AXIOMS;
     let mut clean_thms: BTreeSet<String> = BTreeSet::new();
+    let mut used_axioms: BTreeSet<String> = BTreeSet::new();
     let mut failed: Vec<String> = Vec::new();
     let mut normalized_lines: Vec<String> = Vec::new();
     for raw_line in stdout.lines() {
@@ -1295,12 +1382,15 @@ pub(super) fn parse_lean4_print_axioms_stdout(stdout: &str) -> (BTreeSet<String>
             }
             let mut has_empty_entry = false;
             let mut bad_axioms: Vec<&str> = Vec::new();
+            let mut row_allowed: Vec<&str> = Vec::new();
             for raw_item in ax_body.split(',') {
                 let a = raw_item.trim();
                 if a.is_empty() {
                     has_empty_entry = true;
-                } else if !ALLOWED_AXIOMS.contains(&a) {
+                } else if !allowed_axioms.contains(&a) {
                     bad_axioms.push(a);
+                } else {
+                    row_allowed.push(a);
                 }
             }
             if has_empty_entry {
@@ -1310,6 +1400,9 @@ pub(super) fn parse_lean4_print_axioms_stdout(stdout: &str) -> (BTreeSet<String>
                 ));
             } else if bad_axioms.is_empty() {
                 clean_thms.insert(canonicalize_lean_axiom_thm_name(thm));
+                for a in row_allowed {
+                    used_axioms.insert(a.to_string());
+                }
             } else {
                 failed.push(format!(
                     "lean4 kernel axiom audit rejected `{}`: forbidden axiom(s) [{}]",
@@ -1326,5 +1419,10 @@ pub(super) fn parse_lean4_print_axioms_stdout(stdout: &str) -> (BTreeSet<String>
             ));
         }
     }
+    (clean_thms, used_axioms, failed)
+}
+
+pub(super) fn parse_lean4_print_axioms_stdout(stdout: &str) -> (BTreeSet<String>, Vec<String>) {
+    let (clean_thms, _used_axioms, failed) = parse_lean4_print_axioms_detailed(stdout);
     (clean_thms, failed)
 }

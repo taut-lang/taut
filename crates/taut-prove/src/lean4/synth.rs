@@ -191,51 +191,27 @@ fn block_is_pure_decidable_arith(b: &Block, allow_nonconst_mul: bool) -> bool {
         .is_some_and(|t| expr_is_pure_decidable_arith(t, allow_nonconst_mul))
 }
 
-fn collect_nonconst_muls_expr(expr: &Expr, out: &mut Vec<(String, String)>) {
-    match &expr.kind {
-        ExprKind::Binary {
-            op: BinOp::Mul,
-            left,
-            right,
-        } => {
-            if !matches!(left.kind, ExprKind::Int(_)) && !matches!(right.kind, ExprKind::Int(_)) {
-                out.push((render_lean_expr(left, false), render_lean_expr(right, false)));
-            }
-            collect_nonconst_muls_expr(left, out);
-            collect_nonconst_muls_expr(right, out);
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_nonconst_muls_expr(left, out);
-            collect_nonconst_muls_expr(right, out);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. } => collect_nonconst_muls_expr(inner, out),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_nonconst_muls_expr(cond, out);
-            collect_nonconst_muls_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_nonconst_muls_expr(eb, out);
-            }
-        }
-        ExprKind::Block(b) => collect_nonconst_muls_block(b, out),
-        _ => {}
-    }
-}
-
 fn collect_nonconst_muls_block(b: &Block, out: &mut Vec<(String, String)>) {
-    for st in &b.stmts {
-        if let Stmt::Let { value, .. } = st {
-            collect_nonconst_muls_expr(value, out);
+    struct NonConstMulCollector<'a>(&'a mut Vec<(String, String)>);
+    impl<'ast> AstVisitor<'ast> for NonConstMulCollector<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if let ExprKind::Binary {
+                op: BinOp::Mul,
+                left,
+                right,
+            } = &expr.kind
+                && !matches!(left.kind, ExprKind::Int(_))
+                && !matches!(right.kind, ExprKind::Int(_))
+            {
+                self.0
+                    .push((render_lean_expr(left, false), render_lean_expr(right, false)));
+            }
+            walk_expr(self, expr);
         }
     }
-    if let Some(t) = &b.tail {
-        collect_nonconst_muls_expr(t, out);
-    }
+    NonConstMulCollector(out).visit_block(b);
 }
 
 fn expr_all_leaves_bitand_mask(expr: &Expr, mask_val: i64) -> bool {
@@ -1972,48 +1948,37 @@ fn try_synth_enum_match_proof(
     ))
 }
 
-fn expr_uses_repr_tag_call(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Field { field, .. } = &callee.kind
-                && field == "tag"
-                && args.is_empty()
-            {
-                return true;
-            }
-            expr_uses_repr_tag_call(callee) || args.iter().any(|a| expr_uses_repr_tag_call(&a.value))
+struct ReprTagCallFinder(bool);
+
+impl<'ast> AstVisitor<'ast> for ReprTagCallFinder {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _: &'ast Pattern) {}
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.0 {
+            return;
         }
-        ExprKind::Binary { left, right, .. } => {
-            expr_uses_repr_tag_call(left) || expr_uses_repr_tag_call(right)
+        if let ExprKind::Call { callee, args } = &expr.kind
+            && let ExprKind::Field { field, .. } = &callee.kind
+            && field == "tag"
+            && args.is_empty()
+        {
+            self.0 = true;
+            return;
         }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::Field { target: e, .. } => expr_uses_repr_tag_call(e),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_uses_repr_tag_call(cond)
-                || block_uses_repr_tag_call(then_block)
-                || else_branch.as_deref().is_some_and(expr_uses_repr_tag_call)
-        }
-        ExprKind::Block(b) | ExprKind::Comptime(b) => block_uses_repr_tag_call(b),
-        ExprKind::Match { scrutinee, arms } => {
-            expr_uses_repr_tag_call(scrutinee)
-                || arms.iter().any(|a| expr_uses_repr_tag_call(&a.body))
-        }
-        _ => false,
+        walk_expr(self, expr);
     }
 }
 
+fn expr_uses_repr_tag_call(expr: &Expr) -> bool {
+    let mut f = ReprTagCallFinder(false);
+    f.visit_expr(expr);
+    f.0
+}
+
 fn block_uses_repr_tag_call(b: &Block) -> bool {
-    b.stmts.iter().any(|st| match st {
-        Stmt::Let { value, .. } => expr_uses_repr_tag_call(value),
-        _ => false,
-    }) || b.tail.as_deref().is_some_and(expr_uses_repr_tag_call)
+    let mut f = ReprTagCallFinder(false);
+    f.visit_block(b);
+    f.0
 }
 
 fn expr_is_decidable_arith_with_enum_tag(

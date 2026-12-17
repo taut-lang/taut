@@ -194,6 +194,60 @@ impl IntRangeDomain {
         signed: true,
     };
 
+    /// Resolves `(bits, signed)` for standard 8/16/32/64-bit machine integers into `IntRangeDomain`.
+    pub fn from_bits_signed(bits: u8, signed: bool) -> Option<Self> {
+        let sk = match (bits, signed) {
+            (8, true) => ScalarKind::I8,
+            (16, true) => ScalarKind::I16,
+            (32, true) => ScalarKind::I32,
+            (64, true) => ScalarKind::I64,
+            (8, false) => ScalarKind::U8,
+            (16, false) => ScalarKind::U16,
+            (32, false) => ScalarKind::U32,
+            (64, false) => ScalarKind::U64,
+            _ => return None,
+        };
+        Self::from_scalar_kind(sk)
+    }
+
+    /// Canonical SMT-LIB2 `(min_literal, max_literal)` bounds for this machine integer domain.
+    pub fn smt_bounds(self) -> (&'static str, &'static str) {
+        match (self.bits, self.signed) {
+            (8, true) => ("(- 128)", "127"),
+            (16, true) => ("(- 32768)", "32767"),
+            (32, true) => ("(- 2147483648)", "2147483647"),
+            (_, true) => ("(- 9223372036854775808)", "9223372036854775807"),
+            (8, false) => ("0", "255"),
+            (16, false) => ("0", "65535"),
+            (32, false) => ("0", "4294967295"),
+            (_, false) => ("0", "18446744073709551615"),
+        }
+    }
+
+    /// Convenience helper returning SMT-LIB2 `(min, max)` literals for a `(bits, signed)` machine integer.
+    pub fn smt_bounds_for(bits: u8, signed: bool) -> Option<(&'static str, &'static str)> {
+        Self::from_bits_signed(bits, signed).map(Self::smt_bounds)
+    }
+
+    /// Returns `true` iff `v` falls within `[self.min, self.max]`.
+    pub fn contains(self, v: i128) -> bool {
+        v >= self.min && v <= self.max
+    }
+
+    /// Wraps `v` to this exact two's-complement bit-width and signedness.
+    pub fn truncate(self, v: i128) -> i128 {
+        match (self.bits, self.signed) {
+            (8, true) => (v as i8) as i128,
+            (16, true) => (v as i16) as i128,
+            (32, true) => (v as i32) as i128,
+            (_, true) => (v as i64) as i128,
+            (8, false) => (v as u8) as i128,
+            (16, false) => (v as u16) as i128,
+            (32, false) => (v as u32) as i128,
+            (_, false) => (v as u64) as i128,
+        }
+    }
+
     /// Returns the matching `ScalarKind` for this integer range domain.
     pub fn to_scalar_kind(self) -> ScalarKind {
         match (self.bits, self.signed) {

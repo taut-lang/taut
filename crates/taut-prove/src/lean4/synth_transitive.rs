@@ -5,6 +5,7 @@ use super::synth::{expr_is_pure_decidable_arith, is_int_or_bool_ty, strip_casts,
 use super::RefinedAliasMap;
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::ast::*;
+use taut_syntax::subst_expr_map;
 
 fn is_const_scalar_lit(expr: &Expr) -> bool {
     match &strip_casts(expr).kind {
@@ -171,130 +172,6 @@ pub(super) fn try_synth_closed_bitwise_decide(
             fname,
             rewrites.join(", ")
         ))
-    }
-}
-
-fn subst_expr_map(expr: &Expr, env: &BTreeMap<String, Expr>) -> Expr {
-    if env.is_empty() {
-        return expr.clone();
-    }
-    let kind = match &expr.kind {
-        ExprKind::Ident(s) => {
-            if let Some(rep) = env.get(s) {
-                return rep.clone();
-            }
-            ExprKind::Ident(s.clone())
-        }
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(subst_expr_map(left, env)),
-            right: Box::new(subst_expr_map(right, env)),
-        },
-        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
-            op: *op,
-            expr: Box::new(subst_expr_map(inner, env)),
-        },
-        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
-            expr: Box::new(subst_expr_map(inner, env)),
-            ty: ty.clone(),
-            mode: *mode,
-        },
-        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
-            expr: Box::new(subst_expr_map(inner, env)),
-            ty: ty.clone(),
-        },
-        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
-            scrutinee: Box::new(subst_expr_map(scrutinee, env)),
-            patterns: patterns.clone(),
-        },
-        ExprKind::Field { target, field } => ExprKind::Field {
-            target: Box::new(subst_expr_map(target, env)),
-            field: field.clone(),
-        },
-        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
-            target: Box::new(subst_expr_map(target, env)),
-            index: *index,
-        },
-        ExprKind::Call { callee, args } => ExprKind::Call {
-            callee: Box::new(subst_expr_map(callee, env)),
-            args: args
-                .iter()
-                .map(|a| CallArg {
-                    name: a.name.clone(),
-                    value: subst_expr_map(&a.value, env),
-                })
-                .collect(),
-        },
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => ExprKind::If {
-            cond: Box::new(subst_expr_map(cond, env)),
-            then_block: subst_block_map(then_block, env),
-            else_branch: else_branch
-                .as_ref()
-                .map(|e| Box::new(subst_expr_map(e, env))),
-        },
-        ExprKind::Block(b) => ExprKind::Block(subst_block_map(b, env)),
-        ExprKind::Wrapping(b) => ExprKind::Wrapping(subst_block_map(b, env)),
-        ExprKind::RecordLit {
-            name,
-            version,
-            fields,
-        } => ExprKind::RecordLit {
-            name: name.clone(),
-            version: version.clone(),
-            fields: fields
-                .iter()
-                .map(|(k, v)| (k.clone(), subst_expr_map(v, env)))
-                .collect(),
-        },
-        ExprKind::Tuple(xs) => {
-            ExprKind::Tuple(xs.iter().map(|e| subst_expr_map(e, env)).collect())
-        }
-        other => other.clone(),
-    };
-    Expr {
-        kind,
-        span: expr.span,
-        id: expr.id,
-    }
-}
-
-fn subst_block_map(blk: &Block, env: &BTreeMap<String, Expr>) -> Block {
-    let mut cur_env = env.clone();
-    let mut new_stmts = Vec::with_capacity(blk.stmts.len());
-    for st in &blk.stmts {
-        match st {
-            Stmt::Let {
-                is_mut,
-                name,
-                ty,
-                value,
-                span,
-            } => {
-                let nv = subst_expr_map(value, &cur_env);
-                cur_env.remove(name);
-                new_stmts.push(Stmt::Let {
-                    is_mut: *is_mut,
-                    name: name.clone(),
-                    ty: ty.clone(),
-                    value: nv,
-                    span: *span,
-                });
-            }
-            other => new_stmts.push(other.clone()),
-        }
-    }
-    let new_tail = blk
-        .tail
-        .as_ref()
-        .map(|t| Box::new(subst_expr_map(t, &cur_env)));
-    Block {
-        stmts: new_stmts,
-        tail: new_tail,
-        span: blk.span,
     }
 }
 

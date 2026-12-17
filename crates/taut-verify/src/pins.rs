@@ -260,108 +260,11 @@ pub fn discover_annotated_pins(
     Ok(found)
 }
 
-/// Strips Lean 4 line comments (`-- ...`) and nested block comments (`/- ... -/`).
+/// Strips Lean 4 line comments (`-- ...`) and nested block comments (`/- ... -/`),
+/// delegating to `taut_prove::lean4::audit::strip_lean_comments_ex` (handles raw strings
+/// `r#*"..."#*`, char literals, and guillemets `«...»`).
 pub fn strip_lean4_comments(src: &str) -> String {
-    let bytes = src.as_bytes();
-    let mut out = String::with_capacity(src.len());
-    let mut i = 0usize;
-    let mut block_depth: i32 = 0;
-    let mut in_string = false;
-    while i < bytes.len() {
-        let b = bytes[i];
-        if block_depth > 0 {
-            if i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'-' {
-                block_depth += 1;
-                i += 2;
-            } else if i + 1 < bytes.len() && b == b'-' && bytes[i + 1] == b'/' {
-                block_depth -= 1;
-                i += 2;
-            } else {
-                if b == b'\n' {
-                    out.push('\n');
-                }
-                i += 1;
-            }
-            continue;
-        }
-        if in_string {
-            out.push(b as char);
-            if b == b'\\' && i + 1 < bytes.len() {
-                out.push(bytes[i + 1] as char);
-                i += 2;
-                continue;
-            }
-            if b == b'"' {
-                in_string = false;
-            }
-            i += 1;
-            continue;
-        }
-        if b == b'"' {
-            in_string = true;
-            out.push('"');
-            i += 1;
-            continue;
-        }
-        if i + 1 < bytes.len() && b == b'-' && bytes[i + 1] == b'-' {
-            while i < bytes.len() && bytes[i] != b'\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if i + 1 < bytes.len() && b == b'/' && bytes[i + 1] == b'-' {
-            block_depth = 1;
-            i += 2;
-            continue;
-        }
-        out.push(b as char);
-        i += 1;
-    }
-    out
-}
-
-fn find_forbidden_lean4_token(clean_src: &str) -> Option<&'static str> {
-    const FORBIDDEN: &[&str] = &[
-        "sorry",
-        "admit",
-        "axiom",
-        "unsafe",
-        "implemented_by",
-        "native_decide",
-    ];
-    let mut tok = String::new();
-    for ch in clean_src.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            tok.push(ch);
-        } else if !tok.is_empty() {
-            if let Some(&bad) = FORBIDDEN.iter().find(|&&f| f == tok) {
-                return Some(bad);
-            }
-            tok.clear();
-        }
-    }
-    None
-}
-
-fn lean_source_declares_theorem(clean_src: &str, thm: &str) -> bool {
-    let mut prev_was_kw = false;
-    let mut tok = String::new();
-    for ch in clean_src.chars().chain(std::iter::once(' ')) {
-        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
-            tok.push(ch);
-        } else if !tok.is_empty() {
-            if prev_was_kw && (tok == thm || tok.ends_with(&format!(".{}", thm))) {
-                return true;
-            }
-            prev_was_kw = tok == "theorem" || tok == "lemma";
-            tok.clear();
-        }
-    }
-    false
-}
-
-fn is_allowed_lean_axiom(ax: &str) -> bool {
-    matches!(ax, "propext" | "Classical.choice" | "Quot.sound")
+    taut_prove::lean4::audit::strip_lean_comments_ex(src, false)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -373,14 +276,22 @@ pub struct Lean4FileAudit {
     pub errors: Vec<String>,
 }
 
-/// Audits a `.lean` proof file statically (rejecting `sorry`/`admit`/`axiom`/`unsafe`/
-/// `implemented_by`/`native_decide`, verifying referenced theorem declarations) and optionally
-/// live via `lean` (`#print axioms` allowlist `{propext, Classical.choice, Quot.sound}`).
+/// Audits a `.lean` proof file statically via `taut_prove::lean4::audit` (rejecting `sorry`,
+/// `admit`, `axiom`, `unsafe`, `implemented_by`, `native_decide`, guillemet-escaped `«sorry»`,
+/// meta interpolators / `import Lean`, and verifying referenced theorem declarations outside
+/// comments/strings/raw strings) and optionally live via `lean` (`#print axioms` allowlist
+/// `{propext, Classical.choice, Quot.sound}`).
 pub fn audit_lean4_proof_file(
     lean_path: &Path,
     required_theorems: &[String],
     run_lean: bool,
 ) -> Lean4FileAudit {
+    use taut_prove::lean4::audit::{
+        canonicalize_lean_axiom_thm_name, contains_forbidden_lean_interpolator_or_meta_import,
+        contains_unsound_lean_token_in_stripped, lean_source_declares_theorem_name,
+        parse_lean4_print_axioms_detailed, strip_lean_comments_ex,
+    };
+
     let path_str = lean_path.to_string_lossy().to_string();
     let mut errors = Vec::new();
     let mut axioms_set = BTreeSet::new();
@@ -397,15 +308,17 @@ pub fn audit_lean4_proof_file(
             };
         }
     };
-    let clean = strip_lean4_comments(&raw);
-    if let Some(bad) = find_forbidden_lean4_token(&clean) {
+    let clean = strip_lean_comments_ex(&raw, true);
+    if let Some(bad) = contains_unsound_lean_token_in_stripped(&clean)
+        .or_else(|| contains_forbidden_lean_interpolator_or_meta_import(&clean))
+    {
         errors.push(format!(
             "forbidden Lean 4 soundness token `{}` found in `{}`",
             bad, path_str
         ));
     }
     for thm in required_theorems {
-        if !lean_source_declares_theorem(&clean, thm) {
+        if !lean_source_declares_theorem_name(&clean, thm) {
             errors.push(format!(
                 "pinned theorem `{}` not declared in `{}`",
                 thm, path_str
@@ -454,21 +367,21 @@ pub fn audit_lean4_proof_file(
                             stderr.trim()
                         ));
                     } else {
-                        for line in stdout.lines() {
-                            let l = line.trim();
-                            if let Some((_, rest)) = l.split_once("depends on axioms: [") {
-                                let inner = rest.trim_end_matches(']');
-                                for ax in inner.split(',').map(|s| s.trim()).filter(|s| !s.is_empty())
-                                {
-                                    if !is_allowed_lean_axiom(ax) {
-                                        errors.push(format!(
-                                            "disallowed Lean 4 axiom `{}` in `{}` ({})",
-                                            ax, path_str, l
-                                        ));
-                                    } else {
-                                        axioms_set.insert(ax.to_string());
-                                    }
-                                }
+                        let (clean_thms, used_axioms, axiom_errs) =
+                            parse_lean4_print_axioms_detailed(&stdout);
+                        axioms_set.extend(used_axioms);
+                        errors.extend(axiom_errs);
+                        for thm in required_theorems {
+                            let canon = canonicalize_lean_axiom_thm_name(thm);
+                            let certified = clean_thms.contains(&canon)
+                                || clean_thms
+                                    .iter()
+                                    .any(|c| c.ends_with(&format!(".{}", canon)));
+                            if !certified && errors.is_empty() {
+                                errors.push(format!(
+                                    "Lean 4 `#print axioms` did not certify pinned theorem `{}` in `{}`",
+                                    thm, path_str
+                                ));
                             }
                         }
                     }
@@ -1379,6 +1292,72 @@ mod tests {
         std::fs::write(&bad_file, "theorem broken : 1 = 2 := by sorry\n").unwrap();
         let rep_bad = audit_lean4_proof_file(&bad_file, &["broken".into()], false);
         assert!(!rep_bad.ok && rep_bad.errors.iter().any(|e| e.contains("sorry")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lean4_pin_auditor_handles_guillemet_sorry_raw_strings_and_meta_interpolators() {
+        let dir = std::env::temp_dir().join(format!(
+            "taut_pin_lean_hardened_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+
+        // 1. Guillemet-escaped `«sorry»` MUST be rejected fail-closed.
+        let guillemet_sorry = dir.join("guillemet_sorry.lean");
+        std::fs::write(&guillemet_sorry, "theorem sneaky : 1 = 2 := by «sorry»\n").unwrap();
+        let rep_g = audit_lean4_proof_file(&guillemet_sorry, &["sneaky".into()], false);
+        assert!(
+            !rep_g.ok && rep_g.errors.iter().any(|e| e.contains("sorry")),
+            "expected guillemet `«sorry»` rejection, got {:?}",
+            rep_g
+        );
+
+        // 2. Raw string backslash smuggling `r#"\"#` MUST NOT hide subsequent `sorry`.
+        let raw_smuggle = dir.join("raw_smuggle.lean");
+        std::fs::write(
+            &raw_smuggle,
+            "def note := r#\"\\\"#\ntheorem smuggled : 1 = 2 := by sorry\n",
+        )
+        .unwrap();
+        let rep_rs = audit_lean4_proof_file(&raw_smuggle, &["smuggled".into()], false);
+        assert!(
+            !rep_rs.ok && rep_rs.errors.iter().any(|e| e.contains("sorry")),
+            "expected raw-string smuggling rejection, got {:?}",
+            rep_rs
+        );
+
+        // 3. Harmless `r#"sorry admit"#` raw string literal MUST NOT false-positive,
+        //    and a `theorem fake` inside a raw string MUST NOT satisfy theorem presence!
+        let raw_ok = dir.join("raw_ok.lean");
+        std::fs::write(
+            &raw_ok,
+            "def doc := r#\"sorry admit theorem fake : True := trivial\"#\ntheorem real_thm : True := trivial\n",
+        )
+        .unwrap();
+        let rep_ok = audit_lean4_proof_file(&raw_ok, &["real_thm".into()], false);
+        assert!(rep_ok.ok, "expected harmless raw string to pass, got {:?}", rep_ok);
+        let rep_fake = audit_lean4_proof_file(&raw_ok, &["fake".into()], false);
+        assert!(
+            !rep_fake.ok && rep_fake.errors.iter().any(|e| e.contains("not declared")),
+            "theorem inside raw string must NOT count as declared, got {:?}",
+            rep_fake
+        );
+
+        // 4. Meta interpolator `s!` and `import Lean` MUST be rejected fail-closed.
+        let interp_bad = dir.join("interp_bad.lean");
+        std::fs::write(
+            &interp_bad,
+            "def msg := s!\"hello\"\ntheorem t_ok : True := trivial\n",
+        )
+        .unwrap();
+        let rep_i = audit_lean4_proof_file(&interp_bad, &["t_ok".into()], false);
+        assert!(
+            !rep_i.ok && rep_i.errors.iter().any(|e| e.contains("s!")),
+            "expected meta interpolator `s!` rejection, got {:?}",
+            rep_i
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

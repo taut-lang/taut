@@ -991,117 +991,28 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     }
 }
 
-fn collect_all_ident_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Ident(s) => {
-            out.insert(s.clone());
+struct IdentRefCollector<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> AstVisitor<'ast> for IdentRefCollector<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _: &'ast Pattern) {}
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if let ExprKind::Ident(s) = &expr.kind {
+            self.0.insert(s.clone());
             if let Some(short) = s.rsplit('.').next() {
-                out.insert(short.to_string());
+                self.0.insert(short.to_string());
             }
         }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => {
-            collect_all_ident_refs_expr(left, out);
-            collect_all_ident_refs_expr(right, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Old(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. } => collect_all_ident_refs_expr(e, out),
-        ExprKind::Call { callee, args } => {
-            collect_all_ident_refs_expr(callee, out);
-            for a in args {
-                collect_all_ident_refs_expr(&a.value, out);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_all_ident_refs_expr(cond, out);
-            collect_all_ident_refs_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_all_ident_refs_expr(eb, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_all_ident_refs_expr(scrutinee, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_all_ident_refs_expr(g, out);
-                }
-                collect_all_ident_refs_expr(&arm.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_all_ident_refs_block(b, out);
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                collect_all_ident_refs_expr(e, out);
-            }
-        }
-        ExprKind::ArrayRepeat { value, .. } => collect_all_ident_refs_expr(value, out),
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_all_ident_refs_expr(v, out);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_all_ident_refs_expr(base, out);
-            for (_, v) in fields {
-                collect_all_ident_refs_expr(v, out);
-            }
-        }
-        ExprKind::Lambda { body, .. } => collect_all_ident_refs_expr(body, out),
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            collect_all_ident_refs_expr(lo, out);
-            collect_all_ident_refs_expr(hi, out);
-            collect_all_ident_refs_expr(body, out);
-        }
-        _ => {}
+        walk_expr(self, expr);
     }
 }
 
+fn collect_all_ident_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
+    IdentRefCollector(out).visit_expr(expr);
+}
+
 fn collect_all_ident_refs_block(blk: &Block, out: &mut BTreeSet<String>) {
-    for st in &blk.stmts {
-        match st {
-            Stmt::Let { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Assign { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => collect_all_ident_refs_expr(value, out),
-            Stmt::Return { value: Some(v), .. } => collect_all_ident_refs_expr(v, out),
-            Stmt::Assert { cond, .. } => collect_all_ident_refs_expr(cond, out),
-            Stmt::While { cond, body, .. } => {
-                collect_all_ident_refs_expr(cond, out);
-                collect_all_ident_refs_block(body, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_all_ident_refs_expr(iter, out);
-                collect_all_ident_refs_block(body, out);
-            }
-            Stmt::Defer { body, .. }
-           
-            | Stmt::Ghost { body, .. } => collect_all_ident_refs_block(body, out),
-            _ => {}
-        }
-    }
-    if let Some(t) = &blk.tail {
-        collect_all_ident_refs_expr(t, out);
-    }
+    IdentRefCollector(out).visit_block(blk);
 }
 
 /// Exports single-source `TautSpec.lean` + `namespace TautObligation` for `@verify.lean(...)`

@@ -123,59 +123,38 @@ pub(in crate::smt) fn order_pure_fns(fns: &BTreeMap<String, FnDecl>) -> Vec<FnDe
     out
 }
 
-pub(crate) fn collect_calls_in_block(blk: &Block, out: &mut Vec<String>) {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Let { value, .. } => collect_calls_in_expr(value, out),
-            Stmt::Return { value: Some(e), .. } => collect_calls_in_expr(e, out),
-            Stmt::Expr { expr, .. } => collect_calls_in_expr(expr, out),
+struct CallNameCollector<'a>(&'a mut Vec<String>);
+
+impl<'ast> AstVisitor<'ast> for CallNameCollector<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _: &'ast Pattern) {}
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
+            Stmt::Let { .. }
+            | Stmt::LetTuple { .. }
+            | Stmt::LetRecord { .. }
+            | Stmt::Return { .. }
+            | Stmt::Expr { .. }
+            | Stmt::Assign { .. } => walk_stmt(self, stmt),
             _ => {}
         }
     }
-    if let Some(t) = &blk.tail {
-        collect_calls_in_expr(t, out);
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if let ExprKind::Call { callee, args } = &expr.kind {
+            if let ExprKind::Ident(s) = &callee.kind {
+                self.0.push(s.clone());
+            }
+            for a in args {
+                self.visit_expr(&a.value);
+            }
+            return;
+        }
+        walk_expr(self, expr);
     }
 }
 
-pub(in crate::smt) fn collect_calls_in_expr(e: &Expr, out: &mut Vec<String>) {
-    match &e.kind {
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(s) = &callee.kind {
-                out.push(s.clone());
-            }
-            for a in args {
-                collect_calls_in_expr(&a.value, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_calls_in_expr(left, out);
-            collect_calls_in_expr(right, out);
-        }
-        ExprKind::Unary { expr, .. } => collect_calls_in_expr(expr, out),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_calls_in_expr(cond, out);
-            collect_calls_in_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_calls_in_expr(eb, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_calls_in_expr(scrutinee, out);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    collect_calls_in_expr(g, out);
-                }
-                collect_calls_in_expr(&a.body, out);
-            }
-        }
-        ExprKind::MatchPred { scrutinee, .. } => collect_calls_in_expr(scrutinee, out),
-        ExprKind::Block(b) | ExprKind::Wrapping(b) => collect_calls_in_block(b, out),
-        _ => {}
-    }
+pub(crate) fn collect_calls_in_block(blk: &Block, out: &mut Vec<String>) {
+    CallNameCollector(out).visit_block(blk);
 }
 
 /// Resolves `ty` through any chain of `type_aliases` to its base named type identifier.
@@ -226,164 +205,97 @@ fn name_mentions_any(name: &str, names: &BTreeSet<&str>) -> bool {
             .any(|seg| !seg.is_empty() && names.contains(seg))
 }
 
+fn any_type_expr_name(ty: &TypeExpr, pred: impl FnMut(&str) -> bool) -> bool {
+    struct Finder<F> {
+        pred: F,
+        found: bool,
+    }
+    impl<'ast, F: FnMut(&str) -> bool> AstVisitor<'ast> for Finder<F> {
+        fn visit_expr(&mut self, _: &'ast Expr) {}
+        fn visit_type_expr(&mut self, ty: &'ast TypeExpr) {
+            if self.found {
+                return;
+            }
+            if let Some((_, val)) = ty.as_named_arg() {
+                self.visit_type_expr(val);
+                return;
+            }
+            match ty {
+                TypeExpr::Named { name, .. } | TypeExpr::Dyn { interface: name, .. }
+                    if (self.pred)(name) =>
+                {
+                    self.found = true;
+                    return;
+                }
+                _ => {}
+            }
+            walk_type_expr(self, ty);
+        }
+    }
+    let mut v = Finder { pred, found: false };
+    v.visit_type_expr(ty);
+    v.found
+}
+
 fn type_expr_mentions_any(ty: &TypeExpr, names: &BTreeSet<&str>) -> bool {
-    if let Some((_, val)) = ty.as_named_arg() {
-        return type_expr_mentions_any(val, names);
-    }
-    match ty {
-        TypeExpr::Named { name, args, .. } => {
-            name_mentions_any(name, names)
-                || args.iter().any(|a| type_expr_mentions_any(a, names))
-        }
-        TypeExpr::Dyn { interface, args, .. } => {
-            name_mentions_any(interface, names)
-                || args.iter().any(|a| type_expr_mentions_any(a, names))
-        }
-        TypeExpr::Tuple(args, _) => args.iter().any(|a| type_expr_mentions_any(a, names)),
-        TypeExpr::Fn { params, ret, .. } => {
-            params.iter().any(|p| type_expr_mentions_any(p, names))
-                || ret.as_deref().is_some_and(|r| type_expr_mentions_any(r, names))
-        }
-        TypeExpr::Array { elem, .. } => type_expr_mentions_any(elem, names),
-    }
+    any_type_expr_name(ty, |n| name_mentions_any(n, names))
 }
 
 fn type_expr_has_dotted_mention(ty: &TypeExpr, names: &BTreeSet<&str>) -> bool {
-    if let Some((_, val)) = ty.as_named_arg() {
-        return type_expr_has_dotted_mention(val, names);
-    }
-    match ty {
-        TypeExpr::Named { name, args, .. } => {
-            ((name.contains('.') || name.contains(':')) && name_mentions_any(name, names))
-                || args.iter().any(|a| type_expr_has_dotted_mention(a, names))
-        }
-        TypeExpr::Dyn { interface, args, .. } => {
-            ((interface.contains('.') || interface.contains(':'))
-                && name_mentions_any(interface, names))
-                || args.iter().any(|a| type_expr_has_dotted_mention(a, names))
-        }
-        TypeExpr::Tuple(args, _) => args.iter().any(|a| type_expr_has_dotted_mention(a, names)),
-        TypeExpr::Fn { params, ret, .. } => {
-            params.iter().any(|p| type_expr_has_dotted_mention(p, names))
-                || ret
-                    .as_deref()
-                    .is_some_and(|r| type_expr_has_dotted_mention(r, names))
-        }
-        TypeExpr::Array { elem, .. } => type_expr_has_dotted_mention(elem, names),
-    }
+    any_type_expr_name(ty, |n| {
+        (n.contains('.') || n.contains(':')) && name_mentions_any(n, names)
+    })
 }
 
 fn type_expr_has_dotted_name(ty: &TypeExpr) -> bool {
-    if let Some((_, val)) = ty.as_named_arg() {
-        return type_expr_has_dotted_name(val);
-    }
-    match ty {
-        TypeExpr::Named { name, args, .. } => {
-            name.contains('.') || name.contains(':') || args.iter().any(type_expr_has_dotted_name)
-        }
-        TypeExpr::Dyn { interface, args, .. } => {
-            interface.contains('.')
-                || interface.contains(':')
-                || args.iter().any(type_expr_has_dotted_name)
-        }
-        TypeExpr::Tuple(args, _) => args.iter().any(type_expr_has_dotted_name),
-        TypeExpr::Fn { params, ret, .. } => {
-            params.iter().any(type_expr_has_dotted_name)
-                || ret.as_deref().is_some_and(type_expr_has_dotted_name)
-        }
-        TypeExpr::Array { elem, .. } => type_expr_has_dotted_name(elem),
-    }
-}
-
-fn stmt_contains_inner_binder(stmt: &Stmt) -> bool {
-    match stmt {
-        Stmt::Let { .. }
-        | Stmt::LetTuple { .. }
-        | Stmt::LetRecord { .. }
-        | Stmt::For { .. }
-        | Stmt::While { .. } => true,
-        Stmt::Assert { cond, proof, .. } => {
-            expr_contains_inner_binder(cond)
-                || proof.as_ref().is_some_and(block_contains_inner_binder)
-        }
-        Stmt::Expr { expr, .. } | Stmt::Return { value: Some(expr), .. } => {
-            expr_contains_inner_binder(expr)
-        }
-        Stmt::Assign { target, value, .. } => {
-            expr_contains_inner_binder(target) || expr_contains_inner_binder(value)
-        }
-        Stmt::Phase { body, .. } | Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
-            block_contains_inner_binder(body)
-        }
-        _ => false,
-    }
-}
-
-fn block_contains_inner_binder(blk: &Block) -> bool {
-    blk.stmts.iter().any(stmt_contains_inner_binder)
-        || blk.tail.as_deref().is_some_and(expr_contains_inner_binder)
+    any_type_expr_name(ty, |n| n.contains('.') || n.contains(':'))
 }
 
 fn expr_contains_inner_binder(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Quantifier { .. }
-        | ExprKind::Lambda { .. }
-        | ExprKind::Match { .. }
-        | ExprKind::ComptimeFor { .. }
-        | ExprKind::QuoteExpr(_)
-        | ExprKind::QuoteItems(_)
-        | ExprKind::QuoteMatchArms(_) => true,
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            block_contains_inner_binder(b)
+    struct InnerBinderFinder(bool);
+    impl<'ast> AstVisitor<'ast> for InnerBinderFinder {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if self.0 {
+                return;
+            }
+            if matches!(
+                stmt,
+                Stmt::Let { .. }
+                    | Stmt::LetTuple { .. }
+                    | Stmt::LetRecord { .. }
+                    | Stmt::For { .. }
+                    | Stmt::While { .. }
+            ) {
+                self.0 = true;
+                return;
+            }
+            walk_stmt(self, stmt);
         }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            if matches!(
+                expr.kind,
+                ExprKind::Quantifier { .. }
+                    | ExprKind::Lambda { .. }
+                    | ExprKind::Match { .. }
+                    | ExprKind::ComptimeFor { .. }
+                    | ExprKind::QuoteExpr(_)
+                    | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_)
+            ) {
+                self.0 = true;
+                return;
+            }
+            walk_expr(self, expr);
         }
-        | ExprKind::ComptimeIf {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_contains_inner_binder(cond)
-                || block_contains_inner_binder(then_block)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(expr_contains_inner_binder)
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            expr_contains_inner_binder(left) || expr_contains_inner_binder(right)
-        }
-        ExprKind::Unary { expr: i, .. }
-        | ExprKind::Cast { expr: i, .. }
-        | ExprKind::TryCast { expr: i, .. }
-        | ExprKind::Old(i)
-        | ExprKind::Try(i)
-        | ExprKind::Await(i)
-        | ExprKind::Field { target: i, .. }
-        | ExprKind::TupleIndex { target: i, .. }
-        | ExprKind::GenericInst { expr: i, .. }
-        | ExprKind::ArrayRepeat { value: i, .. } => expr_contains_inner_binder(i),
-        ExprKind::Index { target, index } => {
-            expr_contains_inner_binder(target) || expr_contains_inner_binder(index)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_contains_inner_binder(callee)
-                || args.iter().any(|a| expr_contains_inner_binder(&a.value))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
-            es.iter().any(expr_contains_inner_binder)
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().any(|(_, e)| expr_contains_inner_binder(e))
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_contains_inner_binder(base)
-                || fields.iter().any(|(_, e)| expr_contains_inner_binder(e))
-        }
-        _ => false,
     }
+    let mut v = InnerBinderFinder(false);
+    v.visit_expr(expr);
+    v.0
 }
 
 fn expr_has_no_residual_params(
@@ -394,83 +306,61 @@ fn expr_has_no_residual_params(
     if replaced_tps.is_empty() && all_tps.is_empty() {
         return true;
     }
-    match &expr.kind {
-        ExprKind::Ident(s) => !name_mentions_any(s, replaced_tps),
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::CStr(_)
-        | ExprKind::ByteStr(_)
-        | ExprKind::UnitValue { .. } => true,
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            expr_has_no_residual_params(left, replaced_tps, all_tps)
-                && expr_has_no_residual_params(right, replaced_tps, all_tps)
-        }
-        ExprKind::Unary { expr: i, .. }
-        | ExprKind::Old(i)
-        | ExprKind::Try(i)
-        | ExprKind::Await(i)
-        | ExprKind::Field { target: i, .. }
-        | ExprKind::TupleIndex { target: i, .. } => {
-            expr_has_no_residual_params(i, replaced_tps, all_tps)
-        }
-        ExprKind::Cast { expr: i, ty, .. } | ExprKind::TryCast { expr: i, ty, .. } => {
-            !type_expr_mentions_any(ty, all_tps)
-                && expr_has_no_residual_params(i, replaced_tps, all_tps)
-        }
-        ExprKind::MatchPred { scrutinee: i, .. } => {
-            expr_has_no_residual_params(i, replaced_tps, all_tps)
-        }
-        ExprKind::GenericInst { expr: i, type_args } => {
-            type_args
-                .iter()
-                .all(|ta| !type_expr_mentions_any(ta, all_tps))
-                && expr_has_no_residual_params(i, replaced_tps, all_tps)
-        }
-        ExprKind::Index { target, index } => {
-            expr_has_no_residual_params(target, replaced_tps, all_tps)
-                && expr_has_no_residual_params(index, replaced_tps, all_tps)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_has_no_residual_params(callee, replaced_tps, all_tps)
-                && args
-                    .iter()
-                    .all(|a| expr_has_no_residual_params(&a.value, replaced_tps, all_tps))
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => es
-            .iter()
-            .all(|e| expr_has_no_residual_params(e, replaced_tps, all_tps)),
-        ExprKind::RecordLit { name, fields, .. } => {
-            !name_mentions_any(name, all_tps)
-                && fields
-                    .iter()
-                    .all(|(_, e)| expr_has_no_residual_params(e, replaced_tps, all_tps))
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            then_block.stmts.is_empty()
-                && expr_has_no_residual_params(cond, replaced_tps, all_tps)
-                && then_block
-                    .tail
-                    .as_deref()
-                    .is_none_or(|t| expr_has_no_residual_params(t, replaced_tps, all_tps))
-                && else_branch
-                    .as_deref()
-                    .is_none_or(|eb| expr_has_no_residual_params(eb, replaced_tps, all_tps))
-        }
-        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => {
-            b.stmts.is_empty()
-                && b.tail
-                    .as_deref()
-                    .is_none_or(|t| expr_has_no_residual_params(t, replaced_tps, all_tps))
-        }
-        // Fail closed on any unhandled / binder-bearing / statement-bearing expression shape!
-        _ => false,
+    struct NoResidualParams<'a> {
+        replaced_tps: &'a BTreeSet<&'a str>,
+        all_tps: &'a BTreeSet<&'a str>,
+        ok: bool,
     }
+    impl<'ast> AstVisitor<'ast> for NoResidualParams<'_> {
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_stmt(&mut self, _: &'ast Stmt) {
+            self.ok = false;
+        }
+        fn visit_type_expr(&mut self, ty: &'ast TypeExpr) {
+            if self.ok && type_expr_mentions_any(ty, self.all_tps) {
+                self.ok = false;
+            }
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if !self.ok {
+                return;
+            }
+            match &expr.kind {
+                ExprKind::Ident(s) => {
+                    if name_mentions_any(s, self.replaced_tps) {
+                        self.ok = false;
+                    }
+                }
+                ExprKind::RecordLit { name, .. } => {
+                    if name_mentions_any(name, self.all_tps) {
+                        self.ok = false;
+                        return;
+                    }
+                    walk_expr(self, expr);
+                }
+                ExprKind::Lambda { .. }
+                | ExprKind::RecordUpdate { .. }
+                | ExprKind::ArrayRepeat { .. }
+                | ExprKind::Comptime(_)
+                | ExprKind::ComptimeIf { .. }
+                | ExprKind::ComptimeFor { .. }
+                | ExprKind::MacroCall { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_)
+                | ExprKind::Match { .. }
+                | ExprKind::Quantifier { .. } => self.ok = false,
+                _ => walk_expr(self, expr),
+            }
+        }
+    }
+    let mut v = NoResidualParams {
+        replaced_tps,
+        all_tps,
+        ok: true,
+    };
+    v.visit_expr(expr);
+    v.ok
 }
 
 /// Unwraps up to 16 generic or non-generic `type_aliases` hops, instantiating generic type

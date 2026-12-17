@@ -437,45 +437,15 @@ impl L0Env {
     }
 
     fn bv_scalar_bits_signed(sk: ScalarKind) -> Option<(u32, bool)> {
-        match sk {
-            ScalarKind::I8 => Some((8, true)),
-            ScalarKind::I16 => Some((16, true)),
-            ScalarKind::I32 => Some((32, true)),
-            ScalarKind::I64 => Some((64, true)),
-            ScalarKind::U8 => Some((8, false)),
-            ScalarKind::U16 => Some((16, false)),
-            ScalarKind::U32 => Some((32, false)),
-            ScalarKind::U64 => Some((64, false)),
-            _ => None,
-        }
+        crate::IntRangeDomain::from_scalar_kind(sk).map(|d| (u32::from(d.bits), d.signed))
     }
 
     fn bv_fits_in_kind(v: i128, sk: ScalarKind) -> bool {
-        match sk {
-            ScalarKind::I8 => (i8::MIN as i128..=i8::MAX as i128).contains(&v),
-            ScalarKind::I16 => (i16::MIN as i128..=i16::MAX as i128).contains(&v),
-            ScalarKind::I32 => (i32::MIN as i128..=i32::MAX as i128).contains(&v),
-            ScalarKind::I64 => (i64::MIN as i128..=i64::MAX as i128).contains(&v),
-            ScalarKind::U8 => (0..=u8::MAX as i128).contains(&v),
-            ScalarKind::U16 => (0..=u16::MAX as i128).contains(&v),
-            ScalarKind::U32 => (0..=u32::MAX as i128).contains(&v),
-            ScalarKind::U64 => (0..=u64::MAX as i128).contains(&v),
-            _ => false,
-        }
+        crate::IntRangeDomain::from_scalar_kind(sk).is_some_and(|d| d.contains(v))
     }
 
     fn bv_truncate_to_kind(v: i128, sk: ScalarKind) -> Option<i128> {
-        match sk {
-            ScalarKind::I8 => Some((v as i8) as i128),
-            ScalarKind::I16 => Some((v as i16) as i128),
-            ScalarKind::I32 => Some((v as i32) as i128),
-            ScalarKind::I64 => Some((v as i64) as i128),
-            ScalarKind::U8 => Some((v as u8) as i128),
-            ScalarKind::U16 => Some((v as u16) as i128),
-            ScalarKind::U32 => Some((v as u32) as i128),
-            ScalarKind::U64 => Some((v as u64) as i128),
-            _ => None,
-        }
+        crate::IntRangeDomain::from_scalar_kind(sk).map(|d| d.truncate(v))
     }
 
     /// Evaluates a concrete single-variable BV expression tracking the exact `(val, ScalarKind)`

@@ -13,168 +13,66 @@ pub(in crate::smt) fn collect_smt_tokens(s: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-pub(in crate::smt) fn collect_smt_idents_pat(pat: &Pattern, out: &mut BTreeSet<String>) {
-    match pat {
-        Pattern::Ident(s, _) => {
-            out.insert(s.clone());
-            out.insert(smt_ident(s));
-        }
-        Pattern::Variant { binding: Some(b), .. } => {
-            out.insert(b.clone());
-            out.insert(smt_ident(b));
-        }
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            for p in patterns {
-                collect_smt_idents_pat(p, out);
-            }
-        }
-        Pattern::Record { fields, .. } => {
-            for (_, p) in fields {
-                collect_smt_idents_pat(p, out);
-            }
-        }
-        Pattern::Bind { name, pat, .. } => {
-            if name != "_" {
-                out.insert(name.clone());
-                out.insert(smt_ident(name));
-            }
-            collect_smt_idents_pat(pat, out);
-        }
-        _ => {}
+fn push_smt_ident(s: &str, out: &mut BTreeSet<String>) {
+    if s != "_" {
+        out.insert(s.to_string());
+        out.insert(smt_ident(s));
     }
 }
 
-pub(in crate::smt) fn collect_smt_idents_stmts(stmts: &[Stmt], tail: Option<&Expr>, out: &mut BTreeSet<String>) {
-    for s in stmts {
-        match s {
-            Stmt::Let { name, value, .. } => {
-                out.insert(name.clone());
-                out.insert(smt_ident(name));
-                collect_smt_idents_expr(value, out);
+struct SmtIdentsCollector<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> AstVisitor<'ast> for SmtIdentsCollector<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, pat: &'ast Pattern) {
+        collect_smt_idents_pat(pat, self.0);
+    }
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
+            Stmt::Let { name, .. } => push_smt_ident(name, self.0),
+            Stmt::LetTuple { names, .. } => names.iter().for_each(|n| push_smt_ident(n, self.0)),
+            Stmt::LetRecord { fields, .. } => {
+                fields.iter().for_each(|(_, b, _)| push_smt_ident(b, self.0));
             }
-            Stmt::LetTuple { names, value, .. } => {
-                for n in names {
-                    out.insert(n.clone());
-                    out.insert(smt_ident(n));
-                }
-                collect_smt_idents_expr(value, out);
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                for (_, b, _) in fields {
-                    if b != "_" {
-                        out.insert(b.clone());
-                        out.insert(smt_ident(b));
-                    }
-                }
-                collect_smt_idents_expr(value, out);
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_smt_idents_expr(target, out);
-                collect_smt_idents_expr(value, out);
-            }
-            Stmt::Return { value: Some(e), .. }
-            | Stmt::Assert { cond: e, .. }
-            | Stmt::Expr { expr: e, .. } => collect_smt_idents_expr(e, out),
-            Stmt::While { cond, body, .. } => {
-                collect_smt_idents_expr(cond, out);
-                collect_smt_idents_stmts(&body.stmts, body.tail.as_deref(), out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_smt_idents_expr(iter, out);
-                collect_smt_idents_stmts(&body.stmts, body.tail.as_deref(), out);
-            }
-            Stmt::Phase { target, body, .. } => {
-                out.insert(target.clone());
-                out.insert(smt_ident(target));
-                collect_smt_idents_stmts(&body.stmts, body.tail.as_deref(), out);
-            }
-            Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
-                collect_smt_idents_stmts(&body.stmts, body.tail.as_deref(), out);
-            }
+            Stmt::Phase { target, .. } => push_smt_ident(target, self.0),
             _ => {}
         }
+        walk_stmt(self, stmt);
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Ident(s) => push_smt_ident(s, self.0),
+            ExprKind::Quantifier { var, .. } => push_smt_ident(var, self.0),
+            _ => {}
+        }
+        walk_expr(self, expr);
+    }
+}
+
+pub(in crate::smt) fn collect_smt_idents_pat(pat: &Pattern, out: &mut BTreeSet<String>) {
+    let mut vars = Vec::new();
+    taut_syntax::collect_pattern_bound_vars(pat, &mut vars);
+    for v in vars {
+        push_smt_ident(&v, out);
+    }
+}
+
+pub(in crate::smt) fn collect_smt_idents_stmts(
+    stmts: &[Stmt],
+    tail: Option<&Expr>,
+    out: &mut BTreeSet<String>,
+) {
+    let mut v = SmtIdentsCollector(out);
+    for s in stmts {
+        v.visit_stmt(s);
     }
     if let Some(t) = tail {
-        collect_smt_idents_expr(t, out);
+        v.visit_expr(t);
     }
 }
 
 pub(in crate::smt) fn collect_smt_idents_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Ident(s) => {
-            out.insert(s.clone());
-            out.insert(smt_ident(s));
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            collect_smt_idents_expr(left, out);
-            collect_smt_idents_expr(right, out);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => collect_smt_idents_expr(inner, out),
-        ExprKind::Call { callee, args } => {
-            collect_smt_idents_expr(callee, out);
-            for a in args {
-                collect_smt_idents_expr(&a.value, out);
-            }
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) | ExprKind::MacroCall { args: es, .. } => {
-            for e in es {
-                collect_smt_idents_expr(e, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, e) in fields {
-                collect_smt_idents_expr(e, out);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            collect_smt_idents_expr(cond, out);
-            collect_smt_idents_stmts(&then_block.stmts, then_block.tail.as_deref(), out);
-            if let Some(eb) = else_branch {
-                collect_smt_idents_expr(eb, out);
-            }
-        }
-        ExprKind::MatchPred { scrutinee, patterns } => {
-            collect_smt_idents_expr(scrutinee, out);
-            for p in patterns {
-                collect_smt_idents_pat(p, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_smt_idents_expr(scrutinee, out);
-            for a in arms {
-                for p in &a.patterns {
-                    collect_smt_idents_pat(p, out);
-                }
-                if let Some(g) = &a.guard {
-                    collect_smt_idents_expr(g, out);
-                }
-                collect_smt_idents_expr(&a.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_smt_idents_stmts(&b.stmts, b.tail.as_deref(), out);
-        }
-        ExprKind::Quantifier { var, lo, hi, body, .. } => {
-            out.insert(var.clone());
-            out.insert(smt_ident(var));
-            collect_smt_idents_expr(lo, out);
-            collect_smt_idents_expr(hi, out);
-            collect_smt_idents_expr(body, out);
-        }
-        _ => {}
-    }
+    SmtIdentsCollector(out).visit_expr(expr);
 }
 
 pub(in crate::smt) fn fresh_smt_binder(prefix: &str, used: &BTreeSet<String>) -> String {

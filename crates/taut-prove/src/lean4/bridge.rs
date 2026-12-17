@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const LEAN4_BRIDGE_CERT_FORMAT: &str = "taut-lean4-bridge-cert-v1";
 
-pub(super) static ALLOWED_LEAN4_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
+pub static ALLOWED_LEAN4_AXIOMS: &[&str] = &["propext", "Classical.choice", "Quot.sound"];
 
 pub(super) static BRIDGE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -513,40 +513,7 @@ pub fn strip_lean_comments_and_strings(src: &str) -> String {
 
 /// Fail-closed static scanner rejecting incomplete or unsound Lean 4 constructs in user proofs.
 pub fn contains_unsound_bridge_token(src: &str) -> Option<&'static str> {
-    const FORBIDDEN_WORDS: &[&str] = &[
-        "sorry",
-        "admit",
-        "axiom",
-        "unsafe",
-        "implemented_by",
-        "extern",
-        "native_decide",
-        "sorryAx",
-    ];
-    const FORBIDDEN_SUBSTRS: &[&str] = &["Lean.ofReduceBool", "Lean.trustCompiler"];
-    let cleaned = strip_lean_comments_and_strings(src);
-    for sub in FORBIDDEN_SUBSTRS {
-        if cleaned.contains(sub) {
-            return Some(sub);
-        }
-    }
-    let mut word = String::new();
-    for ch in cleaned.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '_' {
-            word.push(ch);
-        } else if !word.is_empty() {
-            if let Some(&bad) = FORBIDDEN_WORDS.iter().find(|&&w| w == word.as_str()) {
-                return Some(bad);
-            }
-            word.clear();
-        }
-    }
-    if !word.is_empty()
-        && let Some(&bad) = FORBIDDEN_WORDS.iter().find(|&&w| w == word.as_str())
-    {
-        return Some(bad);
-    }
-    None
+    super::audit::contains_unsound_lean_token(src)
 }
 
 /// Parses Lean 4's `#print axioms <thm_name>` output fail-closed, rejecting any axiom outside

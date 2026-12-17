@@ -112,14 +112,8 @@ impl ScalarSpec {
 
     pub(super) fn int_bounds_smt(self) -> Option<(&'static str, &'static str)> {
         match self {
-            ScalarSpec::Int { bits: 64, signed: true } => Some((I64_MIN_SMT, I64_MAX_SMT)),
-            ScalarSpec::Int { bits: 32, signed: true } => Some(("(- 2147483648)", "2147483647")),
-            ScalarSpec::Int { bits: 32, signed: false } => Some(("0", "4294967295")),
-            ScalarSpec::Int { bits: 16, signed: true } => Some(("(- 32768)", "32767")),
-            ScalarSpec::Int { bits: 16, signed: false } => Some(("0", "65535")),
-            ScalarSpec::Int { bits: 8, signed: true } => Some(("(- 128)", "127")),
-            ScalarSpec::Int { bits: 8, signed: false } => Some(("0", "255")),
-            _ => None,
+            ScalarSpec::Int { bits, signed } => crate::IntRangeDomain::smt_bounds_for(bits, signed),
+            ScalarSpec::Bool => None,
         }
     }
 
@@ -419,129 +413,31 @@ pub(super) fn has_return_refinement(
     false
 }
 
-pub(super) fn collect_direct_calls_in_block(blk: &Block, out: &mut BTreeSet<String>) {
-    for st in &blk.stmts {
-        match st {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Assert { cond: value, .. } => collect_direct_calls_in_expr(value, out),
-            Stmt::Assign { target, value, .. } => {
-                collect_direct_calls_in_expr(target, out);
-                collect_direct_calls_in_expr(value, out);
+struct DirectCallCollector<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> AstVisitor<'ast> for DirectCallCollector<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _: &'ast Pattern) {}
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Ident(name) = &callee.kind {
+                    self.0.insert(name.clone());
+                } else {
+                    self.visit_expr(callee);
+                }
+                for a in args {
+                    self.visit_expr(&a.value);
+                }
             }
-            Stmt::Return { value: Some(v), .. } => collect_direct_calls_in_expr(v, out),
-            Stmt::While { cond, body, .. } => {
-                collect_direct_calls_in_expr(cond, out);
-                collect_direct_calls_in_block(body, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_direct_calls_in_expr(iter, out);
-                collect_direct_calls_in_block(body, out);
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                collect_direct_calls_in_block(body, out);
-            }
-            Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
         }
-    }
-    if let Some(t) = &blk.tail {
-        collect_direct_calls_in_expr(t, out);
     }
 }
 
-pub(super) fn collect_direct_calls_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(name) = &callee.kind {
-                out.insert(name.clone());
-            } else {
-                collect_direct_calls_in_expr(callee, out);
-            }
-            for a in args {
-                collect_direct_calls_in_expr(&a.value, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            collect_direct_calls_in_expr(left, out);
-            collect_direct_calls_in_expr(right, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::MatchPred { scrutinee: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::Lambda { body: e, .. } => collect_direct_calls_in_expr(e, out),
-        ExprKind::Index { target, index } => {
-            collect_direct_calls_in_expr(target, out);
-            collect_direct_calls_in_expr(index, out);
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_direct_calls_in_expr(v, out);
-            }
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_direct_calls_in_expr(base, out);
-            for (_, v) in fields {
-                collect_direct_calls_in_expr(v, out);
-            }
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) | ExprKind::MacroCall { args: es, .. } => {
-            for e in es {
-                collect_direct_calls_in_expr(e, out);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            collect_direct_calls_in_expr(cond, out);
-            collect_direct_calls_in_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_direct_calls_in_expr(eb, out);
-            }
-        }
-        ExprKind::ComptimeFor { iter, body, .. } => {
-            collect_direct_calls_in_expr(iter, out);
-            collect_direct_calls_in_block(body, out);
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_direct_calls_in_expr(scrutinee, out);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    collect_direct_calls_in_expr(g, out);
-                }
-                collect_direct_calls_in_expr(&a.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_direct_calls_in_block(b, out);
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            collect_direct_calls_in_expr(lo, out);
-            collect_direct_calls_in_expr(hi, out);
-            collect_direct_calls_in_expr(body, out);
-        }
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::CStr(_)
-        | ExprKind::ByteStr(_)
-        | ExprKind::Ident(_)
-        | ExprKind::UnitValue { .. }
-        | ExprKind::QuoteExpr(_)
-        | ExprKind::QuoteItems(_)
-        | ExprKind::QuoteMatchArms(_) => {}
-    }
+pub(super) fn collect_direct_calls_in_block(blk: &Block, out: &mut BTreeSet<String>) {
+    DirectCallCollector(out).visit_block(blk);
 }
 
 pub(super) fn can_reach_in_call_graph(
@@ -1122,12 +1018,6 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
         .iter()
         .map(|mf| (mf.name.clone(), mf))
         .collect();
-    let ext_ctx = crate::mir_verify_ext::ExtMirCtx {
-        decl_map: &decl_map,
-        type_aliases: &type_aliases,
-        global_consts: &global_consts,
-        records: &records,
-    };
 
     let mut summary = HybridVerifySummary::default();
     let mut fn_spans: BTreeMap<String, Span> = BTreeMap::new();
@@ -1189,13 +1079,7 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
                 if let (Some(&fdecl), Some(&mf)) =
                     (decl_map.get(&r.fn_name), mir_fn_map.get(&r.fn_name))
                 {
-                    let ext = crate::mir_verify_ext::verify_single_fn_via_mir_ext(fdecl, mf, &ext_ctx);
-                    if matches!(ext, MirVerifyOutcome::Unsupported(_) | MirVerifyOutcome::Unknown(_)) {
-                        let m5 = m4_m5::verify_single_fn_via_mir_m5_hybrid(fdecl, mf, &m5_ctx);
-                        if matches!(m5, MirVerifyOutcome::Unsupported(_)) { ext } else { m5 }
-                    } else {
-                        ext
-                    }
+                    m4_m5::verify_single_fn_via_mir_m5_hybrid(fdecl, mf, &m5_ctx)
                 } else {
                     r.outcome
                 }
@@ -1215,13 +1099,7 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
         let Some(&fdecl) = decl_map.get(&mf.name) else {
             continue;
         };
-        let mut outcome = crate::mir_verify_ext::verify_single_fn_via_mir_ext(fdecl, mf, &ext_ctx);
-        if matches!(outcome, MirVerifyOutcome::Unsupported(_) | MirVerifyOutcome::Unknown(_)) {
-            let m5 = m4_m5::verify_single_fn_via_mir_m5_hybrid(fdecl, mf, &m5_ctx);
-            if !matches!(m5, MirVerifyOutcome::Unsupported(_)) {
-                outcome = m5;
-            }
-        }
+        let outcome = m4_m5::verify_single_fn_via_mir_m5_hybrid(fdecl, mf, &m5_ctx);
         if !matches!(outcome, MirVerifyOutcome::Unsupported(_)) {
             effective_results.push(MirFnVerifyResult {
                 fn_name: mf.name.clone(),
