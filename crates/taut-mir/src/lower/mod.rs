@@ -1,6 +1,7 @@
 mod exprs;
 mod exprs_calls;
 mod exprs_casts;
+mod niche;
 
 use super::*;
 
@@ -47,6 +48,7 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) full_type_aliases: &'a BTreeMap<String, taut_syntax::TypeAliasDecl>,
     pub(crate) refined_aliases: &'a BTreeSet<String>,
     pub(crate) distinct_aliases: &'a BTreeSet<String>,
+    pub(crate) niche_types: &'a BTreeMap<String, taut_syntax::layout::NicheSpec>,
     pub(crate) bitfields: &'a BTreeMap<String, taut_syntax::layout::BitfieldLayout>,
     pub(crate) known_records: &'a BTreeSet<String>,
     pub(crate) known_enums: &'a BTreeSet<String>,
@@ -60,6 +62,7 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) fn_variadic: &'a BTreeMap<String, (usize, MirType)>,
     pub(crate) const_values: &'a BTreeMap<String, MirConst>,
     pub(crate) const_exprs: &'a BTreeMap<String, Expr>,
+    pub(crate) const_ast_types: &'a BTreeMap<String, TypeExpr>,
     pub(crate) rodata_arrays: &'a BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
     pub(crate) static_globals: &'a BTreeMap<String, MirStaticGlobal>,
     pub(crate) static_global_ast_types: &'a BTreeMap<String, TypeExpr>,
@@ -79,6 +82,8 @@ pub(crate) struct FnLowerer<'a> {
     pub(crate) try_from_impls: &'a BTreeMap<(String, String), String>,
     /// AST return types for functions and methods (for `?` `From` conversion and `.into()`).
     pub(crate) fn_ret_ast: &'a BTreeMap<String, TypeExpr>,
+    /// AST parameter types for functions and methods (for expected-type propagation to `None`/`Some`).
+    pub(crate) fn_param_ast: &'a BTreeMap<String, Vec<TypeExpr>>,
     /// Program-wide AST provenance table for propagating `DesugarOrigin` into MIR metadata.
     pub(crate) node_provenance: &'a BTreeMap<NodeId, NodeProvenance>,
     /// Enclosing `impl` target type name for `Self` substitution.
@@ -137,6 +142,7 @@ impl<'a> FnLowerer<'a> {
         full_type_aliases: &'a BTreeMap<String, taut_syntax::TypeAliasDecl>,
         refined_aliases: &'a BTreeSet<String>,
         distinct_aliases: &'a BTreeSet<String>,
+        niche_types: &'a BTreeMap<String, taut_syntax::layout::NicheSpec>,
         bitfields: &'a BTreeMap<String, taut_syntax::layout::BitfieldLayout>,
         known_records: &'a BTreeSet<String>,
         known_enums: &'a BTreeSet<String>,
@@ -150,6 +156,7 @@ impl<'a> FnLowerer<'a> {
     fn_variadic: &'a BTreeMap<String, (usize, MirType)>,
         const_values: &'a BTreeMap<String, MirConst>,
         const_exprs: &'a BTreeMap<String, Expr>,
+        const_ast_types: &'a BTreeMap<String, TypeExpr>,
         rodata_arrays: &'a BTreeMap<String, taut_syntax::ast_helpers::RodataArraySpec>,
         static_globals: &'a BTreeMap<String, MirStaticGlobal>,
         static_global_ast_types: &'a BTreeMap<String, TypeExpr>,
@@ -161,6 +168,7 @@ impl<'a> FnLowerer<'a> {
         from_impls: &'a BTreeMap<(String, String), String>,
         try_from_impls: &'a BTreeMap<(String, String), String>,
         fn_ret_ast: &'a BTreeMap<String, TypeExpr>,
+        fn_param_ast: &'a BTreeMap<String, Vec<TypeExpr>>,
         node_provenance: &'a BTreeMap<NodeId, NodeProvenance>,
         self_type_name: Option<String>,
         cur_fn_ret_ast: Option<TypeExpr>,
@@ -183,6 +191,7 @@ impl<'a> FnLowerer<'a> {
             full_type_aliases,
             refined_aliases,
             distinct_aliases,
+            niche_types,
             bitfields,
             known_records,
             known_enums,
@@ -196,6 +205,7 @@ impl<'a> FnLowerer<'a> {
             fn_variadic,
             const_values,
             const_exprs,
+            const_ast_types,
             rodata_arrays,
             static_globals,
             static_global_ast_types,
@@ -207,6 +217,7 @@ impl<'a> FnLowerer<'a> {
             from_impls,
             try_from_impls,
             fn_ret_ast,
+            fn_param_ast,
             node_provenance,
             self_type_name,
             fn_name: fn_name.to_string(),
@@ -334,109 +345,6 @@ impl<'a> FnLowerer<'a> {
             self.local_ast_types.insert(slot.clone(), at);
         }
         self.emit(MirInst::StoreLocal { name: slot, val });
-    }
-
-    pub(crate) fn record_val_ast_type(&mut self, d: MirVal, ty: TypeExpr) {
-        let mty = resolve_mir_type(&ty, self.aliases);
-        if mty != MirType::Any {
-            let cur = self.val_ty(d);
-            if cur == MirType::Any || cur == MirType::Int || cur == MirType::Float {
-                self.val_types.insert(d, mty);
-            }
-        }
-        if let Some(rn) = resolve_record_name_ty(&ty, self.aliases, self.known_records) {
-            self.val_records.insert(d, rn);
-        }
-        self.val_ast_types.insert(d, ty);
-    }
-
-    pub(crate) fn resolve_val_record_name(&self, v: MirVal) -> Option<String> {
-        self.val_records.get(&v).cloned().or_else(|| {
-            self.val_ast_types
-                .get(&v)
-                .and_then(|t| resolve_record_name_ty(t, self.aliases, self.known_records))
-        })
-    }
-
-    pub(crate) fn resolve_seq_elem_ast(&self, target_ast: &TypeExpr) -> Option<TypeExpr> {
-        let resolved = self.resolve_alias_ast(target_ast);
-        match resolved {
-            TypeExpr::Named { name, args, .. }
-                if matches!(name.as_str(), "List" | "Array" | "Slice") && args.len() == 1 =>
-            {
-                Some(args[0].clone())
-            }
-            TypeExpr::Named { name, span, .. } if name == "Bytes" => Some(TypeExpr::Named {
-                name: "UInt8".into(),
-                version: None,
-                args: Vec::new(),
-                span,
-            }),
-            TypeExpr::Array { elem, .. } => Some(*elem),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn is_val_float_like(&self, v: MirVal) -> bool {
-        self.val_ty(v).is_float_like()
-            || self
-                .val_ast_types
-                .get(&v)
-                .is_some_and(|t| resolve_mir_type(t, self.aliases).is_float_like())
-    }
-
-    pub(crate) fn is_val_f32(&self, v: MirVal) -> bool {
-        self.val_ty(v) == MirType::Float32
-            || self
-                .val_ast_types
-                .get(&v)
-                .is_some_and(|t| self.resolve_alias_ast(t).display_name() == "Float32")
-    }
-
-    pub(crate) fn binary_int_result_ty(&self, op: BinOp, l: MirVal, r: MirVal) -> MirType {
-        let l_ty = self.val_ty(l);
-        let r_ty = self.val_ty(r);
-        if matches!(op, BinOp::Shl | BinOp::Shr) {
-            if l_ty != MirType::Any {
-                l_ty
-            } else {
-                MirType::Int
-            }
-        } else if self.val_is_int_lit.contains(&l) && r_ty.is_int_like() {
-            r_ty
-        } else if l_ty.is_int_like() {
-            l_ty
-        } else if r_ty.is_int_like() {
-            r_ty
-        } else {
-            l_ty.unify(r_ty)
-        }
-    }
-
-    pub(crate) fn unify_merge_vals_ty(&self, vals: &[MirVal]) -> MirType {
-        let mut acc = MirType::Any;
-        let mut acc_is_int_lit = false;
-        for &v in vals {
-            let vt = self.val_ty(v);
-            let v_is_lit = self.val_is_int_lit.contains(&v);
-            if acc == MirType::Any {
-                acc = vt;
-                acc_is_int_lit = vt == MirType::Int && v_is_lit;
-            } else if vt == MirType::Any {
-                continue;
-            } else if acc.is_int_like() && vt.is_int_like() {
-                if acc_is_int_lit && vt != MirType::Int {
-                    acc = vt;
-                    acc_is_int_lit = false;
-                } else if acc_is_int_lit && !v_is_lit {
-                    acc_is_int_lit = false;
-                }
-            } else {
-                acc = acc.unify(vt);
-                acc_is_int_lit = false;
-            }
-        }
-        acc
     }
 
     pub(crate) fn record_builtin_call_meta(&mut self, d: MirVal, callee: &str, span: Span) {
@@ -1281,7 +1189,7 @@ impl<'a> FnLowerer<'a> {
                         let resolved_ty = ty.as_ref().map(|t| self.resolve_self_ty(t));
                         let mty = resolved_ty
                             .as_ref()
-                            .map(|t| resolve_mir_type(t, self.aliases))
+                            .map(|t| self.resolve_mir_ty(t))
                             .filter(|&t| t != MirType::Any)
                             .unwrap_or_else(|| self.val_ty(v));
                         if let Some(spec) = mty.int_spec() {
@@ -1324,7 +1232,7 @@ impl<'a> FnLowerer<'a> {
                             let elem_ast = elem_ast_tys.as_ref().and_then(|ts| ts.get(idx)).cloned();
                             let elem_mty = elem_ast
                                 .as_ref()
-                                .map(|t| resolve_mir_type(t, self.aliases))
+                                .map(|t| self.resolve_mir_ty(t))
                                 .unwrap_or(MirType::Any);
                             let elem = self.fresh_val(elem_mty);
                             self.val_lines.insert(elem, span.line as u32);
@@ -1357,7 +1265,17 @@ impl<'a> FnLowerer<'a> {
                         ExprKind::Ident(n) => {
                             // Evaluate RHS BEFORE loading LHS for compound assignment (`x += rhs`),
                             // matching Cranelift JIT and LLVM AOT evaluation order!
-                            let Some(rhs) = self.lower_expr(value, None) else {
+                            let target_exp = if *op == AssignOp::Set {
+                                if self.var_map.contains_key(n) {
+                                    let sl = self.resolve_slot(n);
+                                    self.local_ast_types.get(&sl).cloned()
+                                } else {
+                                    self.static_global_ast_types.get(n).cloned()
+                                }
+                            } else {
+                                None
+                            };
+                            let Some(rhs) = self.lower_expr_with_expected(value, None, target_exp) else {
                                 break;
                             };
                             if !self.var_map.contains_key(n)
@@ -1427,10 +1345,19 @@ impl<'a> FnLowerer<'a> {
                         }
                         ExprKind::Field { target: obj, field } => {
                             if let ExprKind::Ident(n) = &obj.kind {
-                                let Some(rhs) = self.lower_expr(value, None) else {
+                                let slot = self.resolve_slot(n);
+                                let field_exp = if *op == AssignOp::Set {
+                                    self.local_records.get(&slot).and_then(|rn| {
+                                        self.record_field_ast_types
+                                            .get(&(rn.clone(), field.clone()))
+                                            .cloned()
+                                    })
+                                } else {
+                                    None
+                                };
+                                let Some(rhs) = self.lower_expr_with_expected(value, None, field_exp) else {
                                     break;
                                 };
-                                let slot = self.resolve_slot(n);
                                 self.non_movable.insert(slot.clone());
                                 if let Some(bfl) = self.resolve_slot_bitfield(&slot).cloned() {
                                     let cur_obj = self.record_load(n, obj.id);
@@ -2028,7 +1955,7 @@ impl<'a> FnLowerer<'a> {
                                 } else {
                                     iter_elem_ast
                                         .as_ref()
-                                        .map(|t| resolve_mir_type(t, self.aliases))
+                                        .map(|t| self.resolve_mir_ty(t))
                                         .unwrap_or(MirType::Any)
                                 };
                                 let slot = self.alloc_local_slot(var, ty);
@@ -2051,7 +1978,7 @@ impl<'a> FnLowerer<'a> {
                                     let elem_ast = tuple_elems.as_ref().and_then(|ts| ts.get(ti)).cloned();
                                     let elem_mty = elem_ast
                                         .as_ref()
-                                        .map(|t| resolve_mir_type(t, self.aliases))
+                                        .map(|t| self.resolve_mir_ty(t))
                                         .unwrap_or(MirType::Any);
                                     let te = self.fresh_val(elem_mty);
                                     if let Some(at) = elem_ast.clone() {

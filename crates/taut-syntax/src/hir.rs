@@ -546,6 +546,10 @@ pub struct VerifiedHir {
     /// `x.type.{...}` constant value (`D-76`, 0 runtime bytes, 0 RTTI).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub comptime_type_props: BTreeMap<NodeId, ComptimeTypePropVal>,
+    /// Verified `@layout.niche(val)` sentinel specs (`type_or_enum_name -> NicheSpec`) for
+    /// 0-tag-byte `Option[T]` representation optimization.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub niche_types: BTreeMap<String, crate::layout::NicheSpec>,
     /// Compact interned pool of span-stripped `TypeExpr`s referenced by `expr_type_ids`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub type_pool: Vec<TypeExpr>,
@@ -627,6 +631,7 @@ impl VerifiedHir {
             && self.opt_chain_wraps.is_empty()
             && self.trait_impl_method_targets.is_empty()
             && self.comptime_type_props.is_empty()
+            && self.niche_types.is_empty()
             && self.expr_type_ids.is_empty()
             && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
     }
@@ -647,6 +652,7 @@ impl VerifiedHir {
         self.opt_chain_wraps.extend(other.opt_chain_wraps);
         self.trait_impl_method_targets.extend(other.trait_impl_method_targets);
         self.comptime_type_props.extend(other.comptime_type_props);
+        self.niche_types.extend(other.niche_types);
         if !other.expr_type_ids.is_empty() {
             let mut remap: Vec<Option<u32>> = vec![None; other.type_pool.len()];
             for (nid, old_idx) in other.expr_type_ids {
@@ -723,6 +729,7 @@ impl VerifiedHir {
     pub fn remap_ids(&self, map: &BTreeMap<NodeId, NodeId>) -> VerifiedHir {
         let mut out = VerifiedHir {
             trait_impl_method_targets: self.trait_impl_method_targets.clone(),
+            niche_types: self.niche_types.clone(),
             ghost_plan: self.ghost_plan.clone(),
             ..VerifiedHir::default()
         };
@@ -971,6 +978,7 @@ impl VerifiedHir {
     pub fn reanchor_from_ordinals(&self, live_ids: &[NodeId]) -> Option<VerifiedHir> {
         let mut out = VerifiedHir {
             trait_impl_method_targets: self.trait_impl_method_targets.clone(),
+            niche_types: self.niche_types.clone(),
             ghost_plan: self.ghost_plan.clone(),
             ..VerifiedHir::default()
         };

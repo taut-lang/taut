@@ -992,6 +992,7 @@ impl CheckerCtx {
         }
         let kind = match (field.as_str(), args.len(), is_bytes) {
             ("push", 1, false) => OopSeqMutKind::ListPush(args[0].value.clone()),
+            ("pop", 0, false) => OopSeqMutKind::ListPop,
             ("push", 1, true) => OopSeqMutKind::BytesPush {
                 width: 1,
                 helper: "__smt_bytes_push_u8",
@@ -1152,6 +1153,128 @@ impl CheckerCtx {
                             },
                             span,
                         ),
+                        BTreeMap::new(),
+                    ));
+                }
+            }
+            OopSeqMutKind::ListPop => {
+                if old_len.interval.min >= 1 {
+                    env.set_int(
+                        lk.clone(),
+                        AbsInt::top().refine_interval(old_len.interval.sub(Interval::exact(1))),
+                    );
+                    for ((a, b), dv) in old_len_diffs {
+                        if b == lk {
+                            if let Some(nd) = dv.checked_add(1) {
+                                env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(nd)).or_insert(nd);
+                            }
+                        } else if a == lk {
+                            if let Some(nd) = dv.checked_sub(1) {
+                                env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(nd)).or_insert(nd);
+                            }
+                        }
+                    }
+                } else {
+                    let lo = old_len.interval.min.saturating_sub(1).max(0);
+                    let hi = old_len.interval.max.max(0);
+                    env.set_int(
+                        lk.clone(),
+                        AbsInt::top().refine_interval(Interval { min: lo, max: hi }),
+                    );
+                    for ((a, b), dv) in old_len_diffs {
+                        if a == lk {
+                            env.diffs.entry((a, b)).and_modify(|cur| *cur = (*cur).min(dv)).or_insert(dv);
+                        }
+                    }
+                }
+                let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                smt_int_vars.insert(lk.clone());
+                smt_int_vars.insert(prev_l.clone());
+                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
+                rename_ident_in_premises(smt_premises, &lk, &prev_l);
+                rename_ident_in_premises(&mut saved_premises, &lk, &prev_l);
+                smt_premises.extend(saved_premises);
+                // `lk >= 0` and `lk == (if prev_l > 0 { prev_l - 1 } else { 0 })`
+                smt_premises.push((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Ge,
+                            left: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span, id: Default::default() }),
+                            right: Box::new(Expr { kind: ExprKind::Int(0), span, id: Default::default() }),
+                        },
+                        span,
+                        id: Default::default(),
+                    },
+                    BTreeMap::new(),
+                ));
+                let eq_dec = Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span, id: Default::default() }),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Sub,
+                                left: Box::new(Expr { kind: ExprKind::Ident(prev_l.clone()), span, id: Default::default() }),
+                                right: Box::new(Expr { kind: ExprKind::Int(1), span, id: Default::default() }),
+                            },
+                            span,
+                            id: Default::default(),
+                        }),
+                    },
+                    span,
+                    id: Default::default(),
+                };
+                if old_len.interval.min >= 1 {
+                    smt_premises.push((eq_dec, BTreeMap::new()));
+                } else {
+                    // `(prev_l <= 0 || lk == prev_l - 1) && (prev_l > 0 || lk == 0)`
+                    smt_premises.push((
+                        Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Or,
+                                left: Box::new(Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Le,
+                                        left: Box::new(Expr { kind: ExprKind::Ident(prev_l.clone()), span, id: Default::default() }),
+                                        right: Box::new(Expr { kind: ExprKind::Int(0), span, id: Default::default() }),
+                                    },
+                                    span,
+                                    id: Default::default(),
+                                }),
+                                right: Box::new(eq_dec),
+                            },
+                            span,
+                            id: Default::default(),
+                        },
+                        BTreeMap::new(),
+                    ));
+                    smt_premises.push((
+                        Expr {
+                            kind: ExprKind::Binary {
+                                op: BinOp::Or,
+                                left: Box::new(Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Gt,
+                                        left: Box::new(Expr { kind: ExprKind::Ident(prev_l), span, id: Default::default() }),
+                                        right: Box::new(Expr { kind: ExprKind::Int(0), span, id: Default::default() }),
+                                    },
+                                    span,
+                                    id: Default::default(),
+                                }),
+                                right: Box::new(Expr {
+                                    kind: ExprKind::Binary {
+                                        op: BinOp::Eq,
+                                        left: Box::new(Expr { kind: ExprKind::Ident(lk), span, id: Default::default() }),
+                                        right: Box::new(Expr { kind: ExprKind::Int(0), span, id: Default::default() }),
+                                    },
+                                    span,
+                                    id: Default::default(),
+                                }),
+                            },
+                            span,
+                            id: Default::default(),
+                        },
                         BTreeMap::new(),
                     ));
                 }
@@ -1338,6 +1461,7 @@ impl CheckerCtx {
 
 pub(super) enum OopSeqMutKind {
     ListPush(Expr),
+    ListPop,
     BytesPush { width: usize, helper: &'static str, val: Expr },
     BytesWrite { helper: &'static str, off: Expr, val: Expr },
     SeqGrow,

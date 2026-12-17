@@ -90,7 +90,7 @@ impl CheckerCtx {
         } else {
             None
         };
-        if !*saw_return && !self.fn_state.cur_unsealed_records.is_empty() {
+        if !block_always_diverges(blk) && !self.fn_state.cur_unsealed_records.is_empty() {
             // D-65: Any invariant-bearing record declared inside this block goes out of scope here;
             // force-verify its `where` / field invariants before dropping it.
             let dying_locals: BTreeSet<String> = self
@@ -158,6 +158,11 @@ impl CheckerCtx {
                         );
                         None
                     } else {
+                        let oop_seq_snap = self.snapshot_oop_seq_mut(value, env, smt_premises, var_types);
+                        let prev_defer = std::mem::replace(
+                            &mut self.fn_state.cur_defer_field_inv_check,
+                            oop_seq_snap.is_some(),
+                        );
                         self.check_expr(
                             value,
                             cur_fn,
@@ -168,6 +173,16 @@ impl CheckerCtx {
                             mutable_vars,
                             active_mutate,
                             saw_return,
+                        );
+                        self.finish_oop_seq_mut_stmt(
+                            prev_defer,
+                            oop_seq_snap,
+                            *span,
+                            active_mutate,
+                            var_types,
+                            env,
+                            smt_int_vars,
+                            smt_premises,
                         );
                         self.fn_state.cur_call_ret_syms
                             .get(&(value.span.start, value.span.end))
@@ -1203,6 +1218,40 @@ impl CheckerCtx {
                             let diag_before_ret_ens = self.acc.diagnostics.len();
                             for ens in &cur_fn.ensures {
                                 self.check_ensures(cur_fn, ens, Some(e), env, smt_int_vars, smt_premises, var_types);
+                            }
+                            if self.fn_state.cur_fn_lean_fallback_active
+                                && self.acc.diagnostics.len() > diag_before_ret_ens
+                            {
+                                let drained: Vec<_> =
+                                    self.acc.diagnostics.drain(diag_before_ret_ens..).collect();
+                                self.fn_state.cur_fn_early_return_ensures_diags.extend(drained);
+                            }
+                        }
+                    } else {
+                        let non_unit_ret = cur_fn.ret_ty.as_ref().filter(|rt| {
+                            !matches!(
+                                self.resolve_base_type(rt),
+                                TypeExpr::Named { name, .. } if name == "Unit" || name == "Any"
+                            )
+                        });
+                        if let Some(ret_ty) = non_unit_ret {
+                            self.acc.diagnostics.push(Diagnostic {
+                                code: "E0205".into(),
+                                message: format!(
+                                    "return type mismatch in `{}`: expected `{}`, found `Unit`",
+                                    cur_fn.name,
+                                    ret_ty.display_name(),
+                                ),
+                                span: *span,
+                                notes: vec![
+                                    "provide a return value matching the function signature".into(),
+                                ],
+                                counterexample: BTreeMap::new(),
+                            });
+                        } else if !self.fn_state.cur_fn_handled_by_lean {
+                            let diag_before_ret_ens = self.acc.diagnostics.len();
+                            for ens in &cur_fn.ensures {
+                                self.check_ensures(cur_fn, ens, None, env, smt_int_vars, smt_premises, var_types);
                             }
                             if self.fn_state.cur_fn_lean_fallback_active
                                 && self.acc.diagnostics.len() > diag_before_ret_ens

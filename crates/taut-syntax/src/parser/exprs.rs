@@ -655,6 +655,7 @@ impl<'a> Parser<'a> {
             TokenKind::Label(_) => self.parse_labeled_expr(),
             TokenKind::Break => self.parse_break_expr(tok.span),
             TokenKind::Continue => self.parse_continue_expr(tok.span),
+            TokenKind::Return => self.parse_return_expr(tok.span),
             TokenKind::Dot => self.parse_primary_dot_variant(tok.span),
             TokenKind::Ident(s) => self.parse_primary_ident(s, tok.span),
             _ => Err(ParseError {

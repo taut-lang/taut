@@ -58,6 +58,26 @@ pure fn ext_extract_repr(
     (false, "")
 }
 
+pure fn ext_extract_niche(
+    arena syntax.AstArena,
+    tokens List[syntax.Token],
+    attrs List[syntax.AttrNode],
+    aliases collections.Map[Text, Text]
+) (Bool, Text) {
+    let an = attrs.len()
+    var i = 0
+    while i < an {
+        let a = attrs[i]
+        if a.path == "layout.niche" {
+            if a.args.len() > 0 {
+                return (true, ext_format_expr(arena, tokens, a.args[0], aliases, 0))
+            }
+        }
+        i = api_step_inc(i)
+    }
+    (false, "")
+}
+
 pure fn ext_extract_derives(
     arena syntax.AstArena,
     tokens List[syntax.Token],

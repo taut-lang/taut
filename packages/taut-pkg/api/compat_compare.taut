@@ -510,6 +510,19 @@ pure fn cc_compare_entries(
                     ll
                 )
             }
+            if old.has_niche != live.has_niche || old.niche != live.niche {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkEnumIncompatible,
+                    old.pkg,
+                    sym,
+                    "enum `" ++ sym ++ "` `@layout.niche` ABI sentinel changed",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+            }
             var nmap collections.Map[Text, Int] = collections.Map.new()
             var ni = 0
             while ni < live.variants.len() {
@@ -715,6 +728,19 @@ pure fn cc_compare_entries(
                     old.pkg,
                     sym,
                     "type alias `" ++ sym ++ "` base/distinct definition changed (`" ++ old.base_ty ++ "` -> `" ++ live.base_ty ++ "`)",
+                    true,
+                    bl,
+                    true,
+                    ll
+                )
+            }
+            if old.has_niche != live.has_niche || old.niche != live.niche {
+                cc_push_violation(
+                    vs,
+                    ApiDiffKind.DkTypeAliasIncompatible,
+                    old.pkg,
+                    sym,
+                    "distinct type `" ++ sym ++ "` `@layout.niche` ABI sentinel changed",
                     true,
                     bl,
                     true,

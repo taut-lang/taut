@@ -172,7 +172,7 @@ impl LowerCtx {
                                     args,
                                     var_types,
                                     ret_ty,
-                                    None,
+                                    expected_ty,
                                     callee.span,
                                     sp,
                                 );
@@ -575,7 +575,7 @@ impl LowerCtx {
                                 args,
                                 var_types,
                                 ret_ty,
-                                None,
+                                expected_ty,
                                 callee.span,
                                 sp,
                             );

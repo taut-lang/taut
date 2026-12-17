@@ -1565,6 +1565,7 @@ pub fn build_async_cfg(
         enum_names,
         enum_tags,
         fn_ret_tys,
+        None,
         false,
     )
 }
@@ -1578,6 +1579,7 @@ pub fn build_async_cfg_preempt_all_loops(
     enum_names: &BTreeSet<String>,
     enum_tags: &BTreeMap<String, i64>,
     fn_ret_tys: &BTreeMap<String, Option<TypeExpr>>,
+    layout_engine: Option<&taut_syntax::layout::LayoutEngine>,
 ) -> AsyncCfg {
     build_async_cfg_inner(
         f,
@@ -1586,6 +1588,7 @@ pub fn build_async_cfg_preempt_all_loops(
         enum_names,
         enum_tags,
         fn_ret_tys,
+        layout_engine,
         true,
     )
 }
@@ -1597,6 +1600,7 @@ fn build_async_cfg_inner(
     enum_names: &BTreeSet<String>,
     enum_tags: &BTreeMap<String, i64>,
     fn_ret_tys: &BTreeMap<String, Option<TypeExpr>>,
+    layout_engine: Option<&taut_syntax::layout::LayoutEngine>,
     lift_sync_while_loops: bool,
 ) -> AsyncCfg {
     let mut builder = AsyncCfgBuilder {
@@ -1633,7 +1637,10 @@ fn build_async_cfg_inner(
     let mut rc_slots: Vec<usize> = vec![3];
     for (vname, &slot) in &builder.frame_slots {
         if let Some(ty) = builder.var_types.get(vname) {
-            if is_rc_type_expr(ty, alias_bases, record_names, enum_names) {
+            let eff_ty = layout_engine
+                .map(|le| le.erase_niche_option_ty(ty))
+                .unwrap_or_else(|| ty.clone());
+            if is_rc_type_expr(&eff_ty, alias_bases, record_names, enum_names) {
                 rc_vars.insert(vname.clone());
                 if slot >= 0 {
                     rc_slots.push(slot as usize);

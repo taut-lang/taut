@@ -568,7 +568,31 @@ impl LowerCtx {
                 }
                 if !var_types.contains_key(s) {
                     if let Some((cty, cval)) = self.consts.get(s).cloned() {
-                        return self.lower_expr(&cval, var_types, ret_ty, expected_ty.or(Some(&cty)));
+                        let lowered_c =
+                            self.lower_expr(&cval, var_types, ret_ty, expected_ty.or(Some(&cty)));
+                        if self.layout.niche_option_spec(&cty).is_some() {
+                            let tmp = format!("__niche_const_{}", self.fresh_id());
+                            return Expr {
+                                kind: ExprKind::Block(Block {
+                                    stmts: vec![Stmt::Let {
+                                        name: tmp.clone(),
+                                        ty: Some(cty),
+                                        value: lowered_c,
+                                        is_mut: false,
+                                        span: sp,
+                                    }],
+                                    tail: Some(Box::new(Expr {
+                                        kind: ExprKind::Ident(tmp),
+                                        span: sp,
+                                        id: Default::default(),
+                                    })),
+                                    span: sp,
+                                }),
+                                span: sp,
+                                id: Default::default(),
+                            };
+                        }
+                        return lowered_c;
                     }
                 }
                 ExprKind::Ident(s.clone())

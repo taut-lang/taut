@@ -51,7 +51,7 @@ impl<'a> FnLowerer<'a> {
                         .get(&(short_rec.to_string(), fname.clone()))
                 })
                 .copied()
-                .or_else(|| field_ast.as_ref().map(|t| resolve_mir_type(t, self.aliases)))
+                .or_else(|| field_ast.as_ref().map(|t| self.resolve_mir_ty(t)))
                 .unwrap_or(MirType::Any);
             let prev_span = self.cur_span;
             self.cur_span = if fspan.line > 0 { *fspan } else { span };
@@ -156,12 +156,7 @@ impl<'a> FnLowerer<'a> {
             Pattern::Ident(name, _) => {
                 if let Some((_, 0)) = self.enum_variants.get(name) {
                     let vname = name.rsplit('.').next().unwrap_or(name).to_string();
-                    let eq = self.fresh_val(MirType::Bool);
-                    self.emit(MirInst::EnumTagEq {
-                        dst: eq,
-                        target: val,
-                        variant: vname,
-                    });
+                    let eq = self.emit_enum_tag_eq(val, &vname);
                     let ok_bb = self.new_block("pat_ok");
                     self.set_term(MirTerminator::Branch {
                         cond: eq,
@@ -185,12 +180,7 @@ impl<'a> FnLowerer<'a> {
             }
             Pattern::Variant { name, binding, .. } => {
                 let vname = name.rsplit('.').next().unwrap_or(name).to_string();
-                let eq = self.fresh_val(MirType::Bool);
-                self.emit(MirInst::EnumTagEq {
-                    dst: eq,
-                    target: val,
-                    variant: vname.clone(),
-                });
+                let eq = self.emit_enum_tag_eq(val, &vname);
                 let ok_bb = self.new_block("pat_v_ok");
                 self.set_term(MirTerminator::Branch {
                     cond: eq,
@@ -222,20 +212,8 @@ impl<'a> FnLowerer<'a> {
                                 _ => None,
                             }
                         });
-                        let fty = payload_ast
-                            .as_ref()
-                            .map(|t| resolve_mir_type(t, self.aliases))
-                            .unwrap_or(MirType::Any);
-                        let fv = self.fresh_val(fty);
-                        if let Some(pt) = payload_ast {
-                            self.record_val_ast_type(fv, pt);
-                        }
-                        self.emit(MirInst::EnumFieldLoad {
-                            dst: fv,
-                            target: val,
-                            index: 0,
-                            ty: fty,
-                        });
+                        let fv = self.emit_enum_payload_load(val, &vname, 0, payload_ast);
+                        let fty = self.val_ty(fv);
                         let slot = self.alloc_local_slot(b, fty);
                         if let Some(rn) = self.val_records.get(&fv).cloned() {
                             self.local_records.insert(slot.clone(), rn);
@@ -249,12 +227,7 @@ impl<'a> FnLowerer<'a> {
             }
             Pattern::VariantMulti { name, patterns, .. } => {
                 let vname = name.rsplit('.').next().unwrap_or(name).to_string();
-                let eq = self.fresh_val(MirType::Bool);
-                self.emit(MirInst::EnumTagEq {
-                    dst: eq,
-                    target: val,
-                    variant: vname.clone(),
-                });
+                let eq = self.emit_enum_tag_eq(val, &vname);
                 let ok_bb = self.new_block("pat_vm_ok");
                 self.set_term(MirTerminator::Branch {
                     cond: eq,
@@ -286,20 +259,7 @@ impl<'a> FnLowerer<'a> {
                 });
                 for (idx, sp) in patterns.iter().enumerate() {
                     let pt = if idx == 0 { payload_ast_0.clone() } else { None };
-                    let fty = pt
-                        .as_ref()
-                        .map(|t| resolve_mir_type(t, self.aliases))
-                        .unwrap_or(MirType::Any);
-                    let fv = self.fresh_val(fty);
-                    if let Some(at) = pt {
-                        self.record_val_ast_type(fv, at);
-                    }
-                    self.emit(MirInst::EnumFieldLoad {
-                        dst: fv,
-                        target: val,
-                        index: idx,
-                        ty: fty,
-                    });
+                    let fv = self.emit_enum_payload_load(val, &vname, idx, pt);
                     self.lower_pattern_test_and_bind(fv, sp, fail_bb);
                 }
             }
@@ -314,7 +274,7 @@ impl<'a> FnLowerer<'a> {
                     let et = tuple_elems.as_ref().and_then(|ts| ts.get(idx)).cloned();
                     let mty = et
                         .as_ref()
-                        .map(|t| resolve_mir_type(t, self.aliases))
+                        .map(|t| self.resolve_mir_ty(t))
                         .unwrap_or(MirType::Any);
                     let ev = self.fresh_val(mty);
                     if let Some(at) = et {
@@ -541,6 +501,9 @@ impl<'a> FnLowerer<'a> {
         let cid = self.next_val;
         let recv_name = format!("__comb_r_{}", cid);
         let recv_slot = self.alloc_local_slot(&recv_name, self.val_ty(recv_val));
+        if let Some(at) = self.val_ast_types.get(&recv_val).cloned() {
+            self.local_ast_types.insert(recv_slot.clone(), at);
+        }
         self.emit(MirInst::StoreLocal {
             name: recv_slot,
             val: recv_val,
@@ -1130,6 +1093,9 @@ impl<'a> FnLowerer<'a> {
         } else {
             return None;
         };
+        if ename == "Option" && vname == "None" {
+            return Some(self.emit_option_none(NodeId::DUMMY, None));
+        }
         let d = self.fresh_val(MirType::Any);
         self.emit(MirInst::AllocEnum {
             dst: d,
@@ -1161,6 +1127,19 @@ impl<'a> FnLowerer<'a> {
         } else {
             self.enum_variants.get(short).map(|(e, _)| e.clone())?
         };
+        if ename == "Option" && short == "Some" && args.len() == 1 {
+            let inner_exp = self
+                .pending_expected_ast
+                .clone()
+                .and_then(|t| match self.resolve_alias_ast(&t) {
+                    TypeExpr::Named { name, args, .. } if name == "Option" && args.len() == 1 => {
+                        args.into_iter().next()
+                    }
+                    _ => None,
+                });
+            let v = self.lower_expr_with_expected(&args[0].value, None, inner_exp)?;
+            return Some(self.emit_option_some(v, NodeId::DUMMY, None, span));
+        }
         let mut fvs = Vec::with_capacity(args.len());
         for a in args {
             fvs.push(self.lower_expr(&a.value, None)?);
@@ -1262,25 +1241,13 @@ impl<'a> FnLowerer<'a> {
         {
             return Some(iv);
         }
-        let d = self.fresh_val(MirType::Any);
-        if let Some(at) = inner_ast {
-            self.record_val_ast_type(
-                d,
-                TypeExpr::Named {
-                    name: "Option".into(),
-                    version: None,
-                    args: vec![at],
-                    span,
-                },
-            );
-        }
-        self.emit(MirInst::AllocEnum {
-            dst: d,
-            enum_name: "Option".into(),
-            variant: "Some".into(),
-            fields: vec![iv],
+        let opt_ast = inner_ast.map(|at| TypeExpr::Named {
+            name: "Option".into(),
+            version: None,
+            args: vec![at],
+            span,
         });
-        Some(d)
+        Some(self.emit_option_some(iv, NodeId::DUMMY, opt_ast.as_ref(), span))
     }
 
     pub(crate) fn all_variants_of_enum(&self, enum_name: &str) -> BTreeSet<String> {
@@ -1304,7 +1271,12 @@ impl<'a> FnLowerer<'a> {
         out
     }
 
-    pub(crate) fn lower_general_match(&mut self, sv: MirVal, arms: &[MatchArm]) -> Option<MirVal> {
+    pub(crate) fn lower_general_match(
+        &mut self,
+        sv: MirVal,
+        arms: &[MatchArm],
+        expected_ast: Option<TypeExpr>,
+    ) -> Option<MirVal> {
         let merge_bb = self.new_block("gmatch_merge");
         let mut reaching_arms: Vec<(usize, Option<MirVal>)> = Vec::new();
         let mut exhaustive = false;
@@ -1465,7 +1437,7 @@ impl<'a> FnLowerer<'a> {
             }
 
             self.switch_to(body_bb);
-            let av = self.lower_expr(&arm.body, None);
+            let av = self.lower_expr_with_expected(&arm.body, None, expected_ast.clone());
             let arm_locals = self.local_scopes.pop().unwrap_or_default();
             if !self.cur_terminated {
                 self.emit_drop_locals_slice(&arm_locals);

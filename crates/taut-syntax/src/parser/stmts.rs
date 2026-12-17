@@ -860,6 +860,47 @@ impl<'a> Parser<'a> {
     }
 
     #[inline(never)]
+    pub(super) fn parse_return_expr(&mut self, fallback: Span) -> Result<Expr, ParseError> {
+        let start = self.bump().span;
+        let ret = if matches!(
+            self.peek().kind,
+            TokenKind::Newline
+                | TokenKind::Semi
+                | TokenKind::Comma
+                | TokenKind::RBrace
+                | TokenKind::RParen
+                | TokenKind::RBracket
+                | TokenKind::Eof
+        ) || (self.no_struct_lit && self.peek().kind == TokenKind::LBrace)
+        {
+            Stmt::Return {
+                value: None,
+                span: start,
+            }
+        } else {
+            let val = self.parse_expr()?;
+            let span = start.merge(val.span);
+            Stmt::Return {
+                value: Some(val),
+                span,
+            }
+        };
+        let sp = match &ret {
+            Stmt::Return { span, .. } => *span,
+            _ => fallback,
+        };
+        Ok(Expr {
+            kind: ExprKind::Block(Block {
+                stmts: vec![ret],
+                tail: None,
+                span: sp,
+            }),
+            span: sp,
+            id: Default::default(),
+        })
+    }
+
+    #[inline(never)]
     pub(super) fn parse_while_stmt(&mut self, label: Option<String>) -> Result<Stmt, ParseError> {
         let start = self.bump().span;
         if self.eat(&TokenKind::Let) {

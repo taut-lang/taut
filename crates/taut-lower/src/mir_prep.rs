@@ -532,10 +532,12 @@ fn lower_async_fn_to_sync_fns(
         &layouts.enum_names,
         &layouts.enum_tags,
         fn_ret_tys,
+        Some(&layouts.layout_engine),
     );
     let fn_returns_rc = f.ret_ty.as_ref().is_some_and(|t| {
+        let eff = layouts.layout_engine.erase_niche_option_ty(t);
         is_rc_type_expr(
-            t,
+            &eff,
             &layouts.alias_bases,
             &layouts.record_names,
             &layouts.enum_names,

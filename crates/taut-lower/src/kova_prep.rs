@@ -143,6 +143,10 @@ pub fn current_target_os_tag(target_spec: Option<&str>) -> &'static str {
 /// attributes from a verified `Program`.
 pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta {
     let mut meta = KovaProgramMeta::default();
+    let layout_eng = taut_syntax::layout::LayoutEngine::from_program(prog);
+    let ty_kova_name = |ty: &TypeExpr| -> String {
+        type_expr_base_name(&layout_eng.erase_niche_option_ty(ty))
+    };
     // Pre-collect `type` aliases so `extern "C"` signatures (e.g. `type MyI32 = Int32`) and
     // scalar alias sets resolve through multi-hop alias chains before backend lowering (`DEF-28`).
     let mut type_aliases: BTreeMap<String, String> = BTreeMap::new();
@@ -150,7 +154,7 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
     let mut short_alias_counts: BTreeMap<String, usize> = BTreeMap::new();
     for item in &prog.items {
         if let Item::TypeAlias(ta) = item {
-            let target = type_expr_base_name(&ta.base);
+            let target = ty_kova_name(&ta.base);
             type_aliases.insert(ta.name.clone(), target);
             if let Some(pred) = &ta.predicate {
                 alias_preds.insert(ta.name.clone(), pred.clone());
@@ -165,7 +169,7 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
             if short_alias_counts.get(&short).copied().unwrap_or(0) == 1 {
                 type_aliases
                     .entry(short.clone())
-                    .or_insert_with(|| type_expr_base_name(&ta.base));
+                    .or_insert_with(|| ty_kova_name(&ta.base));
                 if let Some(pred) = &ta.predicate {
                     alias_preds.entry(short).or_insert_with(|| pred.clone());
                 }
@@ -192,7 +196,7 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 let fields: Vec<(String, String)> = r
                     .fields
                     .iter()
-                    .map(|fd| (fd.name.clone(), type_expr_base_name(&fd.ty)))
+                    .map(|fd| (fd.name.clone(), ty_kova_name(&fd.ty)))
                     .collect();
                 let is_ffi_layout = r.attrs.iter().any(|a| {
                     matches!(a.name.as_str(), "ffi.repr" | "ffi.packed" | "ffi.align")
@@ -232,7 +236,7 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                     let vfields: Vec<String> = v
                         .fields
                         .iter()
-                        .map(|fd| type_expr_base_name(&fd.ty))
+                        .map(|fd| ty_kova_name(&fd.ty))
                         .collect();
                     meta.enum_variant_fields
                         .insert((e.name.clone(), v.name.clone()), vfields);
@@ -263,9 +267,9 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 let params: Vec<String> = ef
                     .params
                     .iter()
-                    .map(|p| resolve_alias(type_expr_base_name(&p.ty)))
+                    .map(|p| resolve_alias(ty_kova_name(&p.ty)))
                     .collect();
-                let ret = ef.ret_ty.as_ref().map(|rt| resolve_alias(type_expr_base_name(rt)));
+                let ret = ef.ret_ty.as_ref().map(|rt| resolve_alias(ty_kova_name(rt)));
                 meta.extern_fns.insert(ef.name.clone(), (params, ret));
                 meta.extern_fn_link_symbols
                     .insert(ef.name.clone(), ef.link_symbol().to_string());
@@ -299,12 +303,12 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                 collect_ffi_attrs(&f.attrs, f.span.file_id, prog, target_os, &mut meta);
                 if let Some(rt) = &f.ret_ty {
                     meta.fn_ret_tys
-                        .insert(f.name.clone(), type_expr_base_name(rt));
+                        .insert(f.name.clone(), ty_kova_name(rt));
                 }
                 let mut locals = BTreeMap::new();
                 let mut fixed_arrs = BTreeMap::new();
-                collect_block_local_tys(&f.body, &mut locals);
-                collect_block_local_fixed_arrays(&f.body, &locals, &mut fixed_arrs);
+                collect_block_local_tys(&f.body, &layout_eng, &mut locals);
+                collect_block_local_fixed_arrays(&f.body, &layout_eng, &locals, &mut fixed_arrs);
                 if !locals.is_empty() {
                     meta.fn_local_tys.insert(f.name.clone(), locals);
                 }
@@ -342,14 +346,14 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                         &mut meta,
                     );
                     if let Some(rt) = &m.ret_ty {
-                        let rts = type_expr_base_name(rt);
+                        let rts = ty_kova_name(rt);
                         meta.fn_ret_tys.insert(mangled.clone(), rts.clone());
                         meta.fn_ret_tys.entry(m.name.clone()).or_insert(rts);
                     }
                     let mut locals = BTreeMap::new();
                     let mut fixed_arrs = BTreeMap::new();
-                    collect_block_local_tys(&m.body, &mut locals);
-                    collect_block_local_fixed_arrays(&m.body, &locals, &mut fixed_arrs);
+                    collect_block_local_tys(&m.body, &layout_eng, &mut locals);
+                    collect_block_local_fixed_arrays(&m.body, &layout_eng, &locals, &mut fixed_arrs);
                     if !locals.is_empty() {
                         meta.fn_local_tys.insert(mangled.clone(), locals);
                     }
@@ -505,22 +509,34 @@ fn extract_fn_entry_contracts(
     }
 }
 
-fn collect_block_local_tys(block: &Block, out: &mut BTreeMap<String, String>) {
+fn collect_block_local_tys(
+    block: &Block,
+    layout_eng: &taut_syntax::layout::LayoutEngine,
+    out: &mut BTreeMap<String, String>,
+) {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut ambiguous: BTreeSet<String> = BTreeSet::new();
-    collect_block_local_tys_scoped(block, out, &mut seen, &mut ambiguous);
+    collect_block_local_tys_scoped(block, layout_eng, out, &mut seen, &mut ambiguous);
     for dup in ambiguous {
         out.remove(&dup);
     }
 }
 
-fn infer_array_repeat_elem_ty(expr: &Expr, local_tys: &BTreeMap<String, String>) -> Option<String> {
+fn infer_array_repeat_elem_ty(
+    expr: &Expr,
+    layout_eng: &taut_syntax::layout::LayoutEngine,
+    local_tys: &BTreeMap<String, String>,
+) -> Option<String> {
     match &expr.kind {
         ExprKind::Int(_) => Some("Int".to_string()),
         ExprKind::Bool(_) => Some("Bool".to_string()),
         ExprKind::Float(_) => Some("Float64".to_string()),
-        ExprKind::Cast { ty, .. } => Some(type_expr_base_name(ty)),
-        ExprKind::Unary { expr: inner, .. } => infer_array_repeat_elem_ty(inner, local_tys),
+        ExprKind::Cast { ty, .. } => {
+            Some(type_expr_base_name(&layout_eng.erase_niche_option_ty(ty)))
+        }
+        ExprKind::Unary { expr: inner, .. } => {
+            infer_array_repeat_elem_ty(inner, layout_eng, local_tys)
+        }
         ExprKind::Ident(id) => local_tys.get(id).cloned(),
         _ => None,
     }
@@ -528,12 +544,13 @@ fn infer_array_repeat_elem_ty(expr: &Expr, local_tys: &BTreeMap<String, String>)
 
 fn collect_block_local_fixed_arrays(
     block: &Block,
+    layout_eng: &taut_syntax::layout::LayoutEngine,
     local_tys: &BTreeMap<String, String>,
     out: &mut BTreeMap<String, (String, usize)>,
 ) {
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut ambiguous: BTreeSet<String> = BTreeSet::new();
-    collect_block_fixed_arrays_scoped(block, local_tys, out, &mut seen, &mut ambiguous);
+    collect_block_fixed_arrays_scoped(block, layout_eng, local_tys, out, &mut seen, &mut ambiguous);
     for dup in ambiguous {
         out.remove(&dup);
     }
@@ -541,6 +558,7 @@ fn collect_block_local_fixed_arrays(
 
 fn collect_block_fixed_arrays_scoped(
     block: &Block,
+    layout_eng: &taut_syntax::layout::LayoutEngine,
     local_tys: &BTreeMap<String, String>,
     out: &mut BTreeMap<String, (String, usize)>,
     seen: &mut BTreeSet<String>,
@@ -554,9 +572,13 @@ fn collect_block_fixed_arrays_scoped(
                         ambiguous.insert(name.clone());
                         out.remove(name);
                     } else if let Some(TypeExpr::Array { elem, len, .. }) = ty {
-                        out.insert(name.clone(), (type_expr_base_name(elem), *len));
+                        out.insert(
+                            name.clone(),
+                            (type_expr_base_name(&layout_eng.erase_niche_option_ty(elem)), *len),
+                        );
                     } else if let ExprKind::ArrayRepeat { value: elem_v, len } = &value.kind {
-                        if let Some(et) = infer_array_repeat_elem_ty(elem_v, local_tys) {
+                        if let Some(et) = infer_array_repeat_elem_ty(elem_v, layout_eng, local_tys)
+                        {
                             out.insert(name.clone(), (et, *len));
                         }
                     } else if let ExprKind::Ident(src) = &value.kind {
@@ -567,38 +589,45 @@ fn collect_block_fixed_arrays_scoped(
                         }
                     }
                 }
-                collect_expr_fixed_arrays(value, local_tys, out, seen, ambiguous);
+                collect_expr_fixed_arrays(value, layout_eng, local_tys, out, seen, ambiguous);
             }
             Stmt::While { body, .. }
             | Stmt::For { body, .. }
-           
             | Stmt::Phase { body, .. }
             | Stmt::Defer { body, .. } => {
-                collect_block_fixed_arrays_scoped(body, local_tys, out, seen, ambiguous);
+                collect_block_fixed_arrays_scoped(
+                    body,
+                    layout_eng,
+                    local_tys,
+                    out,
+                    seen,
+                    ambiguous,
+                );
             }
             Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => {
-                collect_expr_fixed_arrays(expr, local_tys, out, seen, ambiguous);
+                collect_expr_fixed_arrays(expr, layout_eng, local_tys, out, seen, ambiguous);
             }
             Stmt::Assign { target, value, .. } => {
-                collect_expr_fixed_arrays(target, local_tys, out, seen, ambiguous);
-                collect_expr_fixed_arrays(value, local_tys, out, seen, ambiguous);
+                collect_expr_fixed_arrays(target, layout_eng, local_tys, out, seen, ambiguous);
+                collect_expr_fixed_arrays(value, layout_eng, local_tys, out, seen, ambiguous);
             }
             Stmt::Return { value: Some(v), .. } => {
-                collect_expr_fixed_arrays(v, local_tys, out, seen, ambiguous);
+                collect_expr_fixed_arrays(v, layout_eng, local_tys, out, seen, ambiguous);
             }
             Stmt::Break { value: Some(v), .. } => {
-                collect_expr_fixed_arrays(v, local_tys, out, seen, ambiguous);
+                collect_expr_fixed_arrays(v, layout_eng, local_tys, out, seen, ambiguous);
             }
             _ => {}
         }
     }
     if let Some(tail) = &block.tail {
-        collect_expr_fixed_arrays(tail, local_tys, out, seen, ambiguous);
+        collect_expr_fixed_arrays(tail, layout_eng, local_tys, out, seen, ambiguous);
     }
 }
 
 fn collect_expr_fixed_arrays(
     expr: &Expr,
+    layout_eng: &taut_syntax::layout::LayoutEngine,
     local_tys: &BTreeMap<String, String>,
     out: &mut BTreeMap<String, (String, usize)>,
     seen: &mut BTreeSet<String>,
@@ -606,17 +635,24 @@ fn collect_expr_fixed_arrays(
 ) {
     match &expr.kind {
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            collect_block_fixed_arrays_scoped(b, local_tys, out, seen, ambiguous);
+            collect_block_fixed_arrays_scoped(b, layout_eng, local_tys, out, seen, ambiguous);
         }
         ExprKind::If { then_block, else_branch, .. } => {
-            collect_block_fixed_arrays_scoped(then_block, local_tys, out, seen, ambiguous);
+            collect_block_fixed_arrays_scoped(
+                then_block,
+                layout_eng,
+                local_tys,
+                out,
+                seen,
+                ambiguous,
+            );
             if let Some(eb) = else_branch {
-                collect_expr_fixed_arrays(eb, local_tys, out, seen, ambiguous);
+                collect_expr_fixed_arrays(eb, layout_eng, local_tys, out, seen, ambiguous);
             }
         }
         ExprKind::Match { arms, .. } => {
             for arm in arms {
-                collect_expr_fixed_arrays(&arm.body, local_tys, out, seen, ambiguous);
+                collect_expr_fixed_arrays(&arm.body, layout_eng, local_tys, out, seen, ambiguous);
             }
         }
         _ => {}
@@ -626,6 +662,7 @@ fn collect_expr_fixed_arrays(
 fn note_local_binding_name(
     name: &str,
     ty: Option<&TypeExpr>,
+    layout_eng: &taut_syntax::layout::LayoutEngine,
     out: &mut BTreeMap<String, String>,
     seen: &mut BTreeSet<String>,
     ambiguous: &mut BTreeSet<String>,
@@ -641,34 +678,38 @@ fn note_local_binding_name(
         return;
     }
     if let Some(t) = ty {
-        out.insert(name.to_string(), type_expr_base_name(t));
+        out.insert(
+            name.to_string(),
+            type_expr_base_name(&layout_eng.erase_niche_option_ty(t)),
+        );
     }
 }
 
 fn note_pattern_binding_names(
     pat: &Pattern,
+    layout_eng: &taut_syntax::layout::LayoutEngine,
     out: &mut BTreeMap<String, String>,
     seen: &mut BTreeSet<String>,
     ambiguous: &mut BTreeSet<String>,
 ) {
     match pat {
-        Pattern::Ident(n, _) => note_local_binding_name(n, None, out, seen, ambiguous),
+        Pattern::Ident(n, _) => note_local_binding_name(n, None, layout_eng, out, seen, ambiguous),
         Pattern::Variant { binding: Some(b), .. } => {
-            note_local_binding_name(b, None, out, seen, ambiguous);
+            note_local_binding_name(b, None, layout_eng, out, seen, ambiguous);
         }
         Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
             for p in patterns {
-                note_pattern_binding_names(p, out, seen, ambiguous);
+                note_pattern_binding_names(p, layout_eng, out, seen, ambiguous);
             }
         }
         Pattern::Record { fields, .. } => {
             for (_, p) in fields {
-                note_pattern_binding_names(p, out, seen, ambiguous);
+                note_pattern_binding_names(p, layout_eng, out, seen, ambiguous);
             }
         }
         Pattern::Bind { name, pat, .. } => {
-            note_local_binding_name(name, None, out, seen, ambiguous);
-            note_pattern_binding_names(pat, out, seen, ambiguous);
+            note_local_binding_name(name, None, layout_eng, out, seen, ambiguous);
+            note_pattern_binding_names(pat, layout_eng, out, seen, ambiguous);
         }
         _ => {}
     }
@@ -676,31 +717,34 @@ fn note_pattern_binding_names(
 
 fn collect_block_local_tys_scoped(
     block: &Block,
+    layout_eng: &taut_syntax::layout::LayoutEngine,
     out: &mut BTreeMap<String, String>,
     seen: &mut BTreeSet<String>,
     ambiguous: &mut BTreeSet<String>,
 ) {
     for stmt in &block.stmts {
-        collect_stmt_local_tys(stmt, out, seen, ambiguous);
+        collect_stmt_local_tys(stmt, layout_eng, out, seen, ambiguous);
     }
     if let Some(tail) = &block.tail {
-        collect_expr_local_tys(tail, out, seen, ambiguous);
+        collect_expr_local_tys(tail, layout_eng, out, seen, ambiguous);
     }
 }
 
 fn collect_stmt_local_tys(
     stmt: &Stmt,
+    layout_eng: &taut_syntax::layout::LayoutEngine,
     out: &mut BTreeMap<String, String>,
     seen: &mut BTreeSet<String>,
     ambiguous: &mut BTreeSet<String>,
 ) {
     match stmt {
         Stmt::Let { name, ty, value, .. } => {
-            note_local_binding_name(name, ty.as_ref(), out, seen, ambiguous);
-            collect_expr_local_tys(value, out, seen, ambiguous);
+            note_local_binding_name(name, ty.as_ref(), layout_eng, out, seen, ambiguous);
+            collect_expr_local_tys(value, layout_eng, out, seen, ambiguous);
         }
         Stmt::LetTuple { names, ty, value, .. } => {
-            let elem_tys: Option<&[TypeExpr]> = match ty.as_ref() {
+            let resolved_ty = ty.as_ref().map(|t| layout_eng.resolve_transparent_alias(t));
+            let elem_tys: Option<&[TypeExpr]> = match resolved_ty.as_ref() {
                 Some(TypeExpr::Tuple(ts, _)) => Some(ts.as_slice()),
                 _ => None,
             };
@@ -708,122 +752,132 @@ fn collect_stmt_local_tys(
                 note_local_binding_name(
                     n,
                     elem_tys.and_then(|ts| ts.get(idx)),
+                    layout_eng,
                     out,
                     seen,
                     ambiguous,
                 );
             }
-            collect_expr_local_tys(value, out, seen, ambiguous);
+            collect_expr_local_tys(value, layout_eng, out, seen, ambiguous);
         }
         Stmt::LetRecord { fields, value, .. } => {
             for (_, bname, _) in fields {
                 if bname != "_" {
-                    note_local_binding_name(bname, None, out, seen, ambiguous);
+                    note_local_binding_name(bname, None, layout_eng, out, seen, ambiguous);
                 }
             }
-            collect_expr_local_tys(value, out, seen, ambiguous);
+            collect_expr_local_tys(value, layout_eng, out, seen, ambiguous);
         }
         Stmt::Assign { target, value, .. } => {
-            collect_expr_local_tys(target, out, seen, ambiguous);
-            collect_expr_local_tys(value, out, seen, ambiguous);
+            collect_expr_local_tys(target, layout_eng, out, seen, ambiguous);
+            collect_expr_local_tys(value, layout_eng, out, seen, ambiguous);
         }
         Stmt::Return { value: Some(v), .. } => {
-            collect_expr_local_tys(v, out, seen, ambiguous);
+            collect_expr_local_tys(v, layout_eng, out, seen, ambiguous);
         }
         Stmt::Break { value: Some(v), .. } => {
-            collect_expr_local_tys(v, out, seen, ambiguous);
+            collect_expr_local_tys(v, layout_eng, out, seen, ambiguous);
         }
-        Stmt::Assert { cond, .. } => collect_expr_local_tys(cond, out, seen, ambiguous),
+        Stmt::Assert { cond, .. } => collect_expr_local_tys(cond, layout_eng, out, seen, ambiguous),
         Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-            collect_block_local_tys_scoped(body, out, seen, ambiguous);
+            collect_block_local_tys_scoped(body, layout_eng, out, seen, ambiguous);
         }
         Stmt::While { cond, body, .. } => {
-            collect_expr_local_tys(cond, out, seen, ambiguous);
-            collect_block_local_tys_scoped(body, out, seen, ambiguous);
+            collect_expr_local_tys(cond, layout_eng, out, seen, ambiguous);
+            collect_block_local_tys_scoped(body, layout_eng, out, seen, ambiguous);
         }
         Stmt::For { binding, iter, body, .. } => {
             match binding {
-                ForBinding::Ident(n) => note_local_binding_name(n, None, out, seen, ambiguous),
+                ForBinding::Ident(n) => {
+                    note_local_binding_name(n, None, layout_eng, out, seen, ambiguous)
+                }
                 ForBinding::Tuple(ns) => {
                     for n in ns {
-                        note_local_binding_name(n, None, out, seen, ambiguous);
+                        note_local_binding_name(n, None, layout_eng, out, seen, ambiguous);
                     }
                 }
             }
-            collect_expr_local_tys(iter, out, seen, ambiguous);
-            collect_block_local_tys_scoped(body, out, seen, ambiguous);
+            collect_expr_local_tys(iter, layout_eng, out, seen, ambiguous);
+            collect_block_local_tys_scoped(body, layout_eng, out, seen, ambiguous);
         }
-        Stmt::Expr { expr, .. } => collect_expr_local_tys(expr, out, seen, ambiguous),
+        Stmt::Expr { expr, .. } => collect_expr_local_tys(expr, layout_eng, out, seen, ambiguous),
         _ => {}
     }
 }
 
 fn collect_expr_local_tys(
     expr: &Expr,
+    layout_eng: &taut_syntax::layout::LayoutEngine,
     out: &mut BTreeMap<String, String>,
     seen: &mut BTreeSet<String>,
     ambiguous: &mut BTreeSet<String>,
 ) {
     match &expr.kind {
         ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            collect_block_local_tys_scoped(b, out, seen, ambiguous);
+            collect_block_local_tys_scoped(b, layout_eng, out, seen, ambiguous);
         }
         ExprKind::If {
             cond,
             then_block,
             else_branch,
         } => {
-            collect_expr_local_tys(cond, out, seen, ambiguous);
-            collect_block_local_tys_scoped(then_block, out, seen, ambiguous);
+            collect_expr_local_tys(cond, layout_eng, out, seen, ambiguous);
+            collect_block_local_tys_scoped(then_block, layout_eng, out, seen, ambiguous);
             if let Some(eb) = else_branch {
-                collect_expr_local_tys(eb, out, seen, ambiguous);
+                collect_expr_local_tys(eb, layout_eng, out, seen, ambiguous);
             }
         }
         ExprKind::Match { scrutinee, arms } => {
-            collect_expr_local_tys(scrutinee, out, seen, ambiguous);
+            collect_expr_local_tys(scrutinee, layout_eng, out, seen, ambiguous);
             for arm in arms {
                 for p in &arm.patterns {
-                    note_pattern_binding_names(p, out, seen, ambiguous);
+                    note_pattern_binding_names(p, layout_eng, out, seen, ambiguous);
                 }
                 if let Some(g) = &arm.guard {
-                    collect_expr_local_tys(g, out, seen, ambiguous);
+                    collect_expr_local_tys(g, layout_eng, out, seen, ambiguous);
                 }
-                collect_expr_local_tys(&arm.body, out, seen, ambiguous);
+                collect_expr_local_tys(&arm.body, layout_eng, out, seen, ambiguous);
             }
         }
         ExprKind::Call { callee, args } => {
-            collect_expr_local_tys(callee, out, seen, ambiguous);
+            collect_expr_local_tys(callee, layout_eng, out, seen, ambiguous);
             for a in args {
-                collect_expr_local_tys(&a.value, out, seen, ambiguous);
+                collect_expr_local_tys(&a.value, layout_eng, out, seen, ambiguous);
             }
         }
         ExprKind::Binary { left, right, .. } => {
-            collect_expr_local_tys(left, out, seen, ambiguous);
-            collect_expr_local_tys(right, out, seen, ambiguous);
+            collect_expr_local_tys(left, layout_eng, out, seen, ambiguous);
+            collect_expr_local_tys(right, layout_eng, out, seen, ambiguous);
         }
-        ExprKind::Unary { expr: inner, .. } => collect_expr_local_tys(inner, out, seen, ambiguous),
+        ExprKind::Unary { expr: inner, .. } => {
+            collect_expr_local_tys(inner, layout_eng, out, seen, ambiguous)
+        }
         ExprKind::List(xs) | ExprKind::Tuple(xs) => {
             for x in xs {
-                collect_expr_local_tys(x, out, seen, ambiguous);
+                collect_expr_local_tys(x, layout_eng, out, seen, ambiguous);
             }
         }
         ExprKind::RecordLit { fields, .. } => {
             for (_, v) in fields {
-                collect_expr_local_tys(v, out, seen, ambiguous);
+                collect_expr_local_tys(v, layout_eng, out, seen, ambiguous);
             }
         }
         ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_expr_local_tys(base, out, seen, ambiguous);
+            collect_expr_local_tys(base, layout_eng, out, seen, ambiguous);
             for (_, v) in fields {
-                collect_expr_local_tys(v, out, seen, ambiguous);
+                collect_expr_local_tys(v, layout_eng, out, seen, ambiguous);
             }
         }
         ExprKind::Index { target, index } => {
-            collect_expr_local_tys(target, out, seen, ambiguous);
-            collect_expr_local_tys(index, out, seen, ambiguous);
+            collect_expr_local_tys(target, layout_eng, out, seen, ambiguous);
+            collect_expr_local_tys(index, layout_eng, out, seen, ambiguous);
         }
-        ExprKind::Field { target, .. } => collect_expr_local_tys(target, out, seen, ambiguous),
-        ExprKind::Lambda { body, .. } => collect_expr_local_tys(body, out, seen, ambiguous),
+        ExprKind::Field { target, .. } => {
+            collect_expr_local_tys(target, layout_eng, out, seen, ambiguous)
+        }
+        ExprKind::Lambda { body, .. } => {
+            collect_expr_local_tys(body, layout_eng, out, seen, ambiguous)
+        }
         _ => {}
     }
 }

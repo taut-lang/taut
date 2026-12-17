@@ -16,6 +16,7 @@ pub mod hir;
 pub mod ide_ast;
 pub mod lang_inventory;
 pub mod layout;
+pub mod layout_niche;
 pub mod lexer;
 pub mod literate;
 pub mod node_id;
@@ -149,6 +150,7 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
             | "mem.align"
             | "mem.packed"
             | "mem.thread_local"
+            | "layout.niche"
             | "doc"
             | "embed"
             | "builtin_attr"

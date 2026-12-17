@@ -1996,6 +1996,23 @@ impl LowerCtx {
         {
             return Some(rt);
         }
+        if args.len() == 1 {
+            if tname == "Option" && field == "Some" {
+                let inner = type_args
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| self.infer_expr_ty(&args[0].value, var_types));
+                return Some(generic_ty("Option", vec![inner]));
+            }
+            if tname == "Result" && matches!(field, "Ok" | "Err") {
+                let arg_ty = self.infer_expr_ty(&args[0].value, var_types);
+                return Some(if field == "Ok" {
+                    generic_ty("Result", vec![arg_ty, named_ty("Any")])
+                } else {
+                    generic_ty("Result", vec![named_ty("Any"), arg_ty])
+                });
+            }
+        }
         if let Some(bt) =
             self.infer_builtin_assoc_ret(tname, field, type_args, args, expected, var_types)
         {

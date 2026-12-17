@@ -195,7 +195,10 @@ impl CheckerCtx {
         if depth > 12 {
             return false;
         }
-        match self.resolve_base_type(ty) {
+        if self.defs.layout.niche_option_spec(ty).is_some() {
+            return true;
+        }
+        match self.resolve_repr_type(ty) {
             TypeExpr::Named { name, args, .. } => {
                 if matches!(
                     name.as_str(),
@@ -236,6 +239,12 @@ impl CheckerCtx {
                     return true;
                 }
                 if args.is_empty()
+                    && let Some(en) = self.defs.enums.get(&name)
+                    && taut_syntax::layout::enum_repr_int_scalar(en).is_some()
+                {
+                    return true;
+                }
+                if args.is_empty()
                     && let Some(rec) = self.defs.records.get(&name)
                     && taut_syntax::is_c_layout_attrs(&rec.attrs)
                 {
@@ -259,6 +268,9 @@ impl CheckerCtx {
     pub(super) fn type_is_rc_for_no_cow(&self, ty: &TypeExpr, depth: usize) -> bool {
         if depth > 12 {
             return true;
+        }
+        if self.defs.layout.niche_option_spec(ty).is_some() {
+            return false;
         }
         match self.resolve_repr_type(ty) {
             TypeExpr::Named { name, args, .. } => {

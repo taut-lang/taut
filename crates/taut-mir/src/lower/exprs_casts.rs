@@ -38,19 +38,29 @@ impl<'a> FnLowerer<'a> {
         let src_ast_name = src_ast_resolved.as_ref().map(|t| t.display_name());
         let dst_raw_name = ty.display_name();
         let emit_try_from_unwrap_or_trap = |this: &mut Self, tf_fn: String| -> MirVal {
-            let opt_v = this.fresh_val(MirType::Any);
+            let opt_mty = this.fn_ret_types.get(&tf_fn).copied().unwrap_or(MirType::Any);
+            let opt_v = this.fresh_val(opt_mty);
+            if let Some(opt_at) = this.fn_ret_ast.get(&tf_fn).cloned() {
+                this.record_val_ast_type(opt_v, opt_at);
+            } else {
+                this.record_val_ast_type(
+                    opt_v,
+                    TypeExpr::Named {
+                        name: "Option".into(),
+                        version: None,
+                        args: vec![ty.clone()],
+                        span: inner.span,
+                    },
+                );
+            }
+            let final_opt_mty = this.val_ty(opt_v);
             this.emit(MirInst::Call {
                 dst: opt_v,
                 callee: tf_fn,
                 args: vec![v],
-                ty: MirType::Any,
+                ty: final_opt_mty,
             });
-            let is_some = this.fresh_val(MirType::Bool);
-            this.emit(MirInst::EnumTagEq {
-                dst: is_some,
-                target: opt_v,
-                variant: "Some".into(),
-            });
+            let is_some = this.emit_enum_tag_eq(opt_v, "Some");
             let ok_bb = this.new_block("checked_cast_ok");
             let trap_bb = this.new_block("checked_cast_trap");
             this.set_term(MirTerminator::Branch {
@@ -66,20 +76,12 @@ impl<'a> FnLowerer<'a> {
             });
             this.set_term(MirTerminator::Unreachable);
             this.switch_to(ok_bb);
-            let out_ty = resolve_mir_type(&resolved_dst_ty, this.aliases);
-            let d = this.fresh_val(out_ty);
-            this.record_val_ast_type(d, ty.clone());
+            let d = this.emit_enum_payload_load(opt_v, "Some", 0, Some(ty.clone()));
             if let TypeExpr::Named { name: rn, .. } = &resolved_dst_ty
                 && this.known_records.contains(rn)
             {
                 this.val_records.insert(d, rn.clone());
             }
-            this.emit(MirInst::EnumFieldLoad {
-                dst: d,
-                target: opt_v,
-                index: 0,
-                ty: out_ty,
-            });
             d
         };
         if mode != CastMode::Wrapping
@@ -141,7 +143,7 @@ impl<'a> FnLowerer<'a> {
                         return Some(emit_try_from_unwrap_or_trap(self, tf_fn));
                     }
                 }
-                let dst_mty = resolve_mir_type(&resolved_dst_ty, self.aliases);
+                let dst_mty = self.resolve_mir_ty(&resolved_dst_ty);
                 if src_ty == dst_mty {
                     self.val_ast_types.insert(v, ty.clone());
                     return Some(v);
@@ -644,42 +646,45 @@ impl<'a> FnLowerer<'a> {
                             self.try_from_impls
                                 .get(&(conv.dst_ty.display_name(), conv.src_ty.display_name()))
                                 .cloned()
-                        } else {
+                        } else if conv.method_name == "try_from" {
                             let q = format!("{}.try_from", dst_raw_name);
                             self.fn_ret_types.contains_key(&q).then_some(q)
+                        } else {
+                            None
                         };
                         if let Some(tf_fn) = target_fn {
-                            let d = self.fresh_val(MirType::Any);
-                            self.val_ast_types.insert(d, option_ast_ty);
+                            let rty = self.fn_ret_types.get(&tf_fn).copied().unwrap_or_else(|| self.resolve_mir_ty(&option_ast_ty));
+                            let d = self.fresh_val(rty);
+                            self.record_val_ast_type(d, option_ast_ty);
+                            let final_rty = self.val_ty(d);
                             self.emit(MirInst::Call {
                                 dst: d,
                                 callee: tf_fn,
                                 args: vec![raw],
-                                ty: MirType::Any,
+                                ty: final_rty,
                             });
                             return Some(d);
                         }
-                        let some_val = self.fresh_val(MirType::Any);
-                        self.val_ast_types.insert(some_val, option_ast_ty);
-                        self.emit(MirInst::AllocEnum {
-                            dst: some_val,
-                            enum_name: "Option".into(),
-                            variant: "Some".into(),
-                            fields: vec![raw],
-                        });
-                        return Some(some_val);
+                        return Some(self.emit_option_some(
+                            raw,
+                            expr.id,
+                            Some(&option_ast_ty),
+                            expr.span,
+                        ));
                     }
                 }
                 if let Some(ref srn) = src_raw_name
                     && let Some(tf_fn) = self.try_from_impls.get(&(dst_raw_name.clone(), srn.clone())).cloned()
                 {
-                    let d = self.fresh_val(MirType::Any);
-                    self.val_ast_types.insert(d, option_ast_ty);
+                    let rty = self.fn_ret_types.get(&tf_fn).copied().unwrap_or_else(|| self.resolve_mir_ty(&option_ast_ty));
+                    let d = self.fresh_val(rty);
+                    self.record_val_ast_type(d, option_ast_ty);
+                    let final_rty = self.val_ty(d);
                     self.emit(MirInst::Call {
                         dst: d,
                         callee: tf_fn,
                         args: vec![raw],
-                        ty: MirType::Any,
+                        ty: final_rty,
                     });
                     return Some(d);
                 }
@@ -688,25 +693,24 @@ impl<'a> FnLowerer<'a> {
                 {
                     let q = format!("{}.try_from", dn);
                     if self.fn_ret_types.contains_key(&q) {
-                        let d = self.fresh_val(MirType::Any);
-                        self.val_ast_types.insert(d, option_ast_ty);
+                        let rty = self.fn_ret_types.get(&q).copied().unwrap_or_else(|| self.resolve_mir_ty(&option_ast_ty));
+                        let d = self.fresh_val(rty);
+                        self.record_val_ast_type(d, option_ast_ty);
+                        let final_rty = self.val_ty(d);
                         self.emit(MirInst::Call {
                             dst: d,
                             callee: q,
                             args: vec![raw],
-                            ty: MirType::Any,
+                            ty: final_rty,
                         });
                         return Some(d);
                     }
-                    let some_val = self.fresh_val(MirType::Any);
-                    self.val_ast_types.insert(some_val, option_ast_ty);
-                    self.emit(MirInst::AllocEnum {
-                        dst: some_val,
-                        enum_name: "Option".into(),
-                        variant: "Some".into(),
-                        fields: vec![raw],
-                    });
-                    return Some(some_val);
+                    return Some(self.emit_option_some(
+                        raw,
+                        expr.id,
+                        Some(&option_ast_ty),
+                        expr.span,
+                    ));
                 }
                 let orig_src_ty = self.val_ty(raw);
                 if let Some((bits, signed)) =
@@ -721,7 +725,7 @@ impl<'a> FnLowerer<'a> {
                             .get(&raw)
                             .cloned()
                             .or_else(|| self.peek_expr_ast_type(inner))
-                            .map(|at| resolve_mir_type(&at, self.aliases))
+                            .map(|at| self.resolve_mir_ty(&at))
                             .filter(|mt| mt.is_int_like());
                         let Some(ast_int_ty) = ast_int_ty_opt else {
                             let d = self.fresh_val(MirType::Any);
@@ -749,11 +753,12 @@ impl<'a> FnLowerer<'a> {
                         let ok_bb = self.new_block("trycast_ok");
                         let err_bb = self.new_block("trycast_err");
                         let join_bb = self.new_block("trycast_join");
-                        let join_param = self.fresh_val(MirType::Any);
+                        let opt_mty = self.resolve_mir_ty(&option_ast_ty);
+                        let join_param = self.fresh_val(opt_mty);
                         self.val_ast_types.insert(join_param, option_ast_ty.clone());
                         self.blocks[join_bb.0 as usize].params.push(crate::BlockParam {
                             val: join_param,
-                            ty: MirType::Any,
+                            ty: opt_mty,
                         });
                         self.set_term(MirTerminator::Branch {
                             cond: in_range,
@@ -771,27 +776,18 @@ impl<'a> FnLowerer<'a> {
                             bits,
                             signed,
                         });
-                        let ok_val = self.fresh_val(MirType::Any);
-                        self.val_ast_types.insert(ok_val, option_ast_ty.clone());
-                        self.emit(MirInst::AllocEnum {
-                            dst: ok_val,
-                            enum_name: "Option".into(),
-                            variant: "Some".into(),
-                            fields: vec![casted],
-                        });
+                        let ok_val = self.emit_option_some(
+                            casted,
+                            expr.id,
+                            Some(&option_ast_ty),
+                            expr.span,
+                        );
                         self.set_term(MirTerminator::Jump {
                             target: join_bb,
                             args: vec![ok_val],
                         });
                         self.switch_to(err_bb);
-                        let err_val = self.fresh_val(MirType::Any);
-                        self.val_ast_types.insert(err_val, option_ast_ty);
-                        self.emit(MirInst::AllocEnum {
-                            dst: err_val,
-                            enum_name: "Option".into(),
-                            variant: "None".into(),
-                            fields: Vec::new(),
-                        });
+                        let err_val = self.emit_option_none(expr.id, Some(&option_ast_ty));
                         self.set_term(MirTerminator::Jump {
                             target: join_bb,
                             args: vec![err_val],
@@ -807,24 +803,18 @@ impl<'a> FnLowerer<'a> {
                         bits,
                         signed,
                     });
-                    let ok_val = self.fresh_val(MirType::Any);
-                    self.val_ast_types.insert(ok_val, option_ast_ty);
-                    self.emit(MirInst::AllocEnum {
-                        dst: ok_val,
-                        enum_name: "Option".into(),
-                        variant: "Some".into(),
-                        fields: vec![casted],
-                    });
-                    return Some(ok_val);
+                    return Some(self.emit_option_some(
+                        casted,
+                        expr.id,
+                        Some(&option_ast_ty),
+                        expr.span,
+                    ));
                 }
-                let ok_val = self.fresh_val(MirType::Any);
-                self.val_ast_types.insert(ok_val, option_ast_ty);
-                self.emit(MirInst::AllocEnum {
-                    dst: ok_val,
-                    enum_name: "Option".into(),
-                    variant: "Some".into(),
-                    fields: vec![raw],
-                });
-                Some(ok_val)
+                Some(self.emit_option_some(
+                    raw,
+                    expr.id,
+                    Some(&option_ast_ty),
+                    expr.span,
+                ))
     }
 }

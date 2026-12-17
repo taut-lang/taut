@@ -157,6 +157,9 @@ impl LowerCtx {
                         }
                     }
                 }
+                if let (Some(rt), Some(exp)) = (&tmpl.ret_ty, expected_ty) {
+                    self.unify_type_params(rt, exp, &tmpl.type_params, &mut subst);
+                }
                 let explicit_params: Vec<ParamDecl> = if has_self {
                     tmpl.params.iter().skip(1).cloned().collect()
                 } else {
@@ -832,7 +835,8 @@ impl LowerCtx {
         };
         match (&pat_res, &act) {
             (TypeExpr::Named { name, args, .. }, _) if args.is_empty() && type_params.contains(name) => {
-                if act.display_name() != "Any" {
+                let act_dn = act.display_name();
+                if act_dn != "Any" && act_dn != *name {
                     subst.entry(name.clone()).or_insert_with(|| act.clone());
                 }
             }

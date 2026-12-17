@@ -557,6 +557,21 @@ impl CheckerCtx {
             let item_fid = crate::db::item_file_id(item) as usize;
             let item_pid = program.file_packages.get(item_fid).copied().unwrap_or(0);
             if self.acc.skipped_pkg_ids.contains(&item_pid) {
+                // Package was already verified via `.tautmeta`; still surface its proved niche
+                // layout metadata into `VerifiedHir` so downstream lowering stays consistent.
+                match item {
+                    Item::TypeAlias(ta) => {
+                        if let Some(spec) = self.defs.layout.niches.get(&ta.name).copied() {
+                            self.acc.hir.niche_types.insert(ta.name.clone(), spec);
+                        }
+                    }
+                    Item::Enum(e) => {
+                        if let Some(spec) = self.defs.layout.niches.get(&e.name).copied() {
+                            self.acc.hir.niche_types.insert(e.name.clone(), spec);
+                        }
+                    }
+                    _ => {}
+                }
                 continue;
             }
             let decl_proofs_before = self.acc.proofs.len();
@@ -653,19 +668,126 @@ impl CheckerCtx {
                             self.check_type_bounds(&f.ty, f.span);
                         }
                     }
-                    let has_int_repr = taut_syntax::layout::explicit_int_repr_attr(&e.attrs).is_some();
+                    let explicit_repr_ty = taut_syntax::layout::explicit_int_repr_attr(&e.attrs);
+                    let has_int_repr = explicit_repr_ty.is_some();
                     let has_explicit_disc = e.variants.iter().any(|v| v.discriminant.is_some());
-                    if has_int_repr || has_explicit_disc {
-                        if let Err(msg) = taut_syntax::layout::enum_variant_discriminants(e) {
+                    let discs_res = if has_int_repr || has_explicit_disc {
+                        let r = taut_syntax::layout::enum_variant_discriminants(e);
+                        if let Err(ref msg) = r {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0201".into(),
-                                message: msg,
+                                message: msg.clone(),
                                 span: e.span,
                                 notes: vec![
                                     "enums with `@ffi.repr(<IntTy>)` or explicit `= N` discriminants must have unit-only variants with distinct in-range discriminants".into(),
                                 ],
                                 counterexample: BTreeMap::new(),
                             });
+                        }
+                        Some(r)
+                    } else {
+                        None
+                    };
+                    if let Some(raw_niche) = taut_syntax::layout::extract_niche_attr_raw(&e.attrs) {
+                        match raw_niche {
+                            Err((msg, sp)) => {
+                                self.acc.diagnostics.push(Diagnostic {
+                                    code: "E0806".into(),
+                                    message: format!("invalid `@layout.niche` on enum `{}`: {}", e.name, msg),
+                                    span: sp,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(),
+                                });
+                            }
+                            Ok((_, attr_span)) => {
+                                if !e.type_params.is_empty() {
+                                    self.acc.diagnostics.push(Diagnostic {
+                                        code: "E0806".into(),
+                                        message: format!(
+                                            "`@layout.niche(...)` is not supported on generic enum `{}`",
+                                            e.name
+                                        ),
+                                        span: attr_span,
+                                        notes: vec![],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                } else if explicit_repr_ty
+                                    .as_ref()
+                                    .is_some_and(|rt| self.defs.layout.has_target_dependent_niche_int(rt))
+                                {
+                                    self.acc.diagnostics.push(Diagnostic {
+                                        code: "E0806".into(),
+                                        message: format!(
+                                            "`@layout.niche(...)` on enum `{}` cannot use target-dependent `@ffi.repr(...)` integer; use an explicit fixed-width integer (`Int8`..`Int64`, `UInt8`..`UInt64`)",
+                                            e.name
+                                        ),
+                                        span: attr_span,
+                                        notes: vec![],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                } else if let Some(sk) = taut_syntax::layout::enum_repr_int_scalar(e) {
+                                    match taut_syntax::layout::parse_niche_spec_for_scalar(&e.attrs, sk) {
+                                        Some(Ok((spec, _))) => {
+                                            if let Some(Ok(discs)) = discs_res {
+                                                if let Some((vname, d)) = discs.iter().find(|(_, d)| {
+                                                    let dv = if sk == ScalarKind::U64 {
+                                                        i128::from(*d as u64)
+                                                    } else {
+                                                        i128::from(*d)
+                                                    };
+                                                    dv == spec.value_i128
+                                                }) {
+                                                    self.acc.diagnostics.push(Diagnostic {
+                                                        code: "E0412".into(),
+                                                        message: format!(
+                                                            "invalid `@layout.niche({})` on enum `{}`: collides with variant `{}.{}` (= {})",
+                                                            spec.value_i128, e.name, e.name, vname, d
+                                                        ),
+                                                        span: attr_span,
+                                                        notes: vec![
+                                                            "choose a sentinel value inside the `@ffi.repr(...)` integer range that is not used by any variant".into(),
+                                                        ],
+                                                        counterexample: BTreeMap::new(),
+                                                    });
+                                                } else {
+                                                    self.acc.hir.niche_types.insert(e.name.clone(), spec);
+                                                    self.acc.proofs.push(ProofRecord {
+                                                        obligation: format!(
+                                                            "`@layout.niche({})` disjoint from `{}` enum discriminants",
+                                                            spec.value_i128, e.name
+                                                        ),
+                                                        tier: ProofTier::L0Fast,
+                                                        span: attr_span,
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        Some(Err((msg, sp))) => {
+                                            self.acc.diagnostics.push(Diagnostic {
+                                                code: "E0806".into(),
+                                                message: format!("invalid `@layout.niche` on enum `{}`: {}", e.name, msg),
+                                                span: sp,
+                                                notes: vec![],
+                                                counterexample: BTreeMap::new(),
+                                            });
+                                        }
+                                        None => {}
+                                    }
+                                } else {
+                                    self.acc.diagnostics.push(Diagnostic {
+                                        code: "E0806".into(),
+                                        message: format!(
+                                            "`@layout.niche(...)` on enum `{}` requires `@ffi.repr(<IntTy>)` on a unit-only enum",
+                                            e.name
+                                        ),
+                                        span: attr_span,
+                                        notes: vec![
+                                            "annotate the unit enum with `@ffi.repr(UInt8|UInt16|UInt32|UInt64|Int8..Int64)` alongside `@layout.niche(...)`".into(),
+                                        ],
+                                        counterexample: BTreeMap::new(),
+                                    });
+                                }
+                            }
                         }
                     }
                     self.fn_state.cur_type_params = prev_tp;

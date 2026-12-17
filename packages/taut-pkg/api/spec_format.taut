@@ -90,6 +90,11 @@ impl ApiEntry {
                     b.push(self.repr)
                     b.push(")")
                 }
+                if self.has_niche {
+                    b.push(" @layout.niche(")
+                    b.push(self.niche)
+                    b.push(")")
+                }
                 b.push(" { ")
                 let vn = self.variants.len()
                 var vi = 0
@@ -181,6 +186,11 @@ impl ApiEntry {
                 if self.derives.len() > 0 {
                     b.push(" @derive(")
                     b.push(api_join_texts(self.derives, ", "))
+                    b.push(")")
+                }
+                if self.has_niche {
+                    b.push(" @layout.niche(")
+                    b.push(self.niche)
                     b.push(")")
                 }
                 b.push(" = ")

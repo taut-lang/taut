@@ -177,19 +177,10 @@ fn collect_cond_refs(
 }
 
 impl CheckerCtx {
-    /// Emits suppressible Warning `W0451` when a runtime `if cond` branch condition is
-    /// statically always `true` or always `false` **purely due to a variable's `@distinct` or
-    /// `type ... where` refinement invariant** (never from explicit `requires` preconditions).
-    /// Also records pure constant conditions in `VerifiedHir.const_if_conds` for 0-cost folding.
-    pub(super) fn check_redundant_type_invariant_if(
-        &mut self,
-        expr_id: NodeId,
-        cond: &Expr,
-        cur_fn: &FnDecl,
-        var_types: &BTreeMap<String, TypeExpr>,
-    ) {
-        // Strict exemptions (must remain 100% silent):
-        if !cur_fn.type_params.is_empty()
+    /// Returns `true` when `W0451` checks must stay strictly silent (generics, `comptime`,
+    /// `ghost`, `unsafe`, `@test`, `@ffi.export`, `@verify.model_check`, `@allow(redundant_check)`).
+    pub(super) fn is_w0451_exempt(&self, cur_fn: &FnDecl, span: Span) -> bool {
+        !cur_fn.type_params.is_empty()
             || !self.fn_state.cur_type_params.is_empty()
             || cur_fn.is_comptime
             || cur_fn.is_ghost
@@ -199,7 +190,7 @@ impl CheckerCtx {
             || self.fn_state.in_unsafe
             || self.fn_state.cur_allow_redundant_check
             || has_allow_redundant_check(&cur_fn.attrs)
-            || cond.span.end <= cond.span.start
+            || span.end <= span.start
             || self.defs.test_file_ids.contains(&cur_fn.span.file_id)
             || self.defs.inferred_ghost_fns.contains(&cur_fn.name)
             || self.defs.model_check_fns.contains(&cur_fn.name)
@@ -214,7 +205,67 @@ impl CheckerCtx {
                     "ffi.export" | "test" | "verify.model_check"
                 )
             })
-        {
+    }
+
+    /// Emits suppressible Warning `W0451` (opt-in via `--warn-redundant-checks`) when a fallible
+    /// boundary cast `expr.as?(T)` is statically proved infallible (always `Some(...)`), outside
+    /// generic/polymorphic bodies and standard `W0451` exemptions.
+    pub(super) fn warn_redundant_try_cast(
+        &mut self,
+        expr: &Expr,
+        src_ty: &TypeExpr,
+        dst_ty: &TypeExpr,
+        already_same_type: bool,
+        ty_dep: bool,
+        cur_fn: &FnDecl,
+    ) {
+        if ty_dep || self.is_w0451_exempt(cur_fn, expr.span) {
+            return;
+        }
+        let dst_disp = dst_ty.display_name();
+        let src_disp = src_ty.display_name();
+        let (message, note) = if already_same_type {
+            (
+                format!(
+                    "redundant fallible cast `.as?({})` in `{}`: value already has type `{}`",
+                    dst_disp, cur_fn.name, src_disp
+                ),
+                "use the already-refined value directly (or `Some(...)` if an `Option` is required), or silence with `@allow(redundant_check)`".to_string(),
+            )
+        } else {
+            (
+                format!(
+                    "redundant fallible cast `.as?({})` in `{}`: conversion from `{}` is statically proved infallible",
+                    dst_disp, cur_fn.name, src_disp
+                ),
+                format!(
+                    "replace `.as?({})` with `.as({})` (or silence with `@allow(redundant_check)`)",
+                    dst_disp, dst_disp
+                ),
+            )
+        };
+        self.acc.warnings.push(Diagnostic {
+            code: "W0451".into(),
+            message,
+            span: expr.span,
+            notes: vec![note],
+            counterexample: BTreeMap::new(),
+        });
+    }
+
+    /// Emits suppressible Warning `W0451` when a runtime `if cond` branch condition is
+    /// statically always `true` or always `false` **purely due to a variable's `@distinct` or
+    /// `type ... where` refinement invariant** (never from explicit `requires` preconditions).
+    /// Also records pure constant conditions in `VerifiedHir.const_if_conds` for 0-cost folding.
+    pub(super) fn check_redundant_type_invariant_if(
+        &mut self,
+        expr_id: NodeId,
+        cond: &Expr,
+        cur_fn: &FnDecl,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        // Strict exemptions (must remain 100% silent):
+        if self.is_w0451_exempt(cur_fn, cond.span) {
             return;
         }
 

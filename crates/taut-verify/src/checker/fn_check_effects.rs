@@ -1,6 +1,23 @@
 use super::*;
 
 impl CheckerCtx {
+    fn is_niche_some_call_arg(&self, call_expr: &Expr, arg_expr: &Expr) -> bool {
+        if let Some(ty) = self
+            .fn_state
+            .cur_expr_types
+            .get(&arg_expr.id)
+            .or_else(|| self.acc.hir.expr_type(arg_expr.id))
+            && self.defs.layout.niche_spec_for_type(ty).is_some()
+        {
+            return true;
+        }
+        self.fn_state
+            .cur_expr_types
+            .get(&call_expr.id)
+            .or_else(|| self.acc.hir.expr_type(call_expr.id))
+            .is_some_and(|ty| self.defs.layout.niche_option_spec(ty).is_some())
+    }
+
     pub(super) fn check_block_effects(
         &mut self,
         blk: &Block,
@@ -349,7 +366,11 @@ impl CheckerCtx {
                                     });
                                 }
                             } else if let Some(b) = lookup_builtin(fname) {
-                                if b.allocates {
+                                // `@layout.niche` makes `Option[T]` a pure zero-heap scalar!
+                                let is_niche_some = fname == "Some"
+                                    && args.len() == 1
+                                    && self.is_niche_some_call_arg(expr, &args[0].value);
+                                if b.allocates && !is_niche_some {
                                     self.acc.diagnostics.push(Diagnostic {
                                         code: "E0701".into(),
                                         message: format!(
@@ -416,6 +437,23 @@ impl CheckerCtx {
                                 });
                             }
                         }
+                    }
+                    if no_heap
+                        && field == "Some"
+                        && args.len() == 1
+                        && matches!(&recv.kind, ExprKind::Ident(n) if n == "Option")
+                        && !self.is_niche_some_call_arg(expr, &args[0].value)
+                    {
+                        self.acc.diagnostics.push(Diagnostic {
+                            code: "E0701".into(),
+                            message: format!(
+                                "`@mem.no_heap` contract violated in `{}`: `Option.Some(...)` allocates on the heap",
+                                fn_name
+                            ),
+                            span: expr.span,
+                            notes: vec![],
+                            counterexample: BTreeMap::new(),
+                        });
                     }
                     if no_heap && field == "parse" {
                         self.acc.diagnostics.push(Diagnostic {

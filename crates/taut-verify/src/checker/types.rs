@@ -126,6 +126,45 @@ impl CheckerCtx {
         expected: Option<&TypeExpr>,
         var_types: &BTreeMap<String, TypeExpr>,
     ) -> Option<TypeExpr> {
+        if args.len() == 1 {
+            if ename == "Option" && field == "Some" {
+                let inner_exp = match expected.map(|t| self.resolve_base_type(t)) {
+                    Some(TypeExpr::Named { name, args: ea, .. })
+                        if name == "Option" && !ea.is_empty() =>
+                    {
+                        Some(ea[0].clone())
+                    }
+                    _ => None,
+                };
+                return Some(generic_ty(
+                    "Option",
+                    vec![self.infer_expr_type_expected(
+                        &args[0].value,
+                        inner_exp.as_ref(),
+                        var_types,
+                    )],
+                ));
+            }
+            if ename == "Result" && matches!(field, "Ok" | "Err") {
+                let is_ok = field == "Ok";
+                let inner_exp = match expected.map(|t| self.resolve_base_type(t)) {
+                    Some(TypeExpr::Named { name, args: ea, .. }) if name == "Result" => {
+                        ea.get(if is_ok { 0 } else { 1 }).cloned()
+                    }
+                    _ => None,
+                };
+                let arg_ty =
+                    self.infer_expr_type_expected(&args[0].value, inner_exp.as_ref(), var_types);
+                return Some(generic_ty(
+                    "Result",
+                    if is_ok {
+                        vec![arg_ty, named_ty("Any")]
+                    } else {
+                        vec![named_ty("Any"), arg_ty]
+                    },
+                ));
+            }
+        }
         if field == "empty"
             && args.is_empty()
             && matches!(

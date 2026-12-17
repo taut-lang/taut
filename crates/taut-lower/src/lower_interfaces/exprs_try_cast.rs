@@ -389,9 +389,32 @@ impl LowerCtx {
                                 id: expr_id,
                             };
                         }
-                        return self.lower_fallible_refinement_check(
+                        let res = self.lower_fallible_refinement_check(
                             lv, &src_ty, ty, true, var_types, ret_ty, sp,
                         );
+                        if self.layout.niche_spec_for_type(ty).is_some() {
+                            let tmp = format!("__niche_tc_{}", self.fresh_id());
+                            return Expr {
+                                kind: ExprKind::Block(Block {
+                                    stmts: vec![Stmt::Let {
+                                        name: tmp.clone(),
+                                        ty: Some(generic_ty("Option", vec![ty.clone()])),
+                                        value: res,
+                                        is_mut: false,
+                                        span: sp,
+                                    }],
+                                    tail: Some(Box::new(Expr {
+                                        kind: ExprKind::Ident(tmp),
+                                        span: sp,
+                                        id: Default::default(),
+                                    })),
+                                    span: sp,
+                                }),
+                                span: sp,
+                                id: expr_id,
+                            };
+                        }
+                        return res;
                     }
                 }
                 if let Some(tf_fn) = self.lookup_try_from_impl_fn(ty, &src_ty) {
@@ -463,9 +486,32 @@ impl LowerCtx {
                             id: expr_id,
                         };
                     }
-                    return self.lower_fallible_refinement_check(
+                    let res = self.lower_fallible_refinement_check(
                         lv, &src_ty, ty, true, var_types, ret_ty, sp,
                     );
+                    if self.layout.niche_spec_for_type(ty).is_some() {
+                        let tmp = format!("__niche_tc_{}", self.fresh_id());
+                        return Expr {
+                            kind: ExprKind::Block(Block {
+                                stmts: vec![Stmt::Let {
+                                    name: tmp.clone(),
+                                    ty: Some(generic_ty("Option", vec![ty.clone()])),
+                                    value: res,
+                                    is_mut: false,
+                                    span: sp,
+                                }],
+                                tail: Some(Box::new(Expr {
+                                    kind: ExprKind::Ident(tmp),
+                                    span: sp,
+                                    id: Default::default(),
+                                })),
+                                span: sp,
+                            }),
+                            span: sp,
+                            id: expr_id,
+                        };
+                    }
+                    return res;
                 }
                 if self.is_refinement_cast_infallible(&src_ty, ty, expr_id) {
                     let cast_v = if self.resolve_alias(&src_ty).display_name()
