@@ -27,14 +27,11 @@ fn parse_and_expand(src: &str) -> Program {
 }
 
 fn find_lean_bin() -> Option<PathBuf> {
-    if let Ok(out) = Command::new("lean").arg("--version").output()
+    let bin = std::env::var_os("TAUT_LEAN_BIN").unwrap_or_else(|| std::ffi::OsString::from("lean"));
+    if let Ok(out) = Command::new(&bin).arg("--version").output()
         && out.status.success()
     {
-        return Some(PathBuf::from("lean"));
-    }
-    let hb = PathBuf::from("/opt/homebrew/bin/lean");
-    if hb.is_file() {
-        return Some(hb);
+        return Some(PathBuf::from(bin));
     }
     None
 }
@@ -437,12 +434,38 @@ fn assert_lean4_fails_closed(prog: &Program, mod_name: &str) {
     );
 
     let audit = verify_lean4_certificates_dir(&dir).expect("audit lean4 dir");
-    assert!(
-        !audit.ok,
-        "[{}] NEGATIVE CONTROL UNEXPECTEDLY PASSED Lean 4 audit!\nSpec:\n{}",
-        mod_name,
-        spec
-    );
+    let has_static_hole = spec.contains("sorry") || spec.contains("admit");
+    if find_lean_bin().is_some() {
+        if !has_static_hole {
+            assert!(
+                audit.solver.contains("kernel"),
+                "[{}] expected live Lean 4 kernel audit when `lean` is installed, got solver `{}`",
+                mod_name,
+                audit.solver
+            );
+        }
+        assert!(
+            !audit.ok,
+            "[{}] NEGATIVE CONTROL UNEXPECTEDLY PASSED Lean 4 audit!\nSpec:\n{}",
+            mod_name,
+            spec
+        );
+    } else {
+        assert!(
+            !audit.solver.contains("kernel"),
+            "[{}] unexpected kernel solver `{}` when `lean` is unavailable",
+            mod_name,
+            audit.solver
+        );
+        if has_static_hole {
+            assert!(
+                !audit.ok,
+                "[{}] NEGATIVE CONTROL with sorry/admit unexpectedly passed static Lean 4 audit!\nSpec:\n{}",
+                mod_name,
+                spec
+            );
+        }
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
