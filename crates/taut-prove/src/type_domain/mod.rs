@@ -7,18 +7,19 @@
 //! unit enums, container element refinements, or `T.type.{size, align, offset_of}`
 //! properties were resolved inconsistently across independent sites.
 
-mod comptime_props;
 #[cfg(test)]
 mod tests;
 
-pub use comptime_props::{collect_comptime_type_props, collect_comptime_type_props_with_layout};
-
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::ast::*;
+use taut_syntax::comptime::expr_as_type_expr;
 use taut_syntax::layout::{
-    ScalarKind, enum_variant_discriminants, explicit_int_repr_attr,
+    LayoutEngine, ScalarKind, enum_variant_discriminants, explicit_int_repr_attr,
 };
-use taut_syntax::{NodeId, Span};
+use taut_syntax::{
+    AstVisitor, ComptimeTypePropVal, NodeId, Span, subst_type_expr, type_expr_contains_any_name,
+    walk_expr, walk_fn_decl, walk_item,
+};
 
 /// Exact mathematical inclusive integer range `[min, max]` for a machine scalar integer type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -362,63 +363,6 @@ pub struct TypeDomainResolver {
     ptr_width_bits: u8,
 }
 
-fn subst_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
-    if subst.is_empty() {
-        return ty.clone();
-    }
-    match ty {
-        TypeExpr::Named {
-            name,
-            version,
-            args,
-            span,
-        } => {
-            if args.is_empty()
-                && let Some(rep) = subst.get(name)
-            {
-                return rep.clone();
-            }
-            TypeExpr::Named {
-                name: name.clone(),
-                version: version.clone(),
-                args: args.iter().map(|a| subst_type_expr(a, subst)).collect(),
-                span: *span,
-            }
-        }
-        TypeExpr::Tuple(elems, span) => TypeExpr::Tuple(
-            elems.iter().map(|e| subst_type_expr(e, subst)).collect(),
-            *span,
-        ),
-        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
-            elem: Box::new(subst_type_expr(elem, subst)),
-            len: *len,
-            span: *span,
-        },
-        TypeExpr::Fn {
-            params,
-            ret,
-            effects,
-            contract,
-            span,
-        } => TypeExpr::Fn {
-            params: params.iter().map(|p| subst_type_expr(p, subst)).collect(),
-            ret: ret.as_ref().map(|r| Box::new(subst_type_expr(r, subst))),
-            effects: effects.clone(),
-            contract: contract.clone(),
-            span: *span,
-        },
-        TypeExpr::Dyn {
-            interface,
-            args,
-            span,
-        } => TypeExpr::Dyn {
-            interface: interface.clone(),
-            args: args.iter().map(|a| subst_type_expr(a, subst)).collect(),
-            span: *span,
-        },
-    }
-}
-
 fn normalize_ptr_width(ptr_width_bits: u8) -> u8 {
     if ptr_width_bits == 32 { 32 } else { 64 }
 }
@@ -755,4 +699,132 @@ impl TypeDomainResolver {
         };
         self.resolve(&ty).underlying_int
     }
+}
+
+/// Lightweight `AstVisitor`-based evaluator for concrete `Type.type.{size, align, name, offset_of}`
+/// used ONLY as a standalone fallback when `taut-prove` runs without `taut-verify`'s
+/// `VerifiedHir.comptime_type_props` (value-operand `x.type.*` properties are owned exclusively
+/// by `taut-verify`).
+pub fn collect_comptime_type_props(program: &Program) -> BTreeMap<NodeId, ComptimeTypePropVal> {
+    let layout = LayoutEngine::from_program(program);
+    collect_comptime_type_props_with_layout(program, &layout)
+}
+
+/// Same as [`collect_comptime_type_props`] with an explicit [`LayoutEngine`].
+pub fn collect_comptime_type_props_with_layout(
+    program: &Program,
+    layout: &LayoutEngine,
+) -> BTreeMap<NodeId, ComptimeTypePropVal> {
+    struct ConcreteTypePropVisitor<'a> {
+        layout: &'a LayoutEngine,
+        type_params: BTreeSet<String>,
+        out: BTreeMap<NodeId, ComptimeTypePropVal>,
+    }
+
+    impl ConcreteTypePropVisitor<'_> {
+        fn concrete_dot_type(&self, target: &Expr) -> Option<TypeExpr> {
+            let ExprKind::Field { target: op, field } = &target.kind else {
+                return None;
+            };
+            if field != "type" {
+                return None;
+            }
+            let ty = expr_as_type_expr(op)?;
+            if !self.type_params.is_empty()
+                && (type_expr_contains_any_name(&ty, &self.type_params)
+                    || type_expr_contains_any_name(&self.layout.resolve_alias(&ty), &self.type_params))
+            {
+                return None;
+            }
+            Some(ty)
+        }
+    }
+
+    impl AstVisitor for ConcreteTypePropVisitor<'_> {
+        fn visit_item(&mut self, item: &Item) {
+            let added: &[String] = match item {
+                Item::Record(r) => &r.type_params,
+                Item::Enum(e) => &e.type_params,
+                Item::Impl(imp) => &imp.type_params,
+                Item::Interface(iface) => &iface.type_params,
+                Item::TypeAlias(ta) => &ta.type_params,
+                Item::Fn(f) => &f.type_params,
+                _ => &[],
+            };
+            if added.is_empty() {
+                walk_item(self, item);
+            } else {
+                let prev = self.type_params.clone();
+                self.type_params.extend(added.iter().cloned());
+                walk_item(self, item);
+                self.type_params = prev;
+            }
+        }
+
+        fn visit_fn_decl(&mut self, f: &FnDecl) {
+            if f.type_params.is_empty() {
+                walk_fn_decl(self, f);
+            } else {
+                let prev = self.type_params.clone();
+                self.type_params.extend(f.type_params.iter().cloned());
+                walk_fn_decl(self, f);
+                self.type_params = prev;
+            }
+        }
+
+        fn visit_expr(&mut self, expr: &Expr) {
+            if expr.id.is_valid() {
+                match &expr.kind {
+                    ExprKind::Field { target, field } => {
+                        if let Some(ty) = self.concrete_dot_type(target) {
+                            let val = match field.as_str() {
+                                "size" | "size_bytes" => {
+                                    Some(ComptimeTypePropVal::Int(self.layout.size_and_align(&ty).0 as i64))
+                                }
+                                "align" | "align_bytes" => {
+                                    Some(ComptimeTypePropVal::Int(self.layout.size_and_align(&ty).1 as i64))
+                                }
+                                "name" => Some(ComptimeTypePropVal::Text(ty.display_name())),
+                                _ => None,
+                            };
+                            if let Some(v) = val {
+                                self.out.insert(expr.id, v);
+                                return;
+                            }
+                        }
+                    }
+                    ExprKind::Call { callee, args } if args.len() == 1 => {
+                        if let ExprKind::Field { target, field } = &callee.kind
+                            && field == "offset_of"
+                            && let Some(ty) = self.concrete_dot_type(target)
+                            && let ExprKind::Ident(fname) | ExprKind::Str(fname) = &args[0].value.kind
+                            && let TypeExpr::Named { name, .. } = self.layout.resolve_alias(&ty)
+                        {
+                            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                            if let Some(off) = self
+                                .layout
+                                .offset_of(&name, fname)
+                                .or_else(|| self.layout.offset_of(short, fname))
+                            {
+                                self.out.insert(expr.id, ComptimeTypePropVal::Int(off as i64));
+                                return;
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            walk_expr(self, expr);
+        }
+    }
+
+    let mut v = ConcreteTypePropVisitor {
+        layout,
+        type_params: BTreeSet::new(),
+        out: BTreeMap::new(),
+    };
+    for item in &program.items {
+        v.visit_item(item);
+    }
+    v.out
 }

@@ -4,7 +4,7 @@
 //! operates directly on function specifications (even without reading implementations):
 //!
 //! 1. **Contradictory Preconditions (`unsat_preconditions`, `E0460`/`W0460`)**
-//! 2. **Unreachable Branches (`unreachable_branches`, `W0463`)** — `spec_audit_branches.rs`
+//! 2. **Unreachable Branches (`unreachable_branches`, `W0463`)** — `checker/redundant_check.rs` hook
 //! 3. **Postcondition Realizability (`unrealizable_postconditions`, `W0464`)** — `spec_audit_smt.rs`
 //! 4. **Redundant Clauses (`redundant_clauses`, `W0465`)** — `spec_audit_smt.rs`
 //! 5. **Unique Result Enforcement (`@verify.unique_result`, `E0461`/`E0462`)** — always enforced
@@ -517,20 +517,10 @@ fn audit_single_fn(
         return;
     }
 
-    // Check 2: Provably unreachable `if` / `else` / `match` branches.
-    let before_branches = findings.len();
-    crate::spec_audit_branches::audit_unreachable_branches_in_fn(
-        program,
-        ctx,
-        f,
-        impl_attrs,
-        &setup.env,
-        &setup.smt_int_vars,
-        &setup.full_premises,
-        &setup.var_types,
-        findings,
-    );
-    summary.unreachable_branches += findings.len() - before_branches;
+    // Check 2: Provably unreachable `if` / `else` / `match` branches (reusing `CheckerCtx`).
+    let branch_findings = ctx.audit_fn_unreachable_branches(f, impl_attrs);
+    summary.unreachable_branches += branch_findings.len();
+    findings.extend(branch_findings);
 
     // Check 3: Postcondition realizability (`∀x. P(x) ⇒ ∃y. R(y) ∧ Q(x, y)`).
     let mut post_unrealizable = false;
@@ -633,6 +623,13 @@ pub fn run_spec_audit(
     opts: &SpecAuditOptions,
 ) -> SpecAuditReport {
     let mut ctx = CheckerCtx::new(program);
+    ctx.smt.audit_desugared_nodes = std::sync::Arc::new(
+        program
+            .node_provenance
+            .iter()
+            .filter_map(|(id, p)| p.desugar_origin.as_ref().map(|_| *id))
+            .collect(),
+    );
     let non_witness_fns = compute_non_witness_fns(program, &ctx, report);
     let mut summary = SpecAuditSummary::default();
     let mut findings = Vec::new();

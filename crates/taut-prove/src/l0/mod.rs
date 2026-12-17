@@ -117,34 +117,12 @@ fn proved_call_mentions_var(call_key: &str, name: &str) -> bool {
 }
 
 pub fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>) {
-    match pat {
-        Pattern::Ident(s, _) => {
-            if s != "None" && s != "_" {
-                out.insert(s.clone());
-            }
+    let mut vars = Vec::new();
+    taut_syntax::collect_pattern_bound_vars(pat, &mut vars);
+    for v in vars {
+        if v != "None" {
+            out.insert(v);
         }
-        Pattern::Variant { binding: Some(b), .. } => {
-            if b != "_" {
-                out.insert(b.clone());
-            }
-        }
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            for p in patterns {
-                collect_pattern_bindings(p, out);
-            }
-        }
-        Pattern::Record { fields, .. } => {
-            for (_, p) in fields {
-                collect_pattern_bindings(p, out);
-            }
-        }
-        Pattern::Bind { name, pat, .. } => {
-            if name != "_" {
-                out.insert(name.clone());
-            }
-            collect_pattern_bindings(pat, out);
-        }
-        _ => {}
     }
 }
 

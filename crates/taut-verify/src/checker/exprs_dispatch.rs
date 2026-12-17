@@ -86,6 +86,20 @@ impl CheckerCtx {
             saw_return,
         );
         self.check_redundant_type_invariant_if(expr_id, cond, cur_fn, var_types);
+        let (audit_then_unreach, audit_else_unreach) =
+            if self.fn_state.cur_branch_audit_active && !self.fn_state.in_ghost && !self.fn_state.in_spacer_retry {
+                self.audit_check_if_branches(
+                    expr_id,
+                    cond,
+                    else_branch.as_deref(),
+                    env,
+                    smt_int_vars,
+                    smt_premises,
+                    var_types,
+                )
+            } else {
+                (false, false)
+            };
         let pre_prem_len = smt_premises.len();
         let pre_call_rets: BTreeSet<String> = self.fn_state.cur_call_ret_syms.values().cloned().collect();
         let cond_anf = self.replace_call_ret_syms(cond);
@@ -101,6 +115,10 @@ impl CheckerCtx {
         let entry_unsealed = self.fn_state.cur_unsealed_records.clone();
         let pre_if_kinds = self.snapshot_lexical_kind_maps();
         let mut m = active_mutate.clone();
+        let prev_branch_audit_then = self.fn_state.cur_branch_audit_active;
+        if audit_then_unreach {
+            self.fn_state.cur_branch_audit_active = false;
+        }
         self.check_block(
             then_block,
             cur_fn,
@@ -112,6 +130,7 @@ impl CheckerCtx {
             &mut m,
             saw_return,
         );
+        self.fn_state.cur_branch_audit_active = prev_branch_audit_then;
         let then_diverges = block_always_diverges(then_block);
         if !then_diverges {
             self.try_speculative_seal_unsealed(
@@ -155,6 +174,10 @@ impl CheckerCtx {
             let mut else_smt_vars = smt_int_vars.clone();
             let mut else_premises = smt_premises.clone();
             else_premises.push((neg_cond, BTreeMap::new()));
+            let prev_branch_audit_else = self.fn_state.cur_branch_audit_active;
+            if audit_else_unreach {
+                self.fn_state.cur_branch_audit_active = false;
+            }
             self.check_expr(
                 eb,
                 cur_fn,
@@ -166,6 +189,7 @@ impl CheckerCtx {
                 active_mutate,
                 saw_return,
             );
+            self.fn_state.cur_branch_audit_active = prev_branch_audit_else;
             if !else_diverges {
                 self.try_speculative_seal_unsealed(
                     None,
@@ -522,7 +546,30 @@ impl CheckerCtx {
             Vec<(Expr, BTreeMap<String, String>)>,
             BTreeSet<String>,
         )> = Vec::new();
-        for arm in arms {
+        let audit_scr_ok = self.fn_state.cur_branch_audit_active
+            && !self.fn_state.in_ghost
+            && !self.fn_state.in_spacer_retry
+            && self.audit_match_scrutinee_ok(expr.id, scrutinee, var_types);
+        let mut audit_prior_failed: Vec<Expr> = Vec::new();
+        for (arm_idx, arm) in arms.iter().enumerate() {
+            let (audit_arm_unreach, audit_arm_cond) = if audit_scr_ok {
+                self.audit_check_match_arm(
+                    arm_idx,
+                    scrutinee,
+                    arm,
+                    &audit_prior_failed,
+                    &fall_env,
+                    &fall_smt_vars,
+                    &fall_premises,
+                    var_types,
+                )
+            } else {
+                (false, None)
+            };
+            let prev_branch_audit_arm = self.fn_state.cur_branch_audit_active;
+            if audit_arm_unreach {
+                self.fn_state.cur_branch_audit_active = false;
+            }
             let mut arm_vars = var_types.clone();
             self.bind_match_arm_types(&st, arm, &mut arm_vars);
             if let Some(g) = &arm.guard {
@@ -532,6 +579,18 @@ impl CheckerCtx {
             let mut arm_env = Box::new((*fall_env).clone());
             let mut arm_smt_vars = fall_smt_vars.clone();
             let mut arm_premises = fall_premises.clone();
+            if audit_scr_ok {
+                for pf in &audit_prior_failed {
+                    arm_env.assume_expr(pf, None);
+                    arm_premises.push((pf.clone(), BTreeMap::new()));
+                }
+                if let Some(ref ac) = audit_arm_cond
+                    && !audit_arm_unreach
+                {
+                    arm_env.assume_expr(ac, None);
+                    arm_premises.push((ac.clone(), BTreeMap::new()));
+                }
+            }
             let base_premise_count = arm_premises.len();
             // Assume type facts for all bound pattern variables (including nested & tuple patterns)
             let mut bound_names = BTreeSet::new();
@@ -789,6 +848,19 @@ impl CheckerCtx {
             self.fn_state.cur_var_type_names = prev_var_type_names;
             self.fn_state.cur_adt_subterms = prev_adt_subterms;
             self.restore_lexical_kind_maps(pre_arm_kinds, false);
+            self.fn_state.cur_branch_audit_active = prev_branch_audit_arm;
+            if audit_scr_ok
+                && let Some(ac) = audit_arm_cond
+            {
+                let guard_pure = arm.guard.as_ref().is_none_or(|g| {
+                    let mut gm = BTreeSet::new();
+                    self.collect_mutated_targets_in_expr(g, var_types, &mut gm);
+                    gm.is_empty()
+                });
+                if guard_pure {
+                    audit_prior_failed.push(redundant_check::audit_negate(&ac));
+                }
+            }
             if !arm_diverges {
                 if let Some((pre_env, pre_vars, pre_prems)) = pre_body_snap {
                     surviving_outer_states.push((pre_env, pre_vars, pre_prems, bound_names));

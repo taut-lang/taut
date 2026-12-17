@@ -1,6 +1,8 @@
 pub mod ast;
 mod ast_alias_subst;
 pub mod ast_helpers;
+pub mod ast_subst;
+pub mod ast_visit;
 pub mod builtins;
 pub mod cache;
 pub mod closure_mono;
@@ -26,6 +28,11 @@ pub mod virtual_std;
 pub use ast::*;
 pub use ast_helpers::{
     collect_call_sites_block, collect_call_sites_expr, expr_brief, infer_expr_display_type,
+};
+pub use ast_visit::{
+    AstVisitor, collect_pattern_bound_vars, strip_type_expr_spans, subst_ident_in_expr,
+    subst_ident_with_expr, subst_type_expr, type_expr_contains_any_name, walk_block, walk_expr,
+    walk_fn_decl, walk_item, walk_pattern, walk_stmt, walk_type_expr,
 };
 pub use builtins::{
     BUILTIN_DECLS, BuiltinDecl, BuiltinId, BuiltinTier, TargetSupport, builtin_decl_by_id,
@@ -102,9 +109,10 @@ pub use literate::{
     is_literate_module_path, is_markdown_path,
 };
 pub use node_id::{
-    DesugarOrigin, NodeId, NodeProvenance, ProofKey, ProofSet, assign_node_ids,
-    collect_item_node_ids, collect_program_node_spans, mark_desugared_expr_provenance,
-    mark_expanded_expr_provenance, mark_expanded_items_provenance, normalize_fn_node_ids,
+    DesugarOrigin, NodeId, NodeProvenance, ProofKey, ProofSet, assign_missing_node_ids,
+    assign_node_ids, collect_item_node_ids, collect_program_node_spans,
+    mark_desugared_expr_provenance, mark_expanded_expr_provenance,
+    mark_expanded_items_provenance, normalize_fn_node_ids,
 };
 pub use parser::{parse, parse_expr_str, parse_with_file_id, parse_with_recovery};
 pub use span::{ParseError, Span};

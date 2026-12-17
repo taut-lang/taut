@@ -1945,251 +1945,117 @@ fn is_pure_collection_method(method: &str) -> bool {
 }
 
 fn bind_pattern_taint(pat: &Pattern, tainted: &mut BTreeSet<String>) {
-    match pat {
-        Pattern::Ident(n, _) => {
-            tainted.insert(n.clone());
-        }
-        Pattern::Variant {
-            binding: Some(b), ..
-        } => {
-            tainted.insert(b.clone());
-        }
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            for p in patterns {
-                bind_pattern_taint(p, tainted);
-            }
-        }
-        Pattern::Record { fields, .. } => {
-            for (_, p) in fields {
-                bind_pattern_taint(p, tainted);
-            }
-        }
-        Pattern::Bind { name, pat, .. } => {
-            if name != "_" {
-                tainted.insert(name.clone());
-            }
-            bind_pattern_taint(pat, tainted);
-        }
-        _ => {}
-    }
+    let mut vars = Vec::new();
+    collect_pattern_bound_vars(pat, &mut vars);
+    tainted.extend(vars);
 }
 
 fn clear_pattern_taint(pat: &Pattern, tainted: &mut BTreeSet<String>) {
-    match pat {
-        Pattern::Ident(n, _) => {
-            tainted.remove(n);
-        }
-        Pattern::Variant {
-            binding: Some(b), ..
-        } => {
-            tainted.remove(b);
-        }
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            for p in patterns {
-                clear_pattern_taint(p, tainted);
+    let mut vars = Vec::new();
+    collect_pattern_bound_vars(pat, &mut vars);
+    for v in vars {
+        tainted.remove(&v);
+    }
+}
+
+struct CalledFnNamesVisitor<'a>(&'a mut BTreeSet<String>);
+
+impl AstVisitor for CalledFnNamesVisitor<'_> {
+    fn visit_stmt(&mut self, stmt: &Stmt) {
+        match stmt {
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
             }
-        }
-        Pattern::Record { fields, .. } => {
-            for (_, p) in fields {
-                clear_pattern_taint(p, tainted);
+            Stmt::For { iter, body, .. } => {
+                self.visit_expr(iter);
+                self.visit_block(body);
             }
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
         }
-        Pattern::Bind { name, pat, .. } => {
-            tainted.remove(name);
-            clear_pattern_taint(pat, tainted);
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        match &expr.kind {
+            ExprKind::Call { callee, .. } => {
+                if let ExprKind::Ident(name) = &callee.kind {
+                    self.0.insert(name.clone());
+                }
+                walk_expr(self, expr);
+            }
+            ExprKind::Quantifier { lo, hi, body, .. } => {
+                self.visit_expr(lo);
+                self.visit_expr(hi);
+                self.visit_expr(body);
+            }
+            ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
         }
-        _ => {}
     }
 }
 
 fn collect_spec_calls_in_block(block: &Block, out: &mut BTreeSet<String>) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Ghost { body, .. } => collect_called_fn_names_block(body, out),
-            Stmt::While {
-                invariants,
-                decreases,
-                body,
-                ..
-            }
-            | Stmt::For {
-                invariants,
-                decreases,
-                body,
-                ..
-            } => {
-                for inv in invariants {
-                    collect_called_fn_names_expr(inv, out);
+    struct SpecCallsVisitor<'a>(&'a mut BTreeSet<String>);
+    impl AstVisitor for SpecCallsVisitor<'_> {
+        fn visit_stmt(&mut self, stmt: &Stmt) {
+            match stmt {
+                Stmt::Ghost { body, .. } => collect_called_fn_names_block(body, self.0),
+                Stmt::While { invariants, decreases, body, .. }
+                | Stmt::For { invariants, decreases, body, .. } => {
+                    for inv in invariants {
+                        collect_called_fn_names_expr(inv, self.0);
+                    }
+                    if let Some(d) = decreases {
+                        collect_called_fn_names_expr(d, self.0);
+                    }
+                    self.visit_block(body);
                 }
-                if let Some(d) = decreases {
-                    collect_called_fn_names_expr(d, out);
-                }
-                collect_spec_calls_in_block(body, out);
+                Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => self.visit_block(body),
+                Stmt::Expr { expr, .. } => self.visit_expr(expr),
+                _ => {}
             }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. } => {
-                collect_spec_calls_in_block(body, out);
-            }
-            Stmt::Expr { expr, .. } => collect_spec_calls_in_expr(expr, out),
-            _ => {}
         }
-    }
-    if let Some(t) = &block.tail {
-        collect_spec_calls_in_expr(t, out);
-    }
-}
 
-fn collect_spec_calls_in_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::If {
-            then_block,
-            else_branch,
-            ..
-        } => {
-            collect_spec_calls_in_block(then_block, out);
-            if let Some(e) = else_branch {
-                collect_spec_calls_in_expr(e, out);
+        fn visit_expr(&mut self, expr: &Expr) {
+            match &expr.kind {
+                ExprKind::If { then_block, else_branch, .. } => {
+                    self.visit_block(then_block);
+                    if let Some(e) = else_branch {
+                        self.visit_expr(e);
+                    }
+                }
+                ExprKind::Match { arms, .. } => {
+                    for a in arms {
+                        self.visit_expr(&a.body);
+                    }
+                }
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
+                    self.visit_block(b);
+                }
+                _ => {}
             }
         }
-        ExprKind::Match { arms, .. } => {
-            for a in arms {
-                collect_spec_calls_in_expr(&a.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_spec_calls_in_block(b, out);
-        }
-        _ => {}
     }
+    SpecCallsVisitor(out).visit_block(block);
 }
 
 fn collect_called_fn_names_block(block: &Block, out: &mut BTreeSet<String>) {
-    for stmt in &block.stmts {
-        match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                collect_called_fn_names_expr(value, out);
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_called_fn_names_expr(target, out);
-                collect_called_fn_names_expr(value, out);
-            }
-            Stmt::Return { value, .. } => {
-                if let Some(v) = value {
-                    collect_called_fn_names_expr(v, out);
-                }
-            }
-            Stmt::Assert { cond, .. } => collect_called_fn_names_expr(cond, out),
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                collect_called_fn_names_block(body, out);
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_called_fn_names_expr(cond, out);
-                collect_called_fn_names_block(body, out);
-            }
-            Stmt::For { iter, body, .. } => {
-                collect_called_fn_names_expr(iter, out);
-                collect_called_fn_names_block(body, out);
-            }
-            Stmt::Expr { expr, .. } => collect_called_fn_names_expr(expr, out),
-            Stmt::Break { .. } | Stmt::Continue { .. } => {}
-        }
-    }
-    if let Some(t) = &block.tail {
-        collect_called_fn_names_expr(t, out);
-    }
+    CalledFnNamesVisitor(out).visit_block(block);
 }
 
 fn collect_called_fn_names_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(name) = &callee.kind {
-                out.insert(name.clone());
-            }
-            collect_called_fn_names_expr(callee, out);
-            for a in args {
-                collect_called_fn_names_expr(&a.value, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_called_fn_names_expr(left, out);
-            collect_called_fn_names_expr(right, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => collect_called_fn_names_expr(e, out),
-        ExprKind::Index { target, index } => {
-            collect_called_fn_names_expr(target, out);
-            collect_called_fn_names_expr(index, out);
-        }
-        ExprKind::Range { start, end } => {
-            collect_called_fn_names_expr(start, out);
-            collect_called_fn_names_expr(end, out);
-        }
-        ExprKind::Lambda { body, .. } => collect_called_fn_names_expr(body, out),
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                collect_called_fn_names_expr(v, out);
-            }
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                collect_called_fn_names_expr(e, out);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_called_fn_names_expr(cond, out);
-            collect_called_fn_names_block(then_block, out);
-            if let Some(e) = else_branch {
-                collect_called_fn_names_expr(e, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_called_fn_names_expr(scrutinee, out);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    collect_called_fn_names_expr(g, out);
-                }
-                collect_called_fn_names_expr(&a.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_called_fn_names_block(b, out);
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            collect_called_fn_names_expr(lo, out);
-            collect_called_fn_names_expr(hi, out);
-            collect_called_fn_names_expr(body, out);
-        }
-        _ => {}
-    }
+    CalledFnNamesVisitor(out).visit_expr(expr);
 }
 
 fn subst_type_params_in_ty(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
-    match ty {
-        TypeExpr::Named { name, version, args, span } => {
-            if args.is_empty() && let Some(rep) = subst.get(name) { return rep.clone(); }
-            TypeExpr::Named { name: name.clone(), version: version.clone(), args: args.iter().map(|a| subst_type_params_in_ty(a, subst)).collect(), span: *span }
-        }
-        TypeExpr::Dyn { interface, args, span } => TypeExpr::Dyn { interface: interface.clone(), args: args.iter().map(|a| subst_type_params_in_ty(a, subst)).collect(), span: *span },
-        TypeExpr::Tuple(es, span) => TypeExpr::Tuple(es.iter().map(|e| subst_type_params_in_ty(e, subst)).collect(), *span),
-        TypeExpr::Fn { params, ret, effects, contract, span } => TypeExpr::Fn { params: params.iter().map(|p| subst_type_params_in_ty(p, subst)).collect(), ret: ret.as_ref().map(|r| Box::new(subst_type_params_in_ty(r, subst))), effects: effects.clone(), contract: contract.clone(), span: *span },
-        TypeExpr::Array { elem, len, span } => TypeExpr::Array { elem: Box::new(subst_type_params_in_ty(elem, subst)), len: *len, span: *span },
-    }
+    taut_syntax::subst_type_expr(ty, subst)
 }
 
 /// Runs compile-time ghost field non-interference checking once and returns both diagnostics

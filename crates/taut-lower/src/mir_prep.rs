@@ -394,60 +394,12 @@ fn mk_call(callee: &str, args: Vec<Expr>, span: Span) -> Expr {
     )
 }
 
-fn subst_ident(expr: &Expr, from: &str, to: &str) -> Expr {
-    let mut e = expr.clone();
-    match &mut e.kind {
-        ExprKind::Ident(s) if s == from => *s = to.to_string(),
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => {
-            *left = Box::new(subst_ident(left, from, to));
-            *right = Box::new(subst_ident(right, from, to));
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Try(inner) => {
-            *inner = Box::new(subst_ident(inner, from, to));
-        }
-        ExprKind::Index { target, index } => {
-            *target = Box::new(subst_ident(target, from, to));
-            *index = Box::new(subst_ident(index, from, to));
-        }
-        ExprKind::Call { callee, args } => {
-            *callee = Box::new(subst_ident(callee, from, to));
-            for a in args {
-                a.value = subst_ident(&a.value, from, to);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            *cond = Box::new(subst_ident(cond, from, to));
-            if let Some(t) = &mut then_block.tail {
-                *t = Box::new(subst_ident(t, from, to));
-            }
-            if let Some(eb) = else_branch {
-                *eb = Box::new(subst_ident(eb, from, to));
-            }
-        }
-        _ => {}
-    }
-    e
-}
-
 fn synthesize_record_parser_fn(rname: &str, layout: &RecordLayout) -> FnDecl {
     let span = Span::default();
     let mut stmts: Vec<Stmt> = Vec::new();
     for (idx, fl) in layout.fields.iter().enumerate() {
         for pred in &fl.preds {
-            let cond = subst_ident(pred, "self", &fl.name);
+            let cond = taut_syntax::subst_ident_in_expr(pred, "self", &fl.name);
             let neg = Expr::new(
                 ExprKind::Unary {
                     op: UnOp::Not,

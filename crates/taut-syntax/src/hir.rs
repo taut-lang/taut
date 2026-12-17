@@ -7,7 +7,8 @@
 //!     `VerifiedHir` ONLY from verified (`ok == true`) programs without re-inferring resolved impls.
 //!   - LSP may inspect partial-program semantic tables (`SemanticIndex`) even when `ok == false`.
 
-use crate::ast::{AssignOp, Block, Expr, ExprKind, ParamDecl, Stmt, TypeAliasDecl, TypeExpr};
+use crate::ast::{AssignOp, Expr, ExprKind, ParamDecl, TypeAliasDecl, TypeExpr};
+use crate::ast_visit::{AstVisitor, strip_type_expr_spans, walk_expr};
 use crate::node_id::NodeId;
 use crate::span::Span;
 use crate::{mangled_overload_name, overload_sig_key};
@@ -307,158 +308,40 @@ pub fn expr_references_ghost_field(
     ghost_fields: &BTreeMap<String, BTreeSet<String>>,
     self_record: Option<&str>,
 ) -> bool {
-    let is_any_ghost = |rec_hint: Option<&str>, fname: &str| -> bool {
-        if let Some(rn) = rec_hint {
-            if let Some(fs) = ghost_fields.get(rn) {
-                return fs.contains(fname);
+    struct GhostFieldFinder<'a> {
+        ghost_fields: &'a BTreeMap<String, BTreeSet<String>>,
+        self_record: Option<&'a str>,
+        found: bool,
+    }
+    impl AstVisitor for GhostFieldFinder<'_> {
+        fn visit_expr(&mut self, expr: &Expr) {
+            if self.found {
+                return;
             }
+            if let ExprKind::Field { target, field } = &expr.kind {
+                let rec_hint = match &target.kind {
+                    ExprKind::Ident(s) if s == "self" => self.self_record,
+                    _ => None,
+                };
+                let is_ghost = rec_hint
+                    .and_then(|rn| self.ghost_fields.get(rn))
+                    .map(|fs| fs.contains(field))
+                    .unwrap_or_else(|| self.ghost_fields.values().any(|fs| fs.contains(field)));
+                if is_ghost {
+                    self.found = true;
+                    return;
+                }
+            }
+            walk_expr(self, expr);
         }
-        ghost_fields.values().any(|fs| fs.contains(fname))
+    }
+    let mut finder = GhostFieldFinder {
+        ghost_fields,
+        self_record,
+        found: false,
     };
-    fn walk_block(
-        b: &Block,
-        ghost_fields: &BTreeMap<String, BTreeSet<String>>,
-        self_record: Option<&str>,
-    ) -> bool {
-        b.stmts.iter().any(|s| match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                expr_references_ghost_field(value, ghost_fields, self_record)
-            }
-            Stmt::Assign { target, value, .. } => {
-                expr_references_ghost_field(target, ghost_fields, self_record)
-                    || expr_references_ghost_field(value, ghost_fields, self_record)
-            }
-            Stmt::Return { value, .. } => value
-                .as_ref()
-                .is_some_and(|v| expr_references_ghost_field(v, ghost_fields, self_record)),
-            Stmt::Assert { cond, proof, .. } => {
-                expr_references_ghost_field(cond, ghost_fields, self_record)
-                    || proof
-                        .as_ref()
-                        .is_some_and(|p| walk_block(p, ghost_fields, self_record))
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => walk_block(body, ghost_fields, self_record),
-            Stmt::While {
-                cond,
-                invariants,
-                decreases,
-                body,
-                ..
-            } => {
-                expr_references_ghost_field(cond, ghost_fields, self_record)
-                    || invariants
-                        .iter()
-                        .any(|i| expr_references_ghost_field(i, ghost_fields, self_record))
-                    || decreases
-                        .as_ref()
-                        .is_some_and(|d| expr_references_ghost_field(d, ghost_fields, self_record))
-                    || walk_block(body, ghost_fields, self_record)
-            }
-            Stmt::For { iter, body, .. } => {
-                expr_references_ghost_field(iter, ghost_fields, self_record)
-                    || walk_block(body, ghost_fields, self_record)
-            }
-            Stmt::Expr { expr, .. } => expr_references_ghost_field(expr, ghost_fields, self_record),
-            Stmt::Break { .. } | Stmt::Continue { .. } => false,
-        }) || b
-            .tail
-            .as_ref()
-            .is_some_and(|t| expr_references_ghost_field(t, ghost_fields, self_record))
-    }
-
-    match &expr.kind {
-        ExprKind::Field { target, field } => {
-            let rec_hint = match &target.kind {
-                ExprKind::Ident(s) if s == "self" => self_record,
-                _ => None,
-            };
-            is_any_ghost(rec_hint, field)
-                || expr_references_ghost_field(target, ghost_fields, self_record)
-        }
-        ExprKind::Binary { left, right, .. } => {
-            expr_references_ghost_field(left, ghost_fields, self_record)
-                || expr_references_ghost_field(right, ghost_fields, self_record)
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Await(e)
-        | ExprKind::Old(e)
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. } => {
-            expr_references_ghost_field(e, ghost_fields, self_record)
-        }
-        ExprKind::Call { callee, args } => {
-            expr_references_ghost_field(callee, ghost_fields, self_record)
-                || args
-                    .iter()
-                    .any(|a| expr_references_ghost_field(&a.value, ghost_fields, self_record))
-        }
-        ExprKind::Index { target, index } => {
-            expr_references_ghost_field(target, ghost_fields, self_record)
-                || expr_references_ghost_field(index, ghost_fields, self_record)
-        }
-        ExprKind::Range { start, end } => {
-            expr_references_ghost_field(start, ghost_fields, self_record)
-                || expr_references_ghost_field(end, ghost_fields, self_record)
-        }
-        ExprKind::Lambda { body, .. } => {
-            expr_references_ghost_field(body, ghost_fields, self_record)
-        }
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .any(|(_, e)| expr_references_ghost_field(e, ghost_fields, self_record)),
-        ExprKind::Tuple(es) | ExprKind::List(es) => es
-            .iter()
-            .any(|e| expr_references_ghost_field(e, ghost_fields, self_record)),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_references_ghost_field(cond, ghost_fields, self_record)
-                || walk_block(then_block, ghost_fields, self_record)
-                || else_branch
-                    .as_ref()
-                    .is_some_and(|e| expr_references_ghost_field(e, ghost_fields, self_record))
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_references_ghost_field(scrutinee, ghost_fields, self_record)
-                || arms.iter().any(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .is_some_and(|g| expr_references_ghost_field(g, ghost_fields, self_record))
-                        || expr_references_ghost_field(&arm.body, ghost_fields, self_record)
-                })
-        }
-        ExprKind::MatchPred { scrutinee, .. } => {
-            expr_references_ghost_field(scrutinee, ghost_fields, self_record)
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            walk_block(b, ghost_fields, self_record)
-        }
-        ExprKind::Quantifier {
-            triggers,
-            lo,
-            hi,
-            body,
-            ..
-        } => {
-            triggers
-                .iter()
-                .any(|t| expr_references_ghost_field(t, ghost_fields, self_record))
-                || expr_references_ghost_field(lo, ghost_fields, self_record)
-                || expr_references_ghost_field(hi, ghost_fields, self_record)
-                || expr_references_ghost_field(body, ghost_fields, self_record)
-        }
-        _ => false,
-    }
+    finder.visit_expr(expr);
+    finder.found
 }
 
 /// Authoritative HIR record for a target-typed enum variant shorthand (`.Variant`,
@@ -469,6 +352,138 @@ pub struct ResolvedDotVariant {
     pub span: Span,
     pub enum_name: String,
     pub variant_name: String,
+}
+
+/// Lazy `canonical_key -> type_pool index` deduplication map; excluded from serialization
+/// and structural equality so deserialized and freshly built `VerifiedHir` values compare equal.
+#[derive(Debug, Clone, Default)]
+struct TypePoolIndex(BTreeMap<String, u32>);
+
+impl PartialEq for TypePoolIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+fn push_canonical_type_key(ty: &TypeExpr, out: &mut String) {
+    match ty {
+        TypeExpr::Named { name, version, args, .. } => {
+            out.push_str("N:");
+            out.push_str(name);
+            if let Some(v) = version {
+                out.push('@');
+                out.push_str(v);
+            }
+            if !args.is_empty() {
+                out.push('[');
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    push_canonical_type_key(a, out);
+                }
+                out.push(']');
+            }
+        }
+        TypeExpr::Dyn { interface, args, .. } => {
+            out.push_str("D:");
+            out.push_str(interface);
+            if !args.is_empty() {
+                out.push('[');
+                for (i, a) in args.iter().enumerate() {
+                    if i > 0 {
+                        out.push(',');
+                    }
+                    push_canonical_type_key(a, out);
+                }
+                out.push(']');
+            }
+        }
+        TypeExpr::Tuple(elems, _) => {
+            out.push_str("T(");
+            for (i, e) in elems.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_canonical_type_key(e, out);
+            }
+            out.push(')');
+        }
+        TypeExpr::Fn { params, ret, effects, contract, .. } => {
+            out.push_str("F(");
+            for (i, p) in params.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                push_canonical_type_key(p, out);
+            }
+            out.push_str(")->");
+            if let Some(r) = ret {
+                push_canonical_type_key(r, out);
+            }
+            if !effects.is_empty() {
+                out.push('/');
+                out.push_str(&effects.join(","));
+            }
+            if let Some(c) = contract {
+                out.push('#');
+                out.push_str(&format!("{:?}", c));
+            }
+        }
+        TypeExpr::Array { elem, len, .. } => {
+            out.push_str("A[");
+            push_canonical_type_key(elem, out);
+            out.push(';');
+            out.push_str(&len.to_string());
+            out.push(']');
+        }
+    }
+}
+
+fn canonical_type_pool_key(ty: &TypeExpr) -> String {
+    let mut s = String::with_capacity(24);
+    push_canonical_type_key(ty, &mut s);
+    s
+}
+
+fn is_unresolved_hir_type(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            if name == "Any" && args.is_empty() {
+                return true;
+            }
+            if name == "Option" && args.len() == 1 && is_unresolved_hir_type(&args[0]) {
+                return true;
+            }
+            if name == "Result"
+                && args.len() == 2
+                && is_unresolved_hir_type(&args[0])
+                && is_unresolved_hir_type(&args[1])
+            {
+                return true;
+            }
+            if name == "List" && args.len() == 1 && is_unresolved_hir_type(&args[0]) {
+                return true;
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn type_contains_any(ty: &TypeExpr) -> bool {
+    match ty {
+        TypeExpr::Named { name, args, .. } => {
+            (name == "Any" && args.is_empty()) || args.iter().any(type_contains_any)
+        }
+        TypeExpr::Dyn { args, .. } => args.iter().any(type_contains_any),
+        TypeExpr::Tuple(es, _) => es.iter().any(type_contains_any),
+        TypeExpr::Fn { params, ret, .. } => {
+            params.iter().any(type_contains_any)
+                || ret.as_deref().is_some_and(type_contains_any)
+        }
+        TypeExpr::Array { elem, .. } => type_contains_any(elem),
+    }
 }
 
 /// Typed HIR resolution side-table populated by `taut-verify` and consumed identically by
@@ -531,12 +546,71 @@ pub struct VerifiedHir {
     /// `x.type.{...}` constant value (`D-76`, 0 runtime bytes, 0 RTTI).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub comptime_type_props: BTreeMap<NodeId, ComptimeTypePropVal>,
+    /// Compact interned pool of span-stripped `TypeExpr`s referenced by `expr_type_ids`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_pool: Vec<TypeExpr>,
+    /// Authoritative checker-resolved expression type (`Expr.id -> index into type_pool`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub expr_type_ids: BTreeMap<NodeId, u32>,
+    #[serde(skip)]
+    type_pool_index: TypePoolIndex,
     /// Verified ghost field & spec-fn erasure plan (`Some` iff ghost non-interference passed).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ghost_plan: Option<GhostErasurePlan>,
 }
 
 impl VerifiedHir {
+    fn ensure_type_pool_index(&mut self) {
+        if self.type_pool_index.0.len() < self.type_pool.len() {
+            for (i, ty) in self.type_pool.iter().enumerate() {
+                self.type_pool_index
+                    .0
+                    .entry(canonical_type_pool_key(ty))
+                    .or_insert(i as u32);
+            }
+        }
+    }
+
+    fn intern_type_stripped(&mut self, ty: &TypeExpr) -> u32 {
+        self.ensure_type_pool_index();
+        let key = canonical_type_pool_key(ty);
+        if let Some(&idx) = self.type_pool_index.0.get(&key) {
+            return idx;
+        }
+        let stripped = strip_type_expr_spans(ty);
+        let idx = self.type_pool.len() as u32;
+        self.type_pool.push(stripped);
+        self.type_pool_index.0.insert(key, idx);
+        idx
+    }
+
+    /// Records the authoritative resolved `TypeExpr` for `id` in compact interned storage.
+    /// Skips `NodeId::DUMMY` and unresolved `"Any"`/`"Option[Any]"`/`"Result[Any, Any]"`/`"List[Any]"`.
+    /// Never overwrites an already-concrete type with a less-specific type containing `"Any"`.
+    pub fn record_expr_type(&mut self, id: NodeId, ty: &TypeExpr) {
+        if !id.is_valid() || is_unresolved_hir_type(ty) {
+            return;
+        }
+        if let Some(existing) = self.expr_type(id)
+            && !type_contains_any(existing)
+            && type_contains_any(ty)
+        {
+            return;
+        }
+        let idx = self.intern_type_stripped(ty);
+        self.expr_type_ids.insert(id, idx);
+    }
+
+    /// Looks up the authoritative resolved `TypeExpr` recorded for `id` (`None` on `NodeId::DUMMY`).
+    #[inline]
+    pub fn expr_type(&self, id: NodeId) -> Option<&TypeExpr> {
+        if !id.is_valid() {
+            return None;
+        }
+        let idx = *self.expr_type_ids.get(&id)? as usize;
+        self.type_pool.get(idx)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.index_ops.is_empty()
             && self.index_assigns.is_empty()
@@ -553,6 +627,7 @@ impl VerifiedHir {
             && self.opt_chain_wraps.is_empty()
             && self.trait_impl_method_targets.is_empty()
             && self.comptime_type_props.is_empty()
+            && self.expr_type_ids.is_empty()
             && self.ghost_plan.as_ref().is_none_or(GhostErasurePlan::is_empty)
     }
 
@@ -572,9 +647,77 @@ impl VerifiedHir {
         self.opt_chain_wraps.extend(other.opt_chain_wraps);
         self.trait_impl_method_targets.extend(other.trait_impl_method_targets);
         self.comptime_type_props.extend(other.comptime_type_props);
+        if !other.expr_type_ids.is_empty() {
+            let mut remap: Vec<Option<u32>> = vec![None; other.type_pool.len()];
+            for (nid, old_idx) in other.expr_type_ids {
+                if !nid.is_valid() {
+                    continue;
+                }
+                let Some(other_ty) = other.type_pool.get(old_idx as usize) else {
+                    continue;
+                };
+                if let Some(existing) = self.expr_type(nid)
+                    && !type_contains_any(existing)
+                    && type_contains_any(other_ty)
+                {
+                    continue;
+                }
+                let new_idx = match remap[old_idx as usize] {
+                    Some(idx) => idx,
+                    None => {
+                        let idx = self.intern_type_stripped(other_ty);
+                        remap[old_idx as usize] = Some(idx);
+                        idx
+                    }
+                };
+                self.expr_type_ids.insert(nid, new_idx);
+            }
+        }
         if other.ghost_plan.is_some() {
             self.ghost_plan = other.ghost_plan;
         }
+    }
+
+    /// Compacts `type_pool` to only types referenced by `expr_type_ids`, sorts it deterministically
+    /// by canonical type key, and remaps `expr_type_ids` + `type_pool_index` so serial and parallel
+    /// verification runs always produce bit-for-bit identical `VerifiedHir` tables.
+    pub fn canonicalize_type_pool(&mut self) {
+        if self.expr_type_ids.is_empty() {
+            self.type_pool.clear();
+            self.type_pool_index.0.clear();
+            return;
+        }
+        let mut used_keys: BTreeMap<String, TypeExpr> = BTreeMap::new();
+        for &idx in self.expr_type_ids.values() {
+            if let Some(ty) = self.type_pool.get(idx as usize) {
+                let key = canonical_type_pool_key(ty);
+                used_keys.entry(key).or_insert_with(|| strip_type_expr_spans(ty));
+            }
+        }
+        let mut new_pool = Vec::with_capacity(used_keys.len());
+        let mut new_index = BTreeMap::new();
+        for (i, (key, ty)) in used_keys.into_iter().enumerate() {
+            new_pool.push(ty);
+            new_index.insert(key, i as u32);
+        }
+        let old_to_new: Vec<Option<u32>> = self
+            .type_pool
+            .iter()
+            .map(|ty| new_index.get(&canonical_type_pool_key(ty)).copied())
+            .collect();
+        self.expr_type_ids.retain(|nid, idx| {
+            if !nid.is_valid() {
+                return false;
+            }
+            if let Some(Some(new_idx)) = old_to_new.get(*idx as usize) {
+                *idx = *new_idx;
+                true
+            } else {
+                false
+            }
+        });
+        self.type_pool = new_pool;
+        self.type_pool_index.0 = new_index;
     }
 
     pub fn remap_ids(&self, map: &BTreeMap<NodeId, NodeId>) -> VerifiedHir {
@@ -696,6 +839,15 @@ impl VerifiedHir {
                 if nk.is_valid() {
                     out.comptime_type_props.insert(nk, v.clone());
                 }
+            }
+        }
+        for (k, &ty_idx) in &self.expr_type_ids {
+            if let Some(&nk) = map.get(k)
+                && nk.is_valid()
+                && let Some(ty) = self.type_pool.get(ty_idx as usize)
+            {
+                let new_idx = out.intern_type_stripped(ty);
+                out.expr_type_ids.insert(nk, new_idx);
             }
         }
         out
@@ -953,6 +1105,17 @@ impl VerifiedHir {
             }
             out.comptime_type_props.insert(nk, v.clone());
         }
+        if !self.expr_type_ids.is_empty() {
+            out.type_pool = self.type_pool.clone();
+            for (k, &ty_idx) in &self.expr_type_ids {
+                let idx = k.0.checked_sub(1)? as usize;
+                let nk = *live_ids.get(idx)?;
+                if !nk.is_valid() || (ty_idx as usize) >= out.type_pool.len() {
+                    return None;
+                }
+                out.expr_type_ids.insert(nk, ty_idx);
+            }
+        }
         Some(out)
     }
 
@@ -1080,4 +1243,114 @@ pub fn mangle_mono_fn_name(
         })
         .collect();
     format!("{}__mono__{}", tmpl_name, suffix_parts.join("__"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_named(name: &str, args: Vec<TypeExpr>, line: usize) -> TypeExpr {
+        TypeExpr::Named {
+            name: name.into(),
+            version: None,
+            args,
+            span: Span::new(line, line + 3, line, 1),
+        }
+    }
+
+    #[test]
+    fn expr_type_interning_dedups_strips_spans_and_filters_unresolved() {
+        let mut h = VerifiedHir::default();
+        assert!(h.is_empty());
+
+        // DUMMY & unresolved types must be skipped.
+        h.record_expr_type(NodeId::DUMMY, &mk_named("Int", vec![], 1));
+        h.record_expr_type(NodeId(1), &mk_named("Any", vec![], 1));
+        h.record_expr_type(NodeId(2), &mk_named("Option", vec![mk_named("Any", vec![], 1)], 1));
+        h.record_expr_type(
+            NodeId(3),
+            &mk_named("Result", vec![mk_named("Any", vec![], 1), mk_named("Any", vec![], 2)], 1),
+        );
+        assert!(h.is_empty());
+
+        // Same type with different spans deduplicates into 1 pool entry with Span::default().
+        h.record_expr_type(NodeId(10), &mk_named("UInt8", vec![], 5));
+        h.record_expr_type(NodeId(11), &mk_named("UInt8", vec![], 99));
+        h.record_expr_type(NodeId(12), &mk_named("Option", vec![mk_named("UInt8", vec![], 7)], 7));
+        assert_eq!(h.type_pool.len(), 2);
+        assert_eq!(h.expr_type(NodeId(10)), Some(&mk_named("UInt8", vec![], 0).with_default_span()));
+        assert_eq!(h.expr_type(NodeId(10)), h.expr_type(NodeId(11)));
+        assert_eq!(h.expr_type(NodeId(12)).unwrap().display_name(), "Option[UInt8]");
+        assert_eq!(h.expr_type(NodeId(12)).unwrap().span(), Span::default());
+
+        // Never downgrade concrete Result[Int, Text] to Result[Int, Any].
+        h.record_expr_type(
+            NodeId(13),
+            &mk_named("Result", vec![mk_named("Int", vec![], 1), mk_named("Text", vec![], 1)], 1),
+        );
+        h.record_expr_type(
+            NodeId(13),
+            &mk_named("Result", vec![mk_named("Int", vec![], 2), mk_named("Any", vec![], 2)], 2),
+        );
+        assert_eq!(h.expr_type(NodeId(13)).unwrap().display_name(), "Result[Int, Text]");
+    }
+
+    trait WithDefaultSpan {
+        fn with_default_span(&self) -> TypeExpr;
+    }
+    impl WithDefaultSpan for TypeExpr {
+        fn with_default_span(&self) -> TypeExpr {
+            strip_type_expr_spans(self)
+        }
+    }
+
+    #[test]
+    fn expr_types_extend_remap_reanchor_and_serde_roundtrip() {
+        let mut a = VerifiedHir::default();
+        a.record_expr_type(NodeId(1), &mk_named("Int", vec![], 1));
+        a.record_expr_type(NodeId(2), &mk_named("Bool", vec![], 2));
+        a.record_expr_type(
+            NodeId(5),
+            &mk_named("Result", vec![mk_named("Int", vec![], 3), mk_named("Text", vec![], 4)], 5),
+        );
+
+        let mut b = VerifiedHir::default();
+        b.record_expr_type(NodeId(3), &mk_named("Bool", vec![], 10));
+        b.record_expr_type(NodeId(4), &mk_named("Text", vec![], 11));
+        // Less-specific `Result[Int, Any]` MUST NOT overwrite concrete `Result[Int, Text]` in `extend_from`.
+        b.record_expr_type(
+            NodeId(5),
+            &mk_named("Result", vec![mk_named("Int", vec![], 12), mk_named("Any", vec![], 13)], 14),
+        );
+
+        // Simulate serde deserialization dropping `#[serde(skip)] type_pool_index`:
+        // `extend_from` must rebuild lazily & re-intern cleanly!
+        let mut a_rt = a.clone();
+        a_rt.type_pool_index = TypePoolIndex::default();
+        assert_eq!(a_rt, a);
+        a_rt.extend_from(b);
+        assert_eq!(a_rt.type_pool.len(), 4); // Int, Bool (deduped!), Result[Int, Text], Text (no Result[Int, Any]!)
+        assert_eq!(a_rt.expr_type(NodeId(1)).unwrap().display_name(), "Int");
+        assert_eq!(a_rt.expr_type(NodeId(2)).unwrap().display_name(), "Bool");
+        assert_eq!(a_rt.expr_type(NodeId(3)).unwrap().display_name(), "Bool");
+        assert_eq!(a_rt.expr_type(NodeId(4)).unwrap().display_name(), "Text");
+        assert_eq!(
+            a_rt.expr_type(NodeId(5)).unwrap().display_name(),
+            "Result[Int, Text]"
+        );
+
+        // `remap_ids` compacts pool to only referenced types.
+        let mut map = BTreeMap::new();
+        map.insert(NodeId(3), NodeId(1));
+        map.insert(NodeId(4), NodeId(2));
+        let remapped = a_rt.remap_ids(&map);
+        assert_eq!(remapped.type_pool.len(), 2);
+        assert_eq!(remapped.expr_type(NodeId(1)).unwrap().display_name(), "Bool");
+        assert_eq!(remapped.expr_type(NodeId(2)).unwrap().display_name(), "Text");
+
+        // `reanchor_from_ordinals` restores live NodeIds.
+        let reanchored = remapped.reanchor_from_ordinals(&[NodeId(50), NodeId(60)]).unwrap();
+        assert_eq!(reanchored.expr_type(NodeId(50)).unwrap().display_name(), "Bool");
+        assert_eq!(reanchored.expr_type(NodeId(60)).unwrap().display_name(), "Text");
+    }
 }

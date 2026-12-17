@@ -104,32 +104,9 @@ pub(super) fn rewrite_type_bindings(
 }
 
 pub(super) fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>) {
-    match pat {
-        Pattern::Ident(s, _) => {
-            out.insert(s.clone());
-        }
-        Pattern::Variant { binding: Some(b), .. } if b != "_" => {
-            out.insert(b.clone());
-        }
-        Pattern::VariantMulti { patterns, .. } | Pattern::Tuple(patterns, _) => {
-            for p in patterns {
-                collect_pattern_bindings(p, out);
-            }
-        }
-        Pattern::Record { fields, .. } => {
-            for (_, p) in fields {
-                collect_pattern_bindings(p, out);
-            }
-        }
-        Pattern::Bind { name, pat, .. } => {
-            if name != "_" {
-                out.insert(name.clone());
-            }
-            collect_pattern_bindings(pat, out);
-        }
-        Pattern::Range { .. } | Pattern::ConstRange { .. } => {}
-        _ => {}
-    }
+    let mut vars = Vec::new();
+    taut_syntax::collect_pattern_bound_vars(pat, &mut vars);
+    out.extend(vars);
 }
 
 pub(super) fn rewrite_pattern_bindings(

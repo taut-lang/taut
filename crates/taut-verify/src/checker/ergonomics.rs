@@ -401,6 +401,21 @@ impl CheckerCtx {
             return;
         }
         match &expr.kind {
+            ExprKind::Ident(s) if s == "None" => {
+                if matches!(&exp_base, TypeExpr::Named { name, .. } if name == "Option") {
+                    self.record_hir_expr_type(expr, exp);
+                }
+            }
+            ExprKind::Int(_) => {
+                if self.scalar_kind_of_ty(exp).is_some_and(|k| k.is_int()) {
+                    self.record_hir_expr_type(expr, exp);
+                }
+            }
+            ExprKind::Float(_) => {
+                if self.scalar_kind_of_ty(exp).is_some_and(|k| k.is_float()) {
+                    self.record_hir_expr_type(expr, exp);
+                }
+            }
             ExprKind::Ident(s) if s.starts_with('.') => {
                 if expr.id.is_valid()
                     && (self.acc.hir.dot_variants.contains_key(&expr.id)
@@ -415,6 +430,7 @@ impl CheckerCtx {
                             self.check_symbol_visible(&ed.name, ed.span.file_id, expr.span);
                         }
                         if expr.id.is_valid() {
+                            self.record_hir_expr_type(expr, exp);
                             self.acc.hir.dot_variants.insert(
                                 expr.id,
                                 ResolvedDotVariant {
@@ -509,6 +525,7 @@ impl CheckerCtx {
                             self.check_symbol_visible(&ed.name, ed.span.file_id, expr.span);
                         }
                         if expr.id.is_valid() {
+                            self.record_hir_expr_type(expr, exp);
                             self.acc.hir.dot_variants.insert(
                                 expr.id,
                                 ResolvedDotVariant {
@@ -665,6 +682,7 @@ impl CheckerCtx {
                 match self.lookup_enum_variant_for_expected(vname, exp) {
                     Ok((enum_name, eargs, _, Some((ed, vd)))) => {
                         if expr.id.is_valid() {
+                            self.record_hir_expr_type(expr, exp);
                             self.acc.hir.dot_variants.insert(
                                 expr.id,
                                 ResolvedDotVariant {
@@ -735,6 +753,7 @@ impl CheckerCtx {
                             && name == "Option"
                             && let Some(inner_exp) = ea.first()
                         {
+                            self.record_hir_expr_type(expr, exp);
                             self.apply_expected_type_to_dot_variants(
                                 &args[0].value,
                                 Some(inner_exp),
@@ -750,6 +769,7 @@ impl CheckerCtx {
                         if let TypeExpr::Named { name, args: ea, .. } = &exp_base
                             && name == "Result"
                         {
+                            self.record_hir_expr_type(expr, exp);
                             let inner_exp = if fname == "Ok" { ea.first() } else { ea.get(1) };
                             self.apply_expected_type_to_dot_variants(
                                 &args[0].value,
@@ -837,6 +857,7 @@ impl CheckerCtx {
                     _ => None,
                 };
                 if let Some(ety) = elem_exp {
+                    self.record_hir_expr_type(expr, exp);
                     for e in elems {
                         self.apply_expected_type_to_dot_variants(
                             e,
@@ -851,6 +872,7 @@ impl CheckerCtx {
             }
             ExprKind::ArrayRepeat { value, .. } => {
                 if let TypeExpr::Array { elem, .. } = &exp_base {
+                    self.record_hir_expr_type(expr, exp);
                     self.apply_expected_type_to_dot_variants(
                         value,
                         Some(elem),
