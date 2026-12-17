@@ -290,7 +290,10 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
                     if let Item::Const(c) = item
                         && !c.is_mutable_static()
                     {
-                        ctx.consts.insert(c.name.clone(), c.value.clone());
+                        let is_self_reexport = matches!(&c.value.kind, ExprKind::Ident(rhs) if rhs == &c.name);
+                        if !(is_self_reexport && ctx.consts.contains_key(&c.name)) {
+                            ctx.consts.insert(c.name.clone(), c.value.clone());
+                        }
                     }
                 }
             }
@@ -298,6 +301,7 @@ pub fn expand_comptime_and_macros(program: &mut Program) -> Result<(), String> {
             if !ctx.consts.is_empty() || program_has_const_range(program) {
                 for (cname, cexpr) in &ctx.consts {
                     let mut eval = Evaluator::new(&ctx);
+                    eval.evaluating_consts.insert(cname.clone());
                     if let Ok(val) = eval.eval_expr(cexpr) {
                         match val {
                             CtVal::Int(n) => {

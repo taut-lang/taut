@@ -41,6 +41,9 @@ pub(super) struct Evaluator<'a> {
     /// Set to `true` whenever a whole-program reflection / diagnostic / artifact builtin runs,
     /// signaling Stage-1 package-local expansion to defer the block to full Stage-2 expansion.
     pub(super) used_whole_program_reflection: bool,
+    /// Active top-level constant names currently being evaluated (cycle guard preventing
+    /// self-recursive / mutually-recursive constant re-exports from overflowing the stack).
+    pub(super) evaluating_consts: BTreeSet<String>,
 }
 
 impl<'a> Evaluator<'a> {
@@ -54,6 +57,7 @@ impl<'a> Evaluator<'a> {
             artifacts: BTreeMap::new(),
             bufs: Vec::new(),
             used_whole_program_reflection: false,
+            evaluating_consts: BTreeSet::new(),
         }
     }
 
@@ -574,7 +578,15 @@ impl<'a> Evaluator<'a> {
                     return Ok(v.clone());
                 }
                 if let Some(c) = self.ctx.consts.get(name) {
-                    return self.eval_expr_env(c, env);
+                    if !self.evaluating_consts.insert(name.clone()) {
+                        return Err(Flow::Err(format!(
+                            "cyclic constant definition `{}` in comptime at {}",
+                            name, expr.span
+                        )));
+                    }
+                    let res = self.eval_expr_env(c, env);
+                    self.evaluating_consts.remove(name);
+                    return res;
                 }
                 if name == "None" {
                     return Ok(CtVal::Enum {

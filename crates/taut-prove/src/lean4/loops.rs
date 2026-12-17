@@ -26,32 +26,39 @@ struct ElemRefinement {
 }
 
 #[derive(Debug, Clone)]
-struct SymPath {
-    conds: Vec<Expr>,
-    env: BTreeMap<String, Expr>,
-    reads: Vec<(String, Expr)>,
-    early_ret: Option<Expr>,
+pub(super) struct SymPath {
+    pub(super) conds: Vec<Expr>,
+    pub(super) env: BTreeMap<String, Expr>,
+    pub(super) reads: Vec<(String, Expr)>,
+    pub(super) early_ret: Option<Expr>,
 }
 
 /// Attempts to emit Hoare-logic loop-invariant Lean 4 theorems (init, preservation/decreases,
 /// and exit postconditions) for a function containing a single top-level `while` loop with
-/// `invariant` clauses. Returns `true` if loop VCs (including postconditions) were emitted.
+/// explicit, caller-supplied, or soundly inferred invariants. Returns `true` if loop VCs
+/// (including postconditions) were emitted.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn try_emit_loop_invariant_theorems(
     f: &FnDecl,
     fn_key: &str,
     fname: &str,
+    is_pure: bool,
     all_binders: &[String],
     refined_aliases: &RefinedAliasMap,
     domain_resolver: &TypeDomainResolver,
+    scalar_int_consts: &BTreeMap<String, i64>,
+    const_deps: &BTreeMap<String, BTreeSet<String>>,
+    pure_callees: &BTreeMap<String, super::synth::PureCalleeInfo<'_>>,
+    extra_loop_invariants: &BTreeMap<NodeId, Vec<Expr>>,
     render_ctx: &LeanRenderCtx<'_>,
     lean: &mut String,
     obligations: &mut Vec<Lean4ObligationEntry>,
 ) -> bool {
-    // Locate top-level `while` statement with invariants.
+    // Locate top-level `while` statement (explicitly annotated OR single unannotated loop in a
+    // pure function with `ensures` whose invariants can be supplied or soundly inferred).
     let mut while_indices: Vec<usize> = Vec::new();
     for (idx, st) in f.body.stmts.iter().enumerate() {
-        if matches!(st, Stmt::While { invariants, .. } if !invariants.is_empty()) {
+        if matches!(st, Stmt::While { .. }) {
             while_indices.push(idx);
         }
     }
@@ -61,19 +68,34 @@ pub(super) fn try_emit_loop_invariant_theorems(
     let w_idx = while_indices[0];
     let Stmt::While {
         cond,
-        invariants,
-        decreases,
+        invariants: explicit_invariants,
+        decreases: explicit_decreases,
         body,
         ..
     } = &f.body.stmts[w_idx]
     else {
         return false;
     };
+    let supplied_invs: Option<&[Expr]> = if cond.id != NodeId::DUMMY {
+        extra_loop_invariants
+            .get(&cond.id)
+            .filter(|v| !v.is_empty())
+            .map(Vec::as_slice)
+    } else {
+        None
+    };
+    let needs_infer = explicit_invariants.is_empty() && supplied_invs.is_none();
+    if needs_infer && (!is_pure || f.ensures.is_empty()) {
+        return false;
+    }
 
     // Bail out cleanly on unsupported invariant or body features (quantifiers, nested loops, floats).
-    if invariants.iter().any(expr_has_unsupported_loop_feature)
+    if explicit_invariants
+        .iter()
+        .any(expr_has_unsupported_loop_feature)
+        || supplied_invs.is_some_and(|v| v.iter().any(expr_has_unsupported_loop_feature))
         || expr_has_unsupported_loop_feature(cond)
-        || decreases
+        || explicit_decreases
             .as_deref()
             .is_some_and(expr_has_unsupported_loop_feature)
         || f.ensures.iter().any(expr_has_unsupported_loop_feature)
@@ -134,6 +156,54 @@ pub(super) fn try_emit_loop_invariant_theorems(
     let mut mutated_arrays: BTreeSet<String> = BTreeSet::new();
     collect_loop_mutations(body, &mut mutated_vars, &mut mutated_arrays);
 
+    // Explore all symbolic execution paths through the loop body before resolving invariants so
+    // unannotated pure loops (`30_loop`) can infer exact affine/counting invariants from `paths`.
+    let mut init_sym_env: BTreeMap<String, Expr> = BTreeMap::new();
+    for (name, _, _, _) in &pre_bindings {
+        init_sym_env.insert(
+            name.clone(),
+            Expr::new(ExprKind::Ident(name.clone()), Span::new(0, 0, 0, 0)),
+        );
+    }
+    let start_path = SymPath {
+        conds: Vec::new(),
+        env: init_sym_env,
+        reads: Vec::new(),
+        early_ret: None,
+    };
+    let Some(paths) = explore_block_paths(body, vec![start_path]) else {
+        return false;
+    };
+    if paths.is_empty() || paths.len() > MAX_SYM_PATHS {
+        return false;
+    }
+
+    let (invariants_owned, decreases_owned): (Vec<Expr>, Option<Expr>) =
+        if !explicit_invariants.is_empty() {
+            (
+                explicit_invariants.to_vec(),
+                explicit_decreases.as_deref().cloned(),
+            )
+        } else if let Some(sup) = supplied_invs {
+            (sup.to_vec(), explicit_decreases.as_deref().cloned())
+        } else {
+            let Some((inferred_invs, inferred_dec)) = super::loop_infer::infer_simple_loop_invariants(
+                f,
+                cond,
+                &pre_bindings,
+                &mutated_vars,
+                &paths,
+                domain_resolver,
+                scalar_int_consts,
+            ) else {
+                return false;
+            };
+            let dec = explicit_decreases.as_deref().cloned().or(inferred_dec);
+            (inferred_invs, dec)
+        };
+    let invariants: &[Expr] = &invariants_owned;
+    let decreases: Option<&Expr> = decreases_owned.as_ref();
+
     // If an array has element writes (e.g. `xs[lo] = v`), ensure invariants/ensures do not read
     // its elements (only `len(xs)` is preserved across in-place swaps like Dutch National Flag).
     for arr in &mutated_arrays {
@@ -144,8 +214,8 @@ pub(super) fn try_emit_loop_invariant_theorems(
         }
     }
 
-    // Build base function hypotheses (param refinements, refined aliases, `requires`, and
-    // element-wise refinements for `List[RefinedAlias]` parameters).
+    // Build base function hypotheses (param refinements, refined aliases, callback contracts,
+    // `requires`, and element-wise refinements for `List[RefinedAlias]` parameters).
     let mut base_hyps: Vec<String> = Vec::new();
     let mut elem_refs: Vec<ElemRefinement> = Vec::new();
     let mut list_params: Vec<String> = Vec::new();
@@ -196,32 +266,55 @@ pub(super) fn try_emit_loop_invariant_theorems(
                 render_param_inline_ref_prop(&pdom, pred, &p.name, &pname, render_ctx);
             base_hyps.push(format!("(h_ref_{} : {})", pname_raw, ref_prop));
         }
+        if let Some(cb) = super::pure_norm::resolve_param_fn_callback(p, domain_resolver)
+            && let Some(cb_prop) = super::pure_norm::render_param_callback_contract_prop(
+                &cb,
+                refined_aliases,
+                domain_resolver,
+                render_ctx,
+            )
+        {
+            base_hyps.push(format!("(h_cb_{} : {})", pname_raw, cb_prop));
+        }
     }
+    let mut req_helpers: Vec<String> = Vec::new();
     for (ridx, req) in f.requires.iter().enumerate() {
         base_hyps.push(format!(
             "(h_req_{} : {})",
             ridx,
             render_lean_expr_with_ctx(req, true, render_ctx)
         ));
+        if !pure_callees.is_empty() {
+            let _ = super::synth_transitive::inline_pure_callees_expr(
+                req,
+                pure_callees,
+                render_ctx.distinct_types,
+                0,
+                &mut req_helpers,
+            );
+        }
     }
-
-    // Explore all symbolic execution paths through the loop body.
-    let mut init_sym_env: BTreeMap<String, Expr> = BTreeMap::new();
-    for (name, _, _, _) in &pre_bindings {
-        init_sym_env.insert(name.clone(), Expr::new(ExprKind::Ident(name.clone()), Span::new(0, 0, 0, 0)));
+    let mut used_const_set: BTreeSet<String> = super::pure_norm::collect_used_const_lean_names(
+        f,
+        None,
+        domain_resolver,
+        scalar_int_consts,
+        const_deps,
+    )
+    .into_iter()
+    .collect();
+    for ens in &f.ensures {
+        for c in super::pure_norm::collect_used_const_lean_names(
+            f,
+            Some(ens),
+            domain_resolver,
+            scalar_int_consts,
+            const_deps,
+        ) {
+            used_const_set.insert(c);
+        }
     }
-    let start_path = SymPath {
-        conds: Vec::new(),
-        env: init_sym_env,
-        reads: Vec::new(),
-        early_ret: None,
-    };
-    let Some(paths) = explore_block_paths(body, vec![start_path]) else {
-        return false;
-    };
-    if paths.is_empty() || paths.len() > MAX_SYM_PATHS {
-        return false;
-    }
+    let used_consts: Vec<String> = used_const_set.into_iter().collect();
 
     // Identify bilinear invariant products `a * b` (both non-constant) for monotonicity hints.
     let bilinear_prods = collect_bilinear_products(invariants);
@@ -270,6 +363,8 @@ pub(super) fn try_emit_loop_invariant_theorems(
         &[],
         &[],
         &BTreeMap::new(),
+        &used_consts,
+        &req_helpers,
         render_ctx,
     );
     let init_sha = sha256_hex(&init_stmt);
@@ -406,6 +501,8 @@ pub(super) fn try_emit_loop_invariant_theorems(
             &pc_names,
             &bilinear_prods,
             &path.env,
+            &used_consts,
+            &req_helpers,
             render_ctx,
             "  ",
         );
@@ -493,6 +590,8 @@ pub(super) fn try_emit_loop_invariant_theorems(
                 &[],
                 &bilinear_prods,
                 &BTreeMap::new(),
+                &used_consts,
+                &req_helpers,
                 render_ctx,
                 "  ",
             ));
@@ -528,6 +627,8 @@ fn build_vc_proof(
     pc_hyps: &[(String, Expr)],
     bilinear_prods: &[(String, String)],
     env: &BTreeMap<String, Expr>,
+    used_consts: &[String],
+    req_helpers: &[String],
     render_ctx: &LeanRenderCtx<'_>,
 ) -> String {
     let body = build_vc_proof_body(
@@ -539,6 +640,8 @@ fn build_vc_proof(
         pc_hyps,
         bilinear_prods,
         env,
+        used_consts,
+        req_helpers,
         render_ctx,
         "  ",
     );
@@ -555,10 +658,31 @@ fn build_vc_proof_body(
     pc_hyps: &[(String, Expr)],
     bilinear_prods: &[(String, String)],
     env: &BTreeMap<String, Expr>,
+    used_consts: &[String],
+    req_helpers: &[String],
     render_ctx: &LeanRenderCtx<'_>,
     indent: &str,
 ) -> String {
     let mut lines: Vec<String> = Vec::new();
+    if !req_helpers.is_empty() {
+        lines.push(format!(
+            "{}try dsimp only [{}] at *",
+            indent,
+            req_helpers.join(", ")
+        ));
+        lines.push(format!(
+            "{}try simp only [{}] at *",
+            indent,
+            super::pure_norm::LEAN_BOOL_PROP_SIMP
+        ));
+    }
+    if !used_consts.is_empty() {
+        lines.push(format!(
+            "{}try dsimp only [{}] at *",
+            indent,
+            used_consts.join(", ")
+        ));
+    }
 
     // 0. Witness non-negativity of `Int.ofNat (xs).length` for every `List` parameter so `omega`
     //    never explores negative list-length counterexamples.

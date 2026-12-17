@@ -81,7 +81,19 @@ fn emit_bitfield_lean4(
 }
 
 pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4ExportOutput {
+    export_program_to_lean4_with_context(program, module_name, &Lean4ExportContext::default())
+}
+
+pub fn export_program_to_lean4_with_context(
+    program: &Program,
+    module_name: &str,
+    ctx: &Lean4ExportContext,
+) -> Lean4ExportOutput {
     let mod_ident = sanitize_lean_ident(module_name);
+    let inferred_pure_fns: BTreeSet<String> = ctx
+        .inferred_pure_fns
+        .clone()
+        .unwrap_or_else(|| crate::purity::infer_private_pure_fns(program));
     let is_imported_std_fid = |fid: u32| -> bool {
         program.source_files.get(fid as usize).is_some_and(|sf| {
             let norm = sf.replace('\\', "/");
@@ -210,11 +222,20 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
 
     // Pre-collect exportable functions & pure `impl` methods so transitive type dependencies
     // (including imported `std/` records/enums/aliases like `Handle`) are emitted before use.
-    let (fn_entries, overloaded_names) = pkg_export::collect_package_export_fns(
+    let (mut fn_entries, overloaded_names) = pkg_export::collect_package_export_fns(
         program,
         &exported_layer3_names,
         &is_imported_std_fid,
     );
+    for entry in &mut fn_entries {
+        let f = &mut entry.decl;
+        if (f.is_pure || inferred_pure_fns.contains(&f.name))
+            && f.params.iter().all(|p| !p.is_inout)
+            && let Some(norm_body) = pure_norm::normalize_pure_early_returns(&f.body)
+        {
+            f.body = norm_body;
+        }
+    }
     let needed_types =
         pkg_export::collect_referenced_type_closure(program, &fn_entries, &is_imported_std_fid);
     let should_emit_type = |name: &str, fid: u32| -> bool {
@@ -225,7 +246,6 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             && !pkg_export::is_lean4_prelude_builtin_type(name)
     };
 
-    // 1. Export scalar constants & refined type aliases (including transitively referenced `std/` types)
     // 1. Export scalar constants (including referenced `std/` scalar consts) & scalar refined aliases.
     //    Nominal `TypeAlias`es referencing user/imported records or enums are emitted after Section 3
     //    so Lean 4 always sees referenced `structure`/`inductive` definitions first.
@@ -237,18 +257,8 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
     let lifted_method_fns = build_lifted_method_fn_map(program, &fn_keys_preview);
     let record_field_types = build_record_field_type_map(program);
     let enum_variant_sets = build_enum_variant_sets(program);
-    let const_render_ctx = LeanRenderCtx {
-        overloaded: &empty_overloaded,
-        distinct_types: &distinct_types,
-        layout: Some(&layout),
-        local_types: &empty_locals,
-        record_field_types: &record_field_types,
-        repr_tag_fns: &repr_tag_fns,
-        repr_from_tag_fns: &repr_from_tag_fns,
-        lifted_method_fns: &lifted_method_fns,
-        enum_variant_sets: &enum_variant_sets,
-        ret_enum_hint: None,
-    };
+    let mut known_const_names: BTreeSet<String> = BTreeSet::new();
+    let mut const_deps: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for item in &program.items {
         if let Item::Const(c) = item {
             let short_c = c.name.rsplit('.').next().unwrap_or(c.name.as_str());
@@ -263,12 +273,30 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             let cname = sanitize_lean_ident(short_c);
             let cty = render_lean_type_erased(&c.ty, &refined_aliases);
             if matches!(cty.as_str(), "Int" | "Bool" | "String") {
-                if let Some(iv) = eval_scalar_const_i64(&c.value, &distinct_types, Some(&layout)) {
+                if let Some(iv) =
+                    eval_scalar_const_i64(&c.value, &distinct_types, Some(&layout), &scalar_int_consts)
+                {
                     scalar_int_consts.insert(c.name.clone(), iv);
                     scalar_int_consts.insert(short_c.to_string(), iv);
                 }
+                let refs = pure_norm::collect_const_expr_refs(&c.value, &known_const_names);
+                const_deps.insert(short_c.to_string(), refs);
+                known_const_names.insert(short_c.to_string());
                 known_globals.insert(c.name.clone());
                 known_globals.insert(short_c.to_string());
+                let const_render_ctx = LeanRenderCtx {
+                    overloaded: &empty_overloaded,
+                    distinct_types: &distinct_types,
+                    layout: Some(&layout),
+                    local_types: &empty_locals,
+                    record_field_types: &record_field_types,
+                    repr_tag_fns: &repr_tag_fns,
+                    repr_from_tag_fns: &repr_from_tag_fns,
+                    lifted_method_fns: &lifted_method_fns,
+                    enum_variant_sets: &enum_variant_sets,
+                    ret_enum_hint: None,
+                    known_consts: &known_const_names,
+                };
                 lean.push_str(&format!(
                     "def {} : {} := {}\n",
                     cname,
@@ -311,6 +339,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 lifted_method_fns: &lifted_method_fns,
                 enum_variant_sets: &enum_variant_sets,
                 ret_enum_hint: None,
+                known_consts: &known_const_names,
             };
             let ta_dom = domain_resolver.resolve(&TypeExpr::Named {
                 name: ta.name.clone(),
@@ -513,6 +542,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 lifted_method_fns: &lifted_method_fns,
                 enum_variant_sets: &enum_variant_sets,
                 ret_enum_hint: None,
+                known_consts: &known_const_names,
             };
             let inv_preds: Vec<String> = rec
                 .where_clauses
@@ -577,14 +607,9 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
         .collect();
 
     let mut fn_deps: Vec<BTreeSet<String>> = vec![BTreeSet::new(); fn_list.len()];
+    let mut fn_spec_deps: Vec<BTreeSet<String>> = vec![BTreeSet::new(); fn_list.len()];
     let mut can_emit_def: Vec<bool> = vec![false; fn_list.len()];
     for (i, f) in fn_list.iter().enumerate() {
-        let base_ok = f.is_pure
-            && f.params.iter().all(|p| !p.is_inout)
-            && is_simple_pure_body(&f.body);
-        if !base_ok {
-            continue;
-        }
         let mut locals: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
         locals.insert(fn_keys[i].clone());
         let fn_local_types = build_fn_local_types(f, &record_field_types, &repr_tag_fns);
@@ -598,6 +623,23 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             repr_from_tag_fns: &repr_from_tag_fns,
             lifted_method_fns: &lifted_method_fns,
         };
+        let mut sdeps = BTreeSet::new();
+        let mut spec_locals = locals.clone();
+        spec_locals.insert("result".to_string());
+        for r in &f.requires {
+            let _ = collect_expr_call_deps(r, &dctx, &spec_locals, &mut sdeps);
+        }
+        for e in &f.ensures {
+            let _ = collect_expr_call_deps(e, &dctx, &spec_locals, &mut sdeps);
+        }
+        fn_spec_deps[i] = sdeps;
+        let fn_is_pure = f.is_pure || inferred_pure_fns.contains(&f.name);
+        let base_ok = fn_is_pure
+            && f.params.iter().all(|p| !p.is_inout)
+            && is_simple_pure_body(&f.body);
+        if !base_ok {
+            continue;
+        }
         let mut deps = BTreeSet::new();
         if collect_block_call_deps(&f.body, &dctx, &locals, &mut deps) {
             fn_deps[i] = deps;
@@ -647,14 +689,27 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
 
     let fn_edges: Vec<Vec<usize>> = (0..fn_list.len())
         .map(|i| {
-            if !can_emit_def[i] {
-                return Vec::new();
+            let mut edges: Vec<usize> = Vec::new();
+            if can_emit_def[i] {
+                for d in &fn_deps[i] {
+                    if let Some(&di) = fn_index.get(d)
+                        && di != i
+                        && can_emit_def[di]
+                    {
+                        edges.push(di);
+                    }
+                }
             }
-            fn_deps[i]
-                .iter()
-                .filter_map(|d| fn_index.get(d).copied())
-                .filter(|&di| di != i && can_emit_def[di])
-                .collect()
+            for d in &fn_spec_deps[i] {
+                if let Some(&di) = fn_index.get(d)
+                    && di != i
+                    && can_emit_def[di]
+                    && !edges.contains(&di)
+                {
+                    edges.push(di);
+                }
+            }
+            edges
         })
         .collect();
     let fn_order = topo_sort_indices(fn_list.len(), &fn_edges);
@@ -677,6 +732,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             lifted_method_fns: &emitted_lifted_method_fns,
             enum_variant_sets: &enum_variant_sets,
             ret_enum_hint: ret_enum_hint.as_deref(),
+            known_consts: &known_const_names,
         };
         let is_lemma = f
             .attrs
@@ -758,14 +814,20 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
             }
         }
 
+        let fn_is_pure = f.is_pure || inferred_pure_fns.contains(&f.name);
         if !emitted_def && !is_lemma
             && loops::try_emit_loop_invariant_theorems(
                 f,
                 fn_key,
                 &fname,
+                fn_is_pure,
                 &all_binders,
                 &refined_aliases,
                 &domain_resolver,
+                &scalar_int_consts,
+                &const_deps,
+                &pure_callees,
+                &ctx.inferred_loop_invariants,
                 &render_ctx,
                 &mut lean,
                 &mut obligations,
@@ -807,11 +869,35 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 .requires
                 .iter()
                 .all(|r| collect_expr_call_deps(r, &spec_dctx, &spec_locals, &mut spec_deps));
+            let cb_ok = f.params.iter().all(|p| {
+                let Some(cb) = pure_norm::resolve_param_fn_callback(p, &domain_resolver) else {
+                    return true;
+                };
+                let mut cb_locals = spec_locals.clone();
+                for (j, _) in cb.arg_types.iter().enumerate() {
+                    let an = cb
+                        .contract
+                        .param_names
+                        .get(j)
+                        .and_then(|o| o.clone())
+                        .unwrap_or_else(|| format!("_cb_arg_{}", j));
+                    cb_locals.insert(an);
+                }
+                cb.contract
+                    .requires
+                    .iter()
+                    .all(|r| collect_expr_call_deps(r, &spec_dctx, &cb_locals, &mut spec_deps))
+                    && cb
+                        .contract
+                        .ensures
+                        .iter()
+                        .all(|e| collect_expr_call_deps(e, &spec_dctx, &cb_locals, &mut spec_deps))
+            });
             let ens_ok = collect_expr_call_deps(ens, &spec_dctx, &spec_locals, &mut spec_deps);
             let callees_emitted = spec_deps
                 .iter()
                 .all(|dep| fn_index.get(dep).is_some_and(|&di| can_emit_def[di]));
-            if !reqs_ok || !ens_ok || !callees_emitted {
+            if !reqs_ok || !cb_ok || !ens_ok || !callees_emitted {
                 lean.push_str(&format!(
                     "-- Obligation `{}::ensures_{}` references an unexported pure callee/method (skipped fail-closed; verified by Taut L0/L1)\n\n",
                     f.name, eidx
@@ -877,6 +963,16 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                     );
                     hyps.push(format!("(h_ref_{} : {})", pname_raw, ref_prop));
                 }
+                if let Some(cb) = pure_norm::resolve_param_fn_callback(p, &domain_resolver)
+                    && let Some(cb_prop) = pure_norm::render_param_callback_contract_prop(
+                        &cb,
+                        &refined_aliases,
+                        &domain_resolver,
+                        &render_ctx,
+                    )
+                {
+                    hyps.push(format!("(h_cb_{} : {})", pname_raw, cb_prop));
+                }
             }
             for (ridx, req) in f.requires.iter().enumerate() {
                 hyps.push(format!(
@@ -908,6 +1004,7 @@ pub fn export_program_to_lean4(program: &Program, module_name: &str) -> Lean4Exp
                 &refined_aliases,
                 &domain_resolver,
                 &scalar_int_consts,
+                &const_deps,
                 &repr_tag_fns,
                 &pure_callees,
                 &post_render_ctx,
@@ -1059,9 +1156,19 @@ pub(super) fn export_verify_lean_bridge_spec(
         }
     }
 
+    let inferred_pure_fns = crate::purity::infer_private_pure_fns(program);
     let empty_l3 = BTreeSet::new();
-    let (fn_entries, overloaded_names) =
+    let (mut fn_entries, overloaded_names) =
         pkg_export::collect_package_export_fns(program, &empty_l3, &is_imported_std_fid);
+    for entry in &mut fn_entries {
+        let f = &mut entry.decl;
+        if (f.is_pure || inferred_pure_fns.contains(&f.name))
+            && f.params.iter().all(|p| !p.is_inout)
+            && let Some(norm_body) = pure_norm::normalize_pure_early_returns(&f.body)
+        {
+            f.body = norm_body;
+        }
+    }
     let fn_list: Vec<&FnDecl> = fn_entries.iter().map(|e| &e.decl).collect();
     let fn_keys: Vec<String> = fn_entries.iter().map(|e| e.key.clone()).collect();
     let fn_index: BTreeMap<String, usize> = fn_keys
@@ -1137,7 +1244,7 @@ pub(super) fn export_verify_lean_bridge_spec(
             collect_all_ident_refs_expr(e, &mut raw_refs[i]);
         }
         let is_target_root = root_indices.contains(&i);
-        let base_ok = (f.is_pure || is_target_root)
+        let base_ok = (f.is_pure || inferred_pure_fns.contains(&f.name) || is_target_root)
             && !f.is_unsafe
             && !block_has_unsafe_or_raw_ptr(&f.body)
             && f.params.iter().all(|p| !p.is_inout)
@@ -1293,18 +1400,7 @@ pub(super) fn export_verify_lean_bridge_spec(
     // 1. Referenced scalar constants
     let empty_bridge_locals = BTreeMap::new();
     let bridge_enum_variant_sets = build_enum_variant_sets(program);
-    let bridge_const_ctx = LeanRenderCtx {
-        overloaded: &overloaded_names,
-        distinct_types: &distinct_types,
-        layout: Some(&layout),
-        local_types: &empty_bridge_locals,
-        record_field_types: &record_field_types,
-        repr_tag_fns: &repr_tag_fns,
-        repr_from_tag_fns: &repr_from_tag_fns,
-        lifted_method_fns: &lifted_method_fns,
-        enum_variant_sets: &bridge_enum_variant_sets,
-        ret_enum_hint: None,
-    };
+    let mut bridge_known_consts: BTreeSet<String> = BTreeSet::new();
     for item in &program.items {
         if let Item::Const(c) = item {
             let short_c = c.name.rsplit('.').next().unwrap_or(c.name.as_str());
@@ -1320,6 +1416,20 @@ pub(super) fn export_verify_lean_bridge_spec(
             let cname = sanitize_lean_ident(short_c);
             let cty = render_lean_type_erased(&c.ty, &refined_aliases);
             if matches!(cty.as_str(), "Int" | "Bool" | "String") {
+                bridge_known_consts.insert(short_c.to_string());
+                let bridge_const_ctx = LeanRenderCtx {
+                    overloaded: &overloaded_names,
+                    distinct_types: &distinct_types,
+                    layout: Some(&layout),
+                    local_types: &empty_bridge_locals,
+                    record_field_types: &record_field_types,
+                    repr_tag_fns: &repr_tag_fns,
+                    repr_from_tag_fns: &repr_from_tag_fns,
+                    lifted_method_fns: &lifted_method_fns,
+                    enum_variant_sets: &bridge_enum_variant_sets,
+                    ret_enum_hint: None,
+                    known_consts: &bridge_known_consts,
+                };
                 lean.push_str(&format!(
                     "def {} : {} := {}\n",
                     cname,
@@ -1365,6 +1475,7 @@ pub(super) fn export_verify_lean_bridge_spec(
                 lifted_method_fns: &lifted_method_fns,
                 enum_variant_sets: &bridge_enum_variant_sets,
                 ret_enum_hint: None,
+                known_consts: &bridge_known_consts,
             };
             let ta_dom = domain_resolver.resolve(&TypeExpr::Named {
                 name: ta.name.clone(),
@@ -1628,6 +1739,7 @@ pub(super) fn export_verify_lean_bridge_spec(
             lifted_method_fns: &emitted_lifted_method_fns,
             enum_variant_sets: &bridge_enum_variant_sets,
             ret_enum_hint: ret_enum_hint.as_deref(),
+            known_consts: &bridge_known_consts,
         };
         let is_self_rec = fn_deps[fidx].contains(fn_key)
             || (!overloaded_names.contains(&f.name) && block_mentions_ident(&f.body, &f.name));
@@ -1716,6 +1828,7 @@ pub(super) fn export_verify_lean_bridge_spec(
                 lifted_method_fns: &emitted_lifted_method_fns,
                 enum_variant_sets: &bridge_enum_variant_sets,
                 ret_enum_hint: ret_enum_hint.as_deref(),
+                known_consts: &bridge_known_consts,
             };
             let bridge_post_render_ctx = LeanRenderCtx {
                 local_types: &fn_post_local_types,
@@ -1778,6 +1891,16 @@ pub(super) fn export_verify_lean_bridge_spec(
                         &pname_lean,
                         &bridge_render_ctx,
                     ));
+                }
+                if let Some(cb) = pure_norm::resolve_param_fn_callback(p, &domain_resolver)
+                    && let Some(cb_prop) = pure_norm::render_param_callback_contract_prop(
+                        &cb,
+                        &refined_aliases,
+                        &domain_resolver,
+                        &bridge_render_ctx,
+                    )
+                {
+                    preconds.push(cb_prop);
                 }
             }
             for req in &f.requires {
@@ -1887,9 +2010,25 @@ pub fn write_lean4_export_dir(
     program: &Program,
     module_name: &str,
 ) -> Result<Lean4Manifest, String> {
+    write_lean4_export_dir_with_context(
+        out_dir,
+        program,
+        module_name,
+        &Lean4ExportContext::default(),
+    )
+}
+
+/// Writes `TautSpec.lean` and `lean4_manifest.json` into `out_dir` using an explicit
+/// [`Lean4ExportContext`] (shared inferred purity / verified loop invariants).
+pub fn write_lean4_export_dir_with_context(
+    out_dir: &Path,
+    program: &Program,
+    module_name: &str,
+    ctx: &Lean4ExportContext,
+) -> Result<Lean4Manifest, String> {
     fs::create_dir_all(out_dir)
         .map_err(|e| format!("failed to create `{}`: {}", out_dir.display(), e))?;
-    let exported = export_program_to_lean4(program, module_name);
+    let exported = export_program_to_lean4_with_context(program, module_name, ctx);
     fs::write(
         out_dir.join(&exported.manifest.spec_file),
         &exported.lean_source,

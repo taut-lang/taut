@@ -15,35 +15,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
 
-const BUILTIN_PURE_METHODS: &[&str] = &[
-    "len",
-    "is_empty",
-    "is_some",
-    "is_none",
-    "is_ok",
-    "is_err",
-    "unwrap_or",
-    "byte_at",
-    "to_bytes",
-    "ok",
-    "err",
-    "ok_or",
-    "abs",
-    "min",
-    "max",
-    "clamp",
-    "sqrt",
-    "floor",
-    "ceil",
-    "round",
-    "contains",
-    "has",
-    "get",
-    "get_or",
-    "peek",
-];
-
 /// Fixed-point purity inference for private (`!is_pub`) top-level functions.
+/// Delegates to the single canonical implementation in [`taut_prove::purity`] so
+/// `taut-verify` and `taut-prove::lean4` always agree on inferred private purity.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn infer_private_pure_fns(
     program: &Program,
@@ -55,225 +29,39 @@ pub(super) fn infer_private_pure_fns(
     inherent_methods: &BTreeMap<(String, String), Vec<FnDecl>>,
     impl_methods: &BTreeMap<(String, String), Vec<(String, FnDecl)>>,
 ) -> BTreeSet<String> {
-    // Index method purity by method name: a method name is pure iff at least one known declaration
-    // exists (or it is in `BUILTIN_PURE_METHODS`) and every known declaration with that name is
-    // pure and does not take `inout self`.
-    let mut pure_method_names: BTreeSet<String> = BUILTIN_PURE_METHODS
+    let method_flags = inherent_methods
         .iter()
-        .map(|s| (*s).to_string())
+        .flat_map(|((_, mname), cands)| {
+            cands
+                .iter()
+                .map(move |m| (mname.as_str(), m.is_pure && !m.params.first().is_some_and(|p| p.is_inout)))
+        })
+        .chain(impl_methods.iter().flat_map(|((_, mname), cands)| {
+            cands
+                .iter()
+                .map(move |(_, m)| (mname.as_str(), m.is_pure && !m.params.first().is_some_and(|p| p.is_inout)))
+        }));
+    let pure_method_names = taut_prove::build_pure_method_name_set(method_flags);
+    let fn_is_pure: BTreeMap<String, bool> = all_fns
+        .iter()
+        .map(|(k, f)| (k.clone(), f.is_pure))
         .collect();
-    let mut impure_method_names: BTreeSet<String> = BTreeSet::new();
-    for ((_, mname), cands) in inherent_methods {
-        for m in cands {
-            if !m.is_pure || m.params.first().is_some_and(|p| p.is_inout) {
-                impure_method_names.insert(mname.clone());
-            } else {
-                pure_method_names.insert(mname.clone());
-            }
-        }
-    }
-    for ((_, mname), cands) in impl_methods {
-        for (_, m) in cands {
-            if !m.is_pure || m.params.first().is_some_and(|p| p.is_inout) {
-                impure_method_names.insert(mname.clone());
-            } else {
-                pure_method_names.insert(mname.clone());
-            }
-        }
-    }
-    for bad in &impure_method_names {
-        pure_method_names.remove(bad);
-    }
-
-    let mut candidates: BTreeSet<String> = BTreeSet::new();
-    let mut cand_decls: BTreeMap<String, &FnDecl> = BTreeMap::new();
-    for item in &program.items {
-        if let Item::Fn(f) = item {
-            if f.is_pub
-                || f.is_pure
-                || f.is_async
-                || f.is_ghost
-                || f.name == "main"
-                || !f.effects.is_empty()
-                || f.params.iter().any(|p| p.is_inout)
-                || fn_overloads.get(&f.name).is_some_and(|v| v.len() > 1)
-                || f.attrs.iter().any(|a| {
-                    matches!(
-                        a.name.as_str(),
-                        "test" | "bench" | "gpu.kernel" | "ffi.export" | "proof.fn"
-                    )
-                })
-            {
-                continue;
-            }
-            candidates.insert(f.name.clone());
-            cand_decls.insert(f.name.clone(), f);
-        }
-    }
-
-    if candidates.is_empty() {
-        return candidates;
-    }
-
-    loop {
-        let mut removed = Vec::new();
-        for name in &candidates {
-            if let Some(f) = cand_decls.get(name) {
-                if !block_is_pure(
-                    &f.body,
-                    &candidates,
-                    all_fns,
-                    extern_fns,
-                    records,
-                    enum_variants,
-                    &pure_method_names,
-                ) {
-                    removed.push(name.clone());
-                }
-            }
-        }
-        if removed.is_empty() {
-            break;
-        }
-        for r in removed {
-            candidates.remove(&r);
-        }
-    }
-    candidates
-}
-
-struct PurityVisitor<'a> {
-    candidates: &'a BTreeSet<String>,
-    all_fns: &'a BTreeMap<String, FnDecl>,
-    extern_fns: &'a BTreeMap<String, ExternFnDecl>,
-    records: &'a BTreeMap<String, RecordDecl>,
-    enum_variants: &'a BTreeMap<String, super::VariantInfo>,
-    pure_method_names: &'a BTreeSet<String>,
-    ok: bool,
-}
-
-impl<'ast> AstVisitor<'ast> for PurityVisitor<'_> {
-    fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
-    fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
-
-    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
-        if !self.ok {
-            return;
-        }
-        match stmt {
-            Stmt::Defer { .. } => self.ok = false,
-            Stmt::Continue { .. } | Stmt::Ghost { .. } => {}
-            Stmt::Assert { cond, .. } => self.visit_expr(cond),
-            Stmt::While { cond, body, .. } => {
-                self.visit_expr(cond);
-                self.visit_block(body);
-            }
-            Stmt::For { iter, step, body, .. } => {
-                self.visit_expr(iter);
-                if let Some(s) = step {
-                    self.visit_expr(s);
-                }
-                self.visit_block(body);
-            }
-            _ => walk_stmt(self, stmt),
-        }
-    }
-
-    fn visit_expr(&mut self, expr: &'ast Expr) {
-        if !self.ok {
-            return;
-        }
-        match &expr.kind {
-            ExprKind::Call { callee, args } => {
-                for a in args {
-                    self.visit_expr(&a.value);
-                    if !self.ok {
-                        return;
-                    }
-                }
-                let base_callee = match &callee.kind {
-                    ExprKind::GenericInst { expr: inner, .. } => inner.as_ref(),
-                    _ => callee.as_ref(),
-                };
-                match &base_callee.kind {
-                    ExprKind::Ident(fname) => {
-                        if self.extern_fns.contains_key(fname)
-                            || matches!(fname.as_str(), "print" | "println" | "eprintln")
-                        {
-                            self.ok = false;
-                            return;
-                        }
-                        if matches!(fname.as_str(), "Some" | "Ok" | "Err")
-                            || self.enum_variants.contains_key(fname)
-                            || self.records.contains_key(fname)
-                        {
-                            return;
-                        }
-                        if let Some(target_fn) = self.all_fns.get(fname) {
-                            if !(target_fn.is_pure || self.candidates.contains(fname)) {
-                                self.ok = false;
-                            }
-                            return;
-                        }
-                        if !super::lookup_builtin(fname).is_some_and(|b| b.is_pure) {
-                            self.ok = false;
-                        }
-                    }
-                    ExprKind::Field { target, field } => {
-                        // Qualified enum variant constructor (`Enum.Variant(...)`)
-                        if let ExprKind::Ident(tname) = &target.kind {
-                            let q = format!("{}.{}", tname, field);
-                            if self.enum_variants.contains_key(&q) {
-                                return;
-                            }
-                        }
-                        self.visit_expr(target);
-                        if !self.pure_method_names.contains(field) {
-                            self.ok = false;
-                        }
-                    }
-                    _ => self.ok = false,
-                }
-            }
-            ExprKind::Quantifier { lo, hi, body, .. } => {
-                self.visit_expr(lo);
-                self.visit_expr(hi);
-                self.visit_expr(body);
-            }
-            ExprKind::Unsafe(_)
-            | ExprKind::Await(_)
-            | ExprKind::Comptime(_)
-            | ExprKind::ComptimeIf { .. }
-            | ExprKind::ComptimeFor { .. }
-            | ExprKind::MacroCall { .. }
-            | ExprKind::QuoteExpr(_)
-            | ExprKind::QuoteItems(_)
-            | ExprKind::QuoteMatchArms(_) => self.ok = false,
-            _ => walk_expr(self, expr),
-        }
-    }
-}
-
-fn block_is_pure(
-    blk: &Block,
-    candidates: &BTreeSet<String>,
-    all_fns: &BTreeMap<String, FnDecl>,
-    extern_fns: &BTreeMap<String, ExternFnDecl>,
-    records: &BTreeMap<String, RecordDecl>,
-    enum_variants: &BTreeMap<String, super::VariantInfo>,
-    pure_method_names: &BTreeSet<String>,
-) -> bool {
-    let mut v = PurityVisitor {
-        candidates,
-        all_fns,
-        extern_fns,
-        records,
-        enum_variants,
-        pure_method_names,
-        ok: true,
+    let overloaded_fns: BTreeSet<String> = fn_overloads
+        .iter()
+        .filter_map(|(k, v)| (v.len() > 1).then_some(k.clone()))
+        .collect();
+    let extern_fn_names: BTreeSet<String> = extern_fns.keys().cloned().collect();
+    let record_names: BTreeSet<String> = records.keys().cloned().collect();
+    let enum_variant_names: BTreeSet<String> = enum_variants.keys().cloned().collect();
+    let tables = taut_prove::PurityTables {
+        fn_is_pure: &fn_is_pure,
+        overloaded_fns: &overloaded_fns,
+        extern_fn_names: &extern_fn_names,
+        record_names: &record_names,
+        enum_variant_names: &enum_variant_names,
+        pure_method_names: &pure_method_names,
     };
-    v.visit_block(blk);
-    v.ok
+    taut_prove::infer_private_pure_fns_with_tables(program, &tables)
 }
 
 /// Returns `true` when `body` consists solely of tactic proof blocks (`proof { ... }` / `by { ... }`)
