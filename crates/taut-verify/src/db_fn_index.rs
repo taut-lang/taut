@@ -259,9 +259,10 @@ pub(crate) fn compute_fn_env_index_with_opts(
                         .get(&f.name)
                         .is_some_and(|af| af.span == f.span && af.is_pure);
                 let sig = format!(
-                    "fn_sig:{} pub={} pure={} eff_pure={} async={} ghost={} file={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
+                    "fn_sig:{} pub={} pub_pkg={} pure={} eff_pure={} async={} ghost={} file={} tp={:?} tpb={:?} tpw={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
                     f.name,
                     f.is_pub,
+                    f.is_pub_pkg,
                     f.is_pure,
                     effective_pure,
                     f.is_async,
@@ -448,9 +449,10 @@ pub(crate) fn compute_fn_env_index_with_opts(
                 for (mi, m) in imp.methods.iter().enumerate() {
                     let mod_key = format!("{}.{}", impl_head, m.name);
                     let msig = format!(
-                        "impl_m_sig:{} pub={} pure={} async={} ghost={} file={} tp={:?} tpb={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
+                        "impl_m_sig:{} pub={} pub_pkg={} pure={} async={} ghost={} file={} tp={:?} tpb={:?} params={:?} ret={:?} req={:?} ens={:?} attrs={:?} mods={:?}\n",
                         m.name,
                         m.is_pub,
+                        m.is_pub_pkg,
                         m.is_pure,
                         m.is_async,
                         m.is_ghost,

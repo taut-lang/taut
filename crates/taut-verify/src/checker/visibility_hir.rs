@@ -469,6 +469,51 @@ impl CheckerCtx {
         ra != 0 && ra == rb
     }
 
+    /// Enforces `D-26` 3-level visibility (`private` / `pub(pkg)` / `pub`) on inherent
+    /// associated and instance methods (`E0105`, DEF-203).
+    pub(super) fn check_method_visible(&mut self, label: &str, mdecl: &FnDecl, use_span: Span) {
+        let use_file_id = if self.fn_state.cur_file_id != 0 {
+            self.fn_state.cur_file_id
+        } else {
+            use_span.file_id
+        };
+        if self.same_package(use_file_id, mdecl.span.file_id)
+            || mdecl.is_pub
+            || (mdecl.is_pub_pkg && self.same_pkg_root(use_file_id, mdecl.span.file_id))
+            || mdecl.name.starts_with("__")
+        {
+            return;
+        }
+        let (msg, note) = if mdecl.is_pub_pkg {
+            (
+                format!(
+                    "package-private (`pub(pkg)`) method `{}` cannot be accessed outside its package root",
+                    label
+                ),
+                format!("mark `pub fn {}` to export it outside its package", mdecl.name),
+            )
+        } else {
+            (
+                format!(
+                    "private method `{}` cannot be accessed outside its defining package",
+                    label
+                ),
+                format!(
+                    "mark `pub fn {}` (or `pub(pkg) fn {}`) to export it",
+                    mdecl.name, mdecl.name
+                ),
+            )
+        };
+        self.acc.diagnostics.push(Diagnostic {
+            code: "E0105".into(),
+            message: msg,
+            span: use_span,
+            notes: vec![note],
+            counterexample: BTreeMap::new(),
+            counterexample_kind: None,
+        });
+    }
+
     /// `D-63`: Enforce default package-private visibility on `pub record` fields.
     /// Same-package access (and single-file programs) may access all fields; cross-package
     /// read/write/construction/destructuring of any non-`pub` field fails closed with `E0235`.
@@ -536,6 +581,59 @@ impl CheckerCtx {
                 self.check_const_field_visibility(callee);
                 for a in args {
                     self.check_const_field_visibility(&a.value);
+                }
+                let vt = BTreeMap::new();
+                let (inner_callee, type_args): (&Expr, &[TypeExpr]) = match &callee.kind {
+                    ExprKind::GenericInst { expr: inner, type_args } => (inner, type_args),
+                    _ => (callee, &[]),
+                };
+                match &inner_callee.kind {
+                    ExprKind::Field { target, field } => {
+                        let assoc_tname: Option<&str> = match &target.kind {
+                            ExprKind::Ident(tn) if self.is_known_type_name(tn) => Some(tn.as_str()),
+                            ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                                ExprKind::Ident(tn) if self.is_known_type_name(tn) => {
+                                    Some(tn.as_str())
+                                }
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        if let Some(tname) = assoc_tname {
+                            if let Some(mdecl) = self.resolve_assoc_method_overload_best(
+                                tname, field, type_args, args, &vt,
+                            ) {
+                                self.check_method_visible(
+                                    &format!("{}.{}", tname, field),
+                                    &mdecl,
+                                    expr.span,
+                                );
+                            }
+                        } else {
+                            let recv_ty = self.infer_expr_type(target, &vt);
+                            if let Some(mdecl) = self.resolve_method_overload_best(
+                                &recv_ty, field, type_args, args, &vt,
+                            ) {
+                                self.check_method_visible(
+                                    &format!("{}.{}", recv_ty.display_name(), field),
+                                    &mdecl,
+                                    expr.span,
+                                );
+                            }
+                        }
+                    }
+                    ExprKind::Ident(fname) if self.is_known_type_name(fname) => {
+                        if let Some(mdecl) = self.resolve_assoc_method_overload_best(
+                            fname, "new", type_args, args, &vt,
+                        ) {
+                            self.check_method_visible(
+                                &format!("{}.new", fname),
+                                &mdecl,
+                                expr.span,
+                            );
+                        }
+                    }
+                    _ => {}
                 }
             }
             ExprKind::Binary { left, right, .. } => {

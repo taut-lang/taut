@@ -62,6 +62,7 @@ use state::{
     TypeDefsState,
 };
 
+use fn_check_induction::push_smt_premise_conjuncts;
 use smt_bridge::{
     block_has_unguarded_loop, compute_non_total_fns, compute_recursive_fn_sccs,
 };

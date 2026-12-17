@@ -548,11 +548,18 @@ impl CheckerCtx {
                         }
                     }
                 }
+                let (trait_pub, trait_pub_pkg) = match interfaces.get(&iname) {
+                    Some(idecl) => (idecl.is_pub, idecl.is_pub_pkg),
+                    None => (true, false),
+                };
                 let mut provided = BTreeSet::new();
                 for m in &imp.methods {
                     provided.insert(m.name.clone());
                     let m_sig = strip_fn_body(m);
                     let mut sub = subst_fn_with_assoc(&m_sig, &imp.target_ty, &eff_assoc_vec);
+                    // Trait impl methods inherit visibility from the implemented trait (DEF-203).
+                    sub.is_pub = sub.is_pub || trait_pub;
+                    sub.is_pub_pkg = sub.is_pub_pkg || trait_pub_pkg;
                     let mut combined_tps = Vec::new();
                     for tp in &imp.type_params {
                         if !combined_tps.contains(tp) {
@@ -676,6 +683,8 @@ impl CheckerCtx {
                                     })
                                     .unwrap_or(pkg_cands[0]);
                                 let mut sub = picked.clone();
+                                sub.is_pub = sub.is_pub || trait_pub;
+                                sub.is_pub_pkg = sub.is_pub_pkg || trait_pub_pkg;
                                 if !sub.attrs.iter().any(|a| a.name == "must_use")
                                     && let Some(mu_attr) =
                                         im.attrs.iter().find(|a| a.name == "must_use")
@@ -686,6 +695,17 @@ impl CheckerCtx {
                             }
                         }
                         if let Some(sub) = agg_cand {
+                            if (trait_pub || trait_pub_pkg)
+                                && let Some(cands) =
+                                    inherent_methods.get_mut(&(tname.clone(), im.name.clone()))
+                            {
+                                for c in cands {
+                                    if c.span == sub.span {
+                                        c.is_pub = c.is_pub || trait_pub;
+                                        c.is_pub_pkg = c.is_pub_pkg || trait_pub_pkg;
+                                    }
+                                }
+                            }
                             // NOTE: Do NOT overwrite `method_lowered_syms` — Pass 1 already mapped
                             // `(tname, im.name, sub.span)` to its inherent symbol `__m__Type__m`!
                             let agg_sym = method_lowered_syms
@@ -732,6 +752,8 @@ impl CheckerCtx {
                                 &imp.target_ty,
                                 &imp.assoc_bindings,
                             ));
+                            sub.is_pub = trait_pub;
+                            sub.is_pub_pkg = trait_pub_pkg;
                             let mut combined_tps = Vec::new();
                             for tp in &imp.type_params {
                                 if !combined_tps.contains(tp) {

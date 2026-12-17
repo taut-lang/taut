@@ -725,7 +725,7 @@ impl CheckerCtx {
                 env.assume_expr(c, None);
                 env.assume_float_expr(c, None);
             }
-            smt_premises.push((folded, BTreeMap::new()));
+            push_smt_premise_conjuncts(&mut smt_premises, folded, BTreeMap::new(), false);
         }
         if vacuous_reason.is_none() {
             vacuous_reason = env.has_contradiction();

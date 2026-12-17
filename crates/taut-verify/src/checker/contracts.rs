@@ -155,7 +155,7 @@ impl CheckerCtx {
             for wc in &rec.where_clauses {
                 let rewritten = substitute_field_idents(wc, &rec.fields, &ret_sym);
                 check_env.assume_expr(&rewritten, Some(&ret_sym));
-                ret_rec_smt_prems.push((rewritten, BTreeMap::new()));
+                push_smt_premise_conjuncts(&mut ret_rec_smt_prems, rewritten, BTreeMap::new(), false);
             }
         }
         if let Some(te) = tail_expr {

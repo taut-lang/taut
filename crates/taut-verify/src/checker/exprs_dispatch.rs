@@ -160,7 +160,17 @@ impl CheckerCtx {
             BTreeSet<String>,
         )> = None;
         let else_diverges = else_branch.as_deref().is_some_and(expr_always_diverges);
+        let implicit_else_entry_recs: Vec<(String, RecordDecl)> =
+            if else_branch.is_none() && !entry_unsealed.is_empty() {
+                entry_unsealed
+                    .iter()
+                    .map(|(k, (r, _, _))| (k.clone(), r.clone()))
+                    .collect()
+            } else {
+                Vec::new()
+            };
         let mut else_unsealed = entry_unsealed;
+        let mut implicit_else_env: Option<Box<L0Env>> = None;
         if let Some(eb) = else_branch {
             let neg_cond = Expr {
                 kind: ExprKind::Unary {
@@ -210,6 +220,32 @@ impl CheckerCtx {
                 .collect();
             else_state = Some((else_env, else_smt_vars, else_premises, else_new_call_rets));
             self.restore_lexical_kind_maps(pre_if_kinds, false);
+        } else if !else_unsealed.is_empty() {
+            // DEF-204: Speculatively seal records on the implicit `else` path (`!cond`),
+            // matching explicit `else {}`, BEFORE `merge_mutated_targets_after_branches`
+            // widens non-scalar fields mutated only in the `then` branch.
+            let neg_cond = Expr {
+                kind: ExprKind::Unary {
+                    op: UnOp::Not,
+                    expr: Box::new(cond_anf.clone()),
+                },
+                span: cond.span,
+                id: Default::default(),
+            };
+            let mut ie_env = Box::new(env.clone());
+            ie_env.assume_expr(&neg_cond, None);
+            ie_env.assume_float_expr(&neg_cond, None);
+            let mut ie_premises = smt_premises.clone();
+            ie_premises.push((neg_cond, BTreeMap::new()));
+            self.try_speculative_seal_unsealed(
+                None,
+                &mut ie_env,
+                smt_int_vars,
+                &mut ie_premises,
+                cond.span,
+            );
+            else_unsealed = std::mem::take(&mut self.fn_state.cur_unsealed_records);
+            implicit_else_env = Some(ie_env);
         }
         self.fn_state.cur_unsealed_records = match (then_diverges, else_diverges) {
             (false, true) => then_unsealed,
@@ -320,6 +356,11 @@ impl CheckerCtx {
                     if self.expr_smt_encodable(&neg_cond) {
                         smt_premises.push((neg_cond, BTreeMap::new()));
                     }
+                    for (v, rec) in &implicit_else_entry_recs {
+                        if !self.fn_state.cur_unsealed_records.contains_key(v) {
+                            self.reassume_sealed_record_invariants(v, rec, env, smt_premises);
+                        }
+                    }
                 }
             }
             (true, true) => {
@@ -372,6 +413,8 @@ impl CheckerCtx {
                     branch_envs.push(*then_env);
                     if let Some((e_env, _, _, _)) = else_state {
                         branch_envs.push(*e_env);
+                    } else if let Some(ie_env) = implicit_else_env {
+                        branch_envs.push(*ie_env);
                     } else {
                         branch_envs.push(*pre_env);
                     }
@@ -388,6 +431,13 @@ impl CheckerCtx {
                         smt_int_vars,
                         smt_premises,
                         var_types,
+                    );
+                    self.reassume_sealed_mutated_records(
+                        &mutated,
+                        var_types,
+                        active_mutate,
+                        env,
+                        smt_premises,
                     );
                 } else if cond_mut.is_empty() && self.expr_smt_encodable(&cond_anf) {
                     self.propagate_guarded_branch_call_rets(
@@ -553,6 +603,8 @@ impl CheckerCtx {
             && !self.fn_state.in_spacer_retry
             && self.audit_match_scrutinee_ok(expr.id, scrutinee, var_types);
         let mut audit_prior_failed: Vec<Expr> = Vec::new();
+        let mut fall_unsealed = self.fn_state.cur_unsealed_records.clone();
+        let mut merged_match_unsealed = BTreeMap::new();
         for (arm_idx, arm) in arms.iter().enumerate() {
             let (audit_arm_unreach, audit_arm_cond) = if audit_scr_ok {
                 self.audit_check_match_arm(
@@ -768,6 +820,7 @@ impl CheckerCtx {
                 &mut arm_smt_vars,
                 &mut arm_premises,
             );
+            self.fn_state.cur_unsealed_records = fall_unsealed.clone();
             if let Some(g) = &arm.guard {
                 let mut guard_muts = BTreeSet::new();
                 self.collect_mutated_targets_in_expr(g, &arm_vars, &mut guard_muts);
@@ -788,6 +841,7 @@ impl CheckerCtx {
                     active_mutate,
                     saw_return,
                 );
+                fall_unsealed = self.fn_state.cur_unsealed_records.clone();
                 if !guard_muts.is_empty() {
                     let pre_arm_fall = (*fall_env).clone();
                     let post_guard_env = (*arm_env).clone();
@@ -819,7 +873,6 @@ impl CheckerCtx {
             } else {
                 None
             };
-            let entry_arm_unsealed = self.fn_state.cur_unsealed_records.clone();
             self.check_expr(
                 &arm.body,
                 cur_fn,
@@ -840,10 +893,10 @@ impl CheckerCtx {
                     arm.body.span,
                 );
             }
-            let arm_unsealed = std::mem::replace(&mut self.fn_state.cur_unsealed_records, entry_arm_unsealed);
+            let arm_unsealed = std::mem::take(&mut self.fn_state.cur_unsealed_records);
             if !arm_diverges {
                 for (k, v) in arm_unsealed {
-                    self.fn_state.cur_unsealed_records.entry(k).or_insert(v);
+                    merged_match_unsealed.entry(k).or_insert(v);
                 }
             }
             self.fn_state.cur_adt_vars = prev_adt_vars;
@@ -883,6 +936,17 @@ impl CheckerCtx {
                 branch_envs.push(*arm_env);
             }
         }
+        let has_unguarded_catchall_unsealed = arms.iter().any(|a| {
+            a.guard.is_none() && a.patterns.iter().any(pattern_is_irrefutable)
+        });
+        if arms.is_empty()
+            || (!has_unguarded_catchall_unsealed && arms.iter().any(|a| a.guard.is_some()))
+        {
+            for (k, v) in fall_unsealed {
+                merged_match_unsealed.entry(k).or_insert(v);
+            }
+        }
+        self.fn_state.cur_unsealed_records = merged_match_unsealed;
         // Sibling-branch expected-type propagation for `match` (including `opt ?? .Idle`):
         // if at least one arm has a concrete Enum/Option/Result type, propagate it to any
         // target-typed `.Variant` in sibling arms!
@@ -964,6 +1028,13 @@ impl CheckerCtx {
                     smt_int_vars,
                     smt_premises,
                     var_types,
+                );
+                self.reassume_sealed_mutated_records(
+                    &mutated,
+                    var_types,
+                    active_mutate,
+                    env,
+                    smt_premises,
                 );
             }
         }
