@@ -276,28 +276,32 @@ impl CheckerCtx {
         if expr.id.is_valid() {
             let ty = self.infer_expr_type(expr, var_types);
             self.record_hir_expr_type(expr, &ty);
+            // Memoize ONLY the pure `expected = None` inference result for compound expressions
+            // without `Any` placeholders. Contextual expected-type updates (`record_hir_expr_type`)
+            // MUST NEVER mutate `cur_expr_types`, otherwise later `expected = None` queries would
+            // observe coerced types (e.g. compound untyped int LHS `(1 + 2) + i8`).
+            if !matches!(
+                expr.kind,
+                ExprKind::Int(_)
+                    | ExprKind::Float(_)
+                    | ExprKind::Bool(_)
+                    | ExprKind::Str(_)
+                    | ExprKind::CStr(_)
+                    | ExprKind::ByteStr(_)
+                    | ExprKind::Ident(_)
+            ) && !Self::is_dot_variant_expr(expr)
+                && !ty_contains_any_placeholder(&ty)
+            {
+                self.fn_state.cur_expr_types.insert(expr.id, ty);
+            }
         }
     }
 
     /// Records the authoritative resolved `TypeExpr` for `expr` into `VerifiedHir` (compact
-    /// interned pool) and memoizes concrete compound expression types in per-fn scratch.
+    /// interned pool). Never mutates `cur_expr_types` (pure `expected = None` memo table).
     pub(super) fn record_hir_expr_type(&mut self, expr: &Expr, ty: &TypeExpr) {
-        if !expr.id.is_valid() {
-            return;
-        }
-        self.acc.hir.record_expr_type(expr.id, ty);
-        if !matches!(
-            expr.kind,
-            ExprKind::Int(_)
-                | ExprKind::Float(_)
-                | ExprKind::Bool(_)
-                | ExprKind::Str(_)
-                | ExprKind::CStr(_)
-                | ExprKind::ByteStr(_)
-                | ExprKind::Ident(_)
-        ) && !ty_contains_any_placeholder(ty)
-        {
-            self.fn_state.cur_expr_types.insert(expr.id, ty.clone());
+        if expr.id.is_valid() {
+            self.acc.hir.record_expr_type(expr.id, ty);
         }
     }
 
@@ -563,13 +567,17 @@ impl CheckerCtx {
                 }
                 if is_untyped_int_expr(left) && self.is_int_ty(&rt) {
                     lt = rt.clone();
-                    self.record_hir_expr_type(left, &lt);
+                    if matches!(left.kind, ExprKind::Int(_)) {
+                        self.record_hir_expr_type(left, &lt);
+                    }
                 } else if is_untyped_int_expr(right) && self.is_int_ty(&lt) {
                     rt = lt.clone();
                     self.record_hir_expr_type(right, &rt);
                 } else if is_untyped_float_expr(left) && self.is_float_ty(&rt) {
                     lt = rt.clone();
-                    self.record_hir_expr_type(left, &lt);
+                    if matches!(left.kind, ExprKind::Float(_)) {
+                        self.record_hir_expr_type(left, &lt);
+                    }
                 } else if is_untyped_float_expr(right) && self.is_float_ty(&lt) {
                     rt = lt.clone();
                     self.record_hir_expr_type(right, &rt);
