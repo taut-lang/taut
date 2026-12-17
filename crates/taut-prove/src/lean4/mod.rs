@@ -29,6 +29,7 @@ mod pure_norm;
 pub mod receipt;
 mod synth;
 mod synth_transitive;
+pub mod taut_lean;
 pub mod worker;
 
 pub use inout_proj::{InoutRejectReason, check_single_inout_lean_eligibility};
@@ -1960,7 +1961,7 @@ pub use bridge::{
     program_has_verify_lean, program_has_verify_lean_or_pin, resolve_lean_proof_path,
     scaffold_external_proof_file, scaffold_external_proof_file_with_import,
     strip_lean_comments_and_strings, sync_workspace_taut_spec_lean, verify_fn_with_lean4_bridge,
-    write_file_if_changed,
+    verify_fn_with_lean4_bridge_with_engine, write_file_if_changed,
 };
 pub use receipt::{
     LEAN4_DEFAULT_TOOLCHAIN, LEAN4_GENERATED_LAKEFILE_MARKER, LEAN4_RECEIPT_FORMAT, Lean4Receipt,
@@ -1968,8 +1969,19 @@ pub use receipt::{
     compute_canonical_fn_contract_sha256, compute_lean4_receipt_entry_sha256,
     compute_lean4_receipt_sha256, default_lean4_receipt_path, ensure_lean4_project_files,
     load_and_validate_lean4_receipt, resolve_project_root_for_file, seal_lean4_receipt,
-    seal_lean4_receipt_entry, verify_external_theorem_with_kernel,
-    verify_fn_against_lean4_receipt, write_lean4_receipt_atomic,
+    seal_lean4_receipt_entry, seal_lean4_receipt_entry_with_allowlist,
+    verify_external_theorem_with_kernel, verify_fn_against_lean4_receipt,
+    write_lean4_receipt_atomic,
+};
+pub use taut_lean::{
+    ALLOWED_TAUT_LEAN_AXIOMS, LeanEngineTheoremOutcome, LeanSyncEngine, TAUT_LEAN_ENGINE_TAG,
+    TAUT_LEAN_STRICT_ENGINE_TAG, TautLeanVerifyResult, allowed_axioms_for_receipt_version,
+    audit_lean4_dir_cross_check, audit_lean4_dir_with_taut_lean,
+    audit_lean4_dir_with_taut_lean_bin, find_taut_lean_bin, is_taut_lean_receipt_version,
+    parse_taut_lean_verify_output, resolve_taut_lean_bin_strict, run_taut_lean_verify_file,
+    seal_and_write_lean4_receipt, validate_taut_lean_axioms,
+    verify_external_theorem_with_engine, verify_external_theorem_with_taut_lean,
+    verify_standalone_lean_file_with_taut_lean,
 };
 /// Renders a Taut `Program` into a standalone Lean 4 specification & theorem file (`TautSpec.lean`)
 /// together with a deterministic SHA-256 obligation manifest.

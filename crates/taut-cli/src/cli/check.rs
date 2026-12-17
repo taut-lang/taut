@@ -1588,6 +1588,7 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     let mut strict_wired = false;
     let mut require_lean_kernel = false;
     let mut no_lean_worker = false;
+    let mut cross_check_lean = false;
     let mut paranoid_mode = false;
     let mut report_json: Option<PathBuf> = None;
     let mut i = 0usize;
@@ -1629,6 +1630,10 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
                 no_lean_worker = true;
                 i += 1;
             }
+            "--cross-check-lean" => {
+                cross_check_lean = true;
+                i += 1;
+            }
             "--paranoid" => {
                 paranoid_mode = true;
                 i += 1;
@@ -1649,7 +1654,7 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     }
     if dir_arg.is_none() && pins_file.is_none() && lean_files.is_empty() {
         eprintln!(
-            "usage: taut verify-proofs [<proof_dir>] [--solver kernel|dep-kernel|lean4|lean4-kernel|z3|cvc5|all|auto] [--require-lean-kernel] [--no-lean-worker] [--pins <verify/pins.txt>] [--root <dir>] [--scan <path>]... [--update-pins] [--strict-wired] [--lean <file.lean>]... [--report-json <out.json>]"
+            "usage: taut verify-proofs [<proof_dir>] [--solver kernel|dep-kernel|taut-lean|lean4|lean4-kernel|z3|cvc5|all|auto] [--cross-check-lean] [--require-lean-kernel] [--no-lean-worker] [--pins <verify/pins.txt>] [--root <dir>] [--scan <path>]... [--update-pins] [--strict-wired] [--lean <file.lean>]... [--report-json <out.json>]"
         );
         return ExitCode::from(2);
     }
@@ -1691,31 +1696,46 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
                         .flatten()
                         .flatten()
                         .any(|e| e.path().extension().and_then(|s| s.to_str()) == Some("taut"))));
-        if matches!(solver, "lean4" | "lean4-kernel") && is_taut_target {
-            let code = super::lean_sync::run_lean_sync_targets(
+        if matches!(solver, "lean4" | "lean4-kernel" | "taut-lean" | "all") && is_taut_target {
+            let sync_engine = if cross_check_lean || solver == "all" {
+                taut_verify::LeanSyncEngine::Both
+            } else if solver == "taut-lean" {
+                taut_verify::LeanSyncEngine::TautLean
+            } else {
+                taut_verify::LeanSyncEngine::Lean4
+            };
+            let code = super::lean_sync::run_lean_sync_targets_with_engine(
                 &[dir_path.to_path_buf()],
                 None,
                 &std::collections::BTreeSet::new(),
                 false,
+                sync_engine,
             );
             if code != ExitCode::SUCCESS {
                 all_ok = false;
             }
         } else {
-        let effective_solver = if require_lean_kernel && matches!(solver, "lean4" | "auto") {
+        let effective_solver = if cross_check_lean
+            && matches!(solver, "taut-lean" | "lean4" | "lean4-kernel" | "all" | "auto")
+        {
+            "taut-lean+lean4"
+        } else if require_lean_kernel && matches!(solver, "lean4" | "auto") {
             "lean4-kernel"
         } else {
             solver
         };
+        let t_audit = std::time::Instant::now();
         match taut_verify::verify_proof_certificates_dir(dir_path, effective_solver) {
             Ok(rep) => {
+                let audit_ms = t_audit.elapsed().as_secs_f64() * 1000.0;
                 println!(
-                    "Taut Independent Proof Auditor (`{}` via `{}`): {} ({}/{} certificates proved unsat)",
+                    "Taut Independent Proof Auditor (`{}` via `{}`): {} ({}/{} certificates proved unsat, {:.1}ms)",
                     dir,
                     rep.solver,
                     if rep.ok { "PASS" } else { "FAIL" },
                     rep.verified,
-                    rep.total
+                    rep.total,
+                    audit_ms
                 );
                 if rep.solver == "lean4-static-auditor" {
                     eprintln!(
@@ -1748,7 +1768,30 @@ pub(crate) fn cmd_verify_proofs(args: &[String]) -> ExitCode {
     }
 
     let mut pins_report: Option<taut_verify::pins::PinsAuditReport> = None;
-    if pins_file.is_some() || !lean_files.is_empty() {
+    if pins_file.is_none()
+        && !lean_files.is_empty()
+        && matches!(solver, "taut-lean" | "taut-lean-strict")
+    {
+        match super::formal_tools::run_standalone_taut_lean_audit(
+            &lean_files,
+            solver == "taut-lean-strict",
+            cross_check_lean,
+            root_dir.as_ref(),
+            &scan_paths,
+            strict_wired,
+        ) {
+            Ok((tl_ok, rep)) => {
+                if !tl_ok {
+                    all_ok = false;
+                }
+                pins_report = rep;
+            }
+            Err(e) => {
+                eprintln!("error: {}", e);
+                return ExitCode::from(1);
+            }
+        }
+    } else if pins_file.is_some() || !lean_files.is_empty() {
         let pfile = pins_file.unwrap_or_else(|| PathBuf::from("verify/pins.txt"));
         let rdir = root_dir.unwrap_or_else(|| {
             std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))

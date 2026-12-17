@@ -54,6 +54,18 @@ pub fn lean_worker_disabled() -> bool {
     })
 }
 
+/// Returns an explicit env-var override for the official `lean` (Lean 4) binary:
+/// checks `TAUT_LEAN4_BIN` first, then legacy `TAUT_LEAN_BIN` (ignoring `TAUT_LEAN_BIN` when it
+/// explicitly names a `taut-lean` native verifier binary so dual-oracle / fallback paths still
+/// find official `lean` on `PATH`).
+pub(super) fn official_lean_env_override() -> Option<std::ffi::OsString> {
+    if let Some(v) = std::env::var_os("TAUT_LEAN4_BIN").filter(|v| !v.is_empty()) {
+        return Some(v);
+    }
+    std::env::var_os("TAUT_LEAN_BIN")
+        .filter(|v| !v.is_empty() && !super::taut_lean::is_likely_taut_lean_bin_path(std::path::Path::new(v)))
+}
+
 /// Process-wide toggle for `--no-lean-worker` (used by `taut verify-proofs --no-lean-worker`
 /// and parity tests).
 pub fn set_lean_worker_disabled(disabled: bool) {
@@ -407,9 +419,10 @@ mod native {
     }
 
     /// Resolves `(real_lean_bin, version_tag)` with fail-closed disk & memory memoization.
-    /// Respects explicit `explicit_bin` and `TAUT_LEAN_BIN` verbatim (never substituting `elan`).
+    /// Respects explicit `explicit_bin`, `TAUT_LEAN4_BIN`, and official-Lean `TAUT_LEAN_BIN`
+    /// verbatim (never substituting `elan`).
     pub fn resolve_lean_binary_and_version(explicit_bin: Option<&OsStr>) -> Option<(PathBuf, String)> {
-        let env_override = std::env::var_os("TAUT_LEAN_BIN").filter(|v| !v.is_empty());
+        let env_override = super::official_lean_env_override();
         let requested: Option<OsString> = explicit_bin
             .map(|b| b.to_os_string())
             .or(env_override);
@@ -1093,7 +1106,7 @@ mod native {
         let t0 = Instant::now();
         let raw_bin = lean_bin
             .map(|b| b.to_os_string())
-            .or_else(|| std::env::var_os("TAUT_LEAN_BIN").filter(|v| !v.is_empty()))
+            .or_else(super::official_lean_env_override)
             .unwrap_or_else(|| OsString::from("lean"));
         let resolved_bin = resolve_lean_bin_for_spawn(&raw_bin);
 

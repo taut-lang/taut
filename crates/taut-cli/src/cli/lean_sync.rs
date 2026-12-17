@@ -19,17 +19,15 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use taut_syntax::{FnDecl, Item};
 use taut_verify::{
-    LEAN4_RECEIPT_FORMAT, Lean4Receipt, Lean4ReceiptEntry, VerifyLeanSpec,
-    collect_local_imported_lean_digests, compute_canonical_fn_contract_sha256,
-    default_lean4_receipt_path, ensure_lean4_project_files,
-    export_verify_lean_bridge_spec, has_lean_verify_pin_attr, has_verify_lean_attr,
-    lean4::sha256_hex, lean_version_tag, load_and_validate_lean4_receipt,
-    module_ident_for_program_file, parse_verify_lean_attr, parse_verify_pin_lean_spec,
-    resolve_lean_proof_path, resolve_project_root_for_file,
+    LEAN4_RECEIPT_FORMAT, Lean4Receipt, Lean4ReceiptEntry, LeanSyncEngine, TAUT_LEAN_ENGINE_TAG,
+    VerifyLeanSpec, collect_local_imported_lean_digests, compute_canonical_fn_contract_sha256,
+    default_lean4_receipt_path, ensure_lean4_project_files, export_verify_lean_bridge_spec,
+    has_lean_verify_pin_attr, has_verify_lean_attr, lean4::sha256_hex, lean_version_tag,
+    load_and_validate_lean4_receipt, module_ident_for_program_file, parse_verify_lean_attr,
+    parse_verify_pin_lean_spec, resolve_lean_proof_path, resolve_project_root_for_file,
     scaffold_external_proof_file_with_import, seal_lean4_receipt,
-    verify_external_theorem_with_kernel,
-    verify_fn_with_lean4_bridge, write_file_if_changed,
-    write_lean4_receipt_atomic,
+    verify_external_theorem_with_engine, verify_fn_with_lean4_bridge_with_engine,
+    write_file_if_changed, write_lean4_receipt_atomic,
 };
 
 fn rel_slash(root: &Path, path: &Path) -> String {
@@ -103,7 +101,7 @@ fn parse_fn_lean_or_pin_spec(f: &FnDecl) -> Result<Option<VerifyLeanSpec>, Strin
 
 pub(crate) fn cmd_lean(args: &[String]) -> ExitCode {
     let Some(sub) = args.first().map(String::as_str) else {
-        eprintln!("usage: taut lean <sync|status> [file.taut|pkg_dir]... [--dir proofs/lean4] [--workspace] [--check] [--fn <name>]");
+        eprintln!("usage: taut lean <sync|status> [file.taut|pkg_dir]... [--dir proofs/lean4] [--engine auto|taut-lean|lean4|both] [--workspace] [--check] [--fn <name>]");
         return ExitCode::from(2);
     };
     match sub {
@@ -122,6 +120,7 @@ pub(crate) fn cmd_lean_sync(args: &[String]) -> ExitCode {
     let mut fn_filters: BTreeSet<String> = BTreeSet::new();
     let mut workspace_mode = false;
     let mut check_only = false;
+    let mut engine = LeanSyncEngine::Auto;
 
     let mut i = 0usize;
     while i < args.len() {
@@ -129,6 +128,26 @@ pub(crate) fn cmd_lean_sync(args: &[String]) -> ExitCode {
             "--dir" if i + 1 < args.len() => {
                 lean_dir_override = Some(PathBuf::from(&args[i + 1]));
                 i += 2;
+            }
+            "--engine" if i + 1 < args.len() => {
+                match LeanSyncEngine::parse_cli(&args[i + 1]) {
+                    Ok(e) => engine = e,
+                    Err(msg) => {
+                        eprintln!("error: {}", msg);
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 2;
+            }
+            s if s.starts_with("--engine=") => {
+                match LeanSyncEngine::parse_cli(&s["--engine=".len()..]) {
+                    Ok(e) => engine = e,
+                    Err(msg) => {
+                        eprintln!("error: {}", msg);
+                        return ExitCode::from(2);
+                    }
+                }
+                i += 1;
             }
             "--workspace" => {
                 workspace_mode = true;
@@ -157,7 +176,7 @@ pub(crate) fn cmd_lean_sync(args: &[String]) -> ExitCode {
         Ok(ts) if !ts.is_empty() => ts,
         Ok(_) => {
             eprintln!(
-                "usage: taut lean sync [file.taut|pkg_dir]... [--dir proofs/lean4] [--workspace] [--check] [--fn <name>]"
+                "usage: taut lean sync [file.taut|pkg_dir]... [--dir proofs/lean4] [--engine auto|taut-lean|lean4|both] [--workspace] [--check] [--fn <name>]"
             );
             eprintln!("hint: run inside a directory containing `taut.toml` or `.taut` files, or pass target paths explicitly.");
             return ExitCode::from(2);
@@ -168,11 +187,12 @@ pub(crate) fn cmd_lean_sync(args: &[String]) -> ExitCode {
         }
     };
 
-    run_lean_sync_targets(
+    run_lean_sync_targets_with_engine(
         &resolved_targets,
         lean_dir_override.as_deref(),
         &fn_filters,
         check_only,
+        engine,
     )
 }
 
@@ -229,13 +249,17 @@ struct PendingReceiptBatch {
     synced_fn_keys: BTreeSet<(String, String)>,
     full_source_files: BTreeSet<String>,
     any_failed: bool,
+    used_taut_lean: bool,
+    used_lean4: bool,
+    lean4_ver_tag: Option<String>,
 }
 
-pub(crate) fn run_lean_sync_targets(
+pub(crate) fn run_lean_sync_targets_with_engine(
     resolved_targets: &[PathBuf],
     lean_dir_override: Option<&Path>,
     fn_filters: &BTreeSet<String>,
     check_only: bool,
+    engine: LeanSyncEngine,
 ) -> ExitCode {
     let mut verified_total = 0usize;
     let mut scaffolded_total = 0usize;
@@ -400,6 +424,9 @@ pub(crate) fn run_lean_sync_targets(
                 synced_fn_keys: BTreeSet::new(),
                 full_source_files: BTreeSet::new(),
                 any_failed: false,
+                used_taut_lean: false,
+                used_lean4: false,
+                lean4_ver_tag: None,
             });
 
         loaded_targets.push(LoadedSyncTarget {
@@ -617,12 +644,12 @@ pub(crate) fn run_lean_sync_targets(
 
             match spec {
                 VerifyLeanSpec::Inline { .. } => {
-                    match verify_fn_with_lean4_bridge(&loaded.prog, f, &spec) {
-                        Ok(outcome) => {
+                    match verify_fn_with_lean4_bridge_with_engine(&loaded.prog, f, &spec, engine) {
+                        Ok((outcome, eng_label)) => {
                             verified_total += 1;
                             println!(
-                                "  [VERIFIED]   {} -> inline (axioms={:?}, 0 sorry)",
-                                f.name, outcome.axioms
+                                "  [VERIFIED]   {} -> inline (engine={}, {:.1}ms, axioms={:?}, 0 sorry)",
+                                f.name, eng_label, outcome.elapsed_ms, outcome.axioms
                             );
                         }
                         Err(e) => {
@@ -677,15 +704,27 @@ pub(crate) fn run_lean_sync_targets(
                         continue;
                     }
 
-                    match verify_external_theorem_with_kernel(
+                    match verify_external_theorem_with_engine(
                         &group.lean_dir,
                         &group.spec_defs_path,
                         &resolved_proof,
                         &fn_spec_out,
                         info,
                         thm_name,
+                        engine,
                     ) {
-                        Ok(axioms) => {
+                        Ok(outcome) => {
+                            let axioms = outcome.axioms;
+                            if outcome.engine_used == "taut-lean" {
+                                batch.used_taut_lean = true;
+                            } else if outcome.engine_used == "taut-lean+lean4" {
+                                batch.used_taut_lean = true;
+                                batch.used_lean4 = true;
+                                batch.lean4_ver_tag = Some(lean_version_tag());
+                            } else {
+                                batch.used_lean4 = true;
+                                batch.lean4_ver_tag = Some(outcome.lean_version.clone());
+                            }
                             let lean_src = match fs::read_to_string(&resolved_proof) {
                                 Ok(s) => s,
                                 Err(e) => {
@@ -742,8 +781,8 @@ pub(crate) fn run_lean_sync_targets(
                             batch.entries.push(entry);
                             verified_total += 1;
                             println!(
-                                "  [VERIFIED]   {} -> {}#{} (axioms={:?}, 0 sorry, kernel type-checked)",
-                                f.name, lean_rel, thm_name, axioms
+                                "  [VERIFIED]   {} -> {}#{} (engine={}, {:.1}ms, axioms={:?}, 0 sorry, kernel type-checked)",
+                                f.name, lean_rel, thm_name, outcome.engine_used, outcome.elapsed_ms, axioms
                             );
                         }
                         Err(e) => {
@@ -783,9 +822,25 @@ pub(crate) fn run_lean_sync_targets(
             }
         }
 
+        let receipt_lean_version = if batch.used_taut_lean && batch.used_lean4 {
+            format!(
+                "taut-lean+lean4 ({})",
+                batch
+                    .lean4_ver_tag
+                    .clone()
+                    .unwrap_or_else(lean_version_tag)
+            )
+        } else if batch.used_taut_lean {
+            TAUT_LEAN_ENGINE_TAG.to_string()
+        } else {
+            batch
+                .lean4_ver_tag
+                .clone()
+                .unwrap_or_else(lean_version_tag)
+        };
         let mut receipt = Lean4Receipt {
             format: LEAN4_RECEIPT_FORMAT.to_string(),
-            lean_version: lean_version_tag(),
+            lean_version: receipt_lean_version,
             spec_defs_path: batch.spec_defs_path_rel.clone(),
             spec_defs_sha256: batch.spec_defs_sha256.clone(),
             entries: merged_entries,

@@ -21,9 +21,10 @@ env:
 
 jobs:
   # Fast path-aware change classifier:
-  # - On `push` (main), `schedule` (nightly), and `workflow_dispatch`: enables EVERY tier unconditionally.
-  # - On `pull_request`: skips untouched platform/app/ROCm tiers so doc-only or single-subsystem PRs
-  #   receive feedback in seconds-to-minutes while `main` + nightly preserve 100% full coverage.
+  # - On `schedule` (nightly) and `workflow_dispatch`: enables EVERY tier unconditionally.
+  # - On `pull_request` and `push` (main): computes changed files (falling back to all-true if
+  #   `before` is all-zeros or `git diff` fails) so docs/workflow-only merges to `main` skip
+  #   untouched platform/app/ROCm/macOS tiers while nightly preserves 100% full coverage.
   changes:
     name: Classify Changed Subsystems
     runs-on: ubuntu-latest
@@ -37,7 +38,7 @@ jobs:
       docs_or_site: ${{ steps.filter.outputs.docs_or_site }}
     steps:
       - uses: actions/checkout@v4
-        if: github.event_name == 'pull_request'
+        if: github.event_name == 'pull_request' || github.event_name == 'push'
         with:
           fetch-depth: 0
       - name: Compute affected tiers
@@ -45,17 +46,33 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ github.event_name }}" != "pull_request" ]; then
+          enable_all() {
             for k in compiler gpu_rocm apps_and_demo macos_native windows_native docs_or_site; do
               echo "${k}=true" >> "$GITHUB_OUTPUT"
             done
-            echo "Non-PR event (${{ github.event_name }}): enabling ALL CI tiers."
+            echo "$1"
             exit 0
+          }
+
+          if [ "${{ github.event_name }}" != "pull_request" ] && [ "${{ github.event_name }}" != "push" ]; then
+            enable_all "Unconditional event (${{ github.event_name }}): enabling ALL CI tiers."
           fi
 
-          BASE_SHA="${{ github.event.pull_request.base.sha }}"
-          HEAD_SHA="${{ github.event.pull_request.head.sha }}"
-          CHANGED=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" || git diff --name-only HEAD~1 HEAD)
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+            HEAD_SHA="${{ github.event.pull_request.head.sha }}"
+            CHANGED=$(git diff --name-only "${BASE_SHA}...${HEAD_SHA}" || git diff --name-only HEAD~1 HEAD)
+          else
+            BEFORE_SHA="${{ github.event.before }}"
+            AFTER_SHA="${{ github.sha }}"
+            if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+              enable_all "Push with initial/zero before SHA: enabling ALL CI tiers."
+            fi
+            if ! CHANGED=$(git diff --name-only "${BEFORE_SHA}..${AFTER_SHA}"); then
+              enable_all "Push git diff (${BEFORE_SHA}..${AFTER_SHA}) failed: enabling ALL CI tiers."
+            fi
+          fi
+
           echo "Changed files:"
           printf '%s\n' "$CHANGED"
 
@@ -81,7 +98,7 @@ jobs:
   docs-and-hygiene:
     name: Docs, Site Sync & Static Hygiene Gate
     needs: [changes]
-    if: github.event_name == 'pull_request' && needs.changes.outputs.compiler == 'false'
+    if: (github.event_name == 'pull_request' || github.event_name == 'push') && needs.changes.outputs.compiler == 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -718,7 +735,8 @@ jobs:
           fi
 
   rust-tests-macos:
-    if: github.event_name != 'pull_request'
+    needs: [changes]
+    if: github.event_name != 'pull_request' && (needs.changes.outputs.compiler == 'true' || needs.changes.outputs.macos_native == 'true')
     name: Cargo Workspace & Doc Tests (macos-latest)
     runs-on: macos-latest
     timeout-minutes: 40
@@ -758,7 +776,8 @@ jobs:
           python3 scripts/audit_guard_mutation.py
 
   build-release-macos:
-    if: github.event_name != 'pull_request'
+    needs: [changes]
+    if: github.event_name != 'pull_request' && (needs.changes.outputs.compiler == 'true' || needs.changes.outputs.macos_native == 'true' || needs.changes.outputs.apps_and_demo == 'true')
     name: Build Release Binaries (macos-latest)
     runs-on: macos-latest
     timeout-minutes: 20
@@ -781,9 +800,9 @@ jobs:
           retention-days: 1
 
   metal-and-stdlib-macos:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (needs.changes.outputs.compiler == 'true' || needs.changes.outputs.macos_native == 'true')
     name: Metal Shaders, Stdlib, Benchmarks & Stage-3 Bootstrap (macos-latest)
-    needs: [build-release-macos]
+    needs: [changes, build-release-macos]
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
@@ -918,9 +937,9 @@ jobs:
           python3 editors/gdb_taut.py
 
   ecosystem-apps-and-site-macos:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (needs.changes.outputs.compiler == 'true' || needs.changes.outputs.macos_native == 'true' || needs.changes.outputs.apps_and_demo == 'true')
     name: Ecosystem, Metal/Pure-Taut AI Apps, Polyglot, LSP & Site (macos-latest)
-    needs: [build-release-macos]
+    needs: [changes, build-release-macos]
     runs-on: macos-latest
     timeout-minutes: 25
     steps:
