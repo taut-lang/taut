@@ -309,9 +309,13 @@ pub fn main() Int {
     let _ = std::fs::remove_file(&tmp_bin);
     assert!(out.status.success(), "native binary failed: {:?}", out);
     let stdout = String::from_utf8_lossy(&out.stdout);
+    // `x.as?(T)` returns zero-alloc `Option[T]` (unlike legacy `Result[T, Text]`), so when
+    // `tot_allocs == 0 && g_polls == 0`, `TAUT_AOT_MAIN_STATS_C` omits the stats line while still
+    // exiting 0 iff `tot_live == 0` (already verified by `out.status.success()` above).
     assert!(
-        stdout.contains("main() => 877") && stdout.contains("live_objects=0"),
-        "expected `main() => 877` & `live_objects=0`, got:\n{}",
+        stdout.contains("main() => 877")
+            && (!stdout.contains("live_objects=") || stdout.contains("live_objects=0")),
+        "expected `main() => 877` with zero live objects, got:\n{}",
         stdout
     );
 }

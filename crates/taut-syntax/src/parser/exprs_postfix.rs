@@ -701,7 +701,10 @@ impl<'a> Parser<'a> {
                     t,
                     TypeExpr::Named { name, args, .. }
                         if args.is_empty()
-                            && name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+                            && name
+                                .rsplit('.')
+                                .next()
+                                .is_some_and(|leaf| leaf.chars().next().is_some_and(|c| c.is_ascii_lowercase()))
                 )
             });
             let is_all_caps_const_index = is_all_caps_head

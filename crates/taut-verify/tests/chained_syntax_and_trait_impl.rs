@@ -1011,27 +1011,53 @@ pub pure fn encode_hdr() USize {
 
 #[test]
 fn const_array_index_followed_by_chained_cast_parses_as_index_not_generic_inst() {
+    use taut_syntax::ExprKind;
+
     let src = r#"
 const SQUARES List[UInt8] = [0u8, 1u8, 4u8, 9u8]
 
+pub record IdxBox { idx Int }
 pub record Wrap[T] { val T }
 impl[T] Wrap[T] {
     pub pure fn of(v T) Wrap[T] { Wrap { val = v } }
 }
 
-pub pure fn sum_indexed(idx Int) Int
+pub pure fn sum_indexed(idx Int, s IdxBox) Int
     requires idx >= 0 && idx < 4
+    requires s.idx >= 0 && s.idx < 4
 {
     let a = SQUARES[idx].as(Int)
     let b = SQUARES[0].as(Int)
-    let w = Wrap[Int].of(a + b)
+    let c = SQUARES[s.idx].as(Int)
+    let w = Wrap[Int].of(a + b + c)
     w.val
 }
 "#;
     let rep = check_program(&parse_expanded(src));
     assert!(
         rep.ok,
-        "ALL_CAPS[idx].as(Int) and ALL_CAPS[0].as(Int) must parse as Index (not GenericInst), got: {:?}",
+        "ALL_CAPS[idx].as(Int), ALL_CAPS[0].as(Int), and ALL_CAPS[s.idx].as(Int) must parse as Index (not GenericInst), got: {:?}",
         rep.diagnostics
+    );
+
+    // Module-qualified type arg `pool.DbPool[postgres.PgClient].new(1)` has a lowercase module
+    // prefix (`postgres`) but an uppercase type leaf (`PgClient`) -> MUST parse as `GenericInst`!
+    let qual_prog = parse("pub fn mk() Int { pool.DbPool[postgres.PgClient].new(1) }\n")
+        .expect("parse qualified generic inst");
+    let Item::Fn(f) = &qual_prog.items[0] else {
+        panic!("expected fn item");
+    };
+    let tail = f.body.tail.as_deref().expect("fn tail expr");
+    let ExprKind::Call { callee, .. } = &tail.kind else {
+        panic!("expected Call, got {:?}", tail.kind);
+    };
+    let ExprKind::Field { target, field } = &callee.kind else {
+        panic!("expected Field `.new`, got {:?}", callee.kind);
+    };
+    assert_eq!(field, "new");
+    assert!(
+        matches!(&target.kind, ExprKind::GenericInst { type_args, .. } if type_args.len() == 1),
+        "pool.DbPool[postgres.PgClient].new(1) MUST parse receiver as GenericInst, got {:?}",
+        target.kind
     );
 }
