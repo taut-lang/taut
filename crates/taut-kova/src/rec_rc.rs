@@ -742,7 +742,11 @@ pub(crate) fn compute_rec_rc_plan(
             continue;
         }
         for (ii, inst) in bb.insts.iter().enumerate() {
-            visit_inst_uses(inst, |v| note_any_use(v, bb.id, Some(ii), false));
+            super::record_cow::visit_effective_rec_rc_inst_uses(
+                f, inst, sigs, val_ty_names, local_ty_names, perceus_plan,
+                &inout_param_names, layouts, unboxed_scalar_records, flat_pod_enabled, meta,
+                |v| note_any_use(v, bb.id, Some(ii), false),
+            );
             match inst {
                 MirInst::StoreLocal { name, val } => {
                     if perceus_plan.is_managed(name)

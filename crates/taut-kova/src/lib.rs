@@ -85,6 +85,8 @@ pub use translation_validation::{
 mod cabi_tests;
 #[cfg(test)]
 mod drop_ir_tests;
+#[cfg(test)]
+mod rec_rc_tests;
 
 #[cfg(test)]
 mod tests {

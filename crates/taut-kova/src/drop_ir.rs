@@ -351,8 +351,6 @@ impl RecordDropGraph {
             Some(Self::list_drop_root_key(&lek))
         } else if let Some(cek) = self.chan_elem_drop_key(Some(e), flat_pod_enabled) {
             Some(Self::chan_drop_root_key(&cek))
-        } else if is_cow_rc_ty(Some(e), flat_pod_enabled, None) {
-            Some(COW_ELEM_DROP_KEY.to_string())
         } else if self.descriptors.contains_key(e) || self.flat_shell_records.contains(e) {
             Some(e.to_string())
         } else if self.descriptors.contains_key(&base) || self.flat_shell_records.contains(&base) {
@@ -373,6 +371,8 @@ impl RecordDropGraph {
             Some(ek)
         } else if self.is_flat_shell_boxed_enum(Some(e)) {
             Some(FLAT_SHELL_DROP_KEY.to_string())
+        } else if is_cow_rc_ty(Some(e), flat_pod_enabled, None) {
+            Some(COW_ELEM_DROP_KEY.to_string())
         } else {
             None
         }
@@ -928,21 +928,7 @@ pub(crate) fn build_kova_perceus_plan(
             || flat_pod_list_words_if_enabled(tn, flat_pod_enabled, meta).is_some()
             || tn.is_some_and(|t| {
                 is_closure_ty_name(t)
-                    || matches!(
-                        strip_type_generics(t).as_str(),
-                        "Bytes"
-                            | "Text"
-                            | "Mutex"
-                            | "Channel"
-                            | "AtomicInt"
-                            | "Weak"
-                            | "RwLock"
-                            | "CondVar"
-                            | "Arena"
-                            | "BytesSlice"
-                            | "StringBuf"
-                            | "Cell"
-                    )
+                    || super::record_cow::is_runtime_cow_handle_ty(t, false, true, meta)
             })
     };
     let is_rc_rec_or_enum = |tn: Option<&str>| -> bool {
@@ -1884,20 +1870,7 @@ pub(crate) fn collect_safe_non_escaping_cow_local_exit_drops(
     for (lname, tn) in local_ty_names {
         let is_rc_buf = is_known_list_ty_name(Some(tn.as_str()))
             || flat_pod_list_words_if_enabled(Some(tn.as_str()), flat_pod_enabled, meta).is_some()
-            || matches!(
-                strip_type_generics(tn).as_str(),
-                "Bytes"
-                    | "Text"
-                    | "Mutex"
-                    | "Channel"
-                    | "AtomicInt"
-                    | "Weak"
-                    | "RwLock"
-                    | "CondVar"
-                    | "Arena"
-                    | "BytesSlice"
-                    | "StringBuf"
-            );
+            || super::record_cow::is_runtime_cow_handle_ty(tn, false, false, meta);
         if !is_rc_buf
             || param_names.contains(lname.as_str())
             || inout_param_map.contains_key(lname)

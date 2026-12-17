@@ -12,6 +12,62 @@ use super::validate::is_non_escaping_readonly_sig;
 
 /// Returns `true` when `tn_opt` is a Perceus refcounted COW/immutable heap value
 /// (`List[...]`, `Bytes`, `Array`, or `Text`).
+/// True iff `raw` refers to a user-declared record or enum in `meta` (which uses heap-record /
+/// boxed-enum Perceus headers rather than runtime `TautObj*` COW headers, even when its short
+/// name collides with a runtime handle name such as `Arena` or `Cell` — `DEF-201`).
+pub(crate) fn is_user_declared_record_or_enum(
+    raw: &str,
+    short_base: &str,
+    meta: Option<&KovaProgramMeta>,
+) -> bool {
+    let Some(m) = meta else {
+        return false;
+    };
+    let trimmed = raw.trim();
+    let no_dyn = trimmed.strip_prefix("dyn ").unwrap_or(trimmed).trim();
+    let qual_base = no_dyn.split('[').next().unwrap_or(no_dyn).trim();
+    if m.record_fields.contains_key(qual_base) || m.record_fields.contains_key(short_base) {
+        return true;
+    }
+    if m.record_fields
+        .keys()
+        .any(|rn| rn.rsplit('.').next().unwrap_or(rn.as_str()) == short_base)
+    {
+        return true;
+    }
+    m.enum_variant_fields.keys().any(|(en, _)| {
+        let ebase = en.split('[').next().unwrap_or(en).trim();
+        ebase == qual_base || ebase.rsplit('.').next().unwrap_or(ebase) == short_base
+    })
+}
+
+/// True iff `raw` is a non-List runtime `TautObj*` handle type that is NOT shadowed by a
+/// user-declared record or enum in `meta` (`DEF-201`).
+pub(crate) fn is_runtime_cow_handle_ty(
+    raw: &str,
+    include_array: bool,
+    include_cell: bool,
+    meta: Option<&KovaProgramMeta>,
+) -> bool {
+    let base = strip_type_generics(raw);
+    if matches!(base.as_str(), "Bytes" | "Text") || (include_array && base == "Array") {
+        return true;
+    }
+    let is_rt_handle = matches!(
+        base.as_str(),
+        "Mutex"
+            | "Channel"
+            | "AtomicInt"
+            | "Weak"
+            | "RwLock"
+            | "CondVar"
+            | "Arena"
+            | "BytesSlice"
+            | "StringBuf"
+    ) || (include_cell && base == "Cell");
+    is_rt_handle && !is_user_declared_record_or_enum(raw, &base, meta)
+}
+
 pub(crate) fn is_cow_rc_ty(
     tn_opt: Option<&str>,
     flat_pod_enabled: &BTreeSet<String>,
@@ -20,24 +76,140 @@ pub(crate) fn is_cow_rc_ty(
     is_known_list_ty_name(tn_opt)
         || flat_pod_list_words_if_enabled(tn_opt, flat_pod_enabled, meta).is_some()
         || tn_opt.is_some_and(|t| {
-            is_closure_ty_name(t)
-                || matches!(
-                    strip_type_generics(t).as_str(),
-                    "Bytes"
-                        | "Array"
-                        | "Text"
-                        | "Mutex"
-                        | "Channel"
-                        | "AtomicInt"
-                        | "Weak"
-                        | "RwLock"
-                        | "CondVar"
-                        | "Arena"
-                        | "BytesSlice"
-                        | "StringBuf"
-                        | "Cell"
-                )
+            is_closure_ty_name(t) || is_runtime_cow_handle_ty(t, true, true, meta)
         })
+}
+
+/// Visits `MirVal` operands of `inst` that are actually read at KIR codegen for Perceus
+/// heap-record / boxed-enum `RecRcPlan` liveness & single-move eligibility (`DEF-199`).
+///
+/// Mirrors `taut_mir::rc_analysis::plan_builder` (`313–346`): `taut-mir` lowers nested `inout`
+/// call arguments and method receivers by storing the moved-out leaf into an owning temp slot
+/// (`__mir_inout_*` / `__mir_rmw_*`) and still listing that SSA value in `Call.args[ai]` /
+/// `MethodCall.receiver`. Kova's `calls.rs` and `calls_method.rs` pass `&%slot` and never read
+/// the SSA register; skipping ONLY those slot-backed `inout` positions lets `owned_single_move_vals`
+/// transfer `+1` into the slot without a spurious `@kova_taut_rec_rc_inc` (which otherwise forces
+/// unconditional `rclone_slow` + O(N^2) CoW amplification), while still visiting any non-`inout`
+/// aliased uses of the same value (e.g. `self.a.merge(self.a)`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_effective_rec_rc_inst_uses(
+    f: &MirFunction,
+    inst: &MirInst,
+    sigs: &BTreeMap<String, FnSig>,
+    val_ty_names: &BTreeMap<MirVal, String>,
+    local_ty_names: &BTreeMap<String, String>,
+    perceus_plan: &taut_mir::perceus::MirPerceusPlan,
+    inout_param_names: &BTreeSet<&str>,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    flat_pod_enabled: &BTreeSet<String>,
+    meta: Option<&KovaProgramMeta>,
+    mut cb: impl FnMut(MirVal),
+) {
+    let is_owning_rec_slot = |sn: &str, fallback_val: MirVal| -> bool {
+        (perceus_plan.is_managed(sn)
+            || inout_param_names.contains(sn)
+            || sn.starts_with("__mir_rmw_"))
+            && super::rec_rc::is_rc_rec_or_enum_ty(
+                local_ty_names
+                    .get(sn)
+                    .or_else(|| val_ty_names.get(&fallback_val))
+                    .map(String::as_str),
+                layouts,
+                unboxed_scalar_records,
+                flat_pod_enabled,
+                meta,
+            )
+    };
+    match inst {
+        MirInst::Call {
+            dst, callee, args, ..
+        } if f.call_inout_writebacks.contains_key(dst) => {
+            let csig = sigs.get(callee);
+            let wbs = &f.call_inout_writebacks[dst];
+            for (ai, &u) in args.iter().enumerate() {
+                let is_slot_backed_inout = csig.is_some_and(|s| s.inout_indices.contains(&ai))
+                    && wbs
+                        .iter()
+                        .any(|(pi, sn)| *pi == ai && is_owning_rec_slot(sn, u));
+                if !is_slot_backed_inout {
+                    cb(u);
+                }
+            }
+        }
+        MirInst::MethodCall {
+            dst,
+            receiver,
+            method,
+            args,
+            inout_slot,
+            ..
+        } if inout_slot.is_some() || f.call_inout_writebacks.contains_key(dst) => {
+            let msig = resolve_method_sig(
+                sigs,
+                val_ty_names.get(receiver).map(String::as_str),
+                method,
+            );
+            let is_builtin_method = matches!(
+                method.as_str(),
+                "push"
+                    | "pop"
+                    | "clear"
+                    | "len"
+                    | "is_empty"
+                    | "append"
+                    | "append_range"
+                    | "to_bytes"
+                    | "to_text"
+                    | "push_u16_le"
+                    | "push_u32_le"
+                    | "push_u64_le"
+                    | "write_u16_le"
+                    | "write_u32_le"
+                    | "write_u64_le"
+                    | "read_u16_le"
+                    | "read_u32_le"
+                    | "read_u64_le"
+                    | "wrapping_add"
+                    | "wrapping_sub"
+                    | "wrapping_mul"
+                    | "saturating_add"
+                    | "saturating_sub"
+                    | "saturating_mul"
+                    | "rotl"
+                    | "rotr"
+                    | "clz"
+                    | "ctz"
+                    | "popcnt"
+                    | "bswap"
+                    | "to_bits"
+                    | "byte_at"
+            );
+            let recv_slot_backed = !is_builtin_method
+                && msig.is_some_and(|s| s.inout_indices.contains(&0))
+                && inout_slot
+                    .as_deref()
+                    .is_some_and(|sn| is_owning_rec_slot(sn, *receiver));
+            if !recv_slot_backed {
+                cb(*receiver);
+            }
+            let wbs = f.call_inout_writebacks.get(dst);
+            for (ai, &u) in args.iter().enumerate() {
+                let pidx = ai + 1;
+                let is_slot_backed_inout = !is_builtin_method
+                    && msig.is_some_and(|s| s.inout_indices.contains(&pidx))
+                    && wbs.is_some_and(|pairs| {
+                        pairs
+                            .iter()
+                            .any(|(pi, sn)| *pi == pidx && is_owning_rec_slot(sn, u))
+                    });
+                if !is_slot_backed_inout {
+                    cb(u);
+                }
+            }
+        }
+        _ => super::ssa_opt::visit_inst_uses(inst, cb),
+    }
 }
 
 pub(crate) use super::containers::{
