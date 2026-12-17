@@ -257,7 +257,7 @@ impl CheckerCtx {
                         notes: vec![
                             "extern C declarations and Taut functions cannot share an unmangled name in the same package because their calling conventions and Perceus RC ownership differ".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 if let Some(prev) = seen_externs.get(&ef.name) {
@@ -280,7 +280,7 @@ impl CheckerCtx {
                                     prev_ret.as_deref().unwrap_or("Unit")
                                 ),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 } else {
@@ -325,7 +325,7 @@ impl CheckerCtx {
                             notes: vec![
                                 "overloaded functions must differ in parameter count or erased base parameter types".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     } else {
                         seen.insert(sig, f.span);
@@ -473,7 +473,7 @@ impl CheckerCtx {
                             notes: vec![
                                 "overloaded methods must differ in receiver kind, parameter count, or erased base parameter types".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     } else {
                         seen.insert(sig, m.span);
@@ -524,7 +524,7 @@ impl CheckerCtx {
                         notes: vec![
                             "each `(Interface, Target)` pair may have at most one implementation in scope".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else {
                     seen_interface_impls.insert(dup_key, imp.span);

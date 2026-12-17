@@ -126,7 +126,7 @@ pub(super) fn run_layer3_verification(
                     "add `import std.proof` at the top of the file to opt into Layer-3 dependent proofs"
                         .into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         return out;
@@ -160,11 +160,15 @@ pub(super) fn run_layer3_verification(
             if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                 out.kernel_witnesses.push((ob.clone(), rule));
             }
-            proofs.push(ProofRecord {
-                obligation: ob,
-                tier: ProofTier::L0Fast,
-                span: block_span,
-            });
+            proofs.push(ProofRecord::new(
+                ob,
+                ProofTier::L0Fast,
+                block_span,
+                taut_prove::ObligationKind::FunctionalContract,
+                taut_prove::ObligationCategory::Postcondition,
+                fn_name.to_string(),
+                0,
+            ));
         } else {
             entry.1 = false;
             let fail_span = res
@@ -197,7 +201,7 @@ pub(super) fn run_layer3_verification(
                 ),
                 span: fail_span,
                 notes,
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -221,7 +225,7 @@ pub(super) fn run_layer3_verification(
                     notes: vec![
                         "add a `proof { ... }` tactic block discharging the theorem goal".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }

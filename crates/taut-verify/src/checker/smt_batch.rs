@@ -154,6 +154,10 @@ impl CheckerCtx {
             }
         }
         if proved {
+            let safety_cat = match &ob.kind {
+                PendingL1SafetyKind::SafeIndex { .. } => ObligationCategory::Bounds,
+                PendingL1SafetyKind::NoOverflow { .. } => ObligationCategory::Overflow,
+            };
             match ob.kind {
                 PendingL1SafetyKind::SafeIndex {
                     node_id,
@@ -172,11 +176,13 @@ impl CheckerCtx {
                     self.record_proved_no_overflow(node_id, ty_dep);
                 }
             }
-            self.acc.proofs.push(ProofRecord {
-                obligation: ob.obligation,
-                tier: ProofTier::L1Smt,
-                span: ob.span,
-            });
+            self.push_proof(
+                ObligationKind::Safety,
+                safety_cat,
+                ProofTier::L1Smt,
+                ob.span,
+                ob.obligation,
+            );
         } else if let PendingL1SafetyKind::SafeIndex {
             pending_oob_diag: Some(diag),
             ..
@@ -411,11 +417,8 @@ impl CheckerCtx {
                             rup_rule,
                         );
                     }
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: context.clone(),
-                        tier: ProofTier::L1Smt,
-                        span: *span,
-                    });
+                    let (kind, cat) = obligation_kind_from_diag_code(fail_code, pred);
+                    self.push_proof(kind, cat, ProofTier::L1Smt, *span, context.clone());
                 } else {
                     self.check_predicate_obligation(
                         pred,

@@ -163,7 +163,7 @@ where
                         "change parameter `{}` to `inout` or avoid mutating a borrowed copy inside `@mem.no_cow`",
                         orig_param
                     )],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 return;
             }
@@ -181,7 +181,7 @@ where
                                 "eliminate live alias `{}` before mutating `{}` (use last-use move or `inout` projection)",
                                 other, root
                             )],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         break;
                     }

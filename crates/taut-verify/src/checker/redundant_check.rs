@@ -249,7 +249,7 @@ impl CheckerCtx {
             message,
             span: expr.span,
             notes: vec![note],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 
@@ -424,7 +424,7 @@ impl CheckerCtx {
             ),
             span: cond.span,
             notes: vec![note.into()],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
 
         if can_fold {

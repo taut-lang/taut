@@ -79,7 +79,7 @@ impl CheckerCtx {
                             "declare a scalar `const {} = ...` (or import it) to match by constant value, or use a lowercase identifier to bind a variable",
                             short
                         )],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -466,7 +466,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes,
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             return;
@@ -500,7 +500,7 @@ impl CheckerCtx {
                             "expected a variant of enum `{}`",
                             base.display_name()
                         )],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     return;
                 }
@@ -522,7 +522,7 @@ impl CheckerCtx {
                         short,
                         base.display_name()
                     )],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             return;
@@ -535,7 +535,7 @@ impl CheckerCtx {
                     message: format!("unit variant `{}` takes 0 payload fields, found 1", name),
                     span,
                     notes: vec![format!("match `{}` without parentheses", name)],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else if payload_tys.len() > 1 {
                 self.acc.diagnostics.push(Diagnostic {
@@ -547,7 +547,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         } else if let Some(sps) = subpats {
@@ -562,7 +562,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else {
                 for (pty, sp) in payload_tys.iter().zip(sps.iter()) {
@@ -613,7 +613,7 @@ impl CheckerCtx {
                         ),
                         span: *span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -657,7 +657,7 @@ impl CheckerCtx {
                             ),
                             span: *span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         return;
                     }
@@ -668,7 +668,7 @@ impl CheckerCtx {
                         message: format!("unknown record `{}` in match pattern", name),
                         span: *span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     return;
                 };
@@ -695,7 +695,7 @@ impl CheckerCtx {
                             ),
                             span: *span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -716,7 +716,7 @@ impl CheckerCtx {
                             ),
                             span: *span,
                             notes: vec![format!("use `{} {{ {}, .. }}` to ignore omitted fields", rec.name, fields.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>().join(", "))],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -783,7 +783,7 @@ impl CheckerCtx {
                         notes: vec![
                             "remove the catch-all `_` arm or remove `@verify.strict_match` if a fallback policy is intended".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -812,11 +812,13 @@ impl CheckerCtx {
             if taut_prove::proof_kernel::verify_kernel_rule(&rup, None).is_ok() {
                 self.record_farkas_audit(ob.clone(), rup);
             }
-            self.acc.proofs.push(ProofRecord {
-                obligation: ob,
-                tier: ProofTier::L0Fast,
+            self.push_proof(
+                ObligationKind::Safety,
+                ObligationCategory::MatchExhaustive,
+                ProofTier::L0Fast,
                 span,
-            });
+                ob,
+            );
         } else {
             let formatted: Vec<String> = missing
                 .into_iter()
@@ -831,7 +833,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec!["handle all variants explicitly or add a wildcard `_ => ...` arm".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -880,11 +882,8 @@ impl CheckerCtx {
                     smt_premises,
                     context,
                 );
-                self.acc.proofs.push(ProofRecord {
-                    obligation: context.to_string(),
-                    tier: ProofTier::L0Fast,
-                    span,
-                });
+                let (kind, cat) = obligation_kind_from_diag_code(fail_code, pred);
+                self.push_proof(kind, cat, ProofTier::L0Fast, span, context);
             }
             L0Result::Disproved(reason) => {
                 self.acc.diagnostics.push(Diagnostic {
@@ -892,7 +891,7 @@ impl CheckerCtx {
                     message: format!("{} violated", context),
                     span,
                     notes: vec![reason],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             L0Result::Unknown => {
@@ -934,7 +933,7 @@ impl CheckerCtx {
                             message: format!("unproved {} (Fail-Closed)", context),
                             span,
                             notes: vec!["expression outside supported SMT fragment".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         return;
                     }
@@ -957,18 +956,22 @@ impl CheckerCtx {
                         message: format!("unproved {} (Fail-Closed)", context),
                         span,
                         notes: vec![e],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     return;
                 }
                 if let Some(ce) = q.try_probe_counterexample() {
-                    self.acc.diagnostics.push(Diagnostic {
+                    let mut diag = Diagnostic {
                         code: fail_code.into(),
                         message: format!("{} may be violated", context),
                         span,
                         notes: vec!["concrete counterexample found by L0 verifier".into()],
-                        counterexample: ce,
-                    });
+                        counterexample: ce, counterexample_kind: None,
+                    };
+                    let mut ce_exprs: Vec<&Expr> = vec![pred];
+                    if let Some(se) = self_val_expr { ce_exprs.push(se); }
+                    self.annotate_counterexample_diag(&mut diag, &ce_exprs);
+                    self.acc.diagnostics.push(diag);
                     return;
                 }
                 match q.solve() {
@@ -982,11 +985,8 @@ impl CheckerCtx {
                         {
                             self.record_farkas_audit(format!("SAT/RUP resolution: {}", context), rup_rule);
                         }
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: context.to_string(),
-                            tier: ProofTier::L1Smt,
-                            span,
-                        });
+                        let (kind, cat) = obligation_kind_from_diag_code(fail_code, pred);
+                        self.push_proof(kind, cat, ProofTier::L1Smt, span, context);
                     }
                     SmtOutcome::Counterexample(ce) => {
                         if dropped_call_contract_premise {
@@ -997,16 +997,20 @@ impl CheckerCtx {
                                 notes: vec![
                                     "callee contract premise could not be encoded in SMT; refusing unvalidated counterexample (Fail-Closed)".into(),
                                 ],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else {
-                            self.acc.diagnostics.push(Diagnostic {
+                            let mut diag = Diagnostic {
                                 code: fail_code.into(),
                                 message: format!("{} may be violated", context),
                                 span,
                                 notes: vec!["counterexample found by L1 SMT (Z3)".into()],
-                                counterexample: ce,
-                            });
+                                counterexample: ce, counterexample_kind: None,
+                            };
+                            let mut ce_exprs: Vec<&Expr> = vec![pred];
+                            if let Some(se) = self_val_expr { ce_exprs.push(se); }
+                            self.annotate_counterexample_diag(&mut diag, &ce_exprs);
+                            self.acc.diagnostics.push(diag);
                         }
                     }
                     SmtOutcome::Unknown(msg) => self.acc.diagnostics.push(Diagnostic {
@@ -1014,7 +1018,7 @@ impl CheckerCtx {
                         message: format!("unproved {} (Fail-Closed)", context),
                         span,
                         notes: vec![msg],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     }),
                 }
             }
@@ -1056,7 +1060,7 @@ impl CheckerCtx {
                         ),
                         span: fval.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     width_ok_map.insert(fname.as_str(), false);
                 } else if !self.is_bool_ty(&expected_fty) {
@@ -1086,7 +1090,7 @@ impl CheckerCtx {
                     ),
                     span: fval.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -1184,7 +1188,7 @@ impl CheckerCtx {
                 ),
                 span: diag_span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return false;
         }
@@ -1265,7 +1269,7 @@ impl CheckerCtx {
                 ),
                 span: diag_span,
                 notes: vec![e],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return false;
         }
@@ -1278,7 +1282,7 @@ impl CheckerCtx {
                 ),
                 span: diag_span,
                 notes: vec!["concrete counterexample violates bitfield width".into()],
-                counterexample: ce,
+                counterexample: ce, counterexample_kind: None,
             });
             return false;
         }
@@ -1293,7 +1297,7 @@ impl CheckerCtx {
                     ),
                     span: diag_span,
                     notes: vec!["value may overflow bitfield width and truncate".into()],
-                    counterexample: ce,
+                    counterexample: ce, counterexample_kind: None,
                 });
                 false
             }
@@ -1306,7 +1310,7 @@ impl CheckerCtx {
                     ),
                     span: diag_span,
                     notes: vec![reason],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 false
             }
@@ -1382,11 +1386,13 @@ impl CheckerCtx {
                         &ob,
                     );
                 }
-                self.acc.proofs.push(ProofRecord {
-                    obligation: ob,
-                    tier: ProofTier::L0Fast,
-                    span: diag_span,
-                });
+                self.push_proof(
+                    ObligationKind::Safety,
+                    ObligationCategory::OtherSafety,
+                    ProofTier::L0Fast,
+                    diag_span,
+                    ob,
+                );
             }
             L0Result::Disproved(reason) => {
                 self.acc.diagnostics.push(Diagnostic {
@@ -1397,7 +1403,7 @@ impl CheckerCtx {
                     ),
                     span: diag_span,
                     notes: vec![reason],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             L0Result::Unknown => {
@@ -1430,42 +1436,42 @@ impl CheckerCtx {
                         ),
                         span: diag_span,
                         notes: vec![e],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else if let Some(ce) = q.try_probe_counterexample() {
-                    self.acc.diagnostics.push(Diagnostic {
+                    let mut diag = Diagnostic {
                         code: "E0412".into(),
-                        message: format!(
-                            "refinement constraint not satisfied for bitfield field `{}` of `{}`",
-                            bfd.name, bf.name
-                        ),
+                        message: format!("refinement constraint not satisfied for bitfield field `{}` of `{}`", bfd.name, bf.name),
                         span: diag_span,
                         notes: vec!["concrete counterexample found by L0 verifier".into()],
-                        counterexample: ce,
-                    });
+                        counterexample: ce, counterexample_kind: None,
+                    };
+                    self.annotate_counterexample_diag(&mut diag, &[eff]);
+                    self.acc.diagnostics.push(diag);
                 } else {
                     match q.solve() {
                         SmtOutcome::Proved => {
-                            self.acc.proofs.push(ProofRecord {
-                                obligation: format!(
+                            self.push_proof(
+                                ObligationKind::Safety,
+                                ObligationCategory::OtherSafety,
+                                ProofTier::L1Smt,
+                                diag_span,
+                                format!(
                                     "bitfield `{}` field `{}` refinement (SMT)",
                                     bf.name, bfd.name
                                 ),
-                                tier: ProofTier::L1Smt,
-                                span: diag_span,
-                            });
+                            );
                         }
                         SmtOutcome::Counterexample(ce) => {
-                            self.acc.diagnostics.push(Diagnostic {
+                            let mut diag = Diagnostic {
                                 code: "E0412".into(),
-                                message: format!(
-                                    "refinement constraint not satisfied for bitfield field `{}` of `{}`",
-                                    bfd.name, bf.name
-                                ),
+                                message: format!("refinement constraint not satisfied for bitfield field `{}` of `{}`", bfd.name, bf.name),
                                 span: diag_span,
                                 notes: vec!["counterexample found by L1 SMT (Z3)".into()],
-                                counterexample: ce,
-                            });
+                                counterexample: ce, counterexample_kind: None,
+                            };
+                            self.annotate_counterexample_diag(&mut diag, &[eff]);
+                            self.acc.diagnostics.push(diag);
                         }
                         SmtOutcome::Unknown(msg) => {
                             self.acc.diagnostics.push(Diagnostic {
@@ -1476,7 +1482,7 @@ impl CheckerCtx {
                                 ),
                                 span: diag_span,
                                 notes: vec![msg],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -1881,11 +1887,13 @@ impl CheckerCtx {
                             &local_premises,
                             &ob,
                         );
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: ob,
-                            tier: ProofTier::L0Fast,
-                            span: val_expr.span,
-                        });
+                        self.push_proof(
+                            ObligationKind::FunctionalContract,
+                            ObligationCategory::Invariant,
+                            ProofTier::L0Fast,
+                            val_expr.span,
+                            ob,
+                        );
                     }
                     L0Result::Disproved(reason) => {
                         self.acc.diagnostics.push(Diagnostic {
@@ -1899,7 +1907,7 @@ impl CheckerCtx {
                                 reason,
                                 format!("hint: use `{}.parse(...)` for unchecked runtime inputs", rec.name),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     L0Result::Unknown => {
@@ -1937,51 +1945,45 @@ impl CheckerCtx {
                                 ),
                                 span: val_expr.span,
                                 notes: vec![e],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                             continue;
                         }
                         if let Some(ce) = q.try_probe_counterexample() {
-                            self.acc.diagnostics.push(Diagnostic {
+                            let mut diag = Diagnostic {
                                 code: "E0412".into(),
-                                message: format!(
-                                    "refinement constraint not satisfied for field `{}` of `{}`",
-                                    f.name, rec.name
-                                ),
+                                message: format!("refinement constraint not satisfied for field `{}` of `{}`", f.name, rec.name),
                                 span: val_expr.span,
-                                notes: vec![
-                                    "concrete counterexample found by L0 verifier".into(),
-                                    format!("hint: use `{}.parse(...)` for unchecked runtime inputs", rec.name),
-                                ],
-                                counterexample: ce,
-                            });
+                                notes: vec!["concrete counterexample found by L0 verifier".into(), format!("hint: use `{}.parse(...)` for unchecked runtime inputs", rec.name)],
+                                counterexample: ce, counterexample_kind: None,
+                            };
+                            self.annotate_counterexample_diag(&mut diag, &[val_expr]);
+                            self.acc.diagnostics.push(diag);
                             continue;
                         }
                         match q.solve() {
                             SmtOutcome::Proved => {
-                                self.acc.proofs.push(ProofRecord {
-                                    obligation: format!(
+                                self.push_proof(
+                                    ObligationKind::FunctionalContract,
+                                    ObligationCategory::Invariant,
+                                    ProofTier::L1Smt,
+                                    val_expr.span,
+                                    format!(
                                         "record `{}` field `{}` refinement",
                                         rec.name, f.name
                                     ),
-                                    tier: ProofTier::L1Smt,
-                                    span: val_expr.span,
-                                });
+                                );
                             }
                             SmtOutcome::Counterexample(ce) => {
-                                self.acc.diagnostics.push(Diagnostic {
+                                let mut diag = Diagnostic {
                                     code: "E0412".into(),
-                                    message: format!(
-                                        "refinement constraint not satisfied for field `{}` of `{}`",
-                                        f.name, rec.name
-                                    ),
+                                    message: format!("refinement constraint not satisfied for field `{}` of `{}`", f.name, rec.name),
                                     span: val_expr.span,
-                                    notes: vec![
-                                        "counterexample found by L1 SMT (Z3)".into(),
-                                        format!("hint: use `{}.parse(...)` for unchecked runtime inputs", rec.name),
-                                    ],
-                                    counterexample: ce,
-                                });
+                                    notes: vec!["counterexample found by L1 SMT (Z3)".into(), format!("hint: use `{}.parse(...)` for unchecked runtime inputs", rec.name)],
+                                    counterexample: ce, counterexample_kind: None,
+                                };
+                                self.annotate_counterexample_diag(&mut diag, &[val_expr]);
+                                self.acc.diagnostics.push(diag);
                             }
                             SmtOutcome::Unknown(msg) => {
                                 self.acc.diagnostics.push(Diagnostic {
@@ -1992,7 +1994,7 @@ impl CheckerCtx {
                                     ),
                                     span: val_expr.span,
                                     notes: vec![msg],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -2022,11 +2024,13 @@ impl CheckerCtx {
                         &local_premises,
                         &ob,
                     );
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: ob,
-                        tier: ProofTier::L0Fast,
+                    self.push_proof(
+                        ObligationKind::FunctionalContract,
+                        ObligationCategory::Invariant,
+                        ProofTier::L0Fast,
                         span,
-                    });
+                        ob,
+                    );
                 }
                 L0Result::Disproved(reason) => {
                     self.acc.diagnostics.push(Diagnostic {
@@ -2034,7 +2038,7 @@ impl CheckerCtx {
                         message: format!("record invariant not satisfied for `{}`", rec.name),
                         span,
                         notes: vec![reason],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 L0Result::Unknown => {
@@ -2064,34 +2068,42 @@ impl CheckerCtx {
                     match q.set_goal_expr(&rewritten, &BTreeMap::new()) {
                         Ok(()) => {
                             if let Some(ce) = q.try_probe_counterexample() {
-                                self.acc.diagnostics.push(Diagnostic {
+                                let mut diag = Diagnostic {
                                     code: "E0414".into(),
                                     message: format!("record invariant not satisfied for `{}`", rec.name),
                                     span,
                                     notes: vec!["concrete counterexample found by L0 verifier".into()],
-                                    counterexample: ce,
-                                });
+                                    counterexample: ce, counterexample_kind: None,
+                                };
+                                self.annotate_counterexample_diag(&mut diag, &[&rewritten]);
+                                self.acc.diagnostics.push(diag);
                                 continue;
                             }
                             match q.solve() {
-                                SmtOutcome::Proved => self.acc.proofs.push(ProofRecord {
-                                    obligation: format!("record `{}` invariant", rec.name),
-                                    tier: ProofTier::L1Smt,
+                                SmtOutcome::Proved => self.push_proof(
+                                    ObligationKind::FunctionalContract,
+                                    ObligationCategory::Invariant,
+                                    ProofTier::L1Smt,
                                     span,
-                                }),
-                                SmtOutcome::Counterexample(ce) => self.acc.diagnostics.push(Diagnostic {
-                                    code: "E0414".into(),
-                                    message: format!("record invariant not satisfied for `{}`", rec.name),
-                                    span,
-                                    notes: vec!["counterexample found by L1 SMT (Z3)".into()],
-                                    counterexample: ce,
-                                }),
+                                    format!("record `{}` invariant", rec.name),
+                                ),
+                                SmtOutcome::Counterexample(ce) => {
+                                    let mut diag = Diagnostic {
+                                        code: "E0414".into(),
+                                        message: format!("record invariant not satisfied for `{}`", rec.name),
+                                        span,
+                                        notes: vec!["counterexample found by L1 SMT (Z3)".into()],
+                                        counterexample: ce, counterexample_kind: None,
+                                    };
+                                    self.annotate_counterexample_diag(&mut diag, &[&rewritten]);
+                                    self.acc.diagnostics.push(diag);
+                                }
                                 SmtOutcome::Unknown(msg) => self.acc.diagnostics.push(Diagnostic {
                                     code: "E0415".into(),
                                     message: format!("unproved record invariant for `{}` (Fail-Closed)", rec.name),
                                     span,
                                     notes: vec![msg],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 }),
                             }
                         }
@@ -2103,7 +2115,7 @@ impl CheckerCtx {
                             ),
                             span,
                             notes: vec![err_msg],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         }),
                     }
                 }

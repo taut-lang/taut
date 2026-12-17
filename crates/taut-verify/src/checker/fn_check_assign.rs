@@ -47,6 +47,7 @@ impl CheckerCtx {
                     } else {
                         None
                     };
+                    self.propagate_abstract_assign(target, *op, value);
                     match &target.kind {
                         ExprKind::Ident(vname) => {
                             if !self.fn_state.cur_shadowed_consts.contains(vname) {
@@ -82,7 +83,7 @@ impl CheckerCtx {
                                                 ),
                                                 span: *span,
                                                 notes: vec![],
-                                                counterexample: BTreeMap::new(),
+                                                counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
                                         }
                                         return;
@@ -95,7 +96,7 @@ impl CheckerCtx {
                                         ),
                                         span: *span,
                                         notes: vec![],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                     return;
                                 }
@@ -110,7 +111,7 @@ impl CheckerCtx {
                                     ),
                                     span: *span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                                 return;
                             }
@@ -123,7 +124,7 @@ impl CheckerCtx {
                                     ),
                                     span: *span,
                                     notes: vec![format!("declare `{}` with `var` (or `inout` parameter) to mutate it", vname)],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             if let Some(expected_ty) = var_types.get(vname).cloned() {
@@ -154,7 +155,7 @@ impl CheckerCtx {
                                         ),
                                         span: *span,
                                         notes: vec![],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }
@@ -173,7 +174,7 @@ impl CheckerCtx {
                                                     message: "potential division by zero in `/=`: denominator is not proved NonZero".into(),
                                                     span: *span,
                                                     notes: vec!["guard denominator with `if denom != 0`".into()],
-                                                    counterexample: BTreeMap::new(),
+                                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                                 });
                                             } else {
                                                 let ty_dep = var_types
@@ -292,7 +293,7 @@ impl CheckerCtx {
                                     ),
                                     span: *span,
                                     notes: vec!["ghost blocks are erased at compile time and may only assert/prove facts or bind ghost locals".into()],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             let expected_ty_opt = var_types.get(vname).cloned();
@@ -765,7 +766,7 @@ impl CheckerCtx {
                                         ),
                                         span: *span,
                                         notes: vec![],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                     return;
                                 }
@@ -804,7 +805,7 @@ impl CheckerCtx {
                                         ),
                                         span: *span,
                                         notes: vec![format!("declare `{}` with `var` or `inout`", v)],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }
@@ -926,7 +927,7 @@ impl CheckerCtx {
                                                     idx_abs.interval.max,
                                                     alen
                                                 )],
-                                                counterexample: BTreeMap::new(),
+                                                counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
                                             false
                                         } else if idx_abs.interval.min >= 0
@@ -944,14 +945,16 @@ impl CheckerCtx {
                                                     rule,
                                                 );
                                             }
-                                            self.acc.proofs.push(ProofRecord {
-                                                obligation: format!(
+                                            self.push_proof(
+                                                ObligationKind::Safety,
+                                                ObligationCategory::Bounds,
+                                                ProofTier::L0Fast,
+                                                target.span,
+                                                format!(
                                                     "array index write in bounds 0..{} (elided)",
                                                     alen
                                                 ),
-                                                tier: ProofTier::L0Fast,
-                                                span: target.span,
-                                            });
+                                            );
                                             true
                                         } else if let Some(tier) = self
                                             .try_prove_list_index_in_bounds(
@@ -963,14 +966,16 @@ impl CheckerCtx {
                                             )
                                         {
                                             self.record_proved_safe_index(target.id);
-                                            self.acc.proofs.push(ProofRecord {
-                                                obligation: format!(
+                                            self.push_proof(
+                                                ObligationKind::Safety,
+                                                ObligationCategory::Bounds,
+                                                tier,
+                                                target.span,
+                                                format!(
                                                     "in-bounds array index write `{}[...]`",
                                                     lpath
                                                 ),
-                                                tier,
-                                                span: target.span,
-                                            });
+                                            );
                                             true
                                         } else {
                                             self.check_list_index_guaranteed_oob(
@@ -998,14 +1003,16 @@ impl CheckerCtx {
                                                 rule,
                                             );
                                         }
-                                        self.acc.proofs.push(ProofRecord {
-                                            obligation: format!(
+                                        self.push_proof(
+                                            ObligationKind::Safety,
+                                            ObligationCategory::Bounds,
+                                            tier,
+                                            target.span,
+                                            format!(
                                                 "in-bounds index write `{}[...]`",
                                                 lpath
                                             ),
-                                            tier,
-                                            span: target.span,
-                                        });
+                                        );
                                         true
                                     } else {
                                         self.check_list_index_guaranteed_oob(
@@ -1036,7 +1043,7 @@ impl CheckerCtx {
                                                 message: "potential division by zero in `/=`: denominator is not proved NonZero".into(),
                                                 span: *span,
                                                 notes: vec!["guard denominator with `if denom != 0`".into()],
-                                                counterexample: BTreeMap::new(),
+                                                counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
                                         }
                                     }
@@ -1168,7 +1175,7 @@ impl CheckerCtx {
                                                 ),
                                                 span: *span,
                                                 notes: vec![],
-                                                counterexample: BTreeMap::new(),
+                                                counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
                                         }
                                     } else if !self.types_compatible(&la[0], &rhs_ty) {
@@ -1181,7 +1188,7 @@ impl CheckerCtx {
                                             ),
                                             span: *span,
                                             notes: vec![],
-                                            counterexample: BTreeMap::new(),
+                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
                                     }
                                 } else if ln != "List" && ln != "Bytes" {
@@ -1201,7 +1208,7 @@ impl CheckerCtx {
                                                     ),
                                                     span: index.span,
                                                     notes: vec![],
-                                                    counterexample: BTreeMap::new(),
+                                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                                 });
                                             }
                                             self.apply_expected_type_to_dot_variants(
@@ -1224,7 +1231,7 @@ impl CheckerCtx {
                                                     ),
                                                     span: *span,
                                                     notes: vec![],
-                                                    counterexample: BTreeMap::new(),
+                                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                                 });
                                             }
                                         }

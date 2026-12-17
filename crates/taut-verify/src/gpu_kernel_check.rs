@@ -89,7 +89,7 @@ impl<'a> KernelCheckState<'a> {
             notes: vec![
                 "all threads in a workgroup/threadgroup must uniformly reach the same `gpu_barrier()` to prevent GPU deadlock".into(),
             ],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 
@@ -106,7 +106,7 @@ impl<'a> KernelCheckState<'a> {
             message,
             span,
             notes,
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 
@@ -123,7 +123,7 @@ impl<'a> KernelCheckState<'a> {
             message,
             span,
             notes,
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 
@@ -435,7 +435,7 @@ impl<'a> KernelCheckState<'a> {
                 message: message.into(),
                 span,
                 notes: vec!["shader tuple matching supports scalar components of tuple literals".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }

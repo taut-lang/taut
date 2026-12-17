@@ -568,7 +568,7 @@ impl<'a> GhostAnalyzer<'a> {
             message: msg,
             span,
             notes: vec![note.into()],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 

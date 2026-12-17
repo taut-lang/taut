@@ -473,7 +473,7 @@ impl<'a> LinearTheatreChecker<'a> {
                     pretty_ty,
                     gate_list.join("`, `")
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
 
@@ -504,7 +504,7 @@ impl<'a> LinearTheatreChecker<'a> {
                 ),
                 span: consume_span,
                 notes: vec![note],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         for (ty, mint_span, origin, consume_span) in checker.inline_consumes {
@@ -530,7 +530,7 @@ impl<'a> LinearTheatreChecker<'a> {
                 ),
                 span: consume_span,
                 notes: vec![note],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }

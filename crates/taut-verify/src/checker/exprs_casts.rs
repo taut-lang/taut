@@ -151,7 +151,7 @@ impl CheckerCtx {
                                     ),
                                     span: expr.span,
                                     notes: vec![reason],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             CastVerdict::Fallible => {
@@ -211,11 +211,13 @@ impl CheckerCtx {
                         match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
                             CastVerdict::Infallible => {
                                 self.record_infallible_cast(expr.id, ty_dep);
-                                self.acc.proofs.push(ProofRecord {
-                                    obligation: format!("infallible nominal cast to `{}`", ta.name),
-                                    tier: ProofTier::L0Fast,
-                                    span: expr.span,
-                                });
+                                self.push_proof(
+                                    ObligationKind::Safety,
+                                    ObligationCategory::Cast,
+                                    ProofTier::L0Fast,
+                                    expr.span,
+                                    format!("infallible nominal cast to `{}`", ta.name),
+                                );
                             }
                             CastVerdict::Disjoint(reason) => {
                                 self.acc.diagnostics.push(Diagnostic {
@@ -226,7 +228,7 @@ impl CheckerCtx {
                                     ),
                                     span: expr.span,
                                     notes: vec![reason],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             CastVerdict::Fallible => {
@@ -353,7 +355,7 @@ impl CheckerCtx {
                             ty.display_name(),
                             ty.display_name()
                         )],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else if !cast_valid {
                     let mut notes = vec![format!(
@@ -388,7 +390,7 @@ impl CheckerCtx {
                         ),
                         span: expr.span,
                         notes,
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else if let TypeExpr::Named { name: dst_name, .. } = ty {
                     self.check_type_bounds(ty, expr.span);
@@ -406,17 +408,19 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![format!("use `.as({})` (statically proved), `.as?({})` (Option), or `.as!({})` (runtime-checked)", dst_name, dst_name, dst_name)],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else {
                             match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
                                 CastVerdict::Infallible => {
                                     self.record_infallible_cast(expr.id, ty_dep);
-                                    self.acc.proofs.push(ProofRecord {
-                                        obligation: format!("infallible refinement cast to `{}`", dst_name),
-                                        tier: ProofTier::L0Fast,
-                                        span: expr.span,
-                                    });
+                                    self.push_proof(
+                                        ObligationKind::Safety,
+                                        ObligationCategory::Cast,
+                                        ProofTier::L0Fast,
+                                        expr.span,
+                                        format!("infallible refinement cast to `{}`", dst_name),
+                                    );
                                 }
                                 CastVerdict::Disjoint(reason) => {
                                     self.acc.diagnostics.push(Diagnostic {
@@ -427,7 +431,7 @@ impl CheckerCtx {
                                         ),
                                         span: expr.span,
                                         notes: vec![reason],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                                 CastVerdict::Fallible => {
@@ -549,14 +553,16 @@ impl CheckerCtx {
                                                     .cur_call_ret_syms
                                                     .insert((expr.span.start, expr.span.end), crs);
                                             }
-                                            self.acc.proofs.push(ProofRecord {
-                                                obligation: format!(
+                                            self.push_proof(
+                                                ObligationKind::Safety,
+                                                ObligationCategory::Cast,
+                                                ProofTier::L1Smt,
+                                                expr.span,
+                                                format!(
                                                     "infallible narrowing cast to `{}`",
                                                     dst_name
                                                 ),
-                                                tier: ProofTier::L1Smt,
-                                                span: expr.span,
-                                            });
+                                            );
                                         } else if *mode == CastMode::Proved {
                                             self.emit_unproved_proved_cast_e0413(
                                                 &src_ty,
@@ -701,7 +707,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     } else if same_distinct {
                         self.record_infallible_cast(expr.id, ty_dep);
@@ -825,7 +831,7 @@ impl CheckerCtx {
                         ),
                         span: expr.span,
                         notes,
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else if self.resolve_alias_predicate(ty).is_some() {
                     match self.eval_refinement_cast(inner, ty, env, smt_int_vars, smt_premises, var_types) {
@@ -833,11 +839,13 @@ impl CheckerCtx {
                             self.record_infallible_cast(expr.id, ty_dep);
                             let same_ty = raw_src_ty.display_name() == ty.display_name();
                             self.warn_redundant_try_cast(expr, &raw_src_ty, ty, same_ty, ty_dep, cur_fn);
-                            self.acc.proofs.push(ProofRecord {
-                                obligation: format!("`.as?({})` proved infallible (check elided)", ty.display_name()),
-                                tier: ProofTier::L0Fast,
-                                span: expr.span,
-                            });
+                            self.push_proof(
+                                ObligationKind::Safety,
+                                ObligationCategory::Cast,
+                                ProofTier::L0Fast,
+                                expr.span,
+                                format!("`.as?({})` proved infallible (check elided)", ty.display_name()),
+                            );
                         }
                         CastVerdict::Disjoint(reason) => {
                             self.acc.diagnostics.push(Diagnostic {
@@ -848,7 +856,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![reason],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         CastVerdict::Fallible => {}

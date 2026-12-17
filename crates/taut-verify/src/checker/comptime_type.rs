@@ -81,7 +81,7 @@ impl CheckerCtx {
             message: msg.into(),
             span,
             notes: vec![note.into()],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 
@@ -149,7 +149,7 @@ impl CheckerCtx {
                 notes: vec![
                     "`.match(Pat)` is a pure `Bool` predicate; only literals, ranges, `_`, `const` names, and enum variants are permitted".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         };
         match pat {
@@ -440,7 +440,7 @@ impl CheckerCtx {
                 notes: vec![
                     "access `.size`, `.align`, `.name`, or `.offset_of(field)`, or inspect full `TypeInfo` inside `comptime` / `comptime if`".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return true;
         }
@@ -458,7 +458,7 @@ impl CheckerCtx {
                 notes: vec![
                     "use a type name (`T.type.size`), variable (`x.type.size`), field/index place (`buf[0].type.align`), or pure expression".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return true;
         }
@@ -524,7 +524,7 @@ impl CheckerCtx {
                     notes: vec![
                         "runtime `.type` exposes `.size`, `.align`, `.name`, and `.offset_of(field)`; full `TypeInfo` fields are available inside `comptime`".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -561,7 +561,7 @@ impl CheckerCtx {
                 message: format!("unknown `.type` method `{}`", field),
                 span: expr.span,
                 notes: vec!["only `.type.offset_of(field)` is callable on `.type`".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return true;
         }
@@ -576,7 +576,7 @@ impl CheckerCtx {
                 notes: vec![
                     "use a type name (`T.type.offset_of(f)`), variable (`x.type.offset_of(f)`), or pure expression".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return true;
         }
@@ -605,7 +605,7 @@ impl CheckerCtx {
                 ),
                 span: expr.span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return true;
         }
@@ -617,7 +617,7 @@ impl CheckerCtx {
                     message: "`.type.offset_of(...)` expects a bare field identifier or string literal".into(),
                     span: args[0].value.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 return true;
             }
@@ -649,7 +649,7 @@ impl CheckerCtx {
                     ),
                     span: expr.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -900,7 +900,7 @@ impl CheckerCtx {
             ),
             span,
             notes: vec![note],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 }

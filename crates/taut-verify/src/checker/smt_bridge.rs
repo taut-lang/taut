@@ -145,7 +145,7 @@ impl CheckerCtx {
                 message: format!("portable @gpu.kernel cannot preserve Float64 precision in `{}`", ty.display_name()),
                 notes: vec!["use Float32 operands for a single-precision kernel, or perform the Float64 operation on the host".into()],
                 span,
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -464,7 +464,7 @@ impl CheckerCtx {
                 message: "bitfield `.raw()` expects 0 arguments".into(),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }

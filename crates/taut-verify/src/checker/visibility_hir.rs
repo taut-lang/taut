@@ -492,7 +492,7 @@ impl CheckerCtx {
                     fdecl.ty.display_name(),
                     rec.name
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -680,7 +680,7 @@ impl CheckerCtx {
             message: msg,
             span: use_span,
             notes: vec![note],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
         false
     }
@@ -710,7 +710,7 @@ impl CheckerCtx {
                             ),
                             span: attr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     } else {
                         for (p, a) in decl.params.iter().zip(attr.args.iter()) {
@@ -728,7 +728,7 @@ impl CheckerCtx {
                                     ),
                                     span: a.value.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -767,7 +767,7 @@ impl CheckerCtx {
                     message: format!("unknown or unimported attribute `@{}`", attr.display_name()),
                     span: attr.span,
                     notes: vec![hint],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }

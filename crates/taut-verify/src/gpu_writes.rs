@@ -599,11 +599,15 @@ pub(super) fn verify(f: &FnDecl) -> Option<std::result::Result<ProofRecord, Diag
     let a = bounded_attribute(f)?;
     let (message, counterexample) = match analyze(f, a) {
         Ok(WriteCheck::Disjoint(obligation)) => {
-            return Some(Ok(ProofRecord {
-                tier: ProofTier::L1Smt,
+            return Some(Ok(ProofRecord::new(
                 obligation,
-                span: f.span,
-            }));
+                ProofTier::L1Smt,
+                f.span,
+                crate::ObligationKind::Safety,
+                crate::ObligationCategory::OtherSafety,
+                f.name.clone(),
+                0,
+            )));
         }
         Ok(WriteCheck::Overlap(message, pair)) => (message, pair),
         Err(s) => (format!("write-disjoint unproved: {s}"), BTreeMap::new()),
@@ -613,11 +617,17 @@ pub(super) fn verify(f: &FnDecl) -> Option<std::result::Result<ProofRecord, Diag
     } else {
         vec!["x1/y1/z1 and x2/y2/z2 identify distinct invocations writing write_index".into()]
     };
+    let ce_kind = if counterexample.is_empty() {
+        None
+    } else {
+        Some(taut_prove::CounterexampleKind::Concrete)
+    };
     Some(Err(Diagnostic {
         code: "E0843".into(),
         message,
         span: f.span,
         counterexample,
+        counterexample_kind: ce_kind,
         notes,
     }))
 }

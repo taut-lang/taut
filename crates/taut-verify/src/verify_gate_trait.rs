@@ -38,7 +38,7 @@ pub(crate) fn validate_gate_only_raw_decls(program: &Program, diags: &mut Vec<Di
                                 "declare `{}` with `type` (nominal distinct) instead of `alias` so `.raw()` is the sole boundary unwrap gated by `@verify.gate`",
                                 short_type_stem(&ta.name)
                             )],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     if let Some(attr) = ta.attrs.iter().find(|a| a.name == "verify.gate_only_raw")
@@ -52,7 +52,7 @@ pub(crate) fn validate_gate_only_raw_decls(program: &Program, diags: &mut Vec<Di
                             ),
                             span: attr.span,
                             notes: vec!["write `@verify.gate_only_raw` without arguments".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -104,7 +104,7 @@ fn emit_invalid_target_diag(diags: &mut Vec<Diagnostic>, kind: &str, name: &str,
         notes: vec![
             "apply `@verify.gate_only_raw` to a nominal `pub type Name = Base` declaration".into(),
         ],
-        counterexample: BTreeMap::new(),
+        counterexample: BTreeMap::new(), counterexample_kind: None,
     });
 }
 
@@ -378,7 +378,7 @@ pub(crate) fn check_trait_impl_gate_liskov(
                             target_short,
                             mname
                         )],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }

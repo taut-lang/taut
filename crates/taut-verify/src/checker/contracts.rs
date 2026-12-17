@@ -378,11 +378,18 @@ impl CheckerCtx {
                     smt_premises,
                     &format!("ensures on `{}`", f.name),
                 );
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!("ensures on `{}`", f.name),
-                    tier: ProofTier::L0Fast,
-                    span: ens.span,
-                });
+                let ens_kind = if expr_contains_old(ens) || f.params.iter().any(|p| p.is_inout) {
+                    ObligationKind::StateTransition
+                } else {
+                    ObligationKind::FunctionalContract
+                };
+                self.push_proof(
+                    ens_kind,
+                    ObligationCategory::Postcondition,
+                    ProofTier::L0Fast,
+                    ens.span,
+                    format!("ensures on `{}`", f.name),
+                );
                 return;
             }
             L0Result::Disproved(reason) => {
@@ -391,7 +398,7 @@ impl CheckerCtx {
                     message: format!("postcondition `ensures` violated on `{}`", f.name),
                     span: ens.span,
                     notes: vec![reason],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 return;
             }
@@ -779,18 +786,28 @@ impl CheckerCtx {
                 message: format!("unproved `ensures` on `{}` (Fail-Closed)", f.name),
                 span: ens.span,
                 notes: vec![e],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
+        let fn_returns_value = f.ret_ty.as_ref().is_some_and(|rt| {
+            !matches!(self.resolve_base_type(rt), TypeExpr::Named { name, .. } if name == "Unit")
+        });
         if let Some(ce) = q.try_probe_counterexample() {
-            self.acc.diagnostics.push(Diagnostic {
+            let mut diag = Diagnostic {
                 code: "V1004".into(),
                 message: format!("postcondition `ensures` may be violated on `{}`", f.name),
                 span: ens.span,
                 notes: vec!["concrete counterexample found by L0 verifier".into()],
                 counterexample: ce,
-            });
+                counterexample_kind: None,
+            };
+            let mut ce_exprs: Vec<&Expr> = vec![ens];
+            if fn_returns_value && let Some(te) = tail_expr {
+                ce_exprs.push(te);
+            }
+            self.annotate_counterexample_diag(&mut diag, &ce_exprs);
+            self.acc.diagnostics.push(diag);
             return;
         }
         match q.solve() {
@@ -815,11 +832,18 @@ impl CheckerCtx {
                         rup_rule,
                     );
                 }
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!("ensures on `{}`", f.name),
-                    tier: ProofTier::L1Smt,
-                    span: ens.span,
-                });
+                let ens_kind = if expr_contains_old(ens) || f.params.iter().any(|p| p.is_inout) {
+                    ObligationKind::StateTransition
+                } else {
+                    ObligationKind::FunctionalContract
+                };
+                self.push_proof(
+                    ens_kind,
+                    ObligationCategory::Postcondition,
+                    ProofTier::L1Smt,
+                    ens.span,
+                    format!("ensures on `{}`", f.name),
+                );
             }
             SmtOutcome::Counterexample(ce) => {
                 if dropped_call_contract_premise {
@@ -830,16 +854,23 @@ impl CheckerCtx {
                         notes: vec![
                             "callee contract premise could not be encoded in SMT; refusing unvalidated counterexample (Fail-Closed)".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else {
-                    self.acc.diagnostics.push(Diagnostic {
+                    let mut diag = Diagnostic {
                         code: "V1004".into(),
                         message: format!("postcondition `ensures` may be violated on `{}`", f.name),
                         span: ens.span,
                         notes: vec!["counterexample found by L1 SMT (Z3)".into()],
                         counterexample: ce,
-                    });
+                        counterexample_kind: None,
+                    };
+                    let mut ce_exprs: Vec<&Expr> = vec![ens];
+                    if fn_returns_value && let Some(te) = tail_expr {
+                        ce_exprs.push(te);
+                    }
+                    self.annotate_counterexample_diag(&mut diag, &ce_exprs);
+                    self.acc.diagnostics.push(diag);
                 }
             }
             SmtOutcome::Unknown(msg) => {
@@ -856,11 +887,18 @@ impl CheckerCtx {
                         &self.smt.smt_pure_fns,
                     )
                 {
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!("ensures on `{}`", f.name),
-                        tier: ProofTier::L1Smt,
-                        span: ens.span,
-                    });
+                    let ens_kind = if expr_contains_old(ens) || f.params.iter().any(|p| p.is_inout) {
+                        ObligationKind::StateTransition
+                    } else {
+                        ObligationKind::FunctionalContract
+                    };
+                    self.push_proof(
+                        ens_kind,
+                        ObligationCategory::Postcondition,
+                        ProofTier::L1Smt,
+                        ens.span,
+                        format!("ensures on `{}`", f.name),
+                    );
                     return;
                 }
                 self.acc.diagnostics.push(Diagnostic {
@@ -868,7 +906,7 @@ impl CheckerCtx {
                     message: format!("unproved `ensures` on `{}` (Fail-Closed)", f.name),
                     span: ens.span,
                     notes: vec![msg],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }

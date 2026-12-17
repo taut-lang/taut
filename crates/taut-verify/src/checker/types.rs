@@ -382,7 +382,7 @@ impl CheckerCtx {
                 "qualify the variant explicitly as {}",
                 qualified.join(" or ")
             )],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 

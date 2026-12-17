@@ -11,3 +11,4 @@ mod part_07_extended;
 mod part_08_systems_and_l0_loops;
 mod part_09_bitfields_and_round5;
 mod part_10_mir_ghost_and_layer2;
+mod part_11_phase3a2_receipts_and_diagnostics;

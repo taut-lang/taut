@@ -107,7 +107,7 @@ impl CheckerCtx {
                         message: msg,
                         span: err_span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 (resolve_call_args_best_effort(params, args), false)
@@ -178,7 +178,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec!["wrap unsafe calls in `unsafe { ... }`".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         if cur_fn.is_pure && !mdecl.is_pure {
@@ -190,7 +190,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         if cur_fn.attrs.iter().any(|a| a.name == "mem.no_heap")
@@ -204,7 +204,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
 
@@ -243,7 +243,7 @@ impl CheckerCtx {
                                 ),
                                 span: r_expr.span,
                                 notes: vec![format!("declare `{}` with `var` or `inout`", v)],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -372,7 +372,7 @@ impl CheckerCtx {
                                 ),
                                 span: a.value.span,
                                 notes: vec!["disjoint fields (e.g. `r.a`, `r.b`) are permitted, but overlapping mutable projections are forbidden".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -394,7 +394,7 @@ impl CheckerCtx {
                         ),
                         span: a.value.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             } else if p.is_variadic {
@@ -413,7 +413,7 @@ impl CheckerCtx {
                                 ),
                                 span: elem.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         self.check_expr_satisfies_type(
@@ -440,7 +440,7 @@ impl CheckerCtx {
                     ),
                     span: a.value.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else {
                 self.check_fn_arg_liskov_subsumption(
@@ -554,7 +554,7 @@ impl CheckerCtx {
                         ),
                         span: *rspan,
                         notes: vec!["copy the needed value into a separate `let` binding before mutating via `inout`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -583,7 +583,7 @@ impl CheckerCtx {
                     notes: vec![
                         "quantify over `Nat` or `UInt64` in Layer-3 `requires` so Peano and L1 domains match".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 continue;
             }
@@ -705,7 +705,7 @@ impl CheckerCtx {
                                 ),
                                 span,
                                 notes: vec![format!("add `impl {} for {} {{ ... }}`", b, concrete_ty.display_name())],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -815,7 +815,7 @@ impl CheckerCtx {
                         ),
                         span: a.value.span,
                         notes: vec![format!("add `impl {} for {} {{ ... }}`", interface, actual_ty.display_name())],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else if !matches!(actual_ty, TypeExpr::Dyn { .. })
                     && cur_fn.attrs.iter().any(|at| at.name == "mem.no_heap")
@@ -830,7 +830,7 @@ impl CheckerCtx {
                         ),
                         span: a.value.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             } else if p.is_variadic {
@@ -849,7 +849,7 @@ impl CheckerCtx {
                                 ),
                                 span: elem.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         self.check_expr_satisfies_type(
@@ -876,7 +876,7 @@ impl CheckerCtx {
                     ),
                     span: a.value.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else {
                 self.check_fn_arg_liskov_subsumption(
@@ -898,7 +898,7 @@ impl CheckerCtx {
                             ),
                             span: a.value.span,
                             notes: vec!["Taut forbids overlapping mutable aliases".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -988,7 +988,7 @@ impl CheckerCtx {
                                 ),
                                 span: a.value.span,
                                 notes: vec!["disjoint fields (e.g. `r.a`, `r.b`) are permitted, but overlapping mutable projections are forbidden".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -1026,7 +1026,7 @@ impl CheckerCtx {
                         ),
                         span: *rspan,
                         notes: vec!["copy the needed value into a separate `let` binding before mutating via `inout`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -1051,7 +1051,7 @@ impl CheckerCtx {
                     notes: vec![
                         "quantify over `Nat` or `UInt64` in Layer-3 `requires` so Peano and L1 domains match".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 continue;
             }
@@ -1147,7 +1147,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         for (idx, (ep, a)) in expected_params.iter().zip(args.iter()).enumerate() {
@@ -1184,7 +1184,7 @@ impl CheckerCtx {
                     ),
                     span: a.value.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else {
                 self.check_expr_satisfies_type(
@@ -1234,7 +1234,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -1249,7 +1249,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         let mut esubst = BTreeMap::new();
@@ -1275,7 +1275,7 @@ impl CheckerCtx {
                                         ),
                                         span,
                                         notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta.display_name())],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }
@@ -1313,7 +1313,7 @@ impl CheckerCtx {
                     ),
                     span: a.value.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             self.check_expr_satisfies_type(

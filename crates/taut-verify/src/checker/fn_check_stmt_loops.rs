@@ -38,7 +38,7 @@ impl CheckerCtx {
                                 "ghost lemmas are erased at runtime; non-terminating loops can vacuously prove `false`".into(),
                                 "add `decreases <non-negative integer variant>` to prove termination".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     // Merge any untrusted Z3 Spacer CHC candidate invariants for this loop during a
@@ -584,7 +584,7 @@ impl CheckerCtx {
                                     message: "cannot destructure `Int` range item as tuple in `for` loop".into(),
                                     span: *span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         },
@@ -609,7 +609,7 @@ impl CheckerCtx {
                                     message: "tuple destructuring in `for` over fixed array requires tuple elements".into(),
                                     span: *span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         },
@@ -643,7 +643,7 @@ impl CheckerCtx {
                                                     ),
                                                     span: *span,
                                                     notes: vec![],
-                                                    counterexample: BTreeMap::new(),
+                                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                                 });
                                             }
                                             for (i, n) in names.iter().enumerate() {
@@ -678,7 +678,7 @@ impl CheckerCtx {
                                                 ),
                                                 span: *span,
                                                 notes: vec![],
-                                                counterexample: BTreeMap::new(),
+                                                counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
                                         }
                                     }
@@ -732,7 +732,7 @@ impl CheckerCtx {
                                         message: "`for` over `Map` expects `for (k, v) in m` or `for k in m`".into(),
                                         span: *span,
                                         notes: vec![],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }
@@ -783,7 +783,7 @@ impl CheckerCtx {
                                                         ),
                                                         span: *span,
                                                         notes: vec![],
-                                                        counterexample: BTreeMap::new(),
+                                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                                     });
                                                 }
                                                 for (i, n) in names.iter().enumerate() {
@@ -818,7 +818,7 @@ impl CheckerCtx {
                                                     ),
                                                     span: *span,
                                                     notes: vec![],
-                                                    counterexample: BTreeMap::new(),
+                                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                                 });
                                             }
                                         }
@@ -833,7 +833,7 @@ impl CheckerCtx {
                                     ),
                                     span: *span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }

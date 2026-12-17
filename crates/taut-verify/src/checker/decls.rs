@@ -85,7 +85,7 @@ impl CheckerCtx {
                     notes: vec![
                         "`Cell[T]` uses non-atomic interior mutability and is `!Send`; use `AtomicInt`, `Mutex[T]`, or `Channel[T]` for cross-thread shared state".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -107,7 +107,7 @@ impl CheckerCtx {
                             notes: vec![
                                 "`Cell[T]` has non-atomic interior mutability and is `!Send`; replace with `AtomicInt`, `Mutex[T]`, or `Channel[T]`".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     } else if kind == "ThreadLocal" && !self.fn_state.in_unsafe {
                         self.acc.diagnostics.push(Diagnostic {
@@ -120,7 +120,7 @@ impl CheckerCtx {
                             notes: vec![
                                 "types annotated `@mem.thread_local` are pinned to their originating OS thread and cannot cross thread/async spawn boundaries".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     } else if kind == "RawPtr" && !self.fn_state.in_unsafe {
                         self.acc.diagnostics.push(Diagnostic {
@@ -133,7 +133,7 @@ impl CheckerCtx {
                             notes: vec![
                                 "MVS value types (`Int`/`Float`/`Text`/`Bytes`/`Record`/`List`/`Map`) and `AtomicInt`/`Mutex`/`Channel` are `Send`; raw pointers require `unsafe`".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -159,7 +159,7 @@ impl CheckerCtx {
                     notes: vec![
                         "`Cell[T]` uses non-atomic interior mutability and is `!Send`; send MVS value types, `AtomicInt`, `Mutex[T]`, or `Frozen[T]` instead".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else if kind == "ThreadLocal" && !self.fn_state.in_unsafe {
                 self.acc.diagnostics.push(Diagnostic {
@@ -172,7 +172,7 @@ impl CheckerCtx {
                     notes: vec![
                         "types annotated `@mem.thread_local` cannot cross OS thread boundaries via `Channel[T]`".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else if kind == "RawPtr" && !self.fn_state.in_unsafe {
                 self.acc.diagnostics.push(Diagnostic {
@@ -185,7 +185,7 @@ impl CheckerCtx {
                     notes: vec![
                         "MVS value types (`Int`/`Float`/`Text`/`Bytes`/`Record`/`List`/`Map`) and `AtomicInt`/`Mutex`/`Frozen` are `Send`; raw pointers require `unsafe`".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -444,7 +444,7 @@ impl CheckerCtx {
                 notes: vec![
                     "consume the slice pointer inside the callback and return a safe MVS value (`Int`, `Bool`, `Bytes`, `Text`, `Result`, ...)".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         if let ExprKind::Lambda {
@@ -472,7 +472,7 @@ impl CheckerCtx {
                         notes: vec![
                             "do not store a scoped slice pointer into an outer `Ptr`/`MutPtr` variable; complete FFI operations inside the callback".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -519,7 +519,7 @@ impl CheckerCtx {
                 ),
                 span: rec.span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -539,7 +539,7 @@ impl CheckerCtx {
                     notes: vec![
                         "GPU structs must contain only POD scalar, fixed array, SimdVec, or nested `@gpu.struct` fields (zero RC pointers)".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -561,17 +561,20 @@ impl CheckerCtx {
                         ),
                         span: rec.span,
                         notes: vec!["add padding fields or switch to `@gpu.struct(\"std430\")`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else {
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!(
+                    self.push_proof_for_fn(
+                        rec.name.clone(),
+                        ObligationKind::Safety,
+                        ObligationCategory::OtherSafety,
+                        ProofTier::L0Fast,
+                        rec.span,
+                        format!(
                             "@gpu.struct({}) POD & layout proof for `{}` ({}B, align {}B)",
                             mode, rec.name, lay.size, lay.align
                         ),
-                        tier: ProofTier::L0Fast,
-                        span: rec.span,
-                    });
+                    );
                 }
             }
         }
@@ -595,7 +598,7 @@ impl CheckerCtx {
                         ),
                         span: f.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 continue;
@@ -623,7 +626,7 @@ impl CheckerCtx {
                     ),
                     span: f.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 continue;
             };
@@ -640,22 +643,25 @@ impl CheckerCtx {
                     ),
                     span: f.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
         if bf_count > 0 {
             if let Some(plan) = self.defs.layout.mixed_bitfield_plan(&rec.name) {
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!(
+                self.push_proof_for_fn(
+                    rec.name.clone(),
+                    ObligationKind::Safety,
+                    ObligationCategory::OtherSafety,
+                    ProofTier::L0Fast,
+                    rec.span,
+                    format!(
                         "mixed bitfield layout for `{}` ({} bitfields packed into {} storage unit(s))",
                         rec.name,
                         plan.slots.len(),
                         plan.words.len()
                     ),
-                    tier: ProofTier::L0Fast,
-                    span: rec.span,
-                });
+                );
             }
         }
     }
@@ -676,7 +682,7 @@ impl CheckerCtx {
                 ),
                 span: bf.span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         };
@@ -693,7 +699,7 @@ impl CheckerCtx {
                             ),
                             span: f.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 } else {
@@ -721,7 +727,7 @@ impl CheckerCtx {
                                 ),
                                 span: f.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         Some(tb) if f.bits == 0 || f.bits > tb => {
@@ -737,7 +743,7 @@ impl CheckerCtx {
                                 ),
                                 span: f.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         _ => {}
@@ -758,20 +764,23 @@ impl CheckerCtx {
                 ),
                 span: bf.span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         } else {
-            self.acc.proofs.push(ProofRecord {
-                obligation: format!(
+            self.push_proof_for_fn(
+                bf.name.clone(),
+                ObligationKind::Safety,
+                ObligationCategory::OtherSafety,
+                ProofTier::L0Fast,
+                bf.span,
+                format!(
                     "bitfield `{}` ({} / {} bits) fits in `{}`",
                     bf.name,
                     total_bits,
                     sk.bit_width(),
                     bf.backing_ty.display_name()
                 ),
-                tier: ProofTier::L0Fast,
-                span: bf.span,
-            });
+            );
         }
     }
 
@@ -796,7 +805,7 @@ impl CheckerCtx {
                 notes: vec![
                     "load the program through `taut_pkg::load_program_with_imports` (or `taut check` / `taut run` / `taut build`) so sandboxed `@embed` assets are resolved".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             self.fn_state.cur_file_id = prev_fid;
             return;
@@ -823,7 +832,7 @@ impl CheckerCtx {
                 ),
                 span: c.span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         self.flush_unresolved_dot_variants();
@@ -940,7 +949,7 @@ impl CheckerCtx {
                                             ),
                                             span,
                                             notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta_name)],
-                                            counterexample: BTreeMap::new(),
+                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
                                     }
                                 }
@@ -986,7 +995,7 @@ impl CheckerCtx {
                                             ),
                                             span,
                                             notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta_name)],
-                                            counterexample: BTreeMap::new(),
+                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
                                     }
                                 }
@@ -1044,7 +1053,7 @@ impl CheckerCtx {
                                                         b,
                                                         ta_name
                                                     )],
-                                                    counterexample: BTreeMap::new(),
+                                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                                 });
                                             }
                                         }
@@ -1142,7 +1151,7 @@ impl CheckerCtx {
                     message: format!("unknown trait `{}` in `impl {} for {}`", iname, iname, tname),
                     span: imp.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 self.fn_state.cur_type_params = prev_tp;
                 self.fn_state.cur_type_param_bounds = prev_bounds;
@@ -1172,7 +1181,7 @@ impl CheckerCtx {
                         ),
                         span: imp.span,
                         notes: vec![format!("add `type {} = ...` in `impl {} for {}`", req_assoc, iname, tname)],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -1189,7 +1198,7 @@ impl CheckerCtx {
                         ),
                         span: imp.span,
                         notes: vec![format!("implement `impl {} for {}` before `impl {} for {}`", sup_name, tname, iname, tname)],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -1301,7 +1310,7 @@ impl CheckerCtx {
                                     ),
                                     span: imp.span,
                                     notes: vec![format!("trait `{}` requires method `{}`", iname, im.name)],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             continue;
@@ -1316,7 +1325,7 @@ impl CheckerCtx {
                                 ),
                                 span: imp.span,
                                 notes: vec![format!("trait `{}` requires method `{}`", iname, im.name)],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         continue;
@@ -1339,7 +1348,7 @@ impl CheckerCtx {
                         ),
                         span: impl_m.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else {
                     for (ep, ap) in expected.params.iter().zip(concrete_m.params.iter()) {
@@ -1352,7 +1361,7 @@ impl CheckerCtx {
                                 ),
                                 span: ap.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         if !self.types_compatible(&ep.ty, &ap.ty) {
@@ -1369,7 +1378,7 @@ impl CheckerCtx {
                                 ),
                                 span: ap.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -1388,7 +1397,7 @@ impl CheckerCtx {
                             ),
                             span: impl_m.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     (Some(ert), None) => {
@@ -1403,7 +1412,7 @@ impl CheckerCtx {
                             ),
                             span: impl_m.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     _ => {}
@@ -1419,7 +1428,7 @@ impl CheckerCtx {
                         ),
                         span: impl_m.span,
                         notes: vec!["mark the implementation `pure fn`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 let iface_no_heap = expected.attrs.iter().any(|a| a.name == "mem.no_heap");
@@ -1433,7 +1442,7 @@ impl CheckerCtx {
                         ),
                         span: impl_m.span,
                         notes: vec!["annotate the implementation with `@mem.no_heap`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 if expected.is_async != concrete_m.is_async {
@@ -1445,7 +1454,7 @@ impl CheckerCtx {
                         ),
                         span: impl_m.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
 
@@ -1520,11 +1529,14 @@ impl CheckerCtx {
                     if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                         self.record_farkas_audit(ob.clone(), rule);
                     }
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: ob,
-                        tier: ProofTier::L0Fast,
-                        span: impl_m.span,
-                    });
+                    self.push_proof_for_fn(
+                        format!("{}::{}", tname, im.name),
+                        ObligationKind::FunctionalContract,
+                        ObligationCategory::Precondition,
+                        ProofTier::L0Fast,
+                        impl_m.span,
+                        ob,
+                    );
                 }
             }
         } else {
@@ -1615,7 +1627,7 @@ impl CheckerCtx {
                         notes: vec![
                             "a trait implementation must accept every value permitted by the trait parameter type (contravariance)".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }

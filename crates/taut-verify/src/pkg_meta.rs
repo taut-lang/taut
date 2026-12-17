@@ -151,6 +151,14 @@ pub struct CachedPkgProofEntry {
     pub col: usize,
     pub tier: ProofTier,
     pub obligation: String,
+    #[serde(default)]
+    pub kind: crate::ObligationKind,
+    #[serde(default)]
+    pub category: crate::ObligationCategory,
+    #[serde(default)]
+    pub fn_name: String,
+    #[serde(default)]
+    pub ordinal: u32,
 }
 
 /// Compact file-path-relative warning record stored inside `.tautmeta` so cached checks
@@ -237,19 +245,9 @@ impl PkgProofSummary {
             match p.tier {
                 ProofTier::L0Fast => l0_count += 1,
                 ProofTier::Lean4Verified => lean4_count += 1,
-                ProofTier::L1Smt => {
-                    if p.obligation.starts_with("Lean4 certified") {
-                        lean4_count += 1;
-                    } else {
-                        l1_count += 1;
-                    }
-                }
+                ProofTier::L1Smt => l1_count += 1,
             }
-            if !p.obligation.starts_with("array/list index ")
-                && !p.obligation.starts_with("integer ")
-                && !p.obligation.starts_with("division/modulo ")
-                && !p.obligation.starts_with("refine_cast ")
-            {
+            if !p.category.is_zero_annotation_safety() {
                 contract_proofs += 1;
             }
             let fidx = intern_fid(p.span.file_id);
@@ -261,6 +259,10 @@ impl PkgProofSummary {
                 col: p.span.col,
                 tier: p.tier,
                 obligation: p.obligation.clone(),
+                kind: p.kind,
+                category: p.category,
+                fn_name: p.id.fn_name.clone(),
+                ordinal: p.id.ordinal,
             });
         }
 
@@ -321,17 +323,21 @@ impl PkgProofSummary {
         let mut out = Vec::with_capacity(self.proofs.len());
         for e in &self.proofs {
             let fid = *idx_to_fid.get(e.file_idx as usize)?;
-            out.push(ProofRecord {
-                obligation: e.obligation.clone(),
-                tier: e.tier,
-                span: Span {
+            out.push(ProofRecord::new(
+                e.obligation.clone(),
+                e.tier,
+                Span {
                     file_id: fid,
                     start: e.start,
                     end: e.end,
                     line: e.line,
                     col: e.col,
                 },
-            });
+                e.kind,
+                e.category,
+                e.fn_name.clone(),
+                e.ordinal,
+            ));
         }
         Some(out)
     }
@@ -366,7 +372,7 @@ impl PkgProofSummary {
                     col: e.col,
                 },
                 notes: e.notes.clone(),
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         Some(out)

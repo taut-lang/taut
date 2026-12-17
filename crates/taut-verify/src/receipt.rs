@@ -137,6 +137,12 @@ pub struct VerificationReceipt {
     /// `postcondition_proved`, `domain_theorem_pinned`, and `lean4_certified_contracts`.
     #[serde(default)]
     pub function_coverage: ReceiptFunctionCoverage,
+    /// Honest Lean 4 receipt state totals across in-scope functions (`Phase 3A.2`).
+    #[serde(default)]
+    pub lean4_receipt_states: taut_prove::LeanReceiptStateCounts,
+    /// Per-function honest Lean 4 receipt details for `@verify.lean` / `@verify.pin` functions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lean4_functions: Vec<taut_prove::LeanFunctionReceiptStatus>,
     #[serde(default)]
     pub module_breakdown: Vec<ModuleVerificationBreakdown>,
     #[serde(default)]
@@ -764,12 +770,15 @@ pub fn build_verification_receipt(
     let lean4_certified = report
         .proofs
         .iter()
-        .filter(|p| p.tier == ProofTier::Lean4Verified || p.obligation.starts_with("Lean4 certified"))
+        .filter(|p| {
+            p.tier == ProofTier::Lean4Verified
+                && p.kind != taut_prove::ObligationKind::DomainTheorem
+        })
         .count();
     let l1_smt = report
         .proofs
         .iter()
-        .filter(|p| p.tier == ProofTier::L1Smt && !p.obligation.starts_with("Lean4 certified"))
+        .filter(|p| p.tier == ProofTier::L1Smt)
         .count();
     if l1_smt > 0 {
         assumptions_set.insert(AssumptionEntry {
@@ -872,7 +881,7 @@ pub fn build_verification_receipt(
                     && p.span.start >= f.span.start
                     && p.span.end <= f.span.end
                 {
-                    if p.tier == ProofTier::Lean4Verified || p.obligation.starts_with("Lean4 certified") {
+                    if p.tier == ProofTier::Lean4Verified {
                         fn_proved_lean4 += 1;
                     } else {
                         fn_proved_z3_l0 += 1;
@@ -1019,6 +1028,13 @@ pub fn build_verification_receipt(
         unverified: fc.functional_spec_summary.unverified,
         lean4_certified_contracts: lean4_certified,
     };
+    let (lean4_receipt_states, lean4_functions) =
+        crate::checker::collect_program_lean_receipt_statuses(
+            program,
+            Some(report),
+            opts.include_std,
+            false,
+        );
 
     let mut receipt = VerificationReceipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
@@ -1040,6 +1056,8 @@ pub fn build_verification_receipt(
         },
         obligation_classes,
         function_coverage,
+        lean4_receipt_states,
+        lean4_functions,
         module_breakdown,
         function_breakdown,
         trust_boundaries,
@@ -1339,11 +1357,15 @@ pub pure fn refuted_fn(x Int) Int
                 _ => None,
             })
             .expect("find ok_fn");
-        rep.proofs.push(crate::checker::ProofRecord {
-            obligation: "Lean4 certified: ok_fn".into(),
-            tier: ProofTier::L1Smt,
-            span: ok_fn_span,
-        });
+        rep.proofs.push(crate::checker::ProofRecord::new(
+            "Lean4 certified: ok_fn",
+            ProofTier::Lean4Verified,
+            ok_fn_span,
+            taut_prove::ObligationKind::FunctionalContract,
+            taut_prove::ObligationCategory::Postcondition,
+            "ok_fn",
+            0,
+        ));
 
         let receipt = build_verification_receipt(
             &prog,
@@ -1514,11 +1536,15 @@ impl[T] Bounded[T] {
 
         // A `DomainTheorem` ProofRecord alongside `domain_theorem_pinned == 1` must NOT double-count.
         let mut rep_with_dt = rep.clone();
-        rep_with_dt.proofs.push(taut_prove::ProofRecord {
-            obligation: "@verify.pin theorem `domain_thm` audited".into(),
-            tier: taut_prove::ProofTier::Lean4Verified,
-            span: taut_syntax::Span::default(),
-        });
+        rep_with_dt.proofs.push(taut_prove::ProofRecord::new(
+            "@verify.pin theorem `domain_thm` audited",
+            taut_prove::ProofTier::Lean4Verified,
+            taut_syntax::Span::default(),
+            taut_prove::ObligationKind::DomainTheorem,
+            taut_prove::ObligationCategory::DomainTheorem,
+            "pinned_fn",
+            0,
+        ));
         let obl_dedup = crate::trust_report::compute_obligation_classes(
             &prog,
             &rep_with_dt,

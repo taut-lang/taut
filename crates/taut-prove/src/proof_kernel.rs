@@ -883,6 +883,8 @@ pub fn verify_kernel_proof_bundle_dir(dir: &Path) -> Result<ProofAuditReport, St
         total: bundle.certificates.len(),
         verified,
         failed,
+        lean_state: crate::diag::LeanReceiptState::NotGenerated,
+        theorem_axioms: std::collections::BTreeMap::new(),
     })
 }
 

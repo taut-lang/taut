@@ -103,7 +103,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -158,7 +158,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec!["remove `pure` or accept an effect-free function parameter".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         self.check_indirect_fn_call_with_contract(
@@ -241,7 +241,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 } else if let Some(res) = self.resolve_fn_overload(fname, &[], args, var_types, callee.span, expr.span) {
@@ -260,7 +260,7 @@ impl CheckerCtx {
                                         ),
                                         span: expr.span,
                                         notes: vec![format!("use `await {}(...)` inside an `async fn` or `block_on({}(...))`", fname, fname)],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                                 if cur_fn.is_pure {
@@ -280,7 +280,7 @@ impl CheckerCtx {
                                             ),
                                             span: expr.span,
                                             notes: vec![],
-                                            counterexample: BTreeMap::new(),
+                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
                                     }
                                 }
@@ -295,7 +295,7 @@ impl CheckerCtx {
                                         ),
                                         span: expr.span,
                                         notes: vec![format!("annotate `{}` with `@mem.no_heap` to call it from a no-alloc hot path", fname)],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }
@@ -308,7 +308,7 @@ impl CheckerCtx {
                                     ),
                                     span: expr.span,
                                     notes: vec!["wrap the call in `unsafe { ... }`".into()],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             if !self.same_package(self.fn_state.cur_file_id, fdecl.span.file_id)
@@ -339,7 +339,7 @@ impl CheckerCtx {
                                     message: msg,
                                     span: expr.span,
                                     notes: vec![note],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             if self.fn_state.cur_file_id != 0
@@ -354,7 +354,7 @@ impl CheckerCtx {
                                     ),
                                     span: expr.span,
                                     notes: vec!["move shared helpers out of `*_test.taut` into a production file".into()],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             // MVS Send thread-safety boundary check on `thread_start` / `sched.spawn` / `spawn_async_int`
@@ -418,6 +418,15 @@ impl CheckerCtx {
                     }
                     lambdas_checked = true;
                 } else if let Some(ef) = self.defs.extern_fns.get(fname).cloned() {
+                    self.record_abstract_call(
+                        expr.span,
+                        None,
+                        AbstractCalleeInfo {
+                            callee_name: fname.clone(),
+                            reason: AbstractCalleeReason::Extern,
+                            is_inout: false,
+                        },
+                    );
                     if !self.fn_state.in_unsafe {
                         self.acc.diagnostics.push(Diagnostic {
                             code: "E0800".into(),
@@ -427,7 +436,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec!["wrap C FFI calls in `unsafe { ... }`".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     let arity_ok = if ef.is_variadic {
@@ -446,7 +455,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     for (p, a) in ef.params.iter().zip(args.iter()) {
@@ -473,7 +482,7 @@ impl CheckerCtx {
                                 ),
                                 span: a.value.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -541,7 +550,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![std_intrinsic_replacement_hint(fname).into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     if fname == "thread_spawn" || fname == "task_spawn" {
@@ -635,7 +644,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec!["wrap raw pointer/memory calls in `unsafe { ... }`".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     if fname == "c_fn_ptr" && args.len() == 1 {
@@ -654,7 +663,7 @@ impl CheckerCtx {
                                             ),
                                             span: args[0].value.span,
                                             notes: vec![],
-                                            counterexample: BTreeMap::new(),
+                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
                                     }
                                 } else {
@@ -666,7 +675,7 @@ impl CheckerCtx {
                                         ),
                                         span: args[0].value.span,
                                         notes: vec!["pass the name of a top-level `fn` (capturing closures cannot be converted to C function pointers)".into()],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }
@@ -676,7 +685,7 @@ impl CheckerCtx {
                                     message: "`c_fn_ptr` expects a top-level function identifier".into(),
                                     span: args[0].value.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -710,7 +719,7 @@ impl CheckerCtx {
                                         ),
                                         span: expr.span,
                                         notes: vec![],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }
@@ -720,7 +729,7 @@ impl CheckerCtx {
                                     message: "`offset_of` expects `(TypeName, \"field_name\")`".into(),
                                     span: expr.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -743,7 +752,7 @@ impl CheckerCtx {
                                             ),
                                             span: args[1].value.span,
                                             notes: vec![format!("add `impl {} for {} {{ ... }}`", interface, item_ty.display_name())],
-                                            counterexample: BTreeMap::new(),
+                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
                                     }
                                 }
@@ -758,7 +767,7 @@ impl CheckerCtx {
                                 message: "builtin `print` expects at least 1 argument, found 0".into(),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         for a in args {
@@ -768,7 +777,7 @@ impl CheckerCtx {
                                     message: format!("unknown named argument `{}` for builtin `print`", k),
                                     span: a.value.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             let actual = self.infer_expr_type(&a.value, var_types);
@@ -792,7 +801,7 @@ impl CheckerCtx {
                                     ),
                                     span: a.value.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -810,7 +819,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         for (pt, a) in b.param_types.iter().zip(args.iter()) {
@@ -828,7 +837,7 @@ impl CheckerCtx {
                                     ),
                                     span: a.value.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -878,7 +887,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![format!("define `impl {} {{ pub fn new(...) {} }}` or use record literal `{} {{ ... }}`", fname, fname, fname)],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 } else if let Some(hidden_fid) = self
@@ -894,7 +903,7 @@ impl CheckerCtx {
                         message: format!("call to undefined function `{}`", fname),
                         span: expr.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }

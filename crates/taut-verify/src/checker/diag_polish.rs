@@ -1,7 +1,8 @@
 //! Diagnostic counterexample polishing & runnable repro-test synthesis.
 
-use super::Diagnostic;
+use super::{AbstractCalleeInfo, AbstractCalleeReason, CheckerCtx, Diagnostic, expr_simple_path};
 use std::collections::{BTreeMap, BTreeSet};
+use taut_prove::CounterexampleKind;
 use taut_syntax::*;
 
 /// Synthesizes runnable minimal `test fn` regression tests directly from Z3 counterexamples
@@ -439,18 +440,254 @@ pub(super) fn polish_diagnostics_for_program(program: &Program, diagnostics: &mu
             }
         }
 
-        // 3. Classify verification verdict explicitly: concrete counterexample vs undetermined (fail-closed)
+        // 3. Classify verification verdict explicitly: abstract vs concrete counterexample vs undetermined (fail-closed)
         if is_verification_diag_code(&d.code)
             && !d.notes.iter().any(|n| n.starts_with("verdict:"))
         {
             let verdict = if is_undetermined_diag(d) {
                 "verdict: undetermined (solver could not prove obligation — fail-closed, no concrete counterexample)"
+            } else if d.counterexample_kind == Some(CounterexampleKind::Abstract) {
+                "verdict: abstract counterexample (depends on unconstrained/opaque callee — not necessarily a concrete bug)"
             } else if !d.counterexample.is_empty() {
+                if d.counterexample_kind.is_none() {
+                    d.counterexample_kind = Some(CounterexampleKind::Concrete);
+                }
                 "verdict: refuted (concrete counterexample found)"
             } else {
                 "verdict: refuted (static contradiction proved by L0)"
             };
             d.notes.insert(0, verdict.to_string());
+        }
+    }
+}
+
+impl CheckerCtx {
+    pub(super) fn record_abstract_call(
+        &mut self,
+        span: Span,
+        call_ret: Option<&str>,
+        info: AbstractCalleeInfo,
+    ) {
+        self.fn_state
+            .cur_abstract_call_spans
+            .insert((span.start, span.end), info.clone());
+        if let Some(sym) = call_ret {
+            self.record_abstract_var(sym.to_string(), info);
+        }
+    }
+
+    pub(super) fn record_abstract_var(&mut self, var_key: String, info: AbstractCalleeInfo) {
+        let entry = self.fn_state.cur_abstract_vars.entry(var_key).or_default();
+        if !entry.contains(&info) {
+            entry.push(info);
+        }
+    }
+
+    pub(super) fn clear_abstract_var(&mut self, var_key: &str) {
+        let prefix = format!("{}.", var_key);
+        self.fn_state
+            .cur_abstract_vars
+            .retain(|k, _| k != var_key && !k.starts_with(&prefix));
+    }
+
+    pub(super) fn collect_expr_abstract_callees(&self, expr: &Expr) -> Vec<AbstractCalleeInfo> {
+        struct Collector<'a> {
+            ctx: &'a CheckerCtx,
+            found: BTreeSet<AbstractCalleeInfo>,
+        }
+        impl<'a> Collector<'a> {
+            fn lookup_path(&mut self, path: &str) {
+                if let Some(infos) = self.ctx.fn_state.cur_abstract_vars.get(path) {
+                    self.found.extend(infos.iter().cloned());
+                }
+                // Check parent prefixes (e.g. whole record `c` tainted -> `c.val` tainted),
+                // WITHOUT spilling across sibling fields (`c.other` does NOT taint `c.val`).
+                let mut cur = path;
+                while let Some((parent, _)) = cur.rsplit_once('.') {
+                    if let Some(infos) = self.ctx.fn_state.cur_abstract_vars.get(parent) {
+                        self.found.extend(infos.iter().cloned());
+                    }
+                    cur = parent;
+                }
+            }
+        }
+        impl<'ast> AstVisitor<'ast> for Collector<'_> {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_pattern(&mut self, _: &'ast Pattern) {}
+            fn visit_stmt(&mut self, _: &'ast Stmt) {}
+            fn visit_expr(&mut self, e: &'ast Expr) {
+                if let Some(info) = self
+                    .ctx
+                    .fn_state
+                    .cur_abstract_call_spans
+                    .get(&(e.span.start, e.span.end))
+                {
+                    self.found.insert(info.clone());
+                }
+                if let Some(crs) = self
+                    .ctx
+                    .fn_state
+                    .cur_call_ret_syms
+                    .get(&(e.span.start, e.span.end))
+                    && let Some(infos) = self.ctx.fn_state.cur_abstract_vars.get(crs)
+                {
+                    self.found.extend(infos.iter().cloned());
+                }
+                match &e.kind {
+                    ExprKind::Ident(v) => {
+                        self.lookup_path(v);
+                        let prefix = format!("{}.", v);
+                        for (k, infos) in &self.ctx.fn_state.cur_abstract_vars {
+                            if k.starts_with(&prefix) {
+                                self.found.extend(infos.iter().cloned());
+                            }
+                        }
+                    }
+                    ExprKind::Field { target, .. } => {
+                        if let Some(path) = expr_simple_path(e) {
+                            self.lookup_path(&path);
+                        } else {
+                            self.visit_expr(target);
+                        }
+                    }
+                    ExprKind::Block(b) => {
+                        if let Some(tail) = &b.tail {
+                            self.visit_expr(tail);
+                        }
+                    }
+                    ExprKind::If {
+                        cond,
+                        then_block,
+                        else_branch,
+                    } => {
+                        self.visit_expr(cond);
+                        if let Some(tail) = &then_block.tail {
+                            self.visit_expr(tail);
+                        }
+                        if let Some(eb) = else_branch {
+                            self.visit_expr(eb);
+                        }
+                    }
+                    ExprKind::Match { scrutinee, arms } => {
+                        self.visit_expr(scrutinee);
+                        for arm in arms {
+                            if let Some(g) = &arm.guard {
+                                self.visit_expr(g);
+                            }
+                            self.visit_expr(&arm.body);
+                        }
+                    }
+                    _ => walk_expr(self, e),
+                }
+            }
+        }
+        if self.fn_state.cur_abstract_call_spans.is_empty()
+            && self.fn_state.cur_abstract_vars.is_empty()
+        {
+            return Vec::new();
+        }
+        let mut c = Collector {
+            ctx: self,
+            found: BTreeSet::new(),
+        };
+        c.visit_expr(expr);
+        c.found.into_iter().collect()
+    }
+
+    pub(super) fn propagate_abstract_let(&mut self, name: &str, value: &Expr) {
+        self.clear_abstract_var(name);
+        if self.fn_state.cur_abstract_call_spans.is_empty()
+            && self.fn_state.cur_abstract_vars.is_empty()
+        {
+            return;
+        }
+        if let ExprKind::RecordLit { fields, .. } = &value.kind {
+            for (fname, fval) in fields {
+                let deps = self.collect_expr_abstract_callees(fval);
+                if !deps.is_empty() {
+                    self.fn_state
+                        .cur_abstract_vars
+                        .insert(format!("{}.{}", name, fname), deps);
+                }
+            }
+            return;
+        }
+        let deps = self.collect_expr_abstract_callees(value);
+        if !deps.is_empty() {
+            self.fn_state
+                .cur_abstract_vars
+                .insert(name.to_string(), deps);
+        }
+    }
+
+    pub(super) fn propagate_abstract_assign(&mut self, target: &Expr, op: AssignOp, value: &Expr) {
+        let Some(tkey) = expr_simple_path(target) else {
+            return;
+        };
+        if matches!(op, AssignOp::Set) {
+            self.clear_abstract_var(&tkey);
+            if let ExprKind::RecordLit { fields, .. } = &value.kind {
+                for (fname, fval) in fields {
+                    let deps = self.collect_expr_abstract_callees(fval);
+                    if !deps.is_empty() {
+                        self.fn_state
+                            .cur_abstract_vars
+                            .insert(format!("{}.{}", tkey, fname), deps);
+                    }
+                }
+                return;
+            }
+            let deps = self.collect_expr_abstract_callees(value);
+            if !deps.is_empty() {
+                self.fn_state.cur_abstract_vars.insert(tkey, deps);
+            }
+        } else {
+            let deps = self.collect_expr_abstract_callees(value);
+            for info in deps {
+                self.record_abstract_var(tkey.clone(), info);
+            }
+        }
+    }
+
+    /// Classifies a counterexample diagnostic as `Abstract` vs `Concrete` (`Phase 3A.2`):
+    /// if any expression participating in the failed obligation depends on an unconstrained or
+    /// `@verify.opaque` / `extern` callee, marks `counterexample_kind = Some(Abstract)` and
+    /// attaches an explicit, actionable note naming the exact callee(s); otherwise marks
+    /// `counterexample_kind = Some(Concrete)` without falsely blaming any unrelated callee.
+    pub(super) fn annotate_counterexample_diag(&self, diag: &mut Diagnostic, extra_exprs: &[&Expr]) {
+        let mut callees: BTreeSet<AbstractCalleeInfo> = BTreeSet::new();
+        for e in extra_exprs {
+            callees.extend(self.collect_expr_abstract_callees(e));
+        }
+        if !callees.is_empty() {
+            diag.counterexample_kind = Some(CounterexampleKind::Abstract);
+            diag.notes
+                .retain(|n| !n.contains("concrete counterexample found by L0 verifier"));
+            for info in callees {
+                let note = match info.reason {
+                    AbstractCalleeReason::MissingEnsures if info.is_inout => format!(
+                        "abstract counterexample — callee `{}` has no `ensures` contract, so the verifier treats its `inout` effect as arbitrary; add an `ensures` contract on `{}` to discharge this obligation",
+                        info.callee_name, info.callee_name
+                    ),
+                    AbstractCalleeReason::MissingEnsures => format!(
+                        "abstract counterexample — callee `{}` has no `ensures` contract, so the verifier treats its return value as arbitrary; add an `ensures` contract on `{}` to discharge this obligation",
+                        info.callee_name, info.callee_name
+                    ),
+                    AbstractCalleeReason::Opaque => format!(
+                        "abstract counterexample — callee `{}` is `@verify.opaque`, so the verifier hides its body and treats its return value as arbitrary beyond its `ensures` contract; strengthen `ensures` on `{}` or call `reveal({})` in a proof block",
+                        info.callee_name, info.callee_name, info.callee_name
+                    ),
+                    AbstractCalleeReason::Extern => format!(
+                        "abstract counterexample — callee `{}` is an `extern` function with no `ensures` contract, so the verifier treats its return value as arbitrary; add a verified wrapper or `ensures` contract to discharge this obligation",
+                        info.callee_name
+                    ),
+                };
+                if !diag.notes.contains(&note) {
+                    diag.notes.push(note);
+                }
+            }
+        } else if !diag.counterexample.is_empty() {
+            diag.counterexample_kind = Some(CounterexampleKind::Concrete);
         }
     }
 }

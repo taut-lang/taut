@@ -57,7 +57,10 @@ pub(crate) use state::CheckerCtx;
 pub(crate) use helpers::{block_always_diverges, expr_always_diverges, rename_ident_in_premises};
 pub(crate) use helpers_idents::{expr_simple_path, premise_mentions_target};
 pub(crate) use subst::{subst_fn_self, subst_type_expr, type_head_name};
-use state::{FnCheckState, ProofAccumState, SmtConfigState, TypeDefsState};
+use state::{
+    AbstractCalleeInfo, AbstractCalleeReason, FnCheckState, ProofAccumState, SmtConfigState,
+    TypeDefsState,
+};
 
 use smt_bridge::{
     block_has_unguarded_loop, compute_non_total_fns, compute_recursive_fn_sccs,
@@ -66,7 +69,10 @@ use smt_bridge::{
 use fn_check_pure_summary::*;
 
 pub use diag_polish::emit_repro_test_from_diagnostics;
-pub use lean_bridge::check_cached_verify_lean_cert;
+pub use lean_bridge::{
+    check_cached_verify_lean_cert, classify_fn_lean_receipt_state,
+    collect_program_lean_receipt_statuses,
+};
 use diag_polish::polish_diagnostics_for_program;
 pub(crate) use modifies::{ParamModifies, compute_program_fn_modifies};
 
@@ -90,7 +96,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 use taut_syntax::*;
 
-pub use taut_prove::diag::{CastVerdict, Diagnostic, ProofRecord, ProofTier};
+pub use taut_prove::diag::{
+    CastVerdict, CounterexampleKind, Diagnostic, LeanFunctionReceiptStatus, LeanReceiptState,
+    LeanReceiptStateCounts, ObligationCategory, ObligationId, ObligationKind, ProofRecord,
+    ProofTier, TheoremAxiomAudit,
+};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScopedVarTypes {
@@ -653,7 +663,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
                     message: cd.message,
                     span: cd.span,
                     notes: cd.notes,
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -672,7 +682,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
                 "call `{}` from a live runtime entrypoint (`main`, `@ffi.export`, `@codegen.used`, or `@gpu.kernel`) or remove dead `@verify.pin` theatre (D-67 / DEF-86b)",
                 unwired.fn_name
             )],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 
@@ -742,7 +752,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
             message: cd.message.clone(),
             span: cd.span,
             notes: cd.notes.clone(),
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         };
         if cd.is_warning {
             if !ctx.acc.warnings.iter().any(|w| {
@@ -781,14 +791,17 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     for c in &proto_report.cases {
         let span = c.diagnostic_span.unwrap_or(Span::new(0, 0, 1, 1));
         if c.passed {
-            ctx.acc.proofs.push(ProofRecord {
-                obligation: format!(
+            ctx.push_proof_for_fn(
+                c.protocol.clone(),
+                ObligationKind::StateTransition,
+                ObligationCategory::StateTransition,
+                ProofTier::L1Smt,
+                span,
+                format!(
                     "modelcheck({:?}, {} states): {} :: {}",
                     c.verdict, c.states_explored, c.protocol, c.case_name
                 ),
-                tier: ProofTier::L1Smt,
-                span,
-            });
+            );
         } else {
             if c.protocol.starts_with("Lock") && has_comptime_lock_diag {
                 continue;
@@ -862,7 +875,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
                 message: headline,
                 span,
                 notes,
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -941,13 +954,10 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     let nonzero_divs_proved = ctx.acc.proved_nonzero_divs.len() + ctx.acc.meta_replayed_nonzero_divs;
     let infallible_casts_count = ctx.acc.infallible_casts.len() + ctx.acc.meta_replayed_infallible_casts;
     let contract_proofs = ctx
-        .acc.proofs
+        .acc
+        .proofs
         .iter()
-        .filter(|p| {
-            !p.obligation.contains("in bounds")
-                && !p.obligation.contains("in-bounds")
-                && !p.obligation.contains("division denominator")
-        })
+        .filter(|p| !matches!(p.category, ObligationCategory::Bounds | ObligationCategory::DivZero))
         .count();
     let summary = VerificationSummary {
         total_proofs: ctx.acc.proofs.len(),

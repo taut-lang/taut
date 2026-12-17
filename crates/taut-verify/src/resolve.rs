@@ -254,7 +254,7 @@ impl Resolver {
                         message: format!("unknown type `{}` in `{}`", name, ctx),
                         span: *span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 for a in args {
@@ -530,7 +530,7 @@ impl Resolver {
                             ),
                             span: *span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     let mut inner = locals.clone();
@@ -626,7 +626,7 @@ impl Resolver {
                         message: format!("cannot assign to undefined variable `{}` in `{}`", v, fn_ctx),
                         span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -641,7 +641,7 @@ impl Resolver {
                             ),
                             span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 } else {
@@ -662,7 +662,7 @@ impl Resolver {
                             ),
                             span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 } else {
@@ -699,7 +699,7 @@ impl Resolver {
                         message: format!("undefined variable `{}` in `{}`", name, fn_ctx),
                         span: expr.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -876,7 +876,7 @@ impl Resolver {
                         message: format!("unknown record type `{}` in `{}`", name, fn_ctx),
                         span: expr.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 for (_, fval) in fields {

@@ -149,7 +149,7 @@ impl CheckerCtx {
                     "mask or refine the shift amount to `0 <= shift < {}` to prevent undefined behavior",
                     bits
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -246,7 +246,7 @@ impl CheckerCtx {
                     "guard against `lhs == {} && rhs == -1` to prevent signed division trap/UB",
                     ty_min
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -317,7 +317,7 @@ impl CheckerCtx {
                     message: format!("unsigned {}-bit negation overflow (`-x` with `x > 0`)", bits),
                     span,
                     notes: vec!["unsigned integers cannot represent negative values; cast to a signed integer first".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 return;
             }
@@ -329,11 +329,13 @@ impl CheckerCtx {
             if is_checkfree {
                 if self.smt_proves_int_bounds(inner, 0, 0, env, smt_int_vars, smt_premises, false) {
                     self.record_proved_no_overflow(node_id, ty_dep);
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!("unsigned {}-bit negation operand == 0", bits),
-                        tier: ProofTier::L1Smt,
+                    self.push_proof(
+                        ObligationKind::Safety,
+                        ObligationCategory::Overflow,
+                        ProofTier::L1Smt,
                         span,
-                    });
+                        format!("unsigned {}-bit negation operand == 0", bits),
+                    );
                 }
             }
             return;
@@ -344,7 +346,7 @@ impl CheckerCtx {
                 message: format!("signed {}-bit negation overflow (`-({})`)", bits, ty_min),
                 span,
                 notes: vec![format!("require operand `> {}` before unary negation", ty_min)],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -364,11 +366,13 @@ impl CheckerCtx {
                 false,
             ) {
                 self.record_proved_no_overflow(node_id, ty_dep);
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!("signed negation != {}", ty_min),
-                    tier: ProofTier::L1Smt,
+                self.push_proof(
+                    ObligationKind::Safety,
+                    ObligationCategory::Overflow,
+                    ProofTier::L1Smt,
                     span,
-                });
+                    format!("signed negation != {}", ty_min),
+                );
             }
         }
     }
@@ -418,7 +422,7 @@ impl CheckerCtx {
                 notes: vec![
                     "use wider integer types, tighten input bounds, or use `wrapping_add`/`wrapping_sub`/`wrapping_mul` for explicit modular arithmetic".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }

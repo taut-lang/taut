@@ -270,6 +270,21 @@ pub(crate) struct DotVariantSiteEnv {
     pub(crate) var_types: BTreeMap<String, TypeExpr>,
 }
 
+/// Reason a callee left a return value or `inout` target unconstrained in SMT (`Phase 3A.2`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum AbstractCalleeReason {
+    MissingEnsures,
+    Opaque,
+    Extern,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct AbstractCalleeInfo {
+    pub(crate) callee_name: String,
+    pub(crate) reason: AbstractCalleeReason,
+    pub(crate) is_inout: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct FnCheckState {
     pub(crate) cur_fn_name: Option<String>,
@@ -363,6 +378,12 @@ pub(crate) struct FnCheckState {
     pub(crate) cur_fn_lean_fallback_active: bool,
     /// Captured early-`return` `ensures` diagnostics collected during `FallbackAfterL0L1`.
     pub(crate) cur_fn_early_return_ensures_diags: Vec<Diagnostic>,
+    /// Deterministic per-`ObligationKind` ordinal counter within the current function (`Phase 3A.2`).
+    pub(crate) cur_obligation_ordinals: BTreeMap<ObligationKind, u32>,
+    /// Unconstrained/uninterpreted callee spans `(start, end) -> AbstractCalleeInfo` in current fn.
+    pub(crate) cur_abstract_call_spans: BTreeMap<(usize, usize), AbstractCalleeInfo>,
+    /// Variables / dotted fields whose SMT value depends on an unconstrained/uninterpreted callee.
+    pub(crate) cur_abstract_vars: BTreeMap<String, Vec<AbstractCalleeInfo>>,
 }
 
 impl FnCheckState {
@@ -414,6 +435,9 @@ impl FnCheckState {
         self.cur_fn_handled_by_lean = false;
         self.cur_fn_lean_fallback_active = false;
         self.cur_fn_early_return_ensures_diags.clear();
+        self.cur_obligation_ordinals.clear();
+        self.cur_abstract_call_spans.clear();
+        self.cur_abstract_vars.clear();
     }
 }
 
@@ -458,6 +482,8 @@ pub(crate) struct ProofAccumState {
     pub(crate) meta_replayed_overflow_free: usize,
     pub(crate) meta_replayed_nonzero_divs: usize,
     pub(crate) meta_replayed_infallible_casts: usize,
+    /// Fallback per-`(item_name, ObligationKind)` ordinals for module-level / out-of-fn proofs.
+    pub(crate) module_obligation_ordinals: BTreeMap<(String, ObligationKind), u32>,
 }
 
 impl ProofAccumState {
@@ -536,4 +562,68 @@ pub(crate) struct CheckerCtx {
     pub(crate) smt: SmtConfigState,
     pub(crate) fn_state: FnCheckState,
     pub(crate) acc: ProofAccumState,
+}
+
+impl CheckerCtx {
+    /// Records a structured `ProofRecord` with explicit 5-class `ObligationKind`, sub-category,
+    /// and deterministic canonical identity `(fn_name, kind, ordinal, span_line)` (`Phase 3A.2`).
+    pub(crate) fn push_proof(
+        &mut self,
+        kind: ObligationKind,
+        category: ObligationCategory,
+        tier: ProofTier,
+        span: Span,
+        obligation: impl Into<String>,
+    ) {
+        let (fn_name, ordinal) = if let Some(ref cur) = self.fn_state.cur_fn_name {
+            let ctr = self.fn_state.cur_obligation_ordinals.entry(kind).or_insert(0);
+            let ord = *ctr;
+            *ctr = ctr.saturating_add(1);
+            (cur.clone(), ord)
+        } else {
+            let nm = "<module>".to_string();
+            let ctr = self
+                .acc
+                .module_obligation_ordinals
+                .entry((nm.clone(), kind))
+                .or_insert(0);
+            let ord = *ctr;
+            *ctr = ctr.saturating_add(1);
+            (nm, ord)
+        };
+        self.acc.proofs.push(ProofRecord::new(
+            obligation, tier, span, kind, category, fn_name, ordinal,
+        ));
+    }
+
+    /// Records a structured `ProofRecord` attributed to an explicit item/function symbol name.
+    pub(crate) fn push_proof_for_fn(
+        &mut self,
+        fn_name: impl Into<String>,
+        kind: ObligationKind,
+        category: ObligationCategory,
+        tier: ProofTier,
+        span: Span,
+        obligation: impl Into<String>,
+    ) {
+        let fn_name = fn_name.into();
+        let ordinal = if self.fn_state.cur_fn_name.as_deref() == Some(fn_name.as_str()) {
+            let ctr = self.fn_state.cur_obligation_ordinals.entry(kind).or_insert(0);
+            let ord = *ctr;
+            *ctr = ctr.saturating_add(1);
+            ord
+        } else {
+            let ctr = self
+                .acc
+                .module_obligation_ordinals
+                .entry((fn_name.clone(), kind))
+                .or_insert(0);
+            let ord = *ctr;
+            *ctr = ctr.saturating_add(1);
+            ord
+        };
+        self.acc.proofs.push(ProofRecord::new(
+            obligation, tier, span, kind, category, fn_name, ordinal,
+        ));
+    }
 }

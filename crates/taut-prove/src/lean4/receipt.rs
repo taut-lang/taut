@@ -39,8 +39,12 @@ pub struct Lean4ReceiptEntry {
     pub imported_lean_files: Vec<(String, String)>,
     pub theorem: String,
     pub axioms_used: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_axioms: Vec<String>,
     pub axioms_clean: bool,
     pub kernel_type_checked: bool,
+    #[serde(default)]
+    pub state: crate::diag::LeanReceiptState,
     pub entry_sha256: String,
 }
 
@@ -51,6 +55,8 @@ pub struct Lean4Receipt {
     pub spec_defs_path: String,
     pub spec_defs_sha256: String,
     pub entries: Vec<Lean4ReceiptEntry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub theorem_axioms: BTreeMap<String, crate::diag::TheoremAxiomAudit>,
     pub receipt_sha256: String,
 }
 
@@ -157,6 +163,8 @@ pub fn compute_lean4_receipt_entry_sha256(e: &Lean4ReceiptEntry) -> String {
     }
     h.update(e.axioms_used.join(",").as_bytes());
     h.update(b"\x00");
+    h.update(e.extra_axioms.join(",").as_bytes());
+    h.update(b"\x00");
     for (imp_path, imp_sha) in &e.imported_lean_files {
         h.update(imp_path.as_bytes());
         h.update(b"=");
@@ -165,6 +173,8 @@ pub fn compute_lean4_receipt_entry_sha256(e: &Lean4ReceiptEntry) -> String {
     }
     h.update(if e.axioms_clean { b"1" } else { b"0" });
     h.update(if e.kernel_type_checked { b"1" } else { b"0" });
+    h.update(b"\x00");
+    h.update(e.state.as_str().as_bytes());
     format!("{:x}", h.finalize())
 }
 
@@ -182,12 +192,41 @@ pub fn compute_lean4_receipt_sha256(r: &Lean4Receipt) -> String {
         h.update(e.entry_sha256.as_bytes());
         h.update(b"\n");
     }
+    h.update(b"theorem_axioms\x00");
+    for (thm, audit) in &r.theorem_axioms {
+        h.update(thm.as_bytes());
+        h.update(b"=");
+        h.update(audit.state.as_str().as_bytes());
+        h.update(b":");
+        h.update(audit.axioms.join(",").as_bytes());
+        h.update(b";");
+        h.update(audit.extra_axioms.join(",").as_bytes());
+        h.update(b"\n");
+    }
     format!("{:x}", h.finalize())
 }
 
 pub fn seal_lean4_receipt_entry(e: &mut Lean4ReceiptEntry) {
     e.axioms_used.sort();
     e.axioms_used.dedup();
+    let audit = crate::diag::TheoremAxiomAudit::from_axioms(&e.theorem, e.axioms_used.clone());
+    for ex in audit.extra_axioms {
+        if !e.extra_axioms.contains(&ex) {
+            e.extra_axioms.push(ex);
+        }
+    }
+    e.extra_axioms.sort();
+    e.extra_axioms.dedup();
+    e.axioms_clean = e.extra_axioms.is_empty() && !audit.uses_sorry;
+    e.state = if audit.uses_sorry {
+        crate::diag::LeanReceiptState::Pending
+    } else if !e.extra_axioms.is_empty() {
+        crate::diag::LeanReceiptState::ExternalAssumptions
+    } else if e.kernel_type_checked && e.axioms_clean {
+        crate::diag::LeanReceiptState::Verified
+    } else {
+        crate::diag::LeanReceiptState::Pending
+    };
     e.imported_lean_files.sort();
     e.imported_lean_files.dedup();
     e.entry_sha256 = compute_lean4_receipt_entry_sha256(e);
@@ -319,6 +358,22 @@ pub fn seal_lean4_receipt(r: &mut Lean4Receipt) {
             .then_with(|| a.source_file.cmp(&b.source_file))
             .then_with(|| a.theorem.cmp(&b.theorem))
     });
+    r.theorem_axioms.clear();
+    for e in &r.entries {
+        let mut audit =
+            crate::diag::TheoremAxiomAudit::from_axioms(e.theorem.clone(), e.axioms_used.clone());
+        if !e.extra_axioms.is_empty() {
+            for ex in &e.extra_axioms {
+                if !audit.extra_axioms.contains(ex) {
+                    audit.extra_axioms.push(ex.clone());
+                }
+            }
+            audit.extra_axioms.sort();
+            audit.extra_axioms.dedup();
+        }
+        audit.state = e.state;
+        r.theorem_axioms.insert(e.theorem.clone(), audit);
+    }
     r.receipt_sha256 = compute_lean4_receipt_sha256(r);
 }
 
@@ -499,16 +554,18 @@ pub fn verify_fn_against_lean4_receipt(
         return Lean4ReceiptVerdict::UncoveredFn { receipt_path };
     };
 
-    if !entry.kernel_type_checked {
+    if !entry.kernel_type_checked || entry.state != crate::diag::LeanReceiptState::Verified {
         return Lean4ReceiptVerdict::Drifted {
             receipt_path,
             reason: format!(
-                "receipt entry for `{}` was not type-checked by the Lean 4 kernel",
-                f.name
+                "receipt entry for `{}` is not kernel-verified (state={})",
+                f.name,
+                entry.state.as_str()
             ),
         };
     }
     if !entry.axioms_clean
+        || !entry.extra_axioms.is_empty()
         || entry
             .axioms_used
             .iter()
@@ -517,8 +574,8 @@ pub fn verify_fn_against_lean4_receipt(
         return Lean4ReceiptVerdict::Drifted {
             receipt_path,
             reason: format!(
-                "receipt entry for `{}` failed Lean 4 axiom cleanliness audit (axioms: {:?})",
-                f.name, entry.axioms_used
+                "receipt entry for `{}` failed Lean 4 axiom cleanliness audit (axioms: {:?}, extra: {:?})",
+                f.name, entry.axioms_used, entry.extra_axioms
             ),
         };
     }
@@ -1210,8 +1267,10 @@ theorem t : True := trivial
                 imported_lean_files: vec![],
                 theorem: thm.into(),
                 axioms_used: vec![],
+                extra_axioms: vec![],
                 axioms_clean: true,
                 kernel_type_checked: true,
+                state: crate::diag::LeanReceiptState::Verified,
                 entry_sha256: String::new(),
             }
         };
@@ -1225,6 +1284,7 @@ theorem t : True := trivial
                 make_entry(&fn_a, "proofs/lean4/PkgA.lean", pkg_a_lean, "thm_a"),
                 make_entry(&fn_b, "proofs/lean4/PkgB.lean", pkg_b_lean, "thm_b"),
             ],
+            theorem_axioms: BTreeMap::new(),
             receipt_sha256: String::new(),
         };
         seal_lean4_receipt(&mut receipt);

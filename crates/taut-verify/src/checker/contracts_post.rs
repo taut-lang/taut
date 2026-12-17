@@ -149,6 +149,12 @@ impl CheckerCtx {
             None
         };
 
+        let is_opaque_callee = fdecl.attrs.iter().any(|a| {
+            let n = a.name.as_str();
+            n == "verify.opaque" || n == "opaque" || n.ends_with(".opaque")
+        }) && !self.fn_state.cur_revealed_fns.contains(&fdecl.name)
+            && !self.fn_state.cur_revealed_fns.contains(label);
+
         let mut inout_prev_map: BTreeMap<String, String> = BTreeMap::new();
         for (v, pty) in mutated_inout_targets {
             // Automatic precise `modifies` frame inference (F5): look up the conservatively
@@ -194,6 +200,22 @@ impl CheckerCtx {
                 }
                 rename_ident_in_premises(smt_premises, v, &prev);
                 inout_prev_map.insert(v.clone(), prev);
+                if fdecl.ensures.is_empty() || is_opaque_callee {
+                    self.record_abstract_var(
+                        v.clone(),
+                        AbstractCalleeInfo {
+                            callee_name: label.to_string(),
+                            reason: if is_opaque_callee {
+                                AbstractCalleeReason::Opaque
+                            } else {
+                                AbstractCalleeReason::MissingEnsures
+                            },
+                            is_inout: true,
+                        },
+                    );
+                } else {
+                    self.clear_abstract_var(v);
+                }
             } else {
                 // For records, snapshot scalar & ghost-view field pre-states for `old(r.field)`.
                 // When `precise_mod_fields` proves a field is NOT modified by the callee, keep its
@@ -202,9 +224,41 @@ impl CheckerCtx {
                 if let Some(ref mod_fs) = precise_mod_fields {
                     for mf in mod_fs {
                         env.widen_var_and_fields(&format!("{}.{}", v, mf));
+                        if fdecl.ensures.is_empty() || is_opaque_callee {
+                            self.record_abstract_var(
+                                format!("{}.{}", v, mf),
+                                AbstractCalleeInfo {
+                                    callee_name: label.to_string(),
+                                    reason: if is_opaque_callee {
+                                        AbstractCalleeReason::Opaque
+                                    } else {
+                                        AbstractCalleeReason::MissingEnsures
+                                    },
+                                    is_inout: true,
+                                },
+                            );
+                        } else {
+                            self.clear_abstract_var(&format!("{}.{}", v, mf));
+                        }
                     }
                 } else {
                     env.widen_var_and_fields(v);
+                    if fdecl.ensures.is_empty() || is_opaque_callee {
+                        self.record_abstract_var(
+                            v.clone(),
+                            AbstractCalleeInfo {
+                                callee_name: label.to_string(),
+                                reason: if is_opaque_callee {
+                                    AbstractCalleeReason::Opaque
+                                } else {
+                                    AbstractCalleeReason::MissingEnsures
+                                },
+                                is_inout: true,
+                            },
+                        );
+                    } else {
+                        self.clear_abstract_var(v);
+                    }
                 }
                 if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(pty) {
                     if let Some(rec) = self.defs.records.get(&rname).cloned() {
@@ -329,7 +383,7 @@ impl CheckerCtx {
                             notes: vec![
                                 "quantify over `Nat` or `UInt64` in Layer-3 `requires` so Peano and L1 domains match".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -345,7 +399,7 @@ impl CheckerCtx {
                             notes: vec![
                                 "quantify over `Nat` or `UInt64` in Layer-3 `ensures` so Peano and L1 domains match".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -416,7 +470,7 @@ impl CheckerCtx {
                     "erased proof/ghost contexts require provably terminating (`Tot`) callees so partial correctness cannot leak `false` into runtime postconditions".into(),
                     format!("add explicit `decreases` clauses to all loops/recursion in `{}`", label),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
 
@@ -658,11 +712,13 @@ impl CheckerCtx {
                     if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                         self.record_farkas_audit(ob.clone(), rule);
                     }
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: ob,
-                        tier: ProofTier::L0Fast,
+                    self.push_proof(
+                        ObligationKind::FunctionalContract,
+                        ObligationCategory::Postcondition,
+                        ProofTier::L0Fast,
                         span,
-                    });
+                        ob,
+                    );
                 } else if fdecl.is_ghost {
                     let ob = format!("lemma `{}` postcondition applied", label);
                     let rule = taut_prove::proof_kernel::KernelRule::EqualSubst {
@@ -674,15 +730,58 @@ impl CheckerCtx {
                     if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                         self.record_farkas_audit(ob.clone(), rule);
                     }
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: ob,
-                        tier: ProofTier::L0Fast,
+                    self.push_proof(
+                        ObligationKind::FunctionalContract,
+                        ObligationCategory::Postcondition,
+                        ProofTier::L0Fast,
                         span,
-                    });
+                        ob,
+                    );
                 }
             }
             self.fn_state.cur_call_ret_syms
                 .insert((span.start, span.end), call_ret);
+        }
+
+        // Phase 3A.2: Track unconstrained/opaque value-returning callees so Z3 counterexamples
+        // depending on their arbitrary return value are cleanly labeled `Abstract` vs `Concrete`.
+        // Skip Unit-returning callees (their `inout` effects are tracked field-precisely above).
+        let returns_value = ret_ty.is_some_and(|rt| {
+            !matches!(self.resolve_base_type(rt), TypeExpr::Named { name, .. } if name == "Unit")
+        });
+        let has_smt_def = !is_opaque_callee
+            && !is_rec_call
+            && !fdecl.is_ghost
+            && !is_layer3_proof_fn
+            && inout_param_names.is_empty()
+            && mutated_inout_targets.is_empty()
+            && (self.smt.smt_pure_span_to_key.contains_key(&fdecl.span)
+                || self.smt.smt_pure_fns.contains_key(label)
+                || self.smt.smt_pure_fns.contains_key(&fdecl.name));
+        let abstract_reason = if !returns_value {
+            None
+        } else if is_opaque_callee {
+            Some(AbstractCalleeReason::Opaque)
+        } else if !has_smt_def && fdecl.ensures.is_empty() {
+            Some(AbstractCalleeReason::MissingEnsures)
+        } else {
+            None
+        };
+        if let Some(reason) = abstract_reason {
+            let call_ret_opt = self
+                .fn_state
+                .cur_call_ret_syms
+                .get(&(span.start, span.end))
+                .cloned();
+            self.record_abstract_call(
+                span,
+                call_ret_opt.as_deref(),
+                AbstractCalleeInfo {
+                    callee_name: label.to_string(),
+                    reason,
+                    is_inout: false,
+                },
+            );
         }
     }
 

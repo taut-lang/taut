@@ -448,6 +448,41 @@ pub(super) fn expr_contains_old(expr: &Expr) -> bool {
     f.0
 }
 
+/// Maps a verifier obligation diagnostic code and predicate AST to its structured
+/// 5-class `ObligationKind` and `ObligationCategory` (zero string-substring heuristics).
+pub(super) fn obligation_kind_from_diag_code(
+    code: &str,
+    pred: &Expr,
+) -> (ObligationKind, ObligationCategory) {
+    let has_old = expr_contains_old(pred);
+    match code {
+        "E0440" | "E0441" | "E0401" | "E0504" | "E0752" => {
+            if has_old {
+                (ObligationKind::StateTransition, ObligationCategory::StateTransition)
+            } else {
+                (ObligationKind::FunctionalContract, ObligationCategory::Precondition)
+            }
+        }
+        "E0431" | "E0432" | "E0433" | "E0421" | "E0420" | "E0501" | "E0502" => {
+            if has_old {
+                (ObligationKind::StateTransition, ObligationCategory::StateTransition)
+            } else {
+                (ObligationKind::FunctionalContract, ObligationCategory::Invariant)
+            }
+        }
+        "E0434" | "E0402" => (ObligationKind::Safety, ObligationCategory::Assert),
+        "E0410" | "E0411" => (ObligationKind::Safety, ObligationCategory::Bounds),
+        "E0412" | "E0415" => (ObligationKind::Safety, ObligationCategory::Overflow),
+        _ => {
+            if has_old {
+                (ObligationKind::StateTransition, ObligationCategory::StateTransition)
+            } else {
+                (ObligationKind::FunctionalContract, ObligationCategory::Precondition)
+            }
+        }
+    }
+}
+
 pub(super) fn block_contains_break(blk: &Block) -> bool {
     struct BreakFinder(bool);
     impl<'ast> AstVisitor<'ast> for BreakFinder {

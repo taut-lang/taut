@@ -77,7 +77,7 @@ pub fn solve_distributed_manifest(
             message: format!("invalid `sync.manifest` comptime artifact JSON: {}", e),
             span: Span::default(),
             notes: vec![],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         }]),
     }
 }

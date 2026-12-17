@@ -66,20 +66,28 @@ impl CheckerCtx {
             ),
             span,
             notes,
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 
     fn record_lean4_verified_ensures(&mut self, f: &FnDecl, mode: &str, target: &str) {
         for ens in &f.ensures {
-            self.acc.proofs.push(ProofRecord {
-                obligation: format!(
+            let kind = if expr_contains_old(ens) || f.params.iter().any(|p| p.is_inout) {
+                ObligationKind::StateTransition
+            } else {
+                ObligationKind::FunctionalContract
+            };
+            self.push_proof_for_fn(
+                f.name.clone(),
+                kind,
+                ObligationCategory::Postcondition,
+                ProofTier::Lean4Verified,
+                ens.span,
+                format!(
                     "Lean4 certified ({}): ensures on `{}` [{}]",
                     mode, f.name, target
                 ),
-                tier: ProofTier::Lean4Verified,
-                span: ens.span,
-            });
+            );
         }
     }
 
@@ -175,7 +183,7 @@ impl CheckerCtx {
                     notes: vec![
                         "use `@verify.lean(\"proofs/lean4/Foo.lean#thm\")`, `@verify.lean(by = \"<tactic>\")`, or `@verify.lean(proof = \"proofs/lemmas.lean\", theorem = \"<name>\")`".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 return LeanVerifyAction::Handled;
             }
@@ -197,7 +205,7 @@ impl CheckerCtx {
                 notes: vec![
                     "extract the pure mathematical core into a safe `pure fn` and verify that with `@verify.lean`".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return LeanVerifyAction::Handled;
         }
@@ -212,7 +220,7 @@ impl CheckerCtx {
                 notes: vec![
                     "mark the function `pure fn` and remove any I/O, mutable globals, or `unsafe` blocks".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return LeanVerifyAction::Handled;
         }
@@ -226,7 +234,7 @@ impl CheckerCtx {
                 ),
                 span: attr_span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return LeanVerifyAction::Handled;
         };
@@ -258,7 +266,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 return LeanVerifyAction::Handled;
             }
@@ -339,7 +347,7 @@ impl CheckerCtx {
                     message: format!("`@verify.lean` Lean 4 verification failed on `{}`", f.name),
                     span: attr_span,
                     notes,
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -526,4 +534,402 @@ pub fn check_cached_verify_lean_cert(
             .all(|a| ALLOWED_AXIOMS.contains(&a.as_str()))
         && cert_seal(&cert) == cert.cert_sha256;
     Some((thm_name, valid))
+}
+
+/// Classifies a single function's honest, fail-closed `LeanReceiptState` (`NotGenerated`,
+/// `Unsupported`, `Pending`, `Verified`, `ExternalAssumptions`) without conflating `@verify.pin`
+/// domain theorems with local `@verify.lean` `ensures` contract receipts (`Phase 3A.2`).
+pub fn classify_fn_lean_receipt_state(
+    program: &Program,
+    f: &FnDecl,
+    report: Option<&CheckReport>,
+) -> taut_prove::LeanFunctionReceiptStatus {
+    use taut_prove::lean4::audit::{
+        contains_forbidden_lean_interpolator_or_meta_import,
+        contains_forbidden_lean_syntax_command, contains_unsound_lean_token_in_stripped,
+        lean_source_declares_theorem_name, strip_lean_comments_ex,
+    };
+    use taut_prove::lean4::{
+        has_lean_verify_pin_attr, has_verify_lean_attr, parse_verify_lean_attr,
+        parse_verify_pin_lean_spec, resolve_lean_proof_path,
+    };
+    use taut_prove::{LeanFunctionReceiptStatus, LeanReceiptState};
+
+    let has_lean = has_verify_lean_attr(f);
+    let has_pin = !has_lean && has_lean_verify_pin_attr(f);
+    if !has_lean && !has_pin {
+        return LeanFunctionReceiptStatus {
+            fn_name: f.name.clone(),
+            binding_kind: "none".into(),
+            state: LeanReceiptState::NotGenerated,
+            lean_file: None,
+            theorem: None,
+            axioms_used: Vec::new(),
+            extra_axioms: Vec::new(),
+            detail: None,
+        };
+    }
+
+    let binding_kind = if has_lean {
+        "local_contract".to_string()
+    } else {
+        "domain_theorem_pin".to_string()
+    };
+
+    // Local `@verify.lean` contract discharge requires pure safe functions with >= 1 `ensures`.
+    if has_lean {
+        if f.ensures.is_empty() {
+            return LeanFunctionReceiptStatus {
+                fn_name: f.name.clone(),
+                binding_kind,
+                state: LeanReceiptState::NotGenerated,
+                lean_file: None,
+                theorem: None,
+                axioms_used: Vec::new(),
+                extra_axioms: Vec::new(),
+                detail: Some("0 ensures obligations exported".into()),
+            };
+        }
+        if f.is_unsafe || f.params.iter().any(|p| p.is_inout) {
+            return LeanFunctionReceiptStatus {
+                fn_name: f.name.clone(),
+                binding_kind,
+                state: LeanReceiptState::Unsupported,
+                lean_file: None,
+                theorem: None,
+                axioms_used: Vec::new(),
+                extra_axioms: Vec::new(),
+                detail: Some(
+                    "function uses `unsafe` or `inout` outside pure Lean 4 modelable subset".into(),
+                ),
+            };
+        }
+    }
+
+    let spec = if has_lean {
+        match parse_verify_lean_attr(f) {
+            Ok(Some(s)) => s,
+            Ok(None) => {
+                return LeanFunctionReceiptStatus {
+                    fn_name: f.name.clone(),
+                    binding_kind,
+                    state: LeanReceiptState::NotGenerated,
+                    lean_file: None,
+                    theorem: None,
+                    axioms_used: Vec::new(),
+                    extra_axioms: Vec::new(),
+                    detail: None,
+                };
+            }
+            Err((msg, _)) => {
+                return LeanFunctionReceiptStatus {
+                    fn_name: f.name.clone(),
+                    binding_kind,
+                    state: LeanReceiptState::Unsupported,
+                    lean_file: None,
+                    theorem: None,
+                    axioms_used: Vec::new(),
+                    extra_axioms: Vec::new(),
+                    detail: Some(msg),
+                };
+            }
+        }
+    } else {
+        match parse_verify_pin_lean_spec(f) {
+            Some(s) => s,
+            None => {
+                return LeanFunctionReceiptStatus {
+                    fn_name: f.name.clone(),
+                    binding_kind,
+                    state: LeanReceiptState::NotGenerated,
+                    lean_file: None,
+                    theorem: None,
+                    axioms_used: Vec::new(),
+                    extra_axioms: Vec::new(),
+                    detail: Some("non-Lean pin target".into()),
+                };
+            }
+        }
+    };
+
+    let report_proved_local_lean = report.is_some_and(|rep| {
+        let fn_start = f.span.start;
+        let fn_end = f.body.span.end.max(f.span.end);
+        let fn_has_err = rep.diagnostics.iter().any(|d| {
+            !d.code.starts_with('W')
+                && d.span.file_id == f.span.file_id
+                && d.span.start >= fn_start
+                && d.span.start <= fn_end
+        });
+        !fn_has_err
+            && rep.proofs.iter().any(|p| {
+                p.span.file_id == f.span.file_id
+                    && p.span.start >= fn_start
+                    && p.span.start <= fn_end
+                    && p.tier == ProofTier::Lean4Verified
+                    && p.kind != ObligationKind::DomainTheorem
+            })
+    });
+
+    match spec {
+        VerifyLeanSpec::Inline { ref tactic, .. } => {
+            let clean = strip_lean_comments_ex(tactic, true);
+            if let Some(bad) = contains_unsound_lean_token_in_stripped(&clean) {
+                let state = if matches!(bad, "sorry" | "admit" | "sorryAx") {
+                    LeanReceiptState::Pending
+                } else {
+                    LeanReceiptState::ExternalAssumptions
+                };
+                return LeanFunctionReceiptStatus {
+                    fn_name: f.name.clone(),
+                    binding_kind,
+                    state,
+                    lean_file: None,
+                    theorem: None,
+                    axioms_used: Vec::new(),
+                    extra_axioms: vec![bad.to_string()],
+                    detail: Some(format!("inline Lean tactic contains `{}`", bad)),
+                };
+            }
+            let cached_ok = check_cached_verify_lean_cert(program, f, &spec).is_some_and(|(_, ok)| ok);
+            let state = if report_proved_local_lean || cached_ok {
+                LeanReceiptState::Verified
+            } else {
+                LeanReceiptState::Pending
+            };
+            LeanFunctionReceiptStatus {
+                fn_name: f.name.clone(),
+                binding_kind,
+                state,
+                lean_file: None,
+                theorem: None,
+                axioms_used: Vec::new(),
+                extra_axioms: Vec::new(),
+                detail: if state == LeanReceiptState::Pending {
+                    Some("inline Lean tactic awaiting kernel verification".into())
+                } else {
+                    None
+                },
+            }
+        }
+        VerifyLeanSpec::External {
+            ref proof_path,
+            ref theorem,
+            ..
+        } => {
+            let resolved = resolve_lean_proof_path(program, f.span.file_id, proof_path);
+            let mut file_exists = false;
+            if let Ok(raw_lean) = std::fs::read_to_string(&resolved) {
+                file_exists = true;
+                let clean = strip_lean_comments_ex(&raw_lean, true);
+                if let Some(bad) = contains_unsound_lean_token_in_stripped(&clean) {
+                    let is_sorry = matches!(bad, "sorry" | "admit" | "sorryAx");
+                    return LeanFunctionReceiptStatus {
+                        fn_name: f.name.clone(),
+                        binding_kind,
+                        state: if is_sorry {
+                            LeanReceiptState::Pending
+                        } else {
+                            LeanReceiptState::ExternalAssumptions
+                        },
+                        lean_file: Some(proof_path.clone()),
+                        theorem: theorem.clone(),
+                        axioms_used: Vec::new(),
+                        extra_axioms: vec![bad.to_string()],
+                        detail: Some(format!(
+                            "Lean proof file `{}` contains forbidden token `{}`",
+                            proof_path, bad
+                        )),
+                    };
+                }
+                if let Some(bad) = contains_forbidden_lean_interpolator_or_meta_import(&clean)
+                    .or_else(|| contains_forbidden_lean_syntax_command(&clean))
+                {
+                    return LeanFunctionReceiptStatus {
+                        fn_name: f.name.clone(),
+                        binding_kind,
+                        state: LeanReceiptState::ExternalAssumptions,
+                        lean_file: Some(proof_path.clone()),
+                        theorem: theorem.clone(),
+                        axioms_used: Vec::new(),
+                        extra_axioms: vec![bad.to_string()],
+                        detail: Some(format!(
+                            "Lean proof file `{}` contains forbidden meta/syntax construct `{}`",
+                            proof_path, bad
+                        )),
+                    };
+                }
+                if let Some(thm) = theorem
+                    && !lean_source_declares_theorem_name(&clean, thm)
+                {
+                    return LeanFunctionReceiptStatus {
+                        fn_name: f.name.clone(),
+                        binding_kind,
+                        state: LeanReceiptState::Pending,
+                        lean_file: Some(proof_path.clone()),
+                        theorem: theorem.clone(),
+                        axioms_used: Vec::new(),
+                        extra_axioms: Vec::new(),
+                        detail: Some(format!(
+                            "theorem `{}` not yet declared in `{}`",
+                            thm, proof_path
+                        )),
+                    };
+                }
+            }
+
+            if !file_exists {
+                return LeanFunctionReceiptStatus {
+                    fn_name: f.name.clone(),
+                    binding_kind,
+                    state: LeanReceiptState::NotGenerated,
+                    lean_file: Some(proof_path.clone()),
+                    theorem: theorem.clone(),
+                    axioms_used: Vec::new(),
+                    extra_axioms: Vec::new(),
+                    detail: Some(format!(
+                        "Lean proof file `{}` has not been generated yet",
+                        proof_path
+                    )),
+                };
+            }
+
+            // Domain theorem pins without local `ensures` never count as local `ensures`
+            // contracts; unless a valid kernel receipt exists, they remain honestly `Pending`.
+            if f.ensures.is_empty() {
+                return LeanFunctionReceiptStatus {
+                    fn_name: f.name.clone(),
+                    binding_kind,
+                    state: LeanReceiptState::Pending,
+                    lean_file: Some(proof_path.clone()),
+                    theorem: theorem.clone(),
+                    axioms_used: Vec::new(),
+                    extra_axioms: Vec::new(),
+                    detail: Some(
+                        "domain theorem pin present on disk; run `taut verify-proofs --pins` / Lean kernel audit to certify"
+                            .into(),
+                    ),
+                };
+            }
+
+            match verify_fn_against_lean4_receipt(program, f, proof_path, theorem.as_deref()) {
+                Lean4ReceiptVerdict::Verified { entry, .. } => LeanFunctionReceiptStatus {
+                    fn_name: f.name.clone(),
+                    binding_kind,
+                    state: LeanReceiptState::Verified,
+                    lean_file: Some(entry.lean_file),
+                    theorem: Some(entry.theorem),
+                    axioms_used: entry.axioms_used,
+                    extra_axioms: entry.extra_axioms,
+                    detail: None,
+                },
+                Lean4ReceiptVerdict::Drifted { reason, .. } => {
+                    let state = if reason.contains("external_assumptions")
+                        || reason.contains("axiom cleanliness")
+                    {
+                        LeanReceiptState::ExternalAssumptions
+                    } else if reason.contains("cannot be modeled purely")
+                        || reason.contains("safety boundary")
+                    {
+                        LeanReceiptState::Unsupported
+                    } else {
+                        LeanReceiptState::Pending
+                    };
+                    LeanFunctionReceiptStatus {
+                        fn_name: f.name.clone(),
+                        binding_kind,
+                        state,
+                        lean_file: Some(proof_path.clone()),
+                        theorem: theorem.clone(),
+                        axioms_used: Vec::new(),
+                        extra_axioms: Vec::new(),
+                        detail: Some(reason),
+                    }
+                }
+                Lean4ReceiptVerdict::MissingReceipt { .. }
+                | Lean4ReceiptVerdict::UncoveredFn { .. } => {
+                    if report_proved_local_lean {
+                        LeanFunctionReceiptStatus {
+                            fn_name: f.name.clone(),
+                            binding_kind,
+                            state: LeanReceiptState::Verified,
+                            lean_file: Some(proof_path.clone()),
+                            theorem: theorem.clone(),
+                            axioms_used: Vec::new(),
+                            extra_axioms: Vec::new(),
+                            detail: None,
+                        }
+                    } else {
+                        LeanFunctionReceiptStatus {
+                            fn_name: f.name.clone(),
+                            binding_kind,
+                            state: LeanReceiptState::Pending,
+                            lean_file: Some(proof_path.clone()),
+                            theorem: theorem.clone(),
+                            axioms_used: Vec::new(),
+                            extra_axioms: Vec::new(),
+                            detail: Some(
+                                "missing or uncertified `.taut/lean4_receipt.json` (run `taut lean sync`)"
+                                    .into(),
+                            ),
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Collects honest per-function `LeanFunctionReceiptStatus` entries and aggregated
+/// `LeanReceiptStateCounts` for all in-scope non-ghost functions in `program`.
+pub fn collect_program_lean_receipt_statuses(
+    program: &Program,
+    report: Option<&CheckReport>,
+    include_std: bool,
+    include_tests: bool,
+) -> (
+    taut_prove::LeanReceiptStateCounts,
+    Vec<taut_prove::LeanFunctionReceiptStatus>,
+) {
+    use taut_prove::LeanReceiptStateCounts;
+    let mut counts = LeanReceiptStateCounts::default();
+    let mut statuses = Vec::new();
+    let is_std = |fid: u32| {
+        program
+            .source_files
+            .get(fid as usize)
+            .is_some_and(|p| crate::db::canonical_std_rel_path(p).is_some())
+    };
+    let is_test_f = |fid: u32| {
+        program.source_files.get(fid as usize).is_some_and(|p| {
+            let norm = p.replace('\\', "/");
+            let name = norm.rsplit('/').next().unwrap_or(&norm);
+            name.ends_with("_test.taut") || name.ends_with("_test.taut.md")
+        })
+    };
+    let mut inspect = |f: &FnDecl| {
+        if (!include_std && is_std(f.span.file_id))
+            || (!include_tests && (is_test_f(f.span.file_id) || f.attrs.iter().any(|a| a.name == "test")))
+            || f.is_ghost
+        {
+            return;
+        }
+        let st = classify_fn_lean_receipt_state(program, f, report);
+        counts.increment(st.state);
+        if st.binding_kind != "none" {
+            statuses.push(st);
+        }
+    };
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => inspect(f),
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    inspect(m);
+                }
+            }
+            _ => {}
+        }
+    }
+    (counts, statuses)
 }

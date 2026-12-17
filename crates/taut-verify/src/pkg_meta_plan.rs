@@ -1449,7 +1449,7 @@ impl PkgMetaPlan {
                     message: cd.message.clone(),
                     span: cd.span,
                     notes: cd.notes.clone(),
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }

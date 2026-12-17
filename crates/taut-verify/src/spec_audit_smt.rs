@@ -582,7 +582,8 @@ fn fn_has_verified_terminating_witness(
             p.span.file_id == f.span.file_id
                 && p.span.start >= f.span.start
                 && p.span.start <= fn_end
-                && (p.obligation.contains("ensures") || p.obligation.contains("Lean4 certified"))
+                && (p.category == taut_prove::ObligationCategory::Postcondition
+                    || p.tier == crate::checker::ProofTier::Lean4Verified)
         })
 }
 

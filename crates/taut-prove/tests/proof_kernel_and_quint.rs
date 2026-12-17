@@ -124,11 +124,15 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
     // Honest certification check: unbacked `ProofTier::L0Fast` records MUST NOT fabricate fake placeholder certs!
     let dir = std::env::temp_dir().join(format!("taut_kernel_audit_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
-    let proofs = vec![taut_prove::ProofRecord {
-        obligation: "Odd + Odd => Even (mod 2)".into(),
-        tier: taut_prove::ProofTier::L0Fast,
-        span: taut_syntax::Span::default(),
-    }];
+    let proofs = vec![taut_prove::ProofRecord::new(
+        "Odd + Odd => Even (mod 2)",
+        taut_prove::ProofTier::L0Fast,
+        taut_syntax::Span::default(),
+        taut_prove::ObligationKind::Safety,
+        taut_prove::ObligationCategory::OtherSafety,
+        "<test>",
+        0,
+    )];
     let count_unbacked = export_kernel_proof_bundle(&dir, &proofs, &[]).expect("export unbacked kernel bundle");
     assert_eq!(
         count_unbacked, 0,
@@ -1022,16 +1026,24 @@ fn codex_soundness_p0_01_p0_02_p2_01_l0_and_proof_kernel_regressions() {
 
     // --- P2-01: Primary 1:1 obligation accounting vs duplicate auxiliary witnesses ---
     let proofs = vec![
-        ProofRecord {
-            obligation: "ob_A".into(),
-            tier: ProofTier::L0Fast,
-            span: Span::default(),
-        },
-        ProofRecord {
-            obligation: "ob_B".into(),
-            tier: ProofTier::L0Fast,
-            span: Span::default(),
-        },
+        ProofRecord::new(
+            "ob_A",
+            ProofTier::L0Fast,
+            Span::default(),
+            taut_prove::ObligationKind::Safety,
+            taut_prove::ObligationCategory::OtherSafety,
+            "<test>",
+            0,
+        ),
+        ProofRecord::new(
+            "ob_B",
+            ProofTier::L0Fast,
+            Span::default(),
+            taut_prove::ObligationKind::Safety,
+            taut_prove::ObligationCategory::OtherSafety,
+            "<test>",
+            1,
+        ),
     ];
     let witness_rule = KernelRule::EqualSubst {
         lhs: "x".into(),

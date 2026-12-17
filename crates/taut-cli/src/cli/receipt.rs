@@ -91,6 +91,14 @@ fn cmd_receipt_inspect(args: &[String]) -> ExitCode {
             receipt.function_coverage.unverified,
         );
         println!(
+            "  lean4 states: verified={}, pending={}, not_generated={}, unsupported={}, external_assumptions={}",
+            receipt.lean4_receipt_states.verified,
+            receipt.lean4_receipt_states.pending,
+            receipt.lean4_receipt_states.not_generated,
+            receipt.lean4_receipt_states.unsupported,
+            receipt.lean4_receipt_states.external_assumptions,
+        );
+        println!(
             "  spec_surface: {} item(s) (sha256={})",
             receipt.spec_surface.len(),
             &receipt.spec_surface_sha256[..16.min(receipt.spec_surface_sha256.len())]

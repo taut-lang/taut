@@ -387,15 +387,22 @@ impl CheckerCtx {
                         && self.acc.proofs[proofs_before_branch..]
                             .iter()
                             .all(|p| matches!(p.tier, ProofTier::L0Fast));
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!("path-sensitive branch induction for ensures on `{}`", f_canon.name),
-                        tier: if branch_all_l0 {
+                    let ens_kind = if expr_contains_old(ens) || f_canon.params.iter().any(|p| p.is_inout) {
+                        ObligationKind::StateTransition
+                    } else {
+                        ObligationKind::FunctionalContract
+                    };
+                    self.push_proof(
+                        ens_kind,
+                        ObligationCategory::Postcondition,
+                        if branch_all_l0 {
                             ProofTier::L0Fast
                         } else {
                             ProofTier::L1Smt
                         },
-                        span: ens.span,
-                    });
+                        ens.span,
+                        format!("path-sensitive branch induction for ensures on `{}`", f_canon.name),
+                    );
                     return;
                 }
             }
@@ -1097,14 +1104,21 @@ impl CheckerCtx {
                 continue;
             }
 
-            self.acc.proofs.push(ProofRecord {
-                obligation: format!(
+            let ens_kind = if expr_contains_old(ens) || f.params.iter().any(|p| p.is_inout) {
+                ObligationKind::StateTransition
+            } else {
+                ObligationKind::FunctionalContract
+            };
+            self.push_proof(
+                ens_kind,
+                ObligationCategory::Postcondition,
+                ProofTier::L1Smt,
+                ens.span,
+                format!(
                     "@verify.induct base+step induction on `{}` for ensures on `{}`",
                     n_name, f.name
                 ),
-                tier: ProofTier::L1Smt,
-                span: ens.span,
-            });
+            );
             return true;
         }
         false

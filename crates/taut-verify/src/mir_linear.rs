@@ -390,7 +390,7 @@ pub fn verify_linear_tokens(
                     "`{}` is a linear type: pass it to a consuming method/function or return it",
                     ty
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -522,7 +522,7 @@ fn bind_linear_pattern(
                             notes: vec![
                                 "bind and explicitly consume or return the linear payload".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     Some(b) => {
@@ -572,7 +572,7 @@ fn bind_linear_pattern(
                     ),
                     span: *span,
                     notes: vec!["bind and explicitly consume every linear payload".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -613,7 +613,7 @@ fn bind_linear_pattern(
                     ),
                     span: *span,
                     notes: vec!["bind and explicitly consume or return the linear value".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else {
                 arm_tys.insert(b.clone(), expected_ty.to_string());
@@ -648,7 +648,7 @@ fn bind_linear_pattern(
                     ),
                     span: *span,
                     notes: vec!["bind and explicitly consume the linear value".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -772,7 +772,7 @@ fn check_linear_block<'a>(
                                 ),
                                 span: *span,
                                 notes: vec!["bind and explicitly consume or return the linear resource".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else {
                             live.insert(name.clone(), (tname, *span));
@@ -816,7 +816,7 @@ fn check_linear_block<'a>(
                                             ),
                                             span: *span,
                                             notes: vec!["bind and explicitly consume the linear resource".into()],
-                                            counterexample: BTreeMap::new(),
+                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
                                     } else {
                                         var_ty_names.insert(nm.clone(), (*slot_ty).to_string());
@@ -892,7 +892,7 @@ fn check_linear_block<'a>(
                         notes: vec![
                             "moving linear fields out of a nested projection would leave the enclosing value partially moved; destructure the enclosing record first".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
 
@@ -914,7 +914,7 @@ fn check_linear_block<'a>(
                         notes: vec![
                             "moving owned linear fields out of an `inout` or `@mem.borrow` parameter would duplicate ownership with the caller".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
 
@@ -961,7 +961,7 @@ fn check_linear_block<'a>(
                                     notes: vec![
                                         "bind and explicitly consume every `@linear` field when destructuring a record".into(),
                                     ],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             Some(entries) => {
@@ -977,7 +977,7 @@ fn check_linear_block<'a>(
                                             notes: vec![
                                                 "bind and explicitly consume or return the linear field".into(),
                                             ],
-                                            counterexample: BTreeMap::new(),
+                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
                                     } else if idx > 0 {
                                         diags.push(Diagnostic {
@@ -988,7 +988,7 @@ fn check_linear_block<'a>(
                                             ),
                                             span: *fspan,
                                             notes: vec!["each linear field may be moved out at most once".into()],
-                                            counterexample: BTreeMap::new(),
+                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
                                     } else {
                                         var_ty_names.insert((*bname).to_string(), lin_ty.clone());
@@ -1026,7 +1026,7 @@ fn check_linear_block<'a>(
                             ),
                             span: *sp,
                             notes: vec!["consume the previous linear handle before reassigning".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 } else {
@@ -1075,7 +1075,7 @@ fn check_linear_block<'a>(
                         ),
                         span: *sp,
                         notes: vec!["consume or return all linear handles on every return path".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 live.clear();
@@ -1115,7 +1115,7 @@ fn check_linear_block<'a>(
                             ),
                             span: *span,
                             notes: vec!["consume the linear resource before `break` or `continue`".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -1167,7 +1167,7 @@ fn check_linear_block<'a>(
                             message,
                             span: *span,
                             notes: vec!["bind and explicitly consume or return this linear resource".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -1228,7 +1228,7 @@ fn check_linear_block<'a>(
                                 notes: vec![
                                     "loop bodies may execute 0 or multiple times; borrow via `inout self` inside the loop and consume after the loop".into(),
                                 ],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -1310,7 +1310,7 @@ fn check_linear_block<'a>(
                                 notes: vec![
                                     "loop bodies may execute 0 or multiple times; borrow via `inout self` inside the loop and consume after the loop".into(),
                                 ],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -1400,7 +1400,7 @@ fn check_linear_block<'a>(
                     "`{}` is a linear type: pass it to a consuming method/function or return it",
                     ty
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }

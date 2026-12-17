@@ -1083,6 +1083,7 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
                         "exact two's-complement MIR CFG verifier confirmed a concrete counterexample".into(),
                     ],
                     counterexample,
+                    counterexample_kind: Some(crate::diag::CounterexampleKind::Concrete),
                 });
             }
             MirVerifyOutcome::Unknown(_) => {
@@ -1097,7 +1098,7 @@ pub fn run_mir_hybrid_pass(program: &Program) -> (Vec<crate::diag::Diagnostic>, 
                     message: format!("MIR IR invalid for `{}`: {}", r.fn_name, errs.join("; ")),
                     span: fn_spans.get(&r.fn_name).copied().unwrap_or_default(),
                     notes: vec!["fail-closed on malformed MIR CFG".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             MirVerifyOutcome::Unsupported(_) => {

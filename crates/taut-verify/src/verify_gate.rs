@@ -468,7 +468,7 @@ impl ProgramRegistry {
             message: msg,
             span,
             notes: vec![hint],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         }
     }
 
@@ -503,7 +503,7 @@ impl ProgramRegistry {
                 notes: vec![
                     "use `@verify.gate(ok = VariantName)` for enums or `@verify.gate(ok = N)` / `ok_eq = N` / `ok_ne = N` / `ok_ge = N` / `ok_gt = N` for integers".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return (GateReturnKind::Unchecked("invalid".into()), true);
         }
@@ -517,7 +517,7 @@ impl ProgramRegistry {
                 ),
                 span: arg.value.span,
                 notes: vec!["example: `@verify.gate(ok = Allowed)` or `@verify.gate(ok_eq = 0)`".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return (GateReturnKind::Unchecked("invalid".into()), true);
         };
@@ -534,7 +534,7 @@ impl ProgramRegistry {
                         ),
                         span: arg.value.span,
                         notes: vec!["write `@verify.gate` (defaults to `true`) or `@verify.gate(ok = false)`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     (GateReturnKind::Unchecked("Bool".into()), true)
                 }
@@ -550,7 +550,7 @@ impl ProgramRegistry {
                         ),
                         span: arg.value.span,
                         notes: vec!["example: `@verify.gate(ok = Allowed)` or `@verify.gate(ok = AuthDecision.Allowed)`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     return (GateReturnKind::Unchecked(ename.clone()), true);
                 };
@@ -575,7 +575,7 @@ impl ProgramRegistry {
                             "use a variant of `{}`",
                             short_type_stem(ename)
                         )],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     return (GateReturnKind::Unchecked(ename.clone()), true);
                 }
@@ -601,7 +601,7 @@ impl ProgramRegistry {
                             short_type_stem(ename),
                             valid_variants.join(", ")
                         )],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     return (GateReturnKind::Unchecked(ename.clone()), true);
                 }
@@ -624,7 +624,7 @@ impl ProgramRegistry {
                         ),
                         span: arg.value.span,
                         notes: vec!["example: `@verify.gate(ok_eq = 0)` or `@verify.gate(ok_ge = 1)`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     return (GateReturnKind::Unchecked(ty.clone()), true);
                 };
@@ -645,7 +645,7 @@ impl ProgramRegistry {
                                 ),
                                 span: arg.value.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                             return (GateReturnKind::Unchecked(ty.clone()), true);
                         }
@@ -666,7 +666,7 @@ impl ProgramRegistry {
                     notes: vec![
                         "valid forms: bare `@verify.gate` for `Bool`/`Result`/`Option`/`@linear`, `@verify.gate(ok = VariantName)` for custom enums, or `@verify.gate(ok|ok_eq|ok_ne|ok_ge|ok_gt = <Int>)` for integers".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 (GateReturnKind::Unchecked("invalid".into()), true)
             }
@@ -814,7 +814,7 @@ impl ProgramRegistry {
                     ),
                     span: a.span,
                     notes: vec!["example: `@verify.requires_gate(check_auth)`".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 continue;
             }
@@ -832,7 +832,7 @@ impl ProgramRegistry {
                         notes: vec![
                             "use positional `@verify.requires_gate(gate_fn)` or named `gate = gate_fn`".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     continue;
                 }
@@ -845,7 +845,7 @@ impl ProgramRegistry {
                         ),
                         span: arg.value.span,
                         notes: vec!["example: `@verify.requires_gate(halt_allowed)`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     continue;
                 };
@@ -862,7 +862,7 @@ impl ProgramRegistry {
                                 "define `{}` and annotate it with `@verify.gate`",
                                 raw_gate
                             )],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     Some(resolved) => {
@@ -881,7 +881,7 @@ impl ProgramRegistry {
                                     "add `@verify.gate` to `{}` so it is audited as an authoritative security gate",
                                     pretty_fn_name(&resolved)
                                 )],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else {
                             referenced_gates.insert(resolved.clone());
@@ -939,7 +939,7 @@ impl ProgramRegistry {
                             pretty_fn_name(g),
                             owner_disp
                         )],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -1899,16 +1899,11 @@ impl<'a> GateDominanceChecker<'a> {
                     if let Some(reqs) = self.reg.required_gates.get(&canon) {
                         for (gate_canon, _) in reqs {
                             if state.dominated.contains(gate_canon) {
-                                self.proofs.push(ProofRecord {
-                                    obligation: format!(
-                                        "gated sink `{}` dominated by `@verify.gate` `{}` in `{}`",
-                                        pretty_fn_name(&canon),
-                                        pretty_fn_name(gate_canon),
-                                        self.fn_display
-                                    ),
-                                    tier: ProofTier::L0Fast,
-                                    span: expr.span,
-                                });
+                                let ord = self.proofs.len() as u32;
+                                self.proofs.push(ProofRecord::new(
+                                    format!("gated sink `{}` dominated by `@verify.gate` `{}` in `{}`", pretty_fn_name(&canon), pretty_fn_name(gate_canon), self.fn_display),
+                                    ProofTier::L0Fast, expr.span, crate::ObligationKind::Safety, crate::ObligationCategory::OtherSafety, self.fn_display.clone(), ord,
+                                ));
                             } else {
                                 self.diags.push(Diagnostic {
                                     code: "E0763".into(),
@@ -1926,7 +1921,7 @@ impl<'a> GateDominanceChecker<'a> {
                                         self.fn_display,
                                         pretty_fn_name(gate_canon)
                                     )],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -1954,16 +1949,11 @@ impl<'a> GateDominanceChecker<'a> {
                 {
                     for (gate_canon, _) in &trait_reqs {
                         if state.dominated.contains(gate_canon) {
-                            self.proofs.push(ProofRecord {
-                                obligation: format!(
-                                    "gated trait sink `{}` dominated by `@verify.gate` `{}` in `{}`",
-                                    sink_disp,
-                                    pretty_fn_name(gate_canon),
-                                    self.fn_display
-                                ),
-                                tier: ProofTier::L0Fast,
-                                span: expr.span,
-                            });
+                            let ord = self.proofs.len() as u32;
+                            self.proofs.push(ProofRecord::new(
+                                format!("gated trait sink `{}` dominated by `@verify.gate` `{}` in `{}`", sink_disp, pretty_fn_name(gate_canon), self.fn_display),
+                                ProofTier::L0Fast, expr.span, crate::ObligationKind::Safety, crate::ObligationCategory::OtherSafety, self.fn_display.clone(), ord,
+                            ));
                         } else {
                             self.diags.push(Diagnostic {
                                 code: "E0763".into(),
@@ -1981,7 +1971,7 @@ impl<'a> GateDominanceChecker<'a> {
                                     self.fn_display,
                                     pretty_fn_name(gate_canon)
                                 )],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }

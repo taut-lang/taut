@@ -63,7 +63,7 @@ impl CheckerCtx {
                         ),
                         span,
                         notes: vec!["annotate the function value type with `pure fn(...)`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 for i in 0..act_params.len() {
@@ -80,7 +80,7 @@ impl CheckerCtx {
                             ),
                             span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -123,7 +123,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![format!("mark `{}` as `pure fn` to satisfy the `pure fn` parameter contract", name)],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         // Check `inout` parameter parity.
@@ -138,7 +138,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -218,7 +218,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes: vec!["function parameter types must be contravariant (`E0504`)".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -634,7 +634,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![format!("mark `{}` as `pure fn`", conv_label)],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         if conv_fn.requires.is_empty() && conv_fn.ensures.is_empty() {

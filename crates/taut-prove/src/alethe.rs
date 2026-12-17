@@ -1771,6 +1771,8 @@ pub fn verify_alethe_proof_dir(dir: &Path) -> Result<ProofAuditReport, String> {
             total: manifest.proofs.len(),
             verified,
             failed,
+            lean_state: crate::diag::LeanReceiptState::NotGenerated,
+            theorem_axioms: BTreeMap::new(),
         });
     }
 
@@ -1821,6 +1823,8 @@ pub fn verify_alethe_proof_dir(dir: &Path) -> Result<ProofAuditReport, String> {
                 total: certs.len(),
                 verified,
                 failed,
+                lean_state: crate::diag::LeanReceiptState::NotGenerated,
+                theorem_axioms: BTreeMap::new(),
             });
         }
     }

@@ -233,7 +233,14 @@ impl LspServer {
                         .iter()
                         .map(|(k, v)| format!("{} = {}", k, v))
                         .collect();
-                    full_msg.push_str(&format!("\nZ3 counterexample: {}", ce.join(", ")));
+                    let ce_label = if d.counterexample_kind
+                        == Some(taut_verify::CounterexampleKind::Abstract)
+                    {
+                        "Z3 abstract counterexample"
+                    } else {
+                        "Z3 counterexample"
+                    };
+                    full_msg.push_str(&format!("\n{}: {}", ce_label, ce.join(", ")));
                 }
                 let mut diag_obj = json!({
                     "range": {
@@ -245,16 +252,21 @@ impl LspServer {
                     "source": "taut-verify",
                     "message": full_msg
                 });
-                if !d.counterexample.is_empty() {
+                if !d.counterexample.is_empty() || d.counterexample_kind.is_some() {
                     let ce_map: serde_json::Map<String, Value> = d
                         .counterexample
                         .iter()
                         .map(|(k, v)| (k.clone(), json!(v)))
                         .collect();
-                    diag_obj["data"] = json!({
-                        "code": d.code,
-                        "counterexample": Value::Object(ce_map),
-                    });
+                    let mut data = serde_json::Map::new();
+                    data.insert("code".into(), json!(d.code));
+                    if !ce_map.is_empty() {
+                        data.insert("counterexample".into(), Value::Object(ce_map));
+                    }
+                    if let Some(kind) = d.counterexample_kind {
+                        data.insert("counterexample_kind".into(), json!(kind.as_str()));
+                    }
+                    diag_obj["data"] = Value::Object(data);
                 }
                 lsp_diags.push(diag_obj);
             }
