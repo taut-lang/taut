@@ -20,6 +20,7 @@ pub mod cfg_audit;
 pub mod eval;
 mod eval_builtins;
 pub mod perceus;
+pub mod rc_analysis;
 pub mod verify;
 pub mod wasm_json;
 
@@ -29,7 +30,7 @@ pub use eval::{
     eval_mir_fn_with_output_or_err,
 };
 pub use eval_builtins::{reset_cov_counts, snapshot_cov_counts};
-pub use verify::{MirVerifyError, verify_mir_fn, verify_mir_program};
+pub use verify::{MirVerifyError, verify_mir_fn, verify_mir_program, verify_mir_rc_plan};
 
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

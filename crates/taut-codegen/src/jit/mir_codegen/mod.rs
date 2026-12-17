@@ -16,7 +16,6 @@ mod emit_calls;
 mod emit_core;
 mod emit_insts;
 mod rc;
-mod rc_passes;
 mod types;
 mod types_prop;
 

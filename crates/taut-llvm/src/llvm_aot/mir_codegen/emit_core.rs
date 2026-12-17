@@ -3,67 +3,14 @@
 
 use super::opt_abi::{llvm_opt_unboxed_symbol, llvm_sret_symbol};
 use super::opt_passes::MirOptPlan;
-use super::rc::{ConsumeSite, DropLocalAction, MirRcPlan, SlotOwnership, ValOwnership};
+use super::rc::{
+    ConsumeSite, DropLocalAction, SlotOwnership, ValOwnership, analyze_llvm_rc_plan,
+};
 use super::types::{MirFnTypeTable, MirValKind};
 use super::*;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
+use taut_mir::rc_analysis::compute_reachable_bfs_and_preds;
 use taut_mir::{BasicBlock, MirFunction, MirInst, MirTerminator, MirType, MirVal};
-
-fn compute_reachable_blocks_and_preds(mfn: &MirFunction) -> (Vec<usize>, BTreeMap<u32, usize>) {
-    let id_to_idx: BTreeMap<u32, usize> = mfn
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(i, b)| (b.id.0, i))
-        .collect();
-    let mut visited = BTreeSet::new();
-    let mut order = Vec::new();
-    let mut queue = VecDeque::new();
-    if !mfn.blocks.is_empty() {
-        visited.insert(0usize);
-        queue.push_back(0usize);
-    }
-    while let Some(bi) = queue.pop_front() {
-        order.push(bi);
-        match &mfn.blocks[bi].term {
-            MirTerminator::Jump { target, .. } => {
-                if let Some(&ti) = id_to_idx.get(&target.0)
-                    && visited.insert(ti)
-                {
-                    queue.push_back(ti);
-                }
-            }
-            MirTerminator::Branch {
-                then_bb, else_bb, ..
-            } => {
-                for tgt in [then_bb.0, else_bb.0] {
-                    if let Some(&ti) = id_to_idx.get(&tgt)
-                        && visited.insert(ti)
-                    {
-                        queue.push_back(ti);
-                    }
-                }
-            }
-            MirTerminator::Return(_) | MirTerminator::Unreachable => {}
-        }
-    }
-    let mut preds: BTreeMap<u32, usize> = BTreeMap::new();
-    for &bi in &order {
-        match &mfn.blocks[bi].term {
-            MirTerminator::Jump { target, .. } => {
-                *preds.entry(target.0).or_insert(0) += 1;
-            }
-            MirTerminator::Branch {
-                then_bb, else_bb, ..
-            } => {
-                *preds.entry(then_bb.0).or_insert(0) += 1;
-                *preds.entry(else_bb.0).or_insert(0) += 1;
-            }
-            MirTerminator::Return(_) | MirTerminator::Unreachable => {}
-        }
-    }
-    (order, preds)
-}
 
 fn collect_fn_attr_suffix(f: &FnDecl) -> String {
     let mut fn_attrs = String::new();
@@ -96,7 +43,7 @@ pub(super) fn emit_fn_impl(
     opt_unboxed_ret: bool,
     env: &mut MirCodegenEnv<'_>,
 ) -> Result<String, String> {
-    let (reachable, block_pred_counts) = compute_reachable_blocks_and_preds(mfn);
+    let (reachable, block_pred_counts) = compute_reachable_bfs_and_preds(mfn);
     let types = MirFnTypeTable::analyze(
         f,
         mfn,
@@ -123,7 +70,7 @@ pub(super) fn emit_fn_impl(
         sret_lay.as_ref(),
         opt_unboxed_ret,
     );
-    let rc = MirRcPlan::analyze(
+    let rc = analyze_llvm_rc_plan(
         f,
         mfn,
         &reachable,
@@ -883,7 +830,7 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                 }
                 MirInst::DropLocal { name } => {
                     match self.rc.drop_local_actions.get(&(bid, ii)).copied() {
-                        Some(DropLocalAction::ZeroOnlyTransfer) => {
+                        Some(DropLocalAction::ZeroOnlyTransfer(_)) => {
                             self.emit_zero_slot_cell(name);
                         }
                         Some(DropLocalAction::Skip) => {}

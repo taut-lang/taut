@@ -424,3 +424,115 @@ pub fn bypass_inout_call(inout i Inner) Int {
         d_r4_4
     );
 }
+
+#[test]
+fn mir_cfg_linear_ret_does_not_conflate_unrelated_alloc_methods() {
+    let src = r#"
+@linear
+pub record WritableCodeMem {
+    pub ptr Int
+}
+impl WritableCodeMem {
+    pub fn alloc(sz Int) WritableCodeMem {
+        WritableCodeMem { ptr = sz }
+    }
+    pub fn release(self) Int {
+        let WritableCodeMem { ptr } = self
+        ptr
+    }
+}
+pub record ObjKind {
+    pub tag Int
+}
+impl ObjKind {
+    pub fn alloc(tag Int) ObjKind {
+        ObjKind { tag = tag }
+    }
+}
+pub record Arena {
+    pub cursor Int
+}
+impl Arena {
+    pub fn alloc(self, n Int) Int {
+        self.cursor + n
+    }
+}
+pub fn use_non_linear_allocs(a Arena) Int {
+    let k = ObjKind.alloc(7)
+    let x = a.alloc(k.tag)
+    x
+}
+pub fn leak_linear_alloc() Int {
+    let m = WritableCodeMem.alloc(64)
+    0
+}
+"#;
+    let diags = run_audit(src);
+    assert!(
+        diags.iter().all(|d| d.fn_name != "use_non_linear_allocs"),
+        "non-linear ObjKind.alloc / Arena.alloc must NOT trigger false-positive E0821, got {:?}",
+        diags
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == "E0821" && d.fn_name == "leak_linear_alloc"),
+        "unconsumed WritableCodeMem.alloc must still fail closed with E0821, got {:?}",
+        diags
+    );
+}
+
+#[test]
+fn mir_cfg_linear_audit_catches_any_substring_named_linear_record_and_self_ctor() {
+    // Regression test for Codex R1 P1 #1:
+    // A `@linear` type whose name contains `"Any"` (e.g. `AnyToken`) with a `Self`-returning
+    // constructor MUST NOT be bypassed by a substring `t.contains("Any")` check.
+    let src = r#"
+@linear
+pub record AnyToken {
+    pub id Int
+}
+impl AnyToken {
+    pub fn new() Self {
+        AnyToken { id = 1 }
+    }
+    pub fn try_new() Option[Self] {
+        Some(AnyToken { id = 2 })
+    }
+    pub fn consume(self) Int {
+        let AnyToken { id } = self
+        id
+    }
+}
+pub fn leak_any_token() Int {
+    AnyToken.new().id
+}
+pub fn leak_opt_any_token() Int {
+    let opt = AnyToken.try_new()
+    0
+}
+pub fn ok_any_token() Int {
+    AnyToken.new().consume()
+}
+"#;
+    let diags = run_audit(src);
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == "E0821" && d.fn_name == "leak_any_token"),
+        "leaked `AnyToken.new().id` MUST fail closed with E0821, got {:?}",
+        diags
+    );
+    assert!(
+        diags
+            .iter()
+            .any(|d| d.code == "E0821" && d.fn_name == "leak_opt_any_token"),
+        "leaked `Option[Self]` from `AnyToken.try_new()` MUST fail closed with E0821, got {:?}",
+        diags
+    );
+    assert!(
+        diags.iter().all(|d| d.fn_name != "ok_any_token"),
+        "properly consumed `AnyToken.new().consume()` must produce 0 E0821 diagnostics, got {:?}",
+        diags
+    );
+}

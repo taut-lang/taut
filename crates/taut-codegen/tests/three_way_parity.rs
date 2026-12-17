@@ -251,3 +251,66 @@ pub pure fn run_prefix_rc_check(n Int) Int {
 "#;
     assert_prod_three_way_parity(src, "run_prefix_rc_check", &[7], 30 + 29 + 29 + 3);
 }
+
+#[test]
+fn pass_c_element_push_no_cow_and_field_alias_isolation_three_way_zero_leaks() {
+    // Regression test for Codex R1 P1 #2:
+    // 1. Extracting an element `let t = b.xs[0]` (both immortal/dynamic Text and nested List[Int])
+    //    and pushing it via `b.xs.push(t)` MUST execute with 0 CoW clones (`@mem.no_cow`) and
+    //    `live_objects == 0` across MIR, Cranelift JIT, and LLVM AOT.
+    // 2. Genuine pre-existing field alias `let alias = b.xs; b.xs.push(...)` MUST preserve MVS
+    //    value isolation (`alias` untouched, `b.xs` updated) with `live_objects == 0`.
+    let src = r#"
+import std.mem
+
+pub record BoxText {
+    xs List[Text]
+}
+
+pub record BoxNested {
+    xs List[List[Int]]
+}
+
+@mem.no_cow
+pub fn nocow_push_extracted_text(n Int) Int {
+    let dyn_s = "ab_" ++ n.to_s()
+    var b = BoxText { xs = [dyn_s] }
+    let t = b.xs[0]
+    b.xs.push(t)
+    let t2 = b.xs[1]
+    b.xs.push(t2)
+    len(b.xs) * 100 + len(b.xs[0]) * 10 + len(b.xs[2])
+}
+
+@mem.no_cow
+pub fn nocow_push_extracted_nested_list(n Int) Int {
+    var b = BoxNested { xs = [[n, n + 1]] }
+    let sub = b.xs[0]
+    b.xs.push(sub)
+    len(b.xs) * 100 + b.xs[0][0] * 10 + b.xs[1][1]
+}
+
+pub fn field_alias_isolation_check(n Int) Int {
+    var b = BoxText { xs = ["k_" ++ n.to_s()] }
+    let alias = b.xs
+    b.xs.push("extra")
+    len(alias) * 100 + len(b.xs) * 10 + len(alias[0])
+}
+
+fn wrap_box(b BoxText) (BoxText, Int) {
+    (b, 1)
+}
+
+pub fn wrapped_root_alias_push_safe(n Int) Int {
+    var b = BoxText { xs = ["w_" ++ n.to_s()] }
+    let w = wrap_box(b)
+    let b2 = w.0
+    b.xs.push(b2.xs[0])
+    len(b2.xs) * 100 + len(b.xs) * 10 + len(b.xs[1])
+}
+"#;
+    assert_prod_three_way_parity(src, "nocow_push_extracted_text", &[7], 344);
+    assert_prod_three_way_parity(src, "nocow_push_extracted_nested_list", &[3], 234);
+    assert_prod_three_way_parity(src, "field_alias_isolation_check", &[5], 123);
+    assert_prod_three_way_parity(src, "wrapped_root_alias_push_safe", &[9], 123);
+}
