@@ -140,7 +140,6 @@ enum SubstRoot<'a> {
 struct SubstCtx<'a> {
     root: SubstRoot<'a>,
     rhs_free: BTreeMap<String, BTreeSet<String>>,
-    capture_avoid: bool,
     used: Option<BTreeSet<String>>,
     next_fresh: usize,
 }
@@ -153,25 +152,26 @@ impl<'a> SubstCtx<'a> {
         let mut env = BTreeMap::new();
         let mut rhs_free = BTreeMap::new();
         let empty = BTreeSet::new();
-        let capture_avoid = match target {
+        match target {
             SubstTarget::Ident(from, to) => {
                 if from != to {
+                    rhs_free.insert(from.to_string(), BTreeSet::from([to.to_string()]));
                     env.insert(from.to_string(), SubstVal::Ident(to.to_string()));
                 }
-                false
             }
             SubstTarget::Expr(from, repl) => {
                 let mut fv = BTreeSet::new();
                 collect_free_idents_expr(repl, &empty, &mut fv);
                 rhs_free.insert(from.to_string(), fv);
                 env.insert(from.to_string(), SubstVal::Expr(repl));
-                true
             }
             SubstTarget::IdentMap(map) => {
                 for (k, v) in map {
-                    env.insert(k.clone(), SubstVal::Ident(v.clone()));
+                    if k != v {
+                        rhs_free.insert(k.clone(), BTreeSet::from([v.clone()]));
+                        env.insert(k.clone(), SubstVal::Ident(v.clone()));
+                    }
                 }
-                false
             }
             SubstTarget::Map(map) => {
                 for (k, v) in map {
@@ -180,10 +180,9 @@ impl<'a> SubstCtx<'a> {
                     rhs_free.insert(k.clone(), fv);
                     env.insert(k.clone(), SubstVal::Expr(v));
                 }
-                true
             }
-        };
-        (env, Self { root, rhs_free, capture_avoid, used: None, next_fresh: 0 })
+        }
+        (env, Self { root, rhs_free, used: None, next_fresh: 0 })
     }
 
     fn ensure_used(&mut self) -> &mut BTreeSet<String> {
@@ -237,7 +236,7 @@ impl<'a> SubstCtx<'a> {
             }
         }
         let mut renames = BTreeMap::new();
-        if !self.capture_avoid || env.is_empty() || bound_set.is_empty() {
+        if env.is_empty() || bound_set.is_empty() {
             return renames;
         }
         let candidate_clashes: Vec<String> = bound_set
@@ -1002,6 +1001,37 @@ mod tests {
         assert!(matches!(
             &sv.kind,
             ExprKind::Binary { left, .. } if matches!(&left.kind, ExprKind::Ident(s) if s == "x_new")
+        ));
+    }
+
+    #[test]
+    fn subst_ident_and_rename_idents_avoid_variable_capture() {
+        // `subst_ident_in_expr("{ let v = 1; self + v }", "self", "v")` must alpha-rename inner `v`.
+        let e = parse_expr_str("{ let v = 1; self + v }", 0).unwrap();
+        let out = subst_ident_in_expr(&e, "self", "v");
+        let ExprKind::Block(b) = &out.kind else { panic!() };
+        let Stmt::Let { name: bound_v, .. } = &b.stmts[0] else { panic!() };
+        assert_ne!(bound_v, "v", "inner `let v` must be alpha-renamed to avoid capturing free `v`");
+        let tail = b.tail.as_ref().unwrap();
+        assert!(matches!(
+            &tail.kind,
+            ExprKind::Binary { left, right, .. }
+                if matches!(&left.kind, ExprKind::Ident(s) if s == "v")
+                && matches!(&right.kind, ExprKind::Ident(s) if s == bound_v)
+        ));
+
+        // `rename_idents_in_expr("|y| x + y", {"x": "y"})` must alpha-rename lambda param `y`.
+        let lam = parse_expr_str("|y| x + y", 0).unwrap();
+        let mut rmap = BTreeMap::new();
+        rmap.insert("x".into(), "y".into());
+        let lam_out = rename_idents_in_expr(&lam, &rmap);
+        let ExprKind::Lambda { params, body, .. } = &lam_out.kind else { panic!() };
+        assert_ne!(params[0].name, "y", "lambda param `y` must be alpha-renamed to avoid capture");
+        assert!(matches!(
+            &body.kind,
+            ExprKind::Binary { left, right, .. }
+                if matches!(&left.kind, ExprKind::Ident(s) if s == "y")
+                && matches!(&right.kind, ExprKind::Ident(s) if s == &params[0].name)
         ));
     }
 }

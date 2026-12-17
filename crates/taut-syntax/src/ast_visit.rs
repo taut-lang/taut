@@ -1384,7 +1384,23 @@ impl<'ast> AstVisitor<'ast> for FreeIdentsVisitor<'_> {
                     self.bound = saved;
                 }
             }
-            ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
+            ExprKind::QuoteExpr(b) => self.visit_block(b),
+            ExprKind::QuoteMatchArms(arms) => {
+                for arm in arms {
+                    let saved = self.bound.clone();
+                    let mut pat_vars = Vec::new();
+                    for p in &arm.patterns {
+                        collect_pattern_bound_vars(p, &mut pat_vars);
+                    }
+                    self.bound.extend(pat_vars);
+                    if let Some(g) = &arm.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&arm.body);
+                    self.bound = saved;
+                }
+            }
+            ExprKind::QuoteItems(_) => {}
             ExprKind::Int(_)
             | ExprKind::Float(_)
             | ExprKind::Bool(_)
