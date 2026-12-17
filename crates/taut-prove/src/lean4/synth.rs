@@ -1009,6 +1009,98 @@ fn build_bitpack_branch_tactic(
     ))
 }
 
+fn expand_bitor_if_branches(expr: &Expr) -> Option<(Expr, Expr)> {
+    match &expr.kind {
+        ExprKind::Cast {
+            expr: inner,
+            ty,
+            mode,
+        } => {
+            let (e1, e2) = expand_bitor_if_branches(inner)?;
+            Some((
+                Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(e1),
+                        ty: ty.clone(),
+                        mode: *mode,
+                    },
+                    span: expr.span,
+                    id: expr.id,
+                },
+                Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(e2),
+                        ty: ty.clone(),
+                        mode: *mode,
+                    },
+                    span: expr.span,
+                    id: expr.id,
+                },
+            ))
+        }
+        ExprKind::If {
+            then_block,
+            else_branch: Some(eb),
+            ..
+        } if then_block.stmts.is_empty() && then_block.tail.is_some() => Some((
+            (**then_block.tail.as_ref().unwrap()).clone(),
+            (**eb).clone(),
+        )),
+        ExprKind::Binary {
+            op: BinOp::BitOr,
+            left,
+            right,
+        } => {
+            if let Some((l1, l2)) = expand_bitor_if_branches(left) {
+                return Some((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::BitOr,
+                            left: Box::new(l1),
+                            right: right.clone(),
+                        },
+                        span: expr.span,
+                        id: expr.id,
+                    },
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::BitOr,
+                            left: Box::new(l2),
+                            right: right.clone(),
+                        },
+                        span: expr.span,
+                        id: expr.id,
+                    },
+                ));
+            }
+            if let Some((r1, r2)) = expand_bitor_if_branches(right) {
+                return Some((
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::BitOr,
+                            left: left.clone(),
+                            right: Box::new(r1),
+                        },
+                        span: expr.span,
+                        id: expr.id,
+                    },
+                    Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::BitOr,
+                            left: left.clone(),
+                            right: Box::new(r2),
+                        },
+                        span: expr.span,
+                        id: expr.id,
+                    },
+                ));
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 fn expand_single_if_branches(
     expr: &Expr,
     let_env: &BTreeMap<String, Expr>,
@@ -1030,18 +1122,8 @@ fn expand_single_if_branches(
             return Some(vec![(e1, expr.clone()), (e2, expr.clone())]);
         }
     }
-    if let ExprKind::If {
-        then_block,
-        else_branch: Some(eb),
-        ..
-    } = &strip_casts(expr).kind
-        && then_block.stmts.is_empty()
-        && let Some(t_tail) = &then_block.tail
-    {
-        return Some(vec![
-            (let_env.clone(), (**t_tail).clone()),
-            (let_env.clone(), (**eb).clone()),
-        ]);
+    if let Some((b1, b2)) = expand_bitor_if_branches(expr) {
+        return Some(vec![(let_env.clone(), b1), (let_env.clone(), b2)]);
     }
     if let ExprKind::Match { arms, .. } = &strip_casts(expr).kind
         && arms.len() >= 2
@@ -1057,10 +1139,50 @@ fn expand_single_if_branches(
     None
 }
 
+/// Structural unfold plan (`DEF-205`): makes it a Rust compile error for any proof
+/// synthesis pattern inside `synthesize_lean4_proof_core` to accidentally emit a bare
+/// `dsimp only [fname]` while silently dropping transitive `extra_callees`.
+///
+/// Every pattern must explicitly choose either:
+/// - `unfold.combined()` (eagerly unfolds caller + all transitive pure callees), or
+/// - `unfold.phased()` (explicitly destructures `(caller, extra_callees)` for phased
+///   `split`-then-unfold tactics that unfold `extra_callees` in a later phase).
+struct UnfoldPlan<'a> {
+    caller: &'a str,
+    extra_callees: &'a [String],
+    combined: String,
+}
+
+impl<'a> UnfoldPlan<'a> {
+    fn new(caller: &'a str, extra_callees: &'a [String]) -> Self {
+        let combined = if extra_callees.is_empty() {
+            caller.to_string()
+        } else {
+            let mut all = Vec::with_capacity(1 + extra_callees.len());
+            all.push(caller.to_string());
+            all.extend(extra_callees.iter().cloned());
+            all.join(", ")
+        };
+        Self {
+            caller,
+            extra_callees,
+            combined,
+        }
+    }
+
+    fn combined(&self) -> &str {
+        &self.combined
+    }
+
+    fn phased(&self) -> (&'a str, &'a [String]) {
+        (self.caller, self.extra_callees)
+    }
+}
+
 fn synthesize_bitpack_proof(
     f: &FnDecl,
     ens: &Expr,
-    fname: &str,
+    unfold: &UnfoldPlan<'_>,
     domain_resolver: &TypeDomainResolver,
     consts: &BTreeMap<String, i64>,
 ) -> Option<String> {
@@ -1089,7 +1211,7 @@ fn synthesize_bitpack_proof(
     let mut terms = Vec::new();
     if flatten_bit_or_terms(tail, &var_widths, consts, &let_env, &mut terms) && !terms.is_empty() {
         let tactic = build_bitpack_branch_tactic(&terms, &goal, &var_widths)?;
-        return Some(format!("by\n  dsimp only [{}]\n{}", fname, tactic));
+        return Some(format!("by\n  dsimp only [{}]\n{}", unfold.combined(), tactic));
     }
 
     // Case 2: Single `if/else` or `match` opcode selection
@@ -1105,7 +1227,7 @@ fn synthesize_bitpack_proof(
             branch_tactics.push(build_bitpack_branch_tactic(&b_terms, &goal, &var_widths)?);
         }
         if !branch_tactics.is_empty() {
-            let mut out = format!("by\n  dsimp only [{}]\n  split", fname);
+            let mut out = format!("by\n  dsimp only [{}]\n  split", unfold.combined());
             for bt in branch_tactics {
                 out.push_str("\n  ·\n");
                 for l in bt.lines() {
@@ -1156,11 +1278,11 @@ pub(super) fn synthesize_lean4_proof(
     }
 
     // Fast path: direct synthesis on `f` without unfolding callees.
+    let direct_unfold = UnfoldPlan::new(fname, &[]);
     if let Some(pf) = synthesize_lean4_proof_core(
         f,
         ens,
-        fname,
-        &[],
+        &direct_unfold,
         refined_aliases,
         domain_resolver,
         consts,
@@ -1182,21 +1304,21 @@ pub(super) fn synthesize_lean4_proof(
                 pure_callees,
                 render_ctx.distinct_types,
             );
-        if !extra_callees.is_empty()
-            && let Some(pf) = synthesize_lean4_proof_core(
+        if !extra_callees.is_empty() {
+            let transitive_unfold = UnfoldPlan::new(fname, &extra_callees);
+            if let Some(pf) = synthesize_lean4_proof_core(
                 &f_inlined,
                 &inlined_ens,
-                fname,
-                &extra_callees,
+                &transitive_unfold,
                 refined_aliases,
                 domain_resolver,
                 consts,
                 const_deps,
                 repr_tag_fns,
                 render_ctx,
-            )
-        {
-            return Some(pf);
+            ) {
+                return Some(pf);
+            }
         }
 
         // DEF-89 Strategy 2: Reuse verified `taut_obl_<callee>_ensures_k` lemmas as `have` hypotheses.
@@ -1220,8 +1342,7 @@ pub(super) fn synthesize_lean4_proof(
 fn synthesize_lean4_proof_core(
     f: &FnDecl,
     ens: &Expr,
-    fname: &str,
-    extra_callees: &[String],
+    unfold: &UnfoldPlan<'_>,
     refined_aliases: &RefinedAliasMap,
     domain_resolver: &TypeDomainResolver,
     consts: &BTreeMap<String, i64>,
@@ -1229,16 +1350,7 @@ fn synthesize_lean4_proof_core(
     repr_tag_fns: &BTreeMap<String, String>,
     render_ctx: &super::LeanRenderCtx<'_>,
 ) -> Option<String> {
-    let combined_unfold_owned: String;
-    let combined_unfold: &str = if extra_callees.is_empty() {
-        fname
-    } else {
-        let mut all = Vec::with_capacity(1 + extra_callees.len());
-        all.push(fname.to_string());
-        all.extend(extra_callees.iter().cloned());
-        combined_unfold_owned = all.join(", ");
-        &combined_unfold_owned
-    };
+    let combined_unfold = unfold.combined();
 
     // Pattern 0 (DEF-83): Closed or constant-constrained decidable scalar/bitwise computation (`decide`).
     if let Some(dec_pf) =
@@ -1248,7 +1360,7 @@ fn synthesize_lean4_proof_core(
     }
 
     // Pattern 4: Built-in `Bytes` endian read/write algebraic axioms (supports `Bytes` params/returns).
-    if let Some(bytes_pf) = try_synth_bytes_endian_proof(f, ens, combined_unfold) {
+    if let Some(bytes_pf) = try_synth_bytes_endian_proof(f, ens, unfold) {
         return Some(bytes_pf);
     }
 
@@ -1283,25 +1395,28 @@ fn synthesize_lean4_proof_core(
 
     // Pattern 6 (DEF-57 / `50_enum_match`): Pure unit-enum `match`/`.match(...)`/`if` with
     // decidable constant/arithmetic arms (covers `@ffi.repr` `.tag()`, postfix/prefix match, OR-patterns).
-    if let Some(enum_pf) = super::pure_norm::try_synth_enum_match_proof(
-        f,
-        ens,
-        fname,
-        extra_callees,
-        refined_aliases,
-        domain_resolver,
-        consts,
-        const_deps,
-        render_ctx,
-    ) {
-        return Some(enum_pf);
+    {
+        let (caller, extra_callees) = unfold.phased();
+        if let Some(enum_pf) = super::pure_norm::try_synth_enum_match_proof(
+            f,
+            ens,
+            caller,
+            extra_callees,
+            refined_aliases,
+            domain_resolver,
+            consts,
+            const_deps,
+            render_ctx,
+        ) {
+            return Some(enum_pf);
+        }
     }
 
     // Pattern 6b (DEF-60): Pure method/function over a `@ffi.repr` unit enum delegating to `.tag()`.
     if let Some(tag_pf) = try_synth_repr_enum_tag_proof(
         f,
         ens,
-        combined_unfold,
+        unfold,
         refined_aliases,
         consts,
         repr_tag_fns,
@@ -1311,7 +1426,7 @@ fn synthesize_lean4_proof_core(
 
     // Pattern 7 (DEF-71 / wrapping): Definitional equality (`ensures result == <expr>` where
     // rendered body == rhs for any parameter types, e.g. `Sv39Pte` `.raw()` or `wrapping { ... }`).
-    if let Some(rfl_pf) = try_synth_definitional_rfl(f, ens, combined_unfold) {
+    if let Some(rfl_pf) = try_synth_definitional_rfl(f, ens, unfold) {
         return Some(rfl_pf);
     }
 
@@ -1362,7 +1477,7 @@ fn synthesize_lean4_proof_core(
             if block_all_leaves_bitand_mask(&f.body, mask_val) {
                 return Some(format!(
                     "by\n  dsimp only [{}]\n  repeat (first | exact tautBand_mask_bounds _ {} (by omega) | split)",
-                    fname, k
+                    combined_unfold, k
                 ));
             }
             // Pattern 1b: 2-field shifted bitpack `((hi & (2^w - 1)) << s) | (lo & (2^s - 1))`
@@ -1401,7 +1516,7 @@ fn synthesize_lean4_proof_core(
             {
                 return Some(format!(
                     "by\n  dsimp only [{}]\n  exact tautBor_shl_mask_bounds _ _ {} {} (by omega) (tautBand_mask_bounds _ {} (by omega)) (tautBand_mask_bounds _ {} (by omega))",
-                    fname, w_lo, w_hi, w_hi, w_lo
+                    combined_unfold, w_lo, w_hi, w_hi, w_lo
                 ));
             }
         }
@@ -1501,7 +1616,7 @@ fn synthesize_lean4_proof_core(
                     let lo_pf = field_bound_pf(lo_e, s);
                     return Some(format!(
                         "by\n  dsimp only [{}]\n  exact tautPack_shr_hi_lo {} {} {} {} (by omega) (by omega) {} {}",
-                        fname, hi_s, lo_s, s, hi_w, hi_pf, lo_pf
+                        combined_unfold, hi_s, lo_s, s, hi_w, hi_pf, lo_pf
                     ));
                 }
             }
@@ -1527,7 +1642,7 @@ fn synthesize_lean4_proof_core(
                 let lo_pf = field_bound_pf(lo_e, s);
                 return Some(format!(
                     "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) {} {}).1",
-                    fname, hi_s, lo_s, s, w, hi_pf, lo_pf
+                    combined_unfold, hi_s, lo_s, s, w, hi_pf, lo_pf
                 ));
             }
             // Low-field extraction: `(result & (2^s - 1)) == lo`
@@ -1546,7 +1661,7 @@ fn synthesize_lean4_proof_core(
                 let lo_pf = field_bound_pf(lo_e, s);
                 return Some(format!(
                     "by\n  dsimp only [{}]\n  exact (tautPack_hi_lo {} {} {} {} (by omega) (by omega) {} {}).2",
-                    fname, hi_s, lo_s, s, max_w, hi_pf, lo_pf
+                    combined_unfold, hi_s, lo_s, s, max_w, hi_pf, lo_pf
                 ));
             }
         }
@@ -1554,7 +1669,7 @@ fn synthesize_lean4_proof_core(
     }
 
     // Pattern 2b: Universal N-field bit-packing (`pack_bits` / `base | (f1 << s1) | ...`)
-    if let Some(pf) = synthesize_bitpack_proof(f, ens, fname, domain_resolver, consts) {
+    if let Some(pf) = synthesize_bitpack_proof(f, ens, unfold, domain_resolver, consts) {
         return Some(pf);
     }
 
@@ -1596,7 +1711,7 @@ fn synthesize_lean4_proof_core(
         {
             return Some(format!(
                 "by\n  dsimp only [{}]\n  exact taut_sext_roundtrip {} {} (by omega) (by omega)",
-                fname,
+                combined_unfold,
                 sanitize_lean_ident(x_name),
                 s1
             ));
@@ -1618,6 +1733,7 @@ fn synthesize_lean4_proof_core(
             consts,
             const_deps,
         );
+        let (caller, extra_callees) = unfold.phased();
         let callee_step = if extra_callees.is_empty() {
             String::new()
         } else {
@@ -1633,7 +1749,7 @@ fn synthesize_lean4_proof_core(
         if muls.is_empty() {
             let s = super::pure_norm::LEAN_BOOL_PROP_SIMP;
             return Some(format!(
-                "by\n  dsimp only [{fname}] at *\n  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [{s}]) | simp only [{s}] at *{callee_step}{const_step} | intro _h | trivial)"
+                "by\n  dsimp only [{caller}] at *\n  repeat' (first | omega | decide | split | apply And.intro | apply Iff.intro | (apply Bool.eq_iff_iff.mpr; try simp only [{s}]) | simp only [{s}] at *{callee_step}{const_step} | intro _h | trivial)"
             ));
         } else if muls.len() == 1 {
             let (a, b) = &muls[0];
@@ -1673,7 +1789,7 @@ fn synthesize_lean4_proof_core(
     None
 }
 
-fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, fname: &str) -> Option<String> {
+fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, unfold: &UnfoldPlan<'_>) -> Option<String> {
     if f.params.iter().any(|p| p.name == "result") {
         return None;
     }
@@ -1702,6 +1818,7 @@ fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, fname: &str) -> Option<Str
         layout: None,
         local_types: &empty_map,
         record_field_types: &empty_fields,
+        fn_ret_types: &empty_map,
         repr_tag_fns: &empty_map,
         repr_from_tag_fns: &empty_map,
         lifted_method_fns: &empty_fields,
@@ -1712,7 +1829,10 @@ fn try_synth_definitional_rfl(f: &FnDecl, ens: &Expr, fname: &str) -> Option<Str
     let body_lean = super::render_lean_block_with_ctx(&f.body, false, &rctx);
     let rhs_lean = super::render_lean_expr_with_ctx(other, false, &rctx);
     if body_lean == rhs_lean {
-        Some(format!("by\n  first | rfl | (dsimp only [{}]; rfl)", fname))
+        Some(format!(
+            "by\n  first | rfl | (dsimp only [{}]; rfl)",
+            unfold.combined()
+        ))
     } else {
         None
     }
@@ -1800,7 +1920,12 @@ fn extract_bytes_read_width_expr(e: &Expr) -> Option<u8> {
     }
 }
 
-fn try_synth_bytes_endian_proof(f: &FnDecl, ens: &Expr, fname: &str) -> Option<String> {
+fn try_synth_bytes_endian_proof(
+    f: &FnDecl,
+    ens: &Expr,
+    unfold: &UnfoldPlan<'_>,
+) -> Option<String> {
+    let unfold_list = unfold.combined();
     let uses_bytes = super::block_uses_bytes_codec(&f.body) || super::expr_uses_bytes_codec(ens);
     if !uses_bytes {
         return None;
@@ -1827,7 +1952,7 @@ fn try_synth_bytes_endian_proof(f: &FnDecl, ens: &Expr, fname: &str) -> Option<S
     if is_len_call(left) && is_len_call(right) {
         return Some(format!(
             "by\n  dsimp only [{}]\n  simp only [bytesLen, bytesWriteU16Le_length, bytesWriteU32Le_length, bytesWriteU64Le_length]",
-            fname
+            unfold_list
         ));
     }
     let is_result_ident = |e: &Expr| {
@@ -1857,7 +1982,7 @@ fn try_synth_bytes_endian_proof(f: &FnDecl, ens: &Expr, fname: &str) -> Option<S
     // Disjoint-frame preservation: RHS is itself a `bytes_read_u{w}_le` call.
     if extract_bytes_read_width_expr(rhs_expr).is_some() {
         return Some(format!(
-            "by\n  dsimp only [{fname}]\n  try simp only [bytesLen, Int.ofNat_eq_natCast] at *\n{peel}\n  try rfl"
+            "by\n  dsimp only [{unfold_list}]\n  try simp only [bytesLen, Int.ofNat_eq_natCast] at *\n{peel}\n  try rfl"
         ));
     }
     // Roundtrip: dispatch to the exact matching width & RHS shape (avoids `whnf` unfolding timeout).
@@ -1880,7 +2005,7 @@ fn try_synth_bytes_endian_proof(f: &FnDecl, ens: &Expr, fname: &str) -> Option<S
         }
     };
     Some(format!(
-        "by\n  dsimp only [{fname}]\n  try simp only [bytesLen, Int.ofNat_eq_natCast] at *\n{peel}\n{finish}"
+        "by\n  dsimp only [{unfold_list}]\n  try simp only [bytesLen, Int.ofNat_eq_natCast] at *\n{peel}\n{finish}"
     ))
 }
 
@@ -2023,7 +2148,7 @@ fn block_is_decidable_arith_with_enum_tag(
 fn try_synth_repr_enum_tag_proof(
     f: &FnDecl,
     ens: &Expr,
-    fname: &str,
+    unfold: &UnfoldPlan<'_>,
     refined_aliases: &RefinedAliasMap,
     consts: &BTreeMap<String, i64>,
     repr_tag_fns: &BTreeMap<String, String>,
@@ -2066,7 +2191,7 @@ fn try_synth_repr_enum_tag_proof(
     }
 
     let san_ep = sanitize_lean_ident(ep_name);
-    let mut unfold_names: Vec<String> = vec![fname.to_string(), tag_fn_san];
+    let mut unfold_names: Vec<String> = vec![unfold.combined().to_string(), tag_fn_san];
     for cname in consts.keys() {
         if !cname.contains('.') {
             let san = sanitize_lean_ident(cname);
