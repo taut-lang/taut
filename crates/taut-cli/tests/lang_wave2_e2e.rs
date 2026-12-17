@@ -209,7 +209,7 @@ fn wave2_verify_pin_and_verify_proofs_pins_cli() {
     let src_file = tmp.join("kernel.taut");
     let valid_src = r#"import std.verify
 
-@verify.pin("proofs/lean4/Spec.lean#add_one_gt")
+@verify.lean("proofs/lean4/Spec.lean#add_one_gt")
 pub pure fn add_one(x Int) Int
 requires x < 1000
 ensures result > x
@@ -223,11 +223,11 @@ pub fn main() Unit {
 "#;
     fs::write(&src_file, valid_src).unwrap();
 
-    // First verify `taut check` accepts `@verify.pin(...)`.
+    // First verify `taut check` accepts `@verify.lean(...)`.
     let chk = run_taut(&["check", src_file.to_str().unwrap()]);
     assert!(
         chk.status.success(),
-        "`taut check` must accept `@verify.pin`: {}",
+        "`taut check` must accept `@verify.lean`: {}",
         String::from_utf8_lossy(&chk.stderr)
     );
 
@@ -285,7 +285,7 @@ pub fn main() Unit {
     // 2. Comment & whitespace edits inside the pinned function MUST keep the exact same hash!
     let reformatted_src = r#"import std.verify
 
-@verify.pin("proofs/lean4/Spec.lean#add_one_gt")
+@verify.lean("proofs/lean4/Spec.lean#add_one_gt")
 pub pure fn add_one(x Int) Int
 requires x < 1000
 ensures result > x

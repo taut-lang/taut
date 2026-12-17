@@ -1023,7 +1023,6 @@ pub fn add_zero_right(n Int)
             </div>
           </div>
           <pre><code id="cb-pb" data-lang="taut">import std.ffi
-import std.verify
 
 @ffi.repr(UInt8)
 @derive(FromRepr, Name)
@@ -1050,7 +1049,7 @@ pub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32
 const OP_CYCLES List[(Text, Int)] = [("Load", 3), ("OpImm", 1), ("Op", 1)]
 
 // Table-driven comptime match expansion -&gt; exhaustive LLVM switch jump table!
-@verify.strict_match
+@deny(wildcard_match)
 pub pure fn op_latency(op RvOp) Int
     ensures result &gt;= 1 &amp;&amp; result &lt;= 3
 {

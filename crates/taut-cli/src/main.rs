@@ -215,7 +215,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --emit-repro-test <file>    Emit counterexample regression test on failure\n  \
                --receipt-out <file>        Emit SHA-256-sealed Verification Receipt (spec cone hash & assumptions)\n  \
                --mir-verify                Run hybrid MIR CFG verifier alongside AST verifier\n  \
-               --strict-wired              Fail closed on unwired `@verify.lean` / `@verify.pin` functions with 0 runtime call sites (D-67)\n  \
+               --strict-wired              Fail closed on unwired `@verify.lean` functions with 0 runtime call sites (D-67)\n  \
                --formal-coverage           Compute orthogonal formal verification coverage (D-53 strict per-layer)\n  \
                --formal-coverage-format    Select formal coverage format (`summary|json|markdown`)\n  \
                --formal-coverage-out <f>   Write formal coverage report to file `<f>`\n  \
@@ -326,7 +326,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                -h, --help                  Print this help message",
         ),
         "verify-proofs" => Some(
-            "taut verify-proofs — Independently audit exported proof certificates & @verify.lean/@verify.pin source pins\n\n\
+            "taut verify-proofs — Independently audit exported proof certificates & @verify.lean source pins\n\n\
              USAGE:\n  \
                taut verify-proofs [<dir>] [--solver kernel|dep-kernel|taut-lean|lean4|lean4-kernel|z3|cvc5|all|auto] [--cross-check-lean] [--pins <verify/pins.txt>] [--scan <path>] [--update-pins] [--lean <file.lean>] [--report-json <out.json>]\n\n\
              OPTIONS:\n  \
@@ -334,9 +334,9 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --cross-check-lean          Dual-oracle mode: run BOTH `taut-lean` AND official `lean` kernel and require parity\n  \
                --pins <file>               Verify Marmot-style canonical token-hash pins manifest\n  \
                --root <dir>                Root directory for resolving relative pin/Lean paths\n  \
-               --scan <path>               Scan .taut files/dirs for `@verify.lean(...)` / `@verify.pin(...)` pin attributes\n  \
+               --scan <path>               Scan .taut files/dirs for `@verify.lean(...)` pin attributes\n  \
                --update-pins               Recompute and write canonical token-hash pins manifest\n  \
-               --strict-wired              Fail closed on unwired `@verify.lean` / `@verify.pin` functions with 0 runtime call sites (D-67)\n  \
+               --strict-wired              Fail closed on unwired `@verify.lean` functions with 0 runtime call sites (D-67)\n  \
                --require-lean-kernel       Fail closed if Lean 4 kernel is unavailable\n  \
                --no-lean-worker            Run fresh one-shot `lean` subprocesses instead of resident worker (CI cross-check)\n  \
                --lean <file.lean>          Audit standalone Lean 4 proof file (`0 sorry`, `#print axioms`)\n  \
@@ -353,7 +353,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --engine <mode>             Verification engine: `auto` (default: fast `taut-lean` with official `lean` fallback), `taut-lean` (strict fail-closed), `lean4` (official Lean 4), or `both` (dual-oracle parity)\n  \
                --workspace                 Discover targets across all workspace members\n  \
                --check                     Fail closed without modifying files or scaffolding stubs (CI mode)\n  \
-               --fn <name>                 Filter to a specific `@verify.lean` / `@verify.pin` function\n  \
+               --fn <name>                 Filter to a specific `@verify.lean` function\n  \
                -h, --help                  Print this help message",
         ),
         "prove" => Some(

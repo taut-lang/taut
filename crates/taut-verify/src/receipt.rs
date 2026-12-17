@@ -111,7 +111,7 @@ pub struct ReceiptFunctionCoverage {
     pub precondition_only: usize,
     /// Has >= 1 `ensures` (or record `where` invariant preservation) proved.
     pub postcondition_proved: usize,
-    /// Anchored to independent Lean domain theorem(s) via `@verify.pin` / `@verify.lean`.
+    /// Anchored to independent Lean domain theorem(s) via `@verify.lean`.
     pub domain_theorem_pinned: usize,
     /// Contains unverified trust boundaries (`unsafe`, `extern`, `@verify.assume`) or unknown/refuted obligations.
     pub unverified: usize,
@@ -140,7 +140,7 @@ pub struct VerificationReceipt {
     /// Honest Lean 4 receipt state totals across in-scope functions (`Phase 3A.2`).
     #[serde(default)]
     pub lean4_receipt_states: taut_prove::LeanReceiptStateCounts,
-    /// Per-function honest Lean 4 receipt details for `@verify.lean` / `@verify.pin` functions.
+    /// Per-function honest Lean 4 receipt details for `@verify.lean` functions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub lean4_functions: Vec<taut_prove::LeanFunctionReceiptStatus>,
     #[serde(default)]
@@ -1470,7 +1470,7 @@ pub pure fn bare_safety(a Int, b Int) Int {
     a + b
 }
 
-@verify.pin("proofs/lean4/Domain.lean#domain_thm")
+@verify.lean("proofs/lean4/Domain.lean#domain_thm")
 pub pure fn pinned_fn(x Int) Int
     requires x >= 0 && x < 100
     ensures result >= 1
@@ -1537,7 +1537,7 @@ impl[T] Bounded[T] {
         // A `DomainTheorem` ProofRecord alongside `domain_theorem_pinned == 1` must NOT double-count.
         let mut rep_with_dt = rep.clone();
         rep_with_dt.proofs.push(taut_prove::ProofRecord::new(
-            "@verify.pin theorem `domain_thm` audited",
+            "@verify.lean theorem `domain_thm` audited",
             taut_prove::ProofTier::Lean4Verified,
             taut_syntax::Span::default(),
             taut_prove::ObligationKind::DomainTheorem,

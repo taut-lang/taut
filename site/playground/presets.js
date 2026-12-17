@@ -762,7 +762,6 @@ pub fn add_succ_right(a Int, b Int)
 // Try overlapping two bitfields (e.g. 12..10: flag) or dropping an entry from OP_CYCLES!
 
 import std.ffi
-import std.verify
 
 @ffi.repr(UInt8)
 @derive(FromRepr, Name)
@@ -797,7 +796,7 @@ const OP_CYCLES List[(Text, Int)] = [
     ("Op", 1),
 ]
 
-@verify.strict_match
+@deny(wildcard_match)
 pub pure fn op_latency(op RvOp) Int
     ensures result >= 1 && result <= 3
 {

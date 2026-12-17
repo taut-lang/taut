@@ -392,7 +392,7 @@ fn wave4_d67_fmt_modifier_order_and_wired_verify_pin_gate() {
     let f2 = run_taut(&["fmt", "--check", fmt_file.to_str().unwrap()]);
     assert!(f2.status.success(), "taut fmt --check must pass after formatting");
 
-    // 2. Dead/unwired `@verify.pin` in a binary MUST fail closed in BOTH `taut check` (E0762)
+    // 2. Dead/unwired `@verify.lean` in a binary MUST fail closed in BOTH `taut check` (E0762)
     //    AND `taut verify-proofs --pins` (`PIN UNWIRED`)!
     let lean_file = tmp.join("proofs/Spec.lean");
     fs::write(&lean_file, "theorem ok_thm (x : Int) : x + 1 > x := by omega\n").unwrap();
@@ -402,7 +402,7 @@ fn wave4_d67_fmt_modifier_order_and_wired_verify_pin_gate() {
         &dead_bin,
         r#"import std.verify
 
-@verify.pin("proofs/Spec.lean#ok_thm")
+@verify.lean("proofs/Spec.lean#ok_thm")
 pub pure fn dead_spec(x Int) Int
     requires x < 100
     ensures result > x
@@ -421,7 +421,7 @@ pub fn main() Int {
     let dead_txt = combined_out(&chk_dead);
     assert!(
         !chk_dead.status.success() && dead_txt.contains("E0762"),
-        "D-67 dead `@verify.pin` in binary MUST fail closed in `taut check` with E0762:\n{}",
+        "D-67 dead `@verify.lean` in binary MUST fail closed in `taut check` with E0762:\n{}",
         dead_txt
     );
 
@@ -441,7 +441,7 @@ pub fn main() Int {
     let vp_dead_txt = combined_out(&vp_dead);
     assert!(
         !vp_dead.status.success() && vp_dead_txt.contains("PIN UNWIRED"),
-        "D-67 dead `@verify.pin` MUST fail closed in `taut verify-proofs --pins`:\n{}",
+        "D-67 dead `@verify.lean` MUST fail closed in `taut verify-proofs --pins`:\n{}",
         vp_dead_txt
     );
 
@@ -450,7 +450,7 @@ pub fn main() Int {
         &dead_bin,
         r#"import std.verify
 
-@verify.pin("proofs/Spec.lean#ok_thm")
+@verify.lean("proofs/Spec.lean#ok_thm")
 pub pure fn dead_spec(x Int) Int
     requires x < 100
     ensures result > x
@@ -468,7 +468,7 @@ pub fn main() Int {
     let chk_wired = run_taut(&["check", dead_bin.to_str().unwrap()]);
     assert!(
         chk_wired.status.success(),
-        "D-67 wired `@verify.pin` MUST pass `taut check`:\n{}",
+        "D-67 wired `@verify.lean` MUST pass `taut check`:\n{}",
         combined_out(&chk_wired)
     );
     let vp_wired = run_taut(&[
@@ -485,7 +485,7 @@ pub fn main() Int {
     ]);
     assert!(
         vp_wired.status.success(),
-        "D-67 wired `@verify.pin` MUST pass `taut verify-proofs --pins`:\n{}",
+        "D-67 wired `@verify.lean` MUST pass `taut verify-proofs --pins`:\n{}",
         combined_out(&vp_wired)
     );
 
@@ -495,7 +495,7 @@ pub fn main() Int {
         &lib_file,
         r#"import std.verify
 
-@verify.pin("proofs/Spec.lean#ok_thm")
+@verify.lean("proofs/Spec.lean#ok_thm")
 pub pure fn api_add(x Int) Int
     requires x < 100
     ensures result > x
@@ -508,14 +508,14 @@ pub pure fn api_add(x Int) Int
     let chk_lib = run_taut(&["check", lib_file.to_str().unwrap()]);
     assert!(
         chk_lib.status.success(),
-        "D-67 library `pub fn` with `@verify.pin` must pass default `taut check`:\n{}",
+        "D-67 library `pub fn` with `@verify.lean` must pass default `taut check`:\n{}",
         combined_out(&chk_lib)
     );
     let chk_strict = run_taut(&["check", "--strict-wired", lib_file.to_str().unwrap()]);
     let strict_txt = combined_out(&chk_strict);
     assert!(
         !chk_strict.status.success() && strict_txt.contains("E0762"),
-        "D-67 `--strict-wired` must fail closed on uncalled `pub fn` with `@verify.pin`:\n{}",
+        "D-67 `--strict-wired` must fail closed on uncalled `pub fn` with `@verify.lean`:\n{}",
         strict_txt
     );
 
@@ -616,7 +616,7 @@ fn def111_external_dep_verify_pins_do_not_false_positive_in_consumer_binary() {
         ext_dir.join("pins/pins.taut"),
         r#"import std.verify
 
-@verify.pin("proofs/Ext.lean#used_thm")
+@verify.lean("proofs/Ext.lean#used_thm")
 pub pure fn ext_used(x Int) Int
     requires x < 100
     ensures result > x
@@ -624,7 +624,7 @@ pub pure fn ext_used(x Int) Int
     x + 1
 }
 
-@verify.pin("proofs/Ext.lean#unused_thm")
+@verify.lean("proofs/Ext.lean#unused_thm")
 pub pure fn ext_unused_pin(x Int) Int
     requires x < 100
     ensures result > x
@@ -660,15 +660,15 @@ pub fn main() Int {
         combined_out(&ok_out)
     );
 
-    // 2. Adding a dead `@verify.pin` inside the consumer's OWN subpackage MUST still fail E0762.
+    // 2. Adding a dead `@verify.lean` inside the consumer's OWN subpackage MUST still fail E0762.
     fs::write(
         app_dir.join("local_core/core.taut"),
         r#"import std.verify
 
-@verify.pin("proofs/App.lean#used_local")
+@verify.lean("proofs/App.lean#used_local")
 pub pure fn local_used(x Int) Int { x + 1 }
 
-@verify.pin("proofs/App.lean#dead_local")
+@verify.lean("proofs/App.lean#dead_local")
 pub pure fn local_dead_pin(x Int) Int { x + 2 }
 "#,
     )

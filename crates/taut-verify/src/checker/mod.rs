@@ -375,7 +375,7 @@ fn generic_ty(name: &str, args: Vec<TypeExpr>) -> TypeExpr {
 pub struct CheckConfig {
     pub force_serial: bool,
     pub bypass_fn_cache: bool,
-    /// `D-67` / `DEF-86b`: fail closed on unwired `@verify.pin` functions even in library mode (0 runtime call sites).
+    /// `D-67` / `DEF-86b`: fail closed on unwired `@verify.lean("...#thm")` functions even in library mode (0 runtime call sites).
     pub strict_wired: bool,
     /// Populate LSP-only `SemanticIndex` tables (`local_types`, `scopes`, `expr_end_types`,
     /// `binding_defs`, and `semantic.hir` clone). Disabled for CLI/build checks to save RAM & disk JSON.
@@ -655,7 +655,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         }
     }
 
-    // D-67 / DEF-86b: Wired `@verify.lean("...#thm")` / `@verify.pin` reachability gate (fail closed on 0-call-site dead spec pins).
+    // D-67 / DEF-86b: Wired `@verify.lean("...#thm")` reachability gate (fail closed on 0-call-site dead spec pins).
     for unwired in crate::pins::find_unwired_verify_pins(program, cfg.strict_wired) {
         ctx.acc.diagnostics.push(Diagnostic {
             code: "E0762".into(),

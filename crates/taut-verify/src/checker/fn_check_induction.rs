@@ -327,7 +327,6 @@ impl CheckerCtx {
         ens: &Expr,
         tail_expr: Option<&Expr>,
         alpha_body: &Block,
-        has_induct_attr: bool,
         env: &L0Env,
         smt_int_vars: &BTreeSet<String>,
         smt_premises: &[(Expr, BTreeMap<String, String>)],
@@ -339,11 +338,6 @@ impl CheckerCtx {
         pre_body_mut_vars: &BTreeSet<String>,
         pre_body_adt_vars: &BTreeMap<String, String>,
     ) {
-        if has_induct_attr
-            && self.try_prove_ensures_by_induction(f_canon, ens, tail_expr, smt_int_vars, smt_premises)
-        {
-            return;
-        }
         let diag_before = self.acc.diagnostics.len();
         self.check_ensures(f_canon, ens, tail_expr, env, smt_int_vars, smt_premises, var_types);
         if self.acc.diagnostics.len() > diag_before {
@@ -406,33 +400,31 @@ impl CheckerCtx {
                     return;
                 }
             }
-            // 2. Automatic Nat base+step induction fallback (Milestone M1): when direct L0/Z3 fails
+            // 2. Automatic Nat base+step induction fallback: when direct L0/Z3 fails
             // on an `ensures` referencing a structurally well-founded recursive pure function (or
             // when `f_canon` itself is well-founded recursive), try base+step induction across all
-            // non-negative integer parameters with zero `@verify.induct` annotation required!
-            if !has_induct_attr {
-                let mut rec_calls = Vec::new();
-                collect_expr_fn_calls_for_induct(ens, &mut rec_calls);
-                if let Some(te) = tail_expr {
-                    collect_expr_fn_calls_for_induct(te, &mut rec_calls);
-                }
-                let has_wf_rec = is_well_founded_nat_rec_fn(f_canon)
-                    || rec_calls.iter().any(|(fname, _)| {
-                        self.smt.smt_pure_fns
-                            .get(fname)
-                            .is_some_and(|rf| is_well_founded_nat_rec_fn(rf))
-                    });
-                if has_wf_rec
-                    && self.try_prove_ensures_by_induction(
-                        f_canon,
-                        ens,
-                        tail_expr,
-                        smt_int_vars,
-                        smt_premises,
-                    )
-                {
-                    self.acc.diagnostics.truncate(diag_before);
-                }
+            // non-negative integer parameters automatically (no attribute required).
+            let mut rec_calls = Vec::new();
+            collect_expr_fn_calls_for_induct(ens, &mut rec_calls);
+            if let Some(te) = tail_expr {
+                collect_expr_fn_calls_for_induct(te, &mut rec_calls);
+            }
+            let has_wf_rec = is_well_founded_nat_rec_fn(f_canon)
+                || rec_calls.iter().any(|(fname, _)| {
+                    self.smt.smt_pure_fns
+                        .get(fname)
+                        .is_some_and(|rf| is_well_founded_nat_rec_fn(rf))
+                });
+            if has_wf_rec
+                && self.try_prove_ensures_by_induction(
+                    f_canon,
+                    ens,
+                    tail_expr,
+                    smt_int_vars,
+                    smt_premises,
+                )
+            {
+                self.acc.diagnostics.truncate(diag_before);
             }
         }
     }
@@ -915,7 +907,7 @@ impl CheckerCtx {
         arm_premises.push((eq_prem, BTreeMap::new()));
     }
 
-    /// Automatic mathematical induction prover for `@verify.induct` lemmas/functions:
+    /// Automatic mathematical induction prover for structurally well-founded recursive lemmas/functions:
     /// Tries EVERY non-negative integer parameter `n` (`n >= 0`) by checking:
     ///   1. Base case: `requires[n := 0] => ens[n := 0]`
     ///   2. Inductive step: `requires && n > 0 && ens[n := n - 1, result := f(params[n := n - 1])] => ens`
@@ -1115,7 +1107,7 @@ impl CheckerCtx {
                 ProofTier::L1Smt,
                 ens.span,
                 format!(
-                    "@verify.induct base+step induction on `{}` for ensures on `{}`",
+                    "auto base+step induction on `{}` for ensures on `{}`",
                     n_name, f.name
                 ),
             );

@@ -1,9 +1,9 @@
-//! Bidirectional `@verify.lean(...)` & `@verify.pin("...lean#...")` Verification Bridge (`taut-verify`).
+//! Bidirectional `@verify.lean(...)` Verification Bridge (`taut-verify`).
 //!
 //! Discharges `ensures` postconditions via the Lean 4 kernel (`ProofTier::Lean4Verified` / `[OK:Lean4]`):
 //! 1. **Cryptographic Receipt Path (`.taut/lean4_receipt.json`, `"taut-lean4-receipt-v1"`)**:
-//!    - Consumed live by `@verify.lean("path/to/File.lean#thm")`, `@verify.lean(proof = ..., theorem = ...)`,
-//!      and `@verify.pin("path/to/File.lean#thm")` with zero `lean` subprocess overhead and live re-hashing
+//!    - Consumed live by `@verify.lean("path/to/File.lean#thm")` and `@verify.lean(proof = ..., theorem = ...)`
+//!      with zero `lean` subprocess overhead and live re-hashing
 //!      of the Taut fn+contract, exported spec cone, on-disk `.lean` file, and `TautSpecDefs.lean`
 //!      (zero TOCTOU, zero staleness, zero tampering).
 //!    - Fails closed with `E0766` whenever a receipt is stale, drifted, tampered, or missing on a
@@ -18,11 +18,11 @@
 use super::*;
 use taut_prove::lean4::{
     Lean4ReceiptVerdict, VerifyLeanSpec, has_verify_lean_attr, parse_verify_lean_attr,
-    parse_verify_pin_lean_spec, verify_fn_against_lean4_receipt, verify_fn_with_lean4_bridge,
+    verify_fn_against_lean4_receipt, verify_fn_with_lean4_bridge,
 };
 
 pub(super) enum LeanVerifyAction {
-    /// Function does not carry `@verify.lean` or a `.lean`-targeting `@verify.pin`.
+    /// Function does not carry `@verify.lean`.
     NotAnnotated,
     /// `ensures` were already discharged as `ProofTier::Lean4Verified` or failed closed (`E0766`/`E0752`).
     Handled,
@@ -32,7 +32,6 @@ pub(super) enum LeanVerifyAction {
         attr_span: Span,
         proof_path: String,
         theorem: Option<String>,
-        is_pin: bool,
         receipt_reason: String,
     },
 }
@@ -91,87 +90,12 @@ impl CheckerCtx {
         }
     }
 
-    /// Evaluates `@verify.lean(...)` and `.lean`-targeting `@verify.pin(...)` obligations.
+    /// Evaluates `@verify.lean(...)` obligations.
     pub(super) fn try_verify_fn_via_lean4(&mut self, f: &FnDecl) -> LeanVerifyAction {
-        let has_lean = has_verify_lean_attr(f);
-        let pin_spec = if !has_lean {
-            parse_verify_pin_lean_spec(f)
-        } else {
-            None
-        };
-
-        if !has_lean && pin_spec.is_none() {
+        if !has_verify_lean_attr(f) {
             return LeanVerifyAction::NotAnnotated;
         }
 
-        // Case A: `@verify.pin("path/to/File.lean#thm")` — opt-in receipt discharge when pure & safe;
-        // 100% backwards-compatible fallback to L0/L1 when no receipt is active!
-        if let Some(VerifyLeanSpec::External {
-            proof_path,
-            theorem,
-            span,
-            ..
-        }) = pin_spec
-        {
-            if f.ensures.is_empty()
-                || f.is_unsafe
-                || !(f.is_pure || self.defs.inferred_pure_fns.contains(&f.name))
-                || f.params.iter().any(|p| p.is_inout)
-            {
-                return LeanVerifyAction::NotAnnotated;
-            }
-            let Some(prog_arc) = self.defs.lean_bridge_program.as_ref().map(Arc::clone) else {
-                return LeanVerifyAction::NotAnnotated;
-            };
-            return match verify_fn_against_lean4_receipt(
-                &prog_arc,
-                f,
-                &proof_path,
-                theorem.as_deref(),
-            ) {
-                Lean4ReceiptVerdict::Verified { entry, .. } => {
-                    let target = format!("{}#{}", entry.lean_file, entry.theorem);
-                    self.record_lean4_verified_ensures(f, "receipt", &target);
-                    LeanVerifyAction::Handled
-                }
-                Lean4ReceiptVerdict::Drifted { reason, .. } => {
-                    LeanVerifyAction::FallbackAfterL0L1 {
-                        attr_span: span,
-                        proof_path,
-                        theorem,
-                        is_pin: true,
-                        receipt_reason: reason,
-                    }
-                }
-                Lean4ReceiptVerdict::MissingReceipt { receipt_path } => {
-                    let hint = receipt_path
-                        .map(|p| format!("Lean 4 receipt `{}` is missing", p.display()))
-                        .unwrap_or_else(|| "Lean 4 receipt `.taut/lean4_receipt.json` is missing".into());
-                    LeanVerifyAction::FallbackAfterL0L1 {
-                        attr_span: span,
-                        proof_path,
-                        theorem,
-                        is_pin: true,
-                        receipt_reason: hint,
-                    }
-                }
-                Lean4ReceiptVerdict::UncoveredFn { receipt_path } => {
-                    LeanVerifyAction::FallbackAfterL0L1 {
-                        attr_span: span,
-                        proof_path,
-                        theorem,
-                        is_pin: true,
-                        receipt_reason: format!(
-                            "`{}` is not certified in `{}`",
-                            f.name,
-                            receipt_path.display()
-                        ),
-                    }
-                }
-            };
-        }
-
-        // Case B: `@verify.lean(...)`
         let spec = match parse_verify_lean_attr(f) {
             Ok(Some(s)) => s,
             Ok(None) => return LeanVerifyAction::NotAnnotated,
@@ -305,7 +229,6 @@ impl CheckerCtx {
                         attr_span: span,
                         proof_path: proof_path.clone(),
                         theorem: theorem.clone(),
-                        is_pin: false,
                         receipt_reason: reason,
                     };
                 }
@@ -314,7 +237,6 @@ impl CheckerCtx {
                         attr_span: span,
                         proof_path: proof_path.clone(),
                         theorem: theorem.clone(),
-                        is_pin: false,
                         receipt_reason: format!(
                             "function `{}` is not certified in `{}`",
                             f.name,
@@ -373,7 +295,6 @@ impl CheckerCtx {
         attr_span: Span,
         proof_path: &str,
         theorem: Option<&str>,
-        is_pin: bool,
         receipt_reason: &str,
     ) {
         let has_tail_diags = self.acc.diagnostics.len() > diag_before_tail;
@@ -383,20 +304,6 @@ impl CheckerCtx {
         let mut all_diags = early_return_diags.clone();
         if has_tail_diags {
             all_diags.extend(self.acc.diagnostics[diag_before_tail..].iter().cloned());
-        }
-        let has_concrete_ce = all_diags.iter().any(|d| !d.counterexample.is_empty());
-        // Preserve concrete refutations on `@verify.pin` (backwards-compatible when Z3 actually disproves a bug),
-        // while ALWAYS emitting fail-closed `E0766` for `@verify.lean("...")` and for any `Unknown` / drifted pin.
-        if is_pin
-            && has_concrete_ce
-            && !receipt_reason.contains("drifted")
-            && !receipt_reason.contains("modified")
-        {
-            // Restore drained early-return refutations alongside any tail diagnostics.
-            if !early_return_diags.is_empty() {
-                self.acc.diagnostics.extend(early_return_diags);
-            }
-            return;
         }
         let l0_summary = all_diags
             .first()
@@ -544,8 +451,8 @@ pub fn check_cached_verify_lean_cert(
 }
 
 /// Classifies a single function's honest, fail-closed `LeanReceiptState` (`NotGenerated`,
-/// `Unsupported`, `Pending`, `Verified`, `ExternalAssumptions`) without conflating `@verify.pin`
-/// domain theorems with local `@verify.lean` `ensures` contract receipts (`Phase 3A.2`).
+/// `Unsupported`, `Pending`, `Verified`, `ExternalAssumptions`) without conflating 0-`ensures`
+/// positional `@verify.lean("...#thm")` domain-theorem pins with local `ensures` contract receipts (`Phase 3A.2`).
 pub fn classify_fn_lean_receipt_state(
     program: &Program,
     f: &FnDecl,
@@ -557,14 +464,11 @@ pub fn classify_fn_lean_receipt_state(
         lean_source_declares_theorem_name, strip_lean_comments_ex,
     };
     use taut_prove::lean4::{
-        has_lean_verify_pin_attr, has_verify_lean_attr, parse_verify_lean_attr,
-        parse_verify_pin_lean_spec, resolve_lean_proof_path,
+        has_verify_lean_attr, parse_verify_lean_attr, resolve_lean_proof_path,
     };
     use taut_prove::{LeanFunctionReceiptStatus, LeanReceiptState};
 
-    let has_lean = has_verify_lean_attr(f);
-    let has_pin = !has_lean && has_lean_verify_pin_attr(f);
-    if !has_lean && !has_pin {
+    if !has_verify_lean_attr(f) {
         return LeanFunctionReceiptStatus {
             fn_name: f.name.clone(),
             binding_kind: "none".into(),
@@ -577,14 +481,50 @@ pub fn classify_fn_lean_receipt_state(
         };
     }
 
-    let binding_kind = if has_lean {
-        "local_contract".to_string()
-    } else {
+    let spec = match parse_verify_lean_attr(f) {
+        Ok(Some(s)) => s,
+        Ok(None) => {
+            return LeanFunctionReceiptStatus {
+                fn_name: f.name.clone(),
+                binding_kind: "local_contract".into(),
+                state: LeanReceiptState::NotGenerated,
+                lean_file: None,
+                theorem: None,
+                axioms_used: Vec::new(),
+                extra_axioms: Vec::new(),
+                detail: None,
+            };
+        }
+        Err((msg, _)) => {
+            return LeanFunctionReceiptStatus {
+                fn_name: f.name.clone(),
+                binding_kind: "local_contract".into(),
+                state: LeanReceiptState::Unsupported,
+                lean_file: None,
+                theorem: None,
+                axioms_used: Vec::new(),
+                extra_axioms: Vec::new(),
+                detail: Some(msg),
+            };
+        }
+    };
+
+    let is_domain_pin = f.ensures.is_empty()
+        && matches!(
+            spec,
+            VerifyLeanSpec::External {
+                positional: true,
+                ..
+            }
+        );
+    let binding_kind = if is_domain_pin {
         "domain_theorem_pin".to_string()
+    } else {
+        "local_contract".to_string()
     };
 
     // Local `@verify.lean` contract discharge requires pure safe functions with >= 1 `ensures`.
-    if has_lean {
+    if !is_domain_pin {
         if f.ensures.is_empty() {
             return LeanFunctionReceiptStatus {
                 fn_name: f.name.clone(),
@@ -612,52 +552,6 @@ pub fn classify_fn_lean_receipt_state(
             };
         }
     }
-
-    let spec = if has_lean {
-        match parse_verify_lean_attr(f) {
-            Ok(Some(s)) => s,
-            Ok(None) => {
-                return LeanFunctionReceiptStatus {
-                    fn_name: f.name.clone(),
-                    binding_kind,
-                    state: LeanReceiptState::NotGenerated,
-                    lean_file: None,
-                    theorem: None,
-                    axioms_used: Vec::new(),
-                    extra_axioms: Vec::new(),
-                    detail: None,
-                };
-            }
-            Err((msg, _)) => {
-                return LeanFunctionReceiptStatus {
-                    fn_name: f.name.clone(),
-                    binding_kind,
-                    state: LeanReceiptState::Unsupported,
-                    lean_file: None,
-                    theorem: None,
-                    axioms_used: Vec::new(),
-                    extra_axioms: Vec::new(),
-                    detail: Some(msg),
-                };
-            }
-        }
-    } else {
-        match parse_verify_pin_lean_spec(f) {
-            Some(s) => s,
-            None => {
-                return LeanFunctionReceiptStatus {
-                    fn_name: f.name.clone(),
-                    binding_kind,
-                    state: LeanReceiptState::NotGenerated,
-                    lean_file: None,
-                    theorem: None,
-                    axioms_used: Vec::new(),
-                    extra_axioms: Vec::new(),
-                    detail: Some("non-Lean pin target".into()),
-                };
-            }
-        }
-    };
 
     let report_proved_local_lean = report.is_some_and(|rep| {
         let fn_start = f.span.start;

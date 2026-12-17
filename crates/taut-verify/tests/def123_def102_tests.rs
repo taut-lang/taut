@@ -272,10 +272,10 @@ fn bad_dir(d Dir) Int {
         rep.diagnostics
     );
 
-    // 2. Opt-in `@verify.strict_match` rejects wildcard `_` -> E0302.
+    // 2. Opt-in `@deny(wildcard_match)` rejects wildcard `_` -> E0302.
     let strict_match_wildcard = r#"
 enum Dir { North, South, East }
-@verify.strict_match
+@deny(wildcard_match)
 fn strict_dir(d Dir) Int {
     match d {
         North => 1
@@ -286,11 +286,11 @@ fn strict_dir(d Dir) Int {
     let rep = check_program(&parse(strict_match_wildcard).expect("parse"));
     assert!(
         !rep.ok && has_code(&rep, "E0302"),
-        "@verify.strict_match with wildcard must fail with E0302, got: {:?}",
+        "@deny(wildcard_match) with wildcard must fail with E0302, got: {:?}",
         rep.diagnostics
     );
 
-    // 3. Valid matches (wildcard `_` without `@verify.strict_match`, nested Option/Result,
+    // 3. Valid matches (wildcard `_` without `@deny(wildcard_match)`, nested Option/Result,
     //    multi-payload enum, qualified enum, generic Option[T]) -> ALL PASS!
     let valid = r#"
 enum Op { Add, Sub }
@@ -329,7 +329,7 @@ fn ok_generic[T](opt Option[T]) Bool {
     let rep = check_program(&parse(valid).expect("parse"));
     assert!(
         rep.ok,
-        "valid matches (including wildcard `_` without @verify.strict_match) must pass, got: {:?}",
+        "valid matches (including wildcard `_` without @deny(wildcard_match)) must pass, got: {:?}",
         rep.diagnostics
     );
 }
@@ -743,4 +743,178 @@ impl Runner {
         "@deny(wildcard_match) on impl block with exhaustive match must pass, got: {:?}",
         rep_impl_ok.diagnostics
     );
+}
+
+#[test]
+fn step_c_retires_verify_pin_strict_match_induct_and_validates_replacements() {
+    // 1. Negative controls: retired `@verify.pin` -> E0456, `@verify.strict_match` -> E0457,
+    //    `@verify.induct` -> E0458 (both with and without `import std.verify`, on `fn` and `impl`
+    //    methods, and via aliased/direct imports).
+    let retired_pin_src = r#"
+@verify.pin("proofs/lean4/Spec.lean#thm_ok")
+pub pure fn f_pin(x Int) Int { x + 1 }
+"#;
+    let rep_pin = check_program(&parse(retired_pin_src).expect("parse retired_pin"));
+    assert!(
+        !rep_pin.ok
+            && rep_pin.diagnostics.iter().any(|d| d.code == "E0456"
+                && d.message.contains("@verify.lean")),
+        "retired @verify.pin must fail closed with E0456 pointing to @verify.lean, got: {:?}",
+        rep_pin.diagnostics
+    );
+
+    let retired_strict_src = r#"
+enum Light { Red, Green }
+
+@verify.strict_match
+pub pure fn light_code(l Light) Int {
+    match l {
+        Red => 0
+        Green => 1
+    }
+}
+"#;
+    let rep_strict = check_program(&parse(retired_strict_src).expect("parse retired_strict"));
+    assert!(
+        !rep_strict.ok
+            && rep_strict.diagnostics.iter().any(|d| d.code == "E0457"
+                && d.message.contains("@deny(wildcard_match)")),
+        "retired @verify.strict_match must fail closed with E0457 pointing to @deny(wildcard_match), got: {:?}",
+        rep_strict.diagnostics
+    );
+
+    let retired_induct_src = r#"
+pub pure fn sum_to(n Int) Int {
+    if n <= 0 { 0 } else { n + sum_to(n - 1) }
+}
+
+@verify.induct
+pub ghost fn lemma_sum(n Int)
+    requires n >= 0
+    ensures 2 * sum_to(n) == n * (n + 1)
+{}
+"#;
+    let rep_induct = check_program(&parse(retired_induct_src).expect("parse retired_induct"));
+    assert!(
+        !rep_induct.ok
+            && rep_induct.diagnostics.iter().any(|d| d.code == "E0458"
+                && d.message.contains("automatic")),
+        "retired @verify.induct must fail closed with E0458 explaining automatic induction, got: {:?}",
+        rep_induct.diagnostics
+    );
+
+    // Imported via `import std.verify` (including `as v` alias, direct `{pin}`, and `impl` method)
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_stepc_retired_attrs_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let neg_dir = tmp.join("neg_pkg");
+    let ok_dir = tmp.join("ok_pkg");
+    std::fs::create_dir_all(&neg_dir).unwrap();
+    std::fs::create_dir_all(&ok_dir).unwrap();
+    std::fs::write(
+        neg_dir.join("taut.toml"),
+        "[package]\nname = \"stepc_neg\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let imported_bad = neg_dir.join("main.taut");
+    std::fs::write(
+        &imported_bad,
+        r#"import std.verify as v
+import std.verify.{strict_match, induct}
+
+pub record Boxed { pub x Int }
+pub enum Color { Red, Blue }
+
+impl Boxed {
+    @v.pin("proofs/Foo.lean#m_thm")
+    pub pure fn pinned_m(self) Int { self.x }
+
+    @strict_match
+    pub pure fn color_m(self, c Color) Int {
+        match c {
+            Red => 1
+            Blue => 2
+        }
+    }
+}
+
+pub pure fn rec_sum(n Int) Int {
+    if n <= 0 { 0 } else { n + rec_sum(n - 1) }
+}
+
+@induct
+pub ghost fn bad_ind(n Int)
+    requires n >= 0
+    ensures 2 * rec_sum(n) == n * (n + 1)
+{}
+"#,
+    )
+    .unwrap();
+    let loaded_bad = taut_pkg::load_program_with_imports(&imported_bad).expect("load imported_bad");
+    let rep_imp = check_program(&loaded_bad);
+    assert!(
+        !rep_imp.ok
+            && has_code(&rep_imp, "E0456")
+            && has_code(&rep_imp, "E0457")
+            && has_code(&rep_imp, "E0458"),
+        "aliased/direct imports of retired @verify.{{pin,strict_match,induct}} must emit E0456/E0457/E0458, got: {:?}",
+        rep_imp.diagnostics
+    );
+
+    // 2. Positive controls: canonical replacements `@verify.lean`, `@deny(wildcard_match)`,
+    //    and zero-attribute automatic structural well-founded induction all pass cleanly!
+    std::fs::write(
+        ok_dir.join("taut.toml"),
+        "[package]\nname = \"stepc_ok\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    let imported_ok = ok_dir.join("main.taut");
+    std::fs::write(
+        &imported_ok,
+        r#"import std.verify
+
+pub enum Color { Red, Blue }
+
+@verify.lean("proofs/Foo.lean#add_thm")
+pub pure fn ok_add(x Int) Int
+    requires x >= 0 && x < 100
+    ensures result == x + 1
+{
+    x + 1
+}
+
+@deny(wildcard_match)
+pub pure fn ok_color(c Color) Int {
+    match c {
+        Red => 1
+        Blue => 2
+    }
+}
+
+pub pure fn rec_sum(n Int) Int {
+    if n <= 0 { 0 } else { n + rec_sum(n - 1) }
+}
+
+pub ghost fn ok_auto_ind(n Int)
+    requires n >= 0
+    ensures 2 * rec_sum(n) == n * (n + 1)
+{}
+
+pub fn main() Int {
+    ok_add(40) + ok_color(Color.Red)
+}
+"#,
+    )
+    .unwrap();
+    let loaded_ok = taut_pkg::load_program_with_imports(&imported_ok).expect("load imported_ok");
+    let rep_ok = check_program(&loaded_ok);
+    assert!(
+        rep_ok.ok,
+        "canonical @verify.lean + @deny(wildcard_match) + auto induction must pass cleanly, got: {:?}",
+        rep_ok.diagnostics
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
 }

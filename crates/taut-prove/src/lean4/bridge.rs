@@ -78,78 +78,13 @@ pub fn is_verify_lean_attr_name(name: &str) -> bool {
     name == "verify.lean" || name == "lean" || name.ends_with(".verify.lean")
 }
 
+/// Returns `true` if `name` is the retired legacy `@verify.pin` attribute (qualified or imported).
 pub fn is_verify_pin_attr_name(name: &str) -> bool {
     name == "verify.pin" || name.ends_with(".verify.pin")
 }
 
 pub fn has_verify_lean_attr(f: &FnDecl) -> bool {
     f.attrs.iter().any(|a| is_verify_lean_attr_name(&a.name))
-}
-
-/// Parses `@verify.pin("path/to/File.lean#thm")` or `@verify.pin(proof = "path/to/File.lean", theorem = "thm")`
-/// when it references a `.lean` proof file, returning `None` for non-Lean pin references.
-pub fn parse_verify_pin_lean_spec(f: &FnDecl) -> Option<VerifyLeanSpec> {
-    for attr in &f.attrs {
-        if !is_verify_pin_attr_name(&attr.name) {
-            continue;
-        }
-        if attr.args.len() == 1 && attr.args[0].key.is_none() {
-            if let ExprKind::Str(ref raw) = attr.args[0].value.kind {
-                let trimmed = raw.trim();
-                let (file_part, thm_part) = match trimmed.split_once('#') {
-                    Some((fp, tp)) => (fp.trim(), Some(tp.trim())),
-                    None => (trimmed, None),
-                };
-                if file_part.ends_with(".lean") {
-                    let theorem = thm_part
-                        .filter(|t| !t.is_empty())
-                        .map(ToString::to_string);
-                    return Some(VerifyLeanSpec::External {
-                        proof_path: file_part.to_string(),
-                        theorem,
-                        span: attr.span,
-                        positional: true,
-                    });
-                }
-            }
-            continue;
-        }
-        let mut proof_val: Option<String> = None;
-        let mut theorem_val: Option<String> = None;
-        for arg in &attr.args {
-            let Some(ref key) = arg.key else {
-                continue;
-            };
-            let ExprKind::Str(ref s) = arg.value.kind else {
-                continue;
-            };
-            match key.as_str() {
-                "proof" => proof_val = Some(s.trim().to_string()),
-                "theorem" => {
-                    let t = s.trim();
-                    if !t.is_empty() {
-                        theorem_val = Some(t.to_string());
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some(proof_path) = proof_val
-            && proof_path.ends_with(".lean")
-        {
-            return Some(VerifyLeanSpec::External {
-                proof_path,
-                theorem: theorem_val,
-                span: attr.span,
-                positional: false,
-            });
-        }
-    }
-    None
-}
-
-pub fn has_lean_verify_pin_attr(f: &FnDecl) -> bool {
-    parse_verify_pin_lean_spec(f).is_some()
 }
 
 pub fn program_has_verify_lean(program: &Program) -> bool {
@@ -160,20 +95,9 @@ pub fn program_has_verify_lean(program: &Program) -> bool {
     })
 }
 
-pub fn program_has_verify_lean_or_pin(program: &Program) -> bool {
-    program.items.iter().any(|it| match it {
-        Item::Fn(f) => has_verify_lean_attr(f) || has_lean_verify_pin_attr(f),
-        Item::Impl(imp) => imp
-            .methods
-            .iter()
-            .any(|m| has_verify_lean_attr(m) || has_lean_verify_pin_attr(m)),
-        _ => false,
-    })
-}
-
 /// Parses and validates `@verify.lean(...)` on a function declaration.
 /// Accepts:
-/// - `@verify.lean("proofs/lean4/Foo.lean#theorem_name")` (unified shorthand matching `@verify.pin`)
+/// - `@verify.lean("proofs/lean4/Foo.lean#theorem_name")` (unified source pin + Lean 4 bridge)
 /// - `@verify.lean(by = "<tactic>")`
 /// - `@verify.lean(proof = "<rel_path>", theorem = "<opt_name>")`
 pub fn parse_verify_lean_attr(f: &FnDecl) -> Result<Option<VerifyLeanSpec>, (String, Span)> {

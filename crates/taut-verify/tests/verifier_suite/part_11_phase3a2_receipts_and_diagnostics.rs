@@ -176,7 +176,7 @@ pub pure fn not_gen_fn(x Int) Int
     x + 1
 }
 
-@verify.lean("proofs/Good.lean#good_thm")
+@verify.lean(proof = "proofs/Good.lean", theorem = "good_thm")
 pub pure fn zero_obl_fn(x Int) Int {
     x + 1
 }
@@ -204,7 +204,7 @@ pub pure fn custom_ax_fn(x Int) Int
     x + 1
 }
 
-@verify.pin("proofs/Domain.lean#dom_thm")
+@verify.lean("proofs/Domain.lean#dom_thm")
 pub pure fn domain_pin_fn(x Int) Int {
     x + 1
 }
@@ -283,7 +283,7 @@ pub pure fn certified_fn(x Int) Int
         by_name["custom_ax_fn"].state,
         LeanReceiptState::ExternalAssumptions
     );
-    // 5. `@verify.pin` domain theorem cleanly separated as `"domain_theorem_pin"` & `Pending`
+    // 5. Positional 0-`ensures` `@verify.lean("...#thm")` domain theorem cleanly separated as `"domain_theorem_pin"` & `Pending`
     assert_eq!(by_name["domain_pin_fn"].binding_kind, "domain_theorem_pin");
     assert_eq!(by_name["domain_pin_fn"].state, LeanReceiptState::Pending);
     // 6. Cryptographically receipted `certified_fn` -> `Verified` with standard axioms!
@@ -306,12 +306,12 @@ pub pure fn certified_fn(x Int) Int
     let neg_src = r#"
 import std.verify
 
-@verify.pin("proofs/SorryProof.lean#s_thm")
+@verify.lean("proofs/SorryProof.lean#s_thm")
 pub pure fn pinned_sorry_domain(x Int) Int {
     x + 1
 }
 
-@verify.pin("proofs/Domain.lean#dom_thm")
+@verify.lean("proofs/Domain.lean#dom_thm")
 pub pure fn pinned_clean_domain(x Int) Int
     requires x >= 0
     ensures result >= 1

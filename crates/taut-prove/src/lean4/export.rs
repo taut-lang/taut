@@ -1277,15 +1277,13 @@ pub(super) fn export_verify_lean_bridge_spec(
         }
     }
 
-    // Identify root `@verify.lean` / Lean-pinned `@verify.pin` function indices.
+    // Identify root `@verify.lean` function indices.
     let root_indices: Vec<usize> = (0..fn_list.len())
         .filter(|&i| {
             if let Some(targets) = target_fns {
                 targets.contains(&fn_list[i].name) || targets.contains(&fn_keys[i])
             } else {
                 bridge::has_verify_lean_attr(fn_list[i])
-                    || (bridge::has_lean_verify_pin_attr(fn_list[i])
-                        && !fn_list[i].ensures.is_empty())
             }
         })
         .collect();

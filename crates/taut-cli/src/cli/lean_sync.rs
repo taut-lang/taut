@@ -4,7 +4,7 @@
 //!    (never clobbering custom user `lakefile.toml` files).
 //! 2. Exports fresh `<lean_dir>/TautSpecDefs.lean` containing single-source Taut definitions and
 //!    `TautObligation.<fn>_ensures` / `taut_obl_<fn>_ensures` propositions.
-//! 3. Non-destructively scaffolds missing theorem stubs for `@verify.lean(...)` / `@verify.pin("...lean#...")`
+//! 3. Non-destructively scaffolds missing theorem stubs for `@verify.lean(...)`
 //!    (skipped in `--check` mode, where missing files/theorems fail closed).
 //! 4. Executes the real Lean 4 kernel (`lake build` + `lake env lean` / `lean`), verifying exact
 //!    kernel type equality (`theorem _taut_audit_check : _root_.TautObligation.<fn>_ensures := @_root_.<thm>`)
@@ -22,9 +22,9 @@ use taut_verify::{
     LEAN4_RECEIPT_FORMAT, Lean4Receipt, Lean4ReceiptEntry, LeanSyncEngine, TAUT_LEAN_ENGINE_TAG,
     VerifyLeanSpec, collect_local_imported_lean_digests, compute_canonical_fn_contract_sha256,
     default_lean4_receipt_path, ensure_lean4_project_files, export_verify_lean_bridge_spec,
-    has_lean_verify_pin_attr, has_verify_lean_attr, lean4::sha256_hex, lean_version_tag,
+    has_verify_lean_attr, lean4::sha256_hex, lean_version_tag,
     load_and_validate_lean4_receipt, module_ident_for_program_file, parse_verify_lean_attr,
-    parse_verify_pin_lean_spec, resolve_lean_proof_path, resolve_project_root_for_file,
+    resolve_lean_proof_path, resolve_project_root_for_file,
     scaffold_external_proof_file_with_import, seal_lean4_receipt,
     verify_external_theorem_with_engine, verify_fn_with_lean4_bridge_with_engine,
     write_file_if_changed, write_lean4_receipt_atomic,
@@ -63,8 +63,7 @@ fn collect_lean_target_fns<'a>(
                     ..
                 }))
             );
-        let annotated = (has_verify_lean_attr(f) && !is_pos_lean_domain_pin)
-            || (has_lean_verify_pin_attr(f) && !f.ensures.is_empty());
+        let annotated = has_verify_lean_attr(f) && !is_pos_lean_domain_pin;
         if !annotated {
             return false;
         }
@@ -95,7 +94,7 @@ fn parse_fn_lean_or_pin_spec(f: &FnDecl) -> Result<Option<VerifyLeanSpec>, Strin
     if has_verify_lean_attr(f) {
         parse_verify_lean_attr(f).map_err(|(m, _)| m)
     } else {
-        Ok(parse_verify_pin_lean_spec(f))
+        Ok(None)
     }
 }
 
@@ -293,7 +292,7 @@ pub(crate) fn run_lean_sync_targets_with_engine(
         let selected_lean_fns = collect_lean_target_fns(&prog, target_is_std, fn_filters);
         if all_lean_fns.is_empty() || selected_lean_fns.is_empty() {
             println!(
-                "  [SKIP]       {} (no `@verify.lean` or Lean `@verify.pin` obligations found)",
+                "  [SKIP]       {} (no `@verify.lean` obligations found)",
                 target_str
             );
             continue;

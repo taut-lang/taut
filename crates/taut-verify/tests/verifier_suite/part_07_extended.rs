@@ -970,11 +970,9 @@ pub fn bad() Int {
         // Part A: Automatic precise `modifies` frame inference — `debit_stock` ONLY mutates
         // `w.available` and has NO `ensures w.warehouse_id == old(w.warehouse_id)` or
         // `ensures w.capacity == old(w.capacity)`. Caller proves both preserved automatically!
-        // Part B: `@verify.induct` automatically proves `2 * sum_to(n) == n * (n + 1)` by
-        // well-founded natural-number induction (base n == 0 + inductive step n > 0)!
+        // Part B: automatic induction proves `2 * sum_to(n) == n * (n + 1)` by
+        // well-founded natural-number induction (base n == 0 + inductive step n > 0) with zero attributes!
         let ok_src = r#"
-import std.verify
-
 pub record Warehouse {
     warehouse_id Int
     capacity Int
@@ -1000,7 +998,6 @@ pub pure fn sum_to(n Int) Int {
     if n <= 0 { 0 } else { n + sum_to(n - 1) }
 }
 
-@verify.induct
 pub ghost fn lemma_sum_to(n Int)
     requires n >= 0
     ensures 2 * sum_to(n) == n * (n + 1)
@@ -1010,19 +1007,16 @@ pub ghost fn lemma_sum_to(n Int)
         let rep_ok = check_program(&prog_ok);
         assert!(
             rep_ok.ok,
-            "F5 automatic modifies frame + @verify.induct failed: {:?}",
+            "F5 automatic modifies frame + automatic induction failed: {:?}",
             rep_ok.diagnostics
         );
 
-        // Negative: false `@verify.induct` claim MUST fail closed!
+        // Negative: false automatic-induction claim MUST fail closed!
         let bad_induct = parse(r#"
-import std.verify
-
 pub pure fn sum_to(n Int) Int {
     if n <= 0 { 0 } else { n + sum_to(n - 1) }
 }
 
-@verify.induct
 pub ghost fn bad_lemma_sum(n Int)
     requires n >= 0
     ensures 2 * sum_to(n) == n * n
@@ -1031,7 +1025,7 @@ pub ghost fn bad_lemma_sum(n Int)
         let rep_bad = check_program(&bad_induct);
         assert!(
             !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "V1004" || d.code == "V1005"),
-            "F5 negative: false @verify.induct lemma MUST fail closed: {:?}",
+            "F5 negative: false induction lemma MUST fail closed: {:?}",
             rep_bad.diagnostics
         );
     }

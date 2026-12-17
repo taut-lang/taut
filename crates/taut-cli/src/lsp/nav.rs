@@ -218,7 +218,7 @@ impl LspServer {
         let analyzed = self.analysis.get(&uri);
         let prog = analyzed.and_then(|a| a.full_program.as_ref().or(a.raw_program.as_ref()));
         let report = analyzed.and_then(|a| a.report.as_ref());
-        // Live Lean 4 status hover on `@verify.lean(...)` / `@verify.pin(...)` attributes and
+        // Live Lean 4 status hover on `@verify.lean(...)` attributes and
         // their `"proofs/lean4/Foo.lean#thm"` argument strings!
         if let (Some(an), Some(p)) = (analyzed, prog)
             && let Some(md) = super::lean_bridge::format_lean_attr_hover(
@@ -666,8 +666,8 @@ impl LspServer {
         let Some(prog) = analyzed.full_program.as_ref().or(analyzed.raw_program.as_ref()) else {
             return Value::Null;
         };
-        // Go-to-definition from `"proofs/lean4/Foo.lean#thm"` inside `@verify.lean(...)` /
-        // `@verify.pin(...)` straight to `theorem thm` in `proofs/lean4/Foo.lean`!
+        // Go-to-definition from `"proofs/lean4/Foo.lean#thm"` inside `@verify.lean(...)`
+        // straight to `theorem thm` in `proofs/lean4/Foo.lean`!
         if let Some(loc) = super::lean_bridge::resolve_lean_attr_definition(
             prog,
             &doc.text,

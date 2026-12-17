@@ -781,13 +781,7 @@ impl CheckerCtx {
 
         let has_deny_wildcard =
             Self::has_deny_wildcard_match(&cur_fn.attrs) || self.fn_state.cur_deny_wildcard_match;
-        let has_legacy_strict_match = cur_fn.attrs.iter().any(|a| a.name == "verify.strict_match");
-        if has_deny_wildcard || has_legacy_strict_match {
-            let attr_label = if has_deny_wildcard {
-                "`@deny(wildcard_match)`"
-            } else {
-                "`@verify.strict_match`"
-            };
+        if has_deny_wildcard {
             for arm in arms {
                 if arm.guard.is_none()
                     && arm
@@ -798,15 +792,13 @@ impl CheckerCtx {
                     self.acc.diagnostics.push(Diagnostic {
                         code: "E0302".into(),
                         message: format!(
-                            "{} forbids catch-all wildcard pattern on `{}`: enumerate all cases explicitly",
-                            attr_label,
+                            "`@deny(wildcard_match)` forbids catch-all wildcard pattern on `{}`: enumerate all cases explicitly",
                             base.display_name()
                         ),
                         span: arm.span,
-                        notes: vec![format!(
-                            "remove the catch-all `_` arm or remove {} if a fallback policy is intended",
-                            attr_label
-                        )],
+                        notes: vec![
+                            "remove the catch-all `_` arm or remove `@deny(wildcard_match)` if a fallback policy is intended".into(),
+                        ],
                         counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }

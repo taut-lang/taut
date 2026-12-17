@@ -1,8 +1,8 @@
 //! LSP Bidirectional Lean 4 Bridge: Go-to-Definition, Live Status Hover & Code Actions.
 //!
 //! - **Go-to-Definition**: jumping from `"proofs/lean4/Foo.lean#thm"` (or `proof = ...` / `theorem = ...`)
-//!   inside `@verify.lean(...)` or `@verify.pin(...)` directly to `theorem thm` in `Foo.lean`.
-//! - **Live Status Hover**: hovering `@verify.lean(...)`, `@verify.pin(...)`, or an annotated function
+//!   inside `@verify.lean(...)` directly to `theorem thm` in `Foo.lean`.
+//! - **Live Status Hover**: hovering `@verify.lean(...)` or an annotated function
 //!   inspects `.taut/lean4_receipt.json` AND `<cache_root>/lean_certs/` live (zero `lean` process
 //!   spawned in hover!), displaying `Lean 4 Kernel Verified [0 sorry, axioms clean]` vs
 //!   `Receipt missing/stale — run taut lean sync`.
@@ -18,9 +18,8 @@ use std::path::Path;
 use taut_syntax::{Attr, FnDecl, Item, Program};
 use taut_verify::{
     CheckReport, Lean4ReceiptVerdict, ProofTier, VerifyLeanSpec, check_cached_verify_lean_cert,
-    contains_unsound_bridge_token, has_lean_verify_pin_attr, has_verify_lean_attr,
-    is_verify_lean_attr_name, is_verify_pin_attr_name, lean4::strip_lean_comments_and_strings,
-    parse_verify_lean_attr, parse_verify_pin_lean_spec, resolve_lean_proof_path,
+    contains_unsound_bridge_token, has_verify_lean_attr, is_verify_lean_attr_name,
+    lean4::strip_lean_comments_and_strings, parse_verify_lean_attr, resolve_lean_proof_path,
     verify_fn_against_lean4_receipt,
 };
 
@@ -117,9 +116,9 @@ fn find_enclosing_fn<'a>(
     best.map(|(f, start_line, _)| (f, start_line))
 }
 
-/// Finds a `@verify.lean(...)` or `@verify.pin(...)` attribute whose full span (including arguments)
+/// Finds a `@verify.lean(...)` attribute whose full span (including arguments)
 /// covers `(line, ch)` on any `FnDecl` or `Impl` method in the active file.
-fn find_lean_or_pin_attr_at<'a>(
+fn find_lean_attr_at<'a>(
     prog: &'a Program,
     text: &str,
     active_fid: u32,
@@ -134,9 +133,7 @@ fn find_lean_or_pin_attr_at<'a>(
             return None;
         }
         for attr in &f.attrs {
-            let is_lean = is_verify_lean_attr_name(&attr.name);
-            let is_pin = is_verify_pin_attr_name(&attr.name);
-            if !is_lean && !is_pin {
+            if !is_verify_lean_attr_name(&attr.name) {
                 continue;
             }
             let attr_start = attr.span.start;
@@ -179,8 +176,6 @@ fn find_lean_or_pin_attr_at<'a>(
 fn extract_external_lean_ref(f: &FnDecl, attr: &Attr) -> Option<(String, Option<String>)> {
     let spec = if is_verify_lean_attr_name(&attr.name) {
         parse_verify_lean_attr(f).ok().flatten()
-    } else if is_verify_pin_attr_name(&attr.name) {
-        parse_verify_pin_lean_spec(f)
     } else {
         None
     }?;
@@ -248,7 +243,7 @@ fn locate_lean_theorem_in_source(lean_src: &str, thm: &str) -> Option<(u32, u32,
 }
 
 /// LSP Go-to-Definition on `"proofs/lean4/Foo.lean#thm"` (or `proof = ...`/`theorem = ...`) inside
-/// `@verify.lean(...)` / `@verify.pin(...)`: jumps directly to `theorem thm` in `Foo.lean`!
+/// `@verify.lean(...)`: jumps directly to `theorem thm` in `Foo.lean`!
 pub(super) fn resolve_lean_attr_definition(
     prog: &Program,
     text: &str,
@@ -256,7 +251,7 @@ pub(super) fn resolve_lean_attr_definition(
     line: usize,
     ch: usize,
 ) -> Option<Value> {
-    let (f, attr, in_args) = find_lean_or_pin_attr_at(prog, text, active_fid, line, ch)?;
+    let (f, attr, in_args) = find_lean_attr_at(prog, text, active_fid, line, ch)?;
     // Only intercept go-to-definition when cursor is on the argument expression (e.g. inside
     // `"proofs/lean4/Foo.lean#thm"` or `proof = ...`), keeping `@verify.lean` itself free to jump
     // to `pub attr lean` if desired unless the cursor is inside `(...)`.
@@ -293,7 +288,7 @@ pub(super) fn resolve_lean_attr_definition(
     }))
 }
 
-/// LSP Live Status Hover when hovering directly over `@verify.lean(...)` or `@verify.pin(...)`
+/// LSP Live Status Hover when hovering directly over `@verify.lean(...)`
 /// (including inside the `"proofs/lean4/Foo.lean#thm"` argument string).
 pub(super) fn format_lean_attr_hover(
     prog: &Program,
@@ -303,14 +298,8 @@ pub(super) fn format_lean_attr_hover(
     ch: usize,
     report: Option<&CheckReport>,
 ) -> Option<String> {
-    let (f, attr, _) = find_lean_or_pin_attr_at(prog, text, active_fid, line, ch)?;
-    let is_lean = is_verify_lean_attr_name(&attr.name);
-    let spec_res = if is_lean {
-        parse_verify_lean_attr(f)
-    } else {
-        Ok(parse_verify_pin_lean_spec(f))
-    };
-    let spec = match spec_res {
+    let (f, attr, _) = find_lean_attr_at(prog, text, active_fid, line, ch)?;
+    let spec = match parse_verify_lean_attr(f) {
         Ok(Some(s)) => s,
         Ok(None) => return None,
         Err((msg, _)) => {
@@ -321,11 +310,10 @@ pub(super) fn format_lean_attr_hover(
         }
     };
 
-    let header = if is_lean {
-        format!("```taut\n@verify.lean(...) on fn {}\n```", strip_pkg_mangle(&f.name))
-    } else {
-        format!("```taut\n@verify.pin(...) on fn {}\n```", strip_pkg_mangle(&f.name))
-    };
+    let header = format!(
+        "```taut\n@verify.lean(...) on fn {}\n```",
+        strip_pkg_mangle(&f.name)
+    );
 
     match &spec {
         VerifyLeanSpec::Inline { tactic, .. } => {
@@ -562,31 +550,25 @@ pub(super) fn build_discharge_lean4_code_actions(
 }
 
 /// Renders the Lean 4 bridge status badge appended to Hover markdown for functions carrying
-/// `@verify.lean(...)` or `.lean`-targeting `@verify.pin(...)`.
+/// `@verify.lean(...)`.
 pub(super) fn format_verify_lean_hover_badge(
     prog: Option<&Program>,
     f: &FnDecl,
     report: Option<&CheckReport>,
 ) -> Option<String> {
-    let has_lean = has_verify_lean_attr(f);
-    let has_pin = !has_lean && has_lean_verify_pin_attr(f);
-    if !has_lean && !has_pin {
+    if !has_verify_lean_attr(f) {
         return None;
     }
 
-    let spec = if has_lean {
-        match parse_verify_lean_attr(f) {
-            Ok(Some(s)) => s,
-            Ok(None) => return None,
-            Err((msg, _)) => {
-                return Some(format!(
-                    "\n\n**Lean 4**: Invalid `@verify.lean` attribute — {}",
-                    msg
-                ));
-            }
+    let spec = match parse_verify_lean_attr(f) {
+        Ok(Some(s)) => s,
+        Ok(None) => return None,
+        Err((msg, _)) => {
+            return Some(format!(
+                "\n\n**Lean 4**: Invalid `@verify.lean` attribute — {}",
+                msg
+            ));
         }
-    } else {
-        parse_verify_pin_lean_spec(f)?
     };
 
     let default_thm = format!("{}_ensures", strip_pkg_mangle(&f.name));
@@ -621,7 +603,7 @@ pub(super) fn format_verify_lean_hover_badge(
                 ));
             }
             Lean4ReceiptVerdict::MissingReceipt { .. } | Lean4ReceiptVerdict::UncoveredFn { .. }
-                if positional || has_pin =>
+                if positional =>
             {
                 return Some(format!(
                     "\n\n**Lean 4**: Receipt missing/stale — run `taut lean sync` — target: {}",

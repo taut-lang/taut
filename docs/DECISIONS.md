@@ -279,7 +279,7 @@
 - **Expression-Level Match-Arm Metaprogramming (`quote match_arms`, `comptime` / `comptime for` / `comptime if` / `macro!` inside `match`)**:
   - `quote match_arms { ... }` (and alias `quote arms { ... }`) builds typed compile-time match-arm lists supporting `unquote(<expr>)` and `unquote_ident(<expr>)` in pattern positions (including dotted paths with inner field/tuple expressions such as `ir.KirOp.unquote_ident(row.0)`).
   - `match` blocks accept `comptime { ... }`, `comptime for ident / (a, b) in iter { ... }`, `comptime if ... { ... }`, and `macro!(...)` splices directly as arm producers; all splices expand before verification and codegen (`D-03`), with fail-closed post-expansion closure checks in `crates/taut-syntax/src/desugar.rs` (`G10`).
-  - Expanded arms receive full Maranget exhaustiveness (`E0301`), `@verify.strict_match`, `ensures` verification, and LLVM `switch` jump-table codegen with zero runtime table-lookup overhead.
+  - Expanded arms receive full Maranget exhaustiveness (`E0301`), `@deny(wildcard_match)` (`E0302`), `ensures` verification, and LLVM `switch` jump-table codegen with zero runtime table-lookup overhead.
 - **Unit-Enum `@derive(FromRepr, Name)` & Discriminant Reflection**:
   - `TypeInfo` exposes `is_unit_enum`, `repr_ty`, and per-variant `discriminant` / `has_explicit_discriminant` fields.
   - `@derive(FromRepr)` generates `pub pure fn from_int(v Int) Option[Self]` for non-generic unit enums (failing closed with `E0216` on payload enums, generic enums, or records); `@derive(Name)` generates `pub pure fn name(self) Text` for all enums; explicit manual inherent methods override derived definitions without duplication.
@@ -691,8 +691,8 @@
 - **Automatic Exact Bitvector Dispatch**: Verification obligations containing bitwise operators (`&`, `|`, `^`, `<<`, `>>`, `~`), wrapping integer operations (`wrapping { ... }`, `wrapping_{add,sub,mul}`), or C-style `: N` bitfield pack/unpack expressions automatically dispatch to exact fixed-width 64-bit `QF_BV` (`(_ BitVec 64)` + `Bool`) in `taut-prove::smt::bv`.
 - **Unsigned Precision & Concrete Counterexamples**: `UInt64`/`USize` variables preserve unsigned bitvector semantics (`bvule`/`bvult`/`bvlshr`/`bvudiv`/`bvurem`), bit-packing obligations verify without LIA `Unknown` fallbacks, and refuted obligations extract concrete runnable counterexamples fail-closed.
 
-### D-58 · Native Compiler `@verify.pin` & `taut verify-proofs --pins` (`std/verify/verify.taut`, `crates/taut-verify/src/pins.rs`, `crates/taut-cli/src/cli/check.rs`)
-- **Keyword-Free Source Pinning**: `@verify.pin("<proof_file>#<theorem_name>")` is a registered `std.verify` attribute adding zero new lexer keywords (`D-01`).
+### D-58 · Native Compiler `@verify.lean` Source Pinning & `taut verify-proofs --pins` (`std/verify/verify.taut`, `crates/taut-verify/src/pins.rs`, `crates/taut-cli/src/cli/check.rs`)
+- **Keyword-Free Source Pinning**: `@verify.lean("<proof_file>#<theorem_name>")` is the unified `std.verify` attribute adding zero new lexer keywords (`D-01`), combining canonical token-hash source pinning, `D-67` reachability, and Lean 4 kernel receipt discharge (`@verify.pin` is retired with fail-closed `E0456`).
 - **Canonical Token-Hash Manifest & Lean 4 Audit**: `taut verify-proofs --pins <manifest> [--scan <path>] [--update-pins] [--report-json <out.json>]` computes canonical lexer-token SHA-256 hashes (comment/whitespace invariant, fail-closed on any 1-token change), audits referenced Lean 4 proofs via `#print axioms` (rejecting `sorry`, `admit`, custom axioms, `unsafe`, `implemented_by`, `native_decide`), and emits strict `D-53` non-conflating JSON receipts separating `source_token_pins` and `lean4_proof_audit`.
 
 ### D-59 · Counted `for i, x in xs` Auto-L0-Bounds Elision & Contextual `wrapping { ... }`
@@ -744,11 +744,11 @@
   - The verifier proves restoration fail-closed at every whole-value escape (`E0502`: call argument, method receiver, `inout` whole-record arg, closure capture, container/record literal, `let` copy, channel/mutex publish), every early `return`, block-local scope exit, and function exit (`E0421`/`E0422`), with speculative sealing on non-diverging `if`/`match`/loop branches (`VERIFY_CACHE_VERSION = v52`, `FN_VERIFY_CACHE_VERSION = v41`).
   - MIR CFG auditing derives automatic multi-field mutation windows per block (`>= 2` distinct fields mutated on the same record) and rejects intermediate whole-value escapes fail-closed (`E0412`).
 
-### D-67 · Canonical Declaration Modifier Order in `taut fmt` & Wired `@verify.pin` Reachability Gate (`DEF-86b`) + Lean 4 Soundness (`DEF-83`, `DEF-89`)
+### D-67 · Canonical Declaration Modifier Order in `taut fmt` & Wired `@verify.lean` Reachability Gate (`DEF-86b`) + Lean 4 Soundness (`DEF-83`, `DEF-89`)
 - **Canonical Modifier Order (`crates/taut-syntax/src/fmt.rs`)**:
   - `taut fmt` enforces a single idempotent declaration modifier order: `@attrs... -> pub / pub(pkg) -> [extern "C"] -> [ghost | proof] -> [pure | async | comptime | unsafe] -> decl`.
-- **Fail-Closed `@verify.pin` Runtime Reachability Gate (`crates/taut-verify/src/{pins,checker/mod}.rs`, `crates/taut-cli/src/cli/check.rs`)**:
-  - Both `taut check` (`E0762`) and `taut verify-proofs --pins` (`PIN UNWIRED`) compute runtime call-graph reachability from entrypoints (`main`, `@ffi.export`, `@codegen.used`, `@gpu.kernel`, plus `pub` items in library mode unless `--strict-wired` is passed), deliberately excluding `@test`, `ghost`, and `assert`-only references, and fail closed whenever a `@verify.pin` function has 0 reachable runtime call sites.
+- **Fail-Closed `@verify.lean` Runtime Reachability Gate (`crates/taut-verify/src/{pins,checker/mod}.rs`, `crates/taut-cli/src/cli/check.rs`)**:
+  - Both `taut check` (`E0762`) and `taut verify-proofs --pins` (`PIN UNWIRED`) compute runtime call-graph reachability from entrypoints (`main`, `@ffi.export`, `@codegen.used`, `@gpu.kernel`, plus `pub` items in library mode unless `--strict-wired` is passed), deliberately excluding `@test`, `ghost`, and `assert`-only references, and fail closed whenever a positional `@verify.lean("...#thm")` function has 0 reachable runtime call sites.
 - **Lean 4 Unsigned Logical Right-Shift (`DEF-83`) & Transitive Pure-Callee Synthesis (`DEF-89`) (`crates/taut-prove/src/lean4/`)**:
   - Right-shift `>>` on unsigned integer types (`UInt8`, `UInt16`, `UInt32`, `UInt64`, `USize`, `Byte`) emits logical `tautUshr` (`BitVec.ushiftRight`), preserving signed arithmetic `tautShr` (`BitVec.sshiftRight`) for signed integer types.
   - `synth.rs` + `synth_transitive.rs` support transitive pure-callee unfolding (`dsimp only [caller, callee, ...]`) and verified `taut_obl_<callee>_ensures_k` lemma reuse so pure verified wrappers discharge with `0 sorry`.
@@ -790,7 +790,7 @@
 - **Strict `Pattern::Variant` Type & Arity Checking (`crates/taut-verify/src/checker/exprs_patterns.rs`, closing `DEF-123`)**:
   - Every `Pattern::Variant` (both unit and single-payload forms) and `Pattern::VariantMulti` inside a `match` expression MUST match the scrutinee's resolved enum type (`Option`, `Result`, or a user `enum`), including qualifier name, variant membership, and payload arity, recursively through nested tuple, record, bind, and payload patterns.
   - Matching a variant pattern against a non-enum scrutinee (e.g., `Ok(x)`/`Err(e)` on `List[Text]` or `Int`), matching a variant belonging to a different enum (`Ok(x)` on `Option[Int]`, `OtherEnum.Var` on `MyEnum`), attaching a payload to a unit variant (`None(x)`), or passing a mismatched payload arity fails closed with **`E0205`** (`VERIFY_CACHE_VERSION = v55`, `FN_VERIFY_CACHE_VERSION = v44`).
-  - Enum `match` expressions enforce full-branch exhaustiveness (**`E0301`**); wildcard `_` arms are permitted whenever they cover the remaining variants. Existing opt-in `std.verify.strict_match` (`E0302`) remains unchanged and is not mandated on ordinary `match` expressions.
+  - Enum `match` expressions enforce full-branch exhaustiveness (**`E0301`**); wildcard `_` arms are permitted whenever they cover the remaining variants. Opt-in `@deny(wildcard_match)` (`E0302`) is available on functions and `impl` blocks and is not mandated on ordinary `match` expressions.
 - **Nominal `type` Built-In Sequence Index Rejection (`crates/taut-verify/src/checker/{distinct,exprs,fn_check_assign}.rs`, closing `DEF-102`)**:
   - Indexing built-in sequence types (`List[T]`, `[T; N]`, `Bytes`, `BytesSlice`, `Span[T]`, `MutSpan[T]`, `Text`, `ByteStr`) on reads (`xs[i]`), slices (`xs[a..b]`), or element writes (`xs[i] = v`) MUST reject bare nominal `type` declarations as index expressions fail-closed with **`E0205`**.
   - Callers MUST either extract the underlying integer explicitly via `.raw()` (`xs[id.raw()]`) or use a nominal-keyed container implementing `ops.Index` such as `std.collections.TypedList[K, V]`.
@@ -862,8 +862,9 @@
   - `comptime` / `comptime if` / `@derive_impl` / `@comptime.check` expose full `TypeInfo` fields plus compile-time canonical type equality (`T.type == Float32`, `x.type == Float32`, `T.type != U.type`). Procedural `size_of[T]()`, `align_of[T]()`, `offset_of[T, field]()` / `offset_of(T, "field")`, and `type_name[T]()` remain temporarily accepted with non-fatal deprecation warning **`W0455`** (suppressible via `@allow(legacy_type_info)` / `@allow(W0455)`).
 
 ### D-77 · Ecosystem Idiomatic Style Governance (`S001`–`S041`) & Legacy Syntax Retirement
-- **Fail-Closed Legacy Syntax Retirement (`E0452`–`E0454`) & Transitional `W0455`**:
+- **Fail-Closed Legacy Syntax & `@verify.*` Retirement (`E0452`–`E0454`, `E0456`–`E0458`) & Transitional `W0455`**:
   - `@distinct` (`E0452`), prefix `await expr` (`E0453`), and infix `x as T` / `x as? T` (`E0454`) are retired hard parse errors; dual transitional parser, formatter, verifier, and lowering code paths are deleted.
+  - Legacy `@verify.*` aliases are retired fail-closed in `taut-verify` (`VERIFY_CACHE_VERSION = v85`, `FN_VERIFY_CACHE_VERSION = v76`): `@verify.pin` (`E0456` -> use `@verify.lean("proofs/...#thm")`), `@verify.strict_match` (`E0457` -> use core `@deny(wildcard_match)`), and `@verify.induct` (`E0458` -> structural well-founded recursion induction is automatic). Canonical active `@verify.*` surface: `@verify.lean`, `@verify.model_check`, `@verify.checkfree`, `@verify.opaque`, `@verify.trigger`, `@verify.unique_result`, plus `D-72` capability gates (`@verify.gate`, `@verify.requires_gate`, `@verify.gate_only_raw`). `std/verify/verify.taut` retains `pin`, `strict_match`, `induct`, and deprecated `lemma` (`ghost pure fn` alias) declarations strictly for frozen `api/taut0.6.txt` ABI compatibility (`D-70`/`D-78`) and import-alias canonicalization.
   - Procedural `size_of`, `align_of`, `offset_of`, and `type_name` emit transitional warning **`W0455`** directing callers to `T.type.{size, align, name, offset_of(field)}` (suppressible via `@allow(legacy_type_info)`).
 - **Normative Style Catalog (`S001`–`S041`, Enforced by Pure-Taut `taut-kit/tools/lint_style`)**:
   - **`S001` (`literal-cast`)**: Prefer suffixed numeric literals (`8u64`, `0xFFu8`, `1.5f32`) over `<lit>.as(T)` [auto-fix].
@@ -874,7 +875,7 @@
   - **`S012` (`prefer-try-propagate`)**: Prefer `<e>?` over simple `match <e> { Ok(v) => v, Err(e) => return Err(e) }`.
   - **`S020` (`no-oop-procedural-mirror`, Error)**: Disallow procedural constructors/methods duplicating package `impl Type` blocks (`D-02` / `H13`).
   - **`S040` (`no-redundant-invariant-check`)**: Compiler-delegated via `taut check --warn-redundant-checks` (`W0451`).
-  - **`S041` (`no-legacy-strict-overflow-flag`, Error)**: Disallow retired `--strict-overflow`, retired `mutate x { ... }` (`D-65`), and deprecated `@verify.induct`.
+  - **`S041` (`no-legacy-strict-overflow-flag`, Error)**: Disallow retired `--strict-overflow`, retired `mutate x { ... }` (`D-65`), and retired `@verify.induct` (`E0458`).
 - **Standard Library File Modularity (`std/encoding/json/`)**:
   - Cohesive `std/` packages split across sibling Go-style directory files (`<= 1,000` LOC per file, e.g. `std/encoding/json/{value,stringify,parser,derive_helpers,derive,codec}.taut`) while preserving 100% exact `D-70` `api/taut*.txt` symbol and Liskov contract parity.
 
