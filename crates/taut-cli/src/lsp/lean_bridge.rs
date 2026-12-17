@@ -380,8 +380,7 @@ pub(super) fn format_lean_attr_hover(
                             p.span.file_id == f.span.file_id
                                 && p.span.start >= fn_start
                                 && p.span.start <= fn_end
-                                && (p.tier == ProofTier::Lean4Verified
-                                    || p.obligation.starts_with("Lean4 certified"))
+                                && p.tier == ProofTier::Lean4Verified
                         })
                     });
                     if live_cached || in_rep {
@@ -680,8 +679,7 @@ pub(super) fn format_verify_lean_hover_badge(
                     p.span.file_id == f.span.file_id
                         && p.span.start >= fn_start
                         && p.span.start <= fn_end
-                        && (p.tier == ProofTier::Lean4Verified
-                            || p.obligation.starts_with("Lean4 certified"))
+                        && p.tier == ProofTier::Lean4Verified
                 })
         });
 

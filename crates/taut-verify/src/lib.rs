@@ -37,9 +37,11 @@ pub(crate) mod verify_gate_linear;
 pub(crate) mod verify_gate_trait;
 
 pub use taut_prove::{
-    IntRangeDomain, ObligationClassCounts, ObligationKind, ResolvedTypeDomain, TypeDomainResolver,
-    dep_kernel, ghost, l0, lean4, mir_verify, modelcheck, proof_kernel, sep_logic, smt,
-    sync_solver, tactic, type_domain,
+    CounterexampleKind, IntRangeDomain, LeanFunctionReceiptStatus, LeanReceiptState,
+    LeanReceiptStateCounts, ObligationCategory, ObligationClassCounts, ObligationId,
+    ObligationKind, ResolvedTypeDomain, TheoremAxiomAudit, TypeDomainResolver, dep_kernel, ghost,
+    l0, lean4, mir_verify, modelcheck, proof_kernel, sep_logic, smt, sync_solver, tactic,
+    type_domain,
 };
 pub use taut_prove::lean4::{
     LEAN4_BRIDGE_CERT_FORMAT, LEAN4_BRIDGE_FORMAT, LEAN4_DEFAULT_TOOLCHAIN,
@@ -60,7 +62,7 @@ pub use taut_prove::lean4::{
     sync_workspace_taut_spec_lean, verify_external_theorem_with_kernel,
     verify_fn_against_lean4_receipt, verify_fn_with_lean4_bridge, verify_lean4_certificates_dir,
     verify_lean4_certificates_dir_with_opts, write_file_if_changed, write_lean4_export_dir,
-    write_lean4_receipt_atomic,
+    write_lean4_receipt_atomic, audit_lean4_file_axioms_live, parse_lean4_print_axioms_per_theorem,
 };
 pub use taut_prove::modelcheck::{
     DistributedRoleSpec, DporConfig, DporReport, DporStep, MixedVersionReport, NetworkFaultModel,
@@ -71,7 +73,8 @@ pub use checker::{
     CastVerdict, CheckConfig, CheckReport, Diagnostic, ProofRecord, ProofTier, ScopedBindingDef,
     ScopedVarTypes, SemanticIndex, VerificationSummary, check_cached_verify_lean_cert,
     check_program, check_program_cli_with_meta, check_program_for_cli, check_program_with_config,
-    check_type_subsumption, emit_repro_test_from_diagnostics,
+    check_type_subsumption, classify_fn_lean_receipt_state, collect_program_lean_receipt_statuses,
+    emit_repro_test_from_diagnostics,
 };
 pub use checker_builtins::{
     BUILTIN_SIGS, BuiltinSig, BuiltinTier, builtin_tier, core_builtin_names,

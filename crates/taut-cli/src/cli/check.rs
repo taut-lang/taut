@@ -782,12 +782,12 @@ fn cmd_check_with_artifact_tracker(
     let lean4_count = report
         .proofs
         .iter()
-        .filter(|p| p.tier == ProofTier::Lean4Verified || p.obligation.starts_with("Lean4 certified"))
+        .filter(|p| p.tier == ProofTier::Lean4Verified)
         .count();
     let l1_count = report
         .proofs
         .iter()
-        .filter(|p| p.tier == ProofTier::L1Smt && !p.obligation.starts_with("Lean4 certified"))
+        .filter(|p| p.tier == ProofTier::L1Smt)
         .count();
 
     let meta_suffix = if report.meta_stats.enabled {

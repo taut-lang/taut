@@ -98,7 +98,7 @@ impl CheckerCtx {
                 notes: vec![
                     "restricting global/TLS storage to non-RC scalars & raw pointers guarantees zero Perceus leaks and zero static destructors".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         if !is_constant_static_init(&c.value) {
@@ -110,7 +110,7 @@ impl CheckerCtx {
                 ),
                 span: c.value.span,
                 notes: vec!["use an integer/float/bool literal, `0.as(MutPtr[T])`, or `null_ptr()`".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -143,7 +143,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec!["wrap mutable static / TLS access in `unsafe { ... }`".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         if cur_fn.is_pure {
@@ -155,7 +155,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -171,11 +171,13 @@ impl CheckerCtx {
         span: Span,
     ) {
         if matches!(env.check_predicate(pred, None), L0Result::Proved) {
-            self.acc.proofs.push(ProofRecord {
-                obligation: format!("valid C11/LLVM memory ordering for {}", label),
-                tier: ProofTier::L0Fast,
+            self.push_proof(
+                ObligationKind::Safety,
+                ObligationCategory::OtherSafety,
+                ProofTier::L0Fast,
                 span,
-            });
+                format!("valid C11/LLVM memory ordering for {}", label),
+            );
             return;
         }
         let mut q = self.new_smt_query();
@@ -186,21 +188,25 @@ impl CheckerCtx {
         if q.set_goal_expr(pred, &BTreeMap::new()).is_ok() {
             match q.solve() {
                 SmtOutcome::Proved => {
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!("valid C11/LLVM memory ordering for {}", label),
-                        tier: ProofTier::L1Smt,
+                    self.push_proof(
+                        ObligationKind::Safety,
+                        ObligationCategory::OtherSafety,
+                        ProofTier::L1Smt,
                         span,
-                    });
+                        format!("valid C11/LLVM memory ordering for {}", label),
+                    );
                     return;
                 }
                 SmtOutcome::Counterexample(ce) => {
-                    self.acc.diagnostics.push(Diagnostic {
+                    let mut diag = Diagnostic {
                         code: "E0415".into(),
                         message: format!("invalid C11/LLVM memory ordering for {}", label),
                         span,
                         notes: vec![hint.to_string()],
-                        counterexample: ce,
-                    });
+                        counterexample: ce, counterexample_kind: None,
+                    };
+                    self.annotate_counterexample_diag(&mut diag, &[pred]);
+                    self.acc.diagnostics.push(diag);
                     return;
                 }
                 _ => {}
@@ -214,7 +220,7 @@ impl CheckerCtx {
             ),
             span,
             notes: vec![hint.to_string()],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 
@@ -258,7 +264,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             if let Some(arg0) = args.first() {
@@ -277,7 +283,7 @@ impl CheckerCtx {
                         notes: vec![
                             "pass a string literal directly (e.g. `raw_asm(\"nop\")`) or a `const` `Text` template".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -293,7 +299,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             return;
@@ -305,7 +311,7 @@ impl CheckerCtx {
                     message: format!("purity violation: `pure fn {}` cannot call `static_addr`", cur_fn.name),
                     span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             match &args[0].value.kind {
@@ -320,7 +326,7 @@ impl CheckerCtx {
                                 ),
                                 span: args[0].value.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     } else {
@@ -332,7 +338,7 @@ impl CheckerCtx {
                             ),
                             span: args[0].value.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -342,7 +348,7 @@ impl CheckerCtx {
                         message: "`static_addr` expects a `@static_global` or `@thread_local` identifier".into(),
                         span: args[0].value.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -376,7 +382,7 @@ impl CheckerCtx {
                     ),
                     span: args[0].value.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -540,7 +546,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         for (idx, a) in args.iter().enumerate() {
@@ -550,7 +556,7 @@ impl CheckerCtx {
                     message: format!("unknown named argument `{}` for builtin `{}`", k, fname),
                     span: a.value.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             let actual = self.infer_expr_type(&a.value, var_types);
@@ -596,7 +602,7 @@ impl CheckerCtx {
                     ),
                     span: a.value.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -647,7 +653,7 @@ impl CheckerCtx {
                             ),
                             span: attr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         continue;
                     }
@@ -662,7 +668,7 @@ impl CheckerCtx {
                             message: "`@mem.align(N)` requires exactly 1 positive power-of-two integer argument (e.g. 1, 2, 4, 8, 16, 32, 64)".into(),
                             span: attr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -676,7 +682,7 @@ impl CheckerCtx {
                             ),
                             span: attr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -690,7 +696,7 @@ impl CheckerCtx {
                             ),
                             span: attr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -704,7 +710,7 @@ impl CheckerCtx {
                             ),
                             span: attr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         continue;
                     }
@@ -719,7 +725,7 @@ impl CheckerCtx {
                             message: "`@codegen.link_section(...)` requires a single non-empty printable ASCII section name string literal (e.g. \".text.boot\")".into(),
                             span: attr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -730,7 +736,7 @@ impl CheckerCtx {
                             message: "`@codegen.naked` takes no arguments and is only valid on synchronous `fn` declarations".into(),
                             span: attr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -744,7 +750,7 @@ impl CheckerCtx {
                             ),
                             span: attr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -760,7 +766,7 @@ impl CheckerCtx {
                             notes: vec![
                                 "attach `@layout.niche(val)` to a `type Name = IntTy where ...` or `@ffi.repr(IntTy) enum Name` declaration".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }

@@ -2096,6 +2096,8 @@ pub fn verify_dep_kernel_bundle_dir(dir: &Path) -> Result<ProofAuditReport, Stri
             verified: 0,
             failed: vec!["dep_kernel_proofs.json SHA-256 digest tampered".into()],
             ok: false,
+            lean_state: crate::diag::LeanReceiptState::NotGenerated,
+            theorem_axioms: BTreeMap::new(),
         });
     }
 
@@ -2126,6 +2128,8 @@ pub fn verify_dep_kernel_bundle_dir(dir: &Path) -> Result<ProofAuditReport, Stri
         verified,
         failed: failed.clone(),
         ok: failed.is_empty(),
+        lean_state: crate::diag::LeanReceiptState::NotGenerated,
+        theorem_axioms: BTreeMap::new(),
     })
 }
 

@@ -142,6 +142,9 @@ pub struct FunctionFormalCoverage {
     #[serde(default)]
     pub has_domain_theorem_pin: bool,
     pub has_lean4_proof: bool,
+    /// Honest per-function Lean 4 receipt state (`NotGenerated | Unsupported | Pending | Verified | ExternalAssumptions`).
+    #[serde(default)]
+    pub lean4_receipt_state: taut_prove::LeanReceiptState,
     pub has_unsafe: bool,
     pub has_extern_call: bool,
     pub has_opaque: bool,
@@ -174,6 +177,8 @@ pub struct FormalCoverageReport {
     pub target: String,
     pub safety_by_category: BTreeMap<String, SafetyCategoryCounts>,
     pub functional_spec_summary: FunctionalSpecSummary,
+    #[serde(default)]
+    pub lean4_receipt_states: taut_prove::LeanReceiptStateCounts,
     pub trust_boundary_summary: TrustBoundarySummary,
     pub trust_boundaries: Vec<TrustBoundarySite>,
     pub modules: Vec<ModuleFormalCoverage>,
@@ -593,6 +598,7 @@ pub fn build_formal_coverage_report(
 
     let mut global_safety = empty_category_map();
     let mut func_summary = FunctionalSpecSummary::default();
+    let mut lean4_receipt_states = taut_prove::LeanReceiptStateCounts::default();
     let domain_resolver = taut_prove::TypeDomainResolver::from_program(program);
     let mut functions_out: Vec<FunctionFormalCoverage> = Vec::new();
     let mut mod_acc: BTreeMap<
@@ -742,11 +748,11 @@ pub fn build_formal_coverage_report(
                 && p.span.start >= f.span.start
                 && p.span.end <= f.span.end
             {
-                let cat = classify_proof_category(&p.obligation);
+                let cat = p.category.formal_coverage_bucket();
                 let bucket = fn_safety
                     .entry(cat.to_string())
                     .or_insert_with(SafetyCategoryCounts::default);
-                if p.tier == ProofTier::Lean4Verified || p.obligation.starts_with("Lean4 certified") {
+                if p.tier == ProofTier::Lean4Verified {
                     bucket.proved_lean4 += 1;
                     fn_has_lean4 = true;
                     push_line_badge(&mut fn_line_badges, p.span.line, "Lean");
@@ -918,6 +924,10 @@ pub fn build_formal_coverage_report(
             line_badges_vec.insert(ln, set.into_iter().collect());
         }
 
+        let lean_fn_status =
+            crate::checker::classify_fn_lean_receipt_state(program, f, Some(report));
+        lean4_receipt_states.increment(lean_fn_status.state);
+
         functions_out.push(FunctionFormalCoverage {
             symbol: sym,
             module,
@@ -931,6 +941,7 @@ pub fn build_formal_coverage_report(
             has_precondition_only,
             has_domain_theorem_pin,
             has_lean4_proof: fn_has_lean4,
+            lean4_receipt_state: lean_fn_status.state,
             has_unsafe,
             has_extern_call,
             has_opaque,
@@ -987,6 +998,7 @@ pub fn build_formal_coverage_report(
         target: opts.target.clone(),
         safety_by_category: global_safety,
         functional_spec_summary: func_summary,
+        lean4_receipt_states,
         trust_boundary_summary: tb_summary,
         trust_boundaries: trust_sites.into_iter().collect(),
         modules,

@@ -348,7 +348,7 @@ impl CheckerCtx {
                             "value interval [{}, {}] is outside {}..={}",
                             abs.interval.min, abs.interval.max, lo, hi
                         )],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else if abs.interval.min >= lo && abs.interval.max <= hi {
                     let ob = format!("{} fits in `{}` ({}..={})", context, name, lo, hi);
@@ -368,11 +368,13 @@ impl CheckerCtx {
                             self.record_farkas_audit(ob.clone(), rule);
                         }
                     }
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: ob,
-                        tier: ProofTier::L0Fast,
+                    self.push_proof(
+                        ObligationKind::Safety,
+                        ObligationCategory::Precondition,
+                        ProofTier::L0Fast,
                         span,
-                    });
+                        ob,
+                    );
                 }
             }
             return;
@@ -386,11 +388,13 @@ impl CheckerCtx {
         // nominal isolation. Trust already-typed expressions (`loops[i].header`, `fn(x).idx`,
         // `match` arms returning `T`) without re-proving `where` in SMT.
         if let Some(dname) = self.is_pure_distinct_refinement(ty) {
-            self.acc.proofs.push(ProofRecord {
-                obligation: format!("{} satisfies nominal `type` refinement `{}`", context, dname),
-                tier: ProofTier::L0Fast,
+            self.push_proof(
+                ObligationKind::Safety,
+                ObligationCategory::Precondition,
+                ProofTier::L0Fast,
                 span,
-            });
+                format!("{} satisfies nominal `type` refinement `{}`", context, dname),
+            );
             return;
         }
         let Some(pred_owned) = self.resolve_alias_predicate(ty) else {
@@ -592,11 +596,13 @@ impl CheckerCtx {
                                 self.record_farkas_audit(ob.clone(), rule);
                             }
                         }
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: ob,
-                            tier: ProofTier::L0Fast,
+                        self.push_proof(
+                            ObligationKind::Safety,
+                            ObligationCategory::Precondition,
+                            ProofTier::L0Fast,
                             span,
-                        });
+                            ob,
+                        );
                         return;
                     }
                     Some(false) => {
@@ -608,7 +614,7 @@ impl CheckerCtx {
                             ),
                             span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         return;
                     }
@@ -668,11 +674,13 @@ impl CheckerCtx {
                             }
                         }
                     }
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: ob,
-                        tier: ProofTier::L0Fast,
+                    self.push_proof(
+                        ObligationKind::Safety,
+                        ObligationCategory::Precondition,
+                        ProofTier::L0Fast,
                         span,
-                    });
+                        ob,
+                    );
                     return;
                 }
             }
@@ -698,11 +706,13 @@ impl CheckerCtx {
                         if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                             self.record_farkas_audit(ob.clone(), rule);
                         }
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: ob,
-                            tier: ProofTier::L0Fast,
+                        self.push_proof(
+                            ObligationKind::Safety,
+                            ObligationCategory::Precondition,
+                            ProofTier::L0Fast,
                             span,
-                        });
+                            ob,
+                        );
                         return;
                     }
                 }
@@ -761,32 +771,38 @@ impl CheckerCtx {
                     Err("skip".into())
                 };
                 if matches!(stage1_outcome, Ok(SmtOutcome::Proved)) {
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!("{} satisfies float refinement `{}`", context, name),
-                        tier: ProofTier::L1Smt,
+                    self.push_proof(
+                        ObligationKind::Safety,
+                        ObligationCategory::Precondition,
+                        ProofTier::L1Smt,
                         span,
-                    });
+                        format!("{} satisfies float refinement `{}`", context, name),
+                    );
                     return;
                 }
 
                 // Stage 2: full premises (required before emitting Counterexample or Unknown!)
                 match run_float_smt(smt_premises) {
                     Ok(SmtOutcome::Proved) => {
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: format!("{} satisfies float refinement `{}`", context, name),
-                            tier: ProofTier::L1Smt,
+                        self.push_proof(
+                            ObligationKind::Safety,
+                            ObligationCategory::Precondition,
+                            ProofTier::L1Smt,
                             span,
-                        });
+                            format!("{} satisfies float refinement `{}`", context, name),
+                        );
                         return;
                     }
                     Ok(SmtOutcome::Counterexample(ce)) => {
-                        self.acc.diagnostics.push(Diagnostic {
+                        let mut diag = Diagnostic {
                             code: "E0410".into(),
                             message: format!("{} may violate float refinement `{}`", context, name),
                             span,
                             notes: vec!["counterexample found by L1 SMT (Z3 IEEE-754)".into()],
-                            counterexample: ce,
-                        });
+                            counterexample: ce, counterexample_kind: None,
+                        };
+                        self.annotate_counterexample_diag(&mut diag, &[expr, effective_pred]);
+                        self.acc.diagnostics.push(diag);
                         return;
                     }
                     Ok(SmtOutcome::Unknown(msg)) => {
@@ -800,14 +816,16 @@ impl CheckerCtx {
                                 smt_premises,
                                 &self.smt.smt_pure_fns,
                             ) {
-                                self.acc.proofs.push(ProofRecord {
-                                    obligation: format!(
+                                self.push_proof(
+                                    ObligationKind::Safety,
+                                    ObligationCategory::Precondition,
+                                    ProofTier::L1Smt,
+                                    span,
+                                    format!(
                                         "{} satisfies float refinement `{}`",
                                         context, name
                                     ),
-                                    tier: ProofTier::L1Smt,
-                                    span,
-                                });
+                                );
                                 return;
                             }
                         }
@@ -827,7 +845,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![fail_note],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -936,11 +954,13 @@ impl CheckerCtx {
                         smt_premises,
                         &ob,
                     );
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: ob,
-                        tier: ProofTier::L0Fast,
+                    self.push_proof(
+                        ObligationKind::Safety,
+                        ObligationCategory::Precondition,
+                        ProofTier::L0Fast,
                         span,
-                    });
+                        ob,
+                    );
                     return;
                 }
                 L0Result::Disproved(reason) => {
@@ -949,7 +969,7 @@ impl CheckerCtx {
                         message: format!("{} violates refinement type `{}`", context, name),
                         span,
                         notes: vec![reason],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     return;
                 }
@@ -973,39 +993,47 @@ impl CheckerCtx {
                             message: format!("unproved refinement `{}` for {} (Fail-Closed)", name, context),
                             span,
                             notes: vec![e],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         return;
                     }
                     if let Some(ce) = q.try_probe_counterexample() {
-                        self.acc.diagnostics.push(Diagnostic {
+                        let mut diag = Diagnostic {
                             code: "E0410".into(),
                             message: format!("{} may violate refinement type `{}`", context, name),
                             span,
                             notes: vec!["concrete counterexample found by L0 verifier".into()],
-                            counterexample: ce,
-                        });
+                            counterexample: ce, counterexample_kind: None,
+                        };
+                        self.annotate_counterexample_diag(&mut diag, &[expr, &l1_goal]);
+                        self.acc.diagnostics.push(diag);
                         return;
                     }
                     match q.solve() {
-                        SmtOutcome::Proved => self.acc.proofs.push(ProofRecord {
-                            obligation: format!("{} satisfies `{}`", context, name),
-                            tier: ProofTier::L1Smt,
+                        SmtOutcome::Proved => self.push_proof(
+                            ObligationKind::Safety,
+                            ObligationCategory::Precondition,
+                            ProofTier::L1Smt,
                             span,
-                        }),
-                        SmtOutcome::Counterexample(ce) => self.acc.diagnostics.push(Diagnostic {
-                            code: "E0410".into(),
-                            message: format!("{} may violate refinement type `{}`", context, name),
-                            span,
-                            notes: vec!["counterexample found by L1 SMT (Z3)".into()],
-                            counterexample: ce,
-                        }),
+                            format!("{} satisfies `{}`", context, name),
+                        ),
+                        SmtOutcome::Counterexample(ce) => {
+                            let mut diag = Diagnostic {
+                                code: "E0410".into(),
+                                message: format!("{} may violate refinement type `{}`", context, name),
+                                span,
+                                notes: vec!["counterexample found by L1 SMT (Z3)".into()],
+                                counterexample: ce, counterexample_kind: None,
+                            };
+                            self.annotate_counterexample_diag(&mut diag, &[expr, &l1_goal]);
+                            self.acc.diagnostics.push(diag);
+                        }
                         SmtOutcome::Unknown(msg) => self.acc.diagnostics.push(Diagnostic {
                             code: "E0411".into(),
                             message: format!("unproved refinement `{}` for {} (Fail-Closed)", name, context),
                             span,
                             notes: vec![msg],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         }),
                     }
                     return;
@@ -1054,11 +1082,13 @@ impl CheckerCtx {
                     smt_premises,
                     &ob,
                 );
-                self.acc.proofs.push(ProofRecord {
-                    obligation: ob,
-                    tier: ProofTier::L0Fast,
+                self.push_proof(
+                    ObligationKind::Safety,
+                    ObligationCategory::Precondition,
+                    ProofTier::L0Fast,
                     span,
-                });
+                    ob,
+                );
             }
             L0Result::Disproved(reason) => {
                 self.acc.diagnostics.push(Diagnostic {
@@ -1066,7 +1096,7 @@ impl CheckerCtx {
                     message: format!("{} violates refinement type `{}`", context, name),
                     span,
                     notes: vec![reason],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             L0Result::Unknown => {
@@ -1085,7 +1115,7 @@ impl CheckerCtx {
                         message: format!("unproved refinement `{}` for {} (Fail-Closed)", name, context),
                         span,
                         notes: vec!["expression outside supported SMT fragment".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     return;
                 }
@@ -1097,39 +1127,47 @@ impl CheckerCtx {
                         message: format!("unproved refinement `{}` for {} (Fail-Closed)", name, context),
                         span,
                         notes: vec![e],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     return;
                 }
                 if let Some(ce) = q.try_probe_counterexample() {
-                    self.acc.diagnostics.push(Diagnostic {
+                    let mut diag = Diagnostic {
                         code: "E0410".into(),
                         message: format!("{} may violate refinement type `{}`", context, name),
                         span,
                         notes: vec!["concrete counterexample found by L0 verifier".into()],
-                        counterexample: ce,
-                    });
+                        counterexample: ce, counterexample_kind: None,
+                    };
+                    self.annotate_counterexample_diag(&mut diag, &[expr, pred]);
+                    self.acc.diagnostics.push(diag);
                     return;
                 }
                 match q.solve() {
-                    SmtOutcome::Proved => self.acc.proofs.push(ProofRecord {
-                        obligation: format!("{} satisfies `{}`", context, name),
-                        tier: ProofTier::L1Smt,
+                    SmtOutcome::Proved => self.push_proof(
+                        ObligationKind::Safety,
+                        ObligationCategory::Precondition,
+                        ProofTier::L1Smt,
                         span,
-                    }),
-                    SmtOutcome::Counterexample(ce) => self.acc.diagnostics.push(Diagnostic {
-                        code: "E0410".into(),
-                        message: format!("{} may violate refinement type `{}`", context, name),
-                        span,
-                        notes: vec!["counterexample found by L1 SMT (Z3)".into()],
-                        counterexample: ce,
-                    }),
+                        format!("{} satisfies `{}`", context, name),
+                    ),
+                    SmtOutcome::Counterexample(ce) => {
+                        let mut diag = Diagnostic {
+                            code: "E0410".into(),
+                            message: format!("{} may violate refinement type `{}`", context, name),
+                            span,
+                            notes: vec!["counterexample found by L1 SMT (Z3)".into()],
+                            counterexample: ce, counterexample_kind: None,
+                        };
+                        self.annotate_counterexample_diag(&mut diag, &[expr, pred]);
+                        self.acc.diagnostics.push(diag);
+                    }
                     SmtOutcome::Unknown(msg) => self.acc.diagnostics.push(Diagnostic {
                         code: "E0411".into(),
                         message: format!("unproved refinement `{}` for {} (Fail-Closed)", name, context),
                         span,
                         notes: vec![msg],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     }),
                 }
             }
@@ -1220,7 +1258,7 @@ impl CheckerCtx {
                             ),
                             span: fval.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         if fdecl.bit_width.is_some() {
                             bf_width_failed.insert(fname.clone());
@@ -1251,7 +1289,7 @@ impl CheckerCtx {
                         message: format!("unknown field `{}` in `{}` literal", fname, rec.name),
                         span: fval.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -1293,7 +1331,7 @@ impl CheckerCtx {
                             ),
                             span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -1329,7 +1367,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             for (fname, fval) in fields {
@@ -1347,7 +1385,7 @@ impl CheckerCtx {
                             ),
                             span: fval.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 } else {
@@ -1356,7 +1394,7 @@ impl CheckerCtx {
                         message: format!("unknown field `{}` in union `{}` literal", fname, u.name),
                         span: fval.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }

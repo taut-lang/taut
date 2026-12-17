@@ -680,14 +680,18 @@ pub fn verify_gpu_kernel_safety(f: &FnDecl) -> (Vec<Diagnostic>, Vec<ProofRecord
 
     let mut proofs = Vec::new();
     if st.barrier_diags.is_empty() && st.barrier_unproved_reasons.is_empty() {
-        proofs.push(ProofRecord {
-            obligation: format!(
+        proofs.push(ProofRecord::new(
+            format!(
                 "@gpu.kernel barrier-uniformity check for `{}` (E0842: workgroup-uniform barriers)",
                 f.name
             ),
-            tier: ProofTier::L0Fast,
-            span: f.span,
-        });
+            ProofTier::L0Fast,
+            f.span,
+            crate::ObligationKind::Safety,
+            crate::ObligationCategory::OtherSafety,
+            f.name.clone(),
+            0,
+        ));
     }
     if st.has_shared_memory
         && !st.shared_passed_to_helper
@@ -695,14 +699,18 @@ pub fn verify_gpu_kernel_safety(f: &FnDecl) -> (Vec<Diagnostic>, Vec<ProofRecord
         && st.barrier_diags.is_empty()
         && st.barrier_unproved_reasons.is_empty()
     {
-        proofs.push(ProofRecord {
-            obligation: format!(
+        proofs.push(ProofRecord::new(
+            format!(
                 "@gpu.kernel intra-workgroup shared-memory race-freedom proved for `{}` (E0845: injective/guarded writes & barrier-separated epochs)",
                 f.name
             ),
-            tier: ProofTier::L0Fast,
-            span: f.span,
-        });
+            ProofTier::L0Fast,
+            f.span,
+            crate::ObligationKind::Safety,
+            crate::ObligationCategory::OtherSafety,
+            f.name.clone(),
+            1,
+        ));
     }
 
     let mut diags = st.barrier_diags;

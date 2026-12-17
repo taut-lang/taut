@@ -644,7 +644,7 @@ impl FipVisitor<'_> {
             message: format!("`@mem.fip` contract violated in `{}`: {}", self.fn_name, msg),
             span,
             notes: vec![note],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 }
@@ -933,7 +933,7 @@ pub fn verify_arena_function(
                 notes: vec![
                     "Tier-2 `@mem.arena` bulk-frees all allocations on function exit; return a scalar/primitive summary or remove `@mem.arena`".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -947,7 +947,7 @@ pub fn verify_arena_function(
                 ),
                 span: p.span,
                 notes: vec!["only read-only or scalar `inout` parameters are allowed in `@mem.arena` functions".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -991,7 +991,7 @@ fn check_arena_escape_block(blk: &Block, fn_name: &str, diags: &mut Vec<Diagnost
                             ),
                             span: expr.span,
                             notes: vec!["do not spawn threads or send values on channels inside an `@mem.arena` scope".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     for a in args {
@@ -1052,7 +1052,7 @@ pub fn verify_checkfree_function(
                 notes: vec![
                     "bound or mask the source expression (e.g. `(v & 0xFF).as(UInt8)`), use `.as?(T)` for fallible conversion, or `.wrapping_as(T)` for explicit bit truncation".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -1076,7 +1076,7 @@ impl CheckfreeVisitor<'_> {
             message: format!("`@verify.checkfree` contract violated in `{}`: {}", self.fn_name, msg),
             span,
             notes: vec![note.into()],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 }

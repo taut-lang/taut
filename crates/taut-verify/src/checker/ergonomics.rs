@@ -78,7 +78,7 @@ impl CheckerCtx {
                     notes: vec![
                         "use `.` / `[` directly on non-Option values, or wrap the receiver in `Option[T]`".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 false
             }
@@ -462,7 +462,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![hint],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                             if expr.id.is_valid() {
                                 self.fn_state.cur_reported_dot_variants.insert(expr.id);
@@ -498,7 +498,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![format!("write `EnumName{}` explicitly", s)],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         if expr.id.is_valid() {
                             self.fn_state.cur_reported_dot_variants.insert(expr.id);
@@ -561,7 +561,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                             if expr.id.is_valid() {
                                 self.fn_state.cur_reported_dot_variants.insert(expr.id);
@@ -580,7 +580,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         let site_opt = if expr.id.is_valid() {
@@ -617,7 +617,7 @@ impl CheckerCtx {
                                     ),
                                     span: a.value.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             self.check_expr_satisfies_type(
@@ -660,7 +660,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![format!("write `EnumName{}(...)` explicitly", s)],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         if expr.id.is_valid() {
                             self.fn_state.cur_reported_dot_variants.insert(expr.id);
@@ -723,7 +723,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![format!("use `.{}(...)` instead", vname)],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         if expr.id.is_valid() {
                             self.fn_state.cur_reported_dot_variants.insert(expr.id);
@@ -738,7 +738,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![format!("write `EnumName{} {{ ... }}` explicitly", name)],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         if expr.id.is_valid() {
                             self.fn_state.cur_reported_dot_variants.insert(expr.id);
@@ -912,7 +912,7 @@ impl CheckerCtx {
                     "provide an explicit type annotation or qualify it as `EnumName{}`",
                     name
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             self.fn_state.cur_reported_dot_variants.insert(id);
         }
@@ -1027,7 +1027,7 @@ impl CheckerCtx {
                     vd.name,
                     strip_pkg_prefix(&ed.name)
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -1062,7 +1062,7 @@ impl CheckerCtx {
                 } else {
                     format!("construct tuple variant as `{}(...)`", vlabel)
                 }],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -1100,7 +1100,7 @@ impl CheckerCtx {
                                 ),
                                 span,
                                 notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta.display_name())],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -1116,7 +1116,7 @@ impl CheckerCtx {
                     message: format!("duplicate field `{}` in enum variant `{}`", fname, vlabel),
                     span: fval.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             provided_map.insert(fname.as_str(), fval);
@@ -1151,7 +1151,7 @@ impl CheckerCtx {
                         ),
                         span: fval.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             } else {
@@ -1160,7 +1160,7 @@ impl CheckerCtx {
                     message: format!("enum variant `{}` has no field `{}`", vlabel, fname),
                     span: fval.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -1184,7 +1184,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 continue;
             };
@@ -1666,11 +1666,13 @@ impl CheckerCtx {
                         &local_premises,
                         &ob_label,
                     );
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: ob_label,
-                        tier: ProofTier::L0Fast,
-                        span: ob_span,
-                    });
+                    self.push_proof(
+                        ObligationKind::FunctionalContract,
+                        ObligationCategory::Invariant,
+                        ProofTier::L0Fast,
+                        ob_span,
+                        ob_label,
+                    );
                 }
                 L0Result::Disproved(reason) => {
                     self.acc.diagnostics.push(Diagnostic {
@@ -1678,7 +1680,7 @@ impl CheckerCtx {
                         message: format!("variant invariant not satisfied for `{}`", vlabel),
                         span: ob_span,
                         notes: vec![reason],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 L0Result::Unknown => {
@@ -1708,39 +1710,37 @@ impl CheckerCtx {
                     match q.set_goal_expr(&goal_expr, &BTreeMap::new()) {
                         Ok(()) => {
                             if let Some(ce) = q.try_probe_counterexample() {
-                                self.acc.diagnostics.push(Diagnostic {
+                                let mut diag = Diagnostic {
                                     code: "E0412".into(),
-                                    message: format!(
-                                        "variant invariant not satisfied for `{}`",
-                                        vlabel
-                                    ),
+                                    message: format!("variant invariant not satisfied for `{}`", vlabel),
                                     span: ob_span,
-                                    notes: vec![
-                                        "concrete counterexample found by L0 verifier".into(),
-                                    ],
-                                    counterexample: ce,
-                                });
+                                    notes: vec!["concrete counterexample found by L0 verifier".into()],
+                                    counterexample: ce, counterexample_kind: None,
+                                };
+                                self.annotate_counterexample_diag(&mut diag, &[&goal_expr]);
+                                self.acc.diagnostics.push(diag);
                                 continue;
                             }
                             match q.solve() {
                                 SmtOutcome::Proved => {
-                                    self.acc.proofs.push(ProofRecord {
-                                        obligation: ob_label,
-                                        tier: ProofTier::L1Smt,
-                                        span: ob_span,
-                                    });
+                                    self.push_proof(
+                                        ObligationKind::FunctionalContract,
+                                        ObligationCategory::Invariant,
+                                        ProofTier::L1Smt,
+                                        ob_span,
+                                        ob_label,
+                                    );
                                 }
                                 SmtOutcome::Counterexample(ce) => {
-                                    self.acc.diagnostics.push(Diagnostic {
+                                    let mut diag = Diagnostic {
                                         code: "E0412".into(),
-                                        message: format!(
-                                            "variant invariant not satisfied for `{}`",
-                                            vlabel
-                                        ),
+                                        message: format!("variant invariant not satisfied for `{}`", vlabel),
                                         span: ob_span,
                                         notes: vec!["counterexample found by L1 SMT (Z3)".into()],
-                                        counterexample: ce,
-                                    });
+                                        counterexample: ce, counterexample_kind: None,
+                                    };
+                                    self.annotate_counterexample_diag(&mut diag, &[&goal_expr]);
+                                    self.acc.diagnostics.push(diag);
                                 }
                                 SmtOutcome::Unknown(msg) => {
                                     self.acc.diagnostics.push(Diagnostic {
@@ -1751,7 +1751,7 @@ impl CheckerCtx {
                                         ),
                                         span: ob_span,
                                         notes: vec![msg],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }
@@ -1765,7 +1765,7 @@ impl CheckerCtx {
                                 ),
                                 span: ob_span,
                                 notes: vec![err_msg],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -1804,7 +1804,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return true;
         }
@@ -1818,7 +1818,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return true;
         };
@@ -1832,7 +1832,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return true;
         }
@@ -1860,7 +1860,7 @@ impl CheckerCtx {
                     ),
                     span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -1889,7 +1889,7 @@ impl CheckerCtx {
                             .collect::<Vec<_>>()
                             .join(", ")
                     )],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }

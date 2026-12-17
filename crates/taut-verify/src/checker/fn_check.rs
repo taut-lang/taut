@@ -37,6 +37,9 @@ impl CheckerCtx {
         let prev_shadowed_consts = std::mem::take(&mut self.fn_state.cur_shadowed_consts);
         let prev_used_idents = std::mem::take(&mut self.fn_state.cur_used_idents);
         let prev_call_ret_syms = std::mem::take(&mut self.fn_state.cur_call_ret_syms);
+        let prev_obligation_ordinals = std::mem::take(&mut self.fn_state.cur_obligation_ordinals);
+        let prev_abstract_call_spans = std::mem::take(&mut self.fn_state.cur_abstract_call_spans);
+        let prev_abstract_vars = std::mem::take(&mut self.fn_state.cur_abstract_vars);
         let prev_resolved_calls = std::mem::take(&mut self.fn_state.cur_resolved_calls);
         let prev_outer_mutable_vars = std::mem::take(&mut self.fn_state.cur_outer_mutable_vars);
         let prev_closure_mutated_vars = std::mem::take(&mut self.fn_state.cur_closure_mutated_vars);
@@ -81,7 +84,7 @@ impl CheckerCtx {
                     notes: vec![
                         "example: `@verify.pin(\"proofs/lean4/Foo.lean#theorem_name\")`".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -125,7 +128,7 @@ impl CheckerCtx {
                     ),
                     span: mt_attr.span,
                     notes: vec!["async state machines cannot perform guaranteed `musttail` frame replacement".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             if block_contains_defer(&f.body) {
@@ -137,7 +140,7 @@ impl CheckerCtx {
                     ),
                     span: mt_attr.span,
                     notes: vec!["`defer` cleanup blocks must run after the tail expression, preventing `musttail`".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -473,7 +476,7 @@ impl CheckerCtx {
                         ),
                         span: def.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else {
                     let mut def_env = env.clone();
@@ -516,7 +519,7 @@ impl CheckerCtx {
                             ),
                             span: def.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     self.check_expr_satisfies_type(
@@ -763,7 +766,7 @@ impl CheckerCtx {
                         reason,
                         "fix contradictory `requires` / parameter `where` clauses so at least one valid input state exists".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else {
                 self.acc.warnings.push(Diagnostic {
@@ -774,7 +777,7 @@ impl CheckerCtx {
                     ),
                     span: vac_span,
                     notes: vec![reason],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -890,11 +893,13 @@ impl CheckerCtx {
                 let fip_diags = verify_fip_function(f, &self.defs.fip_fns, &self.defs.no_heap_fns, &non_alloc_builtins);
                 if fip_diags.is_empty() {
                     self.acc.fip_verified_fns.insert(f.name.clone());
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!("@mem.fip zero-net-alloc proof for `{}`", f.name),
-                        tier: ProofTier::L0Fast,
-                        span: f.span,
-                    });
+                    self.push_proof(
+                        ObligationKind::Safety,
+                        ObligationCategory::Linear,
+                        ProofTier::L0Fast,
+                        f.span,
+                        format!("@mem.fip zero-net-alloc proof for `{}`", f.name),
+                    );
                 } else {
                     self.acc.diagnostics.extend(fip_diags);
                 }
@@ -919,11 +924,13 @@ impl CheckerCtx {
                 let arena_diags = verify_arena_function(f, &is_rc_ty);
                 if arena_diags.is_empty() {
                     self.acc.arena_verified_fns.insert(f.name.clone());
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!("@mem.arena Tier-2 slab scope safety proof for `{}`", f.name),
-                        tier: ProofTier::L0Fast,
-                        span: f.span,
-                    });
+                    self.push_proof(
+                        ObligationKind::Safety,
+                        ObligationCategory::Linear,
+                        ProofTier::L0Fast,
+                        f.span,
+                        format!("@mem.arena Tier-2 slab scope safety proof for `{}`", f.name),
+                    );
                 } else {
                     self.acc.diagnostics.extend(arena_diags);
                 }
@@ -1154,11 +1161,13 @@ impl CheckerCtx {
                 if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                     self.record_farkas_audit(ob.clone(), rule);
                 }
-                self.acc.proofs.push(ProofRecord {
-                    obligation: ob,
-                    tier: ProofTier::L0Fast,
-                    span: f.span,
-                });
+                self.push_proof(
+                    ObligationKind::Safety,
+                    ObligationCategory::OtherSafety,
+                    ProofTier::L0Fast,
+                    f.span,
+                    ob,
+                );
             } else {
                 self.acc.diagnostics.extend(no_cow_diags);
             }
@@ -1202,7 +1211,7 @@ impl CheckerCtx {
                         ),
                         span: ret_expr.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 self.check_expr_satisfies_type(
@@ -1470,11 +1479,13 @@ impl CheckerCtx {
                     if taut_prove::proof_kernel::verify_kernel_rule(&rule, None).is_ok() {
                         self.record_farkas_audit(ob.clone(), rule);
                     }
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: ob,
-                        tier: ProofTier::L0Fast,
-                        span: f.span,
-                    });
+                    self.push_proof(
+                        ObligationKind::Safety,
+                        ObligationCategory::OtherSafety,
+                        ProofTier::L0Fast,
+                        f.span,
+                        ob,
+                    );
                 } else {
                     self.acc.diagnostics.extend(cf_diags);
                 }
@@ -1771,6 +1782,9 @@ impl CheckerCtx {
         self.fn_state.cur_shadowed_consts = prev_shadowed_consts;
         self.fn_state.cur_used_idents = prev_used_idents;
         self.fn_state.cur_call_ret_syms = prev_call_ret_syms;
+        self.fn_state.cur_obligation_ordinals = prev_obligation_ordinals;
+        self.fn_state.cur_abstract_call_spans = prev_abstract_call_spans;
+        self.fn_state.cur_abstract_vars = prev_abstract_vars;
         self.fn_state.cur_resolved_calls = prev_resolved_calls;
         self.fn_state.cur_outer_mutable_vars = prev_outer_mutable_vars;
         self.fn_state.cur_closure_mutated_vars = prev_closure_mutated_vars;

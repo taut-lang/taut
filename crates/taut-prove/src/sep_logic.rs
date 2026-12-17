@@ -16,7 +16,7 @@
 //! 5. Program-level static checker `check_program_sep_logic(program)` wired into `taut-verify`
 //!    (100% 0-byte runtime erased via `ghost { ... }` / `ghost linear record` in `taut-lower`).
 
-use crate::diag::{Diagnostic, ProofRecord, ProofTier};
+use crate::diag::{Diagnostic, ObligationCategory, ObligationKind, ProofRecord, ProofTier};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use taut_syntax::*;
@@ -592,7 +592,7 @@ fn check_sep_call(
                 "Iris separation-logic PCM / invariant-mask / linear-prophecy discipline (std.proof.pcm)"
                     .into(),
             ],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     };
 
@@ -783,7 +783,7 @@ fn check_sep_fn_exit_obligations(
             ),
             span: exit_span,
             notes: vec!["call `close_inv(...)` to restore the invariant mask".into()],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 
@@ -801,7 +801,7 @@ fn check_sep_fn_exit_obligations(
                     "linear prophecies must be resolved exactly once via `resolve_prophecy(...)`"
                         .into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -849,7 +849,7 @@ fn join_sep_branch_states(
                 notes: vec![
                     "every branch must exit with the same set of open atomic invariants".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         // Conservatively retain any open invariant so downstream checks and exit audit stay fail-closed.
@@ -902,7 +902,7 @@ fn join_sep_branch_states(
                         "linear prophecies must be resolved consistently across all reachable paths"
                             .into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 joined
                     .prophecies
@@ -922,7 +922,7 @@ fn join_sep_branch_states(
                         notes: vec![
                             "resolve branch-local prophecies before exiting the branch".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     break;
                 }
@@ -952,7 +952,7 @@ fn join_sep_branch_states(
                     "all reachable branches must exit with identical cell identity and fractional permission"
                         .into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             continue;
         }
@@ -1003,7 +1003,7 @@ fn join_sep_branch_states(
                 message: format!("Agree PCM conflict on `{}` across branches", gname),
                 span,
                 notes: vec!["Agree resources must hold identical immutable values".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             joined.agree_res.insert(gname, Agree::Invalid);
         } else if let Some(val) = combined {
@@ -1469,14 +1469,18 @@ pub fn check_program_sep_logic(program: &Program) -> (Vec<Diagnostic>, Vec<Proof
         }
 
         if state.verified_steps > 0 && diags.len() == diag_before {
-            proofs.push(ProofRecord {
-                obligation: format!(
+            proofs.push(ProofRecord::new(
+                format!(
                     "Iris separation-logic PCM/invariant/prophecy verified ({} step(s)) in `{}`",
                     state.verified_steps, f.name
                 ),
-                tier: ProofTier::L0Fast,
-                span: f.span,
-            });
+                ProofTier::L0Fast,
+                f.span,
+                ObligationKind::StateTransition,
+                ObligationCategory::StateTransition,
+                f.name.clone(),
+                0,
+            ));
         }
     }
     (diags, proofs)

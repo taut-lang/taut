@@ -128,6 +128,11 @@ pub(crate) fn merge_formal_reports(
         })
         .collect();
 
+    let mut lean4_receipt_states = taut_verify::LeanReceiptStateCounts::default();
+    for f in functions_map.values() {
+        lean4_receipt_states.increment(f.lean4_receipt_state);
+    }
+
     FormalCoverageReport {
         schema_version: taut_verify::FORMAL_COVERAGE_SCHEMA_VERSION,
         format: taut_verify::FORMAL_COVERAGE_FORMAT.to_string(),
@@ -135,6 +140,7 @@ pub(crate) fn merge_formal_reports(
         target,
         safety_by_category: safety,
         functional_spec_summary: fn_sum,
+        lean4_receipt_states,
         trust_boundary_summary: tb_sum,
         trust_boundaries: trust_set.into_iter().collect(),
         modules: modules_map.into_values().collect(),

@@ -301,7 +301,7 @@ impl CheckerCtx {
                 message: "Liskov purity violation: impure lambda passed where `pure fn` is required".into(),
                 span,
                 notes: vec!["remove impure calls/effects from the closure body".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         // Verify contract-bearing function type postconditions (`ensures`) on lambda fallthrough/tail (`E0504`).
@@ -374,7 +374,7 @@ impl CheckerCtx {
                     ),
                     span: body.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -440,7 +440,7 @@ impl CheckerCtx {
                 notes: vec![
                     "restore record `where` / field invariants before awaiting to prevent exposing broken invariants across suspension points".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -660,7 +660,7 @@ impl CheckerCtx {
                 notes: vec![
                     "pass a mutable variable (`var`), field path (`a.b`), or index projection (`xs[i]`)".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -691,7 +691,7 @@ impl CheckerCtx {
                     ),
                     span: arg_expr.span,
                     notes: vec![format!("declare `{}` with `var` or `inout`", root)],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -882,14 +882,16 @@ impl CheckerCtx {
                 );
             }
             if self.acc.diagnostics.len() == diag_before {
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!(
+                self.push_proof(
+                    ObligationKind::FunctionalContract,
+                    ObligationCategory::Invariant,
+                    ProofTier::L0Fast,
+                    span,
+                    format!(
                         "Mutex[{}] record invariant preserved on `{}`",
                         rec.name, label
                     ),
-                    tier: ProofTier::L0Fast,
-                    span,
-                });
+                );
             }
         }
     }
@@ -1171,7 +1173,7 @@ impl CheckerCtx {
                             notes: vec![
                                 "evaluate the mutating call into a separate `let` binding before calling the method on the same receiver".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -1192,7 +1194,7 @@ impl CheckerCtx {
                             notes: vec![
                                 "evaluate the mutating call into a separate `let` binding before passing overlapping arguments".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }

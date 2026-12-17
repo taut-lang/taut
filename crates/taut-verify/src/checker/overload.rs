@@ -192,7 +192,7 @@ impl CheckerCtx {
                         message: format!("unknown trait `{}` in `dyn {}`", interface, interface),
                         span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 } else if let Err(reason) = self.is_object_safe(interface) {
                     self.acc.diagnostics.push(Diagnostic {
@@ -200,7 +200,7 @@ impl CheckerCtx {
                         message: reason,
                         span,
                         notes: vec!["use static generic constraint `[T Interface]` instead of `dyn Interface`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 for a in args {
@@ -672,7 +672,7 @@ impl CheckerCtx {
                         "associated functions without `self` must be called on the type (`{}(...)`)",
                         label
                     )],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             return Ok(cands[0].clone());
@@ -796,7 +796,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes,
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
 
@@ -837,7 +837,7 @@ impl CheckerCtx {
             message: format!("ambiguous overload call to `{}`", label),
             span,
             notes,
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         })
     }
 
@@ -916,7 +916,7 @@ impl CheckerCtx {
                     "associated functions without `self` must be called on the type (`{}(...)`)",
                     label
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             }));
         }
         Some(self.select_overload(&label, &self_cands, true, type_args, args, var_types, span))
@@ -1300,14 +1300,16 @@ impl CheckerCtx {
             };
             match const_env.eval_const_bool(pred, Some(tp)) {
                 Some(true) => {
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!(
+                    self.push_proof(
+                        ObligationKind::FunctionalContract,
+                        ObligationCategory::Precondition,
+                        ProofTier::L0Fast,
+                        span,
+                        format!(
                             "const/type parameter `{}` of `{}` satisfies `where` predicate",
                             tp, item_name
                         ),
-                        tier: ProofTier::L0Fast,
-                        span,
-                    });
+                    );
                 }
                 Some(false) => {
                     self.acc.diagnostics.push(Diagnostic {
@@ -1321,7 +1323,7 @@ impl CheckerCtx {
                             "ensure `{}` satisfies the inline `where` constraint on `{}`",
                             ta_name, item_name
                         )],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 None => {}

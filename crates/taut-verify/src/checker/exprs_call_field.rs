@@ -99,7 +99,7 @@ impl CheckerCtx {
                                                                     ),
                                                                     span: expr.span,
                                                                     notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta.display_name())],
-                                                                    counterexample: BTreeMap::new(),
+                                                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                                                 });
                                                             }
                                                         }
@@ -161,7 +161,7 @@ impl CheckerCtx {
                                     ),
                                     span: expr.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -215,7 +215,7 @@ impl CheckerCtx {
                                     ),
                                     span: expr.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             *lambdas_checked = true;
@@ -260,7 +260,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     } else if !var_types.contains_key(tname)
@@ -291,7 +291,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                         *lambdas_checked = true;
                     } else {
@@ -326,7 +326,7 @@ impl CheckerCtx {
                                     ),
                                     span: expr.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             } else {
                                 self.check_distinct_raw_gate_policy(&ta, &recv_ty, cur_fn, expr.span);
@@ -459,7 +459,7 @@ impl CheckerCtx {
                                             ),
                                             span: args[0].value.span,
                                             notes: vec![],
-                                            counterexample: BTreeMap::new(),
+                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                         });
                                     }
                                 }
@@ -474,7 +474,7 @@ impl CheckerCtx {
                                     ),
                                     span: expr.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -511,7 +511,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else {
                             self.check_distinct_raw_gate_policy(&ta, &recv_ty, cur_fn, expr.span);
@@ -639,7 +639,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -692,7 +692,7 @@ impl CheckerCtx {
                                         ),
                                         span: expr.span,
                                         notes: vec![],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }
@@ -702,7 +702,7 @@ impl CheckerCtx {
                                     message: "`offset_of` expects `offset_of[TypeName, field]()` or `offset_of[TypeName](\"field\")`".into(),
                                     span: expr.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -725,15 +725,17 @@ impl CheckerCtx {
                                 if expr.id.is_valid() {
                                     self.acc.refine_cast_types.insert(expr.id, dst_ty.clone());
                                 }
-                                self.acc.proofs.push(ProofRecord {
-                                    obligation: format!(
+                                self.push_proof(
+                                    ObligationKind::Safety,
+                                    ObligationCategory::Cast,
+                                    ProofTier::L0Fast,
+                                    expr.span,
+                                    format!(
                                         "refine_cast[{}] proved infallible (direct `{}`)",
                                         dst_ty.display_name(),
                                         dst_ty.display_name()
                                     ),
-                                    tier: ProofTier::L0Fast,
-                                    span: expr.span,
-                                });
+                                );
                             }
                             CastVerdict::Fallible => {
                                 if expr.id.is_valid() {
@@ -758,7 +760,7 @@ impl CheckerCtx {
                                     ),
                                     span: expr.span,
                                     notes: vec![reason],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -782,7 +784,7 @@ impl CheckerCtx {
                                                     ),
                                                     span: expr.span,
                                                     notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta.display_name())],
-                                                    counterexample: BTreeMap::new(),
+                                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                                 });
                                             }
                                         }
@@ -906,7 +908,7 @@ impl CheckerCtx {
                                                             ),
                                                             span: expr.span,
                                                             notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta.display_name())],
-                                                            counterexample: BTreeMap::new(),
+                                                            counterexample: BTreeMap::new(), counterexample_kind: None,
                                                         });
                                                     }
                                                 }
@@ -988,7 +990,7 @@ impl CheckerCtx {
                                                         ),
                                                         span: expr.span,
                                                         notes: vec![format!("add `impl {} for {} {{ ... }}`", b, ta.display_name())],
-                                                        counterexample: BTreeMap::new(),
+                                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                                     });
                                                 }
                                             }
@@ -1067,7 +1069,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }

@@ -11,7 +11,7 @@ impl CheckerCtx {
                 notes: vec![
                     "wrap `reveal(...)` inside `assert P by { reveal(f) }` or `ghost { reveal(f); ... }` so opaque definitions cannot leak into enclosing scope".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -21,7 +21,7 @@ impl CheckerCtx {
                 message: format!("`reveal` expects 1 function identifier, found {}", args.len()),
                 span,
                 notes: vec!["usage: `reveal(my_opaque_fn)` inside a proof block".into()],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -30,18 +30,20 @@ impl CheckerCtx {
                 if self.defs.all_fns.contains_key(target_fn) || self.defs.pure_fns.contains_key(target_fn) {
                     self.fn_state.cur_revealed_fns.insert(target_fn.clone());
                     env.revealed_fns.insert(target_fn.clone());
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!("reveal `{}` definition in proof scope", target_fn),
-                        tier: ProofTier::L0Fast,
+                    self.push_proof(
+                        ObligationKind::FunctionalContract,
+                        ObligationCategory::Assert,
+                        ProofTier::L0Fast,
                         span,
-                    });
+                        format!("reveal `{}` definition in proof scope", target_fn),
+                    );
                 } else {
                     self.acc.diagnostics.push(Diagnostic {
                         code: "E0201".into(),
                         message: format!("`reveal` target `{}` is not a known function", target_fn),
                         span: args[0].value.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -51,7 +53,7 @@ impl CheckerCtx {
                     message: "`reveal` expects a function identifier (e.g. `reveal(fee)`)".into(),
                     span: args[0].value.span,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }

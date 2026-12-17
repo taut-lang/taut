@@ -271,8 +271,12 @@ pub fn strip_lean4_comments(src: &str) -> String {
 pub struct Lean4FileAudit {
     pub path: String,
     pub ok: bool,
+    #[serde(default)]
+    pub state: taut_prove::LeanReceiptState,
     pub theorems_checked: Vec<String>,
     pub axioms_used: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub theorem_axioms: BTreeMap<String, taut_prove::TheoremAxiomAudit>,
     pub errors: Vec<String>,
 }
 
@@ -289,12 +293,16 @@ pub fn audit_lean4_proof_file(
     use taut_prove::lean4::audit::{
         canonicalize_lean_axiom_thm_name, contains_forbidden_lean_interpolator_or_meta_import,
         contains_unsound_lean_token_in_stripped, lean_source_declares_theorem_name,
-        parse_lean4_print_axioms_detailed, strip_lean_comments_ex,
+        parse_lean4_print_axioms_per_theorem, strip_lean_comments_ex,
     };
+    use taut_prove::{LeanReceiptState, TheoremAxiomAudit};
 
     let path_str = lean_path.to_string_lossy().to_string();
     let mut errors = Vec::new();
     let mut axioms_set = BTreeSet::new();
+    let mut theorem_axioms: BTreeMap<String, TheoremAxiomAudit> = BTreeMap::new();
+    let mut hit_sorry = false;
+    let mut hit_external = false;
 
     let raw = match std::fs::read_to_string(lean_path) {
         Ok(s) => s,
@@ -302,8 +310,10 @@ pub fn audit_lean4_proof_file(
             return Lean4FileAudit {
                 path: path_str,
                 ok: false,
+                state: LeanReceiptState::NotGenerated,
                 theorems_checked: required_theorems.to_vec(),
                 axioms_used: Vec::new(),
+                theorem_axioms,
                 errors: vec![format!("cannot read Lean 4 proof file: {}", e)],
             };
         }
@@ -312,6 +322,11 @@ pub fn audit_lean4_proof_file(
     if let Some(bad) = contains_unsound_lean_token_in_stripped(&clean)
         .or_else(|| contains_forbidden_lean_interpolator_or_meta_import(&clean))
     {
+        if matches!(bad, "sorry" | "admit" | "sorryAx") {
+            hit_sorry = true;
+        } else {
+            hit_external = true;
+        }
         errors.push(format!(
             "forbidden Lean 4 soundness token `{}` found in `{}`",
             bad, path_str
@@ -325,6 +340,7 @@ pub fn audit_lean4_proof_file(
             ));
         }
     }
+    let mut kernel_ran_ok = false;
     if run_lean && errors.is_empty() {
         // Append `#print axioms <thm>` for each required theorem into a temporary wrapper check
         // only if the file doesn't already print axioms for it, otherwise run `lean` directly.
@@ -367,22 +383,34 @@ pub fn audit_lean4_proof_file(
                             stderr.trim()
                         ));
                     } else {
-                        let (clean_thms, used_axioms, axiom_errs) =
-                            parse_lean4_print_axioms_detailed(&stdout);
-                        axioms_set.extend(used_axioms);
+                        let (per_thm, axiom_errs) = parse_lean4_print_axioms_per_theorem(&stdout);
+                        for (thm_k, audit) in &per_thm {
+                            if audit.uses_sorry {
+                                hit_sorry = true;
+                            } else if !audit.extra_axioms.is_empty() {
+                                hit_external = true;
+                            }
+                            for ax in &audit.axioms {
+                                axioms_set.insert(ax.clone());
+                            }
+                            theorem_axioms.insert(thm_k.clone(), audit.clone());
+                        }
                         errors.extend(axiom_errs);
                         for thm in required_theorems {
                             let canon = canonicalize_lean_axiom_thm_name(thm);
-                            let certified = clean_thms.contains(&canon)
-                                || clean_thms
-                                    .iter()
-                                    .any(|c| c.ends_with(&format!(".{}", canon)));
+                            let certified = per_thm.iter().any(|(k, a)| {
+                                (k == &canon || k.ends_with(&format!(".{}", canon)))
+                                    && a.state == LeanReceiptState::Verified
+                            });
                             if !certified && errors.is_empty() {
                                 errors.push(format!(
                                     "Lean 4 `#print axioms` did not certify pinned theorem `{}` in `{}`",
                                     thm, path_str
                                 ));
                             }
+                        }
+                        if errors.is_empty() && !required_theorems.is_empty() {
+                            kernel_ran_ok = true;
                         }
                     }
                 }
@@ -399,11 +427,25 @@ pub fn audit_lean4_proof_file(
         }
     }
 
+    let state = if hit_sorry {
+        LeanReceiptState::Pending
+    } else if hit_external {
+        LeanReceiptState::ExternalAssumptions
+    } else if required_theorems.is_empty() && theorem_axioms.is_empty() {
+        LeanReceiptState::NotGenerated
+    } else if kernel_ran_ok && errors.is_empty() {
+        LeanReceiptState::Verified
+    } else {
+        LeanReceiptState::Pending
+    };
+
     Lean4FileAudit {
         path: path_str,
         ok: errors.is_empty(),
+        state,
         theorems_checked: required_theorems.to_vec(),
         axioms_used: axioms_set.into_iter().collect(),
+        theorem_axioms,
         errors,
     }
 }
@@ -1248,8 +1290,10 @@ pub fn render_verify_proofs_d53_json(
             "proof_certificates": certs.map(|c| serde_json::json!({
                 "ok": c.ok,
                 "solver": c.solver,
+                "lean_state": c.lean_state,
                 "verified": c.verified,
                 "total": c.total,
+                "theorem_axioms": c.theorem_axioms,
                 "failed": c.failed,
             })),
         }

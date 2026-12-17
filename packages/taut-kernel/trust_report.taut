@@ -184,6 +184,11 @@ pub record TrustConeInput {
     pub obl_state_transition       MetricCount
     pub obl_domain_theorem         MetricCount
     pub obl_translation_validation MetricCount
+    pub lean4_not_generated        MetricCount
+    pub lean4_unsupported          MetricCount
+    pub lean4_pending              MetricCount
+    pub lean4_verified             MetricCount
+    pub lean4_external_assumptions MetricCount
 }
 
 impl TrustConeInput {
@@ -200,6 +205,10 @@ impl TrustConeInput {
             None => legacy_pinned
         }
         let obl_obj = match root.get("obligation_classes") {
+            Some(v) => v
+            None => json.JsonValue.object()
+        }
+        let lean_states_obj = match root.get("lean4_receipt_states") {
             Some(v) => v
             None => json.JsonValue.object()
         }
@@ -238,6 +247,11 @@ impl TrustConeInput {
                 obl_state_transition = MetricCount.from(json_nonneg_int(obl_obj, "state_transition")),
                 obl_domain_theorem = MetricCount.from(json_nonneg_int(obl_obj, "domain_theorem")),
                 obl_translation_validation = MetricCount.from(json_nonneg_int(obl_obj, "translation_validation")),
+                lean4_not_generated = MetricCount.from(json_nonneg_int(lean_states_obj, "not_generated")),
+                lean4_unsupported = MetricCount.from(json_nonneg_int(lean_states_obj, "unsupported")),
+                lean4_pending = MetricCount.from(json_nonneg_int(lean_states_obj, "pending")),
+                lean4_verified = MetricCount.from(json_nonneg_int(lean_states_obj, "verified")),
+                lean4_external_assumptions = MetricCount.from(json_nonneg_int(lean_states_obj, "external_assumptions")),
         })
     }
 }
@@ -441,6 +455,17 @@ impl TrustConeReceipt {
         tb.push(" | Domain theorems pinned: ")
         tb.push(text.from_int(inp.domain_theorem_pinned_fns.raw()))
         tb.push("\n")
+        tb.push("   Lean 4     : verified=")
+        tb.push(text.from_int(inp.lean4_verified.raw()))
+        tb.push(", pending=")
+        tb.push(text.from_int(inp.lean4_pending.raw()))
+        tb.push(", not_generated=")
+        tb.push(text.from_int(inp.lean4_not_generated.raw()))
+        tb.push(", unsupported=")
+        tb.push(text.from_int(inp.lean4_unsupported.raw()))
+        tb.push(", external_assumptions=")
+        tb.push(text.from_int(inp.lean4_external_assumptions.raw()))
+        tb.push("\n")
 
         // Dimension 4: 5-Class Obligation Taxonomy
         tb.push("4. 5-Class Obligation Taxonomy\n")
@@ -548,6 +573,13 @@ impl TrustConeReceipt {
         .set("domain_theorem", json.JInt(inp.obl_domain_theorem.raw()))
         .set("translation_validation", json.JInt(inp.obl_translation_validation.raw()))
 
+        let lean_states = json.JsonValue.object()
+        .set("not_generated", json.JInt(inp.lean4_not_generated.raw()))
+        .set("unsupported", json.JInt(inp.lean4_unsupported.raw()))
+        .set("pending", json.JInt(inp.lean4_pending.raw()))
+        .set("verified", json.JInt(inp.lean4_verified.raw()))
+        .set("external_assumptions", json.JInt(inp.lean4_external_assumptions.raw()))
+
         json.JsonValue.object()
         .set("format", json.JStr(TRUST_REPORT_FORMAT))
         .set("schema_version", json.JInt(1))
@@ -560,6 +592,7 @@ impl TrustConeReceipt {
         .set("proof_engine_breakdown", dim3)
         .set("function_coverage", func_cov)
         .set("obligation_classes", obl_classes)
+        .set("lean4_receipt_states", lean_states)
         .stringify()
     }
 }

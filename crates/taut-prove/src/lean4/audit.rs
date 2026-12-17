@@ -498,7 +498,7 @@ pub fn contains_forbidden_lean_interpolator_or_meta_import(
 /// forms like `notation:max`, `infixl:65`, `syntax:lead`, `prefix:arg`, `macro:arg`, `elab:arg`,
 /// `@[...]`-attributed commands, `local`/`scoped`/`global`-prefixed commands, and `... in <cmd>`
 /// scoped commands) that could redefine identifiers or hijack elaboration.
-fn contains_forbidden_lean_syntax_command(stripped_no_strings: &str) -> Option<&'static str> {
+pub fn contains_forbidden_lean_syntax_command(stripped_no_strings: &str) -> Option<&'static str> {
     const CMD_PREFIXES: &[&str] = &[
         "local",
         "scoped",
@@ -912,6 +912,8 @@ pub(super) fn verify_lean4_certificates_dir_inner(
             .map(|c| (c.obligation_id.as_str(), c))
             .collect();
 
+        let mut certs_hit_sorry = false;
+        let mut certs_hit_external = false;
         for obl in &manifest.obligations {
             let expected_stmt_sha = sha256_hex(&obl.lean_statement);
             if expected_stmt_sha != obl.statement_sha256 {
@@ -963,6 +965,11 @@ pub(super) fn verify_lean4_certificates_dir_inner(
                 continue;
             }
             if let Some(bad) = contains_unsound_lean_token(&cert.proof_script) {
+                if matches!(bad, "sorry" | "admit" | "sorryAx") {
+                    certs_hit_sorry = true;
+                } else {
+                    certs_hit_external = true;
+                }
                 failed.push(format!(
                     "{}: unsound Lean 4 token `{}` forbidden in verified certificate",
                     obl.obligation_id, bad
@@ -977,12 +984,24 @@ pub(super) fn verify_lean4_certificates_dir_inner(
                     .to_string(),
             );
         }
+        let lean_state = if total == 0 {
+            crate::diag::LeanReceiptState::NotGenerated
+        } else if certs_hit_sorry {
+            crate::diag::LeanReceiptState::Pending
+        } else if certs_hit_external {
+            crate::diag::LeanReceiptState::ExternalAssumptions
+        } else {
+            // Static `lean4_certs.json` audit without kernel replay is never `Verified`.
+            crate::diag::LeanReceiptState::Pending
+        };
         return Ok(ProofAuditReport {
             solver: "lean4-cert-auditor".to_string(),
             total,
             verified,
             failed: failed.clone(),
             ok: failed.is_empty(),
+            lean_state,
+            theorem_axioms: BTreeMap::new(),
         });
     }
 
@@ -990,7 +1009,14 @@ pub(super) fn verify_lean4_certificates_dir_inner(
     let lean_src = fs::read_to_string(&spec_path)
         .map_err(|e| format!("failed to read `{}`: {}", spec_path.display(), e))?;
     let lean_no_comments_or_strings = strip_lean_comments_ex(&lean_src, true);
+    let mut static_hit_sorry = false;
+    let mut static_hit_external = false;
     if let Some(bad) = contains_unsound_lean_token_in_stripped(&lean_no_comments_or_strings) {
+        if matches!(bad, "sorry" | "admit" | "sorryAx") {
+            static_hit_sorry = true;
+        } else {
+            static_hit_external = true;
+        }
         failed.push(format!(
             "{}: contains forbidden incomplete/unsound Lean 4 token `{}`",
             manifest.spec_file, bad
@@ -999,17 +1025,20 @@ pub(super) fn verify_lean4_certificates_dir_inner(
     if let Some(bad_interp) =
         contains_forbidden_lean_interpolator_or_meta_import(&lean_no_comments_or_strings)
     {
+        static_hit_external = true;
         failed.push(format!(
             "{}: contains disallowed Lean 4 string-interpolation/meta construct `{}`",
             manifest.spec_file, bad_interp
         ));
     }
     if let Some(bad_cmd) = contains_forbidden_lean_syntax_command(&lean_no_comments_or_strings) {
+        static_hit_external = true;
         failed.push(format!(
             "{}: contains forbidden syntax/notation command `{}` that could hijack elaboration",
             manifest.spec_file, bad_cmd
         ));
     }
+    let mut theorem_axioms: BTreeMap<String, crate::diag::TheoremAxiomAudit> = BTreeMap::new();
     let mut expected_kernel_checks: Vec<(String, String, String)> = Vec::new();
     let has_module_ns =
         has_lean_module_namespace(&lean_no_comments_or_strings, &manifest.module_name);
@@ -1204,10 +1233,17 @@ pub(super) fn verify_lean4_certificates_dir_inner(
                         manifest.spec_file, stdout, stderr
                     ));
                 } else if !expected_kernel_checks.is_empty() {
-                    let (clean_thms, parse_errs) = parse_lean4_print_axioms_stdout(&stdout);
+                    let (per_thm, parse_errs) = parse_lean4_print_axioms_per_theorem(&stdout);
                     failed.extend(parse_errs);
+                    for (thm_k, audit) in &per_thm {
+                        theorem_axioms.insert(thm_k.clone(), audit.clone());
+                    }
                     for (obl_id, thm_ref, _) in &expected_kernel_checks {
-                        if !clean_thms.contains(&canonicalize_lean_axiom_thm_name(thm_ref)) {
+                        let canon = canonicalize_lean_axiom_thm_name(thm_ref);
+                        if !per_thm
+                            .get(&canon)
+                            .is_some_and(|a| a.state == crate::diag::LeanReceiptState::Verified)
+                        {
                             failed.push(format!(
                                 "{}: lean4 kernel `#print axioms` did not certify `{}`",
                                 obl_id, thm_ref
@@ -1236,12 +1272,36 @@ pub(super) fn verify_lean4_certificates_dir_inner(
         }
     }
 
+    let lean_state = if total == 0 {
+        if static_hit_sorry {
+            crate::diag::LeanReceiptState::Pending
+        } else if static_hit_external {
+            crate::diag::LeanReceiptState::ExternalAssumptions
+        } else {
+            crate::diag::LeanReceiptState::NotGenerated
+        }
+    } else if static_hit_sorry || theorem_axioms.values().any(|a| a.uses_sorry) {
+        crate::diag::LeanReceiptState::Pending
+    } else if static_hit_external
+        || theorem_axioms
+            .values()
+            .any(|a| a.state == crate::diag::LeanReceiptState::ExternalAssumptions)
+    {
+        crate::diag::LeanReceiptState::ExternalAssumptions
+    } else if failed.is_empty() && verified == total && solver_name == "lean4-kernel" {
+        crate::diag::LeanReceiptState::Verified
+    } else {
+        crate::diag::LeanReceiptState::Pending
+    };
+
     Ok(ProofAuditReport {
         solver: solver_name,
         total,
         verified,
         failed: failed.clone(),
         ok: failed.is_empty(),
+        lean_state,
+        theorem_axioms,
     })
 }
 
@@ -1316,16 +1376,14 @@ fn find_axiom_list_marker_outside_guillemets(line: &str) -> Option<usize> {
     found
 }
 
-/// Strictly parses Lean 4 `#print axioms` stdout lines (handling multi-line wrapped axiom lists
-/// even when theorem names contain `]` or `'`, ignoring guillemet-escaped interiors, and failing
-/// closed on ANY empty/malformed/unclosed axiom list or forbidden axiom dependency).
-/// Returns `(certified_theorems, allowed_axioms_used, errors)`.
-pub fn parse_lean4_print_axioms_detailed(
+/// Strictly parses Lean 4 `#print axioms` stdout lines into an exact per-theorem
+/// `TheoremAxiomAudit` map (recording every core and extra axiom per theorem, classifying
+/// `sorryAx` as `Pending`, compiler-trust/custom axioms as `ExternalAssumptions`, and
+/// standard-core-only theorems as `Verified`), plus fail-closed audit errors.
+pub fn parse_lean4_print_axioms_per_theorem(
     stdout: &str,
-) -> (BTreeSet<String>, BTreeSet<String>, Vec<String>) {
-    let allowed_axioms = super::bridge::ALLOWED_LEAN4_AXIOMS;
-    let mut clean_thms: BTreeSet<String> = BTreeSet::new();
-    let mut used_axioms: BTreeSet<String> = BTreeSet::new();
+) -> (BTreeMap<String, crate::diag::TheoremAxiomAudit>, Vec<String>) {
+    let mut per_thm: BTreeMap<String, crate::diag::TheoremAxiomAudit> = BTreeMap::new();
     let mut failed: Vec<String> = Vec::new();
     let mut normalized_lines: Vec<String> = Vec::new();
     for raw_line in stdout.lines() {
@@ -1358,7 +1416,11 @@ pub fn parse_lean4_print_axioms_detailed(
                     trimmed
                 ));
             } else {
-                clean_thms.insert(canonicalize_lean_axiom_thm_name(thm));
+                let canon = canonicalize_lean_axiom_thm_name(thm);
+                per_thm.insert(
+                    canon.clone(),
+                    crate::diag::TheoremAxiomAudit::from_axioms(canon, Vec::new()),
+                );
             }
         } else if trimmed.starts_with('\'')
             && let Some(split_pos) = find_axiom_list_marker_outside_guillemets(trimmed)
@@ -1381,16 +1443,13 @@ pub fn parse_lean4_print_axioms_detailed(
                 continue;
             }
             let mut has_empty_entry = false;
-            let mut bad_axioms: Vec<&str> = Vec::new();
-            let mut row_allowed: Vec<&str> = Vec::new();
+            let mut raw_axioms: Vec<String> = Vec::new();
             for raw_item in ax_body.split(',') {
                 let a = raw_item.trim();
                 if a.is_empty() {
                     has_empty_entry = true;
-                } else if !allowed_axioms.contains(&a) {
-                    bad_axioms.push(a);
                 } else {
-                    row_allowed.push(a);
+                    raw_axioms.push(a.to_string());
                 }
             }
             if has_empty_entry {
@@ -1398,17 +1457,17 @@ pub fn parse_lean4_print_axioms_detailed(
                     "lean4 kernel axiom audit saw empty axiom entry in `{}`",
                     trimmed
                 ));
-            } else if bad_axioms.is_empty() {
-                clean_thms.insert(canonicalize_lean_axiom_thm_name(thm));
-                for a in row_allowed {
-                    used_axioms.insert(a.to_string());
-                }
             } else {
-                failed.push(format!(
-                    "lean4 kernel axiom audit rejected `{}`: forbidden axiom(s) [{}]",
-                    thm,
-                    bad_axioms.join(", ")
-                ));
+                let canon = canonicalize_lean_axiom_thm_name(thm);
+                let audit = crate::diag::TheoremAxiomAudit::from_axioms(canon.clone(), raw_axioms);
+                if !audit.extra_axioms.is_empty() {
+                    failed.push(format!(
+                        "lean4 kernel axiom audit rejected `{}`: forbidden axiom(s) [{}]",
+                        thm,
+                        audit.extra_axioms.join(", ")
+                    ));
+                }
+                per_thm.insert(canon, audit);
             }
         } else if trimmed.contains("depends on axioms")
             || trimmed.contains("does not depend on any axioms")
@@ -1419,10 +1478,155 @@ pub fn parse_lean4_print_axioms_detailed(
             ));
         }
     }
+    (per_thm, failed)
+}
+
+/// Strictly parses Lean 4 `#print axioms` stdout lines (handling multi-line wrapped axiom lists
+/// even when theorem names contain `]` or `'`, ignoring guillemet-escaped interiors, and failing
+/// closed on ANY empty/malformed/unclosed axiom list or forbidden axiom dependency).
+/// Returns `(certified_theorems, allowed_axioms_used, errors)`.
+pub fn parse_lean4_print_axioms_detailed(
+    stdout: &str,
+) -> (BTreeSet<String>, BTreeSet<String>, Vec<String>) {
+    let (per_thm, failed) = parse_lean4_print_axioms_per_theorem(stdout);
+    let mut clean_thms: BTreeSet<String> = BTreeSet::new();
+    let mut used_axioms: BTreeSet<String> = BTreeSet::new();
+    for (thm, audit) in per_thm {
+        if audit.state == crate::diag::LeanReceiptState::Verified {
+            clean_thms.insert(thm);
+            for a in audit.standard_axioms {
+                used_axioms.insert(a);
+            }
+        }
+    }
     (clean_thms, used_axioms, failed)
 }
 
+#[cfg(test)]
 pub(super) fn parse_lean4_print_axioms_stdout(stdout: &str) -> (BTreeSet<String>, Vec<String>) {
     let (clean_thms, _used_axioms, failed) = parse_lean4_print_axioms_detailed(stdout);
     (clean_thms, failed)
+}
+
+/// Invokes the live Lean 4 kernel (`#print axioms <thm>`) on a `.lean` file and returns the exact
+/// per-theorem `TheoremAxiomAudit` map (including `sorryAx`, `Lean.ofReduceBool`,
+/// `Lean.trustCompiler`, and custom `axiom`s for negative-control auditing).
+/// Rejects forbidden meta-imports and syntax-hijack commands before running `lean`.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn audit_lean4_file_axioms_live(
+    lean_path: &Path,
+    theorems: &[String],
+    lean_bin: Option<&std::ffi::OsStr>,
+) -> Result<BTreeMap<String, crate::diag::TheoremAxiomAudit>, String> {
+    let lean_src = fs::read_to_string(lean_path)
+        .map_err(|e| format!("failed to read `{}`: {}", lean_path.display(), e))?;
+    let stripped = strip_lean_comments_ex(&lean_src, true);
+    if let Some(bad_interp) = contains_forbidden_lean_interpolator_or_meta_import(&stripped) {
+        return Err(format!(
+            "`{}` contains disallowed Lean 4 meta/interpolation construct `{}`",
+            lean_path.display(),
+            bad_interp
+        ));
+    }
+    if let Some(bad_cmd) = contains_forbidden_lean_syntax_command(&stripped) {
+        return Err(format!(
+            "`{}` contains forbidden syntax/notation command `{}`",
+            lean_path.display(),
+            bad_cmd
+        ));
+    }
+    static LIVE_AX_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    struct TempDirGuard(std::path::PathBuf);
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    let seq = LIVE_AX_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "taut_lean4_axioms_{}_{}",
+        std::process::id(),
+        seq
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("failed to create temp dir `{}`: {}", tmp_dir.display(), e))?;
+    let _guard = TempDirGuard(tmp_dir.clone());
+
+    // Preserve any enclosing `lean-toolchain` file so elan selects the project's pinned Lean version.
+    let mut anc = lean_path.parent();
+    while let Some(d) = anc {
+        let tc = d.join("lean-toolchain");
+        if tc.is_file() {
+            if let Ok(tc_str) = fs::read_to_string(&tc) {
+                let _ = fs::write(tmp_dir.join("lean-toolchain"), tc_str);
+            }
+            break;
+        }
+        anc = d.parent();
+    }
+
+    let mut script = lean_src;
+    script.push('\n');
+    for thm in theorems {
+        let clean = thm.trim();
+        if !clean.is_empty() {
+            script.push_str(&format!("#print axioms {}\n", clean));
+        }
+    }
+    let probe_path = tmp_dir.join("TautAxiomProbe.lean");
+    fs::write(&probe_path, &script)
+        .map_err(|e| format!("failed to write `{}`: {}", probe_path.display(), e))?;
+
+    let sep = if cfg!(windows) { ";" } else { ":" };
+    let mut lean_path_entries: Vec<String> = Vec::new();
+    if let Some(parent) = lean_path.parent()
+        && let Ok(canon) = parent.canonicalize()
+    {
+        lean_path_entries.push(canon.display().to_string());
+    }
+    if let Ok(existing) = std::env::var("LEAN_PATH")
+        && !existing.is_empty()
+    {
+        lean_path_entries.push(existing);
+    }
+
+    let bin = lean_bin
+        .map(std::ffi::OsString::from)
+        .or_else(|| std::env::var_os("TAUT_LEAN_BIN"))
+        .unwrap_or_else(|| std::ffi::OsString::from("lean"));
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.arg(&probe_path).current_dir(&tmp_dir);
+    if !lean_path_entries.is_empty() {
+        cmd.env("LEAN_PATH", lean_path_entries.join(sep));
+    }
+    let out = cmd.output().map_err(|e| {
+        format!(
+            "failed to run Lean 4 (`{}`) on `{}`: {}",
+            bin.to_string_lossy(),
+            lean_path.display(),
+            e
+        )
+    })?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    if !out.status.success() {
+        return Err(format!(
+            "Lean 4 rejected `{}`:\nstdout:\n{}\nstderr:\n{}",
+            lean_path.display(),
+            stdout.trim(),
+            stderr.trim()
+        ));
+    }
+    let (per_thm, _errs) = parse_lean4_print_axioms_per_theorem(&stdout);
+    Ok(per_thm)
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn audit_lean4_file_axioms_live(
+    _lean_path: &Path,
+    _theorems: &[String],
+    _lean_bin: Option<&std::ffi::OsStr>,
+) -> Result<BTreeMap<String, crate::diag::TheoremAxiomAudit>, String> {
+    Err("live Lean 4 axiom audit is unavailable on wasm32".to_string())
 }

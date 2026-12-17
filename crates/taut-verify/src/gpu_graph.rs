@@ -147,7 +147,7 @@ pub fn analyze_gpu_graph_fn(
                                 ),
                                 span: *span,
                                 notes: vec!["bind GPU passes to distinct SSA `let` variables to form a verified DAG".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         // Check WAW / duplicate alias hazard in arguments to an inout kernel -> E0841
@@ -166,7 +166,7 @@ pub fn analyze_gpu_graph_fn(
                                                 ),
                                                 span: a.value.span,
                                                 notes: vec!["separate read and `inout` write buffers to eliminate GPU RAW/WAW race".into()],
-                                                counterexample: BTreeMap::new(),
+                                                counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
                                         }
                                     } else {
@@ -179,7 +179,7 @@ pub fn analyze_gpu_graph_fn(
                                                 ),
                                                 span: a.value.span,
                                                 notes: vec!["GPU kernels cannot alias an `inout` output buffer with a read-only input buffer".into()],
-                                                counterexample: BTreeMap::new(),
+                                                counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
                                         }
                                         read.insert(v.clone());
@@ -240,7 +240,7 @@ pub fn analyze_gpu_graph_fn(
                                                 ),
                                                 span: a.value.span,
                                                 notes: vec!["separate read and `inout` write buffers".into()],
-                                                counterexample: BTreeMap::new(),
+                                                counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
                                         }
                                         out_var = Some(v.clone());
@@ -254,7 +254,7 @@ pub fn analyze_gpu_graph_fn(
                                                 ),
                                                 span: a.value.span,
                                                 notes: vec!["cannot read and write the same GPU buffer in one dispatch".into()],
-                                                counterexample: BTreeMap::new(),
+                                                counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
                                         }
                                         read.insert(v.clone());
@@ -405,8 +405,8 @@ pub fn analyze_gpu_graph_fn(
     };
 
     if diags.is_empty() {
-        proofs.push(ProofRecord {
-            obligation: format!(
+        proofs.push(ProofRecord::new(
+            format!(
                 "@gpu.graph DAG proof for `{}` ({} pass(es), {} barrier(s), {} fused, {} VRAM slot(s))",
                 f.name,
                 plan.nodes.len(),
@@ -414,9 +414,13 @@ pub fn analyze_gpu_graph_fn(
                 plan.fusions.len(),
                 plan.vram_slots_used
             ),
-            tier: ProofTier::L0Fast,
-            span: f.span,
-        });
+            ProofTier::L0Fast,
+            f.span,
+            crate::ObligationKind::Safety,
+            crate::ObligationCategory::OtherSafety,
+            f.name.clone(),
+            0,
+        ));
     }
 
     (plan, diags, proofs)

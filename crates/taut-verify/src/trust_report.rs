@@ -14,7 +14,10 @@ use crate::formal_coverage::{FormalCoverageOptions, build_formal_coverage_report
 use crate::trap_report::collect_residual_traps;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use taut_prove::{ObligationClassCounts, ObligationKind};
+use taut_prove::{
+    LeanFunctionReceiptStatus, LeanReceiptStateCounts, ObligationCategory, ObligationClassCounts,
+    ObligationKind,
+};
 use taut_syntax::{Attr, Span, ast::*};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +65,12 @@ pub struct TrustConeRawInput {
     /// Canonical 5-class obligation taxonomy counts (`Safety`, `FunctionalContract`, `StateTransition`, `DomainTheorem`, `TranslationValidation`).
     #[serde(default)]
     pub obligation_classes: ObligationClassCounts,
+    /// Honest per-function Lean 4 receipt state breakdown (`NotGenerated | Unsupported | Pending | Verified | ExternalAssumptions`).
+    #[serde(default)]
+    pub lean4_receipt_states: LeanReceiptStateCounts,
+    /// Per-function Lean 4 receipt details for `@verify.lean` and `@verify.pin` functions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lean4_functions: Vec<LeanFunctionReceiptStatus>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -228,22 +237,16 @@ pub fn compute_obligation_classes(
         if !is_in_scope(prog, p.span.file_id, &opts) {
             continue;
         }
-        let kind = ObligationKind::classify_proof(&p.obligation, p.tier);
-        if kind == ObligationKind::Safety {
-            let lower = p.obligation.to_ascii_lowercase();
-            if lower.contains("in bounds") || lower.contains("array index") || lower.contains("slice") {
-                bounds_recs += 1;
-            } else if lower.contains("overflow") || lower.contains("shift count") {
-                overflow_recs += 1;
-            } else if lower.contains("denominator != 0") || lower.contains("nonzero") {
-                div0_recs += 1;
-            } else if lower.contains("fits in") || lower.contains("cast") {
-                cast_recs += 1;
-            } else {
-                other_safety_recs += 1;
+        if p.kind == ObligationKind::Safety {
+            match p.category {
+                ObligationCategory::Bounds => bounds_recs += 1,
+                ObligationCategory::Overflow => overflow_recs += 1,
+                ObligationCategory::DivZero => div0_recs += 1,
+                ObligationCategory::Cast => cast_recs += 1,
+                _ => other_safety_recs += 1,
             }
         } else {
-            counts.increment(kind);
+            counts.increment(p.kind);
         }
     }
 
@@ -311,13 +314,13 @@ pub fn extract_trust_cone_raw(
         if !is_in_scope(prog, p.span.file_id, opts) {
             continue;
         }
-        if p.tier == ProofTier::Lean4Verified || p.obligation.starts_with("Lean4 certified") {
-            lean4_certified += 1;
-        } else {
-            match p.tier {
-                ProofTier::L0Fast => l0_fast_count += 1,
-                ProofTier::L1Smt => l1_smt_count += 1,
-                ProofTier::Lean4Verified => lean4_certified += 1,
+        match p.tier {
+            ProofTier::L0Fast => l0_fast_count += 1,
+            ProofTier::L1Smt => l1_smt_count += 1,
+            ProofTier::Lean4Verified => {
+                if p.kind != ObligationKind::DomainTheorem {
+                    lean4_certified += 1;
+                }
             }
         }
     }
@@ -368,6 +371,13 @@ pub fn extract_trust_cone_raw(
     // Phase 3.0 honest separation: keep `domain_theorem_pinned_fns` strictly distinct from
     // `lean4_certified_contracts` (never conflating them via `.max(...)`).
     let lean4_pinned_count = domain_theorem_pinned_fns;
+    let (lean4_receipt_states, lean4_functions) =
+        crate::checker::collect_program_lean_receipt_statuses(
+            prog,
+            Some(report),
+            opts.include_std,
+            opts.include_tests,
+        );
 
     TrustConeRawInput {
         target: opts.target.clone(),
@@ -400,6 +410,8 @@ pub fn extract_trust_cone_raw(
         postcondition_proved_fns,
         domain_theorem_pinned_fns,
         obligation_classes,
+        lean4_receipt_states,
+        lean4_functions,
     }
 }
 

@@ -138,7 +138,7 @@ pub(super) fn consume_linear_expr<'a>(
                         ),
                         span: expr.span,
                         notes: vec!["a linear resource can be consumed at most once".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             } else if in_move_pos {
@@ -166,7 +166,7 @@ pub(super) fn consume_linear_expr<'a>(
                             notes: vec![
                                 "moving an owned linear value out of an `inout` or `@mem.borrow` parameter would duplicate ownership with the caller".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -198,7 +198,7 @@ pub(super) fn consume_linear_expr<'a>(
                         notes: vec![
                             "destructure the enclosing record instead of moving a linear subfield via projection".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -234,7 +234,7 @@ pub(super) fn consume_linear_expr<'a>(
                         notes: vec![
                             "destructure the enclosing tuple instead of moving a linear subfield via projection".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -270,7 +270,7 @@ pub(super) fn consume_linear_expr<'a>(
                         notes: vec![
                             "cannot partially move a linear element out of an indexed container".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -345,7 +345,7 @@ pub(super) fn consume_linear_expr<'a>(
                                 notes: vec![
                                     "suspending at `await` in a subsequent argument may cancel the coroutine frame and silently drop earlier evaluated `@linear` temporaries; evaluate `await` before creating or passing `@linear` resources".into(),
                                 ],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -399,7 +399,7 @@ pub(super) fn consume_linear_expr<'a>(
                                 notes: vec![
                                     "suspending at `await` in a subsequent argument may cancel the coroutine frame and silently drop earlier evaluated `@linear` temporaries; evaluate `await` before creating or passing `@linear` resources".into(),
                                 ],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -467,7 +467,7 @@ pub(super) fn consume_linear_expr<'a>(
                             notes: vec![
                                 "suspending at `await` inside a record literal would hold earlier `@linear` field values across a suspension point; evaluate `await` first".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -513,7 +513,7 @@ pub(super) fn consume_linear_expr<'a>(
                             notes: vec![
                                 "suspending at `await` inside a tuple/list literal would hold earlier `@linear` elements across a suspension point; evaluate `await` first".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -587,7 +587,7 @@ pub(super) fn consume_linear_expr<'a>(
                         notes: vec![
                             "bind the `@linear` value to a local variable before inspecting it with `.match(...)`, then consume it".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -683,7 +683,7 @@ pub(super) fn consume_linear_expr<'a>(
                                 ),
                                 span: *sp,
                                 notes: vec!["a failed match guard falls through to subsequent arms; consume linear resources inside arm bodies instead".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -725,7 +725,7 @@ pub(super) fn consume_linear_expr<'a>(
                                 ),
                                 span: sp,
                                 notes: vec![format!("consume or return `{}` inside the `match` arm", local)],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -849,7 +849,7 @@ pub(super) fn consume_linear_expr<'a>(
                                     ),
                                     span: *sp,
                                     notes: vec!["consume the resource on both `if` and `else` branches or return inside the `if` branch".into()],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -909,7 +909,7 @@ pub(super) fn consume_linear_expr<'a>(
                             ),
                             span: *sp,
                             notes: vec!["short-circuit `&&`/`||`/`=>` may skip the right-hand side; consume linear resources unconditionally or in both `if`/`else` branches".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -968,7 +968,7 @@ pub(super) fn consume_linear_expr<'a>(
                     ),
                     span: expr.span,
                     notes: vec!["handle the error explicitly (consuming/rolling back the linear resource) instead of using `?` while it is live".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             for (desc, _) in &active_defers.pending_temps {
@@ -980,7 +980,7 @@ pub(super) fn consume_linear_expr<'a>(
                     ),
                     span: expr.span,
                     notes: vec!["evaluate `?` before constructing or passing `@linear` sibling arguments/fields".into()],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             false
@@ -1012,7 +1012,7 @@ pub(super) fn consume_linear_expr<'a>(
                     notes: vec![
                         "suspending at `await` may cancel the coroutine frame and silently drop live `@linear` resources; consume, commit, or rollback the resource before `await`".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             false
@@ -1101,7 +1101,7 @@ pub(super) fn consume_linear_expr<'a>(
                             notes: vec![
                                 "suspending at `await` inside a record update would hold earlier `@linear` values across a suspension point; evaluate `await` first".into(),
                             ],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -1239,7 +1239,7 @@ fn check_lambda_linear(
                     notes: vec![
                         "consume or return the `@linear` callback parameter along every path".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             inner_live.remove(pn);
@@ -1286,7 +1286,7 @@ fn check_lambda_linear(
                         notes: vec![
                             "only single-shot non-escaping callbacks may capture and consume an outer `@linear` resource".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -1319,7 +1319,7 @@ fn check_lambda_linear(
                         notes: vec![
                             "consume or return the `@linear` callback parameter along every path".into(),
                         ],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }

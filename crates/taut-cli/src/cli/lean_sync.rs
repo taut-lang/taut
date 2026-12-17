@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use taut_syntax::{FnDecl, Item};
 use taut_verify::{
-    LEAN4_RECEIPT_FORMAT, Lean4Receipt, Lean4ReceiptEntry, Lean4ReceiptVerdict, VerifyLeanSpec,
+    LEAN4_RECEIPT_FORMAT, Lean4Receipt, Lean4ReceiptEntry, VerifyLeanSpec,
     collect_local_imported_lean_digests, compute_canonical_fn_contract_sha256,
     default_lean4_receipt_path, ensure_lean4_project_files,
     export_verify_lean_bridge_spec, has_lean_verify_pin_attr, has_verify_lean_attr,
@@ -28,7 +28,7 @@ use taut_verify::{
     resolve_lean_proof_path, resolve_project_root_for_file,
     scaffold_external_proof_file_with_import, seal_lean4_receipt,
     verify_external_theorem_with_kernel,
-    verify_fn_against_lean4_receipt, verify_fn_with_lean4_bridge, write_file_if_changed,
+    verify_fn_with_lean4_bridge, write_file_if_changed,
     write_lean4_receipt_atomic,
 };
 
@@ -724,8 +724,10 @@ pub(crate) fn run_lean_sync_targets(
                                 imported_lean_files,
                                 theorem: thm_name.to_string(),
                                 axioms_used: axioms.clone(),
+                                extra_axioms: Vec::new(),
                                 axioms_clean: true,
                                 kernel_type_checked: true,
+                                state: taut_verify::LeanReceiptState::Verified,
                                 entry_sha256: String::new(),
                             };
                             batch.synced_fn_keys.insert((f.name.clone(), src_rel));
@@ -779,6 +781,7 @@ pub(crate) fn run_lean_sync_targets(
             spec_defs_path: batch.spec_defs_path_rel.clone(),
             spec_defs_sha256: batch.spec_defs_sha256.clone(),
             entries: merged_entries,
+            theorem_axioms: std::collections::BTreeMap::new(),
             receipt_sha256: String::new(),
         };
         seal_lean4_receipt(&mut receipt);
@@ -867,51 +870,76 @@ fn cmd_lean_status(args: &[String]) -> ExitCode {
         }
     };
 
-    let empty_filters = BTreeSet::new();
-    let mut ok = 0usize;
-    let mut stale = 0usize;
+    let mut counts = taut_verify::LeanReceiptStateCounts::default();
+    let mut non_verified = 0usize;
     for target_path in &resolved_targets {
         let target_str = target_path.to_string_lossy().to_string();
         let Ok(prog) = load_and_parse(&target_str) else {
             eprintln!("  [ERROR]      failed to load `{}`", target_str);
-            stale += 1;
+            non_verified += 1;
             continue;
         };
-        let fns = collect_lean_target_fns(&prog, false, &empty_filters);
-        for f in fns {
-            let Ok(Some(VerifyLeanSpec::External {
-                proof_path,
-                theorem,
-                ..
-            })) = parse_fn_lean_or_pin_spec(f)
-            else {
-                continue;
+        let (_prog_counts, statuses) =
+            taut_verify::collect_program_lean_receipt_statuses(&prog, None, false, false);
+        for st in statuses {
+            counts.increment(st.state);
+            let target_ref = match (&st.lean_file, &st.theorem) {
+                (Some(lf), Some(thm)) => format!("{}#{}", lf, thm),
+                (Some(lf), None) => lf.clone(),
+                _ => "<inline>".to_string(),
             };
-            match verify_fn_against_lean4_receipt(&prog, f, &proof_path, theorem.as_deref()) {
-                Lean4ReceiptVerdict::Verified { entry, .. } => {
-                    ok += 1;
+            let detail = st
+                .detail
+                .as_deref()
+                .map(|d| format!(" — {}", d))
+                .unwrap_or_default();
+            match st.state {
+                taut_verify::LeanReceiptState::Verified => {
                     println!(
-                        "  [OK:Lean4]   {} -> {}#{} (axioms={:?})",
-                        f.name, entry.lean_file, entry.theorem, entry.axioms_used
+                        "  [VERIFIED]              {} [{}] -> {} (axioms={:?})",
+                        st.fn_name, st.binding_kind, target_ref, st.axioms_used
                     );
                 }
-                Lean4ReceiptVerdict::MissingReceipt { .. } => {
-                    stale += 1;
-                    println!("  [MISSING]    {} -> {} (run `taut lean sync`)", f.name, proof_path);
+                taut_verify::LeanReceiptState::Pending => {
+                    non_verified += 1;
+                    println!(
+                        "  [PENDING]               {} [{}] -> {}{}",
+                        st.fn_name, st.binding_kind, target_ref, detail
+                    );
                 }
-                Lean4ReceiptVerdict::UncoveredFn { .. } => {
-                    stale += 1;
-                    println!("  [UNCOVERED]  {} -> {} (run `taut lean sync`)", f.name, proof_path);
+                taut_verify::LeanReceiptState::NotGenerated => {
+                    non_verified += 1;
+                    println!(
+                        "  [NOT_GENERATED]         {} [{}] -> {}{}",
+                        st.fn_name, st.binding_kind, target_ref, detail
+                    );
                 }
-                Lean4ReceiptVerdict::Drifted { reason, .. } => {
-                    stale += 1;
-                    println!("  [DRIFTED]    {} -> {}", f.name, reason);
+                taut_verify::LeanReceiptState::Unsupported => {
+                    non_verified += 1;
+                    println!(
+                        "  [UNSUPPORTED]           {} [{}] -> {}{}",
+                        st.fn_name, st.binding_kind, target_ref, detail
+                    );
+                }
+                taut_verify::LeanReceiptState::ExternalAssumptions => {
+                    non_verified += 1;
+                    println!(
+                        "  [EXTERNAL_ASSUMPTIONS]  {} [{}] -> {} (extra_axioms={:?}){}",
+                        st.fn_name, st.binding_kind, target_ref, st.extra_axioms, detail
+                    );
                 }
             }
         }
     }
-    println!("taut lean status: {} verified, {} pending/drifted", ok, stale);
-    if stale > 0 {
+    println!(
+        "taut lean status: verified={}, pending={}, not_generated={}, unsupported={}, external_assumptions={}",
+        counts.verified,
+        counts.pending,
+        counts.not_generated,
+        counts.unsupported,
+        counts.external_assumptions
+    );
+    if non_verified > 0 {
         ExitCode::from(1)
     } else {
         ExitCode::SUCCESS

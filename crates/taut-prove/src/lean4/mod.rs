@@ -1845,6 +1845,7 @@ pub use receipt::{
 /// together with a deterministic SHA-256 obligation manifest.
 #[cfg(test)]
 use export::contains_unsound_lean_token;
+pub use audit::{audit_lean4_file_axioms_live, parse_lean4_print_axioms_per_theorem};
 pub use export::{
     export_program_to_lean4, verify_lean4_certificates_dir,
     verify_lean4_certificates_dir_with_opts, write_lean4_export_dir,
@@ -1854,3 +1855,5 @@ pub use export::{
 mod tests;
 #[cfg(test)]
 mod tests_def183;
+#[cfg(test)]
+mod tests_phase3a2;

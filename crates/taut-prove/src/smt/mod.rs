@@ -85,6 +85,10 @@ pub struct ProofAuditReport {
     pub total: usize,
     pub verified: usize,
     pub failed: Vec<String>,
+    #[serde(default)]
+    pub lean_state: crate::diag::LeanReceiptState,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub theorem_axioms: BTreeMap<String, crate::diag::TheoremAxiomAudit>,
 }
 
 pub(super) const Z3_SIMPLIFIED_CHECK: &str = "(check-sat-using (then simplify solve-eqs smt))";
@@ -240,6 +244,8 @@ pub fn verify_proof_certificates_dir(
             total: k_rep.total + s_rep.total,
             verified: k_rep.verified + s_rep.verified,
             failed,
+            lean_state: s_rep.lean_state,
+            theorem_axioms: s_rep.theorem_axioms,
         });
     }
     let manifest_path = dir.join("proof_manifest.json");
@@ -384,6 +390,8 @@ pub fn verify_proof_certificates_dir(
         total: certs.len(),
         verified,
         failed,
+        lean_state: crate::diag::LeanReceiptState::NotGenerated,
+        theorem_axioms: BTreeMap::new(),
     })
 }
 

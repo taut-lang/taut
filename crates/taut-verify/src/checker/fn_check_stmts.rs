@@ -244,7 +244,7 @@ impl CheckerCtx {
                                     ),
                                     span: *span,
                                     notes: vec![format!("add `impl {} for {} {{ ... }}`", interface, inferred.display_name())],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             } else if !matches!(inferred, TypeExpr::Dyn { .. })
                                 && cur_fn.attrs.iter().any(|a| a.name == "mem.no_heap")
@@ -259,7 +259,7 @@ impl CheckerCtx {
                                     ),
                                     span: *span,
                                     notes: vec!["use static generic parameter `[T Interface]` on `@mem.no_heap` paths".into()],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         } else if !self.is_reported_dot_variant_expr(value)
@@ -275,7 +275,7 @@ impl CheckerCtx {
                                 ),
                                 span: *span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else {
                             self.check_fn_arg_liskov_subsumption(
@@ -343,6 +343,7 @@ impl CheckerCtx {
                         value.span,
                     );
                     let was_shadowed = var_types.contains_key(name);
+                    self.propagate_abstract_let(name, value);
                     let old_var_ty = var_types.get(name).cloned();
                     let target_fscalar = self.float_scalar_of_ty(&effective_ty);
                     // Evaluate RHS abstract facts BEFORE clearing shadowed outer `name` / `name.*`!
@@ -1072,7 +1073,7 @@ impl CheckerCtx {
                             ),
                             span: *span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     let mut p_types = var_types.clone();
@@ -1200,7 +1201,7 @@ impl CheckerCtx {
                                     ),
                                     span: *span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             self.check_expr_satisfies_type(
@@ -1246,7 +1247,7 @@ impl CheckerCtx {
                                 notes: vec![
                                     "provide a return value matching the function signature".into(),
                                 ],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else if !self.fn_state.cur_fn_handled_by_lean {
                             let diag_before_ret_ens = self.acc.diagnostics.len();
@@ -1312,7 +1313,7 @@ impl CheckerCtx {
                                 ),
                                 span: *span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         t.clone()
@@ -1373,7 +1374,7 @@ impl CheckerCtx {
                                     ),
                                     span: *span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             for (i, n) in names.iter().enumerate() {
@@ -1491,7 +1492,7 @@ impl CheckerCtx {
                                 ),
                                 span: *span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -1567,7 +1568,7 @@ impl CheckerCtx {
                             ),
                             span: *span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                     let rec_opt = self.defs.records.get(&rec_name).cloned().or_else(|| {
@@ -1641,7 +1642,7 @@ impl CheckerCtx {
                                     ),
                                     span: *fspan,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                                 continue;
                             }
@@ -1654,7 +1655,7 @@ impl CheckerCtx {
                                     ),
                                     span: *fspan,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                                 continue;
                             };
@@ -1766,7 +1767,7 @@ impl CheckerCtx {
                             ),
                             span: *span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -1880,7 +1881,7 @@ impl CheckerCtx {
                                 message: msg,
                                 span: *span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         Some((_, is_val_loop)) => {
@@ -1890,7 +1891,7 @@ impl CheckerCtx {
                                     message: "`break <value>` is only allowed inside a `loop { ... }` expression, not `while` or `for`".into(),
                                     span: *span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -1913,7 +1914,7 @@ impl CheckerCtx {
                             message: msg,
                             span: *span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }

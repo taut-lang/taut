@@ -527,7 +527,7 @@ impl CheckerCtx {
                             "define `fn matmul(self, rhs ...) ...` in `impl {}`",
                             raw_lt.display_name()
                         )],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 let mut lt = self.resolve_base_type(&raw_lt);
@@ -631,7 +631,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec!["both operands must have the same SIMD vector type".into()],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     } else if let Some(sk) = l_simd {
                         if sk.binop_builtin(*op).is_none() && user_op_method.is_none() {
@@ -644,7 +644,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -663,7 +663,7 @@ impl CheckerCtx {
                                 notes: vec![
                                     "floating-point `%` is not supported across backends; use integer `%` or compute `a - floor(a / b) * b`".into(),
                                 ],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else if (l_float && r_int)
                             || (l_int && r_float)
@@ -678,7 +678,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec!["convert explicitly with a chained cast (e.g. `x.as(Int64)`)".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else if l_int
                             && r_int
@@ -746,7 +746,7 @@ impl CheckerCtx {
                                 message: "bitwise operators are not supported on `Float`".into(),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor)
                             && matches!((l_sk, r_sk), (Some(a), Some(b)) if a != b)
@@ -760,7 +760,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec!["convert explicitly with `as` cast".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else if l_int && r_int {
                             if matches!(op, BinOp::Shl | BinOp::Shr) {
@@ -811,7 +811,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec!["convert explicitly with `as` cast".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else if (l_text || r_text) && expr.id.is_valid() {
                             self.acc.hir.text_cmp_nodes.insert(expr.id);
@@ -831,7 +831,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else {
                             let need_eq = match &lt {
@@ -856,7 +856,7 @@ impl CheckerCtx {
                                     ),
                                     span: expr.span,
                                     notes: vec![format!("add `@derive(Eq)` or `impl Eq for {} {{ ... }}`", lt.display_name())],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             } else if let Some(eq_m) = self.resolve_op_method(&raw_lt, "eq") {
                                 self.record_hir_op_call(expr, raw_lt.clone(), "eq", &eq_m, eq_m.span);
@@ -887,18 +887,20 @@ impl CheckerCtx {
                             if let Some(rule) = self.try_audit_nonzero_div_farkas(right, env) {
                                 self.record_farkas_audit("division denominator != 0", rule);
                             }
-                            self.acc.proofs.push(ProofRecord {
-                                obligation: "division denominator != 0".into(),
-                                tier: ProofTier::L0Fast,
-                                span: expr.span,
-                            });
+                            self.push_proof(
+                                ObligationKind::Safety,
+                                ObligationCategory::DivZero,
+                                ProofTier::L0Fast,
+                                expr.span,
+                                "division denominator != 0",
+                            );
                         } else {
                             self.acc.diagnostics.push(Diagnostic {
                                 code: "E0430".into(),
                                 message: "potential division/modulo by zero: denominator is not proved NonZero".into(),
                                 span: expr.span,
                                 notes: vec!["refine denominator with `where self != 0` or guard with `if denom != 0`".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     } else {
@@ -908,11 +910,13 @@ impl CheckerCtx {
                         if let Some(rule) = self.try_audit_nonzero_div_farkas(right, env) {
                             self.record_farkas_audit("division denominator != 0 (elided)", rule);
                         }
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: "division denominator != 0 (elided)".into(),
-                            tier: ProofTier::L0Fast,
-                            span: expr.span,
-                        });
+                        self.push_proof(
+                            ObligationKind::Safety,
+                            ObligationCategory::DivZero,
+                            ProofTier::L0Fast,
+                            expr.span,
+                            "division denominator != 0 (elided)",
+                        );
                     }
                     let ty_dep = self.type_depends_on_active_tparam(&raw_lt)
                         || self.type_depends_on_active_tparam(&rt);
@@ -1066,7 +1070,7 @@ impl CheckerCtx {
                                         ),
                                         span: expr.span,
                                         notes,
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }
@@ -1086,7 +1090,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     },
@@ -1106,7 +1110,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     },
@@ -1120,7 +1124,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -1152,7 +1156,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -1167,7 +1171,7 @@ impl CheckerCtx {
                             ),
                             span: expr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -1206,7 +1210,7 @@ impl CheckerCtx {
                         ),
                         span: start.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
                 if !self.types_compatible(&named_ty("Int"), &et) {
@@ -1218,7 +1222,7 @@ impl CheckerCtx {
                         ),
                         span: end.span,
                         notes: vec![],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -1371,7 +1375,7 @@ impl CheckerCtx {
                                 notes: vec![
                                     "evaluate the mutating index expression into a separate `let` binding before indexing".into(),
                                 ],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     }
@@ -1398,7 +1402,7 @@ impl CheckerCtx {
                             ),
                             span: index.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }
@@ -1419,7 +1423,7 @@ impl CheckerCtx {
                             ),
                             span: index.span,
                             notes: vec![format!("index interval [{}, {}] outside 0..{}", idx_abs.interval.min, idx_abs.interval.max, len)],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     } else if idx_abs.interval.min >= 0 && idx_abs.interval.max < len as i128 {
                         self.record_proved_safe_index(expr.id);
@@ -1453,11 +1457,13 @@ impl CheckerCtx {
                                 );
                             }
                         }
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: format!("array index in bounds 0..{} (elided)", len),
-                            tier: ProofTier::L0Fast,
-                            span: index.span,
-                        });
+                        self.push_proof(
+                            ObligationKind::Safety,
+                            ObligationCategory::Bounds,
+                            ProofTier::L0Fast,
+                            index.span,
+                            format!("array index in bounds 0..{} (elided)", len),
+                        );
                     } else if expr_simple_path(target).is_some() {
                         match self.try_prove_list_index_l0_or_build_l1(
                             target,
@@ -1468,11 +1474,13 @@ impl CheckerCtx {
                         ) {
                             Ok(Some(tier)) => {
                                 self.record_proved_safe_index(expr.id);
-                                self.acc.proofs.push(ProofRecord {
-                                    obligation: format!("array index in bounds 0..{} (elided)", len),
+                                self.push_proof(
+                                    ObligationKind::Safety,
+                                    ObligationCategory::Bounds,
                                     tier,
-                                    span: index.span,
-                                });
+                                    index.span,
+                                    format!("array index in bounds 0..{} (elided)", len),
+                                );
                             }
                             Ok(None) => {}
                             Err((base_q, goal_smt, q_prems)) => {
@@ -1521,11 +1529,13 @@ impl CheckerCtx {
                                 {
                                     self.record_farkas_audit(ob_text.clone(), rule);
                                 }
-                                self.acc.proofs.push(ProofRecord {
-                                    obligation: ob_text,
+                                self.push_proof(
+                                    ObligationKind::Safety,
+                                    ObligationCategory::Bounds,
                                     tier,
-                                    span: index.span,
-                                });
+                                    index.span,
+                                    ob_text,
+                                );
                             }
                             Ok(None) => {
                                 self.check_list_index_guaranteed_oob(
@@ -1590,7 +1600,7 @@ impl CheckerCtx {
                                 message: format!("unknown variant `{}` on enum `{}`", field, ename),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                             return;
                         }
@@ -1613,7 +1623,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                             return;
                         }
@@ -1702,7 +1712,7 @@ impl CheckerCtx {
                                 message: format!("unknown field `{}` on record `{}`", field, rname),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     } else if let Some(bf) = self.defs.bitfields.get(&rname) {
@@ -1712,7 +1722,7 @@ impl CheckerCtx {
                                 message: format!("unknown field `{}` on bitfield `{}`", field, rname),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     } else if let Some(u) = self.defs.unions.get(&rname) {
@@ -1722,7 +1732,7 @@ impl CheckerCtx {
                                 message: format!("unknown field `{}` on union `{}`", field, rname),
                                 span: expr.span,
                                 notes: vec![],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         } else if !self.fn_state.in_unsafe {
                             self.acc.diagnostics.push(Diagnostic {
@@ -1733,7 +1743,7 @@ impl CheckerCtx {
                                 ),
                                 span: expr.span,
                                 notes: vec!["wrap union field access in `unsafe { ... }`".into()],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                     } else if rname != "Any" && !self.fn_state.cur_type_params.contains(&rname) {
@@ -1742,7 +1752,7 @@ impl CheckerCtx {
                             message: format!("unknown field `{}` on type `{}`", field, rname),
                             span: expr.span,
                             notes: vec![],
-                            counterexample: BTreeMap::new(),
+                            counterexample: BTreeMap::new(), counterexample_kind: None,
                         });
                     }
                 }

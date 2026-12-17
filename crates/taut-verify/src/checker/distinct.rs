@@ -143,7 +143,7 @@ impl CheckerCtx {
                 "unwrap `{}` via `.raw()` only inside a `@verify.gate` function that validates/sanitizes it before returning a checkable outcome",
                 pretty_ty
             )],
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 
@@ -206,7 +206,7 @@ impl CheckerCtx {
                         "call `.raw()` on `{}` to explicitly extract its underlying integer index, or store values in `TypedList[{}, {}]`",
                         dname, dname, elem_hint
                     )],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         };
@@ -269,7 +269,7 @@ impl CheckerCtx {
                     "write `type {} = ...` for a nominal distinct type or `alias {} = ...` for a transparent alias",
                     ta.name, ta.name
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         if !ta.is_distinct {
@@ -284,7 +284,7 @@ impl CheckerCtx {
                     notes: vec![
                         "only nominal `type` declarations with a `where` invariant (or `@ffi.repr` unit enums) have an ABI-stable niche".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
             return;
@@ -308,7 +308,7 @@ impl CheckerCtx {
                     notes: vec![
                         "supported nominal `type` derives are `Eq`, `Ord`, `Hash`, `Display`, `Json`, `Add`, `Sub` (D-54)".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 continue;
             }
@@ -324,7 +324,7 @@ impl CheckerCtx {
                         ),
                         span: ta.span,
                         notes: vec!["remove `@derive(Add/Sub)` or implement a custom method in `impl`".into()],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                     continue;
                 };
@@ -353,7 +353,7 @@ impl CheckerCtx {
                     message: format!("invalid `@layout.niche` on `{}`: {}", ta.name, msg),
                     span: sp,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 return;
             }
@@ -370,7 +370,7 @@ impl CheckerCtx {
                 notes: vec![
                     "pointer-width / target-dependent integers (`USize`, `ISize`, `CSize`, `CLong`, `CULong`) vary across 32-bit vs 64-bit targets".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -386,7 +386,7 @@ impl CheckerCtx {
                 notes: vec![
                     "use a fixed-width integer base (`Int8`..`Int64`/`Int`, `UInt8`..`UInt64`) with a `where` clause".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         };
@@ -405,7 +405,7 @@ impl CheckerCtx {
                     "an unrefined `{}` permits all bit patterns; add a `where` clause excluding the niche sentinel",
                     ta.base.display_name()
                 )],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         };
@@ -417,7 +417,7 @@ impl CheckerCtx {
                     message: format!("invalid `@layout.niche` on `{}`: {}", ta.name, msg),
                     span: sp,
                     notes: vec![],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 return;
             }
@@ -496,14 +496,17 @@ impl CheckerCtx {
         match l0.check_predicate(&pred, Some("self")) {
             L0Result::Disproved(_) => {
                 self.acc.hir.niche_types.insert(ta.name.clone(), spec);
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!(
+                self.push_proof_for_fn(
+                    ta.name.clone(),
+                    ObligationKind::Safety,
+                    ObligationCategory::OtherSafety,
+                    ProofTier::L0Fast,
+                    attr_span,
+                    format!(
                         "`@layout.niche({})` disjoint from `{}` `where` invariant",
                         spec.value_i128, ta.name
                     ),
-                    tier: ProofTier::L0Fast,
-                    span: attr_span,
-                });
+                );
                 return;
             }
             L0Result::Proved => {
@@ -517,7 +520,7 @@ impl CheckerCtx {
                     notes: vec![
                         "choose a sentinel value that violates the `where` clause for every valid value of this type".into(),
                     ],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
                 return;
             }
@@ -607,14 +610,17 @@ impl CheckerCtx {
         match outcome {
             SmtOutcome::Proved => {
                 self.acc.hir.niche_types.insert(ta.name.clone(), spec);
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!(
+                self.push_proof_for_fn(
+                    ta.name.clone(),
+                    ObligationKind::Safety,
+                    ObligationCategory::OtherSafety,
+                    ProofTier::L1Smt,
+                    attr_span,
+                    format!(
                         "`@layout.niche({})` disjoint from `{}` `where` invariant",
                         spec.value_i128, ta.name
                     ),
-                    tier: ProofTier::L1Smt,
-                    span: attr_span,
-                });
+                );
             }
             SmtOutcome::Counterexample(model) => {
                 self.acc.diagnostics.push(Diagnostic {
@@ -627,7 +633,7 @@ impl CheckerCtx {
                     notes: vec![
                         "choose a sentinel value that violates the `where` clause for every valid value of this type".into(),
                     ],
-                    counterexample: model,
+                    counterexample: model, counterexample_kind: None,
                 });
             }
             SmtOutcome::Unknown(reason) => {
@@ -639,7 +645,7 @@ impl CheckerCtx {
                     ),
                     span: attr_span,
                     notes: vec![format!("solver returned Unknown (fail-closed): {}", reason)],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -708,14 +714,17 @@ impl CheckerCtx {
             l0.assume_expr(&pa, None);
             l0.assume_expr(&pb, None);
             if matches!(l0.check_predicate(&p_res, None), L0Result::Proved) {
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!(
+                self.push_proof_for_fn(
+                    ta.name.clone(),
+                    ObligationKind::FunctionalContract,
+                    ObligationCategory::Invariant,
+                    ProofTier::L0Fast,
+                    sp,
+                    format!(
                         "@derive({}) refinement closure on `type {}`",
                         derive_name, ta.name
                     ),
-                    tier: ProofTier::L0Fast,
-                    span: sp,
-                });
+                );
                 return;
             }
         }
@@ -738,14 +747,17 @@ impl CheckerCtx {
         };
         match outcome {
             SmtOutcome::Proved => {
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!(
+                self.push_proof_for_fn(
+                    ta.name.clone(),
+                    ObligationKind::FunctionalContract,
+                    ObligationCategory::Invariant,
+                    ProofTier::L1Smt,
+                    sp,
+                    format!(
                         "@derive({}) refinement closure on `type {}`",
                         derive_name, ta.name
                     ),
-                    tier: ProofTier::L1Smt,
-                    span: sp,
-                });
+                );
             }
             SmtOutcome::Counterexample(model) => {
                 self.acc.diagnostics.push(Diagnostic {
@@ -762,7 +774,7 @@ impl CheckerCtx {
                         ta.name,
                         if op == BinOp::Add { "+" } else { "-" }
                     )],
-                    counterexample: model,
+                    counterexample: model, counterexample_kind: None,
                 });
             }
             SmtOutcome::Unknown(reason) => {
@@ -774,7 +786,7 @@ impl CheckerCtx {
                     ),
                     span: sp,
                     notes: vec![reason],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             }
         }
@@ -807,7 +819,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -825,7 +837,7 @@ impl CheckerCtx {
                 ),
                 span: arg_expr.span,
                 notes: vec![],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return;
         }
@@ -844,15 +856,17 @@ impl CheckerCtx {
                 l0_ok = true;
             }
             if l0_ok {
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!(
+                self.push_proof(
+                    ObligationKind::FunctionalContract,
+                    ObligationCategory::Precondition,
+                    ProofTier::L0Fast,
+                    span,
+                    format!(
                         "`{}.{}(...)` satisfies `where` refinement",
                         distinct_ty.display_name(),
                         field
                     ),
-                    tier: ProofTier::L0Fast,
-                    span,
-                });
+                );
                 return;
             }
             let mut q = self.new_smt_query();
@@ -874,18 +888,20 @@ impl CheckerCtx {
             };
             match outcome {
                 SmtOutcome::Proved => {
-                    self.acc.proofs.push(ProofRecord {
-                        obligation: format!(
+                    self.push_proof(
+                        ObligationKind::FunctionalContract,
+                        ObligationCategory::Precondition,
+                        ProofTier::L1Smt,
+                        span,
+                        format!(
                             "`{}.{}(...)` satisfies `where` refinement",
                             distinct_ty.display_name(),
                             field
                         ),
-                        tier: ProofTier::L1Smt,
-                        span,
-                    });
+                    );
                 }
                 SmtOutcome::Counterexample(model) => {
-                    self.acc.diagnostics.push(Diagnostic {
+                    let mut diag = Diagnostic {
                         code: "E0412".into(),
                         message: format!(
                             "refinement violation in `{}.{}(...)`: argument does not satisfy `{}`'s `where` clause",
@@ -895,8 +911,10 @@ impl CheckerCtx {
                         ),
                         span,
                         notes: vec![],
-                        counterexample: model,
-                    });
+                        counterexample: model, counterexample_kind: None,
+                    };
+                    self.annotate_counterexample_diag(&mut diag, &[&args[0].value, &obligation_expr]);
+                    self.acc.diagnostics.push(diag);
                 }
                 SmtOutcome::Unknown(reason) => {
                     self.acc.diagnostics.push(Diagnostic {
@@ -909,7 +927,7 @@ impl CheckerCtx {
                         ),
                         span,
                         notes: vec![reason],
-                        counterexample: BTreeMap::new(),
+                        counterexample: BTreeMap::new(), counterexample_kind: None,
                     });
                 }
             }
@@ -1032,7 +1050,7 @@ impl CheckerCtx {
                 notes: vec![
                     "nominal `type` declarations never implicitly mix with their base type or other distinct types; convert explicitly via `.raw()` or `Type.from(...)` (or use `alias` for a transparent alias)".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return true;
         }
@@ -1067,7 +1085,7 @@ impl CheckerCtx {
                 ),
                 span: expr.span,
                 notes: vec![hint],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
             return true;
         }
@@ -1131,7 +1149,7 @@ impl CheckerCtx {
                 ),
                 span,
                 notes: vec![format!("extract `.raw()` first or define an explicit method on `{}`", ta.name)],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }
@@ -1271,7 +1289,7 @@ impl CheckerCtx {
                         "index interval [{}, {}] outside 0..{}",
                         idx_abs.interval.min, idx_abs.interval.max, len
                     )],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else if idx_abs.interval.min >= 0 && idx_abs.interval.max < len as i128 {
                 self.record_proved_safe_index(expr.id);
@@ -1280,11 +1298,13 @@ impl CheckerCtx {
                 {
                     *proved_safe = true;
                 }
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!("byte string index in bounds 0..{} (elided)", len),
-                    tier: ProofTier::L0Fast,
-                    span: index.span,
-                });
+                self.push_proof(
+                    ObligationKind::Safety,
+                    ObligationCategory::Bounds,
+                    ProofTier::L0Fast,
+                    index.span,
+                    format!("byte string index in bounds 0..{} (elided)", len),
+                );
             }
             return;
         }
@@ -1303,7 +1323,7 @@ impl CheckerCtx {
                         "index interval [{}, {}] outside 0..[{}, {}]",
                         idx_abs.interval.min, idx_abs.interval.max, len_abs.interval.min, len_abs.interval.max
                     )],
-                    counterexample: BTreeMap::new(),
+                    counterexample: BTreeMap::new(), counterexample_kind: None,
                 });
             } else if idx_abs.interval.min >= 0 && idx_abs.interval.max < len_abs.interval.min {
                 self.record_proved_safe_index(expr.id);
@@ -1312,14 +1332,16 @@ impl CheckerCtx {
                 {
                     *proved_safe = true;
                 }
-                self.acc.proofs.push(ProofRecord {
-                    obligation: format!(
+                self.push_proof(
+                    ObligationKind::Safety,
+                    ObligationCategory::Bounds,
+                    ProofTier::L0Fast,
+                    index.span,
+                    format!(
                         "span index `{}[...]` proved in bounds `0 <= idx < {}.len` (bounds-check elided)",
                         lpath, lpath
                     ),
-                    tier: ProofTier::L0Fast,
-                    span: index.span,
-                });
+                );
             } else {
                 let ob_text = format!(
                     "span index `{}[...]` proved in bounds `0 <= idx < {}.len` (bounds-check elided)",
@@ -1339,11 +1361,13 @@ impl CheckerCtx {
                         {
                             *proved_safe = true;
                         }
-                        self.acc.proofs.push(ProofRecord {
-                            obligation: ob_text,
+                        self.push_proof(
+                            ObligationKind::Safety,
+                            ObligationCategory::Bounds,
                             tier,
-                            span: index.span,
-                        });
+                            index.span,
+                            ob_text,
+                        );
                     }
                     Ok(None) => {}
                     Err((base_q, goal_smt, q_prems)) => {

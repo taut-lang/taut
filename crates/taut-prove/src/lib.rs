@@ -30,7 +30,9 @@ pub use dep_kernel::{
     compute_dep_kernel_bundle_sha256, export_dep_kernel_bundle, verify_dep_kernel_bundle_dir,
 };
 pub use diag::{
-    CastVerdict, Diagnostic, ObligationClassCounts, ObligationKind, ProofRecord, ProofTier,
+    CastVerdict, CounterexampleKind, Diagnostic, LeanFunctionReceiptStatus, LeanReceiptState,
+    LeanReceiptStateCounts, ObligationCategory, ObligationClassCounts, ObligationId,
+    ObligationKind, ProofRecord, ProofTier, TheoremAxiomAudit,
 };
 pub use type_domain::{
     IntRangeDomain, ResolvedTypeDomain, TypeDomainResolver, collect_comptime_type_props,

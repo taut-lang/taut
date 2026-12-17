@@ -11,7 +11,7 @@
 //!    during `taut check` and reported in `--audit-specs`.
 
 use crate::checker::{
-    CheckReport, CheckerCtx, Diagnostic, ProofRecord, ProofTier, rename_ident_in_premises,
+    CheckReport, CheckerCtx, Diagnostic, ProofTier, rename_ident_in_premises,
     subst_fn_self, type_head_name,
 };
 use crate::db::canonical_std_rel_path;
@@ -193,11 +193,14 @@ pub(crate) fn enforce_unique_result_in_check_fn(
     let span = orig_fn.ensures.first().map(|e| e.span).unwrap_or(attr.span);
     match check_unique_result_in_ctx(ctx, f_canon, canon_map, pre_smt_vars, pre_premises, pre_var_types) {
         UniqueResultVerdict::Proved => {
-            ctx.acc.proofs.push(ProofRecord {
-                obligation: format!("@verify.unique_result uniqueness proof for `{}`", orig_fn.name),
-                tier: ProofTier::L1Smt,
-                span: attr.span,
-            });
+            ctx.push_proof_for_fn(
+                orig_fn.name.clone(),
+                crate::ObligationKind::FunctionalContract,
+                crate::ObligationCategory::Postcondition,
+                ProofTier::L1Smt,
+                attr.span,
+                format!("@verify.unique_result uniqueness proof for `{}`", orig_fn.name),
+            );
         }
         UniqueResultVerdict::NonUnique(ce) => {
             ctx.acc.diagnostics.push(Diagnostic {
@@ -210,7 +213,7 @@ pub(crate) fn enforce_unique_result_in_check_fn(
                 notes: vec![
                     "strengthen `ensures` so every valid input uniquely pins `result`, or remove `@verify.unique_result` if multiple outputs are intentionally permitted".into(),
                 ],
-                counterexample: ce,
+                counterexample: ce, counterexample_kind: None,
             });
         }
         UniqueResultVerdict::Unknown(reason) => {
@@ -221,7 +224,7 @@ pub(crate) fn enforce_unique_result_in_check_fn(
                 notes: vec![
                     "solver could not prove `∀x, a, b. P(x) ∧ Q(x, a) ∧ Q(x, b) ⇒ a = b`; simplify the contract into the decidable SMT fragment".into(),
                 ],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
     }

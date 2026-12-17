@@ -641,7 +641,7 @@ impl CheckerCtx {
                                     ),
                                     span: def.span,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                         }
@@ -681,7 +681,7 @@ impl CheckerCtx {
                                 notes: vec![
                                     "enums with `@ffi.repr(<IntTy>)` or explicit `= N` discriminants must have unit-only variants with distinct in-range discriminants".into(),
                                 ],
-                                counterexample: BTreeMap::new(),
+                                counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
                         Some(r)
@@ -696,7 +696,7 @@ impl CheckerCtx {
                                     message: format!("invalid `@layout.niche` on enum `{}`: {}", e.name, msg),
                                     span: sp,
                                     notes: vec![],
-                                    counterexample: BTreeMap::new(),
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
                                 });
                             }
                             Ok((_, attr_span)) => {
@@ -709,7 +709,7 @@ impl CheckerCtx {
                                         ),
                                         span: attr_span,
                                         notes: vec![],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 } else if explicit_repr_ty
                                     .as_ref()
@@ -723,7 +723,7 @@ impl CheckerCtx {
                                         ),
                                         span: attr_span,
                                         notes: vec![],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 } else if let Some(sk) = taut_syntax::layout::enum_repr_int_scalar(e) {
                                     match taut_syntax::layout::parse_niche_spec_for_scalar(&e.attrs, sk) {
@@ -747,18 +747,21 @@ impl CheckerCtx {
                                                         notes: vec![
                                                             "choose a sentinel value inside the `@ffi.repr(...)` integer range that is not used by any variant".into(),
                                                         ],
-                                                        counterexample: BTreeMap::new(),
+                                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                                     });
                                                 } else {
                                                     self.acc.hir.niche_types.insert(e.name.clone(), spec);
-                                                    self.acc.proofs.push(ProofRecord {
-                                                        obligation: format!(
+                                                    self.push_proof_for_fn(
+                                                        e.name.clone(),
+                                                        ObligationKind::Safety,
+                                                        ObligationCategory::OtherSafety,
+                                                        ProofTier::L0Fast,
+                                                        attr_span,
+                                                        format!(
                                                             "`@layout.niche({})` disjoint from `{}` enum discriminants",
                                                             spec.value_i128, e.name
                                                         ),
-                                                        tier: ProofTier::L0Fast,
-                                                        span: attr_span,
-                                                    });
+                                                    );
                                                 }
                                             }
                                         }
@@ -768,7 +771,7 @@ impl CheckerCtx {
                                                 message: format!("invalid `@layout.niche` on enum `{}`: {}", e.name, msg),
                                                 span: sp,
                                                 notes: vec![],
-                                                counterexample: BTreeMap::new(),
+                                                counterexample: BTreeMap::new(), counterexample_kind: None,
                                             });
                                         }
                                         None => {}
@@ -784,7 +787,7 @@ impl CheckerCtx {
                                         notes: vec![
                                             "annotate the unit enum with `@ffi.repr(UInt8|UInt16|UInt32|UInt64|Int8..Int64)` alongside `@layout.niche(...)`".into(),
                                         ],
-                                        counterexample: BTreeMap::new(),
+                                        counterexample: BTreeMap::new(), counterexample_kind: None,
                                     });
                                 }
                             }

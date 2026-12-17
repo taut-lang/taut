@@ -806,7 +806,7 @@ impl CheckerCtx {
                 ),
                 span: index.span,
                 notes: vec![reason],
-                counterexample: BTreeMap::new(),
+                counterexample: BTreeMap::new(), counterexample_kind: None,
             });
         }
         None

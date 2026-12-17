@@ -56,7 +56,7 @@ impl EffectsVisitor<'_> {
             message,
             span,
             notes: note.into_iter().collect(),
-            counterexample: BTreeMap::new(),
+            counterexample: BTreeMap::new(), counterexample_kind: None,
         });
     }
 

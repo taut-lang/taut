@@ -166,7 +166,7 @@ pub(crate) fn emit_sarif_report(file: &str, prog: &taut_syntax::Program, report:
                 .collect();
             msg.push_str(&format!(" (counterexample: {})", pairs.join(", ")));
         }
-        serde_json::json!({
+        let mut obj = serde_json::json!({
             "ruleId": d.code,
             "level": level,
             "message": { "text": msg },
@@ -179,7 +179,13 @@ pub(crate) fn emit_sarif_report(file: &str, prog: &taut_syntax::Program, report:
                     }
                 }
             }]
-        })
+        });
+        if let Some(kind) = d.counterexample_kind {
+            obj["properties"] = serde_json::json!({
+                "counterexample_kind": kind.as_str(),
+            });
+        }
+        obj
     };
     let mut results: Vec<serde_json::Value> = report
         .diagnostics
