@@ -1677,6 +1677,29 @@ pub pure fn pinned_fn(x Int) Int
 {
     x + 1
 }
+
+pub record Bounded[T] {
+    pub v Int,
+    pub tag T,
+} where self.v >= 0
+
+impl[T] Bounded[T] {
+    pub pure fn try_new(v Int, tag T) Result[Bounded[T], Int] {
+        if v >= 0 {
+            Ok(Bounded { v = v, tag = tag })
+        } else {
+            Err(-1)
+        }
+    }
+
+    pub pure fn maybe_new(v Int, tag T) Option[Bounded[T]] {
+        if v >= 0 {
+            Some(Bounded { v = v, tag = tag })
+        } else {
+            None
+        }
+    }
+}
 "#;
         let mut prog = parse(src).expect("parse honest coverage fixture");
         taut_syntax::assign_node_ids(&mut prog);
@@ -1696,8 +1719,10 @@ pub pure fn pinned_fn(x Int) Int
         verify_receipt_integrity(&receipt).expect("honest receipt integrity");
 
         // `only_requires` MUST be `precondition_only`, NEVER conflated into `postcondition_proved`!
+        // `Bounded[T].try_new` (Result[Bounded[T], _]) and `maybe_new` (Option[Bounded[T]]) enforce
+        // record `where` invariants on construction, so they count as `postcondition_proved`.
         assert_eq!(receipt.function_coverage.precondition_only, 1);
-        assert_eq!(receipt.function_coverage.postcondition_proved, 2); // with_postcondition + pinned_fn
+        assert_eq!(receipt.function_coverage.postcondition_proved, 4); // with_postcondition + pinned_fn + Bounded.{try_new,maybe_new}
         assert_eq!(receipt.function_coverage.safety_only, 1); // bare_safety
         assert_eq!(receipt.function_coverage.domain_theorem_pinned, 1); // pinned_fn
         assert_eq!(receipt.function_coverage.lean4_certified_contracts, 0); // no Lean receipt consumed!
@@ -1708,6 +1733,24 @@ pub pure fn pinned_fn(x Int) Int
         assert!(receipt.obligation_classes.functional_contract >= 2);
         assert_eq!(receipt.obligation_classes.domain_theorem, 1);
         assert_eq!(receipt.obligation_classes.translation_validation, 2);
+
+        // A `DomainTheorem` ProofRecord alongside `domain_theorem_pinned == 1` must NOT double-count.
+        let mut rep_with_dt = rep.clone();
+        rep_with_dt.proofs.push(taut_prove::ProofRecord {
+            obligation: "@verify.pin theorem `domain_thm` audited".into(),
+            tier: taut_prove::ProofTier::Lean4Verified,
+            span: taut_syntax::Span::default(),
+        });
+        let obl_dedup = crate::trust_report::compute_obligation_classes(
+            &prog,
+            &rep_with_dt,
+            false,
+            false,
+            0,
+            1,
+            2,
+        );
+        assert_eq!(obl_dedup.domain_theorem, 1);
 
         // TrustConeRawInput agrees 100% with VerificationReceipt!
         let raw = crate::extract_trust_cone_raw(
@@ -1721,7 +1764,7 @@ pub pure fn pinned_fn(x Int) Int
             },
         );
         assert_eq!(raw.precondition_only_fns, 1);
-        assert_eq!(raw.postcondition_proved_fns, 2);
+        assert_eq!(raw.postcondition_proved_fns, 4);
         assert_eq!(raw.safety_only_fns, 1);
         assert_eq!(raw.domain_theorem_pinned_fns, 1);
         assert_eq!(raw.lean4_certified_contracts, 0);

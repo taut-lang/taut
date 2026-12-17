@@ -167,6 +167,7 @@ fn test_trust_report_aggregator_gold_vs_warning_and_d53_separation() {
             testing.assert_true(tbl.contains("5-Class Obligation Taxonomy"), "table renders 5-class taxonomy")
             let jout = rep.to_json()
             testing.assert_true(jout.contains("\"function_coverage\""), "json has function_coverage")
+            testing.assert_true(jout.contains("\"lean4_certified_contracts\":1"), "function_coverage includes lean4_certified_contracts")
             testing.assert_true(jout.contains("\"obligation_classes\""), "json has obligation_classes")
         }
     }

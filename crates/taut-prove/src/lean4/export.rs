@@ -1841,6 +1841,14 @@ pub(super) fn export_verify_lean_bridge_spec(
                     render_domain_alias_prop(&pdom, &p.name, &pname_lean, &bridge_render_ctx)
                 {
                     preconds.push(alias_prop);
+                } else if p.predicate.is_none()
+                    && let Some(mb) = pdom.lean_machine_bounds(&pname_lean)
+                {
+                    // `@verify.lean` bridge specs emit implication preconditions (never positional
+                    // `KeelMetatheory` binders), so bare unsigned/narrow machine scalars and
+                    // unrefined nominal wrappers (`type ByteVal = UInt8`) always receive their
+                    // exact machine-integer bounds.
+                    preconds.push(mb);
                 }
                 if let Some(ed) = pdom.elem_domain.as_deref()
                     && let Some(elem_prop) =

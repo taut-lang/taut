@@ -352,7 +352,13 @@ impl ResolvedTypeDomain {
 #[derive(Debug, Clone)]
 pub struct TypeDomainResolver {
     aliases: BTreeMap<String, (Vec<String>, TypeExpr, Option<Expr>)>,
+    alias_shorts: BTreeMap<String, String>,
+    ambiguous_alias_shorts: BTreeSet<String>,
     repr_unit_enums: BTreeMap<String, (TypeExpr, Option<(i128, i128)>)>,
+    enum_shorts: BTreeMap<String, String>,
+    ambiguous_enum_shorts: BTreeSet<String>,
+    non_alias_types: BTreeSet<String>,
+    non_alias_shorts: BTreeSet<String>,
     ptr_width_bits: u8,
 }
 
@@ -418,6 +424,121 @@ fn normalize_ptr_width(ptr_width_bits: u8) -> u8 {
 }
 
 impl TypeDomainResolver {
+    fn empty(ptr_width_bits: u8) -> Self {
+        Self {
+            aliases: BTreeMap::new(),
+            alias_shorts: BTreeMap::new(),
+            ambiguous_alias_shorts: BTreeSet::new(),
+            repr_unit_enums: BTreeMap::new(),
+            enum_shorts: BTreeMap::new(),
+            ambiguous_enum_shorts: BTreeSet::new(),
+            non_alias_types: BTreeSet::new(),
+            non_alias_shorts: BTreeSet::new(),
+            ptr_width_bits: normalize_ptr_width(ptr_width_bits),
+        }
+    }
+
+    fn register_alias(&mut self, name: String, entry: (Vec<String>, TypeExpr, Option<Expr>)) {
+        let short = name.rsplit('.').next().unwrap_or(name.as_str()).to_string();
+        self.aliases.entry(name.clone()).or_insert(entry);
+        if short != name {
+            if let Some(existing) = self.alias_shorts.get(&short) {
+                if existing != &name {
+                    self.alias_shorts.remove(&short);
+                    self.ambiguous_alias_shorts.insert(short);
+                }
+            } else if !self.ambiguous_alias_shorts.contains(&short) {
+                self.alias_shorts.insert(short, name);
+            }
+        }
+    }
+
+    fn register_repr_enum(&mut self, name: String, entry: (TypeExpr, Option<(i128, i128)>)) {
+        let short = name.rsplit('.').next().unwrap_or(name.as_str()).to_string();
+        self.repr_unit_enums.entry(name.clone()).or_insert(entry);
+        if short != name {
+            if let Some(existing) = self.enum_shorts.get(&short) {
+                if existing != &name {
+                    self.enum_shorts.remove(&short);
+                    self.ambiguous_enum_shorts.insert(short);
+                }
+            } else if !self.ambiguous_enum_shorts.contains(&short) {
+                self.enum_shorts.insert(short, name);
+            }
+        }
+    }
+
+    fn register_non_alias(&mut self, name: &str) {
+        self.non_alias_types.insert(name.to_string());
+        let short = name.rsplit('.').next().unwrap_or(name);
+        self.non_alias_shorts.insert(short.to_string());
+    }
+
+    fn has_non_alias_suffix(&self, suffix: &str) -> bool {
+        self.non_alias_types.iter().any(|k| k.ends_with(suffix))
+    }
+
+    fn lookup_alias_key<'a>(&'a self, name: &'a str) -> Option<&'a str> {
+        if self.non_alias_types.contains(name) {
+            return None;
+        }
+        if self.aliases.contains_key(name) {
+            return Some(name);
+        }
+        if name.contains('.') {
+            // Qualified name: allow only a unique `.{name}` suffix match; NEVER fall back
+            // to bare `short` across modules.
+            let suffix = format!(".{}", name);
+            if self.has_non_alias_suffix(&suffix) {
+                return None;
+            }
+            let mut found: Option<&str> = None;
+            for k in self.aliases.keys() {
+                if k.ends_with(&suffix) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(k.as_str());
+                }
+            }
+            return found;
+        }
+        if self.ambiguous_alias_shorts.contains(name) || self.non_alias_shorts.contains(name) {
+            return None;
+        }
+        self.alias_shorts.get(name).map(|s| s.as_str())
+    }
+
+    fn lookup_repr_enum(&self, name: &str) -> Option<&(TypeExpr, Option<(i128, i128)>)> {
+        if self.non_alias_types.contains(name) {
+            return None;
+        }
+        if let Some(v) = self.repr_unit_enums.get(name) {
+            return Some(v);
+        }
+        if name.contains('.') {
+            let suffix = format!(".{}", name);
+            if self.has_non_alias_suffix(&suffix) {
+                return None;
+            }
+            let mut found: Option<&(TypeExpr, Option<(i128, i128)>)> = None;
+            for (k, v) in &self.repr_unit_enums {
+                if k.ends_with(&suffix) {
+                    if found.is_some() {
+                        return None;
+                    }
+                    found = Some(v);
+                }
+            }
+            return found;
+        }
+        if self.ambiguous_enum_shorts.contains(name) || self.non_alias_shorts.contains(name) {
+            return None;
+        }
+        let canon = self.enum_shorts.get(name)?;
+        self.repr_unit_enums.get(canon)
+    }
+
     /// Builds a resolver from `program` using Taut's canonical `D-08` value-domain width
     /// ([`IntRangeDomain::VALUE_PTR_WIDTH_BITS`]) so L0, L1 Z3/BV, Lean 4 export, and MIR/LLVM
     /// agree 100% on integer value ranges. Use [`Self::from_program_with_ptr_width`] when
@@ -428,26 +549,24 @@ impl TypeDomainResolver {
 
     /// Builds a resolver from `program` with an explicit target pointer width (`32` or `64`).
     pub fn from_program_with_ptr_width(program: &Program, ptr_width_bits: u8) -> Self {
-        let mut aliases: BTreeMap<String, (Vec<String>, TypeExpr, Option<Expr>)> = BTreeMap::new();
-        let mut repr_unit_enums: BTreeMap<String, (TypeExpr, Option<(i128, i128)>)> =
-            BTreeMap::new();
+        let mut this = Self::empty(ptr_width_bits);
 
         for item in &program.items {
             match item {
                 Item::TypeAlias(ta) => {
-                    let entry = (
-                        ta.type_params.clone(),
-                        ta.base.clone(),
-                        ta.predicate.clone(),
+                    this.register_alias(
+                        ta.name.clone(),
+                        (ta.type_params.clone(), ta.base.clone(), ta.predicate.clone()),
                     );
-                    aliases.entry(ta.name.clone()).or_insert_with(|| entry.clone());
-                    let short = ta.name.rsplit('.').next().unwrap_or(ta.name.as_str());
-                    if short != ta.name {
-                        aliases.entry(short.to_string()).or_insert(entry);
-                    }
                 }
-                Item::Enum(ed) if ed.type_params.is_empty() && !ed.variants.is_empty() => {
-                    if ed.variants.iter().all(|v| v.fields.is_empty())
+                Item::Record(r) => this.register_non_alias(&r.name),
+                Item::Union(u) => this.register_non_alias(&u.name),
+                Item::Bitfield(bf) => this.register_non_alias(&bf.name),
+                Item::Interface(iface) => this.register_non_alias(&iface.name),
+                Item::Enum(ed) => {
+                    if ed.type_params.is_empty()
+                        && !ed.variants.is_empty()
+                        && ed.variants.iter().all(|v| v.fields.is_empty())
                         && let Some(repr_ty) = explicit_int_repr_attr(&ed.attrs)
                     {
                         let disc_bounds = enum_variant_discriminants(ed).ok().and_then(|ds| {
@@ -459,25 +578,16 @@ impl TypeDomainResolver {
                                 Some((lo, hi))
                             }
                         });
-                        let entry = (repr_ty, disc_bounds);
-                        repr_unit_enums
-                            .entry(ed.name.clone())
-                            .or_insert_with(|| entry.clone());
-                        let short = ed.name.rsplit('.').next().unwrap_or(ed.name.as_str());
-                        if short != ed.name {
-                            repr_unit_enums.entry(short.to_string()).or_insert(entry);
-                        }
+                        this.register_repr_enum(ed.name.clone(), (repr_ty, disc_bounds));
+                    } else {
+                        this.register_non_alias(&ed.name);
                     }
                 }
                 _ => {}
             }
         }
 
-        Self {
-            aliases,
-            repr_unit_enums,
-            ptr_width_bits: normalize_ptr_width(ptr_width_bits),
-        }
+        this
     }
 
     /// Builds a resolver directly from `taut-verify` definition tables and pointer width.
@@ -486,22 +596,18 @@ impl TypeDomainResolver {
         enums: &BTreeMap<String, EnumDecl>,
         ptr_width_bits: u8,
     ) -> Self {
-        let mut aliases: BTreeMap<String, (Vec<String>, TypeExpr, Option<Expr>)> = BTreeMap::new();
+        let mut this = Self::empty(ptr_width_bits);
         for (k, ta) in type_aliases {
             let entry = (
                 ta.type_params.clone(),
                 ta.base.clone(),
                 ta.predicate.clone(),
             );
-            aliases.entry(k.clone()).or_insert_with(|| entry.clone());
-            aliases.entry(ta.name.clone()).or_insert_with(|| entry.clone());
-            let short = ta.name.rsplit('.').next().unwrap_or(ta.name.as_str());
-            if short != ta.name {
-                aliases.entry(short.to_string()).or_insert(entry);
+            this.register_alias(k.clone(), entry.clone());
+            if ta.name != *k {
+                this.register_alias(ta.name.clone(), entry);
             }
         }
-        let mut repr_unit_enums: BTreeMap<String, (TypeExpr, Option<(i128, i128)>)> =
-            BTreeMap::new();
         for (k, ed) in enums {
             if ed.type_params.is_empty()
                 && !ed.variants.is_empty()
@@ -518,20 +624,18 @@ impl TypeDomainResolver {
                     }
                 });
                 let entry = (repr_ty, disc_bounds);
-                repr_unit_enums
-                    .entry(k.clone())
-                    .or_insert_with(|| entry.clone());
-                let short = ed.name.rsplit('.').next().unwrap_or(ed.name.as_str());
-                if short != ed.name {
-                    repr_unit_enums.entry(short.to_string()).or_insert(entry);
+                this.register_repr_enum(k.clone(), entry.clone());
+                if ed.name != *k {
+                    this.register_repr_enum(ed.name.clone(), entry);
+                }
+            } else {
+                this.register_non_alias(k);
+                if ed.name != *k {
+                    this.register_non_alias(&ed.name);
                 }
             }
         }
-        Self {
-            aliases,
-            repr_unit_enums,
-            ptr_width_bits: normalize_ptr_width(ptr_width_bits),
-        }
+        this
     }
 
     pub fn ptr_width_bits(&self) -> u8 {
@@ -555,15 +659,7 @@ impl TypeDomainResolver {
                 let TypeExpr::Named { name, args, .. } = &cur else {
                     break;
                 };
-                let short = name.rsplit('.').next().unwrap_or(name.as_str());
-                let lookup_key = if self.aliases.contains_key(name) {
-                    Some(name.as_str())
-                } else if self.aliases.contains_key(short) {
-                    Some(short)
-                } else {
-                    None
-                };
-                let Some(key) = lookup_key else {
+                let Some(key) = self.lookup_alias_key(name) else {
                     break;
                 };
                 if !visited.insert(key.to_string()) {
@@ -605,13 +701,12 @@ impl TypeDomainResolver {
             TypeExpr::Named { name, args, .. } => {
                 let short = name.rsplit('.').next().unwrap_or(name.as_str());
                 if args.is_empty() {
-                    if let Some(ir) = IntRangeDomain::from_scalar_name(short, self.ptr_width_bits) {
-                        underlying_int = Some(ir);
-                    } else if let Some((repr_ty, disc_bounds)) = self
-                        .repr_unit_enums
-                        .get(name)
-                        .or_else(|| self.repr_unit_enums.get(short))
+                    if !self.non_alias_types.contains(name)
+                        && (!name.contains('.') || name.starts_with("std."))
+                        && let Some(ir) = IntRangeDomain::from_scalar_name(short, self.ptr_width_bits)
                     {
+                        underlying_int = Some(ir);
+                    } else if let Some((repr_ty, disc_bounds)) = self.lookup_repr_enum(name) {
                         is_repr_unit_enum = true;
                         enum_discriminant_bounds = *disc_bounds;
                         if let TypeExpr::Named { name: rn, .. } = repr_ty {
@@ -652,9 +747,6 @@ impl TypeDomainResolver {
 
     /// Convenience helper returning the underlying `IntRangeDomain` for a type name.
     pub fn resolve_name_int_range(&self, name: &str) -> Option<IntRangeDomain> {
-        if let Some(ir) = IntRangeDomain::from_scalar_name(name, self.ptr_width_bits) {
-            return Some(ir);
-        }
         let ty = TypeExpr::Named {
             name: name.to_string(),
             version: None,

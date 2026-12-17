@@ -337,3 +337,165 @@ pub pure fn sum_sched_ids(xs List[McuSchedId]) Int
         exp.lean_source
     );
 }
+
+#[test]
+fn qualified_alias_short_name_never_collides_with_record_or_other_module() {
+    let mut prog = taut_syntax::parse(
+        r#"
+pub type Port = UInt16
+pub record PortRec { pub x Int }
+
+@ffi.repr(UInt8)
+pub enum WireTag { A = 1, B = 2 }
+pub record TagRec { pub y Int }
+"#,
+    )
+    .expect("parse collision fixture");
+    for item in &mut prog.items {
+        match item {
+            Item::TypeAlias(ta) if ta.name == "Port" => ta.name = "a.Port".into(),
+            Item::Record(r) if r.name == "PortRec" => r.name = "b.Port".into(),
+            Item::Enum(e) if e.name == "WireTag" => e.name = "c.Tag".into(),
+            Item::Record(r) if r.name == "TagRec" => r.name = "d.Tag".into(),
+            _ => {}
+        }
+    }
+    let resolver = TypeDomainResolver::from_program(&prog);
+    let named = |n: &str| TypeExpr::Named {
+        name: n.into(),
+        version: None,
+        args: Vec::new(),
+        span: Span::default(),
+    };
+
+    // Exact alias in module `a` resolves to UInt16.
+    let a_port = resolver.resolve(&named("a.Port"));
+    assert!(a_port.unwrapped_alias);
+    assert_eq!(a_port.underlying_int.map(|i| (i.min, i.max)), Some((0, 65535)));
+
+    // Record `b.Port` MUST NEVER fall back to `a.Port`!
+    let b_port = resolver.resolve(&named("b.Port"));
+    assert!(!b_port.unwrapped_alias);
+    assert_eq!(b_port.underlying_int, None);
+
+    // Qualified unknown module `x.Port` MUST NEVER fall back to `a.Port`!
+    let x_port = resolver.resolve(&named("x.Port"));
+    assert!(!x_port.unwrapped_alias);
+    assert_eq!(x_port.underlying_int, None);
+
+    // Unqualified `Port` is ambiguous between alias `a.Port` and record `b.Port` -> fail closed.
+    let ambig = resolver.resolve(&named("Port"));
+    assert!(!ambig.unwrapped_alias);
+    assert_eq!(ambig.underlying_int, None);
+
+    // Repr enum `c.Tag` resolves, while record `d.Tag` NEVER falls back to `c.Tag`.
+    let c_tag = resolver.resolve(&named("c.Tag"));
+    assert!(c_tag.is_repr_unit_enum);
+    assert_eq!(c_tag.underlying_int.map(|i| (i.min, i.max)), Some((0, 255)));
+
+    let d_tag = resolver.resolve(&named("d.Tag"));
+    assert!(!d_tag.is_repr_unit_enum);
+    assert_eq!(d_tag.underlying_int, None);
+}
+
+#[test]
+fn lean4_verify_lean_bridge_emits_machine_bounds_for_bare_u8_and_unrefined_nominal() {
+    let src = r#"
+pub type ByteVal = UInt8
+
+@verify.lean(by = "omega")
+pub pure fn u8_nonneg(x UInt8) Int
+    ensures result >= 0 && result <= 255
+{
+    x.as(Int)
+}
+
+@verify.lean(by = "omega")
+pub pure fn byte_val_nonneg(v ByteVal) Int
+    ensures result >= 0 && result <= 255
+{
+    v.raw().as(Int)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse bare u8 bridge fixture");
+    let bridge = crate::lean4::export_verify_lean_bridge_spec(&prog, "BareU8Bridge", None);
+    assert!(
+        bridge.spec_lean.contains("0 ≤ x") && bridge.spec_lean.contains("x ≤ 255"),
+        "expected UInt8 machine bounds in bridge spec for bare `x UInt8`:\n{}",
+        bridge.spec_lean
+    );
+    assert!(
+        bridge.spec_lean.contains("0 ≤ v") && bridge.spec_lean.contains("v ≤ 255"),
+        "expected UInt8 machine bounds in bridge spec for unrefined nominal `ByteVal = UInt8`:\n{}",
+        bridge.spec_lean
+    );
+
+    // If `lean` is installed on PATH, verify both `@verify.lean(by = "omega")` theorems live!
+    if let Ok(ver) = std::process::Command::new("lean").arg("--version").output()
+        && ver.status.success()
+    {
+        let tmp = std::env::temp_dir().join(format!(
+            "taut_phase3_0_bare_u8_bridge_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let u8_info = &bridge.fn_obligations["u8_nonneg"];
+        let bv_info = &bridge.fn_obligations["byte_val_nonneg"];
+        let u8_prop = &u8_info.combined_prop_name;
+        let u8_clause = &u8_info.clause_prop_names[0];
+        let bv_prop = &bv_info.combined_prop_name;
+        let bv_clause = &bv_info.clause_prop_names[0];
+        let mut proof_src = bridge.spec_lean.clone();
+        proof_src.push_str(&format!(
+            "\ntheorem prove_u8_nonneg : taut_obl_{u8_prop} := by\n  dsimp only [taut_obl_{u8_prop}, TautObligation.{u8_prop}, TautObligation.{u8_clause}, u8_nonneg]\n  omega\n\ntheorem prove_byte_val_nonneg : taut_obl_{bv_prop} := by\n  dsimp only [taut_obl_{bv_prop}, TautObligation.{bv_prop}, TautObligation.{bv_clause}, byte_val_nonneg]\n  omega\n"
+        ));
+        let lean_file = tmp.join("CheckBareU8.lean");
+        std::fs::write(&lean_file, &proof_src).unwrap();
+        let out = std::process::Command::new("lean")
+            .arg(&lean_file)
+            .output()
+            .expect("run lean");
+        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(
+            out.status.success(),
+            "live Lean 4 failed on bare UInt8 / ByteVal bridge proofs:\n{}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+#[test]
+fn comptime_type_props_handles_shadowing_and_skips_unresolved_generic_params() {
+    let src = r#"
+pub fn shadowed_size(x UInt8) Int {
+    let before = x.type.size
+    let x = 1000
+    let after = x.type.size
+    before + after
+}
+
+pub fn generic_size[T]() Int {
+    T.type.size
+}
+"#;
+    let mut prog = taut_syntax::parse(src).expect("parse shadowing + generic fixture");
+    taut_syntax::assign_node_ids(&mut prog);
+    let props = collect_comptime_type_props(&prog);
+
+    // Only `before = x.type.size` (with `x: UInt8`) should fold to `Int(1)`.
+    // Both `after = x.type.size` (shadowed by untyped `let x = 1000`) and
+    // `generic_size[T]` (`T.type.size`) MUST be skipped (never folded to 1 or 8!).
+    assert_eq!(
+        props.len(),
+        1,
+        "expected exactly 1 folded type prop (`before = x.type.size`), got: {:?}",
+        props
+    );
+    assert_eq!(
+        props.values().next(),
+        Some(&ComptimeTypePropVal::Int(1)),
+        "expected `before = x.type.size` to fold to 1 byte (UInt8)"
+    );
+}

@@ -629,7 +629,41 @@ pub fn build_formal_coverage_report(
             }
             Item::Impl(imp) => {
                 let owner = imp.target_ty.display_name();
-                let owner_has_where = record_with_where.contains(&owner);
+                let owner_base = match &imp.target_ty {
+                    TypeExpr::Named { name, .. } => name.as_str(),
+                    _ => owner.split('[').next().unwrap_or(owner.as_str()),
+                };
+                let owner_short = owner_base.rsplit('.').next().unwrap_or(owner_base);
+                let owner_has_where =
+                    record_with_where.contains(&owner) || record_with_where.contains(owner_base);
+                let matches_owner_direct = |ty: &TypeExpr| -> bool {
+                    match ty {
+                        TypeExpr::Named { name, .. } => {
+                            name == "Self"
+                                || name == owner_base
+                                || (!name.contains('.') && name == owner_short)
+                        }
+                        _ => {
+                            let d = ty.display_name();
+                            let d_base = d.split('[').next().unwrap_or(d.as_str());
+                            d == "Self" || d == owner || d_base == owner_base
+                        }
+                    }
+                };
+                let returns_owner = |rt: &TypeExpr| -> bool {
+                    if matches_owner_direct(rt) {
+                        return true;
+                    }
+                    if let TypeExpr::Named { name, args, .. } = rt {
+                        let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                        if matches!(short, "Result" | "Option")
+                            && let Some(inner) = args.first()
+                        {
+                            return matches_owner_direct(inner);
+                        }
+                    }
+                    false
+                };
                 for m in &imp.methods {
                     if m.is_test || m.is_comptime {
                         continue;
@@ -642,10 +676,7 @@ pub fn build_formal_coverage_report(
                     }
                     let preserves_where = owner_has_where
                         && (m.params.iter().any(|p| p.is_inout && p.name == "self")
-                            || m.ret_ty.as_ref().is_some_and(|rt| {
-                                let d = rt.display_name();
-                                d == owner || d == "Self"
-                            }));
+                            || m.ret_ty.as_ref().is_some_and(returns_owner));
                     fn_entries.push((format!("{}.{}", owner, m.name), m, preserves_where));
                 }
             }

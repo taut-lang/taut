@@ -406,7 +406,11 @@ fn collect_param_bounds(
     let mut hi = BTreeMap::new();
     for p in &f.params {
         let dom = domain_resolver.resolve(&p.ty);
-        if !dom.is_repr_unit_enum
+        // Keep synthesized bitpack/bound assumptions strictly synchronized with `export.rs`:
+        // `taut_obl_*` only emits `lean_machine_bounds` into `h_alias_*` / `h_ref_*` when the
+        // parameter has alias `where` refinements or an inline parameter predicate.
+        if (!dom.refinements.is_empty() || p.predicate.is_some())
+            && !dom.is_repr_unit_enum
             && let Some(ir) = dom.underlying_int
             && ir.is_narrow_or_unsigned()
         {

@@ -539,6 +539,7 @@ impl TrustConeReceipt {
         .set("postcondition_proved", json.JInt(inp.postcondition_proved_fns.raw()))
         .set("domain_theorem_pinned", json.JInt(inp.domain_theorem_pinned_fns.raw()))
         .set("unverified", json.JInt(inp.unproved_fns.raw()))
+        .set("lean4_certified_contracts", json.JInt(inp.lean4_certified_contracts.raw()))
 
         let obl_classes = json.JsonValue.object()
         .set("safety", json.JInt(inp.obl_safety.raw()))

@@ -299,7 +299,7 @@ pub fn compute_obligation_classes(
         + cast_recs.max(traps.summary.cast_eliminated)
         + other_safety_recs;
     counts.state_transition += model_check_safety;
-    counts.domain_theorem += domain_theorem_pinned;
+    counts.domain_theorem = counts.domain_theorem.max(domain_theorem_pinned);
     counts.translation_validation += translation_validation_count;
     counts
 }
@@ -323,7 +323,6 @@ pub fn extract_trust_cone_raw(
 
     let mut unwrap_residual = 0usize;
     let mut trusted_fns = 0usize;
-    let mut pinned_fns = 0usize;
     let mut inspect_fn = |f: &FnDecl| {
         if !is_in_scope(prog, f.span.file_id, opts) {
             return;
@@ -337,9 +336,6 @@ pub fn extract_trust_cone_raw(
         unwrap_residual += count_unwrap_block(&f.body);
         if fn_has_attr(&f.attrs, "verify.trusted") {
             trusted_fns += 1;
-        }
-        if fn_has_attr(&f.attrs, "verify.pin") || fn_has_attr(&f.attrs, "verify.lean") {
-            pinned_fns += 1;
         }
     };
     for item in &prog.items {
@@ -388,7 +384,7 @@ pub fn extract_trust_cone_raw(
     let safety_only_fns = fc.functional_spec_summary.safety_only;
     let precondition_only_fns = fc.functional_spec_summary.precondition_only;
     let postcondition_proved_fns = fc.functional_spec_summary.postcondition_proved;
-    let domain_theorem_pinned_fns = fc.functional_spec_summary.domain_theorem_pinned.max(pinned_fns);
+    let domain_theorem_pinned_fns = fc.functional_spec_summary.domain_theorem_pinned;
     let obligation_classes = compute_obligation_classes(
         prog,
         report,
