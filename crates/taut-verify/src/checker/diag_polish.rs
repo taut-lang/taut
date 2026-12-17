@@ -163,178 +163,95 @@ fn is_undetermined_diag(d: &Diagnostic) -> bool {
         || d.message.contains("(Fail-Closed)")
 }
 
-fn collect_expr_user_idents(e: &Expr, out: &mut BTreeSet<String>) {
-    match &e.kind {
-        ExprKind::Ident(name) => {
-            out.insert(name.clone());
-        }
-        ExprKind::Unary { expr, .. }
-        | ExprKind::Old(expr)
-        | ExprKind::Try(expr)
-        | ExprKind::Await(expr)
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::TryCast { expr, .. }
-        | ExprKind::GenericInst { expr, .. }
-        | ExprKind::ArrayRepeat { value: expr, .. } => {
-            collect_expr_user_idents(expr, out);
-        }
-        ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) | ExprKind::Block(b) => {
-            collect_block_user_idents(b, out);
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_expr_user_idents(left, out);
-            collect_expr_user_idents(right, out);
-        }
-        ExprKind::Range { start, end } => {
-            collect_expr_user_idents(start, out);
-            collect_expr_user_idents(end, out);
-        }
-        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
-            collect_expr_user_idents(target, out);
-        }
-        ExprKind::Index { target, index } => {
-            collect_expr_user_idents(target, out);
-            collect_expr_user_idents(index, out);
-        }
-        ExprKind::Call { callee, args } => {
-            collect_expr_user_idents(callee, out);
-            for a in args {
-                collect_expr_user_idents(&a.value, out);
-            }
-        }
-        ExprKind::MacroCall { args, .. } => {
-            for a in args {
-                collect_expr_user_idents(a, out);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (fname, fexpr) in fields {
-                out.insert(fname.clone());
-                collect_expr_user_idents(fexpr, out);
-            }
-        }
-        ExprKind::List(elems) | ExprKind::Tuple(elems) => {
-            for el in elems {
-                collect_expr_user_idents(el, out);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            collect_expr_user_idents(cond, out);
-            collect_block_user_idents(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_expr_user_idents(eb, out);
-            }
-        }
-        ExprKind::ComptimeFor { binding, iter, body } => {
-            out.insert(binding.clone());
-            collect_expr_user_idents(iter, out);
-            collect_block_user_idents(body, out);
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_expr_user_idents(scrutinee, out);
-            for arm in arms {
-                if let Some(g) = &arm.guard {
-                    collect_expr_user_idents(g, out);
+fn collect_fn_user_idents(f: &FnDecl) -> BTreeSet<String> {
+    struct UserIdentsCollector<'a>(&'a mut BTreeSet<String>);
+    impl<'ast> AstVisitor<'ast> for UserIdentsCollector<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            match stmt {
+                Stmt::Let { name, .. } => {
+                    self.0.insert(name.clone());
                 }
-                collect_expr_user_idents(&arm.body, out);
-            }
-        }
-        ExprKind::Quantifier { var, lo, hi, body, .. } => {
-            out.insert(var.clone());
-            collect_expr_user_idents(lo, out);
-            collect_expr_user_idents(hi, out);
-            collect_expr_user_idents(body, out);
-        }
-        ExprKind::Lambda { params, body, .. } => {
-            for p in params {
-                out.insert(p.name.clone());
-            }
-            collect_expr_user_idents(body, out);
-        }
-        _ => {}
-    }
-}
-
-fn collect_block_user_idents(b: &Block, out: &mut BTreeSet<String>) {
-    for st in &b.stmts {
-        match st {
-            Stmt::Let { name, value, .. } => {
-                out.insert(name.clone());
-                collect_expr_user_idents(value, out);
-            }
-            Stmt::LetTuple { names, value, .. } => {
-                for n in names {
-                    out.insert(n.clone());
+                Stmt::LetTuple { names, .. } => {
+                    self.0.extend(names.iter().cloned());
                 }
-                collect_expr_user_idents(value, out);
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                for (_, b, _) in fields {
-                    if b != "_" {
-                        out.insert(b.clone());
-                    }
+                Stmt::LetRecord { fields, .. } => {
+                    self.0
+                        .extend(fields.iter().filter(|(_, b, _)| b != "_").map(|(_, b, _)| b.clone()));
                 }
-                collect_expr_user_idents(value, out);
-            }
-            Stmt::Assign { target, value, .. } => {
-                collect_expr_user_idents(target, out);
-                collect_expr_user_idents(value, out);
-            }
-            Stmt::Return { value: Some(v), .. } => collect_expr_user_idents(v, out),
-            Stmt::Assert { cond, .. } => collect_expr_user_idents(cond, out),
-            Stmt::Expr { expr, .. } => collect_expr_user_idents(expr, out),
-            Stmt::Phase { target, body, .. } => {
-                out.insert(target.clone());
-                collect_block_user_idents(body, out);
-            }
-            Stmt::While { cond, invariants, decreases, body, .. } => {
-                collect_expr_user_idents(cond, out);
-                for inv in invariants {
-                    collect_expr_user_idents(inv, out);
+                Stmt::Phase { target, .. } => {
+                    self.0.insert(target.clone());
                 }
-                if let Some(dec) = decreases {
-                    collect_expr_user_idents(dec, out);
+                Stmt::Assert { cond, .. } => {
+                    self.visit_expr(cond);
+                    return;
                 }
-                collect_block_user_idents(body, out);
-            }
-            Stmt::For { binding, iter, body, .. } => {
-                match binding {
-                    ForBinding::Ident(v) => {
-                        out.insert(v.clone());
-                    }
-                    ForBinding::Tuple(vs) => {
-                        for v in vs {
-                            out.insert(v.clone());
+                Stmt::For { binding, iter, body, .. } => {
+                    match binding {
+                        ForBinding::Ident(v) => {
+                            self.0.insert(v.clone());
+                        }
+                        ForBinding::Tuple(vs) => {
+                            self.0.extend(vs.iter().cloned());
                         }
                     }
+                    self.visit_expr(iter);
+                    self.visit_block(body);
+                    return;
                 }
-                collect_expr_user_idents(iter, out);
-                collect_block_user_idents(body, out);
+                Stmt::Break { .. } | Stmt::Continue { .. } => return,
+                _ => {}
             }
-            Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
-                collect_block_user_idents(body, out);
+            walk_stmt(self, stmt);
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            match &expr.kind {
+                ExprKind::Ident(name) => {
+                    self.0.insert(name.clone());
+                }
+                ExprKind::RecordLit { fields, .. } => {
+                    for (fname, _) in fields {
+                        self.0.insert(fname.clone());
+                    }
+                }
+                ExprKind::ComptimeFor { binding, .. } => {
+                    self.0.insert(binding.clone());
+                }
+                ExprKind::Quantifier { var, lo, hi, body, .. } => {
+                    self.0.insert(var.clone());
+                    self.visit_expr(lo);
+                    self.visit_expr(hi);
+                    self.visit_expr(body);
+                    return;
+                }
+                ExprKind::Lambda { params, .. } => {
+                    for p in params {
+                        self.0.insert(p.name.clone());
+                    }
+                }
+                ExprKind::RecordUpdate { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_)
+                | ExprKind::MatchPred { .. } => return,
+                _ => {}
             }
-            _ => {}
+            walk_expr(self, expr);
         }
     }
-    if let Some(t) = &b.tail {
-        collect_expr_user_idents(t, out);
-    }
-}
-
-fn collect_fn_user_idents(f: &FnDecl) -> BTreeSet<String> {
     let mut out = BTreeSet::new();
     for p in &f.params {
         out.insert(p.name.clone());
     }
+    let mut c = UserIdentsCollector(&mut out);
     for req in &f.requires {
-        collect_expr_user_idents(req, &mut out);
+        c.visit_expr(req);
     }
     for ens in &f.ensures {
-        collect_expr_user_idents(ens, &mut out);
+        c.visit_expr(ens);
     }
-    collect_block_user_idents(&f.body, &mut out);
+    c.visit_block(&f.body);
     out
 }
 

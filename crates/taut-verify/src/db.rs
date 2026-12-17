@@ -6,7 +6,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use taut_syntax::{Block, Expr, ExprKind, FnDecl, Item, Pattern, Program, Stmt, TypeExpr, parse};
+use taut_syntax::{
+    AstVisitor, Block, Expr, ExprKind, FnDecl, Item, Pattern, Program, TypeExpr, parse, walk_expr,
+    walk_fn_decl, walk_pattern, walk_type_expr,
+};
 
 /// Zero-allocation `std::fmt::Write` adapter streaming directly into a SHA-256 hasher.
 pub(crate) struct Sha256FmtWriter(Sha256);
@@ -967,414 +970,91 @@ pub(crate) fn insert_sym_and_short(name: &str, out: &mut BTreeSet<String>) {
     }
 }
 
-pub(crate) fn collect_refs_type(ty: &TypeExpr, out: &mut BTreeSet<String>) {
-    match ty {
-        TypeExpr::Named { name, args, .. } => {
-            insert_sym_and_short(name, out);
-            for a in args {
-                collect_refs_type(a, out);
-            }
+struct RefsCollector<'a>(&'a mut BTreeSet<String>);
+
+impl<'ast> AstVisitor<'ast> for RefsCollector<'_> {
+    fn visit_fn_decl(&mut self, f: &'ast FnDecl) {
+        insert_sym_and_short(&f.name, self.0);
+        walk_fn_decl(self, f);
+    }
+
+    fn visit_type_expr(&mut self, ty: &'ast TypeExpr) {
+        match ty {
+            TypeExpr::Named { name, .. } => insert_sym_and_short(name, self.0),
+            TypeExpr::Dyn { interface, .. } => insert_sym_and_short(interface, self.0),
+            _ => {}
         }
-        TypeExpr::Dyn { interface, args, .. } => {
-            insert_sym_and_short(interface, out);
-            for a in args {
-                collect_refs_type(a, out);
-            }
-        }
-        TypeExpr::Tuple(elems, _) => {
-            for e in elems {
-                collect_refs_type(e, out);
-            }
-        }
-        TypeExpr::Array { elem, .. } => collect_refs_type(elem, out),
-        TypeExpr::Fn { params, ret, contract, .. } => {
-            for p in params {
-                collect_refs_type(p, out);
-            }
-            if let Some(r) = ret {
-                collect_refs_type(r, out);
-            }
-            if let Some(c) = contract {
-                for r in &c.requires {
-                    collect_refs_expr(r, out);
+        walk_type_expr(self, ty);
+    }
+
+    fn visit_pattern(&mut self, pat: &'ast Pattern) {
+        match pat {
+            Pattern::Ident(s, _) => insert_sym_and_short(s, self.0),
+            Pattern::Variant { name, .. }
+            | Pattern::VariantMulti { name, .. }
+            | Pattern::Record { name, .. } => insert_sym_and_short(name, self.0),
+            Pattern::ConstRange { start_const, end_const, .. } => {
+                if let Some(s) = start_const {
+                    insert_sym_and_short(s, self.0);
                 }
-                for e in &c.ensures {
-                    collect_refs_expr(e, out);
+                if let Some(e) = end_const {
+                    insert_sym_and_short(e, self.0);
                 }
             }
+            _ => {}
         }
+        walk_pattern(self, pat);
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Ident(s) => insert_sym_and_short(s, self.0),
+            ExprKind::Field { field, .. } => insert_sym_and_short(field, self.0),
+            ExprKind::RecordLit { name, .. }
+            | ExprKind::RecordUpdate { name, .. }
+            | ExprKind::MacroCall { name, .. } => insert_sym_and_short(name, self.0),
+            _ => {}
+        }
+        walk_expr(self, expr);
     }
 }
 
-fn collect_refs_pat(pat: &Pattern, out: &mut BTreeSet<String>) {
-    match pat {
-        Pattern::Wildcard(_) | Pattern::Int(_, _) | Pattern::Bool(_, _) | Pattern::Str(_, _) => {}
-        Pattern::Ident(s, _) => insert_sym_and_short(s, out),
-        Pattern::Variant { name, .. } => insert_sym_and_short(name, out),
-        Pattern::VariantMulti { name, patterns, .. } => {
-            insert_sym_and_short(name, out);
-            for p in patterns {
-                collect_refs_pat(p, out);
-            }
-        }
-        Pattern::Tuple(ps, _) => {
-            for p in ps {
-                collect_refs_pat(p, out);
-            }
-        }
-        Pattern::Record { name, fields, .. } => {
-            insert_sym_and_short(name, out);
-            for (_, p) in fields {
-                collect_refs_pat(p, out);
-            }
-        }
-        Pattern::Range { .. } => {}
-        Pattern::ConstRange {
-            start_const,
-            end_const,
-            ..
-        } => {
-            if let Some(s) = start_const {
-                insert_sym_and_short(s, out);
-            }
-            if let Some(e) = end_const {
-                insert_sym_and_short(e, out);
-            }
-        }
-        Pattern::Bind { pat, .. } => collect_refs_pat(pat, out),
-    }
+pub(crate) fn collect_refs_type(ty: &TypeExpr, out: &mut BTreeSet<String>) {
+    RefsCollector(out).visit_type_expr(ty);
 }
 
 pub(crate) fn collect_refs_block(blk: &Block, out: &mut BTreeSet<String>) {
-    for s in &blk.stmts {
-        collect_refs_stmt(s, out);
-    }
-    if let Some(t) = &blk.tail {
-        collect_refs_expr(t, out);
-    }
-}
-
-fn collect_refs_stmt(stmt: &Stmt, out: &mut BTreeSet<String>) {
-    match stmt {
-        Stmt::Let { ty, value, .. } | Stmt::LetTuple { ty, value, .. } => {
-            if let Some(t) = ty {
-                collect_refs_type(t, out);
-            }
-            collect_refs_expr(value, out);
-        }
-        Stmt::LetRecord { ty, value, .. } => {
-            collect_refs_type(ty, out);
-            collect_refs_expr(value, out);
-        }
-        Stmt::Assign { target, value, .. } => {
-            collect_refs_expr(target, out);
-            collect_refs_expr(value, out);
-        }
-        Stmt::Return { value, .. } => {
-            if let Some(v) = value {
-                collect_refs_expr(v, out);
-            }
-        }
-        Stmt::Assert { cond, proof, .. } => {
-            collect_refs_expr(cond, out);
-            if let Some(p) = proof {
-                collect_refs_block(p, out);
-            }
-        }
-        Stmt::Expr { expr, .. } => collect_refs_expr(expr, out),
-        Stmt::While { cond, invariants, decreases, body, .. } => {
-            collect_refs_expr(cond, out);
-            for inv in invariants {
-                collect_refs_expr(inv, out);
-            }
-            if let Some(d) = decreases {
-                collect_refs_expr(d, out);
-            }
-            collect_refs_block(body, out);
-        }
-        Stmt::For { iter, step, invariants, decreases, body, .. } => {
-            collect_refs_expr(iter, out);
-            if let Some(s) = step {
-                collect_refs_expr(s, out);
-            }
-            for inv in invariants {
-                collect_refs_expr(inv, out);
-            }
-            if let Some(d) = decreases {
-                collect_refs_expr(d, out);
-            }
-            collect_refs_block(body, out);
-        }
-        Stmt::Phase { body, .. }
-        | Stmt::Defer { body, .. }
-        | Stmt::Ghost { body, .. } => {
-            collect_refs_block(body, out);
-        }
-        Stmt::Break { .. } | Stmt::Continue { .. } => {}
-    }
+    RefsCollector(out).visit_block(blk);
 }
 
 pub(crate) fn collect_refs_expr(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Ident(s) => insert_sym_and_short(s, out),
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            collect_refs_expr(left, out);
-            collect_refs_expr(right, out);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Old(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Try(inner)
-        | ExprKind::ArrayRepeat { value: inner, .. } => collect_refs_expr(inner, out),
-        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
-            collect_refs_expr(inner, out);
-            collect_refs_type(ty, out);
-        }
-        ExprKind::MatchPred { scrutinee, patterns } => {
-            collect_refs_expr(scrutinee, out);
-            for p in patterns {
-                collect_refs_pat(p, out);
-            }
-        }
-        ExprKind::GenericInst { expr: inner, type_args } => {
-            collect_refs_expr(inner, out);
-            for t in type_args {
-                collect_refs_type(t, out);
-            }
-        }
-        ExprKind::Field { target, field } => {
-            collect_refs_expr(target, out);
-            insert_sym_and_short(field, out);
-        }
-        ExprKind::TupleIndex { target, .. } => collect_refs_expr(target, out),
-        ExprKind::Call { callee, args } => {
-            collect_refs_expr(callee, out);
-            for a in args {
-                collect_refs_expr(&a.value, out);
-            }
-        }
-        ExprKind::RecordLit { name, fields, .. } => {
-            insert_sym_and_short(name, out);
-            for (_, v) in fields {
-                collect_refs_expr(v, out);
-            }
-        }
-        ExprKind::RecordUpdate { name, base, fields, .. } => {
-            insert_sym_and_short(name, out);
-            collect_refs_expr(base, out);
-            for (_, v) in fields {
-                collect_refs_expr(v, out);
-            }
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                collect_refs_expr(e, out);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch }
-        | ExprKind::ComptimeIf { cond, then_block, else_branch } => {
-            collect_refs_expr(cond, out);
-            collect_refs_block(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_refs_expr(eb, out);
-            }
-        }
-        ExprKind::ComptimeFor { iter, body, .. } => {
-            collect_refs_expr(iter, out);
-            collect_refs_block(body, out);
-        }
-        ExprKind::MacroCall { name, args } => {
-            insert_sym_and_short(name, out);
-            for a in args {
-                collect_refs_expr(a, out);
-            }
-        }
-        ExprKind::QuoteExpr(b) => collect_refs_block(b, out),
-        ExprKind::QuoteItems(items) => {
-            for it in items {
-                collect_refs_item(it, out);
-            }
-        }
-        ExprKind::QuoteMatchArms(arms) => {
-            for arm in arms {
-                for pat in &arm.patterns {
-                    collect_refs_pat(pat, out);
-                }
-                if let Some(g) = &arm.guard {
-                    collect_refs_expr(g, out);
-                }
-                collect_refs_expr(&arm.body, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_refs_expr(scrutinee, out);
-            for arm in arms {
-                for pat in &arm.patterns {
-                    collect_refs_pat(pat, out);
-                }
-                if let Some(g) = &arm.guard {
-                    collect_refs_expr(g, out);
-                }
-                collect_refs_expr(&arm.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_refs_block(b, out);
-        }
-        ExprKind::Lambda { params, ret_ty, body } => {
-            for p in params {
-                if let Some(t) = &p.ty {
-                    collect_refs_type(t, out);
-                }
-            }
-            if let Some(r) = ret_ty {
-                collect_refs_type(r, out);
-            }
-            collect_refs_expr(body, out);
-        }
-        ExprKind::Quantifier {
-            triggers,
-            lo,
-            hi,
-            body,
-            ..
-        } => {
-            for t in triggers {
-                collect_refs_expr(t, out);
-            }
-            collect_refs_expr(lo, out);
-            collect_refs_expr(hi, out);
-            collect_refs_expr(body, out);
-        }
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::CStr(_)
-        | ExprKind::ByteStr(_)
-        | ExprKind::UnitValue { .. } => {}
-    }
-}
-
-fn collect_refs_params(params: &[taut_syntax::ParamDecl], out: &mut BTreeSet<String>) {
-    for p in params {
-        collect_refs_type(&p.ty, out);
-        if let Some(pred) = &p.predicate {
-            collect_refs_expr(pred, out);
-        }
-        if let Some(d) = &p.default {
-            collect_refs_expr(d, out);
-        }
-    }
+    RefsCollector(out).visit_expr(expr);
 }
 
 pub(crate) fn collect_refs_fn_sig(f: &FnDecl, out: &mut BTreeSet<String>) {
-    collect_refs_params(&f.params, out);
+    let mut c = RefsCollector(out);
+    for p in &f.params {
+        c.visit_type_expr(&p.ty);
+        if let Some(pred) = &p.predicate {
+            c.visit_expr(pred);
+        }
+        if let Some(d) = &p.default {
+            c.visit_expr(d);
+        }
+    }
     if let Some(r) = &f.ret_ty {
-        collect_refs_type(r, out);
+        c.visit_type_expr(r);
     }
     for req in &f.requires {
-        collect_refs_expr(req, out);
+        c.visit_expr(req);
     }
     for ens in &f.ensures {
-        collect_refs_expr(ens, out);
+        c.visit_expr(ens);
     }
 }
 
 pub(crate) fn collect_refs_item(item: &Item, out: &mut BTreeSet<String>) {
-    match item {
-        Item::Fn(f) => {
-            insert_sym_and_short(&f.name, out);
-            collect_refs_fn_sig(f, out);
-            collect_refs_block(&f.body, out);
-        }
-        Item::Impl(imp) => {
-            collect_refs_type(&imp.target_ty, out);
-            if let Some(iface) = &imp.interface {
-                collect_refs_type(iface, out);
-            }
-            for m in &imp.methods {
-                insert_sym_and_short(&m.name, out);
-                collect_refs_fn_sig(m, out);
-                collect_refs_block(&m.body, out);
-            }
-        }
-        Item::TypeAlias(ta) => {
-            collect_refs_type(&ta.base, out);
-            if let Some(p) = &ta.predicate {
-                collect_refs_expr(p, out);
-            }
-        }
-        Item::Record(rec) => {
-            for f in &rec.fields {
-                collect_refs_type(&f.ty, out);
-                if let Some(p) = &f.predicate {
-                    collect_refs_expr(p, out);
-                }
-                if let Some(d) = &f.default {
-                    collect_refs_expr(d, out);
-                }
-            }
-            for wc in &rec.where_clauses {
-                collect_refs_expr(wc, out);
-            }
-        }
-        Item::Enum(en) => {
-            for v in &en.variants {
-                for fd in &v.fields {
-                    collect_refs_type(&fd.ty, out);
-                    if let Some(p) = &fd.predicate {
-                        collect_refs_expr(p, out);
-                    }
-                    if let Some(d) = &fd.default {
-                        collect_refs_expr(d, out);
-                    }
-                }
-                if let Some(vp) = &v.predicate {
-                    collect_refs_expr(vp, out);
-                }
-            }
-        }
-        Item::Interface(iface) => {
-            for sup in &iface.supertraits {
-                collect_refs_type(sup, out);
-            }
-            for m in &iface.methods {
-                collect_refs_params(&m.params, out);
-                if let Some(r) = &m.ret_ty {
-                    collect_refs_type(r, out);
-                }
-                for req in &m.requires {
-                    collect_refs_expr(req, out);
-                }
-                for ens in &m.ensures {
-                    collect_refs_expr(ens, out);
-                }
-                if let Some(b) = &m.default_body {
-                    collect_refs_block(b, out);
-                }
-            }
-        }
-        Item::Const(c) => {
-            collect_refs_type(&c.ty, out);
-            collect_refs_expr(&c.value, out);
-        }
-        Item::Union(u) => {
-            for f in &u.fields {
-                collect_refs_type(&f.ty, out);
-            }
-        }
-        Item::Bitfield(bf) => collect_refs_type(&bf.backing_ty, out),
-        Item::ExternFn(ef) => {
-            collect_refs_params(&ef.params, out);
-            if let Some(r) = &ef.ret_ty {
-                collect_refs_type(r, out);
-            }
-        }
-        _ => {}
-    }
+    RefsCollector(out).visit_item(item);
 }
 
 

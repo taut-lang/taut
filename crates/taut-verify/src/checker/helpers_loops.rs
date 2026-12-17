@@ -1052,197 +1052,187 @@ impl CheckerCtx {
         sp: Span,
         out: &mut Vec<Expr>,
     ) {
-        fn block_has_early_exit(blk: &Block, in_inner_loop: bool) -> bool {
-            for s in &blk.stmts {
-                match s {
-                    Stmt::Return { .. } => return true,
-                    Stmt::Break { .. } | Stmt::Continue { .. } if !in_inner_loop => return true,
+        struct EarlyExitFinder {
+            in_inner_loop: bool,
+            found: bool,
+        }
+        impl<'ast> AstVisitor<'ast> for EarlyExitFinder {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+                if self.found {
+                    return;
+                }
+                match stmt {
+                    Stmt::Return { .. } => self.found = true,
+                    Stmt::Break { .. } | Stmt::Continue { .. } if !self.in_inner_loop => {
+                        self.found = true;
+                    }
                     Stmt::While { cond, body, .. } => {
-                        if expr_has_early_exit(cond, in_inner_loop)
-                            || block_has_early_exit(body, true)
-                        {
-                            return true;
-                        }
+                        self.visit_expr(cond);
+                        let prev = self.in_inner_loop;
+                        self.in_inner_loop = true;
+                        self.visit_block(body);
+                        self.in_inner_loop = prev;
                     }
                     Stmt::For { iter, body, .. } => {
-                        if expr_has_early_exit(iter, in_inner_loop)
-                            || block_has_early_exit(body, true)
-                        {
-                            return true;
+                        self.visit_expr(iter);
+                        let prev = self.in_inner_loop;
+                        self.in_inner_loop = true;
+                        self.visit_block(body);
+                        self.in_inner_loop = prev;
+                    }
+                    Stmt::Assign { value, .. } | Stmt::Assert { cond: value, .. } => {
+                        self.visit_expr(value);
+                    }
+                    Stmt::Ghost { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+                    _ => walk_stmt(self, stmt),
+                }
+            }
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                if self.found {
+                    return;
+                }
+                match &expr.kind {
+                    ExprKind::Try(_) => self.found = true,
+                    ExprKind::Match { scrutinee, arms } => {
+                        self.visit_expr(scrutinee);
+                        for a in arms {
+                            self.visit_expr(&a.body);
                         }
                     }
-                    Stmt::Phase { body, .. }
-                    | Stmt::Defer { body, .. } => {
-                        if block_has_early_exit(body, in_inner_loop) {
-                            return true;
-                        }
-                    }
-                    Stmt::Let { value, .. }
-                    | Stmt::LetTuple { value, .. }
-                    | Stmt::LetRecord { value, .. }
-                    | Stmt::Assign { value, .. }
-                    | Stmt::Expr { expr: value, .. }
-                    | Stmt::Assert { cond: value, .. } => {
-                        if expr_has_early_exit(value, in_inner_loop) {
-                            return true;
-                        }
-                    }
+                    ExprKind::If { .. }
+                    | ExprKind::Block(_)
+                    | ExprKind::Unsafe(_)
+                    | ExprKind::Wrapping(_) => walk_expr(self, expr),
                     _ => {}
                 }
             }
-            blk.tail
-                .as_deref()
-                .is_some_and(|t| expr_has_early_exit(t, in_inner_loop))
         }
-        fn expr_has_early_exit(e: &Expr, in_inner_loop: bool) -> bool {
-            match &e.kind {
-                ExprKind::If {
-                    cond,
-                    then_block,
-                    else_branch,
-                } => {
-                    expr_has_early_exit(cond, in_inner_loop)
-                        || block_has_early_exit(then_block, in_inner_loop)
-                        || else_branch
-                            .as_deref()
-                            .is_some_and(|eb| expr_has_early_exit(eb, in_inner_loop))
+        fn block_has_early_exit(blk: &Block, in_inner_loop: bool) -> bool {
+            let mut f = EarlyExitFinder { in_inner_loop, found: false };
+            f.visit_block(blk);
+            f.found
+        }
+        struct ListMutOrCallFinder<'a> {
+            xs: &'a str,
+            found: bool,
+        }
+        impl<'ast> AstVisitor<'ast> for ListMutOrCallFinder<'_> {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+                if self.found {
+                    return;
                 }
-                ExprKind::Match { scrutinee, arms } => {
-                    expr_has_early_exit(scrutinee, in_inner_loop)
-                        || arms
-                            .iter()
-                            .any(|a| expr_has_early_exit(&a.body, in_inner_loop))
+                match stmt {
+                    Stmt::Let { name, value, .. } => {
+                        if name == self.xs {
+                            self.found = true;
+                        } else {
+                            self.visit_expr(value);
+                        }
+                    }
+                    Stmt::LetTuple { names, value, .. } => {
+                        if names.iter().any(|n| n == self.xs) {
+                            self.found = true;
+                        } else {
+                            self.visit_expr(value);
+                        }
+                    }
+                    Stmt::LetRecord { fields, value, .. } => {
+                        if fields.iter().any(|(_, b, _)| b == self.xs) {
+                            self.found = true;
+                        } else {
+                            self.visit_expr(value);
+                        }
+                    }
+                    Stmt::Assign { target, value, .. } => {
+                        if matches!(&target.kind, ExprKind::Ident(v) if v == self.xs) {
+                            self.found = true;
+                        } else {
+                            self.visit_expr(target);
+                            self.visit_expr(value);
+                        }
+                    }
+                    Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                    Stmt::While { cond, body, .. } => {
+                        self.visit_expr(cond);
+                        self.visit_block(body);
+                    }
+                    Stmt::For { iter, body, .. } => {
+                        self.visit_expr(iter);
+                        self.visit_block(body);
+                    }
+                    Stmt::Ghost { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+                    _ => walk_stmt(self, stmt),
                 }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_has_early_exit(b, in_inner_loop),
-                ExprKind::Try(_) => true,
-                _ => false,
+            }
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                if self.found {
+                    return;
+                }
+                match &expr.kind {
+                    ExprKind::Call { callee, args } => {
+                        if matches!(&callee.kind, ExprKind::Ident(f) if f == "len")
+                            && args.len() == 1
+                            && matches!(&args[0].value.kind, ExprKind::Ident(v) if v == self.xs)
+                        {
+                            return;
+                        }
+                        if args.is_empty()
+                            && matches!(
+                                &callee.kind,
+                                ExprKind::Field { target, field }
+                                    if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
+                                        && matches!(&target.kind, ExprKind::Ident(v) if v == self.xs)
+                            )
+                        {
+                            return;
+                        }
+                        if matches!(
+                            &callee.kind,
+                            ExprKind::Field { target, .. }
+                                if matches!(&target.kind, ExprKind::Ident(v) if v == self.xs)
+                        ) || args.iter().any(|a| {
+                            matches!(&a.value.kind, ExprKind::Ident(v) if v == self.xs)
+                        }) {
+                            self.found = true;
+                            return;
+                        }
+                        walk_expr(self, expr);
+                    }
+                    ExprKind::Match { scrutinee, arms } => {
+                        self.visit_expr(scrutinee);
+                        for a in arms {
+                            self.visit_expr(&a.body);
+                        }
+                    }
+                    ExprKind::If { .. }
+                    | ExprKind::Block(_)
+                    | ExprKind::Unsafe(_)
+                    | ExprKind::Wrapping(_)
+                    | ExprKind::Binary { .. }
+                    | ExprKind::Unary { .. }
+                    | ExprKind::Cast { .. }
+                    | ExprKind::Try(_)
+                    | ExprKind::Index { .. }
+                    | ExprKind::Field { .. }
+                    | ExprKind::TupleIndex { .. }
+                    | ExprKind::RecordLit { .. }
+                    | ExprKind::List(_)
+                    | ExprKind::Tuple(_) => walk_expr(self, expr),
+                    _ => {}
+                }
             }
         }
         fn stmt_mutates_or_calls_list(s: &Stmt, xs: &str) -> bool {
-            match s {
-                Stmt::Let { name, value, .. } => name == xs || expr_mutates_or_calls_list(value, xs),
-                Stmt::LetTuple { names, value, .. } => {
-                    names.iter().any(|n| n == xs) || expr_mutates_or_calls_list(value, xs)
-                }
-                Stmt::LetRecord { fields, value, .. } => {
-                    fields.iter().any(|(_, b, _)| b == xs) || expr_mutates_or_calls_list(value, xs)
-                }
-                Stmt::Assign { target, value, .. } => {
-                    matches!(&target.kind, ExprKind::Ident(v) if v == xs)
-                        || expr_mutates_or_calls_list(target, xs)
-                        || expr_mutates_or_calls_list(value, xs)
-                }
-                Stmt::Expr { expr, .. } | Stmt::Assert { cond: expr, .. } => {
-                    expr_mutates_or_calls_list(expr, xs)
-                }
-                Stmt::Return { value: Some(v), .. } => expr_mutates_or_calls_list(v, xs),
-                Stmt::While { cond, body, .. } => {
-                    expr_mutates_or_calls_list(cond, xs)
-                        || body.stmts.iter().any(|st| stmt_mutates_or_calls_list(st, xs))
-                        || body
-                            .tail
-                            .as_deref()
-                            .is_some_and(|t| expr_mutates_or_calls_list(t, xs))
-                }
-                Stmt::For { iter, body, .. } => {
-                    expr_mutates_or_calls_list(iter, xs)
-                        || body.stmts.iter().any(|st| stmt_mutates_or_calls_list(st, xs))
-                        || body
-                            .tail
-                            .as_deref()
-                            .is_some_and(|t| expr_mutates_or_calls_list(t, xs))
-                }
-                Stmt::Phase { body, .. }
-                | Stmt::Defer { body, .. } => {
-                    body.stmts.iter().any(|st| stmt_mutates_or_calls_list(st, xs))
-                        || body
-                            .tail
-                            .as_deref()
-                            .is_some_and(|t| expr_mutates_or_calls_list(t, xs))
-                }
-                _ => false,
-            }
+            let mut f = ListMutOrCallFinder { xs, found: false };
+            f.visit_stmt(s);
+            f.found
         }
         fn expr_mutates_or_calls_list(e: &Expr, xs: &str) -> bool {
-            match &e.kind {
-                ExprKind::Call { callee, args } => {
-                    if matches!(&callee.kind, ExprKind::Ident(f) if f == "len")
-                        && args.len() == 1
-                        && matches!(&args[0].value.kind, ExprKind::Ident(v) if v == xs)
-                    {
-                        return false;
-                    }
-                    if args.is_empty()
-                        && matches!(
-                            &callee.kind,
-                            ExprKind::Field { target, field }
-                                if matches!(field.as_str(), "len" | "byte_len" | "is_empty")
-                                    && matches!(&target.kind, ExprKind::Ident(v) if v == xs)
-                        )
-                    {
-                        return false;
-                    }
-                    let receiver_is_xs = matches!(
-                        &callee.kind,
-                        ExprKind::Field { target, .. } if matches!(&target.kind, ExprKind::Ident(v) if v == xs)
-                    );
-                    receiver_is_xs
-                        || expr_mutates_or_calls_list(callee, xs)
-                        || args.iter().any(|a| {
-                            matches!(&a.value.kind, ExprKind::Ident(v) if v == xs)
-                                || expr_mutates_or_calls_list(&a.value, xs)
-                        })
-                }
-                ExprKind::If {
-                    cond,
-                    then_block,
-                    else_branch,
-                } => {
-                    expr_mutates_or_calls_list(cond, xs)
-                        || then_block
-                            .stmts
-                            .iter()
-                            .any(|st| stmt_mutates_or_calls_list(st, xs))
-                        || then_block
-                            .tail
-                            .as_deref()
-                            .is_some_and(|t| expr_mutates_or_calls_list(t, xs))
-                        || else_branch
-                            .as_deref()
-                            .is_some_and(|eb| expr_mutates_or_calls_list(eb, xs))
-                }
-                ExprKind::Match { scrutinee, arms } => {
-                    expr_mutates_or_calls_list(scrutinee, xs)
-                        || arms
-                            .iter()
-                            .any(|a| expr_mutates_or_calls_list(&a.body, xs))
-                }
-                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                    b.stmts.iter().any(|st| stmt_mutates_or_calls_list(st, xs))
-                        || b.tail
-                            .as_deref()
-                            .is_some_and(|t| expr_mutates_or_calls_list(t, xs))
-                }
-                ExprKind::Binary { left, right, .. } => {
-                    expr_mutates_or_calls_list(left, xs) || expr_mutates_or_calls_list(right, xs)
-                }
-                ExprKind::Unary { expr: inner, .. }
-                | ExprKind::Cast { expr: inner, .. }
-                | ExprKind::Try(inner) => expr_mutates_or_calls_list(inner, xs),
-                ExprKind::Index { target, index } => {
-                    expr_mutates_or_calls_list(target, xs) || expr_mutates_or_calls_list(index, xs)
-                }
-                ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
-                    expr_mutates_or_calls_list(target, xs)
-                }
-                ExprKind::RecordLit { fields, .. } => {
-                    fields.iter().any(|(_, v)| expr_mutates_or_calls_list(v, xs))
-                }
-                ExprKind::List(es) | ExprKind::Tuple(es) => {
-                    es.iter().any(|v| expr_mutates_or_calls_list(v, xs))
-                }
-                _ => false,
-            }
+            let mut f = ListMutOrCallFinder { xs, found: false };
+            f.visit_expr(e);
+            f.found
         }
 
         if block_has_early_exit(body, false) {

@@ -1019,109 +1019,93 @@ impl<'a> BvEncoder<'a> {
     }
 }
 
-fn block_contains_bitwise_op(
-    b: &Block,
-    pure_fns: &BTreeMap<String, FnDecl>,
-    bitfields: &BTreeMap<String, BitfieldLayout>,
-    visited: &mut BTreeSet<String>,
-) -> bool {
-    b.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. } | Stmt::Assign { value, .. } => {
-            expr_contains_bitwise_op_rec(value, pure_fns, bitfields, visited)
-        }
-        Stmt::Return { value: Some(v), .. } => {
-            expr_contains_bitwise_op_rec(v, pure_fns, bitfields, visited)
-        }
-        _ => false,
-    }) || b
-        .tail
-        .as_deref()
-        .is_some_and(|t| expr_contains_bitwise_op_rec(t, pure_fns, bitfields, visited))
-}
-
 fn expr_contains_bitwise_op_rec(
     expr: &Expr,
     pure_fns: &BTreeMap<String, FnDecl>,
     bitfields: &BTreeMap<String, BitfieldLayout>,
     visited: &mut BTreeSet<String>,
 ) -> bool {
-    match &expr.kind {
-        ExprKind::Binary { op, left, right } => {
-            matches!(
-                op,
-                BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr
-            ) || expr_contains_bitwise_op_rec(left, pure_fns, bitfields, visited)
-                || expr_contains_bitwise_op_rec(right, pure_fns, bitfields, visited)
-        }
-        ExprKind::Unary { op, expr: inner } => {
-            matches!(op, UnOp::BitNot)
-                || expr_contains_bitwise_op_rec(inner, pure_fns, bitfields, visited)
-        }
-        ExprKind::Cast { expr: inner, mode, .. } => {
-            matches!(mode, taut_syntax::CastMode::Wrapping)
-                || expr_contains_bitwise_op_rec(inner, pure_fns, bitfields, visited)
-        }
-        ExprKind::MatchPred { scrutinee, .. } => {
-            expr_contains_bitwise_op_rec(scrutinee, pure_fns, bitfields, visited)
-        }
-        ExprKind::RecordLit { name, fields, .. } => {
-            bitfields.contains_key(name)
-                || fields
-                    .iter()
-                    .any(|(_, e)| expr_contains_bitwise_op_rec(e, pure_fns, bitfields, visited))
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_contains_bitwise_op_rec(cond, pure_fns, bitfields, visited)
-                || block_contains_bitwise_op(then_block, pure_fns, bitfields, visited)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_contains_bitwise_op_rec(e, pure_fns, bitfields, visited))
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_contains_bitwise_op_rec(scrutinee, pure_fns, bitfields, visited)
-                || arms
-                    .iter()
-                    .any(|a| expr_contains_bitwise_op_rec(&a.body, pure_fns, bitfields, visited))
-        }
-        ExprKind::Block(b) => block_contains_bitwise_op(b, pure_fns, bitfields, visited),
-        ExprKind::Wrapping(_) => true,
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Field { target, field } = &callee.kind
-                && (matches!(
-                    field.as_str(),
-                    "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "raw" | "from_raw"
-                ) || expr_contains_bitwise_op_rec(target, pure_fns, bitfields, visited))
-            {
-                return true;
-            }
-            if args
-                .iter()
-                .any(|a| expr_contains_bitwise_op_rec(&a.value, pure_fns, bitfields, visited))
-            {
-                return true;
-            }
-            if let ExprKind::Ident(fname) = &callee.kind {
-                if matches!(
-                    fname.as_str(),
-                    "wrapping_add" | "wrapping_sub" | "wrapping_mul"
-                ) {
-                    return true;
-                }
-                if visited.insert(fname.clone())
-                    && let Some(f) = pure_fns.get(fname)
-                    && block_contains_bitwise_op(&f.body, pure_fns, bitfields, visited)
-                {
-                    return true;
-                }
-            }
-            false
-        }
-        _ => false,
+    struct BitwiseOpFinder<'a> {
+        pure_fns: &'a BTreeMap<String, FnDecl>,
+        bitfields: &'a BTreeMap<String, BitfieldLayout>,
+        visited: &'a mut BTreeSet<String>,
+        found: bool,
     }
+    impl<'ast> AstVisitor<'ast> for BitwiseOpFinder<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if !self.found
+                && let Stmt::Let { value, .. }
+                | Stmt::Assign { value, .. }
+                | Stmt::Return { value: Some(value), .. } = stmt
+            {
+                self.visit_expr(value);
+            }
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.found {
+                return;
+            }
+            match &expr.kind {
+                ExprKind::Binary {
+                    op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                    ..
+                }
+                | ExprKind::Unary { op: UnOp::BitNot, .. }
+                | ExprKind::Cast { mode: taut_syntax::CastMode::Wrapping, .. }
+                | ExprKind::Wrapping(_) => self.found = true,
+                ExprKind::RecordLit { name, .. } if self.bitfields.contains_key(name) => {
+                    self.found = true;
+                }
+                ExprKind::Match { scrutinee, arms } => {
+                    self.visit_expr(scrutinee);
+                    arms.iter().for_each(|a| self.visit_expr(&a.body));
+                }
+                ExprKind::Call { callee, args } => {
+                    if let ExprKind::Field { target, field } = &callee.kind {
+                        if matches!(
+                            field.as_str(),
+                            "wrapping_add" | "wrapping_sub" | "wrapping_mul" | "raw" | "from_raw"
+                        ) {
+                            self.found = true;
+                            return;
+                        }
+                        self.visit_expr(target);
+                        if self.found {
+                            return;
+                        }
+                    }
+                    for a in args {
+                        self.visit_expr(&a.value);
+                        if self.found {
+                            return;
+                        }
+                    }
+                    if let ExprKind::Ident(fname) = &callee.kind {
+                        if matches!(fname.as_str(), "wrapping_add" | "wrapping_sub" | "wrapping_mul")
+                        {
+                            self.found = true;
+                        } else if self.visited.insert(fname.clone())
+                            && let Some(f) = self.pure_fns.get(fname)
+                        {
+                            self.visit_block(&f.body);
+                        }
+                    }
+                }
+                ExprKind::Binary { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Cast { .. }
+                | ExprKind::MatchPred { .. }
+                | ExprKind::RecordLit { .. }
+                | ExprKind::If { .. }
+                | ExprKind::Block(_) => walk_expr(self, expr),
+                _ => {}
+            }
+        }
+    }
+    let mut f = BitwiseOpFinder { pure_fns, bitfields, visited, found: false };
+    f.visit_expr(expr);
+    f.found
 }
 
 /// Returns `true` when the query's goal, bindings, premises, or transitively called pure helpers
@@ -1168,154 +1152,107 @@ pub(super) fn expand_bitfield_expr_for_smt(
     if bitfields.is_empty() {
         return expr.clone();
     }
-    let sp = expr.span;
-    let mk_int = |n: i64| Expr {
-        kind: ExprKind::Int(n),
-        span: sp,
-        id: Default::default(),
-    };
-    let mk_bin = |op: BinOp, l: Expr, r: Expr| Expr {
-        kind: ExprKind::Binary {
-            op,
-            left: Box::new(l),
-            right: Box::new(r),
-        },
-        span: sp,
-        id: Default::default(),
-    };
-    match &expr.kind {
-        ExprKind::RecordLit { name, fields, .. } if bitfields.contains_key(name) => {
-            let bfl = &bitfields[name];
-            let mut acc: Option<Expr> = None;
-            for (fname, fexpr) in fields {
-                let Some(fl) = bfl.fields.iter().find(|f| &f.name == fname) else {
-                    continue;
-                };
-                let inner = expand_bitfield_expr_for_smt(bitfields, fexpr);
-                let as_int = if fl.is_bool {
-                    Expr {
-                        kind: ExprKind::If {
-                            cond: Box::new(inner),
-                            then_block: Block {
-                                stmts: vec![],
-                                tail: Some(Box::new(mk_int(1))),
-                                span: sp,
-                            },
-                            else_branch: Some(Box::new(mk_int(0))),
-                        },
-                        span: sp,
-                        id: Default::default(),
-                    }
-                } else {
-                    inner
-                };
-                let masked = if fl.bit_width < 64 && fl.mask <= i64::MAX as u64 {
-                    mk_bin(BinOp::BitAnd, as_int, mk_int(fl.mask as i64))
-                } else {
-                    as_int
-                };
-                let shifted = if fl.bit_offset == 0 {
-                    masked
-                } else {
-                    mk_bin(BinOp::Shl, masked, mk_int(fl.bit_offset as i64))
-                };
-                acc = Some(match acc {
-                    None => shifted,
-                    Some(prev) => mk_bin(BinOp::BitOr, prev, shifted),
-                });
-            }
-            let packed = acc.unwrap_or_else(|| mk_int(0));
-            if bfl.backing.bit_width() < 64 {
-                mk_bin(BinOp::BitAnd, packed, mk_int(bfl.backing.mask_u64() as i64))
-            } else {
-                packed
+    struct BitfieldExpander<'a>(&'a BTreeMap<String, BitfieldLayout>);
+    impl AstMutVisitor for BitfieldExpander<'_> {
+        fn visit_type_expr_mut(&mut self, _: &mut TypeExpr) {}
+        fn visit_block_mut(&mut self, block: &mut Block) {
+            if let Some(t) = &mut block.tail {
+                self.visit_expr_mut(t);
             }
         }
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Field { target, field } = &callee.kind {
-                if field == "from_raw"
-                    && args.len() == 1
-                    && let ExprKind::Ident(tn) = &target.kind
-                    && let Some(bfl) = bitfields.get(tn)
-                {
-                    let inner = expand_bitfield_expr_for_smt(bitfields, &args[0].value);
-                    return if bfl.backing.bit_width() < 64 {
-                        mk_bin(BinOp::BitAnd, inner, mk_int(bfl.backing.mask_u64() as i64))
+        fn visit_expr_mut(&mut self, expr: &mut Expr) {
+            let sp = expr.span;
+            let mk_int = |n: i64| Expr { kind: ExprKind::Int(n), span: sp, id: Default::default() };
+            let mk_bin = |op: BinOp, l: Expr, r: Expr| Expr {
+                kind: ExprKind::Binary { op, left: Box::new(l), right: Box::new(r) },
+                span: sp,
+                id: Default::default(),
+            };
+            match &mut expr.kind {
+                ExprKind::RecordLit { name, fields, .. } if self.0.contains_key(name) => {
+                    let bfl = &self.0[name];
+                    let mut acc: Option<Expr> = None;
+                    for (fname, fexpr) in fields.iter_mut() {
+                        let Some(fl) = bfl.fields.iter().find(|f| &f.name == fname) else {
+                            continue;
+                        };
+                        self.visit_expr_mut(fexpr);
+                        let inner = fexpr.clone();
+                        let as_int = if fl.is_bool {
+                            Expr {
+                                kind: ExprKind::If {
+                                    cond: Box::new(inner),
+                                    then_block: Block {
+                                        stmts: vec![],
+                                        tail: Some(Box::new(mk_int(1))),
+                                        span: sp,
+                                    },
+                                    else_branch: Some(Box::new(mk_int(0))),
+                                },
+                                span: sp,
+                                id: Default::default(),
+                            }
+                        } else {
+                            inner
+                        };
+                        let masked = if fl.bit_width < 64 && fl.mask <= i64::MAX as u64 {
+                            mk_bin(BinOp::BitAnd, as_int, mk_int(fl.mask as i64))
+                        } else {
+                            as_int
+                        };
+                        let shifted = if fl.bit_offset == 0 {
+                            masked
+                        } else {
+                            mk_bin(BinOp::Shl, masked, mk_int(fl.bit_offset as i64))
+                        };
+                        acc = Some(match acc {
+                            None => shifted,
+                            Some(prev) => mk_bin(BinOp::BitOr, prev, shifted),
+                        });
+                    }
+                    let packed = acc.unwrap_or_else(|| mk_int(0));
+                    *expr = if bfl.backing.bit_width() < 64 {
+                        mk_bin(BinOp::BitAnd, packed, mk_int(bfl.backing.mask_u64() as i64))
                     } else {
-                        inner
+                        packed
                     };
                 }
-                if field == "raw" && args.is_empty() {
-                    return expand_bitfield_expr_for_smt(bitfields, target);
+                ExprKind::Call { callee, args } => {
+                    if let ExprKind::Field { target, field } = &mut callee.kind {
+                        if field == "from_raw"
+                            && args.len() == 1
+                            && let ExprKind::Ident(tn) = &target.kind
+                            && let Some(bfl) = self.0.get(tn)
+                        {
+                            self.visit_expr_mut(&mut args[0].value);
+                            let inner = args[0].value.clone();
+                            *expr = if bfl.backing.bit_width() < 64 {
+                                mk_bin(BinOp::BitAnd, inner, mk_int(bfl.backing.mask_u64() as i64))
+                            } else {
+                                inner
+                            };
+                            return;
+                        }
+                        if field == "raw" && args.is_empty() {
+                            self.visit_expr_mut(target);
+                            *expr = target.as_ref().clone();
+                            return;
+                        }
+                    }
+                    walk_expr_mut(self, expr);
                 }
+                ExprKind::Binary { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Cast { .. }
+                | ExprKind::MatchPred { .. }
+                | ExprKind::If { .. } => walk_expr_mut(self, expr),
+                _ => {}
             }
-            let mut out = expr.clone();
-            if let ExprKind::Call {
-                callee: ref mut c,
-                args: ref mut a,
-            } = out.kind
-            {
-                *c = Box::new(expand_bitfield_expr_for_smt(bitfields, c));
-                for arg in a {
-                    arg.value = expand_bitfield_expr_for_smt(bitfields, &arg.value);
-                }
-            }
-            out
         }
-        ExprKind::Binary { op, left, right } => mk_bin(
-            *op,
-            expand_bitfield_expr_for_smt(bitfields, left),
-            expand_bitfield_expr_for_smt(bitfields, right),
-        ),
-        ExprKind::Unary { op, expr: inner } => Expr {
-            kind: ExprKind::Unary {
-                op: *op,
-                expr: Box::new(expand_bitfield_expr_for_smt(bitfields, inner)),
-            },
-            span: sp,
-            id: expr.id,
-        },
-        ExprKind::Cast { expr: inner, ty, mode } => Expr {
-            kind: ExprKind::Cast {
-                expr: Box::new(expand_bitfield_expr_for_smt(bitfields, inner)),
-                ty: ty.clone(),
-                mode: *mode,
-            },
-            span: sp,
-            id: expr.id,
-        },
-        ExprKind::MatchPred { scrutinee, patterns } => Expr {
-            kind: ExprKind::MatchPred {
-                scrutinee: Box::new(expand_bitfield_expr_for_smt(bitfields, scrutinee)),
-                patterns: patterns.clone(),
-            },
-            span: sp,
-            id: expr.id,
-        },
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => Expr {
-            kind: ExprKind::If {
-                cond: Box::new(expand_bitfield_expr_for_smt(bitfields, cond)),
-                then_block: Block {
-                    stmts: then_block.stmts.clone(),
-                    tail: then_block
-                        .tail
-                        .as_deref()
-                        .map(|t| Box::new(expand_bitfield_expr_for_smt(bitfields, t))),
-                    span: then_block.span,
-                },
-                else_branch: else_branch
-                    .as_deref()
-                    .map(|e| Box::new(expand_bitfield_expr_for_smt(bitfields, e))),
-            },
-            span: sp,
-            id: expr.id,
-        },
-        _ => expr.clone(),
     }
+    let mut out = expr.clone();
+    BitfieldExpander(bitfields).visit_expr_mut(&mut out);
+    out
 }
 
 /// Attempts to solve a bitwise / bit-packing / bitfield `SmtQuery` in exact fixed-width `QF_BV`

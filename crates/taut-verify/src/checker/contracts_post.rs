@@ -837,131 +837,89 @@ impl CheckerCtx {
     /// branch/control-flow tail expressions (e.g. `if ok { p.commit() } else { p.cancel() }`)
     /// directly to their already-constrained call return symbols.
     pub(super) fn replace_call_ret_syms(&self, expr: &Expr) -> Expr {
-        if let Some(crs) = self
-            .fn_state.cur_call_ret_syms
-            .get(&(expr.span.start, expr.span.end))
-        {
-            return Expr {
-                kind: ExprKind::Ident(crs.clone()),
-                span: expr.span,
-                id: expr.id,
-            };
-        }
-        if expr.id.is_valid()
-            && let Some(dv) = self.acc.hir.dot_variants.get(&expr.id)
-        {
-            let mk_ctor = || {
-                if matches!(dv.enum_name.as_str(), "Option" | "Result") {
-                    Expr {
-                        kind: ExprKind::Ident(dv.variant_name.clone()),
-                        span: expr.span,
-                        id: expr.id,
-                    }
-                } else {
-                    Expr {
-                        kind: ExprKind::Field {
-                            target: Box::new(Expr {
-                                kind: ExprKind::Ident(dv.enum_name.clone()),
-                                span: expr.span,
-                                id: Default::default(),
-                            }),
-                            field: dv.variant_name.clone(),
-                        },
-                        span: expr.span,
-                        id: expr.id,
-                    }
+        struct CallRetSymReplacer<'a>(&'a CheckerCtx);
+        impl AstMutVisitor for CallRetSymReplacer<'_> {
+            fn visit_type_expr_mut(&mut self, _: &mut TypeExpr) {}
+            fn visit_block_mut(&mut self, blk: &mut Block) {
+                if let Some(tail) = &mut blk.tail {
+                    self.visit_expr_mut(tail);
                 }
-            };
-            match &expr.kind {
-                ExprKind::Ident(s) if s.starts_with('.') => return mk_ctor(),
-                ExprKind::Call { callee, args }
-                    if matches!(&callee.kind, ExprKind::Ident(s) if s.starts_with('.')) =>
+            }
+            fn visit_expr_mut(&mut self, expr: &mut Expr) {
+                if let Some(crs) = self
+                    .0
+                    .fn_state
+                    .cur_call_ret_syms
+                    .get(&(expr.span.start, expr.span.end))
                 {
-                    return Expr {
-                        kind: ExprKind::Call {
-                            callee: Box::new(mk_ctor()),
-                            args: args
-                                .iter()
-                                .map(|a| CallArg {
-                                    name: a.name.clone(),
-                                    value: self.replace_call_ret_syms(&a.value),
-                                })
-                                .collect(),
-                        },
-                        span: expr.span,
-                        id: expr.id,
-                    };
+                    expr.kind = ExprKind::Ident(crs.clone());
+                    return;
                 }
-                _ => {}
+                if expr.id.is_valid()
+                    && let Some(dv) = self.0.acc.hir.dot_variants.get(&expr.id)
+                {
+                    let mk_ctor = || {
+                        if matches!(dv.enum_name.as_str(), "Option" | "Result") {
+                            Expr {
+                                kind: ExprKind::Ident(dv.variant_name.clone()),
+                                span: expr.span,
+                                id: expr.id,
+                            }
+                        } else {
+                            Expr {
+                                kind: ExprKind::Field {
+                                    target: Box::new(Expr {
+                                        kind: ExprKind::Ident(dv.enum_name.clone()),
+                                        span: expr.span,
+                                        id: Default::default(),
+                                    }),
+                                    field: dv.variant_name.clone(),
+                                },
+                                span: expr.span,
+                                id: expr.id,
+                            }
+                        }
+                    };
+                    match &mut expr.kind {
+                        ExprKind::Ident(s) if s.starts_with('.') => {
+                            *expr = mk_ctor();
+                            return;
+                        }
+                        ExprKind::Call { callee, args }
+                            if matches!(&callee.kind, ExprKind::Ident(s) if s.starts_with('.')) =>
+                        {
+                            *callee = Box::new(mk_ctor());
+                            for a in args {
+                                self.visit_expr_mut(&mut a.value);
+                            }
+                            return;
+                        }
+                        _ => {}
+                    }
+                }
+                if matches!(
+                    expr.kind,
+                    ExprKind::If { .. }
+                        | ExprKind::Block(_)
+                        | ExprKind::Match { .. }
+                        | ExprKind::Binary { .. }
+                        | ExprKind::Unary { .. }
+                        | ExprKind::Cast { .. }
+                        | ExprKind::Field { .. }
+                        | ExprKind::TupleIndex { .. }
+                        | ExprKind::Index { .. }
+                        | ExprKind::Call { .. }
+                        | ExprKind::Tuple(_)
+                        | ExprKind::List(_)
+                        | ExprKind::RecordLit { .. }
+                        | ExprKind::RecordUpdate { .. }
+                ) {
+                    walk_expr_mut(self, expr);
+                }
             }
         }
         let mut out = expr.clone();
-        match &mut out.kind {
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                *cond = Box::new(self.replace_call_ret_syms(cond));
-                if let Some(tail) = &mut then_block.tail {
-                    *tail = Box::new(self.replace_call_ret_syms(tail));
-                }
-                if let Some(eb) = else_branch {
-                    *eb = Box::new(self.replace_call_ret_syms(eb));
-                }
-            }
-            ExprKind::Block(b) => {
-                if let Some(tail) = &mut b.tail {
-                    *tail = Box::new(self.replace_call_ret_syms(tail));
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                *scrutinee = Box::new(self.replace_call_ret_syms(scrutinee));
-                for arm in arms {
-                    if let Some(g) = &mut arm.guard {
-                        *g = self.replace_call_ret_syms(g);
-                    }
-                    arm.body = self.replace_call_ret_syms(&arm.body);
-                }
-            }
-            ExprKind::Binary { left, right, .. } => {
-                *left = Box::new(self.replace_call_ret_syms(left));
-                *right = Box::new(self.replace_call_ret_syms(right));
-            }
-            ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
-                *inner = Box::new(self.replace_call_ret_syms(inner));
-            }
-            ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
-                *target = Box::new(self.replace_call_ret_syms(target));
-            }
-            ExprKind::Index { target, index } => {
-                *target = Box::new(self.replace_call_ret_syms(target));
-                *index = Box::new(self.replace_call_ret_syms(index));
-            }
-            ExprKind::Call { callee, args } => {
-                *callee = Box::new(self.replace_call_ret_syms(callee));
-                for a in args {
-                    a.value = self.replace_call_ret_syms(&a.value);
-                }
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                for e in es {
-                    *e = self.replace_call_ret_syms(e);
-                }
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, v) in fields {
-                    *v = self.replace_call_ret_syms(v);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                *base = Box::new(self.replace_call_ret_syms(base));
-                for (_, v) in fields {
-                    *v = self.replace_call_ret_syms(v);
-                }
-            }
-            _ => {}
-        }
+        CallRetSymReplacer(self).visit_expr_mut(&mut out);
         out
     }
 

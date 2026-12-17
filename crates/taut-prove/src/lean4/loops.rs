@@ -989,61 +989,60 @@ fn collect_expr_mutations(
 }
 
 fn expr_has_unsupported_loop_feature(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Quantifier { .. }
-        | ExprKind::Float(_)
-        | ExprKind::Lambda { .. }
-        | ExprKind::Match { .. }
-        | ExprKind::Old(_)
-        | ExprKind::Await(_)
-        | ExprKind::Try(_) => true,
-        ExprKind::Unary { expr: e, .. } | ExprKind::Cast { expr: e, .. } | ExprKind::TryCast { expr: e, .. } => {
-            expr_has_unsupported_loop_feature(e)
-        }
-        ExprKind::Binary { left, right, .. } => {
-            expr_has_unsupported_loop_feature(left) || expr_has_unsupported_loop_feature(right)
-        }
-        ExprKind::Index { target, index } => {
-            expr_has_unsupported_loop_feature(target) || expr_has_unsupported_loop_feature(index)
-        }
-        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
-            expr_has_unsupported_loop_feature(target)
-        }
-        ExprKind::Call { callee, args } => {
-            // Allow `len(x)` and zero-cost nominal `.raw()` unwrapping inside loop VCs.
-            let is_len = matches!(&callee.kind, ExprKind::Ident(s) if s == "len" && args.len() == 1);
-            let is_raw = args.is_empty()
-                && matches!(&callee.kind, ExprKind::Field { field, .. } if field == "raw");
-            if is_raw {
-                let ExprKind::Field { target, .. } = &callee.kind else {
-                    unreachable!()
-                };
-                return expr_has_unsupported_loop_feature(target);
+    struct UnsupportedFinder(bool);
+    impl<'ast> AstVisitor<'ast> for UnsupportedFinder {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_block(&mut self, block: &'ast Block) {
+            if !self.0
+                && let Some(t) = &block.tail
+            {
+                self.visit_expr(t);
             }
-            if !is_len {
-                return true;
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
             }
-            args.iter().any(|a| expr_has_unsupported_loop_feature(&a.value))
+            match &expr.kind {
+                ExprKind::Quantifier { .. }
+                | ExprKind::Float(_)
+                | ExprKind::Lambda { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Old(_)
+                | ExprKind::Await(_)
+                | ExprKind::Try(_) => self.0 = true,
+                ExprKind::Call { callee, args } => {
+                    // Allow `len(x)` and zero-cost nominal `.raw()` unwrapping inside loop VCs.
+                    if args.is_empty()
+                        && let ExprKind::Field { target, field } = &callee.kind
+                        && field == "raw"
+                    {
+                        self.visit_expr(target);
+                        return;
+                    }
+                    if matches!(&callee.kind, ExprKind::Ident(s) if s == "len" && args.len() == 1) {
+                        self.visit_expr(&args[0].value);
+                    } else {
+                        self.0 = true;
+                    }
+                }
+                ExprKind::Block(_)
+                | ExprKind::Unsafe(_)
+                | ExprKind::Wrapping(_)
+                | ExprKind::Comptime(_)
+                | ExprKind::ComptimeIf { .. }
+                | ExprKind::ComptimeFor { .. }
+                | ExprKind::MacroCall { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_) => {}
+                _ => walk_expr(self, expr),
+            }
         }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            es.iter().any(expr_has_unsupported_loop_feature)
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_has_unsupported_loop_feature(cond)
-                || then_block
-                    .tail
-                    .as_deref()
-                    .is_some_and(expr_has_unsupported_loop_feature)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(expr_has_unsupported_loop_feature)
-        }
-        _ => false,
     }
+    let mut f = UnsupportedFinder(false);
+    f.visit_expr(expr);
+    f.0
 }
 
 fn expr_indexes_ident(expr: &Expr, arr_name: &str) -> bool {
@@ -1121,35 +1120,30 @@ fn simplify_tuple_projs(expr: Expr) -> Expr {
 }
 
 fn collect_array_reads(expr: &Expr, out: &mut Vec<(String, Expr)>) {
-    match &expr.kind {
-        ExprKind::Index { target, index } => {
-            if let ExprKind::Ident(arr) = &target.kind {
-                out.push((arr.clone(), index.as_ref().clone()));
-            }
-            collect_array_reads(target, out);
-            collect_array_reads(index, out);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Cast { expr: e, .. } => collect_array_reads(e, out),
-        ExprKind::Binary { left, right, .. } => {
-            collect_array_reads(left, out);
-            collect_array_reads(right, out);
-        }
-        ExprKind::Call { callee, args } => {
-            collect_array_reads(callee, out);
-            for a in args {
-                collect_array_reads(&a.value, out);
-            }
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                collect_array_reads(e, out);
+    struct ArrayReadCollector<'a>(&'a mut Vec<(String, Expr)>);
+    impl<'ast> AstVisitor<'ast> for ArrayReadCollector<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_block(&mut self, _: &'ast Block) {}
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            match &expr.kind {
+                ExprKind::Index { target, index } => {
+                    if let ExprKind::Ident(arr) = &target.kind {
+                        self.0.push((arr.clone(), index.as_ref().clone()));
+                    }
+                    walk_expr(self, expr);
+                }
+                ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Lambda { .. }
+                | ExprKind::Quantifier { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_) => {}
+                _ => walk_expr(self, expr),
             }
         }
-        _ => {}
     }
+    ArrayReadCollector(out).visit_expr(expr);
 }
 
 fn collect_symbolic_mods(expr: &Expr, out: &mut Vec<(Expr, Expr)>) {

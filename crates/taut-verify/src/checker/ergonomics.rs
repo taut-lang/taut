@@ -1278,206 +1278,183 @@ impl CheckerCtx {
         var_types: &BTreeMap<String, TypeExpr>,
         out: &mut BTreeSet<String>,
     ) {
-        let record_target = |e: &Expr, out: &mut BTreeSet<String>| {
-            if let Some(tp) = expr_simple_path(e) {
-                out.insert(tp);
-            } else if let Some(root) = extract_access_path(e).and_then(|ap| ap.into_iter().next()) {
-                out.insert(root);
-            }
-        };
-        match &expr.kind {
-            ExprKind::Call { callee, args } => {
-                self.collect_named_inout_targets_in_expr(callee, var_types, out);
-                for a in args {
-                    self.collect_named_inout_targets_in_expr(&a.value, var_types, out);
+        struct NamedInoutCollector<'a> {
+            ctx: &'a CheckerCtx,
+            var_types: &'a BTreeMap<String, TypeExpr>,
+            out: &'a mut BTreeSet<String>,
+        }
+        impl<'ast> AstVisitor<'ast> for NamedInoutCollector<'_> {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_block(&mut self, block: &'ast Block) {
+                if let Some(t) = &block.tail {
+                    self.visit_expr(t);
                 }
-                if args.iter().any(|a| a.name.is_some()) {
-                    if let ExprKind::Ident(fname) = &callee.kind
-                        && let Some(cands) = self.defs.fn_overloads.get(fname)
-                    {
-                        for fd in cands {
-                            for a in args {
-                                if let Some(aname) = &a.name
-                                    && fd.params.iter().any(|p| p.is_inout && p.name == *aname)
-                                {
-                                    record_target(&a.value, out);
+            }
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                match &expr.kind {
+                    ExprKind::Call { callee, args } => {
+                        walk_expr(self, expr);
+                        if !args.iter().any(|a| a.name.is_some()) {
+                            return;
+                        }
+                        let record = |e: &Expr, out: &mut BTreeSet<String>| {
+                            if let Some(tp) = expr_simple_path(e) {
+                                out.insert(tp);
+                            } else if let Some(root) =
+                                extract_access_path(e).and_then(|ap| ap.into_iter().next())
+                            {
+                                out.insert(root);
+                            }
+                        };
+                        if let ExprKind::Ident(fname) = &callee.kind
+                            && let Some(cands) = self.ctx.defs.fn_overloads.get(fname)
+                        {
+                            for fd in cands {
+                                for a in args {
+                                    if let Some(aname) = &a.name
+                                        && fd.params.iter().any(|p| p.is_inout && p.name == *aname)
+                                    {
+                                        record(&a.value, self.out);
+                                    }
                                 }
                             }
-                        }
-                    } else if let ExprKind::Field { target, field } = &callee.kind {
-                        let recv_ty = self.infer_expr_type(target, var_types);
-                        if let Some(mdecl) =
-                            self.resolve_method_overload_best(&recv_ty, field, &[], args, var_types)
-                        {
-                            for a in args {
-                                if let Some(aname) = &a.name
-                                    && mdecl.params.iter().any(|p| p.is_inout && p.name == *aname)
-                                {
-                                    record_target(&a.value, out);
+                        } else if let ExprKind::Field { target, field } = &callee.kind {
+                            let recv_ty = self.ctx.infer_expr_type(target, self.var_types);
+                            if let Some(mdecl) = self.ctx.resolve_method_overload_best(
+                                &recv_ty,
+                                field,
+                                &[],
+                                args,
+                                self.var_types,
+                            ) {
+                                for a in args {
+                                    if let Some(aname) = &a.name
+                                        && mdecl.params.iter().any(|p| p.is_inout && p.name == *aname)
+                                    {
+                                        record(&a.value, self.out);
+                                    }
                                 }
                             }
                         }
                     }
+                    ExprKind::Match { scrutinee, arms } => {
+                        self.visit_expr(scrutinee);
+                        arms.iter().for_each(|arm| self.visit_expr(&arm.body));
+                    }
+                    ExprKind::Lambda { .. }
+                    | ExprKind::QuoteExpr(_)
+                    | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_) => {}
+                    _ => walk_expr(self, expr),
                 }
             }
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Index { target: left, index: right }
-            | ExprKind::Range { start: left, end: right } => {
-                self.collect_named_inout_targets_in_expr(left, var_types, out);
-                self.collect_named_inout_targets_in_expr(right, var_types, out);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Await(inner)
-            | ExprKind::ArrayRepeat { value: inner, .. } => {
-                self.collect_named_inout_targets_in_expr(inner, var_types, out);
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                for e in es {
-                    self.collect_named_inout_targets_in_expr(e, var_types, out);
-                }
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, v) in fields {
-                    self.collect_named_inout_targets_in_expr(v, var_types, out);
-                }
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                self.collect_named_inout_targets_in_expr(base, var_types, out);
-                for (_, v) in fields {
-                    self.collect_named_inout_targets_in_expr(v, var_types, out);
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.collect_named_inout_targets_in_expr(cond, var_types, out);
-                if let Some(t) = &then_block.tail {
-                    self.collect_named_inout_targets_in_expr(t, var_types, out);
-                }
-                if let Some(eb) = else_branch {
-                    self.collect_named_inout_targets_in_expr(eb, var_types, out);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.collect_named_inout_targets_in_expr(scrutinee, var_types, out);
-                for arm in arms {
-                    self.collect_named_inout_targets_in_expr(&arm.body, var_types, out);
-                }
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                if let Some(t) = &b.tail {
-                    self.collect_named_inout_targets_in_expr(t, var_types, out);
-                }
-            }
-            _ => {}
         }
+        NamedInoutCollector { ctx: self, var_types, out }.visit_expr(expr);
     }
 
     /// Returns `true` if `expr` contains a call to any non-pure function/method/closure.
     fn expr_has_non_pure_call(&self, expr: &Expr, var_types: &BTreeMap<String, TypeExpr>) -> bool {
-        match &expr.kind {
-            ExprKind::Call { callee, args } => {
-                if args.iter().any(|a| self.expr_has_non_pure_call(&a.value, var_types)) {
-                    return true;
-                }
-                match &callee.kind {
-                    ExprKind::Ident(fname) => {
-                        if fname.starts_with('.')
-                            || matches!(fname.as_str(), "Some" | "Ok" | "Err" | "len")
-                            || self.defs.enum_variants.contains_key(fname)
-                        {
-                            false
-                        } else if var_types.contains_key(fname) {
-                            true
-                        } else if let Some(fd) = self.defs.all_fns.get(fname) {
-                            !fd.is_pure && !self.defs.inferred_pure_fns.contains(fname)
-                        } else {
-                            taut_syntax::lookup_builtin_decl(fname)
-                                .is_none_or(|b| !b.is_pure)
-                        }
-                    }
-                    ExprKind::Field { target, field } => {
-                        if self.expr_has_non_pure_call(target, var_types) {
-                            return true;
-                        }
-                        if let ExprKind::Ident(en) = &target.kind
-                            && self.defs.enum_variants.contains_key(&format!("{}.{}", en, field))
-                        {
-                            return false;
-                        }
-                        let recv_ty = self.infer_expr_type(target, var_types);
-                        if let Some(mdecl) =
-                            self.resolve_method_overload_best(&recv_ty, field, &[], args, var_types)
-                        {
-                            !mdecl.is_pure
-                                && !self.defs.inferred_pure_fns.contains(&mdecl.name)
-                                || mdecl.params.iter().any(|p| p.is_inout)
-                        } else {
-                            true
-                        }
-                    }
-                    _ => true,
-                }
-            }
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Index { target: left, index: right }
-            | ExprKind::Range { start: left, end: right } => {
-                self.expr_has_non_pure_call(left, var_types)
-                    || self.expr_has_non_pure_call(right, var_types)
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Await(inner)
-            | ExprKind::ArrayRepeat { value: inner, .. } => {
-                self.expr_has_non_pure_call(inner, var_types)
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                es.iter().any(|e| self.expr_has_non_pure_call(e, var_types))
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                fields.iter().any(|(_, v)| self.expr_has_non_pure_call(v, var_types))
-            }
-            ExprKind::RecordUpdate { base, fields, .. } => {
-                self.expr_has_non_pure_call(base, var_types)
-                    || fields.iter().any(|(_, v)| self.expr_has_non_pure_call(v, var_types))
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.expr_has_non_pure_call(cond, var_types)
-                    || then_block
-                        .tail
-                        .as_deref()
-                        .is_some_and(|t| self.expr_has_non_pure_call(t, var_types))
-                    || else_branch
-                        .as_deref()
-                        .is_some_and(|e| self.expr_has_non_pure_call(e, var_types))
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.expr_has_non_pure_call(scrutinee, var_types)
-                    || arms.iter().any(|a| self.expr_has_non_pure_call(&a.body, var_types))
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-                !b.stmts.is_empty()
-                    || b.tail
-                        .as_deref()
-                        .is_some_and(|t| self.expr_has_non_pure_call(t, var_types))
-            }
-            _ => false,
+        struct NonPureFinder<'a> {
+            ctx: &'a CheckerCtx,
+            var_types: &'a BTreeMap<String, TypeExpr>,
+            found: bool,
         }
+        impl<'ast> AstVisitor<'ast> for NonPureFinder<'_> {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_block(&mut self, block: &'ast Block) {
+                if !self.found
+                    && let Some(t) = &block.tail
+                {
+                    self.visit_expr(t);
+                }
+            }
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                if self.found {
+                    return;
+                }
+                match &expr.kind {
+                    ExprKind::Call { callee, args } => {
+                        for a in args {
+                            self.visit_expr(&a.value);
+                            if self.found {
+                                return;
+                            }
+                        }
+                        self.found = match &callee.kind {
+                            ExprKind::Ident(fname) => {
+                                if fname.starts_with('.')
+                                    || matches!(fname.as_str(), "Some" | "Ok" | "Err" | "len")
+                                    || self.ctx.defs.enum_variants.contains_key(fname)
+                                {
+                                    false
+                                } else if self.var_types.contains_key(fname) {
+                                    true
+                                } else if let Some(fd) = self.ctx.defs.all_fns.get(fname) {
+                                    !fd.is_pure && !self.ctx.defs.inferred_pure_fns.contains(fname)
+                                } else {
+                                    taut_syntax::lookup_builtin_decl(fname)
+                                        .is_none_or(|b| !b.is_pure)
+                                }
+                            }
+                            ExprKind::Field { target, field } => {
+                                self.visit_expr(target);
+                                if self.found {
+                                    return;
+                                }
+                                if let ExprKind::Ident(en) = &target.kind
+                                    && self
+                                        .ctx
+                                        .defs
+                                        .enum_variants
+                                        .contains_key(&format!("{}.{}", en, field))
+                                {
+                                    false
+                                } else {
+                                    let recv_ty = self.ctx.infer_expr_type(target, self.var_types);
+                                    self.ctx
+                                        .resolve_method_overload_best(
+                                            &recv_ty,
+                                            field,
+                                            &[],
+                                            args,
+                                            self.var_types,
+                                        )
+                                        .is_none_or(|mdecl| {
+                                            !mdecl.is_pure
+                                                && !self
+                                                    .ctx
+                                                    .defs
+                                                    .inferred_pure_fns
+                                                    .contains(&mdecl.name)
+                                                || mdecl.params.iter().any(|p| p.is_inout)
+                                        })
+                                }
+                            }
+                            _ => true,
+                        };
+                    }
+                    ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+                        if !b.stmts.is_empty() {
+                            self.found = true;
+                        } else {
+                            self.visit_block(b);
+                        }
+                    }
+                    ExprKind::Match { scrutinee, arms } => {
+                        self.visit_expr(scrutinee);
+                        arms.iter().for_each(|a| self.visit_expr(&a.body));
+                    }
+                    ExprKind::Lambda { .. }
+                    | ExprKind::QuoteExpr(_)
+                    | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_) => {}
+                    _ => walk_expr(self, expr),
+                }
+            }
+        }
+        let mut f = NonPureFinder { ctx: self, var_types, found: false };
+        f.visit_expr(expr);
+        f.found
     }
 
     fn expr_tainted_by_mutations(

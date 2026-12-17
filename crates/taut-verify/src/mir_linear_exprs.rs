@@ -2,75 +2,53 @@
 
 use super::*;
 
-pub(super) fn expr_contains_await(expr: &Expr) -> Option<Span> {
-    match &expr.kind {
-        ExprKind::Await(_) => Some(expr.span),
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::MatchPred { scrutinee: e, .. } => expr_contains_await(e),
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            expr_contains_await(left).or_else(|| expr_contains_await(right))
+struct AwaitFinder(Option<Span>);
+
+impl<'ast> AstVisitor<'ast> for AwaitFinder {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if self.0.is_some() {
+            return;
         }
-        ExprKind::Call { callee, args } => expr_contains_await(callee)
-            .or_else(|| args.iter().find_map(|a| expr_contains_await(&a.value))),
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().find_map(|(_, v)| expr_contains_await(v))
+        match stmt {
+            Stmt::Assert { cond, proof: None, .. } => self.visit_expr(cond),
+            Stmt::Assert { proof: Some(_), .. } | Stmt::Ghost { .. } | Stmt::Break { .. } => {}
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, body, .. } => {
+                self.visit_expr(iter);
+                self.visit_block(body);
+            }
+            _ => walk_stmt(self, stmt),
         }
-        ExprKind::RecordUpdate { base, fields, .. } => expr_contains_await(base)
-            .or_else(|| fields.iter().find_map(|(_, v)| expr_contains_await(v))),
-        ExprKind::List(es) | ExprKind::Tuple(es) => es.iter().find_map(expr_contains_await),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => expr_contains_await(cond)
-            .or_else(|| block_contains_await(then_block))
-            .or_else(|| else_branch.as_deref().and_then(expr_contains_await)),
-        ExprKind::Match { scrutinee, arms } => expr_contains_await(scrutinee).or_else(|| {
-            arms.iter().find_map(|a| {
-                a.guard
-                    .as_ref()
-                    .and_then(expr_contains_await)
-                    .or_else(|| expr_contains_await(&a.body))
-            })
-        }),
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_await(b),
-        _ => None,
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.0.is_some() {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Await(_) => self.0 = Some(expr.span),
+            ExprKind::Lambda { .. }
+            | ExprKind::Old(_)
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_)
+            | ExprKind::Quantifier { .. } => {}
+            _ => walk_expr(self, expr),
+        }
     }
 }
 
-pub(super) fn block_contains_await(blk: &Block) -> Option<Span> {
-    for s in &blk.stmts {
-        let hit = match s {
-            Stmt::Let { value, .. } | Stmt::LetTuple { value, .. } => expr_contains_await(value),
-            Stmt::Assign { target, value, .. } => {
-                expr_contains_await(target).or_else(|| expr_contains_await(value))
-            }
-            Stmt::Return { value: Some(e), .. }
-            | Stmt::Expr { expr: e, .. }
-            | Stmt::Assert { cond: e, proof: None, .. } => expr_contains_await(e),
-            Stmt::While { cond, body, .. } => {
-                expr_contains_await(cond).or_else(|| block_contains_await(body))
-            }
-            Stmt::For { iter, body, .. } => {
-                expr_contains_await(iter).or_else(|| block_contains_await(body))
-            }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => block_contains_await(body),
-            _ => None,
-        };
-        if hit.is_some() {
-            return hit;
-        }
-    }
-    blk.tail.as_deref().and_then(expr_contains_await)
+pub(super) fn expr_contains_await(expr: &Expr) -> Option<Span> {
+    let mut f = AwaitFinder(None);
+    f.visit_expr(expr);
+    f.0
 }
 
 /// Records whether a sibling argument/receiver/field/element `sub` leaves a live linear
@@ -1294,8 +1272,10 @@ fn check_lambda_linear(
             .map(|(k, (ty, _))| (k.clone(), ty.clone()))
             .collect();
         if !outer_lin_names.is_empty() {
+            let mut free_idents = BTreeSet::new();
+            collect_free_idents_expr(body, &lam_param_names, &mut free_idents);
             for (ok, oty) in &outer_lin_names {
-                if expr_references_ident(body, ok, &lam_param_names) {
+                if free_idents.contains(ok) {
                     diags.push(Diagnostic {
                         code: "E0821".into(),
                         message: format!(
@@ -1345,126 +1325,4 @@ fn check_lambda_linear(
             }
         }
     }
-}
-
-fn expr_references_ident(expr: &Expr, target: &str, shadowed: &BTreeSet<String>) -> bool {
-    if shadowed.contains(target) {
-        return false;
-    }
-    match &expr.kind {
-        ExprKind::Ident(s) => s == target,
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index { target: left, index: right }
-        | ExprKind::Range { start: left, end: right } => {
-            expr_references_ident(left, target, shadowed)
-                || expr_references_ident(right, target, shadowed)
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Await(e)
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => expr_references_ident(e, target, shadowed),
-        ExprKind::Call { callee, args } => {
-            expr_references_ident(callee, target, shadowed)
-                || args
-                    .iter()
-                    .any(|a| expr_references_ident(&a.value, target, shadowed))
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            es.iter().any(|e| expr_references_ident(e, target, shadowed))
-        }
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .any(|(_, v)| expr_references_ident(v, target, shadowed)),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_references_ident(base, target, shadowed)
-                || fields
-                    .iter()
-                    .any(|(_, v)| expr_references_ident(v, target, shadowed))
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_references_ident(cond, target, shadowed)
-                || block_references_ident(then_block, target, shadowed)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|eb| expr_references_ident(eb, target, shadowed))
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_references_ident(scrutinee, target, shadowed)
-                || arms.iter().any(|arm| {
-                    arm.guard
-                        .as_ref()
-                        .is_some_and(|g| expr_references_ident(g, target, shadowed))
-                        || expr_references_ident(&arm.body, target, shadowed)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            block_references_ident(b, target, shadowed)
-        }
-        ExprKind::Lambda { params, body, .. } => {
-            let mut inner = shadowed.clone();
-            for p in params {
-                inner.insert(p.name.clone());
-            }
-            expr_references_ident(body, target, &inner)
-        }
-        _ => false,
-    }
-}
-
-fn block_references_ident(blk: &Block, target: &str, shadowed: &BTreeSet<String>) -> bool {
-    let mut cur = shadowed.clone();
-    for s in &blk.stmts {
-        let hit = match s {
-            Stmt::Let { name, value, .. } => {
-                let h = expr_references_ident(value, target, &cur);
-                cur.insert(name.clone());
-                h
-            }
-            Stmt::LetTuple { names, value, .. } => {
-                let h = expr_references_ident(value, target, &cur);
-                for n in names {
-                    cur.insert(n.clone());
-                }
-                h
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                let h = expr_references_ident(value, target, &cur);
-                for (_, b, _) in fields {
-                    cur.insert(b.clone());
-                }
-                h
-            }
-            Stmt::Assign { target: t, value, .. } => {
-                expr_references_ident(t, target, &cur) || expr_references_ident(value, target, &cur)
-            }
-            Stmt::Return { value: Some(v), .. } | Stmt::Expr { expr: v, .. } => {
-                expr_references_ident(v, target, &cur)
-            }
-            Stmt::While { cond, body, .. } => {
-                expr_references_ident(cond, target, &cur) || block_references_ident(body, target, &cur)
-            }
-            Stmt::For { iter, body, .. } => {
-                expr_references_ident(iter, target, &cur) || block_references_ident(body, target, &cur)
-            }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                block_references_ident(body, target, &cur)
-            }
-            _ => false,
-        };
-        if hit {
-            return true;
-        }
-    }
-    blk.tail
-        .as_deref()
-        .is_some_and(|t| expr_references_ident(t, target, &cur))
 }

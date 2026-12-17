@@ -325,6 +325,99 @@ pub(crate) fn root_ident_of_lvalue(expr: &Expr) -> Option<String> {
     }
 }
 
+struct MutatedOuterVarIdsVisitor<'a> {
+    env: BTreeMap<String, usize>,
+    out: &'a mut BTreeSet<usize>,
+}
+
+impl<'ast> AstVisitor<'ast> for MutatedOuterVarIdsVisitor<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_block(&mut self, block: &'ast Block) {
+        let saved = self.env.clone();
+        walk_block(self, block);
+        self.env = saved;
+    }
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
+            Stmt::Assign { target, value, .. } => {
+                if let Some(root) = root_ident_of_lvalue(target)
+                    && let Some(&id) = self.env.get(&root)
+                {
+                    self.out.insert(id);
+                }
+                self.visit_expr(value);
+            }
+            Stmt::Let { name, value, .. } => {
+                self.visit_expr(value);
+                self.env.remove(name);
+            }
+            Stmt::LetTuple { names, value, .. } => {
+                self.visit_expr(value);
+                names.iter().for_each(|n| {
+                    self.env.remove(n);
+                });
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                self.visit_expr(value);
+                fields.iter().for_each(|(_, bname, _)| {
+                    self.env.remove(bname);
+                });
+            }
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { binding, iter, body, .. } => {
+                self.visit_expr(iter);
+                let saved = self.env.clone();
+                match binding {
+                    ForBinding::Ident(s) => {
+                        self.env.remove(s);
+                    }
+                    ForBinding::Tuple(vs) => vs.iter().for_each(|s| {
+                        self.env.remove(s);
+                    }),
+                }
+                self.visit_block(body);
+                self.env = saved;
+            }
+            Stmt::Assert { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
+        }
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Match { scrutinee, arms } => {
+                self.visit_expr(scrutinee);
+                for a in arms {
+                    let saved = self.env.clone();
+                    let mut pat_names = Vec::new();
+                    for p in &a.patterns {
+                        collect_pattern_bindings(p, &mut pat_names);
+                    }
+                    for n in &pat_names {
+                        self.env.remove(n);
+                    }
+                    if let Some(g) = &a.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&a.body);
+                    self.env = saved;
+                }
+            }
+            ExprKind::Lambda { .. }
+            | ExprKind::Quantifier { .. }
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
 /// Collects the lexical `VarId`s of outer bindings (present in `outer_env`) that are mutated via
 /// assignment inside `blk`, respecting inner `let` / `let (...)` / `for` / `match` shadowing.
 pub(crate) fn collect_mutated_outer_var_ids_in_block(
@@ -332,69 +425,7 @@ pub(crate) fn collect_mutated_outer_var_ids_in_block(
     outer_env: &BTreeMap<String, usize>,
     out: &mut BTreeSet<usize>,
 ) {
-    let mut env = outer_env.clone();
-    for stmt in &blk.stmts {
-        match stmt {
-            Stmt::Assign { target, value, .. } => {
-                if let Some(root) = root_ident_of_lvalue(target) {
-                    if let Some(&id) = env.get(&root) {
-                        out.insert(id);
-                    }
-                }
-                collect_mutated_outer_var_ids_in_expr(value, &env, out);
-            }
-            Stmt::Let { name, value, .. } => {
-                collect_mutated_outer_var_ids_in_expr(value, &env, out);
-                // Shadowing `let` introduces a new inner binding; subsequent assigns to `name`
-                // inside this block cannot mutate the outer binding.
-                env.remove(name);
-            }
-            Stmt::LetTuple { names, value, .. } => {
-                collect_mutated_outer_var_ids_in_expr(value, &env, out);
-                for n in names {
-                    env.remove(n);
-                }
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                collect_mutated_outer_var_ids_in_expr(value, &env, out);
-                for (_, bname, _) in fields {
-                    env.remove(bname);
-                }
-            }
-            Stmt::While { cond, body, .. } => {
-                collect_mutated_outer_var_ids_in_expr(cond, &env, out);
-                collect_mutated_outer_var_ids_in_block(body, &env, out);
-            }
-            Stmt::For { binding, iter, body, .. } => {
-                collect_mutated_outer_var_ids_in_expr(iter, &env, out);
-                let mut inner_env = env.clone();
-                match binding {
-                    ForBinding::Ident(s) => {
-                        inner_env.remove(s);
-                    }
-                    ForBinding::Tuple(vs) => {
-                        for s in vs {
-                            inner_env.remove(s);
-                        }
-                    }
-                }
-                collect_mutated_outer_var_ids_in_block(body, &inner_env, out);
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                collect_mutated_outer_var_ids_in_block(body, &env, out);
-            }
-            Stmt::Expr { expr, .. } => collect_mutated_outer_var_ids_in_expr(expr, &env, out),
-            Stmt::Return { value: Some(e), .. } => {
-                collect_mutated_outer_var_ids_in_expr(e, &env, out);
-            }
-            _ => {}
-        }
-    }
-    if let Some(tail) = &blk.tail {
-        collect_mutated_outer_var_ids_in_expr(tail, &env, out);
-    }
+    MutatedOuterVarIdsVisitor { env: outer_env.clone(), out }.visit_block(blk);
 }
 
 pub(crate) fn collect_mutated_outer_var_ids_in_expr(
@@ -402,56 +433,7 @@ pub(crate) fn collect_mutated_outer_var_ids_in_expr(
     outer_env: &BTreeMap<String, usize>,
     out: &mut BTreeSet<usize>,
 ) {
-    match &expr.kind {
-        ExprKind::If { cond, then_block, else_branch } => {
-            collect_mutated_outer_var_ids_in_expr(cond, outer_env, out);
-            collect_mutated_outer_var_ids_in_block(then_block, outer_env, out);
-            if let Some(eb) = else_branch {
-                collect_mutated_outer_var_ids_in_expr(eb, outer_env, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_mutated_outer_var_ids_in_expr(scrutinee, outer_env, out);
-            for a in arms {
-                let mut arm_env = outer_env.clone();
-                let mut pat_names = Vec::new();
-                for p in &a.patterns {
-                    collect_pattern_bindings(p, &mut pat_names);
-                }
-                for n in &pat_names {
-                    arm_env.remove(n);
-                }
-                if let Some(g) = &a.guard {
-                    collect_mutated_outer_var_ids_in_expr(g, &arm_env, out);
-                }
-                collect_mutated_outer_var_ids_in_expr(&a.body, &arm_env, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_mutated_outer_var_ids_in_block(b, outer_env, out);
-        }
-        ExprKind::Call { callee, args } => {
-            collect_mutated_outer_var_ids_in_expr(callee, outer_env, out);
-            for a in args {
-                collect_mutated_outer_var_ids_in_expr(&a.value, outer_env, out);
-            }
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_mutated_outer_var_ids_in_expr(left, outer_env, out);
-            collect_mutated_outer_var_ids_in_expr(right, outer_env, out);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. } => {
-            collect_mutated_outer_var_ids_in_expr(inner, outer_env, out);
-        }
-        ExprKind::Index { target, index } => {
-            collect_mutated_outer_var_ids_in_expr(target, outer_env, out);
-            collect_mutated_outer_var_ids_in_expr(index, outer_env, out);
-        }
-        _ => {}
-    }
+    MutatedOuterVarIdsVisitor { env: outer_env.clone(), out }.visit_expr(expr);
 }
 
 pub(crate) fn collect_pattern_bindings(pat: &Pattern, out: &mut Vec<String>) {

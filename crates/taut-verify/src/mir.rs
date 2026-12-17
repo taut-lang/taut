@@ -352,69 +352,38 @@ fn collect_alloc_locals_block(blk: &Block, out: &mut BTreeSet<String>) {
 }
 
 fn mark_all_mentioned(expr: &Expr, cands: &BTreeSet<String>, escaped: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Ident(s) => {
-            if cands.contains(s) {
-                escaped.insert(s.clone());
-            }
-        }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            mark_all_mentioned(left, cands, escaped);
-            mark_all_mentioned(right, cands, escaped);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => mark_all_mentioned(e, cands, escaped),
-        ExprKind::Index { target, index } => {
-            mark_all_mentioned(target, cands, escaped);
-            mark_all_mentioned(index, cands, escaped);
-        }
-        ExprKind::Call { callee, args } => {
-            mark_all_mentioned(callee, cands, escaped);
-            for a in args {
-                mark_all_mentioned(&a.value, cands, escaped);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                mark_all_mentioned(v, cands, escaped);
-            }
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                mark_all_mentioned(e, cands, escaped);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            mark_all_mentioned(cond, cands, escaped);
-            mark_escapes_block(then_block, true, cands, escaped);
-            if let Some(eb) = else_branch {
-                mark_all_mentioned(eb, cands, escaped);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            mark_all_mentioned(scrutinee, cands, escaped);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    mark_all_mentioned(g, cands, escaped);
-                }
-                mark_all_mentioned(&a.body, cands, escaped);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => mark_escapes_block(b, true, cands, escaped),
-        ExprKind::Lambda { body, .. } => mark_all_mentioned(body, cands, escaped),
-        _ => {}
+    struct MentionMarker<'a> {
+        cands: &'a BTreeSet<String>,
+        escaped: &'a mut BTreeSet<String>,
     }
+    impl<'ast> AstVisitor<'ast> for MentionMarker<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_block(&mut self, blk: &'ast Block) {
+            mark_escapes_block(blk, true, self.cands, self.escaped);
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            match &expr.kind {
+                ExprKind::Ident(s) => {
+                    if self.cands.contains(s) {
+                        self.escaped.insert(s.clone());
+                    }
+                }
+                ExprKind::Old(_)
+                | ExprKind::Quantifier { .. }
+                | ExprKind::Comptime(_)
+                | ExprKind::ComptimeIf { .. }
+                | ExprKind::ComptimeFor { .. }
+                | ExprKind::MacroCall { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_)
+                | ExprKind::MatchPred { .. }
+                | ExprKind::RecordUpdate { .. } => {}
+                _ => walk_expr(self, expr),
+            }
+        }
+    }
+    MentionMarker { cands, escaped }.visit_expr(expr);
 }
 
 fn mark_escapes_block(
@@ -645,193 +614,152 @@ pub fn verify_fip_function(
             *reusable_record_budget.entry(name.clone()).or_insert(0) += 1;
         }
     }
-    let mut used_budget: BTreeMap<String, usize> = BTreeMap::new();
-    check_fip_block(
-        &f.body,
-        &f.name,
+    FipVisitor {
+        fn_name: &f.name,
         fip_fns,
         no_heap_fns,
         non_alloc_builtins,
-        &reusable_record_budget,
-        &mut used_budget,
-        &mut diags,
-    );
+        budget: &reusable_record_budget,
+        used: BTreeMap::new(),
+        diags: &mut diags,
+    }
+    .visit_block(&f.body);
     diags
 }
 
-#[allow(clippy::too_many_arguments)]
-fn check_fip_block(
-    blk: &Block,
-    fn_name: &str,
-    fip_fns: &BTreeSet<String>,
-    no_heap_fns: &BTreeSet<String>,
-    non_alloc_builtins: &BTreeSet<&str>,
-    budget: &BTreeMap<String, usize>,
-    used: &mut BTreeMap<String, usize>,
-    diags: &mut Vec<Diagnostic>,
-) {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                check_fip_expr(value, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            }
-            Stmt::Assign { target, value, .. } => {
-                check_fip_expr(target, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-                check_fip_expr(value, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            }
-            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => {
-                check_fip_expr(e, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            }
-            Stmt::Assert { cond, .. } => {
-                check_fip_expr(cond, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            }
-            Stmt::While { cond, body, .. } => {
-                check_fip_expr(cond, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-                check_fip_block(body, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            }
-            Stmt::For { iter, body, .. } => {
-                check_fip_expr(iter, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-                check_fip_block(body, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                check_fip_block(body, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            }
-            Stmt::Ghost { .. } | Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
-        }
-    }
-    if let Some(t) = &blk.tail {
-        check_fip_expr(t, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
+struct FipVisitor<'a> {
+    fn_name: &'a str,
+    fip_fns: &'a BTreeSet<String>,
+    no_heap_fns: &'a BTreeSet<String>,
+    non_alloc_builtins: &'a BTreeSet<&'a str>,
+    budget: &'a BTreeMap<String, usize>,
+    used: BTreeMap<String, usize>,
+    diags: &'a mut Vec<Diagnostic>,
+}
+
+impl FipVisitor<'_> {
+    fn push_e0620(&mut self, span: Span, msg: String, note: String) {
+        self.diags.push(Diagnostic {
+            code: "E0620".into(),
+            message: format!("`@mem.fip` contract violated in `{}`: {}", self.fn_name, msg),
+            span,
+            notes: vec![note],
+            counterexample: BTreeMap::new(),
+        });
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn check_fip_expr(
-    expr: &Expr,
-    fn_name: &str,
-    fip_fns: &BTreeSet<String>,
-    no_heap_fns: &BTreeSet<String>,
-    non_alloc_builtins: &BTreeSet<&str>,
-    budget: &BTreeMap<String, usize>,
-    used: &mut BTreeMap<String, usize>,
-    diags: &mut Vec<Diagnostic>,
-) {
-    match &expr.kind {
-        ExprKind::List(_) => {
-            diags.push(Diagnostic {
-                code: "E0620".into(),
-                message: format!("`@mem.fip` contract violated in `{}`: fresh heap `List` allocation", fn_name),
-                span: expr.span,
-                notes: vec!["`@mem.fip` functions must have zero net heap allocations; mutate an `inout` buffer or reuse an owned parameter".into()],
-                counterexample: BTreeMap::new(),
-            });
+impl<'ast> AstVisitor<'ast> for FipVisitor<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { iter, body, .. } => {
+                self.visit_expr(iter);
+                self.visit_block(body);
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::Ghost { .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
         }
-        ExprKind::RecordLit { name, fields, .. } => {
-            for (_, v) in fields {
-                check_fip_expr(v, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::List(_) => self.push_e0620(
+                expr.span,
+                "fresh heap `List` allocation".into(),
+                "`@mem.fip` functions must have zero net heap allocations; mutate an `inout` buffer or reuse an owned parameter".into(),
+            ),
+            ExprKind::RecordLit { name, fields, .. } => {
+                for (_, v) in fields {
+                    self.visit_expr(v);
+                }
+                let avail = self.budget.get(name).copied().unwrap_or(0);
+                let cnt = self.used.entry(name.clone()).or_insert(0);
+                *cnt += 1;
+                if *cnt > avail {
+                    let cur = *cnt;
+                    self.push_e0620(
+                        expr.span,
+                        format!("constructing `{}` exceeds reusable parameter credit ({} > {})", name, cur, avail),
+                        format!("pass an owned `{}` parameter to reuse its Perceus cell in place, or use `inout` mutation", name),
+                    );
+                }
             }
-            let avail = budget.get(name).copied().unwrap_or(0);
-            let cnt = used.entry(name.clone()).or_insert(0);
-            *cnt += 1;
-            if *cnt > avail {
-                diags.push(Diagnostic {
-                    code: "E0620".into(),
-                    message: format!(
-                        "`@mem.fip` contract violated in `{}`: constructing `{}` exceeds reusable parameter credit ({} > {})",
-                        fn_name, name, *cnt, avail
-                    ),
-                    span: expr.span,
-                    notes: vec![format!("pass an owned `{}` parameter to reuse its Perceus cell in place, or use `inout` mutation", name)],
-                    counterexample: BTreeMap::new(),
-                });
+            ExprKind::Binary { op, .. } => {
+                if *op == BinOp::Concat {
+                    self.push_e0620(
+                        expr.span,
+                        "heap string concatenation `++`".into(),
+                        "string concatenation allocates on the heap and violates `@mem.fip`".into(),
+                    );
+                }
+                walk_expr(self, expr);
             }
-        }
-        ExprKind::Binary { op, left, right } => {
-            if *op == BinOp::Concat {
-                diags.push(Diagnostic {
-                    code: "E0620".into(),
-                    message: format!("`@mem.fip` contract violated in `{}`: heap string concatenation `++`", fn_name),
-                    span: expr.span,
-                    notes: vec!["string concatenation allocates on the heap and violates `@mem.fip`".into()],
-                    counterexample: BTreeMap::new(),
-                });
-            }
-            check_fip_expr(left, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            check_fip_expr(right, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-        }
-        ExprKind::Call { callee, args } => {
-            for a in args {
-                check_fip_expr(&a.value, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            }
-            if let ExprKind::Ident(cname) = &callee.kind {
-                if !fip_fns.contains(cname)
-                    && !no_heap_fns.contains(cname)
-                    && !non_alloc_builtins.contains(cname.as_str())
+            ExprKind::Call { callee, args } => {
+                for a in args {
+                    self.visit_expr(&a.value);
+                }
+                if let ExprKind::Ident(cname) = &callee.kind
+                    && !self.fip_fns.contains(cname)
+                    && !self.no_heap_fns.contains(cname)
+                    && !self.non_alloc_builtins.contains(cname.as_str())
                 {
-                    diags.push(Diagnostic {
-                        code: "E0620".into(),
-                        message: format!(
-                            "`@mem.fip` contract violated in `{}`: call to non-`@mem.fip` function `{}` may allocate",
-                            fn_name, cname
-                        ),
-                        span: expr.span,
-                        notes: vec![format!("annotate `{}` with `@mem.fip` or `@mem.no_heap`", cname)],
-                        counterexample: BTreeMap::new(),
-                    });
+                    self.push_e0620(
+                        expr.span,
+                        format!("call to non-`@mem.fip` function `{}` may allocate", cname),
+                        format!("annotate `{}` with `@mem.fip` or `@mem.no_heap`", cname),
+                    );
                 }
             }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            check_fip_expr(cond, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            // Independent branches share the same reuse credit snapshot!
-            let snap = used.clone();
-            let mut u_then = snap.clone();
-            check_fip_block(then_block, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, &mut u_then, diags);
-            let mut u_else = snap;
-            if let Some(eb) = else_branch {
-                check_fip_expr(eb, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, &mut u_else, diags);
-            }
-            for (k, v) in u_then.into_iter().chain(u_else.into_iter()) {
-                let entry = used.entry(k).or_insert(0);
-                *entry = (*entry).max(v);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            check_fip_expr(scrutinee, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            let snap = used.clone();
-            for a in arms {
-                let mut u_arm = snap.clone();
-                if let Some(g) = &a.guard {
-                    check_fip_expr(g, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, &mut u_arm, diags);
+            ExprKind::If { cond, then_block, else_branch } => {
+                self.visit_expr(cond);
+                // Independent branches share the same reuse credit snapshot!
+                let snap = self.used.clone();
+                self.visit_block(then_block);
+                let u_then = std::mem::replace(&mut self.used, snap);
+                if let Some(eb) = else_branch {
+                    self.visit_expr(eb);
                 }
-                check_fip_expr(&a.body, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, &mut u_arm, diags);
-                for (k, v) in u_arm {
-                    let entry = used.entry(k).or_insert(0);
+                for (k, v) in u_then {
+                    let entry = self.used.entry(k).or_insert(0);
                     *entry = (*entry).max(v);
                 }
             }
+            ExprKind::Match { scrutinee, arms } => {
+                self.visit_expr(scrutinee);
+                let snap = self.used.clone();
+                let mut merged = snap.clone();
+                for a in arms {
+                    self.used = snap.clone();
+                    if let Some(g) = &a.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&a.body);
+                    for (k, v) in std::mem::take(&mut self.used) {
+                        let entry = merged.entry(k).or_insert(0);
+                        *entry = (*entry).max(v);
+                    }
+                }
+                self.used = merged;
+            }
+            ExprKind::Unary { .. }
+            | ExprKind::Field { .. }
+            | ExprKind::TupleIndex { .. }
+            | ExprKind::Try(_)
+            | ExprKind::Cast { .. }
+            | ExprKind::TryCast { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Block(_)
+            | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_) => walk_expr(self, expr),
+            _ => {}
         }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. } => {
-            check_fip_expr(e, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-        }
-        ExprKind::Index { target, index } => {
-            check_fip_expr(target, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-            check_fip_expr(index, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            check_fip_block(b, fn_name, fip_fns, no_heap_fns, non_alloc_builtins, budget, used, diags);
-        }
-        _ => {}
     }
 }
 
@@ -896,120 +824,91 @@ fn collect_stack_candidates(
 }
 
 fn check_stack_uses_block(blk: &Block, candidates: &BTreeSet<String>, disqualified: &mut BTreeSet<String>) {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                check_stack_uses_expr(value, candidates, disqualified, false);
-            }
-            Stmt::Assign { target, value, .. } => {
-                check_stack_uses_expr(target, candidates, disqualified, false);
-                check_stack_uses_expr(value, candidates, disqualified, false);
-            }
-            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } | Stmt::Assert { cond: e, .. } => {
-                check_stack_uses_expr(e, candidates, disqualified, false);
-            }
-            Stmt::While { cond, body, .. } => {
-                check_stack_uses_expr(cond, candidates, disqualified, false);
-                check_stack_uses_block(body, candidates, disqualified);
-            }
-            Stmt::For { iter, body, .. } => {
-                check_stack_uses_expr(iter, candidates, disqualified, false);
-                check_stack_uses_block(body, candidates, disqualified);
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                check_stack_uses_block(body, candidates, disqualified);
-            }
-            _ => {}
-        }
+    struct StackUseVisitor<'a> {
+        candidates: &'a BTreeSet<String>,
+        disqualified: &'a mut BTreeSet<String>,
+        in_field_read: bool,
     }
-    if let Some(t) = &blk.tail {
-        check_stack_uses_expr(t, candidates, disqualified, false);
-    }
-}
-
-fn check_stack_uses_expr(
-    expr: &Expr,
-    candidates: &BTreeSet<String>,
-    disqualified: &mut BTreeSet<String>,
-    in_field_read: bool,
-) {
-    match &expr.kind {
-        ExprKind::Ident(n) => {
-            if !in_field_read && candidates.contains(n) {
-                disqualified.insert(n.clone());
-            }
+    impl<'ast> AstVisitor<'ast> for StackUseVisitor<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_block(&mut self, blk: &'ast Block) {
+            let prev = self.in_field_read;
+            self.in_field_read = false;
+            walk_block(self, blk);
+            self.in_field_read = prev;
         }
-        ExprKind::Field { target, .. } => {
-            check_stack_uses_expr(target, candidates, disqualified, true);
-        }
-        ExprKind::Binary { left, right, .. } => {
-            check_stack_uses_expr(left, candidates, disqualified, false);
-            check_stack_uses_expr(right, candidates, disqualified, false);
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. } => {
-            check_stack_uses_expr(e, candidates, disqualified, false);
-        }
-        ExprKind::Index { target, index } => {
-            check_stack_uses_expr(target, candidates, disqualified, false);
-            check_stack_uses_expr(index, candidates, disqualified, false);
-        }
-        ExprKind::Call { callee, args } => {
-            // A method call `x.m(...)` or `x.m[T](...)` passes `x` as `self` / `inout self` to a callee;
-            // it is NOT a plain field read and MUST disqualify `x` from `rc = -2` stack promotion.
-            match &callee.kind {
-                ExprKind::Field { target, .. } => {
-                    check_stack_uses_expr(target, candidates, disqualified, false);
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            match stmt {
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
                 }
-                ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
-                    ExprKind::Field { target, .. } => {
-                        check_stack_uses_expr(target, candidates, disqualified, false);
+                Stmt::For { iter, body, .. } => {
+                    self.visit_expr(iter);
+                    self.visit_block(body);
+                }
+                Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
+                _ => walk_stmt(self, stmt),
+            }
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            match &expr.kind {
+                ExprKind::Ident(n) => {
+                    if !self.in_field_read && self.candidates.contains(n) {
+                        self.disqualified.insert(n.clone());
                     }
-                    _ => check_stack_uses_expr(inner, candidates, disqualified, false),
-                },
-                _ => check_stack_uses_expr(callee, candidates, disqualified, false),
-            }
-            for a in args {
-                check_stack_uses_expr(&a.value, candidates, disqualified, false);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                check_stack_uses_expr(v, candidates, disqualified, false);
-            }
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                check_stack_uses_expr(e, candidates, disqualified, false);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            check_stack_uses_expr(cond, candidates, disqualified, false);
-            check_stack_uses_block(then_block, candidates, disqualified);
-            if let Some(eb) = else_branch {
-                check_stack_uses_expr(eb, candidates, disqualified, false);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            check_stack_uses_expr(scrutinee, candidates, disqualified, false);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    check_stack_uses_expr(g, candidates, disqualified, false);
                 }
-                check_stack_uses_expr(&a.body, candidates, disqualified, false);
+                ExprKind::Field { target, .. } => {
+                    let prev = self.in_field_read;
+                    self.in_field_read = true;
+                    self.visit_expr(target);
+                    self.in_field_read = prev;
+                }
+                ExprKind::Call { callee, args } => {
+                    let prev = self.in_field_read;
+                    self.in_field_read = false;
+                    // A method call `x.m(...)` or `x.m[T](...)` passes `x` as `self` / `inout self` to a callee;
+                    // it is NOT a plain field read and MUST disqualify `x` from `rc = -2` stack promotion.
+                    match &callee.kind {
+                        ExprKind::Field { target, .. } => self.visit_expr(target),
+                        ExprKind::GenericInst { expr: inner, .. } => match &inner.kind {
+                            ExprKind::Field { target, .. } => self.visit_expr(target),
+                            _ => self.visit_expr(inner),
+                        },
+                        _ => self.visit_expr(callee),
+                    }
+                    for a in args {
+                        self.visit_expr(&a.value);
+                    }
+                    self.in_field_read = prev;
+                }
+                ExprKind::Binary { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::TupleIndex { .. }
+                | ExprKind::Try(_)
+                | ExprKind::Cast { .. }
+                | ExprKind::TryCast { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::RecordLit { .. }
+                | ExprKind::List(_)
+                | ExprKind::Tuple(_)
+                | ExprKind::If { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::Block(_)
+                | ExprKind::Unsafe(_)
+                | ExprKind::Wrapping(_)
+                | ExprKind::Lambda { .. } => {
+                    let prev = self.in_field_read;
+                    self.in_field_read = false;
+                    walk_expr(self, expr);
+                    self.in_field_read = prev;
+                }
+                _ => {}
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => check_stack_uses_block(b, candidates, disqualified),
-        ExprKind::Lambda { body, .. } => check_stack_uses_expr(body, candidates, disqualified, false),
-        _ => {}
     }
+    StackUseVisitor { candidates, disqualified, in_field_read: false }.visit_block(blk);
 }
 
 /// Verifies that an `@mem.arena` function safely uses a scoped Tier-2 64 KiB Slab Arena:
@@ -1057,79 +956,61 @@ pub fn verify_arena_function(
 }
 
 fn check_arena_escape_block(blk: &Block, fn_name: &str, diags: &mut Vec<Diagnostic>) {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                check_arena_escape_expr(value, fn_name, diags);
-            }
-            Stmt::Assign { target, value, .. } => {
-                check_arena_escape_expr(target, fn_name, diags);
-                check_arena_escape_expr(value, fn_name, diags);
-            }
-            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } | Stmt::Assert { cond: e, .. } => {
-                check_arena_escape_expr(e, fn_name, diags);
-            }
-            Stmt::While { cond, body, .. } => {
-                check_arena_escape_expr(cond, fn_name, diags);
-                check_arena_escape_block(body, fn_name, diags);
-            }
-            Stmt::For { iter, body, .. } => {
-                check_arena_escape_expr(iter, fn_name, diags);
-                check_arena_escape_block(body, fn_name, diags);
-            }
-            Stmt::Phase { body, .. }
-            | Stmt::Defer { body, .. }
-            | Stmt::Ghost { body, .. } => {
-                check_arena_escape_block(body, fn_name, diags);
-            }
-            _ => {}
-        }
+    struct ArenaEscapeVisitor<'a> {
+        fn_name: &'a str,
+        diags: &'a mut Vec<Diagnostic>,
     }
-    if let Some(t) = &blk.tail {
-        check_arena_escape_expr(t, fn_name, diags);
-    }
-}
-
-fn check_arena_escape_expr(expr: &Expr, fn_name: &str, diags: &mut Vec<Diagnostic>) {
-    match &expr.kind {
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(c) = &callee.kind {
-                if matches!(c.as_str(), "thread_spawn" | "channel_send" | "channel_try_send") {
-                    diags.push(Diagnostic {
-                        code: "E0621".into(),
-                        message: format!(
-                            "`@mem.arena` contract violated in `{}`: `{}` may escape arena-allocated values across threads",
-                            fn_name, c
-                        ),
-                        span: expr.span,
-                        notes: vec!["do not spawn threads or send values on channels inside an `@mem.arena` scope".into()],
-                        counterexample: BTreeMap::new(),
-                    });
+    impl<'ast> AstVisitor<'ast> for ArenaEscapeVisitor<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            match stmt {
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
                 }
-            }
-            for a in args {
-                check_arena_escape_expr(&a.value, fn_name, diags);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            check_arena_escape_expr(cond, fn_name, diags);
-            check_arena_escape_block(then_block, fn_name, diags);
-            if let Some(eb) = else_branch {
-                check_arena_escape_expr(eb, fn_name, diags);
+                Stmt::For { iter, body, .. } => {
+                    self.visit_expr(iter);
+                    self.visit_block(body);
+                }
+                Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
+                _ => walk_stmt(self, stmt),
             }
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => check_arena_escape_block(b, fn_name, diags),
-        ExprKind::Binary { left, right, .. } => {
-            check_arena_escape_expr(left, fn_name, diags);
-            check_arena_escape_expr(right, fn_name, diags);
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            match &expr.kind {
+                ExprKind::Call { callee, args } => {
+                    if let ExprKind::Ident(c) = &callee.kind
+                        && matches!(c.as_str(), "thread_spawn" | "channel_send" | "channel_try_send")
+                    {
+                        self.diags.push(Diagnostic {
+                            code: "E0621".into(),
+                            message: format!(
+                                "`@mem.arena` contract violated in `{}`: `{}` may escape arena-allocated values across threads",
+                                self.fn_name, c
+                            ),
+                            span: expr.span,
+                            notes: vec!["do not spawn threads or send values on channels inside an `@mem.arena` scope".into()],
+                            counterexample: BTreeMap::new(),
+                        });
+                    }
+                    for a in args {
+                        self.visit_expr(&a.value);
+                    }
+                }
+                ExprKind::If { .. }
+                | ExprKind::Block(_)
+                | ExprKind::Unsafe(_)
+                | ExprKind::Wrapping(_)
+                | ExprKind::Binary { .. }
+                | ExprKind::Unary { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::Try(_) => walk_expr(self, expr),
+                _ => {}
+            }
         }
-        ExprKind::Unary { expr: e, .. } | ExprKind::Field { target: e, .. } | ExprKind::Try(e) => {
-            check_arena_escape_expr(e, fn_name, diags);
-        }
-        _ => {}
     }
+    ArenaEscapeVisitor { fn_name, diags }.visit_block(blk);
 }
 
 /// Verifies that a `@verify.checkfree` function has ZERO unproved runtime checks:
@@ -1149,17 +1030,16 @@ pub fn verify_checkfree_function(
     is_float_expr: &dyn Fn(&Expr) -> bool,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
-    check_checkfree_block(
-        &f.body,
-        &f.name,
-        proved_safe_indices,
-        proved_no_overflow,
-        proved_nonzero_divs,
-        infallible_casts,
-        is_float_expr,
-        false,
-        &mut diags,
-    );
+    CheckfreeVisitor {
+        fn_name: &f.name,
+        safe_idx: proved_safe_indices,
+        no_ovf: proved_no_overflow,
+        nz_div: proved_nonzero_divs,
+        is_float: is_float_expr,
+        in_wrapping: false,
+        diags: &mut diags,
+    }
+    .visit_block(&f.body);
     for (cid, sp, dst_name) in unproved_narrow_casts {
         if !infallible_casts.contains_for(*cid, Some(&f.name)) {
             diags.push(Diagnostic {
@@ -1179,274 +1059,178 @@ pub fn verify_checkfree_function(
     diags
 }
 
-#[allow(clippy::too_many_arguments)]
-fn check_checkfree_block(
-    blk: &Block,
-    fn_name: &str,
-    safe_idx: &ProofSet,
-    no_ovf: &ProofSet,
-    nz_div: &ProofSet,
-    infallible: &ProofSet,
-    is_float: &dyn Fn(&Expr) -> bool,
+struct CheckfreeVisitor<'a> {
+    fn_name: &'a str,
+    safe_idx: &'a ProofSet,
+    no_ovf: &'a ProofSet,
+    nz_div: &'a ProofSet,
+    is_float: &'a dyn Fn(&Expr) -> bool,
     in_wrapping: bool,
-    diags: &mut Vec<Diagnostic>,
-) {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            }
+    diags: &'a mut Vec<Diagnostic>,
+}
+
+impl CheckfreeVisitor<'_> {
+    fn push_e0622(&mut self, span: Span, msg: String, note: &str) {
+        self.diags.push(Diagnostic {
+            code: "E0622".into(),
+            message: format!("`@verify.checkfree` contract violated in `{}`: {}", self.fn_name, msg),
+            span,
+            notes: vec![note.into()],
+            counterexample: BTreeMap::new(),
+        });
+    }
+}
+
+impl<'ast> AstVisitor<'ast> for CheckfreeVisitor<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
             Stmt::Assign { id, target, op, value, span } => {
-                check_checkfree_expr(target, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-                check_checkfree_expr(value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-                let flt = is_float(target) || is_float(value);
-                if !in_wrapping
+                self.visit_expr(target);
+                self.visit_expr(value);
+                let flt = (self.is_float)(target) || (self.is_float)(value);
+                if !self.in_wrapping
                     && !flt
                     && matches!(op, AssignOp::AddSet | AssignOp::SubSet | AssignOp::MulSet)
-                    && !no_ovf.contains_for(*id, Some(fn_name))
+                    && !self.no_ovf.contains_for(*id, Some(self.fn_name))
                 {
-                    diags.push(Diagnostic {
-                        code: "E0622".into(),
-                        message: format!(
-                            "`@verify.checkfree` contract violated in `{}`: compound assignment `{:?}` is not statically proved overflow-free",
-                            fn_name, op
-                        ),
-                        span: *span,
-                        notes: vec![
-                            "constrain operand ranges with `where` / `requires` / `invariant` or wrap in `wrapping { ... }`".into(),
-                        ],
-                        counterexample: BTreeMap::new(),
-                    });
+                    self.push_e0622(
+                        *span,
+                        format!("compound assignment `{:?}` is not statically proved overflow-free", op),
+                        "constrain operand ranges with `where` / `requires` / `invariant` or wrap in `wrapping { ... }`",
+                    );
                 }
                 if !flt && matches!(op, AssignOp::DivSet) {
-                    if !nz_div.contains_for(*id, Some(fn_name)) {
-                        diags.push(Diagnostic {
-                            code: "E0622".into(),
-                            message: format!(
-                                "`@verify.checkfree` contract violated in `{}`: divisor in `/=` is not statically proved non-zero",
-                                fn_name
-                            ),
-                            span: *span,
-                            notes: vec!["constrain divisor with `where self != 0`".into()],
-                            counterexample: BTreeMap::new(),
-                        });
+                    if !self.nz_div.contains_for(*id, Some(self.fn_name)) {
+                        self.push_e0622(
+                            *span,
+                            "divisor in `/=` is not statically proved non-zero".into(),
+                            "constrain divisor with `where self != 0`",
+                        );
                     }
-                    if !no_ovf.contains_for(*id, Some(fn_name)) {
-                        diags.push(Diagnostic {
-                            code: "E0622".into(),
-                            message: format!(
-                                "`@verify.checkfree` contract violated in `{}`: signed `/=` is not statically proved free of `MIN / -1` overflow",
-                                fn_name
-                            ),
-                            span: *span,
-                            notes: vec!["constrain dividend `> MIN` or divisor `!= -1`".into()],
-                            counterexample: BTreeMap::new(),
-                        });
+                    if !self.no_ovf.contains_for(*id, Some(self.fn_name)) {
+                        self.push_e0622(
+                            *span,
+                            "signed `/=` is not statically proved free of `MIN / -1` overflow".into(),
+                            "constrain dividend `> MIN` or divisor `!= -1`",
+                        );
                     }
                 }
                 if !flt
                     && matches!(op, AssignOp::ShlSet | AssignOp::ShrSet)
-                    && !no_ovf.contains_for(*id, Some(fn_name))
+                    && !self.no_ovf.contains_for(*id, Some(self.fn_name))
                 {
-                    diags.push(Diagnostic {
-                        code: "E0622".into(),
-                        message: format!(
-                            "`@verify.checkfree` contract violated in `{}`: compound shift `{:?}` count is not statically proved within bit width",
-                            fn_name, op
-                        ),
-                        span: *span,
-                        notes: vec!["constrain shift count to `0 <= shift < bit_width`".into()],
-                        counterexample: BTreeMap::new(),
-                    });
+                    self.push_e0622(
+                        *span,
+                        format!("compound shift `{:?}` count is not statically proved within bit width", op),
+                        "constrain shift count to `0 <= shift < bit_width`",
+                    );
                 }
             }
-            Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } | Stmt::Assert { cond: e, proof: None, .. } => {
-                check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            }
-            Stmt::Assert { proof: Some(_), .. } => {}
+            Stmt::Assert { cond, proof: None, .. } => self.visit_expr(cond),
             Stmt::While { cond, body, .. } => {
-                check_checkfree_expr(cond, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-                check_checkfree_block(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+                self.visit_expr(cond);
+                self.visit_block(body);
             }
             Stmt::For { iter, body, .. } => {
-                check_checkfree_expr(iter, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-                check_checkfree_block(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+                self.visit_expr(iter);
+                self.visit_block(body);
             }
-            Stmt::Phase { body, .. } | Stmt::Defer { body, .. } => {
-                check_checkfree_block(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            }
-            Stmt::Ghost { .. } | Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            Stmt::Assert { proof: Some(_), .. }
+            | Stmt::Ghost { .. }
+            | Stmt::Break { .. }
+            | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
         }
     }
-    if let Some(t) = &blk.tail {
-        check_checkfree_expr(t, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-    }
-}
 
-#[allow(clippy::too_many_arguments)]
-fn check_checkfree_expr(
-    expr: &Expr,
-    fn_name: &str,
-    safe_idx: &ProofSet,
-    no_ovf: &ProofSet,
-    nz_div: &ProofSet,
-    infallible: &ProofSet,
-    is_float: &dyn Fn(&Expr) -> bool,
-    in_wrapping: bool,
-    diags: &mut Vec<Diagnostic>,
-) {
-    match &expr.kind {
-        ExprKind::Index { target, index } => {
-            if !safe_idx.contains_for(expr.id, Some(fn_name)) {
-                diags.push(Diagnostic {
-                    code: "E0622".into(),
-                    message: format!(
-                        "`@verify.checkfree` contract violated in `{}`: unproved runtime bounds check on index access",
-                        fn_name
-                    ),
-                    span: expr.span,
-                    notes: vec![
-                        "add a loop `invariant 0 <= i && i <= len(xs)` or `requires` bound so bounds check is statically elided".into(),
-                    ],
-                    counterexample: BTreeMap::new(),
-                });
-            }
-            check_checkfree_expr(target, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            check_checkfree_expr(index, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-        }
-        ExprKind::Binary { op, left, right } => {
-            let flt = is_float(left) || is_float(right);
-            if !in_wrapping && !flt && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) && !no_ovf.contains_for(expr.id, Some(fn_name)) {
-                diags.push(Diagnostic {
-                    code: "E0622".into(),
-                    message: format!(
-                        "`@verify.checkfree` contract violated in `{}`: integer `{:?}` is not statically proved overflow-free",
-                        fn_name, op
-                    ),
-                    span: expr.span,
-                    notes: vec![
-                        "constrain operand ranges with `where` / `requires` or use `wrapping { ... }` / `wrapping_add` / `wrapping_sub` / `wrapping_mul`".into(),
-                    ],
-                    counterexample: BTreeMap::new(),
-                });
-            }
-            if !flt && matches!(op, BinOp::Div | BinOp::Mod) {
-                if !nz_div.contains_for(expr.id, Some(fn_name)) {
-                    diags.push(Diagnostic {
-                        code: "E0622".into(),
-                        message: format!(
-                            "`@verify.checkfree` contract violated in `{}`: divisor is not statically proved non-zero",
-                            fn_name
-                        ),
-                        span: expr.span,
-                        notes: vec!["constrain divisor with `where self != 0`".into()],
-                        counterexample: BTreeMap::new(),
-                    });
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Index { .. } => {
+                if !self.safe_idx.contains_for(expr.id, Some(self.fn_name)) {
+                    self.push_e0622(
+                        expr.span,
+                        "unproved runtime bounds check on index access".into(),
+                        "add a loop `invariant 0 <= i && i <= len(xs)` or `requires` bound so bounds check is statically elided",
+                    );
                 }
-                if !no_ovf.contains_for(expr.id, Some(fn_name)) {
-                    diags.push(Diagnostic {
-                        code: "E0622".into(),
-                        message: format!(
-                            "`@verify.checkfree` contract violated in `{}`: signed `{:?}` is not statically proved free of `MIN / -1` overflow",
-                            fn_name, op
-                        ),
-                        span: expr.span,
-                        notes: vec!["constrain dividend `> MIN` or divisor `> 0` / `!= -1`".into()],
-                        counterexample: BTreeMap::new(),
-                    });
+                walk_expr(self, expr);
+            }
+            ExprKind::Binary { op, left, right } => {
+                let flt = (self.is_float)(left) || (self.is_float)(right);
+                if !self.in_wrapping
+                    && !flt
+                    && matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul)
+                    && !self.no_ovf.contains_for(expr.id, Some(self.fn_name))
+                {
+                    self.push_e0622(
+                        expr.span,
+                        format!("integer `{:?}` is not statically proved overflow-free", op),
+                        "constrain operand ranges with `where` / `requires` or use `wrapping { ... }` / `wrapping_add` / `wrapping_sub` / `wrapping_mul`",
+                    );
                 }
-            }
-            if !flt && matches!(op, BinOp::Shl | BinOp::Shr) && !no_ovf.contains_for(expr.id, Some(fn_name)) {
-                diags.push(Diagnostic {
-                    code: "E0622".into(),
-                    message: format!(
-                        "`@verify.checkfree` contract violated in `{}`: shift `{:?}` count is not statically proved within bit width",
-                        fn_name, op
-                    ),
-                    span: expr.span,
-                    notes: vec!["constrain shift count with `0 <= shift < bit_width`".into()],
-                    counterexample: BTreeMap::new(),
-                });
-            }
-            check_checkfree_expr(left, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            check_checkfree_expr(right, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-        }
-        ExprKind::TryCast { expr: inner, .. } => {
-            check_checkfree_expr(inner, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-        }
-        ExprKind::Unary { op, expr: e } => {
-            if *op == UnOp::Neg
-                && !in_wrapping
-                && !is_float(e)
-                && !no_ovf.contains_for(expr.id, Some(fn_name))
-            {
-                diags.push(Diagnostic {
-                    code: "E0622".into(),
-                    message: format!(
-                        "`@verify.checkfree` contract violated in `{}`: unary integer negation `-x` is not statically proved overflow-free",
-                        fn_name
-                    ),
-                    span: expr.span,
-                    notes: vec!["constrain operand `> MIN` (or `== 0` for unsigned) or wrap in `wrapping { ... }`".into()],
-                    counterexample: BTreeMap::new(),
-                });
-            }
-            check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-        }
-        ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. }
-        | ExprKind::Try(e)
-        | ExprKind::Await(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::MatchPred { scrutinee: e, .. }
-        | ExprKind::ArrayRepeat { value: e, .. }
-        | ExprKind::GenericInst { expr: e, .. } => {
-            check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-        }
-        ExprKind::Call { callee, args } => {
-            check_checkfree_expr(callee, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            for a in args {
-                check_checkfree_expr(&a.value, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                check_checkfree_expr(v, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            }
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for e in es {
-                check_checkfree_expr(e, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            }
-        }
-        ExprKind::If { cond, then_block, else_branch } => {
-            check_checkfree_expr(cond, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            check_checkfree_block(then_block, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            if let Some(eb) = else_branch {
-                check_checkfree_expr(eb, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            check_checkfree_expr(scrutinee, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-            for a in arms {
-                if let Some(g) = &a.guard {
-                    check_checkfree_expr(g, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+                if !flt && matches!(op, BinOp::Div | BinOp::Mod) {
+                    if !self.nz_div.contains_for(expr.id, Some(self.fn_name)) {
+                        self.push_e0622(
+                            expr.span,
+                            "divisor is not statically proved non-zero".into(),
+                            "constrain divisor with `where self != 0`",
+                        );
+                    }
+                    if !self.no_ovf.contains_for(expr.id, Some(self.fn_name)) {
+                        self.push_e0622(
+                            expr.span,
+                            format!("signed `{:?}` is not statically proved free of `MIN / -1` overflow", op),
+                            "constrain dividend `> MIN` or divisor `> 0` / `!= -1`",
+                        );
+                    }
                 }
-                check_checkfree_expr(&a.body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
+                if !flt
+                    && matches!(op, BinOp::Shl | BinOp::Shr)
+                    && !self.no_ovf.contains_for(expr.id, Some(self.fn_name))
+                {
+                    self.push_e0622(
+                        expr.span,
+                        format!("shift `{:?}` count is not statically proved within bit width", op),
+                        "constrain shift count with `0 <= shift < bit_width`",
+                    );
+                }
+                walk_expr(self, expr);
             }
+            ExprKind::Unary { op, expr: e } => {
+                if *op == UnOp::Neg
+                    && !self.in_wrapping
+                    && !(self.is_float)(e)
+                    && !self.no_ovf.contains_for(expr.id, Some(self.fn_name))
+                {
+                    self.push_e0622(
+                        expr.span,
+                        "unary integer negation `-x` is not statically proved overflow-free".into(),
+                        "constrain operand `> MIN` (or `== 0` for unsigned) or wrap in `wrapping { ... }`",
+                    );
+                }
+                walk_expr(self, expr);
+            }
+            ExprKind::Wrapping(b) => {
+                let prev = self.in_wrapping;
+                self.in_wrapping = true;
+                self.visit_block(b);
+                self.in_wrapping = prev;
+            }
+            ExprKind::Old(_)
+            | ExprKind::Quantifier { .. }
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_)
+            | ExprKind::Range { .. }
+            | ExprKind::RecordUpdate { .. } => {}
+            _ => walk_expr(self, expr),
         }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) => {
-            check_checkfree_block(b, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-        }
-        ExprKind::Wrapping(b) => {
-            check_checkfree_block(b, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, true, diags);
-        }
-        ExprKind::Lambda { body, .. } => {
-            check_checkfree_expr(body, fn_name, safe_idx, no_ovf, nz_div, infallible, is_float, in_wrapping, diags);
-        }
-        _ => {}
     }
 }
 

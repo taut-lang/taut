@@ -367,217 +367,119 @@ pub(super) fn rename_ident_in_expr_checked(expr: &mut Expr, old_name: &str, new_
     }
 }
 
-pub(super) fn rewrite_old_to_prev_in_block(blk: &mut Block, old_map: &BTreeMap<String, String>) {
-    for stmt in &mut blk.stmts {
-        match stmt {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. } => {
-                rewrite_old_to_prev_in_expr(value, old_map);
-            }
-            Stmt::Assign { target, value, .. } => {
-                rewrite_old_to_prev_in_expr(target, old_map);
-                rewrite_old_to_prev_in_expr(value, old_map);
-            }
-            Stmt::Return { value: Some(e), .. }
-            | Stmt::Assert { cond: e, .. }
-            | Stmt::Expr { expr: e, .. } => rewrite_old_to_prev_in_expr(e, old_map),
-            _ => {}
-        }
-    }
-    if let Some(t) = &mut blk.tail {
-        rewrite_old_to_prev_in_expr(t, old_map);
-    }
-}
-
 pub(super) fn rewrite_old_to_prev_in_expr(expr: &mut Expr, old_map: &BTreeMap<String, String>) {
-    match &mut expr.kind {
-        ExprKind::Old(inner) => {
-            if let Some(p) = expr_simple_path(inner) {
-                if let Some(prev) = old_map.get(&p) {
+    struct OldToPrevRewriter<'a>(&'a BTreeMap<String, String>);
+    impl AstMutVisitor for OldToPrevRewriter<'_> {
+        fn visit_type_expr_mut(&mut self, _: &mut TypeExpr) {}
+        fn visit_stmt_mut(&mut self, stmt: &mut Stmt) {
+            match stmt {
+                Stmt::Let { value, .. }
+                | Stmt::LetTuple { value, .. }
+                | Stmt::LetRecord { value, .. }
+                | Stmt::Return { value: Some(value), .. }
+                | Stmt::Assert { cond: value, .. }
+                | Stmt::Expr { expr: value, .. } => self.visit_expr_mut(value),
+                Stmt::Assign { target, value, .. } => {
+                    self.visit_expr_mut(target);
+                    self.visit_expr_mut(value);
+                }
+                _ => {}
+            }
+        }
+        fn visit_expr_mut(&mut self, expr: &mut Expr) {
+            if let ExprKind::Old(inner) = &expr.kind {
+                if let Some(p) = expr_simple_path(inner)
+                    && let Some(prev) = self.0.get(&p)
+                {
                     expr.kind = ExprKind::Ident(prev.clone());
                 }
+                return;
             }
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => {
-            rewrite_old_to_prev_in_expr(left, old_map);
-            rewrite_old_to_prev_in_expr(right, old_map);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::MatchPred { scrutinee: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => {
-            rewrite_old_to_prev_in_expr(inner, old_map);
-        }
-        ExprKind::Call { callee, args } => {
-            rewrite_old_to_prev_in_expr(callee, old_map);
-            for a in args {
-                rewrite_old_to_prev_in_expr(&mut a.value, old_map);
+            if matches!(
+                expr.kind,
+                ExprKind::Lambda { .. }
+                    | ExprKind::QuoteExpr(_)
+                    | ExprKind::QuoteItems(_)
+                    | ExprKind::QuoteMatchArms(_)
+            ) {
+                return;
             }
+            walk_expr_mut(self, expr);
         }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                rewrite_old_to_prev_in_expr(e, old_map);
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, e) in fields {
-                rewrite_old_to_prev_in_expr(e, old_map);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            rewrite_old_to_prev_in_expr(cond, old_map);
-            rewrite_old_to_prev_in_block(then_block, old_map);
-            if let Some(eb) = else_branch {
-                rewrite_old_to_prev_in_expr(eb, old_map);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            rewrite_old_to_prev_in_expr(scrutinee, old_map);
-            for a in arms {
-                if let Some(g) = &mut a.guard {
-                    rewrite_old_to_prev_in_expr(g, old_map);
-                }
-                rewrite_old_to_prev_in_expr(&mut a.body, old_map);
-            }
-        }
-        ExprKind::Block(b) => rewrite_old_to_prev_in_block(b, old_map),
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            rewrite_old_to_prev_in_expr(lo, old_map);
-            rewrite_old_to_prev_in_expr(hi, old_map);
-            rewrite_old_to_prev_in_expr(body, old_map);
-        }
-        _ => {}
     }
-}
-
-pub(super) fn block_contains_old(blk: &Block) -> bool {
-    blk.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. }
-        | Stmt::LetTuple { value, .. }
-        | Stmt::LetRecord { value, .. } => expr_contains_old(value),
-        Stmt::Assign { target, value, .. } => {
-            expr_contains_old(target) || expr_contains_old(value)
-        }
-        Stmt::Return { value: Some(e), .. }
-        | Stmt::Assert { cond: e, .. }
-        | Stmt::Expr { expr: e, .. } => expr_contains_old(e),
-        Stmt::While { cond, body, .. } => expr_contains_old(cond) || block_contains_old(body),
-        Stmt::For { iter, body, .. } => expr_contains_old(iter) || block_contains_old(body),
-        Stmt::Phase { body, .. }
-        | Stmt::Defer { body, .. }
-        | Stmt::Ghost { body, .. } => {
-            block_contains_old(body)
-        }
-        _ => false,
-    }) || blk.tail.as_deref().is_some_and(expr_contains_old)
+    OldToPrevRewriter(old_map).visit_expr_mut(expr);
 }
 
 pub(super) fn expr_contains_old(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Old(_) => true,
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
+    struct OldFinder(bool);
+    impl<'ast> AstVisitor<'ast> for OldFinder {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if self.0 {
+                return;
+            }
+            match stmt {
+                Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                Stmt::While { cond, body, .. } => {
+                    self.visit_expr(cond);
+                    self.visit_block(body);
+                }
+                Stmt::For { iter, body, .. } => {
+                    self.visit_expr(iter);
+                    self.visit_block(body);
+                }
+                Stmt::Break { .. } | Stmt::Continue { .. } => {}
+                _ => walk_stmt(self, stmt),
+            }
         }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => expr_contains_old(left) || expr_contains_old(right),
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::MatchPred { scrutinee: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Await(inner)
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. }
-        | ExprKind::ArrayRepeat { value: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => expr_contains_old(inner),
-        ExprKind::Call { callee, args } => {
-            expr_contains_old(callee) || args.iter().any(|a| expr_contains_old(&a.value))
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            match &expr.kind {
+                ExprKind::Old(_) => self.0 = true,
+                ExprKind::QuoteExpr(_) | ExprKind::QuoteItems(_) | ExprKind::QuoteMatchArms(_) => {}
+                _ => walk_expr(self, expr),
+            }
         }
-        ExprKind::Tuple(es) | ExprKind::List(es) | ExprKind::MacroCall { args: es, .. } => {
-            es.iter().any(expr_contains_old)
-        }
-        ExprKind::RecordLit { fields, .. } => fields.iter().any(|(_, e)| expr_contains_old(e)),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        }
-        | ExprKind::ComptimeIf {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_contains_old(cond)
-                || block_contains_old(then_block)
-                || else_branch.as_deref().is_some_and(expr_contains_old)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_contains_old(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_contains_old)
-                        || expr_contains_old(&a.body)
-                })
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => block_contains_old(b),
-        ExprKind::ComptimeFor { iter, body, .. } => {
-            expr_contains_old(iter) || block_contains_old(body)
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_contains_old(lo) || expr_contains_old(hi) || expr_contains_old(body)
-        }
-        ExprKind::Lambda { body, .. } => expr_contains_old(body),
-        _ => false,
     }
+    let mut f = OldFinder(false);
+    f.visit_expr(expr);
+    f.0
 }
 
 pub(super) fn block_contains_break(blk: &Block) -> bool {
-    for s in &blk.stmts {
-        match s {
-            Stmt::Break { .. } => return true,
-            Stmt::Expr { expr, .. } => {
-                if expr_contains_break(expr) {
-                    return true;
+    struct BreakFinder(bool);
+    impl<'ast> AstVisitor<'ast> for BreakFinder {
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if !self.0 {
+                match stmt {
+                    Stmt::Break { .. } => self.0 = true,
+                    Stmt::Expr { expr, .. } => self.visit_expr(expr),
+                    _ => {}
                 }
             }
-            _ => {}
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            match &expr.kind {
+                ExprKind::If { then_block, else_branch, .. } => {
+                    self.visit_block(then_block);
+                    if let Some(eb) = else_branch {
+                        self.visit_expr(eb);
+                    }
+                }
+                ExprKind::Match { arms, .. } => arms.iter().for_each(|a| self.visit_expr(&a.body)),
+                ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => self.visit_block(b),
+                _ => {}
+            }
         }
     }
-    blk.tail.as_deref().is_some_and(expr_contains_break)
-}
-
-pub(super) fn expr_contains_break(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::If { then_block, else_branch, .. } => {
-            block_contains_break(then_block)
-                || else_branch.as_deref().is_some_and(expr_contains_break)
-        }
-        ExprKind::Match { arms, .. } => arms.iter().any(|a| expr_contains_break(&a.body)),
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => block_contains_break(b),
-        _ => false,
-    }
+    let mut f = BreakFinder(false);
+    f.visit_block(blk);
+    f.0
 }
 
 pub(super) fn assign_op_to_binop(op: AssignOp) -> Option<BinOp> {
@@ -642,93 +544,88 @@ pub(crate) fn expr_always_diverges(expr: &Expr) -> bool {
 }
 
 pub(super) fn expr_mentions_ident(expr: &Expr, ident: &str) -> bool {
-    let prefix = format!("{}.", ident);
-    match &expr.kind {
-        ExprKind::Ident(s) => s == ident || s.starts_with(&prefix),
-        ExprKind::Field { target, .. } => expr_mentions_ident(target, ident),
-        ExprKind::Index { target, index } => {
-            let arr_match = matches!(&target.kind, ExprKind::Ident(s) if format!("__arr__{}", s) == ident || s == ident);
-            arr_match || expr_mentions_ident(target, ident) || expr_mentions_ident(index, ident)
-        }
-        ExprKind::Quantifier { var, lo, hi, body, .. } => {
-            expr_mentions_ident(lo, ident)
-                || expr_mentions_ident(hi, ident)
-                || (var != ident && expr_mentions_ident(body, ident))
-        }
-        ExprKind::Binary { left, right, .. } => {
-            expr_mentions_ident(left, ident) || expr_mentions_ident(right, ident)
-        }
-        ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
-            expr_mentions_ident(inner, ident)
-        }
-        ExprKind::TupleIndex { target, .. } => expr_mentions_ident(target, ident),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_mentions_ident(cond, ident)
-                || then_block
-                    .tail
-                    .as_deref()
-                    .is_some_and(|t| expr_mentions_ident(t, ident))
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_mentions_ident(e, ident))
-        }
-        ExprKind::Block(b) => b
-            .tail
-            .as_deref()
-            .is_some_and(|t| expr_mentions_ident(t, ident)),
-        ExprKind::Call { callee, args } => {
-            expr_mentions_ident(callee, ident)
-                || args.iter().any(|a| expr_mentions_ident(&a.value, ident))
-        }
-        _ => false,
+    struct IdentFinder<'a> {
+        ident: &'a str,
+        prefix: String,
+        found: bool,
     }
+    impl<'ast> AstVisitor<'ast> for IdentFinder<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_block(&mut self, block: &'ast Block) {
+            if !self.found
+                && let Some(t) = &block.tail
+            {
+                self.visit_expr(t);
+            }
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.found {
+                return;
+            }
+            match &expr.kind {
+                ExprKind::Ident(s) => {
+                    if s == self.ident || s.starts_with(&self.prefix) {
+                        self.found = true;
+                    }
+                }
+                ExprKind::Index { target, index } => {
+                    if matches!(&target.kind, ExprKind::Ident(s) if format!("__arr__{}", s) == self.ident || s == self.ident)
+                    {
+                        self.found = true;
+                        return;
+                    }
+                    self.visit_expr(target);
+                    self.visit_expr(index);
+                }
+                ExprKind::Quantifier { var, lo, hi, body, .. } => {
+                    self.visit_expr(lo);
+                    self.visit_expr(hi);
+                    if var != self.ident {
+                        self.visit_expr(body);
+                    }
+                }
+                ExprKind::Old(_)
+                | ExprKind::Lambda { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_) => {}
+                _ => walk_expr(self, expr),
+            }
+        }
+    }
+    let mut f = IdentFinder { ident, prefix: format!("{}.", ident), found: false };
+    f.visit_expr(expr);
+    f.found
 }
 
 pub(super) fn expr_mentions_call_ret_sym(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Ident(s) => s.starts_with("__call_ret_"),
-        ExprKind::Field { target, .. } | ExprKind::TupleIndex { target, .. } => {
-            expr_mentions_call_ret_sym(target)
+    struct CallRetFinder(bool);
+    impl<'ast> AstVisitor<'ast> for CallRetFinder {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_block(&mut self, block: &'ast Block) {
+            if !self.0
+                && let Some(t) = &block.tail
+            {
+                self.visit_expr(t);
+            }
         }
-        ExprKind::Index { target, index } => {
-            expr_mentions_call_ret_sym(target) || expr_mentions_call_ret_sym(index)
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            match &expr.kind {
+                ExprKind::Ident(s) if s.starts_with("__call_ret_") => self.0 = true,
+                ExprKind::Lambda { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_) => {}
+                _ => walk_expr(self, expr),
+            }
         }
-        ExprKind::Binary { left, right, .. } => {
-            expr_mentions_call_ret_sym(left) || expr_mentions_call_ret_sym(right)
-        }
-        ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
-            expr_mentions_call_ret_sym(inner)
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_mentions_call_ret_sym(cond)
-                || then_block
-                    .tail
-                    .as_deref()
-                    .is_some_and(expr_mentions_call_ret_sym)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(expr_mentions_call_ret_sym)
-        }
-        ExprKind::Block(b) => b.tail.as_deref().is_some_and(expr_mentions_call_ret_sym),
-        ExprKind::Call { callee, args } => {
-            expr_mentions_call_ret_sym(callee)
-                || args.iter().any(|a| expr_mentions_call_ret_sym(&a.value))
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_mentions_call_ret_sym(lo)
-                || expr_mentions_call_ret_sym(hi)
-                || expr_mentions_call_ret_sym(body)
-        }
-        _ => false,
     }
+    let mut f = CallRetFinder(false);
+    f.visit_expr(expr);
+    f.0
 }
 
 pub(super) use super::helpers_idents::{
@@ -739,287 +636,175 @@ pub(super) use super::helpers_idents::{
 };
 
 pub(super) fn substitute_field_idents(expr: &Expr, fields: &[FieldDecl], prefix: &str) -> Expr {
-    let field_set: BTreeSet<&str> = fields.iter().map(|f| f.name.as_str()).collect();
-    fn rewrite(e: &Expr, fields: &BTreeSet<&str>, prefix: &str) -> Expr {
-        let kind = match &e.kind {
-            ExprKind::Ident(s) if fields.contains(s.as_str()) => ExprKind::Field {
-                target: Box::new(Expr {
-                    kind: ExprKind::Ident(prefix.to_string()),
-                    span: e.span,
-                 id: Default::default() }),
-                field: s.clone(),
-            },
-            ExprKind::Field { target, field } => {
-                if matches!(&target.kind, ExprKind::Ident(b) if b == "self") {
-                    ExprKind::Field {
-                        target: Box::new(Expr {
-                            kind: ExprKind::Ident(prefix.to_string()),
-                            span: target.span,
-                         id: Default::default() }),
-                        field: field.clone(),
-                    }
-                } else {
-                    ExprKind::Field {
-                        target: Box::new(rewrite(target, fields, prefix)),
-                        field: field.clone(),
-                    }
-                }
-            }
-            ExprKind::Binary { op, left, right } => ExprKind::Binary {
-                op: *op,
-                left: Box::new(rewrite(left, fields, prefix)),
-                right: Box::new(rewrite(right, fields, prefix)),
-            },
-            ExprKind::Unary { op, expr } => ExprKind::Unary {
-                op: *op,
-                expr: Box::new(rewrite(expr, fields, prefix)),
-            },
-            ExprKind::Index { target, index } => ExprKind::Index {
-                target: Box::new(rewrite(target, fields, prefix)),
-                index: Box::new(rewrite(index, fields, prefix)),
-            },
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => ExprKind::If {
-                cond: Box::new(rewrite(cond, fields, prefix)),
-                then_block: Block {
-                    stmts: then_block.stmts.clone(),
-                    tail: then_block
-                        .tail
-                        .as_ref()
-                        .map(|t| Box::new(rewrite(t, fields, prefix))),
-                    span: then_block.span,
-                },
-                else_branch: else_branch
-                    .as_ref()
-                    .map(|eb| Box::new(rewrite(eb, fields, prefix))),
-            },
-            ExprKind::Quantifier {
-                is_forall,
-                var,
-                var_ty,
-                triggers,
-                lo,
-                hi,
-                body,
-            } => {
-                let mut inner_fields = fields.clone();
-                inner_fields.remove(var.as_str());
-                ExprKind::Quantifier {
-                    is_forall: *is_forall,
-                    var: var.clone(),
-                    var_ty: var_ty.clone(),
-                    triggers: triggers
-                        .iter()
-                        .map(|t| rewrite(t, &inner_fields, prefix))
-                        .collect(),
-                    lo: Box::new(rewrite(lo, fields, prefix)),
-                    hi: Box::new(rewrite(hi, fields, prefix)),
-                    body: Box::new(rewrite(body, &inner_fields, prefix)),
-                }
-            }
-            ExprKind::Call { callee, args } => {
-                // DEF-94: Rewrite record field receivers in method calls (`block_id.raw()`,
-                // `self.block_id.raw()`, `xs.len()`), preserving direct free-function `Ident` callees.
-                let new_callee = match &callee.kind {
-                    ExprKind::Ident(_) => callee.clone(),
-                    _ => Box::new(rewrite(callee, fields, prefix)),
-                };
-                ExprKind::Call {
-                    callee: new_callee,
-                    args: args
-                        .iter()
-                        .map(|a| CallArg {
-                            name: a.name.clone(),
-                            value: rewrite(&a.value, fields, prefix),
-                        })
-                        .collect(),
-                }
-            }
-            other => other.clone(),
-        };
-        Expr { kind, span: e.span , id: Default::default() }
+    struct FieldSubst<'a> {
+        fields: BTreeSet<&'a str>,
+        prefix: &'a str,
     }
-    rewrite(expr, &field_set, prefix)
+    impl AstMutVisitor for FieldSubst<'_> {
+        fn visit_type_expr_mut(&mut self, _: &mut TypeExpr) {}
+        fn visit_block_mut(&mut self, block: &mut Block) {
+            if let Some(t) = &mut block.tail {
+                self.visit_expr_mut(t);
+            }
+        }
+        fn visit_expr_mut(&mut self, expr: &mut Expr) {
+            expr.id = Default::default();
+            match &mut expr.kind {
+                ExprKind::Ident(s) if self.fields.contains(s.as_str()) => {
+                    let field = s.clone();
+                    expr.kind = ExprKind::Field {
+                        target: Box::new(Expr {
+                            kind: ExprKind::Ident(self.prefix.to_string()),
+                            span: expr.span,
+                            id: Default::default(),
+                        }),
+                        field,
+                    };
+                }
+                ExprKind::Field { target, .. } => {
+                    if matches!(&target.kind, ExprKind::Ident(b) if b == "self") {
+                        target.kind = ExprKind::Ident(self.prefix.to_string());
+                        target.id = Default::default();
+                    } else {
+                        self.visit_expr_mut(target);
+                    }
+                }
+                ExprKind::Quantifier { var, triggers, lo, hi, body, .. } => {
+                    self.visit_expr_mut(lo);
+                    self.visit_expr_mut(hi);
+                    let removed = self.fields.take(var.as_str());
+                    triggers.iter_mut().for_each(|t| self.visit_expr_mut(t));
+                    self.visit_expr_mut(body);
+                    if let Some(k) = removed {
+                        self.fields.insert(k);
+                    }
+                }
+                ExprKind::Call { callee, args } => {
+                    // DEF-94: Rewrite record field receivers in method calls (`block_id.raw()`,
+                    // `self.block_id.raw()`, `xs.len()`), preserving direct free-function `Ident` callees.
+                    if !matches!(callee.kind, ExprKind::Ident(_)) {
+                        self.visit_expr_mut(callee);
+                    }
+                    args.iter_mut().for_each(|a| self.visit_expr_mut(&mut a.value));
+                }
+                ExprKind::Match { .. }
+                | ExprKind::Lambda { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_) => {}
+                _ => walk_expr_mut(self, expr),
+            }
+        }
+    }
+    let mut out = expr.clone();
+    FieldSubst { fields: fields.iter().map(|f| f.name.as_str()).collect(), prefix }
+        .visit_expr_mut(&mut out);
+    out
 }
 
 pub(super) fn substitute_self_fields(expr: &Expr) -> Expr {
-    let kind = match &expr.kind {
-        ExprKind::Field { target, field } => {
-            if let ExprKind::Ident(s) = &target.kind {
-                if s == "self" {
-                    return Expr {
-                        kind: ExprKind::Ident(field.clone()),
-                        span: expr.span,
-                        id: Default::default(),
-                    };
+    struct SelfFieldSubst;
+    impl AstMutVisitor for SelfFieldSubst {
+        fn visit_type_expr_mut(&mut self, _: &mut TypeExpr) {}
+        fn visit_block_mut(&mut self, block: &mut Block) {
+            if let Some(t) = &mut block.tail {
+                self.visit_expr_mut(t);
+            }
+        }
+        fn visit_expr_mut(&mut self, expr: &mut Expr) {
+            expr.id = Default::default();
+            match &mut expr.kind {
+                ExprKind::Field { target, field } => {
+                    if matches!(&target.kind, ExprKind::Ident(s) if s == "self") {
+                        expr.kind = ExprKind::Ident(field.clone());
+                    } else {
+                        self.visit_expr_mut(target);
+                    }
                 }
-            }
-            ExprKind::Field {
-                target: Box::new(substitute_self_fields(target)),
-                field: field.clone(),
-            }
-        }
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(substitute_self_fields(left)),
-            right: Box::new(substitute_self_fields(right)),
-        },
-        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
-            op: *op,
-            expr: Box::new(substitute_self_fields(inner)),
-        },
-        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
-            expr: Box::new(substitute_self_fields(inner)),
-            ty: ty.clone(),
-            mode: *mode,
-        },
-        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
-            scrutinee: Box::new(substitute_self_fields(scrutinee)),
-            patterns: patterns.clone(),
-        },
-        ExprKind::Index { target, index } => ExprKind::Index {
-            target: Box::new(substitute_self_fields(target)),
-            index: Box::new(substitute_self_fields(index)),
-        },
-        ExprKind::Call { callee, args } => {
-            let new_callee = match &callee.kind {
-                ExprKind::Ident(_) => callee.clone(),
-                _ => Box::new(substitute_self_fields(callee)),
-            };
-            ExprKind::Call {
-                callee: new_callee,
-                args: args
-                    .iter()
-                    .map(|a| CallArg {
-                        name: a.name.clone(),
-                        value: substitute_self_fields(&a.value),
-                    })
-                    .collect(),
+                ExprKind::Call { callee, args } => {
+                    if !matches!(callee.kind, ExprKind::Ident(_)) {
+                        self.visit_expr_mut(callee);
+                    }
+                    args.iter_mut().for_each(|a| self.visit_expr_mut(&mut a.value));
+                }
+                ExprKind::Match { .. }
+                | ExprKind::Lambda { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_) => {}
+                _ => walk_expr_mut(self, expr),
             }
         }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => ExprKind::If {
-            cond: Box::new(substitute_self_fields(cond)),
-            then_block: Block {
-                stmts: then_block.stmts.clone(),
-                tail: then_block
-                    .tail
-                    .as_ref()
-                    .map(|t| Box::new(substitute_self_fields(t))),
-                span: then_block.span,
-            },
-            else_branch: else_branch
-                .as_ref()
-                .map(|eb| Box::new(substitute_self_fields(eb))),
-        },
-        other => other.clone(),
-    };
-    Expr {
-        kind,
-        span: expr.span,
-        id: Default::default(),
     }
+    let mut out = expr.clone();
+    SelfFieldSubst.visit_expr_mut(&mut out);
+    out
 }
 
 pub(super) fn collect_expr_float_refs(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::Ident(s) => {
-            out.insert(s.clone());
-        }
-        ExprKind::Field { target, field } => {
-            if let ExprKind::Ident(base) = &target.kind {
-                out.insert(format!("{}.{}", base, field));
+    struct FloatRefCollector<'a>(&'a mut BTreeSet<String>);
+    impl<'ast> AstVisitor<'ast> for FloatRefCollector<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_block(&mut self, block: &'ast Block) {
+            if let Some(t) = &block.tail {
+                self.visit_expr(t);
             }
         }
-        ExprKind::Old(inner) => collect_expr_float_refs(inner, out),
-        ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
-            collect_expr_float_refs(inner, out);
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_expr_float_refs(left, out);
-            collect_expr_float_refs(right, out);
-        }
-        ExprKind::Call { args, .. } => {
-            for a in args {
-                collect_expr_float_refs(&a.value, out);
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            match &expr.kind {
+                ExprKind::Ident(s) => {
+                    self.0.insert(s.clone());
+                }
+                ExprKind::Field { target, field } => {
+                    if let ExprKind::Ident(base) = &target.kind {
+                        self.0.insert(format!("{}.{}", base, field));
+                    }
+                }
+                ExprKind::Call { args, .. } => {
+                    args.iter().for_each(|a| self.visit_expr(&a.value));
+                }
+                ExprKind::Lambda { .. }
+                | ExprKind::Match { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_) => {}
+                _ => walk_expr(self, expr),
             }
         }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_expr_float_refs(cond, out);
-            if let Some(t) = &then_block.tail {
-                collect_expr_float_refs(t, out);
-            }
-            if let Some(e) = else_branch {
-                collect_expr_float_refs(e, out);
-            }
-        }
-        ExprKind::Block(b) => {
-            if let Some(t) = &b.tail {
-                collect_expr_float_refs(t, out);
-            }
-        }
-        _ => {}
     }
+    FloatRefCollector(out).visit_expr(expr);
 }
 
 pub(super) fn expr_contains_quantifier(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Quantifier { .. } => true,
-        ExprKind::Binary { left, right, .. } => {
-            expr_contains_quantifier(left) || expr_contains_quantifier(right)
+    struct QuantifierFinder(bool);
+    impl<'ast> AstVisitor<'ast> for QuantifierFinder {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if !self.0
+                && let Stmt::Let { value, .. }
+                | Stmt::Return { value: Some(value), .. }
+                | Stmt::Expr { expr: value, .. } = stmt
+            {
+                self.visit_expr(value);
+            }
         }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::Old(inner) => expr_contains_quantifier(inner),
-        ExprKind::Field { target, .. } => expr_contains_quantifier(target),
-        ExprKind::Index { target, index } => {
-            expr_contains_quantifier(target) || expr_contains_quantifier(index)
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            match &expr.kind {
+                ExprKind::Quantifier { .. } => self.0 = true,
+                ExprKind::Lambda { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_) => {}
+                _ => walk_expr(self, expr),
+            }
         }
-        ExprKind::Call { callee, args } => {
-            expr_contains_quantifier(callee)
-                || args.iter().any(|a| expr_contains_quantifier(&a.value))
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_contains_quantifier(cond)
-                || block_contains_quantifier(then_block)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(expr_contains_quantifier)
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            expr_contains_quantifier(scrutinee)
-                || arms.iter().any(|a| {
-                    a.guard.as_ref().is_some_and(expr_contains_quantifier)
-                        || expr_contains_quantifier(&a.body)
-                })
-        }
-        ExprKind::Block(b) => block_contains_quantifier(b),
-        _ => false,
     }
-}
-
-pub(super) fn block_contains_quantifier(blk: &Block) -> bool {
-    blk.stmts.iter().any(|s| match s {
-        Stmt::Let { value, .. } => expr_contains_quantifier(value),
-        Stmt::Return { value: Some(e), .. } | Stmt::Expr { expr: e, .. } => {
-            expr_contains_quantifier(e)
-        }
-        _ => false,
-    }) || blk.tail.as_deref().is_some_and(expr_contains_quantifier)
+    let mut f = QuantifierFinder(false);
+    f.visit_expr(expr);
+    f.0
 }
 
 pub(super) fn apply_mutate_block_symbolic(

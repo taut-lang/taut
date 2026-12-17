@@ -720,151 +720,25 @@ impl CheckerCtx {
         self.collect_mutated_targets_in_expr_opt(expr, Some(var_types), out);
     }
 
+    fn new_mutated_targets_visitor<'a>(
+        &'a self,
+        var_types: Option<&BTreeMap<String, TypeExpr>>,
+        out: &'a mut BTreeSet<String>,
+    ) -> MutatedTargetsVisitor<'a> {
+        MutatedTargetsVisitor {
+            ctx: self,
+            vt: var_types.cloned(),
+            out,
+        }
+    }
+
     pub(super) fn collect_mutated_targets_in_block_opt(
         &self,
         blk: &Block,
         var_types: Option<&BTreeMap<String, TypeExpr>>,
         out: &mut BTreeSet<String>,
     ) {
-        let mut local_vt: Option<BTreeMap<String, TypeExpr>> = var_types.cloned();
-        for stmt in &blk.stmts {
-            match stmt {
-                Stmt::Let {
-                    name, ty, value, ..
-                } => {
-                    self.collect_mutated_targets_in_expr_opt(value, local_vt.as_ref(), out);
-                    if let Some(vt) = local_vt.as_mut() {
-                        if name != "_" {
-                            let eff_ty = ty
-                                .clone()
-                                .unwrap_or_else(|| self.infer_expr_type(value, vt));
-                            vt.insert(name.clone(), eff_ty);
-                        }
-                    }
-                }
-                Stmt::LetTuple {
-                    names, ty, value, ..
-                } => {
-                    self.collect_mutated_targets_in_expr_opt(value, local_vt.as_ref(), out);
-                    if let Some(vt) = local_vt.as_mut() {
-                        let eff_ty = ty
-                            .clone()
-                            .unwrap_or_else(|| self.infer_expr_type(value, vt));
-                        if let TypeExpr::Tuple(elems, _) = self.resolve_base_type(&eff_ty) {
-                            for (n, ety) in names.iter().zip(elems.into_iter()) {
-                                if n != "_" {
-                                    vt.insert(n.clone(), ety);
-                                }
-                            }
-                        }
-                    }
-                }
-                Stmt::LetRecord { fields, value, .. } => {
-                    self.collect_mutated_targets_in_expr_opt(value, local_vt.as_ref(), out);
-                    if let Some(vt) = local_vt.as_mut() {
-                        for (_, b, _) in fields {
-                            if b != "_" {
-                                vt.remove(b);
-                            }
-                        }
-                    }
-                }
-                Stmt::Assign { target, value, .. } => {
-                    self.collect_mutated_targets_in_expr_opt(value, local_vt.as_ref(), out);
-                    match &target.kind {
-                        ExprKind::Ident(s) => {
-                            out.insert(s.clone());
-                        }
-                        ExprKind::Field { target: obj, field } => {
-                            if let ExprKind::Ident(s) = &obj.kind {
-                                out.insert(format!("{}.{}", s, field));
-                            } else if let Some(root) = extract_access_path(obj).and_then(|p| p.into_iter().next()) {
-                                out.insert(root);
-                            }
-                        }
-                        ExprKind::Index { target: list_expr, index } => {
-                            self.collect_mutated_targets_in_expr_opt(index, local_vt.as_ref(), out);
-                            if let Some(lp) = expr_simple_path(list_expr) {
-                                out.insert(format!("__arr__{}", lp.replace('.', "__")));
-                            } else if let Some(root) = extract_access_path(list_expr).and_then(|p| p.into_iter().next()) {
-                                out.insert(root);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                Stmt::Phase { target, body, .. } => {
-                    out.insert(target.clone());
-                    self.collect_mutated_targets_in_block_opt(body, local_vt.as_ref(), out);
-                }
-                Stmt::While { cond, body, .. } => {
-                    self.collect_mutated_targets_in_expr_opt(cond, local_vt.as_ref(), out);
-                    self.collect_mutated_targets_in_block_opt(body, local_vt.as_ref(), out);
-                }
-                Stmt::For {
-                    binding,
-                    iter,
-                    body,
-                    ..
-                } => {
-                    self.collect_mutated_targets_in_expr_opt(iter, local_vt.as_ref(), out);
-                    let for_vt = local_vt.as_ref().map(|vt| {
-                        let mut fvt = vt.clone();
-                        let iter_ty = self.resolve_base_type(&self.infer_expr_type(iter, vt));
-                        match (&iter_ty, binding) {
-                            (TypeExpr::Named { name, .. }, ForBinding::Ident(v))
-                                if name == "Range" && v != "_" =>
-                            {
-                                fvt.insert(v.clone(), named_ty("Int"));
-                            }
-                            (TypeExpr::Array { elem, .. }, ForBinding::Ident(v)) if v != "_" => {
-                                fvt.insert(v.clone(), (**elem).clone());
-                            }
-                            (TypeExpr::Named { name, args, .. }, ForBinding::Ident(v))
-                                if name == "List" && args.len() == 1 && v != "_" =>
-                            {
-                                fvt.insert(v.clone(), args[0].clone());
-                            }
-                            _ => {
-                                if let Some(elem_ty) = self.resolve_iterator_elem_ty(&iter_ty) {
-                                    match binding {
-                                        ForBinding::Ident(v) if v != "_" => {
-                                            fvt.insert(v.clone(), elem_ty);
-                                        }
-                                        ForBinding::Tuple(names) => {
-                                            if let TypeExpr::Tuple(elems, _) = self.resolve_base_type(&elem_ty) {
-                                                for (i, n) in names.iter().enumerate() {
-                                                    if n != "_" {
-                                                        if let Some(et) = elems.get(i) {
-                                                            fvt.insert(n.clone(), et.clone());
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        _ => {}
-                                    }
-                                }
-                            }
-                        }
-                        fvt
-                    });
-                    self.collect_mutated_targets_in_block_opt(body, for_vt.as_ref(), out);
-                }
-                Stmt::Return { value: Some(e), .. }
-                | Stmt::Assert { cond: e, .. }
-                | Stmt::Expr { expr: e, .. } => {
-                    self.collect_mutated_targets_in_expr_opt(e, local_vt.as_ref(), out);
-                }
-                Stmt::Defer { body, .. } | Stmt::Ghost { body, .. } => {
-                    self.collect_mutated_targets_in_block_opt(body, local_vt.as_ref(), out);
-                }
-                Stmt::Return { value: None, .. } | Stmt::Break { .. } | Stmt::Continue { .. } => {}
-            }
-        }
-        if let Some(tail) = &blk.tail {
-            self.collect_mutated_targets_in_expr_opt(tail, local_vt.as_ref(), out);
-        }
+        self.new_mutated_targets_visitor(var_types, out).visit_block(blk);
     }
 
     pub(super) fn collect_mutated_targets_in_expr_opt(
@@ -873,227 +747,7 @@ impl CheckerCtx {
         var_types: Option<&BTreeMap<String, TypeExpr>>,
         out: &mut BTreeSet<String>,
     ) {
-        match &expr.kind {
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Index { target: left, index: right }
-            | ExprKind::Range { start: left, end: right } => {
-                self.collect_mutated_targets_in_expr_opt(left, var_types, out);
-                self.collect_mutated_targets_in_expr_opt(right, var_types, out);
-            }
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Try(inner)
-            | ExprKind::Await(inner)
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::ArrayRepeat { value: inner, .. }
-            | ExprKind::GenericInst { expr: inner, .. } => {
-                self.collect_mutated_targets_in_expr_opt(inner, var_types, out);
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) | ExprKind::MacroCall { args: es, .. } => {
-                for e in es {
-                    self.collect_mutated_targets_in_expr_opt(e, var_types, out);
-                }
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                for (_, e) in fields {
-                    self.collect_mutated_targets_in_expr_opt(e, var_types, out);
-                }
-            }
-            ExprKind::Call { callee, args } => {
-                self.collect_mutated_targets_in_expr_opt(callee, var_types, out);
-                for a in args {
-                    self.collect_mutated_targets_in_expr_opt(&a.value, var_types, out);
-                }
-                let record_target = |e: &Expr, out: &mut BTreeSet<String>| {
-                    if let Some(tp) = expr_simple_path(e) {
-                        out.insert(tp);
-                    } else if let Some(root) = extract_access_path(e).and_then(|ap| ap.into_iter().next()) {
-                        out.insert(root);
-                    }
-                };
-                match &callee.kind {
-                    ExprKind::Ident(fname) => {
-                        if let Some(cands) = self.defs.fn_overloads.get(fname) {
-                            let resolved_fd = var_types.and_then(|vt| {
-                                self.select_overload(fname, cands, false, &[], args, vt, Span::default()).ok()
-                            });
-                            if let Some(fd) = resolved_fd {
-                                for (p, a) in fd.params.iter().zip(args.iter()) {
-                                    if p.is_inout {
-                                        record_target(&a.value, out);
-                                    }
-                                }
-                            } else {
-                                for fd in cands {
-                                    for (p, a) in fd.params.iter().zip(args.iter()) {
-                                        if p.is_inout {
-                                            record_target(&a.value, out);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ExprKind::GenericInst { expr: inner, type_args } => {
-                        if let ExprKind::Ident(fname) = &inner.kind {
-                            if let Some(cands) = self.defs.fn_overloads.get(fname) {
-                                let resolved_fd = var_types.and_then(|vt| {
-                                    self.select_overload(fname, cands, false, type_args, args, vt, Span::default()).ok()
-                                });
-                                if let Some(fd) = resolved_fd {
-                                    for (p, a) in fd.params.iter().zip(args.iter()) {
-                                        if p.is_inout {
-                                            record_target(&a.value, out);
-                                        }
-                                    }
-                                } else {
-                                    for fd in cands {
-                                        for (p, a) in fd.params.iter().zip(args.iter()) {
-                                            if p.is_inout {
-                                                record_target(&a.value, out);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    ExprKind::Field { target, field } => {
-                        let mut resolved_mdecl: Option<FnDecl> = None;
-                        if let Some(vt) = var_types {
-                            if let ExprKind::Ident(tname) = &target.kind {
-                                if !vt.contains_key(tname) && self.is_known_type_name(tname) {
-                                    resolved_mdecl = self.resolve_assoc_method_overload_best(tname, field, &[], args, vt);
-                                }
-                            } else if let ExprKind::GenericInst { expr: inner, .. } = &target.kind {
-                                if let ExprKind::Ident(tname) = &inner.kind {
-                                    resolved_mdecl = self.resolve_assoc_method_overload_best(tname, field, &[], args, vt);
-                                }
-                            }
-                            if resolved_mdecl.is_none() {
-                                let recv_ty = self.infer_expr_type(target, vt);
-                                resolved_mdecl = self.resolve_method_overload_best(&recv_ty, field, &[], args, vt);
-                            }
-                        }
-                        if let Some(mdecl) = resolved_mdecl {
-                            let has_self = mdecl.params.first().is_some_and(|p| p.name == "self");
-                            if has_self && mdecl.params[0].is_inout {
-                                let is_len_preserving_bytes_write = matches!(
-                                    field.as_str(),
-                                    "set"
-                                        | "write_u16_le"
-                                        | "write_u16_be"
-                                        | "write_u32_le"
-                                        | "write_u32_be"
-                                        | "write_u64_le"
-                                        | "write_u64_be"
-                                ) && var_types.is_some_and(|vt| {
-                                    matches!(
-                                        self.resolve_base_type(&self.infer_expr_type(target, vt)),
-                                        TypeExpr::Named { name, .. } if name == "Bytes"
-                                    )
-                                });
-                                if is_len_preserving_bytes_write
-                                    && let Some(lp) = expr_simple_path(target)
-                                {
-                                    out.insert(format!("__arr__{}", lp.replace('.', "__")));
-                                } else {
-                                    record_target(target, out);
-                                }
-                            }
-                            let exp_params = if has_self { &mdecl.params[1..] } else { &mdecl.params[..] };
-                            for (p, a) in exp_params.iter().zip(args.iter()) {
-                                if p.is_inout {
-                                    record_target(&a.value, out);
-                                }
-                            }
-                        } else {
-                            // Conservative fallback whenever receiver type is unknown/unresolved:
-                            // inspect ALL methods named `field` across inherent methods, impl methods,
-                            // and interfaces for BOTH `inout self` AND explicit `inout` arguments!
-                            let mut candidates: Vec<&[_]> = Vec::new();
-                            for ((_, mn), fds) in self.defs.inherent_methods.iter() {
-                                if mn == field {
-                                    for fd in fds {
-                                        candidates.push(&fd.params);
-                                    }
-                                }
-                            }
-                            for ((_, mn), fds) in self.defs.impl_methods.iter() {
-                                if mn == field {
-                                    for (_, fd) in fds {
-                                        candidates.push(&fd.params);
-                                    }
-                                }
-                            }
-                            for iface in self.defs.interfaces.values() {
-                                for m in &iface.methods {
-                                    if &m.name == field {
-                                        candidates.push(&m.params);
-                                    }
-                                }
-                            }
-                            for params in candidates {
-                                let has_self = params.first().is_some_and(|p| p.name == "self");
-                                if has_self && params[0].is_inout {
-                                    record_target(target, out);
-                                }
-                                let exp_params = if has_self { &params[1..] } else { params };
-                                for (p, a) in exp_params.iter().zip(args.iter()) {
-                                    if p.is_inout {
-                                        record_target(&a.value, out);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            }
-            | ExprKind::ComptimeIf {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.collect_mutated_targets_in_expr_opt(cond, var_types, out);
-                self.collect_mutated_targets_in_block_opt(then_block, var_types, out);
-                if let Some(eb) = else_branch {
-                    self.collect_mutated_targets_in_expr_opt(eb, var_types, out);
-                }
-            }
-            ExprKind::Match { scrutinee, arms } => {
-                self.collect_mutated_targets_in_expr_opt(scrutinee, var_types, out);
-                let scrut_ty = var_types.map(|vt| self.infer_expr_type(scrutinee, vt));
-                for a in arms {
-                    let arm_vt = var_types.map(|vt| {
-                        let mut avt = vt.clone();
-                        if let Some(ref st) = scrut_ty {
-                            self.bind_match_arm_types(st, a, &mut avt);
-                        }
-                        avt
-                    });
-                    if let Some(g) = &a.guard {
-                        self.collect_mutated_targets_in_expr_opt(g, arm_vt.as_ref(), out);
-                    }
-                    self.collect_mutated_targets_in_expr_opt(&a.body, arm_vt.as_ref(), out);
-                }
-            }
-            ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-                self.collect_mutated_targets_in_block_opt(b, var_types, out);
-            }
-            ExprKind::ComptimeFor { iter, body, .. } => {
-                self.collect_mutated_targets_in_expr_opt(iter, var_types, out);
-                self.collect_mutated_targets_in_block_opt(body, var_types, out);
-            }
-            _ => {}
-        }
+        self.new_mutated_targets_visitor(var_types, out).visit_expr(expr);
     }
 
     /// Collects sound SMT path-survival guards `path_cond => !early_exit_cond` from
@@ -1252,6 +906,322 @@ impl CheckerCtx {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+struct MutatedTargetsVisitor<'a> {
+    ctx: &'a CheckerCtx,
+    vt: Option<BTreeMap<String, TypeExpr>>,
+    out: &'a mut BTreeSet<String>,
+}
+
+impl MutatedTargetsVisitor<'_> {
+    fn record_target(&mut self, e: &Expr) {
+        if let Some(tp) = expr_simple_path(e) {
+            self.out.insert(tp);
+        } else if let Some(root) = extract_access_path(e).and_then(|ap| ap.into_iter().next()) {
+            self.out.insert(root);
+        }
+    }
+
+    fn record_fn_call_inouts(&mut self, fname: &str, type_args: &[TypeExpr], args: &[CallArg]) {
+        let Some(cands) = self.ctx.defs.fn_overloads.get(fname) else {
+            return;
+        };
+        let resolved_fd = self.vt.as_ref().and_then(|vt| {
+            self.ctx
+                .select_overload(fname, cands, false, type_args, args, vt, Span::default())
+                .ok()
+        });
+        if let Some(fd) = resolved_fd {
+            for (p, a) in fd.params.iter().zip(args.iter()) {
+                if p.is_inout {
+                    self.record_target(&a.value);
+                }
+            }
+        } else {
+            for fd in cands {
+                for (p, a) in fd.params.iter().zip(args.iter()) {
+                    if p.is_inout {
+                        self.record_target(&a.value);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl<'ast> AstVisitor<'ast> for MutatedTargetsVisitor<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+
+    fn visit_block(&mut self, blk: &'ast Block) {
+        let saved = self.vt.clone();
+        walk_block(self, blk);
+        self.vt = saved;
+    }
+
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        match stmt {
+            Stmt::Let { name, ty, value, .. } => {
+                self.visit_expr(value);
+                if let Some(vt) = self.vt.as_mut()
+                    && name != "_"
+                {
+                    let eff_ty = ty
+                        .clone()
+                        .unwrap_or_else(|| self.ctx.infer_expr_type(value, vt));
+                    vt.insert(name.clone(), eff_ty);
+                }
+            }
+            Stmt::LetTuple { names, ty, value, .. } => {
+                self.visit_expr(value);
+                if let Some(vt) = self.vt.as_mut() {
+                    let eff_ty = ty
+                        .clone()
+                        .unwrap_or_else(|| self.ctx.infer_expr_type(value, vt));
+                    if let TypeExpr::Tuple(elems, _) = self.ctx.resolve_base_type(&eff_ty) {
+                        for (n, ety) in names.iter().zip(elems.into_iter()) {
+                            if n != "_" {
+                                vt.insert(n.clone(), ety);
+                            }
+                        }
+                    }
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                self.visit_expr(value);
+                if let Some(vt) = self.vt.as_mut() {
+                    for (_, b, _) in fields {
+                        if b != "_" {
+                            vt.remove(b);
+                        }
+                    }
+                }
+            }
+            Stmt::Assign { target, value, .. } => {
+                self.visit_expr(value);
+                match &target.kind {
+                    ExprKind::Ident(s) => {
+                        self.out.insert(s.clone());
+                    }
+                    ExprKind::Field { target: obj, field } => {
+                        if let ExprKind::Ident(s) = &obj.kind {
+                            self.out.insert(format!("{}.{}", s, field));
+                        } else if let Some(root) =
+                            extract_access_path(obj).and_then(|p| p.into_iter().next())
+                        {
+                            self.out.insert(root);
+                        }
+                    }
+                    ExprKind::Index { target: list_expr, index } => {
+                        self.visit_expr(index);
+                        if let Some(lp) = expr_simple_path(list_expr) {
+                            self.out.insert(format!("__arr__{}", lp.replace('.', "__")));
+                        } else if let Some(root) =
+                            extract_access_path(list_expr).and_then(|p| p.into_iter().next())
+                        {
+                            self.out.insert(root);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Stmt::Phase { target, body, .. } => {
+                self.out.insert(target.clone());
+                self.visit_block(body);
+            }
+            Stmt::While { cond, body, .. } => {
+                self.visit_expr(cond);
+                self.visit_block(body);
+            }
+            Stmt::For { binding, iter, body, .. } => {
+                self.visit_expr(iter);
+                let saved = self.vt.clone();
+                if let Some(vt) = self.vt.as_mut() {
+                    let iter_ty = self.ctx.resolve_base_type(&self.ctx.infer_expr_type(iter, vt));
+                    match (&iter_ty, binding) {
+                        (TypeExpr::Named { name, .. }, ForBinding::Ident(v))
+                            if name == "Range" && v != "_" =>
+                        {
+                            vt.insert(v.clone(), named_ty("Int"));
+                        }
+                        (TypeExpr::Array { elem, .. }, ForBinding::Ident(v)) if v != "_" => {
+                            vt.insert(v.clone(), (**elem).clone());
+                        }
+                        (TypeExpr::Named { name, args, .. }, ForBinding::Ident(v))
+                            if name == "List" && args.len() == 1 && v != "_" =>
+                        {
+                            vt.insert(v.clone(), args[0].clone());
+                        }
+                        _ => {
+                            if let Some(elem_ty) = self.ctx.resolve_iterator_elem_ty(&iter_ty) {
+                                match binding {
+                                    ForBinding::Ident(v) if v != "_" => {
+                                        vt.insert(v.clone(), elem_ty);
+                                    }
+                                    ForBinding::Tuple(names) => {
+                                        if let TypeExpr::Tuple(elems, _) =
+                                            self.ctx.resolve_base_type(&elem_ty)
+                                        {
+                                            for (i, n) in names.iter().enumerate() {
+                                                if n != "_"
+                                                    && let Some(et) = elems.get(i)
+                                                {
+                                                    vt.insert(n.clone(), et.clone());
+                                                }
+                                            }
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    }
+                }
+                self.visit_block(body);
+                self.vt = saved;
+            }
+            Stmt::Assert { cond, .. } => self.visit_expr(cond),
+            Stmt::Break { .. } | Stmt::Continue { .. } => {}
+            _ => walk_stmt(self, stmt),
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                walk_expr(self, expr);
+                match &callee.kind {
+                    ExprKind::Ident(fname) => self.record_fn_call_inouts(fname, &[], args),
+                    ExprKind::GenericInst { expr: inner, type_args } => {
+                        if let ExprKind::Ident(fname) = &inner.kind {
+                            self.record_fn_call_inouts(fname, type_args, args);
+                        }
+                    }
+                    ExprKind::Field { target, field } => {
+                        let mut resolved_mdecl: Option<FnDecl> = None;
+                        if let Some(vt) = self.vt.as_ref() {
+                            if let ExprKind::Ident(tname) = &target.kind {
+                                if !vt.contains_key(tname) && self.ctx.is_known_type_name(tname) {
+                                    resolved_mdecl = self.ctx.resolve_assoc_method_overload_best(
+                                        tname, field, &[], args, vt,
+                                    );
+                                }
+                            } else if let ExprKind::GenericInst { expr: inner, .. } = &target.kind
+                                && let ExprKind::Ident(tname) = &inner.kind
+                            {
+                                resolved_mdecl = self.ctx.resolve_assoc_method_overload_best(
+                                    tname, field, &[], args, vt,
+                                );
+                            }
+                            if resolved_mdecl.is_none() {
+                                let recv_ty = self.ctx.infer_expr_type(target, vt);
+                                resolved_mdecl = self.ctx.resolve_method_overload_best(
+                                    &recv_ty, field, &[], args, vt,
+                                );
+                            }
+                        }
+                        if let Some(mdecl) = resolved_mdecl {
+                            let has_self = mdecl.params.first().is_some_and(|p| p.name == "self");
+                            if has_self && mdecl.params[0].is_inout {
+                                let is_len_preserving_bytes_write = matches!(
+                                    field.as_str(),
+                                    "set"
+                                        | "write_u16_le"
+                                        | "write_u16_be"
+                                        | "write_u32_le"
+                                        | "write_u32_be"
+                                        | "write_u64_le"
+                                        | "write_u64_be"
+                                ) && self.vt.as_ref().is_some_and(|vt| {
+                                    matches!(
+                                        self.ctx.resolve_base_type(&self.ctx.infer_expr_type(target, vt)),
+                                        TypeExpr::Named { name, .. } if name == "Bytes"
+                                    )
+                                });
+                                if is_len_preserving_bytes_write
+                                    && let Some(lp) = expr_simple_path(target)
+                                {
+                                    self.out.insert(format!("__arr__{}", lp.replace('.', "__")));
+                                } else {
+                                    self.record_target(target);
+                                }
+                            }
+                            let exp_params =
+                                if has_self { &mdecl.params[1..] } else { &mdecl.params[..] };
+                            for (p, a) in exp_params.iter().zip(args.iter()) {
+                                if p.is_inout {
+                                    self.record_target(&a.value);
+                                }
+                            }
+                        } else {
+                            // Conservative fallback whenever receiver type is unknown/unresolved:
+                            // inspect ALL methods named `field` across inherent methods, impl methods,
+                            // and interfaces for BOTH `inout self` AND explicit `inout` arguments!
+                            let mut candidates: Vec<&[ParamDecl]> = Vec::new();
+                            for ((_, mn), fds) in self.ctx.defs.inherent_methods.iter() {
+                                if mn == field {
+                                    for fd in fds {
+                                        candidates.push(&fd.params);
+                                    }
+                                }
+                            }
+                            for ((_, mn), fds) in self.ctx.defs.impl_methods.iter() {
+                                if mn == field {
+                                    for (_, fd) in fds {
+                                        candidates.push(&fd.params);
+                                    }
+                                }
+                            }
+                            for iface in self.ctx.defs.interfaces.values() {
+                                for m in &iface.methods {
+                                    if &m.name == field {
+                                        candidates.push(&m.params);
+                                    }
+                                }
+                            }
+                            for params in candidates {
+                                let has_self = params.first().is_some_and(|p| p.name == "self");
+                                if has_self && params[0].is_inout {
+                                    self.record_target(target);
+                                }
+                                let exp_params = if has_self { &params[1..] } else { params };
+                                for (p, a) in exp_params.iter().zip(args.iter()) {
+                                    if p.is_inout {
+                                        self.record_target(&a.value);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.visit_expr(scrutinee);
+                let scrut_ty = self.vt.as_ref().map(|vt| self.ctx.infer_expr_type(scrutinee, vt));
+                for a in arms {
+                    let saved = self.vt.clone();
+                    if let (Some(vt), Some(st)) = (self.vt.as_mut(), scrut_ty.as_ref()) {
+                        self.ctx.bind_match_arm_types(st, a, vt);
+                    }
+                    if let Some(g) = &a.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&a.body);
+                    self.vt = saved;
+                }
+            }
+            ExprKind::Lambda { .. }
+            | ExprKind::Old(_)
+            | ExprKind::Quantifier { .. }
+            | ExprKind::MatchPred { .. }
+            | ExprKind::RecordUpdate { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => {}
+            _ => walk_expr(self, expr),
         }
     }
 }

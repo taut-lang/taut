@@ -25,65 +25,37 @@ const DISTINCT_ALLOWED_DERIVES: &[&str] = &[
 ];
 
 fn subst_expr_for_self(expr: &Expr, replacement: &Expr) -> Expr {
-    let kind = match &expr.kind {
-        ExprKind::Ident(s) if s == "self" => return replacement.clone(),
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(subst_expr_for_self(left, replacement)),
-            right: Box::new(subst_expr_for_self(right, replacement)),
-        },
-        ExprKind::Unary { op, expr: inner } => ExprKind::Unary {
-            op: *op,
-            expr: Box::new(subst_expr_for_self(inner, replacement)),
-        },
-        ExprKind::Call { callee, args } => ExprKind::Call {
-            callee: Box::new(subst_expr_for_self(callee, replacement)),
-            args: args
-                .iter()
-                .map(|a| CallArg {
-                    name: a.name.clone(),
-                    value: subst_expr_for_self(&a.value, replacement),
-                })
-                .collect(),
-        },
-        ExprKind::Field { target, field } => ExprKind::Field {
-            target: Box::new(subst_expr_for_self(target, replacement)),
-            field: field.clone(),
-        },
-        ExprKind::Cast { expr: inner, ty, mode } => ExprKind::Cast {
-            expr: Box::new(subst_expr_for_self(inner, replacement)),
-            ty: ty.clone(),
-            mode: *mode,
-        },
-        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
-            scrutinee: Box::new(subst_expr_for_self(scrutinee, replacement)),
-            patterns: patterns.clone(),
-        },
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => ExprKind::If {
-            cond: Box::new(subst_expr_for_self(cond, replacement)),
-            then_block: Block {
-                stmts: then_block.stmts.clone(),
-                tail: then_block
-                    .tail
-                    .as_ref()
-                    .map(|t| Box::new(subst_expr_for_self(t, replacement))),
-                span: then_block.span,
-            },
-            else_branch: else_branch
-                .as_ref()
-                .map(|e| Box::new(subst_expr_for_self(e, replacement))),
-        },
-        other => other.clone(),
-    };
-    Expr {
-        kind,
-        span: expr.span,
-        id: Default::default(),
+    struct SelfSubst<'a>(&'a Expr);
+    impl AstMutVisitor for SelfSubst<'_> {
+        fn visit_type_expr_mut(&mut self, _: &mut TypeExpr) {}
+        fn visit_block_mut(&mut self, blk: &mut Block) {
+            if let Some(tail) = &mut blk.tail {
+                self.visit_expr_mut(tail);
+            }
+        }
+        fn visit_expr_mut(&mut self, expr: &mut Expr) {
+            if matches!(&expr.kind, ExprKind::Ident(s) if s == "self") {
+                *expr = self.0.clone();
+                return;
+            }
+            expr.id = Default::default();
+            if matches!(
+                expr.kind,
+                ExprKind::Binary { .. }
+                    | ExprKind::Unary { .. }
+                    | ExprKind::Call { .. }
+                    | ExprKind::Field { .. }
+                    | ExprKind::Cast { .. }
+                    | ExprKind::MatchPred { .. }
+                    | ExprKind::If { .. }
+            ) {
+                walk_expr_mut(self, expr);
+            }
+        }
     }
+    let mut out = expr.clone();
+    SelfSubst(replacement).visit_expr_mut(&mut out);
+    out
 }
 
 impl CheckerCtx {
