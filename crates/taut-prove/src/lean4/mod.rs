@@ -30,6 +30,7 @@ pub mod receipt;
 mod synth;
 mod synth_transitive;
 pub mod taut_lean;
+pub mod taut_lean_worker;
 pub mod worker;
 
 pub use inout_proj::{InoutRejectReason, check_single_inout_lean_eligibility};
@@ -1979,9 +1980,10 @@ pub use taut_lean::{
     audit_lean4_dir_cross_check, audit_lean4_dir_with_taut_lean,
     audit_lean4_dir_with_taut_lean_bin, find_taut_lean_bin, is_taut_lean_receipt_version,
     parse_taut_lean_verify_output, resolve_taut_lean_bin_strict, run_taut_lean_verify_file,
-    seal_and_write_lean4_receipt, validate_taut_lean_axioms,
-    verify_external_theorem_with_engine, verify_external_theorem_with_taut_lean,
-    verify_standalone_lean_file_with_taut_lean,
+    run_taut_lean_verify_file_oneshot, run_taut_lean_verify_source,
+    run_taut_lean_verify_source_oneshot, seal_and_write_lean4_receipt, shutdown_taut_lean_worker,
+    validate_taut_lean_axioms, verify_external_theorem_with_engine,
+    verify_external_theorem_with_taut_lean, verify_standalone_lean_file_with_taut_lean,
 };
 /// Renders a Taut `Program` into a standalone Lean 4 specification & theorem file (`TautSpec.lean`)
 /// together with a deterministic SHA-256 obligation manifest.
