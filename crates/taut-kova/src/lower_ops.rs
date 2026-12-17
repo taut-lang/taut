@@ -512,6 +512,35 @@ pub(crate) fn emit_scalar_or_mem_inst(
                     ctx.emitted_tys.insert(*dst, KirScalar::Ptr);
                 }
                 "Eq" | "Ne"
+                    if ctx.f.unit_enum_eq_vals.contains(dst)
+                        && (ctx.emitted_tys.get(lhs) == Some(&KirScalar::Ptr)
+                            || ctx.emitted_tys.get(rhs) == Some(&KirScalar::Ptr)) =>
+                {
+                    let lco = coerce_reg(
+                        ctx.body_out,
+                        ctx.next_tmp,
+                        ctx.used_bcast,
+                        lreg,
+                        ctx.emitted_tys.get(lhs).copied().unwrap_or(KirScalar::Ptr),
+                        KirScalar::Ptr,
+                    );
+                    let rco = coerce_reg(
+                        ctx.body_out,
+                        ctx.next_tmp,
+                        ctx.used_bcast,
+                        rreg,
+                        ctx.emitted_tys.get(rhs).copied().unwrap_or(KirScalar::Ptr),
+                        KirScalar::Ptr,
+                    );
+                    let ta = (ctx.next_tmp)("uta");
+                    let tb = (ctx.next_tmp)("utb");
+                    let _ = writeln!(ctx.body_out, "    {} = load.i64 {}, align 8", ta, lco);
+                    let _ = writeln!(ctx.body_out, "    {} = load.i64 {}, align 8", tb, rco);
+                    let pred = if op == "Eq" { "eq" } else { "ne" };
+                    let _ = writeln!(ctx.body_out, "    {} = icmp.{}.i1 {}, {}", dreg, pred, ta, tb);
+                    ctx.emitted_tys.insert(*dst, KirScalar::I1);
+                }
+                "Eq" | "Ne"
                     if ctx.uses_taut_rt
                         && ctx.emitted_tys.get(lhs) == Some(&KirScalar::Ptr)
                         && ctx.emitted_tys.get(rhs) == Some(&KirScalar::Ptr) =>

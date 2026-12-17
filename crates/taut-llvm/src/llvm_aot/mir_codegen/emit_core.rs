@@ -373,8 +373,9 @@ pub(super) fn emit_fn_impl(
                 .push_str(&format!("  {} = call i64 @taut_arena_enter()\n", am));
             emitter.active_arena_mark = Some(am);
         }
-        emitter.no_cow_active =
-            !emitter.env.no_runtime && f.attrs.iter().any(|a| a.name == "mem.no_cow");
+        emitter.no_cow_active = !emitter.env.no_runtime
+            && (mfn.is_no_cow || f.attrs.iter().any(|a| a.name == "mem.no_cow"))
+            && taut_mir::mir_fn_body_may_cow(mfn);
         if emitter.no_cow_active {
             let fn_p = emitter.emit_cstr_ptr_i64(&f.name);
             emitter

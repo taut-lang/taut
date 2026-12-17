@@ -70,6 +70,8 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) data_blobs: &'a mut Vec<(String, Vec<u8>)>,
     pub(crate) promoted_push_cur: &'a mut BTreeMap<(taut_mir::BlockId, usize), (String, String, String)>,
     pub(crate) inline_int_ord_cmp: bool,
+    pub(crate) inline_scalar_eq_fns: &'a BTreeSet<String>,
+    pub(crate) inline_unit_enum_eq_fns: &'a BTreeSet<String>,
     pub(crate) int_cmp_origins: &'a mut BTreeMap<MirVal, (MirVal, MirVal)>,
     pub(crate) slot_regs: &'a BTreeMap<String, (String, KirScalar)>,
     pub(crate) inout_spill_slots: &'a BTreeMap<(MirVal, usize), String>,
@@ -128,6 +130,8 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
     let push_loops = ctx.push_loops;
     let promoted_push_cur = &mut *ctx.promoted_push_cur;
     let inline_int_ord_cmp = ctx.inline_int_ord_cmp;
+    let inline_scalar_eq_fns = ctx.inline_scalar_eq_fns;
+    let inline_unit_enum_eq_fns = ctx.inline_unit_enum_eq_fns;
     let int_cmp_origins = &mut *ctx.int_cmp_origins;
     let slot_regs = ctx.slot_regs;
     let inout_spill_slots = ctx.inout_spill_slots;
@@ -1074,6 +1078,20 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                             let _ = writeln!(body_out, "    {} = sub.nsw.i64 {}, {}", reg_name(*dst), gti, lti);
                             emitted_tys.insert(*dst, KirScalar::I64);
                             int_cmp_origins.insert(*dst, (args[0], args[1]));
+                        } else if args.len() == 2 && inline_scalar_eq_fns.contains(callee) {
+                            let a0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let a1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::I64), KirScalar::I64);
+                            let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", reg_name(*dst), a0, a1);
+                            emitted_tys.insert(*dst, KirScalar::I1);
+                        } else if args.len() == 2 && inline_unit_enum_eq_fns.contains(callee) {
+                            let a0 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[0]), emitted_tys.get(&args[0]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                            let a1 = coerce_reg(&mut body_out, &mut next_tmp, &mut used_bcast, reg_name(args[1]), emitted_tys.get(&args[1]).copied().unwrap_or(KirScalar::Ptr), KirScalar::Ptr);
+                            let ta = next_tmp("uta");
+                            let tb = next_tmp("utb");
+                            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", ta, a0);
+                            let _ = writeln!(body_out, "    {} = load.i64 {}, align 8", tb, a1);
+                            let _ = writeln!(body_out, "    {} = icmp.eq.i1 {}, {}", reg_name(*dst), ta, tb);
+                            emitted_tys.insert(*dst, KirScalar::I1);
                         } else if let Some(csig) = sigs.get(callee) {
                             let wb_map: BTreeMap<usize, String> = f
                                 .call_inout_writebacks

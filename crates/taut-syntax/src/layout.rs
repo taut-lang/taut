@@ -762,6 +762,38 @@ fn lookup_repr_variant_with_hint<'a>(
     None
 }
 
+fn eval_repr_const_int(e: &Expr) -> Option<i64> {
+    match &e.kind {
+        ExprKind::Int(v) => Some(*v),
+        ExprKind::Unary {
+            op: UnOp::Neg,
+            expr,
+        } => eval_repr_const_int(expr).and_then(|v| v.checked_neg()),
+        ExprKind::Binary {
+            op: BinOp::Sub,
+            left,
+            right,
+        } => {
+            let l = eval_repr_const_int(left)?;
+            let r = eval_repr_const_int(right)?;
+            l.checked_sub(r)
+        }
+        ExprKind::Binary {
+            op: BinOp::Add,
+            left,
+            right,
+        } => {
+            let l = eval_repr_const_int(left)?;
+            let r = eval_repr_const_int(right)?;
+            l.checked_add(r)
+        }
+        ExprKind::Block(b) if b.stmts.is_empty() => {
+            b.tail.as_deref().and_then(eval_repr_const_int)
+        }
+        _ => None,
+    }
+}
+
 fn match_arms_cover_repr_enum(
     arms: &[MatchArm],
     ctx: &ReprEnumLowerCtx,
@@ -1062,10 +1094,64 @@ fn rewrite_repr_enum_expr(
                 }
                 rewrite_repr_enum_expr(&mut arm.body, ctx, &arm_shadowed, &arm_var_enums);
             }
-            if exhaustive_enum
-                && let Some(last) = arms.last_mut()
-            {
-                last.patterns = vec![Pattern::Wildcard(last.span)];
+            if exhaustive_enum {
+                // If every arm of an exhaustive `@ffi.repr(<IntTy>)` match is the identity
+                // discriminant map (`d => d` or `d => d.as(<IntTy>)`, as in synthesized `.tag()`),
+                // collapse the entire switch directly to `scrutinee` (or `scrutinee.wrapping_as(T)`).
+                let mut identity_cast_ty: Option<Option<TypeExpr>> = Some(None);
+                let mut all_identity = !arms.is_empty();
+                for arm in arms.iter() {
+                    if arm.guard.is_some() || arm.patterns.len() != 1 {
+                        all_identity = false;
+                        break;
+                    }
+                    let Pattern::Int(pat_v, _) = &arm.patterns[0] else {
+                        all_identity = false;
+                        break;
+                    };
+                    let (body_inner, arm_cast_ty) = match &arm.body.kind {
+                        ExprKind::Cast { expr: inner, ty, .. } => (inner.as_ref(), Some(ty.clone())),
+                        _ => (&arm.body, None),
+                    };
+                    let body_val = eval_repr_const_int(body_inner);
+                    if body_val != Some(*pat_v) {
+                        all_identity = false;
+                        break;
+                    }
+                    match (&identity_cast_ty, &arm_cast_ty) {
+                        (Some(None), Some(t)) => {
+                            if arm.span == arms[0].span {
+                                identity_cast_ty = Some(Some(t.clone()));
+                            } else {
+                                all_identity = false;
+                                break;
+                            }
+                        }
+                        (Some(Some(prev)), Some(cur)) if prev.display_name() == cur.display_name() => {}
+                        (Some(None), None) => {}
+                        _ => {
+                            all_identity = false;
+                            break;
+                        }
+                    }
+                }
+                if all_identity {
+                    let sp = expr.span;
+                    let scrut = scrutinee.as_ref().clone();
+                    expr.kind = match identity_cast_ty.flatten() {
+                        Some(cast_ty) => ExprKind::Cast {
+                            expr: Box::new(scrut),
+                            ty: cast_ty,
+                            mode: CastMode::Wrapping,
+                        },
+                        None => scrut.kind,
+                    };
+                    expr.span = sp;
+                    return;
+                }
+                if let Some(last) = arms.last_mut() {
+                    last.patterns = vec![Pattern::Wildcard(last.span)];
+                }
             }
         }
         ExprKind::If {

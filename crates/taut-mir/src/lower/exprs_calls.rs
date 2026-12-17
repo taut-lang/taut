@@ -14,6 +14,14 @@ pub(crate) fn int_spec_bounds(bits: u8, signed: bool) -> (i128, i128) {
 }
 
 impl<'a> FnLowerer<'a> {
+    fn is_pure_local_or_field_place(e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Ident(_) => true,
+            ExprKind::Field { target, .. } => Self::is_pure_local_or_field_place(target),
+            _ => false,
+        }
+    }
+
     #[inline(never)]
     pub(crate) fn lower_call_expr(
         &mut self,
@@ -983,11 +991,40 @@ impl<'a> FnLowerer<'a> {
                 .as_ref()
                 .filter(|s| !self.fn_overloads.contains_key(*s))
                 .and_then(|s| self.fn_param_ast.get(s).cloned());
-            for (ai, a) in args.iter().enumerate() {
-                let pexp = direct_param_asts.as_ref().and_then(|ps| ps.get(ai)).cloned();
-                let v = self.lower_expr_with_expected(&a.value, None, pexp)?;
-                arg_tys.push(self.val_types.get(&v).copied().unwrap_or(MirType::Any));
-                avs.push(v);
+            let defer_consuming_arg0 = raw_ident.as_deref().is_some_and(|s| {
+                crate::rc_analysis::is_consuming_first_arg_call(
+                    s,
+                    crate::rc_analysis::CallRcAbi::LLVM_AOT,
+                )
+            }) && args.len() >= 2
+                && Self::is_pure_local_or_field_place(&args[0].value);
+            if defer_consuming_arg0 {
+                // Evaluate value arguments `args[1..]` BEFORE loading the consuming CoW place
+                // `args[0]` (`xs.push(f()?)`, `h.xs.push(f()?)`, `xs.push(xs.len())`,
+                // `xs.extend(f()?)`, `bytes_push(b, f()?)`). Prevents holding a live duplicate RC
+                // reference across `?` branches or sibling reads so `RC == 1` in-place mutation
+                // runs with 0 CoW clones on Kova, LLVM, and JIT (and `live == 0` on `Err` paths).
+                let mut rest_avs = Vec::with_capacity(args.len() - 1);
+                let mut rest_tys = Vec::with_capacity(args.len() - 1);
+                for (ai, a) in args.iter().enumerate().skip(1) {
+                    let pexp = direct_param_asts.as_ref().and_then(|ps| ps.get(ai)).cloned();
+                    let v = self.lower_expr_with_expected(&a.value, None, pexp)?;
+                    rest_tys.push(self.val_types.get(&v).copied().unwrap_or(MirType::Any));
+                    rest_avs.push(v);
+                }
+                let pexp0 = direct_param_asts.as_ref().and_then(|ps| ps.first()).cloned();
+                let v0 = self.lower_expr_with_expected(&args[0].value, None, pexp0)?;
+                arg_tys.push(self.val_types.get(&v0).copied().unwrap_or(MirType::Any));
+                avs.push(v0);
+                arg_tys.extend(rest_tys);
+                avs.extend(rest_avs);
+            } else {
+                for (ai, a) in args.iter().enumerate() {
+                    let pexp = direct_param_asts.as_ref().and_then(|ps| ps.get(ai)).cloned();
+                    let v = self.lower_expr_with_expected(&a.value, None, pexp)?;
+                    arg_tys.push(self.val_types.get(&v).copied().unwrap_or(MirType::Any));
+                    avs.push(v);
+                }
             }
         }
         let cname = if let Some(ref s) = raw_ident {

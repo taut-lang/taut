@@ -256,7 +256,8 @@ impl ProofOptPlan {
         });
         let has_used_attr = taut_syntax::has_codegen_used_attr(&f.attrs);
         let has_arena = f.attrs.iter().any(|a| a.name == "mem.arena");
-        let has_no_cow = f.attrs.iter().any(|a| a.name == "mem.no_cow");
+        let has_no_cow = (mfn.is_no_cow || f.attrs.iter().any(|a| a.name == "mem.no_cow"))
+            && taut_mir::mir_fn_body_may_cow(mfn);
 
         // Never trust entry `requires` contracts across external/FFI/unsafe/unverified/entry boundaries!
         let trust_entry_contracts = !is_naked
@@ -734,6 +735,7 @@ fn classify_mir_purity(
                         return PureMemEffect::Impure;
                     }
                     let is_text = mfn.text_cmp_vals.contains(dst)
+                        || mfn.unit_enum_eq_vals.contains(dst)
                         || types.val_kinds.get(lhs).is_some_and(MirValKind::is_text)
                         || types.val_kinds.get(rhs).is_some_and(MirValKind::is_text);
                     if is_text {

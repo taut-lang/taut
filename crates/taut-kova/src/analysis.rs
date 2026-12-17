@@ -963,8 +963,9 @@ pub(crate) fn compute_escaped_vals(
                         }
                     }
                 }
-                MirInst::BinOp { op, lhs, rhs, .. }
-                    if matches!(op.as_str(), "Eq" | "Ne" | "Concat") =>
+                MirInst::BinOp { dst, op, lhs, rhs, .. }
+                    if matches!(op.as_str(), "Eq" | "Ne" | "Concat")
+                        && !f.unit_enum_eq_vals.contains(dst) =>
                 {
                     escaped_vals.insert(*lhs);
                     escaped_vals.insert(*rhs);
@@ -1101,6 +1102,126 @@ pub(crate) fn is_standard_int_ord_cmp(f: &MirFunction) -> bool {
         && f.param_types[1] == taut_mir::MirType::Int
         && f.ret_mir_ty == taut_mir::MirType::Int
         && f.inout_params.is_empty()
+}
+
+/// Returns `true` when `f` is a 1-block pure scalar `Eq` helper (`fn(i64, i64) -> i1` returning
+/// `p0 == p1`, such as derived `Eq` for `@ffi.repr(<IntTy>)` unit enums or nominal scalar types),
+/// enabling direct inline `icmp.eq.i1` emission at call sites (`a.eq(b)`, `Record.eq`, generics).
+pub(crate) fn is_trivial_scalar_eq_fn(f: &MirFunction, sig: Option<&FnSig>) -> bool {
+    if f.params.len() != 2
+        || !f.inout_params.is_empty()
+        || f.blocks.len() != 1
+        || f.is_arena
+        || taut_mir::mir_fn_needs_runtime_no_cow_guard(f)
+    {
+        return false;
+    }
+    let Some(s) = sig else {
+        return false;
+    };
+    if s.params.len() != 2
+        || s.params[0] != KirScalar::I64
+        || s.params[1] != KirScalar::I64
+        || s.ret != KirRet::Scalar(KirScalar::I1)
+    {
+        return false;
+    }
+    let bb = &f.blocks[0];
+    let MirTerminator::Return(Some(ret_v)) = bb.term else {
+        return false;
+    };
+    let p0 = f.params[0].0.as_str();
+    let p1 = f.params[1].0.as_str();
+    let mut p0_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut p1_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut matched_ret = false;
+    for inst in &bb.insts {
+        match inst {
+            MirInst::LoadLocal { dst, name, .. } if name == p0 => {
+                p0_vals.insert(*dst);
+            }
+            MirInst::LoadLocal { dst, name, .. } if name == p1 => {
+                p1_vals.insert(*dst);
+            }
+            MirInst::BinOp {
+                dst,
+                op,
+                lhs,
+                rhs,
+                ..
+            } if *dst == ret_v
+                && op == "Eq"
+                && !f.text_cmp_vals.contains(dst)
+                && !f.unit_enum_eq_vals.contains(dst)
+                && ((p0_vals.contains(lhs) && p1_vals.contains(rhs))
+                    || (p0_vals.contains(rhs) && p1_vals.contains(lhs))) =>
+            {
+                matched_ret = true;
+            }
+            MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
+            _ => return false,
+        }
+    }
+    matched_ret
+}
+
+/// Returns `true` when `f` is a 1-block pure unit-enum `Eq` helper (`fn(ptr, ptr) -> i1`
+/// comparing tag words via `unit_enum_eq_vals`), enabling direct inline 3-instruction tag compare.
+pub(crate) fn is_trivial_unit_enum_ptr_eq_fn(f: &MirFunction, sig: Option<&FnSig>) -> bool {
+    if f.params.len() != 2
+        || !f.inout_params.is_empty()
+        || f.blocks.len() != 1
+        || f.is_arena
+        || taut_mir::mir_fn_needs_runtime_no_cow_guard(f)
+    {
+        return false;
+    }
+    let Some(s) = sig else {
+        return false;
+    };
+    if s.params.len() != 2
+        || s.params[0] != KirScalar::Ptr
+        || s.params[1] != KirScalar::Ptr
+        || s.ret != KirRet::Scalar(KirScalar::I1)
+    {
+        return false;
+    }
+    let bb = &f.blocks[0];
+    let MirTerminator::Return(Some(ret_v)) = bb.term else {
+        return false;
+    };
+    let p0 = f.params[0].0.as_str();
+    let p1 = f.params[1].0.as_str();
+    let mut p0_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut p1_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut matched_ret = false;
+    for inst in &bb.insts {
+        match inst {
+            MirInst::LoadLocal { dst, name, .. } if name == p0 => {
+                p0_vals.insert(*dst);
+            }
+            MirInst::LoadLocal { dst, name, .. } if name == p1 => {
+                p1_vals.insert(*dst);
+            }
+            MirInst::BinOp {
+                dst,
+                op,
+                lhs,
+                rhs,
+                ..
+            } if *dst == ret_v
+                && op == "Eq"
+                && f.unit_enum_eq_vals.contains(dst)
+                && ((p0_vals.contains(lhs) && p1_vals.contains(rhs))
+                    || (p0_vals.contains(rhs) && p1_vals.contains(lhs))) =>
+            {
+                matched_ret = true;
+            }
+            MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
+            _ => return false,
+        }
+    }
+    matched_ret
 }
 
 /// Fail-closed uniqueness & scope-exit reclamation analysis for locally owned `List` variables.

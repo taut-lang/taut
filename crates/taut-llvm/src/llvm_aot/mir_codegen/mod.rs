@@ -1431,7 +1431,7 @@ pub fn main() Int {{
                                 })
                             })
                             .expect("find consuming push call in push_and_save");
-                        let (load_bi, load_ii, r_ty, xs_ty) = mfn
+                        let (mut load_bi, mut load_ii, r_ty, xs_ty, target_val) = mfn
                             .blocks
                             .iter()
                             .enumerate()
@@ -1448,12 +1448,51 @@ pub fn main() Int {{
                                             .get(target)
                                             .cloned()
                                             .unwrap_or(taut_mir::MirType::Any);
-                                        Some((bi, ii, r_ty, ty.clone()))
+                                        Some((bi, ii, r_ty, ty.clone(), *target))
                                     }
                                     _ => None,
                                 })
                             })
                             .expect("find FieldLoad(t, xs) in push_and_save");
+                        let (push_bi, mut push_ii) = (push_bi, push_ii);
+                        if !use_wrapping && load_bi == push_bi {
+                            // Perf Pass #1 evaluates `v.as!(Int32)` BEFORE loading `r.xs`, so
+                            // `FieldLoad(t, xs)` and `Call push` now naturally stay in the same
+                            // post-check block. To keep stress-testing Pass C's cross-block
+                            // trap-guard alias rejection, hoist `LoadLocal(r)` + `FieldLoad(t, xs)`
+                            // back into the pre-branch block (`bb0`).
+                            let push_bb_id = mfn.blocks[push_bi].id;
+                            let pred_bi = mfn
+                                .blocks
+                                .iter()
+                                .enumerate()
+                                .find_map(|(bi, bb)| match &bb.term {
+                                    taut_mir::MirTerminator::Branch { then_bb, else_bb, .. }
+                                        if *then_bb == push_bb_id || *else_bb == push_bb_id =>
+                                    {
+                                        Some(bi)
+                                    }
+                                    _ => None,
+                                })
+                                .expect("find pre-cast Branch predecessor for cross-block Pass C test");
+                            let target_load_ii = mfn.blocks[load_bi]
+                                .insts
+                                .iter()
+                                .position(|inst| {
+                                    matches!(
+                                        inst,
+                                        taut_mir::MirInst::LoadLocal { dst, .. } if *dst == target_val
+                                    )
+                                })
+                                .expect("find LoadLocal(r) before FieldLoad(t, xs)");
+                            let fl_inst = mfn.blocks[load_bi].insts.remove(load_ii);
+                            let ll_inst = mfn.blocks[load_bi].insts.remove(target_load_ii);
+                            push_ii -= 2;
+                            mfn.blocks[pred_bi].insts.push(ll_inst);
+                            load_ii = mfn.blocks[pred_bi].insts.len();
+                            mfn.blocks[pred_bi].insts.push(fl_inst);
+                            load_bi = pred_bi;
+                        }
                         if !use_wrapping {
                             assert_ne!(
                                 load_bi, push_bi,
@@ -1572,5 +1611,319 @@ pub fn main() Int {{
         run_case("same_block_alias", true, true);
         // 3. Positive control: checked narrowing cast with NO alias read still gets zero-COW!
         run_case("positive_zero_cow", false, false);
+    }
+
+    #[test]
+    fn perf_pass2_llvm_unit_enum_derive_eq_direct_icmp_and_custom_eq() {
+        let src = r#"
+import std.ffi
+
+@ffi.repr(UInt8)
+@derive(Eq)
+enum ExprTag {
+    Sort = 0
+    BVar = 1
+    FVar = 2
+    Const = 3
+    App = 4
+    Lam = 5
+}
+
+@derive(Eq)
+enum PlainTag {
+    One
+    Two
+    Three
+    Four
+}
+
+@ffi.repr(UInt8)
+enum CustomEqTag {
+    C0 = 0
+    C1 = 1
+    C2 = 2
+}
+
+impl Eq for CustomEqTag {
+    pub pure fn eq(self, other CustomEqTag) Bool {
+        let a = match self { CustomEqTag.C0 => 0 CustomEqTag.C1 => 0 CustomEqTag.C2 => 1 }
+        let b = match other { CustomEqTag.C0 => 0 CustomEqTag.C1 => 0 CustomEqTag.C2 => 1 }
+        a == b
+    }
+}
+
+@derive(Eq)
+record TagPair {
+    a ExprTag
+    b PlainTag
+}
+
+pure fn cmp_repr(a ExprTag, b ExprTag) Bool { a == b }
+pure fn cmp_repr_ne(a ExprTag, b ExprTag) Bool { a != b }
+pure fn cmp_repr_explicit(a ExprTag, b ExprTag) Bool { a.eq(b) }
+pure fn cmp_plain(a PlainTag, b PlainTag) Bool { a == b }
+pure fn cmp_plain_ne(a PlainTag, b PlainTag) Bool { a != b }
+pure fn cmp_custom(a CustomEqTag, b CustomEqTag) Bool { a == b }
+pure fn tag_of_expr(a ExprTag) UInt8 { a.tag() }
+pure fn cmp_pair(x TagPair, y TagPair) Bool { x == y }
+
+pub fn main() Int {
+    var ok = 0
+    if cmp_repr(App, App) && !cmp_repr(App, Lam) && cmp_repr_ne(Sort, Const) && cmp_repr_explicit(FVar, FVar) {
+        ok += 1
+    }
+    if cmp_plain(Two, Two) && !cmp_plain(One, Four) && cmp_plain_ne(Three, One) {
+        ok += 10
+    }
+    if cmp_custom(C0, C1) && !cmp_custom(C0, C2) {
+        ok += 100
+    }
+    if (tag_of_expr(Lam).as!(Int)) == 5
+        && cmp_pair(TagPair { a = App, b = Two }, TagPair { a = App, b = Two })
+        && !cmp_pair(TagPair { a = App, b = Two }, TagPair { a = App, b = Three })
+    {
+        ok += 1000
+    }
+    ok
+}
+"#;
+        let mut prog = taut_syntax::parse(src).expect("parse perf_pass2 llvm");
+        taut_syntax::virtual_std::resolve_virtual_std_imports(&mut prog).expect("resolve std");
+        taut_syntax::expand_program(&mut prog).expect("expand perf_pass2");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let mut opts = BuildOptions {
+            opt_level: "O0".into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        let (ir, _) = emit_llvm_ir_with_mir_stats(&prog, &opts).expect("emit llvm ir");
+        crate::rc_verify::verify_emitted_llvm_rc_balance(&ir).expect("rc_verify perf_pass2");
+
+        let extract = |sym: &str| -> String {
+            ir.split(&format!("@{sym}("))
+                .skip(1)
+                .find(|s| s.contains("{\n"))
+                .and_then(|s| s.split("\n}\n").next())
+                .unwrap_or_else(|| panic!("missing LLVM fn @{sym}"))
+                .to_string()
+        };
+
+        // Because all `==`, `!=`, `.eq()`, and derived Record `Eq` call sites lowered directly to
+        // inline scalar tag comparisons, `@taut_fn___i__ExprTag__Eq__eq` has zero callers and is
+        // dead-function pruned by LLVM AOT!
+        assert!(
+            !ir.contains("@taut_fn___i__ExprTag__Eq__eq"),
+            "expected dead-pruned @taut_fn___i__ExprTag__Eq__eq after collapsing all call sites"
+        );
+        for sym in ["taut_fn_cmp_repr", "taut_fn_cmp_repr_explicit"] {
+            let body = extract(sym);
+            assert!(
+                body.contains("icmp eq")
+                    && !body.contains("switch ")
+                    && !body.contains("__i__ExprTag__Eq__eq"),
+                "expected direct scalar `icmp eq` with zero calls/switches in @{sym}:\n{body}"
+            );
+        }
+        let f_ne = extract("taut_fn_cmp_repr_ne");
+        assert!(
+            f_ne.contains("icmp ne") && !f_ne.contains("switch ") && !f_ne.contains("__i__ExprTag__Eq__eq"),
+            "expected direct scalar `icmp ne` in @taut_fn_cmp_repr_ne:\n{f_ne}"
+        );
+        let f_plain = extract("taut_fn_cmp_plain");
+        assert!(
+            f_plain.contains("icmp eq")
+                && !f_plain.contains("switch ")
+                && !f_plain.contains("__i__PlainTag__Eq__eq"),
+            "expected direct tag-word `icmp eq` in @taut_fn_cmp_plain:\n{f_plain}"
+        );
+        let f_pair = extract("taut_fn___i__TagPair__Eq__eq");
+        assert!(
+            !f_pair.contains("__i__ExprTag__Eq__eq") && !f_pair.contains("__i__PlainTag__Eq__eq"),
+            "expected derived Record Eq to inline unit-enum field equality directly:\n{f_pair}"
+        );
+        let f_tag = extract("taut_fn___m__ExprTag__tag");
+        assert!(
+            !f_tag.contains("switch "),
+            "expected synthesized `@ffi.repr` `.tag()` to collapse identity switch:\n{f_tag}"
+        );
+        let f_custom = extract("taut_fn_cmp_custom");
+        assert!(
+            f_custom.contains("__i__CustomEqTag__Eq__eq"),
+            "custom non-canonical `impl Eq` MUST NOT be bypassed:\n{f_custom}"
+        );
+
+        if has_clang() {
+            let bin = std::env::temp_dir().join(format!("taut_perf2_llvm_{}", std::process::id()));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts).expect("run perf2 llvm");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && stdout.contains("main() => 1111")
+                    && stdout.contains("live_objects=0"),
+                "unexpected perf2 LLVM AOT output: status={:?}\nstdout={stdout}\nstderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn perf_pass3_llvm_no_cow_elides_pure_ro_leaf_and_traps_on_mutating_cow() {
+        let repo_root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("resolve repo root");
+        let types_src = std::fs::read_to_string(repo_root.join("std/core/types.taut"))
+            .expect("read std/core/types.taut");
+        let bytes_src = std::fs::read_to_string(repo_root.join("std/collections/bytes.taut"))
+            .expect("read std/collections/bytes.taut")
+            .replace("types.", "");
+
+        let src = r#"
+import std.mem
+
+@mem.no_cow
+pure fn ro_leaf_scalar(xs List[Int], i Int) Int
+    requires i >= 0 && i < xs.len()
+{
+    xs[i] + xs.len()
+}
+
+@mem.no_cow
+pure fn mut_list_in_place(inout xs List[Int]) Int
+    requires xs.len() > 0
+{
+    xs[0] = 99
+    xs[0]
+}
+
+pub fn main() Int {
+    var b = Bytes.new(0)
+    b.push(10u8)
+    b.push(20u8)
+    let n = b.len()
+    let v = b.get(1).as!(Int)
+    let r = ro_leaf_scalar([1, 2, 3], 1)
+    var unique List[Int] = []
+    unique.push(5)
+    unique.push(6)
+    unique.push(7)
+    let m = mut_list_in_place(unique)
+    n + v + r + m
+}
+"#;
+        let mut prog = taut_syntax::parse_with_file_id(src, 0).expect("parse perf3 llvm");
+        prog.source_files = vec![
+            "perf3.taut".into(),
+            "std/core/types.taut".into(),
+            "std/collections/bytes.taut".into(),
+        ];
+        prog.items.extend(
+            taut_syntax::parse_with_file_id(&types_src, 1)
+                .expect("parse types")
+                .items,
+        );
+        prog.items.extend(
+            taut_syntax::parse_with_file_id(&bytes_src, 2)
+                .expect("parse bytes")
+                .items,
+        );
+        taut_syntax::virtual_std::resolve_virtual_std_imports(&mut prog).expect("resolve std");
+        taut_syntax::expand_program(&mut prog).expect("expand perf3");
+        let rep = taut_verify::check_program(&prog);
+        assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+
+        let mut opts = BuildOptions {
+            opt_level: "O2".into(),
+            ..Default::default()
+        };
+        opts.apply_verified_mir(&rep.mir);
+        let (ir, _) = emit_llvm_ir_with_mir_stats(&prog, &opts).expect("emit llvm ir");
+        crate::rc_verify::verify_emitted_llvm_rc_balance(&ir).expect("rc_verify perf3");
+
+        let extract = |sym: &str| -> String {
+            ir.split(&format!("@{sym}("))
+                .skip(1)
+                .find(|s| s.contains("{\n"))
+                .and_then(|s| s.split("\n}\n").next())
+                .unwrap_or_else(|| panic!("missing LLVM fn @{sym}"))
+                .to_string()
+        };
+
+        for sym in [
+            "taut_fn___m__Bytes__len",
+            "taut_fn___m__Bytes__get",
+            "taut_fn_ro_leaf_scalar",
+        ] {
+            let body = extract(sym);
+            assert!(
+                !body.contains("@taut_no_cow_enter") && !body.contains("@taut_no_cow_exit"),
+                "expected pure RO leaf @{sym} to elide @taut_no_cow_enter/exit in LLVM IR:\n{body}"
+            );
+        }
+        let f_mut = extract("taut_fn_mut_list_in_place");
+        assert!(
+            f_mut.contains("@taut_no_cow_enter") && f_mut.contains("@taut_no_cow_exit"),
+            "mutating @mem.no_cow function MUST retain @taut_no_cow_enter/exit in LLVM IR:\n{f_mut}"
+        );
+
+        if has_clang() {
+            let bin = std::env::temp_dir().join(format!("taut_perf3_llvm_{}", std::process::id()));
+            let (_art, out) = compile_and_run_for_test(&prog, &bin, &opts).expect("run perf3 llvm");
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success()
+                    && stdout.contains("main() => 126")
+                    && stdout.contains("live_objects=0")
+                    && stdout.contains("cow_clones=0"),
+                "unexpected perf3 LLVM AOT output: status={:?}\nstdout={stdout}\nstderr={}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+
+            // Negative control: shared List mutated inside @mem.no_cow MUST trap fail-closed!
+            let trap_src = r#"
+import std.mem
+
+@mem.no_cow
+fn trigger_cow(inout xs List[Int]) Int
+    requires xs.len() > 0
+{
+    xs[0] = 99
+    xs[0]
+}
+
+pub fn main() Int {
+    let shared = [1, 2, 3]
+    var aliased = shared
+    let r = trigger_cow(aliased)
+    r + shared[0]
+}
+"#;
+            let mut tprog = taut_syntax::parse(trap_src).expect("parse perf3 trap");
+            taut_syntax::virtual_std::resolve_virtual_std_imports(&mut tprog).expect("resolve std");
+            taut_syntax::expand_program(&mut tprog).expect("expand perf3 trap");
+            let trep = taut_verify::check_program(&tprog);
+            assert!(trep.ok, "verify perf3 trap failed: {:?}", trep.diagnostics);
+            let mut topts = BuildOptions {
+                opt_level: "O2".into(),
+                ..Default::default()
+            };
+            topts.apply_verified_mir(&trep.mir);
+            let tbin =
+                std::env::temp_dir().join(format!("taut_perf3_llvm_trap_{}", std::process::id()));
+            let (_tart, tout) =
+                compile_and_run_for_test(&tprog, &tbin, &topts).expect("run perf3 llvm trap");
+            let terr = String::from_utf8_lossy(&tout.stderr);
+            assert!(
+                !tout.status.success()
+                    && terr.contains("[taut:no_cow]")
+                    && terr.contains("trigger_cow"),
+                "expected LLVM AOT mutating @mem.no_cow to trap with [taut:no_cow] trigger_cow, got status={:?}\nstderr={terr}",
+                tout.status
+            );
+        }
     }
 }

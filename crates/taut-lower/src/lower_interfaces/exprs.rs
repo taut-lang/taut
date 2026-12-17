@@ -873,6 +873,17 @@ impl LowerCtx {
         }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
             if let Some((mname, rargs, lbase)) = self.resolve_hir_op_target(expr_id, "eq") {
+                if self.derived_eq_unit_enum_eq_syms.contains(&mname) {
+                    return Expr {
+                        kind: ExprKind::Binary {
+                            op,
+                            left: Box::new(ll),
+                            right: Box::new(lr),
+                        },
+                        span: sp,
+                        id: expr_id,
+                    };
+                }
                 let call_expr = self.finish_lower_op_method_call(
                     mname,
                     &rargs,
@@ -936,6 +947,17 @@ impl LowerCtx {
                         )
                     };
                     if let Some(mname) = mname_opt {
+                        if self.derived_eq_unit_enum_eq_syms.contains(&mname) {
+                            return Expr {
+                                kind: ExprKind::Binary {
+                                    op,
+                                    left: Box::new(ll),
+                                    right: Box::new(lr),
+                                },
+                                span: sp,
+                                id: expr_id,
+                            };
+                        }
                         let call_expr = self.finish_lower_op_method_call(
                             mname,
                             rargs,

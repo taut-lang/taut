@@ -561,6 +561,11 @@ pub(crate) fn validate_module_extern_call_sigs(kir_text: &str) -> Result<(), Str
     // conditional branch (e.g. a broken runtime/bridge wrapper colliding with its own export).
     validate_module_no_unconditional_self_call(kir_text)?;
 
+    // DEF-208: Reject any function that stores a stack `agg_slot` (`%aggraw_*` -> `%mK`) inside
+    // a CFG loop into a Perceus-managed local slot dropped via `@__kova_drop_{rec,enum,tuple}_*`
+    // (re-executing the aggregate constructor clobbers live children before overwrite drop).
+    validate_module_no_loop_agg_slot_managed_store(kir_text)?;
+
     // 1. Collect all `extern fn @sym(p0, p1, ...) -> (...)` signatures.
     let mut ext_sigs: std::collections::HashMap<&str, (Vec<&'static str>, bool)> =
         std::collections::HashMap::new();
@@ -838,9 +843,175 @@ pub(crate) fn validate_module_no_unconditional_self_call(kir_text: &str) -> Resu
     Ok(())
 }
 
+/// Static KIR soundness validator (`DEF-208`): rejects any function that stores a stack
+/// `agg_slot` (`%aggraw_*` -> `%mK`) inside a CFG loop block into a local stack slot whose
+/// contents are dropped by a Perceus child-dropping destructor (`@__kova_drop_rec_*`,
+/// `@__kova_drop_enum_*`, or `@__kova_drop_tuple_*`).
+pub(crate) fn validate_module_no_loop_agg_slot_managed_store(kir_text: &str) -> Result<(), String> {
+    let lines: Vec<&str> = kir_text.lines().collect();
+    let mut i = 0usize;
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        let Some(rest) = trimmed.strip_prefix("fn @") else {
+            i += 1;
+            continue;
+        };
+        let fname = rest.split('(').next().unwrap_or("").trim();
+        i += 1;
+        let mut fn_lines: Vec<&str> = Vec::new();
+        while i < lines.len() {
+            let l = lines[i].trim();
+            i += 1;
+            if l == "}" {
+                break;
+            }
+            if !l.is_empty() && !l.starts_with(';') {
+                fn_lines.push(l);
+            }
+        }
+        let mut blocks: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+        let mut cur_lbl: Option<String> = None;
+        let mut agg_raws: BTreeSet<String> = BTreeSet::new();
+        let mut agg_ptrs: BTreeSet<String> = BTreeSet::new();
+        let mut load_from_slot: BTreeMap<String, String> = BTreeMap::new();
+        let mut managed_drop_slots: BTreeSet<String> = BTreeSet::new();
+        for &bl in &fn_lines {
+            if let Some(lbl_str) = parse_kir_block_label(bl) {
+                let lbl = lbl_str.to_string();
+                blocks.entry(lbl.clone()).or_default();
+                cur_lbl = Some(lbl);
+                continue;
+            }
+            if let Some(lbl) = &cur_lbl {
+                blocks.entry(lbl.clone()).or_default().push(bl);
+            }
+            if let Some((lhs_raw, rhs_raw)) = bl.split_once('=') {
+                let lhs = lhs_raw.trim();
+                let rhs = rhs_raw.trim();
+                if lhs.starts_with("%aggraw_") && rhs.starts_with("stack_slot") {
+                    agg_raws.insert(lhs.to_string());
+                } else if let Some(after) = rhs.strip_prefix("ptr_add.ptr<as0> ") {
+                    let base = after.split(',').next().unwrap_or("").trim();
+                    if agg_raws.contains(base) {
+                        agg_ptrs.insert(lhs.to_string());
+                    }
+                } else if let Some(after) = rhs.strip_prefix("load.ptr<as0> ") {
+                    let src = after.split(',').next().unwrap_or("").trim();
+                    if src.starts_with('%') {
+                        load_from_slot.insert(lhs.to_string(), src.to_string());
+                    }
+                }
+            } else if let Some(after) = bl.strip_prefix("call.void @__kova_drop_") {
+                if (after.starts_with("rec_")
+                    || after.starts_with("enum_")
+                    || after.starts_with("tuple_"))
+                    && let Some((_, arg_part)) = after.split_once('(')
+                {
+                    let arg = arg_part.trim_end_matches(')').trim();
+                    if let Some(slot) = load_from_slot.get(arg) {
+                        managed_drop_slots.insert(slot.clone());
+                    }
+                }
+            }
+        }
+        if agg_ptrs.is_empty() || managed_drop_slots.is_empty() {
+            continue;
+        }
+        let mut succs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (lbl, blines) in &blocks {
+            let mut ss: Vec<String> = Vec::new();
+            let push_tgt = |ss: &mut Vec<String>, raw: &str| {
+                let t = raw.trim().split('(').next().unwrap_or("").trim();
+                if !t.is_empty() && !ss.iter().any(|s| s == t) {
+                    ss.push(t.to_string());
+                }
+            };
+            for &bl in blines {
+                if let Some(r) = bl.strip_prefix("jmp ") {
+                    push_tgt(&mut ss, r);
+                } else if let Some(r) = bl
+                    .strip_prefix("br.cold ")
+                    .or_else(|| bl.strip_prefix("br "))
+                {
+                    let mut parts = r.splitn(2, ',');
+                    let _ = parts.next();
+                    if let Some(rest_targets) = parts.next() {
+                        // Parse `<lbl1>(...), <lbl2>(...)` safely even when args contain commas.
+                        let mut depth = 0usize;
+                        let mut split_at = None;
+                        for (idx, ch) in rest_targets.char_indices() {
+                            match ch {
+                                '(' => depth += 1,
+                                ')' => depth = depth.saturating_sub(1),
+                                ',' if depth == 0 => {
+                                    split_at = Some(idx);
+                                    break;
+                                }
+                                _ => {}
+                            }
+                        }
+                        if let Some(pos) = split_at {
+                            push_tgt(&mut ss, &rest_targets[..pos]);
+                            push_tgt(&mut ss, &rest_targets[pos + 1..]);
+                        }
+                    }
+                } else if let Some(r) = bl.strip_prefix("switch ") {
+                    if let Some((_, after_val)) = r.split_once(',') {
+                        if let Some((def_part, cases_part)) = after_val.split_once('[') {
+                            push_tgt(&mut ss, def_part.trim_end_matches(',').trim());
+                            let inner = cases_part.trim_end_matches(']');
+                            for seg in inner.split("=>").skip(1) {
+                                push_tgt(&mut ss, seg);
+                            }
+                        }
+                    }
+                }
+            }
+            succs.insert(lbl.clone(), ss);
+        }
+        let mut loop_blocks: BTreeSet<String> = BTreeSet::new();
+        for lbl in blocks.keys() {
+            let mut seen: BTreeSet<String> = BTreeSet::new();
+            let mut stack: Vec<String> = succs.get(lbl).cloned().unwrap_or_default();
+            while let Some(cur) = stack.pop() {
+                if &cur == lbl {
+                    loop_blocks.insert(lbl.clone());
+                    break;
+                }
+                if seen.insert(cur.clone())
+                    && let Some(ns) = succs.get(&cur)
+                {
+                    stack.extend(ns.iter().cloned());
+                }
+            }
+        }
+        for lbl in &loop_blocks {
+            let Some(blines) = blocks.get(lbl) else {
+                continue;
+            };
+            for &bl in blines {
+                if let Some(after) = bl.strip_prefix("store ") {
+                    let mut parts = after.split(',');
+                    let dst_slot = parts.next().unwrap_or("").trim();
+                    let stored_val = parts.next().unwrap_or("").trim();
+                    if managed_drop_slots.contains(dst_slot) && agg_ptrs.contains(stored_val) {
+                        return Err(format!(
+                            "DEF-208 Kova KIR soundness error in `@{}`: loop block `{}` stores stack agg_slot `{}` into Perceus-managed local slot `{}` (re-executing constructor clobbers live children before overwrite drop)",
+                            fname, lbl, stored_val, dst_slot
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::validate_module_no_stack_slot_tailcall;
+    use super::{
+        validate_module_no_loop_agg_slot_managed_store, validate_module_no_stack_slot_tailcall,
+    };
 
     #[test]
     fn def174_validator_allows_void_perceus_drop_on_stack_agg_slot_and_rejects_unsound_escapes() {
@@ -1262,5 +1433,51 @@ step():
 ";
         validate_module_no_unconditional_self_call(ok_rec)
             .expect("legitimate branched recursion must pass DEF-173 validator");
+    }
+
+    #[test]
+    fn def208_validator_rejects_loop_agg_slot_managed_store_and_allows_non_loop() {
+        let bad_loop_agg = "\
+fn @check_loop(ptr<as0>) -> () cc(c) {
+entry(ptr<as0> %p):
+    %slot6 = stack_slot.noescape.ptr<as0> 8, align 8
+    %aggraw_30 = stack_slot.ptr<as0> 40, align 8
+    %c8 = const.i64 8
+    %m30 = ptr_add.ptr<as0> %aggraw_30, %c8
+    jmp bb1()
+bb1():
+    %c = const.i1 1
+    br %c, bb2(), bb3()
+bb2():
+    %old = load.ptr<as0> %slot6, align 8
+    call.void @__kova_drop_rec_Problem(%old)
+    store %slot6, %m30, align 8
+    jmp bb1()
+bb3():
+    %fin = load.ptr<as0> %slot6, align 8
+    call.void @__kova_drop_rec_Problem(%fin)
+    ret
+}
+";
+        let err = validate_module_no_loop_agg_slot_managed_store(bad_loop_agg)
+            .expect_err("DEF-208: storing stack agg_slot into managed Perceus slot inside a loop MUST fail closed");
+        assert!(err.contains("DEF-208") && err.contains("%m30") && err.contains("%slot6"), "{err}");
+
+        // Non-loop function storing stack agg_slot once into managed slot is safe.
+        let ok_non_loop = "\
+fn @check_once(ptr<as0>) -> () cc(c) {
+entry(ptr<as0> %p):
+    %slot6 = stack_slot.noescape.ptr<as0> 8, align 8
+    %aggraw_30 = stack_slot.ptr<as0> 40, align 8
+    %c8 = const.i64 8
+    %m30 = ptr_add.ptr<as0> %aggraw_30, %c8
+    store %slot6, %m30, align 8
+    %fin = load.ptr<as0> %slot6, align 8
+    call.void @__kova_drop_rec_Problem(%fin)
+    ret
+}
+";
+        validate_module_no_loop_agg_slot_managed_store(ok_non_loop)
+            .expect("non-loop agg_slot store must pass DEF-208 validator");
     }
 }
