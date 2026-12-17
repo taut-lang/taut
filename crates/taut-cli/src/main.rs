@@ -383,7 +383,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
         "modelcheck" => Some(
             "taut modelcheck — Run L2-b protocol safety/liveness checker & TLA+/Quint exporter\n\n\
              USAGE:\n  \
-               taut modelcheck [file.taut|pkg_dir]... [--workspace] [--backend rust|tla|quint] [--export-tla <dir>] [--export-quint <dir>] [--replay <trace.jsonl>] [--json]",
+               taut modelcheck [file.taut|pkg_dir]... [--workspace] [--backend rust] [--export-tla <dir>] [--export-quint <dir>] [--replay <trace.jsonl>] [--json]",
         ),
         "evolve" => Some(
             "taut evolve — Verify schema evolution compatibility & generate Expand-Contract SQL\n\n\
@@ -486,7 +486,7 @@ USAGE:
   taut build-wasm <app.taut> [-o <out.wasm>]       Compile declarative .taut view/pacing to binary WebAssembly store
   taut evolve check <v1.taut> <v2.taut> [--lock <file>] [--emit-migration <sql>] [--json]
                                                   Verify schema evolution compatibility, ledger & Expand-Contract SQL
-  taut modelcheck [file.taut|pkg_dir]... [--workspace] [--export-tla <dir>] [--export-quint <dir>] [--backend rust|tla|quint] [--replay <trace.jsonl>] [--json]
+  taut modelcheck [file.taut|pkg_dir]... [--workspace] [--export-tla <dir>] [--export-quint <dir>] [--backend rust] [--replay <trace.jsonl>] [--json]
                                                   Run L2-b protocol safety/liveness model checker, TLA+/Quint export & trace replay
   taut api <dump|check> [--api-dir <dir>] [--std-dir <dir>] [--out <file>] [--require-next] [--json]
                                                   Dump & verify frozen `std/` API + Liskov formal contracts against `api/`

@@ -1074,4 +1074,143 @@ pub pure fn affine_fp_cancel(x Float) Float
         );
     }
 
+    #[test]
+    fn def200_effects_visitor_catches_match_guards_assign_targets_and_record_updates() {
+        let cases: &[(&str, &str, &str)] = &[
+            (
+                "impure call in match guard inside pure fn",
+                "E0610",
+                "pub fn imp(x Int) Bool { discard print(x)\n x > 0 }\npub pure fn f(x Int) Int { match x { v if imp(v) => v\n _ => 0 } }\n",
+            ),
+            (
+                "await in match guard inside sync fn",
+                "E0601",
+                "pub async fn chk(x Int) Bool { x > 0 }\npub fn f(x Int) Int { match x { v if chk(v).await => v\n _ => 0 } }\n",
+            ),
+            (
+                "heap alloc in match guard inside @mem.no_heap",
+                "E0701",
+                "import std.mem\npub fn alloc_pred() Bool { true }\n@mem.no_heap\npub fn f(x Int) Int { match x { v if alloc_pred() => v\n _ => 0 } }\n",
+            ),
+            (
+                "unauthorized io[Env] in match guard inside io[Fs]",
+                "E0860",
+                "pub fn f(x Int) Int / io[Fs] { match x { v if len(sys_env(\"HOME\")) > 0 => v\n _ => 0 } }\n",
+            ),
+            (
+                "await in match guard inside phase(st)",
+                "E0861",
+                "pub record St { items List[Int] }\npub async fn chk(x Int) Bool { x > 0 }\npub async fn f(x Int) Int { let st = St { items = [1] }\n phase(st) { let _r = match x { v if chk(v).await => v\n _ => 0 } }\n 0 }\n",
+            ),
+            (
+                "impure call in assign index target inside pure fn",
+                "E0610",
+                "pub fn imp_idx() Int { discard print(0)\n 0 }\npub pure fn f() Int { var xs = [1, 2]\n xs[imp_idx()] = 9\n xs[0] }\n",
+            ),
+            (
+                "await in assign index target inside sync fn",
+                "E0601",
+                "pub async fn a_idx() Int { 0 }\npub fn f() Int { var xs = [1, 2]\n xs[a_idx().await] = 9\n xs[0] }\n",
+            ),
+            (
+                "heap alloc in assign index target inside @mem.no_heap",
+                "E0701",
+                "import std.mem\npub fn non_nh() Int { 0 }\n@mem.no_heap\npub fn f(inout arr [Int; 4]) { arr[non_nh()] = 1 }\n",
+            ),
+            (
+                "unauthorized io[Env] in assign index target inside io[Fs]",
+                "E0860",
+                "pub fn f() Int / io[Fs] { var xs = [1, 2]\n xs[if len(sys_env(\"HOME\")) > 0 { 0 } else { 1 }] = 9\n xs[0] }\n",
+            ),
+            (
+                "impure base in RecordUpdate inside pure fn",
+                "E0610",
+                "pub record Pt { x Int, y Int }\npub fn imp_pt() Pt { discard print(1)\n Pt { x = 1, y = 2 } }\npub pure fn f() Pt { Pt { ..imp_pt(), x = 9 } }\n",
+            ),
+            (
+                "impure field in RecordUpdate inside pure fn",
+                "E0610",
+                "pub record Pt { x Int, y Int }\npub fn imp_v() Int { discard print(1)\n 9 }\npub pure fn f(p Pt) Pt { Pt { ..p, x = imp_v() } }\n",
+            ),
+            (
+                "await in RecordUpdate base inside sync fn",
+                "E0601",
+                "pub record Pt { x Int, y Int }\npub async fn a_pt() Pt { Pt { x = 1, y = 2 } }\npub fn f() Pt { Pt { ..a_pt().await, x = 9 } }\n",
+            ),
+            (
+                "RecordUpdate heap allocation inside @mem.no_heap",
+                "E0701",
+                "import std.mem\npub record Pt { x Int, y Int }\n@mem.no_heap\npub fn f(p Pt) Pt { Pt { ..p, x = 9 } }\n",
+            ),
+            (
+                "impure call in MatchPred scrutinee inside pure fn",
+                "E0610",
+                "pub fn imp_n() Int { discard print(1)\n 1 }\npub pure fn f() Bool { imp_n().match(1 | 2) }\n",
+            ),
+            (
+                "impure generic call inside pure fn",
+                "E0610",
+                "pub fn imp_id[T](v T) T { discard print(1)\n v }\npub pure fn f() Int { imp_id[Int](42) }\n",
+            ),
+            (
+                "impure receiver in method call inside pure fn",
+                "E0610",
+                "pub record BoxV { v Int }\nimpl BoxV { pub pure fn get(self) Int { self.v } }\npub fn imp_b() BoxV { discard print(1)\n BoxV { v = 7 } }\npub pure fn f() Int { imp_b().get() }\n",
+            ),
+            (
+                "impure step in for loop inside pure fn",
+                "E0610",
+                "pub fn imp_step() Int { discard print(1)\n 1 }\npub pure fn f() Int { var s = 0\n for i in 0..4 step imp_step() { s = s + i }\n s }\n",
+            ),
+        ];
+
+        for (label, expected_code, src) in cases {
+            let prog = parse(src).unwrap_or_else(|e| panic!("parse failed for `{label}`: {e}"));
+            let rep = check_program(&prog);
+            assert!(
+                !rep.ok && rep.diagnostics.iter().any(|d| d.code == *expected_code),
+                "DEF-200 case `{label}` MUST fail with {expected_code}, got ok={} diags={:?}",
+                rep.ok,
+                rep.diagnostics
+            );
+        }
+
+        // Stale note fix: direct async call from sync fn must suggest postfix `f(...).await`.
+        let rep_note = check_program(
+            &parse("pub async fn fetch_num() Int { 1 }\npub fn sync_caller() Int { fetch_num() }\n")
+                .expect("parse sync_async_call"),
+        );
+        let e601 = rep_note
+            .diagnostics
+            .iter()
+            .find(|d| d.code == "E0601")
+            .expect("expected E0601 on direct async call from sync fn");
+        assert!(
+            e601.notes.iter().any(|n| n.contains("fetch_num(...).await"))
+                && !e601.notes.iter().any(|n| n.contains("await fetch_num(")),
+            "DEF-200: stale prefix `await` note must be updated to postfix `.await`, got: {:?}",
+            e601.notes
+        );
+
+        // Suppressions preserved: ghost block, `assert P by { ... }`, and `comptime if` in `@mem.no_heap`.
+        let ok_src = r#"
+import std.mem
+pub pure fn ghost_and_proof_ok(x Int) Int requires x >= 0 {
+    ghost { let _tmp = [1, 2, 3] }
+    assert x >= 0 by { let _proof_str = "erased" }
+    x
+}
+@mem.no_heap
+pub fn no_heap_comptime_if[T](x Int) Int {
+    comptime if T.type.name == "Int" { x + 1 } else { x }
+}
+"#;
+        let rep_ok = check_program(&parse(ok_src).expect("parse ok_suppressions"));
+        assert!(
+            rep_ok.ok,
+            "DEF-200: ghost/assert-proof/comptime-if suppressions must stay intact, got: {:?}",
+            rep_ok.diagnostics
+        );
+    }
+
 

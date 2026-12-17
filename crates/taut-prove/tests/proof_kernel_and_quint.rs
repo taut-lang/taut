@@ -2,7 +2,8 @@ use std::fs;
 use taut_prove::{
     FarkasLinearLe, KERNEL_PROOF_FORMAT, KernelBvOp, KernelCmp, KernelProofBundle, KernelProofCert,
     KernelRule, ModelCheckVerdict, check_program_protocols, export_kernel_proof_bundle,
-    export_program_quint_specs, export_quint_specs, run_mir_hybrid_pass, verify_kernel_cert,
+    export_program_quint_specs, export_program_tla_specs, export_quint_specs, export_tla_specs,
+    render_program_quint_specs, render_program_tla_specs, run_mir_hybrid_pass, verify_kernel_cert,
     verify_kernel_rule, verify_proof_certificates_dir,
 };
 use taut_syntax::parse;
@@ -183,11 +184,11 @@ fn minimal_proof_kernel_verifies_valid_rules_and_rejects_tampered_or_unsound_fai
 }
 
 #[test]
-fn quint_protocol_backend_exports_builtin_and_user_state_machines_with_scope_hashes() {
+fn quint_and_tla_builtin_exports_work_while_user_state_machines_fail_closed() {
     let dir = std::env::temp_dir().join(format!("taut_quint_export_{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
 
-    // 1. Built-in distributed protocols -> .qnt + .scope.json
+    // 1. Built-in hand-authored distributed protocols -> .qnt + .scope.json and .tla + .cfg
     let builtin_files = export_quint_specs(&dir).expect("export builtin quint specs");
     assert_eq!(builtin_files.len(), 6, "expected 3 .qnt + 3 .scope.json files");
     let fenced_qnt = fs::read_to_string(dir.join("FencedExecution.qnt")).unwrap();
@@ -201,7 +202,29 @@ fn quint_protocol_backend_exports_builtin_and_user_state_machines_with_scope_has
     assert_eq!(fenced_scope["backend"], "quint");
     assert_eq!(fenced_scope["qnt_sha256"].as_str().unwrap().len(), 64);
 
-    // 2. User `impl StateMachine` -> .qnt + .scope.json
+    let builtin_tla = export_tla_specs(&dir).expect("export builtin tla specs");
+    assert_eq!(builtin_tla.len(), 2, "expected FencedExecution.tla + .cfg");
+    assert!(dir.join("FencedExecution.tla").is_file());
+
+    // 2. Empty / non-StateMachine program -> Ok(vec![]) and writes zero files
+    let empty_prog = parse("pub pure fn inc(x Int) Int { x + 1 }\n").expect("parse non-sm");
+    assert_eq!(render_program_quint_specs(&empty_prog).unwrap(), vec![]);
+    assert_eq!(render_program_tla_specs(&empty_prog).unwrap(), vec![]);
+    let non_sm_dir = dir.join("non_sm_out");
+    assert_eq!(
+        export_program_quint_specs(&empty_prog, &non_sm_dir).expect("non-sm quint export"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        export_program_tla_specs(&empty_prog, &non_sm_dir).expect("non-sm tla export"),
+        Vec::<String>::new()
+    );
+    assert!(
+        !non_sm_dir.exists(),
+        "empty/non-StateMachine export must not create vacuous output files"
+    );
+
+    // 3. DEF-198 fail-closed negative control: user `impl StateMachine` MUST error and write ZERO files
     let user_src = r#"
 pub record CounterProto {
     count Int
@@ -218,14 +241,40 @@ impl StateMachine for CounterProto {
 }
 "#;
     let prog = parse(user_src).expect("parse user state machine");
-    let user_files = export_program_quint_specs(&prog, &dir).expect("export user quint specs");
-    assert_eq!(user_files.len(), 2);
-    let user_qnt = fs::read_to_string(dir.join("CounterProto.qnt")).unwrap();
-    assert!(user_qnt.contains("module CounterProto {"));
-    assert!(user_qnt.contains("var count: int"));
-    assert!(user_qnt.contains("var active: bool"));
-    assert!(user_qnt.contains("action act_step_inc ="));
-    assert!(user_qnt.contains("action step = any {"));
+
+    let qnt_render_err = render_program_quint_specs(&prog)
+        .expect_err("user impl StateMachine Quint render MUST fail closed");
+    assert!(
+        qnt_render_err.contains("CounterProto") && qnt_render_err.contains("DEF-198"),
+        "expected target name & DEF-198 in Quint error, got: {}",
+        qnt_render_err
+    );
+    let tla_render_err = render_program_tla_specs(&prog)
+        .expect_err("user impl StateMachine TLA+ render MUST fail closed");
+    assert!(
+        tla_render_err.contains("CounterProto") && tla_render_err.contains("DEF-198"),
+        "expected target name & DEF-198 in TLA+ error, got: {}",
+        tla_render_err
+    );
+
+    let user_qnt_dir = dir.join("user_qnt_must_not_exist");
+    let qnt_err = export_program_quint_specs(&prog, &user_qnt_dir)
+        .expect_err("user impl StateMachine Quint export MUST fail closed");
+    assert_eq!(qnt_err.kind(), std::io::ErrorKind::Unsupported);
+    assert!(
+        !user_qnt_dir.exists(),
+        "fail-closed Quint export must create ZERO files or directories"
+    );
+
+    let user_tla_dir = dir.join("user_tla_must_not_exist");
+    let tla_err = export_program_tla_specs(&prog, &user_tla_dir)
+        .expect_err("user impl StateMachine TLA+ export MUST fail closed");
+    assert_eq!(tla_err.kind(), std::io::ErrorKind::Unsupported);
+    assert!(
+        !user_tla_dir.exists(),
+        "fail-closed TLA+ export must create ZERO files or directories"
+    );
+
     let _ = fs::remove_dir_all(&dir);
 }
 
