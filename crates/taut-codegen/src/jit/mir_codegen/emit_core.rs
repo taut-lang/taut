@@ -2,50 +2,15 @@
 //! terminator lowering for Single-Source `taut-mir` -> Cranelift JIT Codegen.
 
 use super::super::*;
-use super::rc::{ConsumeSite, DropLocalAction, MirRcPlan, SlotOwnership, ValOwnership};
+use super::rc::{
+    ConsumeSite, DropLocalAction, SlotOwnership, ValOwnership, analyze_jit_rc_plan,
+};
 use super::types::{MirFnTypeTable, MirValKind, stack_array_layout};
 use super::{MirJitEmitter, MirJitEnv};
 use cranelift_codegen::ir::BlockArg;
 use std::collections::{BTreeMap, BTreeSet};
+use taut_mir::rc_analysis::compute_reachable_rpo;
 use taut_mir::{MirFunction, MirInst, MirStackArrayMeta, MirTerminator, MirType, MirVal};
-
-/// Computes reachable block indices in Reverse Postorder (RPO) so every dominator
-/// block is emitted before all blocks it dominates.
-fn compute_reachable_rpo(mfn: &MirFunction) -> Vec<usize> {
-    if mfn.blocks.is_empty() {
-        return Vec::new();
-    }
-    let id_to_idx: BTreeMap<u32, usize> = mfn
-        .blocks
-        .iter()
-        .enumerate()
-        .map(|(i, b)| (b.id.0, i))
-        .collect();
-    let mut visited = vec![false; mfn.blocks.len()];
-    let mut postorder = Vec::with_capacity(mfn.blocks.len());
-    let mut stack: Vec<(usize, bool)> = vec![(0, false)];
-    while let Some((bi, done)) = stack.pop() {
-        if done {
-            postorder.push(bi);
-            continue;
-        }
-        if visited[bi] {
-            continue;
-        }
-        visited[bi] = true;
-        stack.push((bi, true));
-        let edges = taut_mir::verify::terminator_edges(&mfn.blocks[bi].term);
-        for (tgt, _) in edges.into_iter().rev() {
-            if let Some(&ni) = id_to_idx.get(&tgt.0)
-                && !visited[ni]
-            {
-                stack.push((ni, false));
-            }
-        }
-    }
-    postorder.reverse();
-    postorder
-}
 
 pub(super) fn compile_fn_impl(
     f: &FnDecl,
@@ -81,7 +46,7 @@ pub(super) fn compile_fn_impl(
         env.dyn_interfaces,
         env.vtable_ifaces,
     );
-    let rc_plan = MirRcPlan::analyze(
+    let rc_plan = analyze_jit_rc_plan(
         f,
         mfn,
         &reachable,

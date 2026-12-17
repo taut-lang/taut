@@ -5,7 +5,7 @@
 //! (`emit-mir --in <mir.json> --out <out.wasm>`).
 
 use crate::{BasicBlock, MirFunction, MirInst, MirProgram, MirTerminator, MirType, MirVal};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use taut_syntax::*;
 
@@ -123,37 +123,6 @@ struct ModuleMeta {
     sigs: BTreeMap<String, FnSigMeta>,
 }
 
-fn compute_reachable_blocks(mfn: &MirFunction) -> Vec<usize> {
-    let mut id_to_idx: BTreeMap<u32, usize> = BTreeMap::new();
-    for (i, bb) in mfn.blocks.iter().enumerate() {
-        id_to_idx.insert(bb.id.0, i);
-    }
-    let mut visited: BTreeSet<u32> = BTreeSet::new();
-    let mut order: Vec<usize> = Vec::new();
-    let mut q: VecDeque<u32> = VecDeque::new();
-    if let Some(first) = mfn.blocks.first() {
-        visited.insert(first.id.0);
-        q.push_back(first.id.0);
-    }
-    while let Some(bid) = q.pop_front() {
-        if let Some(&idx) = id_to_idx.get(&bid) {
-            order.push(idx);
-            let bb = &mfn.blocks[idx];
-            let succs: Vec<u32> = match &bb.term {
-                MirTerminator::Jump { target, .. } => vec![target.0],
-                MirTerminator::Branch { then_bb, else_bb, .. } => vec![then_bb.0, else_bb.0],
-                MirTerminator::Return(_) | MirTerminator::Unreachable => Vec::new(),
-            };
-            for s in succs {
-                if visited.insert(s) {
-                    q.push_back(s);
-                }
-            }
-        }
-    }
-    order
-}
-
 fn resolve_enum_tag(meta: &ModuleMeta, enum_name: &str, variant: &str) -> Result<i64, String> {
     let qk = format!("{}.{}", enum_name, variant);
     if let Some(&t) = meta.enum_tags.get(&qk) {
@@ -182,7 +151,7 @@ fn emit_fn_json(
         .sigs
         .get(&f.name)
         .ok_or_else(|| format!("missing signature for `{}`", f.name))?;
-    let reachable = compute_reachable_blocks(mfn);
+    let (reachable, _) = crate::rc_analysis::cfg::compute_reachable_bfs_and_preds(mfn);
     if reachable.is_empty() {
         return Err(format!("function `{}` has no reachable MIR blocks", f.name));
     }

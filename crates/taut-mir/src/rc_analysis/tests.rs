@@ -1,0 +1,359 @@
+//! Unit & fault-injection tests for `taut-mir::rc_analysis` & `verify_mir_rc_plan`.
+
+use super::*;
+use crate::{BasicBlock, BlockId, MirFunction, MirInst, MirTerminator, MirType, MirVal, lower_program_to_mir};
+use std::collections::{BTreeMap, BTreeSet};
+
+struct SimpleTestHooks {
+    fn_ret_rc: bool,
+    rc_slots: BTreeSet<String>,
+    rc_vals: BTreeSet<MirVal>,
+    load_locals: BTreeMap<MirVal, String>,
+    rmw_loads: BTreeSet<MirVal>,
+}
+
+impl SimpleTestHooks {
+    fn from_mir(mfn: &MirFunction, reachable: &[usize], rc_slots: &[&str], fn_ret_rc: bool) -> Self {
+        let rc_slot_set: BTreeSet<String> = rc_slots.iter().map(|s| s.to_string()).collect();
+        let mut load_locals = BTreeMap::new();
+        let mut rc_vals = BTreeSet::new();
+        for &bi in reachable {
+            for bp in &mfn.blocks[bi].params {
+                if matches!(bp.ty, MirType::Any | MirType::Text) {
+                    rc_vals.insert(bp.val);
+                }
+            }
+            for inst in &mfn.blocks[bi].insts {
+                match inst {
+                    MirInst::LoadLocal { dst, name, .. } => {
+                        load_locals.insert(*dst, name.clone());
+                        if rc_slot_set.contains(name) {
+                            rc_vals.insert(*dst);
+                        }
+                    }
+                    MirInst::AllocList { dst, .. }
+                    | MirInst::AllocRecord { dst, .. }
+                    | MirInst::AllocTuple { dst, .. }
+                    | MirInst::AllocEnum { dst, .. }
+                    | MirInst::FieldStore { dst, .. }
+                    | MirInst::ConstText { dst, .. } => {
+                        rc_vals.insert(*dst);
+                    }
+                    MirInst::FieldLoad { dst, ty, .. }
+                    | MirInst::TupleLoad { dst, ty, .. }
+                    | MirInst::EnumFieldLoad { dst, ty, .. } => {
+                        if matches!(ty, MirType::Any | MirType::Text) {
+                            rc_vals.insert(*dst);
+                        }
+                    }
+                    MirInst::Call { dst, callee, .. } => {
+                        if matches!(callee.as_str(), "push" | "list_push" | "bytes_new" | "str_concat") {
+                            rc_vals.insert(*dst);
+                        }
+                    }
+                    MirInst::BinOp { dst, op, .. } if op == "Concat" => {
+                        rc_vals.insert(*dst);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Self {
+            fn_ret_rc,
+            rc_slots: rc_slot_set,
+            rc_vals,
+            load_locals,
+            rmw_loads: BTreeSet::new(),
+        }
+    }
+}
+
+impl MirRcHooks for SimpleTestHooks {
+    fn fn_returns_rc(&self) -> bool {
+        self.fn_ret_rc
+    }
+    fn is_slot_rc(&self, slot: &str) -> bool {
+        self.rc_slots.contains(slot)
+    }
+    fn is_slot_fixed_array(&self, _slot: &str) -> bool {
+        false
+    }
+    fn is_val_rc(&self, v: MirVal) -> bool {
+        self.rc_vals.contains(&v)
+    }
+    fn is_val_fixed_array(&self, _v: MirVal) -> bool {
+        false
+    }
+    fn is_mixed_discard_bp(&self, _v: MirVal) -> bool {
+        false
+    }
+    fn load_local_name(&self, v: MirVal) -> Option<&str> {
+        self.load_locals.get(&v).map(String::as_str)
+    }
+    fn load_local_names(&self) -> &BTreeMap<MirVal, String> {
+        &self.load_locals
+    }
+    fn const_int_val(&self, _v: MirVal) -> Option<i64> {
+        None
+    }
+    fn is_rmw_move_out_load(&self, dst: MirVal) -> bool {
+        self.rmw_loads.contains(&dst)
+    }
+    fn is_fresh_field_load(&self, _dst: MirVal, _target: MirVal) -> bool {
+        false
+    }
+    fn is_fresh_index_load(&self, _dst: MirVal, _target: MirVal, _index: MirVal) -> bool {
+        false
+    }
+    fn call_returns_fresh_rc(&self, callee: &str, _args_len: usize, dst: MirVal) -> bool {
+        matches!(callee, "push" | "list_push" | "bytes_new" | "str_concat")
+            || self.rc_vals.contains(&dst)
+    }
+    fn is_consuming_first_arg_call(&self, callee: &str) -> bool {
+        matches!(callee, "push" | "list_push" | "list_pop_shrink")
+    }
+    fn call_arg_is_slot_backed_inout(&self, _callee: &str, _arg_idx: usize) -> bool {
+        false
+    }
+    fn alloc_record_field_is_rc(&self, _record: &str, _field: &str) -> bool {
+        true
+    }
+    fn alloc_list_elem_is_rc(&self, _list_dst: MirVal, _elems: &[MirVal], elem_val: MirVal) -> bool {
+        self.rc_vals.contains(&elem_val)
+    }
+    fn field_store_val_is_rc(&self, _target: MirVal, _field: &str) -> bool {
+        true
+    }
+    fn store_index_takes_owned_elem(&self, _target_slot: &str, val: MirVal) -> bool {
+        self.rc_vals.contains(&val)
+    }
+    fn store_index_slot_allows_move_out(&self, _target_slot: &str) -> bool {
+        true
+    }
+    fn push_elem_is_rc(&self, _list_val: MirVal, elem_val: MirVal) -> bool {
+        self.rc_vals.contains(&elem_val)
+    }
+}
+
+#[test]
+fn rc_plan_and_verifier_accept_valid_and_reject_fault_injections() {
+    let src = r#"
+fn push_and_return(flag Bool) List[Int] {
+    var xs = [1, 2, 3]
+    if flag {
+        xs = push(xs, 4)
+    }
+    xs
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let mir = lower_program_to_mir(&prog);
+    let mfn = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "push_and_return")
+        .expect("push_and_return");
+    let reachable = compute_reachable_rpo(mfn);
+    let hooks = SimpleTestHooks::from_mir(mfn, &reachable, &["xs"], true);
+    let cfg = MirRcConfig {
+        params: vec![("flag".into(), false)],
+        ..MirRcConfig::default()
+    };
+    let plan = analyze_mir_rc_plan(mfn, &reachable, &hooks, cfg);
+    verify_mir_rc_plan(mfn, &reachable, &plan).expect("computed plan must satisfy all 7 RC invariants");
+    assert!(
+        !plan.slot_move_outs.is_empty() || !plan.move_sites.is_empty(),
+        "expected move-out or move site for zero-CoW push/return"
+    );
+
+    // Fault 1: Double-move of a FreshOwned SSA value.
+    let fresh_v = *plan
+        .val_ownership
+        .iter()
+        .find(|(_, o)| **o == ValOwnership::FreshOwned)
+        .expect("at least one FreshOwned value")
+        .0;
+    let mut bad1 = plan.clone();
+    bad1.move_sites.insert((ConsumeSite::Inst(99, 0, 0), fresh_v));
+    bad1.move_sites.insert((ConsumeSite::Inst(99, 1, 0), fresh_v));
+    assert!(
+        verify_mir_rc_plan(mfn, &reachable, &bad1).is_err(),
+        "double-move must be rejected fail-closed"
+    );
+
+    // Fault 2: Conflicting move + inline drop on the same FreshOwned value.
+    let mut bad2 = plan.clone();
+    bad2.move_sites.insert((ConsumeSite::Inst(0, 0, 0), fresh_v));
+    bad2.drops_after_inst.entry((0, 0)).or_default().push(fresh_v);
+    assert!(
+        verify_mir_rc_plan(mfn, &reachable, &bad2).is_err(),
+        "move + drop conflict must be rejected fail-closed"
+    );
+
+    // Fault 3: Unaccounted FreshOwned value (leak).
+    let mut bad3 = plan.clone();
+    bad3.move_sites.retain(|(_, v)| *v != fresh_v);
+    bad3.spilled_owned_slots.remove(&fresh_v);
+    for vs in bad3.drops_after_inst.values_mut() {
+        vs.retain(|v| *v != fresh_v);
+    }
+    for vs in bad3.drops_before_term.values_mut() {
+        vs.retain(|v| *v != fresh_v);
+    }
+    assert!(
+        verify_mir_rc_plan(mfn, &reachable, &bad3).is_err(),
+        "leaked FreshOwned value must be rejected fail-closed"
+    );
+
+    // Fault 4: Moving out of a non-owned BorrowedParamRc slot.
+    let mut bad4 = plan.clone();
+    bad4.slot_ownership
+        .insert("p_borrowed".into(), SlotOwnership::BorrowedParamRc);
+    bad4.slot_move_outs
+        .insert((ConsumeSite::Inst(0, 0, 0), fresh_v), "p_borrowed".into());
+    assert!(
+        verify_mir_rc_plan(mfn, &reachable, &bad4).is_err(),
+        "moving out of BorrowedParamRc must be rejected fail-closed"
+    );
+
+    // Fault 5: Duplicate slot in exit_drop_slots.
+    let mut bad5 = plan.clone();
+    bad5.exit_drop_slots.push("xs".into());
+    bad5.exit_drop_slots.push("xs".into());
+    assert!(
+        verify_mir_rc_plan(mfn, &reachable, &bad5).is_err(),
+        "duplicate exit_drop_slots entry must be rejected fail-closed"
+    );
+}
+
+#[test]
+fn rmw_move_out_pass_c_rejects_preexisting_alias_and_accepts_disjoint_update() {
+    // Clean `b.xs = push(b.xs, 7)` with zero alias observation -> Pass C accepts `FieldLoad(b, "xs")`.
+    let clean_src = r#"
+record BoxList {
+    xs List[Int]
+}
+fn append_clean(inout b BoxList) Int {
+    b.xs = push(b.xs, 7)
+    len(b.xs)
+}
+"#;
+    let prog = taut_syntax::parse(clean_src).expect("parse");
+    let mir = lower_program_to_mir(&prog);
+    let mfn = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "append_clean")
+        .expect("append_clean");
+    let reach = compute_reachable_rpo(mfn);
+    let policy = RmwMoveOutPolicy {
+        leaf_supported: &|inst, _| matches!(inst, MirInst::FieldLoad { .. }),
+        is_consuming_first_arg: &|c| matches!(c, "push" | "list_push"),
+        is_val_rc: &|_| true,
+        override_val_local_origin: None,
+        precomputed_use_counts: None,
+        dedup_pass_a_per_block: false,
+        enable_pass_c: true,
+        enable_single_trap_chains: true,
+    };
+    let clean_res = find_rmw_move_out_loads(mfn, &reach, &policy);
+    assert!(
+        !clean_res.is_empty(),
+        "clean `b.xs = push(b.xs, 7)` must qualify for zero-CoW RMW move-out"
+    );
+
+    // Pre-existing alias `let snap = b` passed into arg computation `push(b.xs, peek(snap))`
+    // MUST be rejected fail-closed by `compute_local_alias_vals`!
+    let aliased_src = r#"
+record BoxList {
+    xs List[Int]
+}
+fn peek(b BoxList) Int {
+    len(b.xs)
+}
+fn append_aliased(inout b BoxList) Int {
+    let snap = b
+    b.xs = push(b.xs, peek(snap))
+    len(b.xs)
+}
+"#;
+    let prog2 = taut_syntax::parse(aliased_src).expect("parse");
+    let mir2 = lower_program_to_mir(&prog2);
+    let mfn2 = mir2
+        .functions
+        .iter()
+        .find(|f| f.name == "append_aliased")
+        .expect("append_aliased");
+    let reach2 = compute_reachable_rpo(mfn2);
+    let aliased_res = find_rmw_move_out_loads(mfn2, &reach2, &policy);
+    assert!(
+        aliased_res.is_empty(),
+        "pre-existing alias observation during `b.xs = push(b.xs, peek(snap))` must reject RMW move-out, got {:?}",
+        aliased_res
+    );
+}
+
+#[test]
+fn chk_dominators_handle_irreducible_cfg_accurately() {
+    // Irreducible 2-entry loop: bb0 -> (bb1, bb2); bb1 <-> bb2; bb2 -> bb3 (return).
+    let prog = taut_syntax::parse("fn irr() Unit { () }").expect("parse");
+    let mut mir = lower_program_to_mir(&prog);
+    let mut f = mir.functions.remove(0);
+    f.blocks = vec![
+        BasicBlock {
+            id: BlockId(0),
+            label: "bb0".into(),
+            params: vec![],
+            insts: vec![MirInst::ConstBool {
+                dst: MirVal(1),
+                val: true,
+            }],
+            term: MirTerminator::Branch {
+                cond: MirVal(1),
+                then_bb: BlockId(1),
+                then_args: vec![],
+                else_bb: BlockId(2),
+                else_args: vec![],
+            },
+        },
+        BasicBlock {
+            id: BlockId(1),
+            label: "bb1".into(),
+            params: vec![],
+            insts: vec![],
+            term: MirTerminator::Jump {
+                target: BlockId(2),
+                args: vec![],
+            },
+        },
+        BasicBlock {
+            id: BlockId(2),
+            label: "bb2".into(),
+            params: vec![],
+            insts: vec![],
+            term: MirTerminator::Branch {
+                cond: MirVal(1),
+                then_bb: BlockId(1),
+                then_args: vec![],
+                else_bb: BlockId(3),
+                else_args: vec![],
+            },
+        },
+        BasicBlock {
+            id: BlockId(3),
+            label: "bb3".into(),
+            params: vec![],
+            insts: vec![],
+            term: MirTerminator::Return(None),
+        },
+    ];
+    let reach = compute_reachable_block_ids(&f);
+    let doms = compute_exact_dominators(&f, &reach);
+    assert_eq!(doms[&BlockId(0)], BTreeSet::from([BlockId(0)]));
+    assert_eq!(doms[&BlockId(1)], BTreeSet::from([BlockId(0), BlockId(1)]));
+    assert_eq!(doms[&BlockId(2)], BTreeSet::from([BlockId(0), BlockId(2)]));
+    assert_eq!(
+        doms[&BlockId(3)],
+        BTreeSet::from([BlockId(0), BlockId(2), BlockId(3)])
+    );
+}

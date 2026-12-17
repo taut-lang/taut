@@ -1256,38 +1256,7 @@ pub(crate) fn select_reachable_functions<'a>(
 
 pub(crate) use super::types_infer::infer_func_types;
 
-pub(crate) fn reachable_block_ids(f: &MirFunction) -> BTreeSet<BlockId> {
-    let mut visited = BTreeSet::new();
-    let Some(entry) = f.blocks.first() else {
-        return visited;
-    };
-    let mut queue = VecDeque::new();
-    visited.insert(entry.id);
-    queue.push_back(entry.id);
-    let blk_map: BTreeMap<BlockId, &BasicBlock> = f.blocks.iter().map(|b| (b.id, b)).collect();
-    while let Some(bid) = queue.pop_front() {
-        let Some(bb) = blk_map.get(&bid) else {
-            continue;
-        };
-        match &bb.term {
-            MirTerminator::Jump { target, .. } => {
-                if visited.insert(*target) {
-                    queue.push_back(*target);
-                }
-            }
-            MirTerminator::Branch { then_bb, else_bb, .. } => {
-                if visited.insert(*then_bb) {
-                    queue.push_back(*then_bb);
-                }
-                if visited.insert(*else_bb) {
-                    queue.push_back(*else_bb);
-                }
-            }
-            MirTerminator::Return(_) | MirTerminator::Unreachable => {}
-        }
-    }
-    visited
-}
+pub(crate) use taut_mir::rc_analysis::compute_reachable_block_ids as reachable_block_ids;
 
 pub(crate) fn is_kir_tailcall_chain(
     bb: &BasicBlock,

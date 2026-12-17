@@ -9,6 +9,7 @@
 //!    through a block parameter).
 //! 4. Every `Branch.cond` has type `Bool` (or `Any`), and reachable blocks end in a valid terminator.
 
+pub use crate::rc_analysis::plan_verify::verify_mir_rc_plan;
 use crate::{BasicBlock, BlockId, MirFunction, MirInst, MirProgram, MirTerminator, MirType, MirVal};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -68,9 +69,8 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
         });
     }
 
-    // 1. Discover reachable blocks & predecessor lists from bb0.
+    // 1. Discover reachable blocks from bb0 and validate terminator target ranges.
     let mut reachable = vec![false; n];
-    let mut preds: Vec<Vec<usize>> = vec![Vec::new(); n];
     let mut queue = VecDeque::new();
     reachable[0] = true;
     queue.push_back(0usize);
@@ -86,9 +86,6 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
                 });
                 continue;
             }
-            if !preds[ti].contains(&bi) {
-                preds[ti].push(bi);
-            }
             if !reachable[ti] {
                 reachable[ti] = true;
                 queue.push_back(ti);
@@ -96,35 +93,24 @@ pub fn verify_mir_fn(f: &MirFunction) -> Result<(), Vec<MirVerifyError>> {
         }
     }
 
-    // 2. Compute exact dominator sets over reachable blocks via iterative fixed point.
-    let all_reach: BTreeSet<usize> = (0..n).filter(|&i| reachable[i]).collect();
+    // 2. Compute exact dominator sets over reachable blocks via Cooper–Harvey–Kennedy O(N) RPO solver.
+    let reach_ids: BTreeSet<BlockId> = (0..n)
+        .filter(|&i| reachable[i])
+        .map(|i| f.blocks[i].id)
+        .collect();
+    let dom_by_id = crate::rc_analysis::cfg::compute_exact_dominators(f, &reach_ids);
     let mut dom: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
-    dom[0].insert(0);
-    for &i in &all_reach {
-        if i != 0 {
-            dom[i] = all_reach.clone();
-        }
-    }
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for &bi in &all_reach {
-            if bi == 0 {
-                continue;
-            }
-            let rpreds: Vec<usize> = preds[bi].iter().copied().filter(|&p| reachable[p]).collect();
-            if rpreds.is_empty() {
-                continue;
-            }
-            let mut new_dom = dom[rpreds[0]].clone();
-            for &p in &rpreds[1..] {
-                new_dom = new_dom.intersection(&dom[p]).copied().collect();
-            }
-            new_dom.insert(bi);
-            if new_dom != dom[bi] {
-                dom[bi] = new_dom;
-                changed = true;
-            }
+    for (bi, bb) in f.blocks.iter().enumerate() {
+        if reachable[bi]
+            && let Some(dset) = dom_by_id.get(&bb.id)
+        {
+            dom[bi] = dset
+                .iter()
+                .filter_map(|id| {
+                    let idx = id.0 as usize;
+                    (idx < n).then_some(idx)
+                })
+                .collect();
         }
     }
 

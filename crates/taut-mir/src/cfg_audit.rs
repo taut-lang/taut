@@ -61,6 +61,10 @@ pub struct CfgAuditSpec {
     pub consume_fns: BTreeSet<String>,
     /// Functions/methods whose return type directly or transitively carries a linear type.
     pub linear_ret_fns: BTreeSet<String>,
+    /// Instance `impl` methods (taking `self` as first param) whose return type carries a linear type.
+    /// Used for untyped `MethodCall` receiver fallback so static constructors like
+    /// `WritableCodeMem.alloc` never collide with unrelated instance methods like `arena.alloc`.
+    pub linear_ret_instance_methods: BTreeSet<String>,
     /// `(enum_name, variant_name)` pairs for linear enums whose variant payload does NOT
     /// contain any linear field (e.g. unit/empty variants like `TxWrap.Empty`, `Option.None`).
     pub non_linear_enum_variants: BTreeSet<(String, String)>,
@@ -291,6 +295,14 @@ impl CfgAuditSpec {
                                     .insert(format!("{}__{}", base_tname, m.name));
                                 spec.linear_ret_fns
                                     .insert(format!("{}::{}", base_tname, m.name));
+                                if m.params.first().is_some_and(|p| p.name == "self") {
+                                    spec.linear_ret_instance_methods
+                                        .insert(format!("{}.{}", tname, m.name));
+                                    spec.linear_ret_instance_methods
+                                        .insert(format!("{}__{}", base_tname, m.name));
+                                    spec.linear_ret_instance_methods
+                                        .insert(format!("{}::{}", base_tname, m.name));
+                                }
                             }
                         }
                     }
@@ -1060,35 +1072,32 @@ fn audit_linear_cfg(
             bb.insts.iter().any(|inst| match inst {
                 MirInst::AllocRecord { record, .. } => spec.linear_records.contains(record),
                 MirInst::AllocEnum { enum_name, .. } => spec.linear_enums.contains(enum_name),
-                MirInst::Call { dst, callee, .. } => {
-                    spec.linear_ret_fns.contains(callee)
-                        || mf
-                            .val_type_names
-                            .get(dst)
-                            .is_some_and(|t| spec.is_linear_type_str(t))
-                }
+                MirInst::Call { dst, callee, .. } => match mf.val_type_names.get(dst) {
+                    Some(t) if !t.contains("Any") => spec.is_linear_type_str(t),
+                    _ => spec.linear_ret_fns.contains(callee),
+                },
                 MirInst::MethodCall {
                     dst,
                     receiver,
                     method,
                     ..
-                } => {
-                    mf.val_type_names
-                        .get(dst)
-                        .is_some_and(|t| spec.is_linear_type_str(t))
-                        || mf.val_type_names.get(receiver).is_some_and(|rt| {
+                } => match mf.val_type_names.get(dst) {
+                    Some(t) if !t.contains("Any") => spec.is_linear_type_str(t),
+                    _ => match mf.val_type_names.get(receiver) {
+                        Some(rt) => {
                             let base = rt.split('[').next().unwrap_or(rt).trim();
                             spec.linear_ret_fns.contains(&format!("{}.{}", rt, method))
                                 || spec.linear_ret_fns.contains(&format!("{}.{}", base, method))
                                 || spec.linear_ret_fns.contains(&format!("{}__{}", base, method))
                                 || spec.linear_ret_fns.contains(&format!("{}::{}", base, method))
-                        })
-                        || spec.linear_ret_fns.iter().any(|k| {
+                        }
+                        None => spec.linear_ret_instance_methods.iter().any(|k| {
                             k.ends_with(&format!(".{}", method))
                                 || k.ends_with(&format!("__{}", method))
                                 || k.ends_with(&format!("::{}", method))
-                        })
-                }
+                        }),
+                    },
+                },
                 _ => false,
             })
         });
@@ -1498,11 +1507,10 @@ fn audit_linear_cfg(
                             slots.insert(src_slot, LinearSlotState::Consumed);
                         }
                     }
-                    let ret_is_lin = spec.linear_ret_fns.contains(callee)
-                        || mf
-                            .val_type_names
-                            .get(dst)
-                            .is_some_and(|t| spec.is_linear_type_str(t));
+                    let ret_is_lin = match mf.val_type_names.get(dst) {
+                        Some(t) if !t.contains("Any") => spec.is_linear_type_str(t),
+                        _ => spec.linear_ret_fns.contains(callee),
+                    };
                     if ret_is_lin {
                         val_linear_src.insert(*dst, None);
                         live_temps.insert(*dst, sp);
@@ -1548,11 +1556,9 @@ fn audit_linear_cfg(
                         .val_type_names
                         .get(receiver)
                         .map(|s| s.as_str());
-                    let ret_is_lin = mf
-                        .val_type_names
-                        .get(dst)
-                        .is_some_and(|t| spec.is_linear_type_str(t))
-                        || match recv_ty {
+                    let ret_is_lin = match mf.val_type_names.get(dst) {
+                        Some(t) if !t.contains("Any") => spec.is_linear_type_str(t),
+                        _ => match recv_ty {
                             Some(rt) => {
                                 let base = rt.split('[').next().unwrap_or(rt).trim();
                                 spec.linear_ret_fns.contains(&format!("{}.{}", rt, method))
@@ -1560,12 +1566,13 @@ fn audit_linear_cfg(
                                     || spec.linear_ret_fns.contains(&format!("{}__{}", base, method))
                                     || spec.linear_ret_fns.contains(&format!("{}::{}", base, method))
                             }
-                            None => spec.linear_ret_fns.iter().any(|k| {
+                            None => spec.linear_ret_instance_methods.iter().any(|k| {
                                 k.ends_with(&format!(".{}", method))
                                     || k.ends_with(&format!("__{}", method))
                                     || k.ends_with(&format!("::{}", method))
                             }),
-                        };
+                        },
+                    };
                     if ret_is_lin {
                         val_linear_src.insert(*dst, None);
                         live_temps.insert(*dst, sp);

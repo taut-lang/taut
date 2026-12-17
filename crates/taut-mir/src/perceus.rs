@@ -108,75 +108,7 @@ impl MirPerceusPlan {
     }
 }
 
-fn visit_inst_uses_perceus(inst: &MirInst, mut f: impl FnMut(MirVal)) {
-    match inst {
-        MirInst::StoreLocal { val, .. } => f(*val),
-        MirInst::UnaryOp { operand, .. } | MirInst::CastInt { operand, .. } => f(*operand),
-        MirInst::BinOp { lhs, rhs, .. } => {
-            f(*lhs);
-            f(*rhs);
-        }
-        MirInst::LoadIndex { target, index, .. } => {
-            f(*target);
-            f(*index);
-        }
-        MirInst::StoreIndex { index, val, .. } => {
-            f(*index);
-            f(*val);
-        }
-        MirInst::AllocRecord { fields, .. } => {
-            for (_, v) in fields {
-                f(*v);
-            }
-        }
-        MirInst::AllocEnum { fields, .. } => {
-            for v in fields {
-                f(*v);
-            }
-        }
-        MirInst::EnumTagEq { target, .. }
-        | MirInst::EnumFieldLoad { target, .. }
-        | MirInst::TupleLoad { target, .. }
-        | MirInst::FieldLoad { target, .. } => f(*target),
-        MirInst::FieldStore { target, val, .. } => {
-            f(*target);
-            f(*val);
-        }
-        MirInst::AllocTuple { elems, .. } | MirInst::AllocList { elems, .. } => {
-            for v in elems {
-                f(*v);
-            }
-        }
-        MirInst::Call { args, .. } => {
-            for a in args {
-                f(*a);
-            }
-        }
-        MirInst::MethodCall { receiver, args, .. } => {
-            f(*receiver);
-            for a in args {
-                f(*a);
-            }
-        }
-        MirInst::MemLoad { ptr, .. } => f(*ptr),
-        MirInst::MemStore { ptr, val, .. } => {
-            f(*ptr);
-            f(*val);
-        }
-        MirInst::ConstInt { .. }
-        | MirInst::ConstFloat { .. }
-        | MirInst::ConstBool { .. }
-        | MirInst::ConstText { .. }
-        | MirInst::ConstCStr { .. }
-        | MirInst::ConstUnit { .. }
-        | MirInst::LoadLocal { .. }
-        | MirInst::AddrOfLocal { .. }
-        | MirInst::RcMove { .. }
-        | MirInst::DropLocal { .. }
-        | MirInst::Trap { .. }
-        | MirInst::Unsupported { .. } => {}
-    }
-}
+use crate::rc_analysis::cfg::visit_inst_uses;
 
 /// Computes the set of `MirBlockParam` SSA values in `f` that are transitively dead (never used
 /// by any instruction, `Return`, or `Branch` condition, and never flowing along `Jump`/`Branch`
@@ -199,7 +131,7 @@ pub fn compute_dead_block_params(f: &MirFunction) -> BTreeSet<MirVal> {
     let mut live: BTreeSet<MirVal> = BTreeSet::new();
     for bb in &f.blocks {
         for inst in &bb.insts {
-            visit_inst_uses_perceus(inst, |v| {
+            visit_inst_uses(inst, |v| {
                 if all_bparams.contains(&v) {
                     live.insert(v);
                 }
@@ -828,7 +760,7 @@ pub fn compute_mir_perceus_plan(f: &MirFunction, env: &MirPerceusEnv) -> MirPerc
                     }
                 }
                 _ => {
-                    visit_inst_uses_perceus(inst, |v| note(v, false));
+                    visit_inst_uses(inst, |v| note(v, false));
                 }
             }
         }
