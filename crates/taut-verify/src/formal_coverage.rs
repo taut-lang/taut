@@ -210,7 +210,7 @@ fn module_name_for_path(path: &str) -> String {
 }
 
 fn is_unknown_diag(d: &Diagnostic) -> bool {
-    matches!(d.code.as_str(), "V1005" | "E0411" | "E0441" | "E0443")
+    matches!(d.code.as_str(), "V1005" | "E0411" | "E0441" | "E0443" | "E0462")
         || d.notes.iter().any(|n| n.contains("verdict: undetermined"))
 }
 
@@ -233,13 +233,19 @@ fn is_refuted_diag(d: &Diagnostic) -> bool {
                     | "E0440"
                     | "E0442"
                     | "E0444"
+                    | "E0460"
+                    | "E0461"
             ))
 }
 
 /// Maps a `ProofRecord` description to one of the 9 canonical safety categories.
 pub fn classify_proof_category(obligation: &str) -> &'static str {
     let lower = obligation.to_ascii_lowercase();
-    if lower.contains("lean4 certified") || lower.contains("ensures") || lower.contains("induction") {
+    if lower.contains("lean4 certified")
+        || lower.contains("ensures")
+        || lower.contains("induction")
+        || lower.contains("unique_result")
+    {
         "postcondition"
     } else if lower.contains("in bounds") || lower.contains("array index") || lower.contains("slice") {
         "bounds"

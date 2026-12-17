@@ -24,7 +24,7 @@ pub(super) fn is_lock_release_expr(expr: &Expr) -> bool {
     }
 }
 
-pub(super) fn type_head_name(ty: &TypeExpr) -> String {
+pub(crate) fn type_head_name(ty: &TypeExpr) -> String {
     match ty {
         TypeExpr::Named { name, .. } => name.clone(),
         TypeExpr::Dyn { interface, .. } => format!("dyn {}", interface),
@@ -34,7 +34,7 @@ pub(super) fn type_head_name(ty: &TypeExpr) -> String {
     }
 }
 
-pub(super) fn subst_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
+pub(crate) fn subst_type_expr(ty: &TypeExpr, subst: &BTreeMap<String, TypeExpr>) -> TypeExpr {
     match ty {
         TypeExpr::Named {
             name,
@@ -362,7 +362,7 @@ pub(super) fn subst_fn_with_assoc(
     out
 }
 
-pub(super) fn subst_fn_self(f: &FnDecl, self_ty: &TypeExpr) -> FnDecl {
+pub(crate) fn subst_fn_self(f: &FnDecl, self_ty: &TypeExpr) -> FnDecl {
     subst_fn_with_assoc(f, self_ty, &[])
 }
 

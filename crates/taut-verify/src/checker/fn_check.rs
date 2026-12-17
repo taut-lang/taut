@@ -965,6 +965,17 @@ impl CheckerCtx {
         let pre_body_var_types = var_types.clone();
         let pre_body_mut_vars = mutable_vars.clone();
         let pre_body_adt_vars = self.fn_state.cur_adt_vars.clone();
+        if !vacuous_preconditions && crate::spec_audit::has_unique_result_attr(&f.attrs) {
+            crate::spec_audit::enforce_unique_result_in_check_fn(
+                self,
+                f,
+                &f_canon,
+                &canon_map,
+                &pre_body_smt_vars,
+                &pre_body_premises,
+                &pre_body_var_types,
+            );
+        }
         let lean_action = self.try_verify_fn_via_lean4(f);
         let handled_by_lean = matches!(lean_action, lean_bridge::LeanVerifyAction::Handled);
         let prev_handled_by_lean = self.fn_state.cur_fn_handled_by_lean;

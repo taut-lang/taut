@@ -702,7 +702,7 @@ impl CheckerCtx {
         }
     }
 
-    pub(super) fn collect_mutated_targets_in_block(
+    pub(crate) fn collect_mutated_targets_in_block(
         &self,
         blk: &Block,
         var_types: &BTreeMap<String, TypeExpr>,
@@ -711,7 +711,7 @@ impl CheckerCtx {
         self.collect_mutated_targets_in_block_opt(blk, Some(var_types), out);
     }
 
-    pub(super) fn collect_mutated_targets_in_expr(
+    pub(crate) fn collect_mutated_targets_in_expr(
         &self,
         expr: &Expr,
         var_types: &BTreeMap<String, TypeExpr>,

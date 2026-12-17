@@ -41,6 +41,8 @@ fn cmd_check_with_artifact_tracker(
     let mut spec_mutate = false;
     let mut spec_mutate_min_score: Option<usize> = None;
     let mut autoharness = false;
+    let mut audit_specs = false;
+    let mut strict_audit_specs = false;
     let mut format = "text".to_string();
     let as_json = args.iter().any(|a| a == "--json");
     let profile_proofs = args.iter().any(|a| a == "--profile-proofs");
@@ -167,6 +169,14 @@ fn cmd_check_with_artifact_tracker(
                 autoharness = true;
                 i += 1;
             }
+            "--audit-specs" => {
+                audit_specs = true;
+                i += 1;
+            }
+            "--strict" => {
+                strict_audit_specs = true;
+                i += 1;
+            }
             "--json" | "--profile-proofs" | "--profile-compile" | "--report-traps" | "--verbose-std" | "--print-dep-graph" | "--workspace" | "--tests" | "--mir-verify" | "--strict-wired" | "--no-meta-cache" | "--warn-redundant-checks" | "--paranoid" => i += 1,
             s if !s.starts_with('-') => {
                 files.push(s);
@@ -251,7 +261,7 @@ fn cmd_check_with_artifact_tracker(
             cur_args.extend(args.iter().cloned());
             return cmd_check_with_artifact_tracker(&cur_args, seen_artifacts);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--trust-report] [--trust-report-json <out.json>] [--spec-mutate] [--autoharness] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--prewarm-std-cache <out_dir>] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--trust-report] [--trust-report-json <out.json>] [--spec-mutate] [--audit-specs [--strict]] [--autoharness] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--prewarm-std-cache <out_dir>] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
 
@@ -326,6 +336,7 @@ fn cmd_check_with_artifact_tracker(
         && !trust_report
         && !spec_mutate
         && !autoharness
+        && !audit_specs
         && !paranoid_mode;
     if emit_proofs.is_some() || paranoid_mode {
         taut_verify::begin_proof_recording();
@@ -684,12 +695,40 @@ fn cmd_check_with_artifact_tracker(
     } else {
         None
     };
+    let spec_audit_opt = if audit_specs {
+        let sa = taut_verify::run_spec_audit(
+            &prog,
+            Some(&report),
+            &taut_verify::SpecAuditOptions {
+                target: file.to_string(),
+                include_std: show_std_proofs,
+                include_tests,
+            },
+        );
+        if strict_audit_specs && sa.total_issues() > 0 {
+            eprintln!(
+                "error: `--audit-specs --strict` found {} spec-sufficiency issue(s) (unsat_preconditions={}, unrealizable_postconditions={}, non_unique_results={}, redundant_clauses={}, unreachable_branches={}, unknown={})",
+                sa.total_issues(),
+                sa.summary.unsat_preconditions,
+                sa.summary.unrealizable_postconditions,
+                sa.summary.non_unique_results,
+                sa.summary.redundant_clauses,
+                sa.summary.unreachable_branches,
+                sa.summary.unknown
+            );
+            formal_tool_gate_failed = true;
+        }
+        Some(sa)
+    } else {
+        None
+    };
     if as_json || format == "json" {
         if dep_graph_opt.is_some()
             || trap_report_opt.is_some()
             || trust_report_opt.is_some()
             || spec_mutate_opt.is_some()
             || autoharness_opt.is_some()
+            || spec_audit_opt.is_some()
             || paranoid_audit_opt.is_some()
         {
             let mut obj = serde_json::Map::new();
@@ -711,6 +750,9 @@ fn cmd_check_with_artifact_tracker(
             }
             if let Some(ref ah) = autoharness_opt {
                 obj.insert("autoharness".into(), serde_json::to_value(ah).unwrap());
+            }
+            if let Some(ref sa) = spec_audit_opt {
+                obj.insert("spec_audit".into(), serde_json::to_value(sa).unwrap());
             }
             if let Some(ref pa) = paranoid_audit_opt {
                 obj.insert("paranoid_audit".into(), pa.to_json_value());
@@ -915,6 +957,9 @@ fn cmd_check_with_artifact_tracker(
     }
     if let Some(ref ah) = autoharness_opt {
         print!("{}", ah.render_table());
+    }
+    if let Some(ref sa) = spec_audit_opt {
+        print!("{}", sa.render_table());
     }
     if let Some(ref pa) = paranoid_audit_opt {
         println!("{}", pa.render_line());

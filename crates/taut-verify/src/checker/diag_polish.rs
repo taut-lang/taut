@@ -140,12 +140,24 @@ fn is_verification_diag_code(code: &str) -> bool {
     code.starts_with("V10")
         || matches!(
             code,
-            "E0410" | "E0411" | "E0412" | "E0413" | "E0420" | "E0421" | "E0430" | "E0440" | "E0441" | "E0442" | "E0443"
+            "E0410"
+                | "E0411"
+                | "E0412"
+                | "E0413"
+                | "E0420"
+                | "E0421"
+                | "E0430"
+                | "E0440"
+                | "E0441"
+                | "E0442"
+                | "E0443"
+                | "E0461"
+                | "E0462"
         )
 }
 
 fn is_undetermined_diag(d: &Diagnostic) -> bool {
-    matches!(d.code.as_str(), "V1005" | "E0411" | "E0441" | "E0443")
+    matches!(d.code.as_str(), "V1005" | "E0411" | "E0441" | "E0443" | "E0462")
         || d.message.contains("unproved ")
         || d.message.contains("not proved ")
         || d.message.contains("(Fail-Closed)")
@@ -383,6 +395,22 @@ fn clean_counterexample_key(
         }
         return None;
     }
+    if let Some(rest) = raw.strip_prefix("__uniq_res_a") {
+        if rest.is_empty() {
+            return Some("result_a".to_string());
+        }
+        if let Some(field_part) = rest.strip_prefix("__").or_else(|| rest.strip_prefix('.')) {
+            return Some(format!("result_a.{}", field_part.replace("__", ".")));
+        }
+    }
+    if let Some(rest) = raw.strip_prefix("__uniq_res_b") {
+        if rest.is_empty() {
+            return Some("result_b".to_string());
+        }
+        if let Some(field_part) = rest.strip_prefix("__").or_else(|| rest.strip_prefix('.')) {
+            return Some(format!("result_b.{}", field_part.replace("__", ".")));
+        }
+    }
     // Strip all other internal verifier symbols (`__ssa_*`, `__dec_entry_*`, `__call_ret_*`,
     // `__sh_*`, `__phi_*`, `__val`, `__val_*`, `__discard_*`, `__for_*`, `__tmp_*`, etc.)
     if raw.starts_with("__") {
@@ -401,7 +429,13 @@ fn clean_counterexample_key(
     }
     if strict_scope {
         if let Some(uv) = user_vars {
-            if !uv.is_empty() && !uv.contains(root) && root != "result" && root != "self" {
+            if !uv.is_empty()
+                && !uv.contains(root)
+                && root != "result"
+                && root != "result_a"
+                && root != "result_b"
+                && root != "self"
+            {
                 return None;
             }
         }

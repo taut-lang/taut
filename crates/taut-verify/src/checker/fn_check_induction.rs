@@ -98,7 +98,7 @@ impl CheckerCtx {
         smt_premises.push((q, BTreeMap::new()));
     }
 
-    pub(super) fn new_smt_query(&self) -> SmtQuery {
+    pub(crate) fn new_smt_query(&self) -> SmtQuery {
         let mut no_auto = BTreeSet::new();
         if let Some(cur) = &self.fn_state.cur_fn_name {
             no_auto.insert(cur.clone());
@@ -1122,7 +1122,7 @@ impl CheckerCtx {
         None
     }
 
-    pub(super) fn assume_type_facts(
+    pub(crate) fn assume_type_facts(
         &mut self,
         var_name: &str,
         ty: &TypeExpr,

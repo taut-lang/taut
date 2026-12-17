@@ -693,6 +693,9 @@ impl CheckerCtx {
                 }
                 Item::Bitfield(bf) => self.check_bitfield_decl(bf),
                 Item::Const(c) => self.check_const_decl(c),
+                Item::Interface(iface) => {
+                    crate::spec_audit::enforce_interface_unique_result(self, iface);
+                }
                 _ => {}
             }
             if self.smt.collect_pkg_meta {

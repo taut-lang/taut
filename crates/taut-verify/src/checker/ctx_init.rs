@@ -45,7 +45,7 @@ fn fn_needs_body_in_all_fns(f: &FnDecl) -> bool {
 }
 
 impl CheckerCtx {
-    pub(super) fn new(program: &Program) -> Self {
+    pub(crate) fn new(program: &Program) -> Self {
         let mut type_aliases = BTreeMap::new();
         let mut records = BTreeMap::new();
         let mut enums = BTreeMap::new();

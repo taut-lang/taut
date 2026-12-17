@@ -201,6 +201,8 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --trust-report-json <file>  Write 3D Trust-Cone Health Receipt JSON to `<file>`\n  \
                --spec-mutate               Run S1 anti-vacuity mutation testing on `ensures`-bearing functions\n  \
                --spec-mutate-min-score <N> Fail closed if `--spec-mutate` kill score is below `<N>%`\n  \
+               --audit-specs               Run Phase 3B.1 spec sufficiency auditor (unsat requires, unrealizable ensures, unique_result, redundant clauses, unreachable branches)\n  \
+               --strict                    With `--audit-specs`, fail closed (exit 1) if any spec-sufficiency issue or `unknown` is reported\n  \
                --autoharness               Synthesize S5 symbolic checkfree harnesses for all `pub fn`s\n  \
                --warn-redundant-checks     Emit W0451 warnings for checks already implied by `type`/`alias` `where` invariants\n  \
                --json                      Emit full verification report as JSON\n  \

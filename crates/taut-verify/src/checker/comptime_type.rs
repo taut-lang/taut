@@ -735,7 +735,7 @@ impl CheckerCtx {
 
     /// Rewrites any comptime `.type.{size, align, offset_of}` sub-expressions into integer literals
     /// so L0 and L1-SMT prove contracts mentioning `T.type.size` / `hdr.type.offset_of(f)` directly.
-    pub(super) fn fold_comptime_type_exprs_for_proof(
+    pub(crate) fn fold_comptime_type_exprs_for_proof(
         &self,
         expr: &Expr,
         var_types: &BTreeMap<String, TypeExpr>,

@@ -22,7 +22,7 @@ impl CheckerCtx {
         }
     }
 
-    pub(super) fn resolve_base_type(&self, ty: &TypeExpr) -> TypeExpr {
+    pub(crate) fn resolve_base_type(&self, ty: &TypeExpr) -> TypeExpr {
         if let TypeExpr::Named { name, args, version, span } = ty {
             if args.is_empty() {
                 if let Some((head, assoc)) = name.split_once('.') {
@@ -153,7 +153,7 @@ impl CheckerCtx {
     /// Unwraps ALL type aliases — BOTH transparent AND `@distinct` (`D-54`) — down to the
     /// underlying runtime representation type (used for `@static_global`, `@mem.no_cow`,
     /// `@gpu.struct`, C-ABI layout, and L0/L1 underlying scalar reasoning).
-    pub(super) fn resolve_repr_type(&self, ty: &TypeExpr) -> TypeExpr {
+    pub(crate) fn resolve_repr_type(&self, ty: &TypeExpr) -> TypeExpr {
         let mut cur = self.resolve_base_type(ty);
         for _ in 0..8 {
             if let TypeExpr::Named { name, args, .. } = &cur
@@ -168,7 +168,7 @@ impl CheckerCtx {
         cur
     }
 
-    pub(super) fn repr_scalar_kind_of_ty(&self, ty: &TypeExpr) -> Option<ScalarKind> {
+    pub(crate) fn repr_scalar_kind_of_ty(&self, ty: &TypeExpr) -> Option<ScalarKind> {
         match self.resolve_repr_type(ty) {
             TypeExpr::Named { ref name, .. } => ScalarKind::from_name(name),
             _ => None,
@@ -241,7 +241,7 @@ impl CheckerCtx {
         self.fn_state.cur_elem_int_kinds = merge_back(&self.fn_state.cur_elem_int_kinds, saved_elem);
     }
 
-    pub(super) fn is_repr_int_ty(&self, ty: &TypeExpr) -> bool {
+    pub(crate) fn is_repr_int_ty(&self, ty: &TypeExpr) -> bool {
         self.repr_scalar_kind_of_ty(ty).is_some_and(|k| k.is_int())
     }
 
@@ -259,7 +259,7 @@ impl CheckerCtx {
         None
     }
 
-    pub(super) fn scalar_kind_of_ty(&self, ty: &TypeExpr) -> Option<ScalarKind> {
+    pub(crate) fn scalar_kind_of_ty(&self, ty: &TypeExpr) -> Option<ScalarKind> {
         match self.resolve_base_type(ty) {
             TypeExpr::Named { ref name, .. } => ScalarKind::from_name(name),
             _ => None,
@@ -274,7 +274,7 @@ impl CheckerCtx {
         self.scalar_kind_of_name(name).is_some_and(|k| k.is_float())
     }
 
-    pub(super) fn is_float_ty(&self, ty: &TypeExpr) -> bool {
+    pub(crate) fn is_float_ty(&self, ty: &TypeExpr) -> bool {
         matches!(
             self.resolve_base_type(ty),
             TypeExpr::Named { ref name, .. } if self.is_float_type_name(name)
@@ -288,14 +288,14 @@ impl CheckerCtx {
         )
     }
 
-    pub(super) fn is_bool_ty(&self, ty: &TypeExpr) -> bool {
+    pub(crate) fn is_bool_ty(&self, ty: &TypeExpr) -> bool {
         matches!(
             self.resolve_base_type(ty),
             TypeExpr::Named { ref name, args, .. } if name == "Bool" && args.is_empty()
         )
     }
 
-    pub(super) fn float_sort_of_ty(&self, ty: &TypeExpr) -> Option<crate::smt::SmtSort> {
+    pub(crate) fn float_sort_of_ty(&self, ty: &TypeExpr) -> Option<crate::smt::SmtSort> {
         match self.scalar_kind_of_ty(ty) {
             Some(ScalarKind::F32) => Some(crate::smt::SmtSort::Float32),
             Some(k) if k.is_float() => Some(crate::smt::SmtSort::Float64),
@@ -303,7 +303,7 @@ impl CheckerCtx {
         }
     }
 
-    pub(super) fn declare_query_vars(&self, q: &mut SmtQuery, smt_int_vars: &BTreeSet<String>) {
+    pub(crate) fn declare_query_vars(&self, q: &mut SmtQuery, smt_int_vars: &BTreeSet<String>) {
         for (av, ename) in &self.fn_state.cur_adt_vars {
             if av == "_" {
                 continue;
@@ -368,7 +368,7 @@ impl CheckerCtx {
         }
     }
 
-    pub(super) fn ghost_view_sort_of_ty(&self, ty: &TypeExpr) -> Option<crate::smt::SmtSort> {
+    pub(crate) fn ghost_view_sort_of_ty(&self, ty: &TypeExpr) -> Option<crate::smt::SmtSort> {
         let base = self.resolve_base_type(ty);
         if let TypeExpr::Named { name, args, .. } = base {
             return match name.as_str() {
@@ -455,7 +455,7 @@ impl CheckerCtx {
         }
     }
 
-    pub(super) fn make_bind_eq(lhs: String, rhs: Expr, span: Span) -> Expr {
+    pub(crate) fn make_bind_eq(lhs: String, rhs: Expr, span: Span) -> Expr {
         Expr {
             kind: ExprKind::Call {
                 callee: Box::new(Expr {
@@ -507,7 +507,7 @@ impl CheckerCtx {
         }
     }
 
-    pub(super) fn expr_smt_encodable(&self, expr: &Expr) -> bool {
+    pub(crate) fn expr_smt_encodable(&self, expr: &Expr) -> bool {
         match &expr.kind {
             ExprKind::Int(_)
             | ExprKind::UnitValue { .. }

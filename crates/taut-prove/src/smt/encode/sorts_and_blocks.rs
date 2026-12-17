@@ -862,6 +862,19 @@ pub(in crate::smt) fn expr_float_sort_core(
             }
             None
         }
+        ExprKind::TupleIndex { .. } => {
+            if let Some((full, is_raw)) = resolve_smt_field_path(expr, subst) {
+                if is_raw {
+                    return smt_term_float_sort(&full, float_vars, float_fns);
+                }
+                return float_vars
+                    .get(&full)
+                    .or_else(|| float_vars.get(&smt_ident(&full)))
+                    .copied()
+                    .filter(|sr| sr.is_float_like());
+            }
+            None
+        }
         ExprKind::Old(inner) => match &inner.kind {
             ExprKind::Ident(s) => {
                 let old_name = format!("old__{}", s);
