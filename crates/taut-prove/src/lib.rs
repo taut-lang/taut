@@ -11,7 +11,6 @@ pub mod ghost;
 pub mod l0;
 pub mod lean4;
 pub mod mir_verify;
-pub(crate) mod mir_verify_ext;
 pub mod modelcheck;
 pub mod proof_kernel;
 pub mod sep_logic;

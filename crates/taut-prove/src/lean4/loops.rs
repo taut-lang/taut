@@ -113,10 +113,10 @@ pub(super) fn try_emit_loop_invariant_theorems(
     for st in &f.body.stmts[w_idx + 1..] {
         match st {
             Stmt::Let { name, value, .. } => {
-                post_env.insert(name.clone(), subst_env_in_expr(value, &post_env));
+                post_env.insert(name.clone(), subst_expr_map(value, &post_env));
             }
             Stmt::Return { value: Some(v), .. } => {
-                tail_expr = Some(subst_env_in_expr(v, &post_env));
+                tail_expr = Some(subst_expr_map(v, &post_env));
                 break;
             }
             Stmt::Assert { .. } | Stmt::Ghost { .. } => {}
@@ -126,7 +126,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
     if tail_expr.is_none()
         && let Some(t) = &f.body.tail
     {
-        tail_expr = Some(subst_env_in_expr(t, &post_env));
+        tail_expr = Some(subst_expr_map(t, &post_env));
     }
 
     // Detect variables mutated inside loop body + array element writes.
@@ -230,7 +230,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
     let mut pre_init_env: BTreeMap<String, Expr> = BTreeMap::new();
     let mut pre_reads: Vec<(String, Expr)> = Vec::new();
     for (name, val, _, _) in &pre_bindings {
-        let subst_v = subst_env_in_expr(val, &pre_init_env);
+        let subst_v = subst_expr_map(val, &pre_init_env);
         collect_array_reads(&subst_v, &mut pre_reads);
         pre_init_env.insert(name.clone(), subst_v);
     }
@@ -240,10 +240,10 @@ pub(super) fn try_emit_loop_invariant_theorems(
     // -------------------------------------------------------------------------
     let mut init_goals: Vec<Expr> = invariants
         .iter()
-        .map(|inv| subst_env_in_expr(inv, &pre_init_env))
+        .map(|inv| subst_expr_map(inv, &pre_init_env))
         .collect();
     if let Some(dec) = decreases.as_deref() {
-        let dec_init = subst_env_in_expr(dec, &pre_init_env);
+        let dec_init = subst_expr_map(dec, &pre_init_env);
         init_goals.push(mk_ge_zero(dec_init));
     }
     let init_goal_expr = conjoin_exprs(&init_goals);
@@ -297,7 +297,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
         let sname = sanitize_lean_ident(name);
         state_binders.push(format!("({} : {})", sname, lty));
         if !*is_mut && !mutated_vars.contains(name) {
-            let rhs = subst_env_in_expr(val, &immut_env);
+            let rhs = subst_expr_map(val, &immut_env);
             state_let_hyps.push(format!(
                 "(h_let_{} : {} = {})",
                 sname,
@@ -348,7 +348,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
                 let mut rm = BTreeMap::new();
                 rm.insert("result".into(), ret_e.clone());
                 for ens in &f.ensures {
-                    pgoals.push(subst_env_in_expr(ens, &rm));
+                    pgoals.push(subst_expr_map(ens, &rm));
                 }
                 let raw_ens = conjoin_exprs(&f.ensures);
                 early_ret_rendered = Some(format!(
@@ -359,10 +359,10 @@ pub(super) fn try_emit_loop_invariant_theorems(
             }
         } else {
             for inv in invariants {
-                pgoals.push(subst_env_in_expr(inv, &path.env));
+                pgoals.push(subst_expr_map(inv, &path.env));
             }
             if let Some(dec) = decreases.as_deref() {
-                let dec_after = subst_env_in_expr(dec, &path.env);
+                let dec_after = subst_expr_map(dec, &path.env);
                 pgoals.push(mk_ge_zero(dec_after.clone()));
                 pgoals.push(Expr::new(
                     ExprKind::Binary {
@@ -468,7 +468,7 @@ pub(super) fn try_emit_loop_invariant_theorems(
         for (eidx, ens) in f.ensures.iter().enumerate() {
             let mut rm = BTreeMap::new();
             rm.insert("result".into(), ret_tail.clone());
-            let ens_subst = simplify_tuple_projs(subst_env_in_expr(ens, &rm));
+            let ens_subst = simplify_tuple_projs(subst_expr_map(ens, &rm));
             let obl_id = format!("{}::ensures_{}", fn_key, eidx);
             let thm_name = format!("taut_obl_{}_ensures_{}", fn_raw, eidx);
             let raw_goal = render_lean_expr_with_ctx(ens, true, &post_render_ctx);
@@ -764,7 +764,7 @@ fn explore_stmt_paths(st: &Stmt, paths: Vec<SymPath>) -> Option<Vec<SymPath>> {
             let mut out = Vec::with_capacity(paths.len());
             for mut p in paths {
                 if p.early_ret.is_none() {
-                    let v = subst_env_in_expr(value, &p.env);
+                    let v = subst_expr_map(value, &p.env);
                     collect_array_reads(&v, &mut p.reads);
                     p.env.insert(name.clone(), v);
                 }
@@ -778,7 +778,7 @@ fn explore_stmt_paths(st: &Stmt, paths: Vec<SymPath>) -> Option<Vec<SymPath>> {
             let mut out = Vec::with_capacity(paths.len());
             for mut p in paths {
                 if p.early_ret.is_none() {
-                    let rhs = subst_env_in_expr(value, &p.env);
+                    let rhs = subst_expr_map(value, &p.env);
                     collect_array_reads(&rhs, &mut p.reads);
                     match &target.kind {
                         ExprKind::Ident(vname) => {
@@ -797,7 +797,7 @@ fn explore_stmt_paths(st: &Stmt, paths: Vec<SymPath>) -> Option<Vec<SymPath>> {
                             p.env.insert(vname.clone(), next);
                         }
                         ExprKind::Index { index, .. } => {
-                            let idx_s = subst_env_in_expr(index, &p.env);
+                            let idx_s = subst_expr_map(index, &p.env);
                             collect_array_reads(&idx_s, &mut p.reads);
                         }
                         _ => return None,
@@ -811,7 +811,7 @@ fn explore_stmt_paths(st: &Stmt, paths: Vec<SymPath>) -> Option<Vec<SymPath>> {
             let mut out = Vec::with_capacity(paths.len());
             for mut p in paths {
                 if p.early_ret.is_none() {
-                    let rv = subst_env_in_expr(v, &p.env);
+                    let rv = subst_expr_map(v, &p.env);
                     collect_array_reads(&rv, &mut p.reads);
                     p.early_ret = Some(rv);
                 }
@@ -838,7 +838,7 @@ fn explore_expr_stmt_paths(expr: &Expr, paths: Vec<SymPath>) -> Option<Vec<SymPa
                     out.push(p);
                     continue;
                 }
-                let cond_s = subst_env_in_expr(cond, &p.env);
+                let cond_s = subst_expr_map(cond, &p.env);
                 let mut p_then = p.clone();
                 collect_array_reads(&cond_s, &mut p_then.reads);
                 p_then.conds.push(cond_s.clone());
@@ -1065,70 +1065,6 @@ fn expr_indexes_ident(expr: &Expr, arr_name: &str) -> bool {
         ExprKind::Tuple(es) | ExprKind::List(es) => es.iter().any(|e| expr_indexes_ident(e, arr_name)),
         _ => false,
     }
-}
-
-fn subst_env_in_expr(expr: &Expr, env: &BTreeMap<String, Expr>) -> Expr {
-    if env.is_empty() {
-        return expr.clone();
-    }
-    let kind = match &expr.kind {
-        ExprKind::Ident(s) => {
-            if let Some(rep) = env.get(s) {
-                return rep.clone();
-            }
-            ExprKind::Ident(s.clone())
-        }
-        ExprKind::Unary { op, expr: e } => ExprKind::Unary {
-            op: *op,
-            expr: Box::new(subst_env_in_expr(e, env)),
-        },
-        ExprKind::Binary { op, left, right } => ExprKind::Binary {
-            op: *op,
-            left: Box::new(subst_env_in_expr(left, env)),
-            right: Box::new(subst_env_in_expr(right, env)),
-        },
-        ExprKind::Index { target, index } => ExprKind::Index {
-            target: Box::new(subst_env_in_expr(target, env)),
-            index: Box::new(subst_env_in_expr(index, env)),
-        },
-        ExprKind::Field { target, field } => ExprKind::Field {
-            target: Box::new(subst_env_in_expr(target, env)),
-            field: field.clone(),
-        },
-        ExprKind::TupleIndex { target, index } => ExprKind::TupleIndex {
-            target: Box::new(subst_env_in_expr(target, env)),
-            index: *index,
-        },
-        ExprKind::Call { callee, args } => ExprKind::Call {
-            callee: Box::new(subst_env_in_expr(callee, env)),
-            args: args
-                .iter()
-                .map(|a| CallArg {
-                    name: a.name.clone(),
-                    value: subst_env_in_expr(&a.value, env),
-                })
-                .collect(),
-        },
-        ExprKind::Tuple(es) => {
-            ExprKind::Tuple(es.iter().map(|e| subst_env_in_expr(e, env)).collect())
-        }
-        ExprKind::List(es) => ExprKind::List(es.iter().map(|e| subst_env_in_expr(e, env)).collect()),
-        ExprKind::Cast { expr: e, ty, mode } => ExprKind::Cast {
-            expr: Box::new(subst_env_in_expr(e, env)),
-            ty: ty.clone(),
-            mode: *mode,
-        },
-        ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
-            expr: Box::new(subst_env_in_expr(e, env)),
-            ty: ty.clone(),
-        },
-        ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
-            scrutinee: Box::new(subst_env_in_expr(scrutinee, env)),
-            patterns: patterns.clone(),
-        },
-        _ => expr.kind.clone(),
-    };
-    Expr::new(kind, expr.span)
 }
 
 fn simplify_tuple_projs(expr: Expr) -> Expr {

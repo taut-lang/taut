@@ -754,12 +754,7 @@ fn is_pure_disj_branch(expr: &Expr, depth: usize) -> bool {
 }
 
 fn subst_self_expr(expr: &Expr, self_var: &str) -> Expr {
-    let mut sm = BTreeMap::new();
-    sm.insert(
-        "self".to_string(),
-        Expr::new(ExprKind::Ident(self_var.to_string()), expr.span),
-    );
-    L0Env::subst_pure_pred_expr(expr, &sm, 0)
+    taut_syntax::subst_ident_in_expr(expr, "self", self_var)
 }
 
 impl L0Env {

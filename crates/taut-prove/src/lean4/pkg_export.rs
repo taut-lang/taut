@@ -116,224 +116,61 @@ pub(super) fn type_in_closure(name: &str, needed_types: &BTreeSet<String>) -> bo
     needed_types.contains(name) || needed_types.contains(short)
 }
 
-fn collect_expr_type_refs(expr: &Expr, out: &mut BTreeSet<String>) {
-    match &expr.kind {
-        ExprKind::RecordLit { name, fields, .. } => {
-            let short = name.rsplit('.').next().unwrap_or(name.as_str());
-            out.insert(short.to_string());
-            for (_, v) in fields {
-                collect_expr_type_refs(v, out);
-            }
-        }
-        ExprKind::RecordUpdate { name, base, fields, .. } => {
-            let short = name.rsplit('.').next().unwrap_or(name.as_str());
-            out.insert(short.to_string());
-            collect_expr_type_refs(base, out);
-            for (_, v) in fields {
-                collect_expr_type_refs(v, out);
-            }
-        }
-        ExprKind::Cast { expr: inner, ty, .. } | ExprKind::TryCast { expr: inner, ty, .. } => {
-            collect_type_named_refs(ty, out);
-            collect_expr_type_refs(inner, out);
-        }
-        ExprKind::GenericInst {
-            expr: inner,
-            type_args,
-        } => {
-            for ta in type_args {
-                collect_type_named_refs(ta, out);
-            }
-            collect_expr_type_refs(inner, out);
-        }
-        ExprKind::Ident(name) => {
-            let short = name.rsplit('.').next().unwrap_or(name.as_str());
-            if short.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-                out.insert(short.to_string());
-            }
-        }
-        ExprKind::Binary { left, right, .. } => {
-            collect_expr_type_refs(left, out);
-            collect_expr_type_refs(right, out);
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Try(inner)
-        | ExprKind::Old(inner)
-        | ExprKind::Await(inner) => collect_expr_type_refs(inner, out),
-        ExprKind::Call { callee, args } => {
-            collect_expr_type_refs(callee, out);
-            for a in args {
-                collect_expr_type_refs(&a.value, out);
-            }
-        }
-        ExprKind::Field { target, field } => {
-            if field.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
-                out.insert(field.clone());
-            }
-            collect_expr_type_refs(target, out);
-        }
-        ExprKind::TupleIndex { target, .. } => {
-            collect_expr_type_refs(target, out);
-        }
-        ExprKind::Index { target, index } => {
-            collect_expr_type_refs(target, out);
-            collect_expr_type_refs(index, out);
-        }
-        ExprKind::Tuple(es) | ExprKind::List(es) => {
-            for e in es {
-                collect_expr_type_refs(e, out);
-            }
-        }
-        ExprKind::ArrayRepeat { value, .. } => collect_expr_type_refs(value, out),
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_expr_type_refs(cond, out);
-            collect_block_type_refs(then_block, out);
-            if let Some(eb) = else_branch {
-                collect_expr_type_refs(eb, out);
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            collect_expr_type_refs(scrutinee, out);
-            for a in arms {
-                for pat in &a.patterns {
-                    collect_pattern_type_refs(pat, out);
-                }
-                if let Some(g) = &a.guard {
-                    collect_expr_type_refs(g, out);
-                }
-                collect_expr_type_refs(&a.body, out);
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            collect_block_type_refs(b, out);
-        }
-        ExprKind::Quantifier {
-            var_ty,
-            lo,
-            hi,
-            body,
-            ..
-        } => {
-            if let Some(ty) = var_ty {
-                collect_type_named_refs(ty, out);
-            }
-            collect_expr_type_refs(lo, out);
-            collect_expr_type_refs(hi, out);
-            collect_expr_type_refs(body, out);
-        }
-        ExprKind::Lambda {
-            params,
-            ret_ty,
-            body,
-        } => {
-            for p in params {
-                if let Some(t) = &p.ty {
-                    collect_type_named_refs(t, out);
-                }
-            }
-            if let Some(rt) = ret_ty {
-                collect_type_named_refs(rt, out);
-            }
-            collect_expr_type_refs(body, out);
-        }
-        _ => {}
-    }
-}
+struct TypeRefsCollector<'a>(&'a mut BTreeSet<String>);
 
-fn collect_pattern_type_refs(pat: &Pattern, out: &mut BTreeSet<String>) {
-    match pat {
-        Pattern::Record { name, fields, .. } => {
-            let short = name.rsplit('.').next().unwrap_or(name.as_str());
-            out.insert(short.to_string());
-            for (_, p) in fields {
-                collect_pattern_type_refs(p, out);
-            }
-        }
-        Pattern::Variant { name, .. } => {
-            if let Some((prefix, _)) = name.rsplit_once('.') {
-                let short = prefix.rsplit('.').next().unwrap_or(prefix);
-                if !short.is_empty() {
-                    out.insert(short.to_string());
-                }
-            }
-        }
-        Pattern::VariantMulti { name, patterns, .. } => {
-            if let Some((prefix, _)) = name.rsplit_once('.') {
-                let short = prefix.rsplit('.').next().unwrap_or(prefix);
-                if !short.is_empty() {
-                    out.insert(short.to_string());
-                }
-            }
-            for p in patterns {
-                collect_pattern_type_refs(p, out);
-            }
-        }
-        Pattern::Tuple(ps, _) => {
-            for p in ps {
-                collect_pattern_type_refs(p, out);
-            }
-        }
-        Pattern::Bind { pat: inner, .. } => collect_pattern_type_refs(inner, out),
-        _ => {}
+impl<'ast> AstVisitor<'ast> for TypeRefsCollector<'_> {
+    fn visit_type_expr(&mut self, ty: &'ast TypeExpr) {
+        collect_type_named_refs(ty, self.0);
     }
-}
 
-fn collect_block_type_refs(blk: &Block, out: &mut BTreeSet<String>) {
-    for st in &blk.stmts {
-        match st {
-            Stmt::Let { ty, value, .. } => {
-                if let Some(t) = ty {
-                    collect_type_named_refs(t, out);
-                }
-                collect_expr_type_refs(value, out);
+    fn visit_pattern(&mut self, pat: &'ast Pattern) {
+        match pat {
+            Pattern::Record { name, .. } => {
+                let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                self.0.insert(short.to_string());
             }
-            Stmt::LetTuple { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Assert { cond: value, .. } => collect_expr_type_refs(value, out),
-            Stmt::LetRecord { ty, value, .. } => {
-                collect_type_named_refs(ty, out);
-                collect_expr_type_refs(value, out);
-            }
-            Stmt::Assign { value, .. } => collect_expr_type_refs(value, out),
-            Stmt::Return { value: Some(v), .. } => collect_expr_type_refs(v, out),
-            Stmt::While {
-                cond,
-                invariants,
-                decreases,
-                body,
-                ..
-            } => {
-                collect_expr_type_refs(cond, out);
-                for inv in invariants {
-                    collect_expr_type_refs(inv, out);
+            Pattern::Variant { name, .. } | Pattern::VariantMulti { name, .. } => {
+                if let Some((prefix, _)) = name.rsplit_once('.') {
+                    let short = prefix.rsplit('.').next().unwrap_or(prefix);
+                    if !short.is_empty() {
+                        self.0.insert(short.to_string());
+                    }
                 }
-                if let Some(dec) = decreases {
-                    collect_expr_type_refs(dec, out);
-                }
-                collect_block_type_refs(body, out);
-            }
-            Stmt::For {
-                iter,
-                invariants,
-                body,
-                ..
-            } => {
-                collect_expr_type_refs(iter, out);
-                for inv in invariants {
-                    collect_expr_type_refs(inv, out);
-                }
-                collect_block_type_refs(body, out);
             }
             _ => {}
         }
+        walk_pattern(self, pat);
     }
-    if let Some(t) = &blk.tail {
-        collect_expr_type_refs(t, out);
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        match &expr.kind {
+            ExprKind::RecordLit { name, .. } | ExprKind::RecordUpdate { name, .. } => {
+                let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                self.0.insert(short.to_string());
+            }
+            ExprKind::Ident(name) => {
+                let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                if short.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                    self.0.insert(short.to_string());
+                }
+            }
+            ExprKind::Field { field, .. } => {
+                if field.chars().next().is_some_and(|c| c.is_ascii_uppercase()) {
+                    self.0.insert(field.clone());
+                }
+            }
+            _ => {}
+        }
+        walk_expr(self, expr);
     }
+}
+
+fn collect_expr_type_refs(expr: &Expr, out: &mut BTreeSet<String>) {
+    TypeRefsCollector(out).visit_expr(expr);
+}
+
+fn collect_block_type_refs(blk: &Block, out: &mut BTreeSet<String>) {
+    TypeRefsCollector(out).visit_block(blk);
 }
 
 /// Computes the transitive closure of all type names (`Record`, `Enum`, `TypeAlias`) referenced

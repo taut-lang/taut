@@ -722,7 +722,8 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     // ensures `ghost` record fields cannot influence production branches, loops, non-ghost writes,
     // return values, or side effects before Cranelift/LLVM runtime layout erasure, and attaches
     // the verified erasure plan to `VerifiedHir` so `taut-lower` stays decoupled from `taut-verify`.
-    let (ghost_diags, mut ghost_plan) = crate::ghost::analyze_ghost_fields(program);
+    let (ghost_diags, mut ghost_plan) =
+        crate::ghost::analyze_ghost_fields_with_hir(program, Some(&ctx.acc.hir));
     crate::rss_profile::checkpoint("verify:after_ghost");
     ghost_plan.erased_spec_fns.extend(l3_out.erased_spec_fns);
     if ghost_diags.is_empty() {

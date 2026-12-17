@@ -51,6 +51,84 @@ fn f64_to_f32_up(x: f64) -> f32 {
     }
 }
 
+struct SideEffectFreeCheck<'a> {
+    env: &'a L0Env,
+    ok: bool,
+}
+
+impl<'ast> AstVisitor<'ast> for SideEffectFreeCheck<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _: &'ast Pattern) {}
+    fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+        if !self.ok {
+            return;
+        }
+        match stmt {
+            Stmt::Let { value, .. } => self.visit_expr(value),
+            _ => self.ok = false,
+        }
+    }
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if !self.ok {
+            return;
+        }
+        match &expr.kind {
+            ExprKind::Call { callee, args } => {
+                let callee_pure = match &callee.kind {
+                    ExprKind::Ident(fname) => {
+                        self.env.pure_fns.contains_key(fname)
+                            || self.env.pure_fn_overloads.contains_key(fname)
+                            || matches!(fname.as_str(), "len" | "is_finite" | "int_to_float" | "byte_at")
+                    }
+                    ExprKind::Field { target, field }
+                        if (matches!(field.as_str(), "len" | "byte_len" | "size" | "raw") && args.is_empty())
+                            || (field == "byte_at" && args.len() == 1) =>
+                    {
+                        self.visit_expr(target);
+                        self.ok
+                    }
+                    ExprKind::Field { target, field }
+                        if self.env.distinct_ctor_arg(expr).is_some()
+                            || self.env.resolve_assoc_pure_fn(target, field).is_some() =>
+                    {
+                        true
+                    }
+                    ExprKind::GenericInst { expr: inner, .. } => {
+                        matches!(&inner.kind, ExprKind::Ident(n) if n == "refine_cast")
+                    }
+                    _ => false,
+                };
+                if !callee_pure {
+                    self.ok = false;
+                    return;
+                }
+                for a in args {
+                    self.visit_expr(&a.value);
+                }
+            }
+            ExprKind::CStr(_)
+            | ExprKind::Try(_)
+            | ExprKind::Await(_)
+            | ExprKind::GenericInst { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::RecordUpdate { .. }
+            | ExprKind::Unsafe(_)
+            | ExprKind::Wrapping(_)
+            | ExprKind::Comptime(_)
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_)
+            | ExprKind::Match { .. }
+            | ExprKind::MatchPred { .. }
+            | ExprKind::Quantifier { .. } => self.ok = false,
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
 impl L0Env {
     /// Resolves a `TypeExpr` through `self.type_aliases` chains to its underlying `ScalarKind`.
     pub fn resolve_base_scalar(&self, ty: &TypeExpr) -> Option<ScalarKind> {
@@ -187,87 +265,9 @@ impl L0Env {
     }
 
     pub(super) fn expr_is_side_effect_free(&self, expr: &Expr) -> bool {
-        match &expr.kind {
-            ExprKind::Int(_)
-            | ExprKind::Float(_)
-            | ExprKind::Bool(_)
-            | ExprKind::Str(_)
-            | ExprKind::ByteStr(_)
-            | ExprKind::Ident(_)
-            | ExprKind::UnitValue { .. } => true,
-            ExprKind::Unary { expr: inner, .. }
-            | ExprKind::Cast { expr: inner, .. }
-            | ExprKind::TryCast { expr: inner, .. }
-            | ExprKind::Field { target: inner, .. }
-            | ExprKind::TupleIndex { target: inner, .. }
-            | ExprKind::Old(inner)
-            | ExprKind::ArrayRepeat { value: inner, .. } => self.expr_is_side_effect_free(inner),
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Index { target: left, index: right }
-            | ExprKind::Range { start: left, end: right } => {
-                self.expr_is_side_effect_free(left) && self.expr_is_side_effect_free(right)
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                es.iter().all(|e| self.expr_is_side_effect_free(e))
-            }
-            ExprKind::RecordLit { fields, .. } => {
-                fields.iter().all(|(_, e)| self.expr_is_side_effect_free(e))
-            }
-            ExprKind::Call { callee, args } => {
-                let callee_pure = match &callee.kind {
-                    ExprKind::Ident(fname) => {
-                        self.pure_fns.contains_key(fname)
-                            || self.pure_fn_overloads.contains_key(fname)
-                            || matches!(fname.as_str(), "len" | "is_finite" | "int_to_float" | "byte_at")
-                    }
-                    ExprKind::Field { target, field }
-                        if matches!(field.as_str(), "len" | "byte_len" | "size" | "raw")
-                            && args.is_empty() =>
-                    {
-                        self.expr_is_side_effect_free(target)
-                    }
-                    ExprKind::Field { target, field }
-                        if field == "byte_at" && args.len() == 1 =>
-                    {
-                        self.expr_is_side_effect_free(target)
-                    }
-                    ExprKind::Field { target, field }
-                        if self.distinct_ctor_arg(expr).is_some()
-                            || self.resolve_assoc_pure_fn(target, field).is_some() =>
-                    {
-                        true
-                    }
-                    ExprKind::GenericInst { expr: inner, .. } => {
-                        matches!(&inner.kind, ExprKind::Ident(n) if n == "refine_cast")
-                    }
-                    _ => false,
-                };
-                callee_pure && args.iter().all(|a| self.expr_is_side_effect_free(&a.value))
-            }
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                self.expr_is_side_effect_free(cond)
-                    && self.block_is_side_effect_free(then_block)
-                    && else_branch
-                        .as_deref()
-                        .is_none_or(|e| self.expr_is_side_effect_free(e))
-            }
-            ExprKind::Block(b) => self.block_is_side_effect_free(b),
-            _ => false,
-        }
-    }
-
-    pub(super) fn block_is_side_effect_free(&self, blk: &Block) -> bool {
-        blk.stmts.iter().all(|s| match s {
-            Stmt::Let { value, .. } => self.expr_is_side_effect_free(value),
-            _ => false,
-        }) && blk
-            .tail
-            .as_deref()
-            .is_none_or(|e| self.expr_is_side_effect_free(e))
+        let mut v = SideEffectFreeCheck { env: self, ok: true };
+        v.visit_expr(expr);
+        v.ok
     }
 
     /// Simulates block statements (`let` shadowing) in a cloned `L0Env`, clearing any outer

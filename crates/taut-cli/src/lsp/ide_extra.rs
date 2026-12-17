@@ -5,7 +5,7 @@
 //! - `textDocument/selectionRange` (AST-aware smart expand/shrink selection)
 //! - `textDocument/documentLink` (clickable Cmd+Click links on `import` statements and `@ffi.c_src(...)`)
 
-use super::format::{infer_receiver_type, type_head_base};
+use super::format::{infer_receiver_type_fallback, type_head_base};
 use super::protocol::{
     byte_col_to_utf16_col, extract_text_doc_pos, line_col_to_offset, line_start_offset,
     offset_to_line_col, path_to_uri, span_file_uri, span_to_lsp_range, word_at_position,
@@ -71,7 +71,7 @@ impl LspServer {
                     })
                     .map(|s| s.to_string())
             })
-            .or_else(|| infer_receiver_type(&doc.text, &tok.word, prog))
+            .or_else(|| infer_receiver_type_fallback(Some(analyzed), &doc.text, &tok.word))
             .or_else(|| {
                 // If cursor is already on a Type name, resolve that type directly
                 if tok.word.chars().next().is_some_and(|c| c.is_uppercase()) {

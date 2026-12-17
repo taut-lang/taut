@@ -3,7 +3,6 @@ use taut_syntax::{
     InterfaceMethodDecl, Item, LayoutEngine, MacroDecl, Program, RecordDecl, Span, TypeAliasDecl,
     UnionDecl,
 };
-use super::hints::guess_var_type_in_source;
 use taut_verify::{CheckReport, ProofTier};
 
 pub(super) fn format_expanded_impl(im: &taut_syntax::ImplDecl) -> String {
@@ -359,50 +358,44 @@ pub(super) fn attribute_hover(name: &str) -> Option<String> {
     Some(desc.to_string())
 }
 
-pub(super) fn infer_receiver_type(src: &str, receiver: &str, prog: &Program) -> Option<String> {
-    // 1. Direct type name (e.g. `HttpResponse.text`, `Option.Some`)
+/// Minimal fallback receiver-type resolver used ONLY when `SemanticIndex` / `VerifiedHir`
+/// has no entry (direct `TypeName.member` associated lookup or active parse error).
+pub(super) fn infer_receiver_type_fallback(
+    analyzed: Option<&super::AnalyzedDoc>,
+    src: &str,
+    receiver: &str,
+) -> Option<String> {
     if receiver.chars().next().is_some_and(|c| c.is_uppercase()) {
         return Some(receiver.to_string());
     }
-    // 2. Direct parameter / literal annotation from source text
-    if let Some(ty) = guess_var_type_in_source(src, receiver) {
-        return Some(ty);
+    let allow_text_scan = analyzed.is_none_or(|a| {
+        a.parse_error.is_some()
+            || a.report.as_ref().is_none_or(|r| {
+                r.semantic.hir.is_empty() && r.semantic.scopes.is_empty()
+            })
+    });
+    if !allow_text_scan {
+        return None;
     }
-    // 3. Infer from function call initializer: `let app = build_app()` or `var conn = match http_connect(...) { ... }`
     for line in src.lines() {
-        for pat in [
-            format!("let {} = ", receiver),
-            format!("var {} = ", receiver),
-        ] {
-            if let Some(idx) = line.find(&pat) {
-                let mut rest = line[idx + pat.len()..].trim();
-                let is_match = if let Some(after) = rest.strip_prefix("match ") {
-                    rest = after.trim();
-                    true
-                } else {
-                    false
-                };
-                let callee: String = rest
+        let tokens: Vec<&str> = line
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .filter(|t| !t.is_empty())
+            .collect();
+        for w in tokens.windows(2) {
+            if w[0] == receiver && w[1].chars().next().is_some_and(|c| c.is_uppercase()) {
+                return Some(w[1].to_string());
+            }
+        }
+        for prefix in [format!("let {} = ", receiver), format!("var {} = ", receiver)] {
+            if let Some(idx) = line.find(&prefix) {
+                let rest = line[idx + prefix.len()..].trim();
+                let ty_tok: String = rest
                     .chars()
                     .take_while(|c| c.is_alphanumeric() || *c == '_')
                     .collect();
-                if !callee.is_empty() {
-                    for it in &prog.items {
-                        if let Item::Fn(f) = it {
-                            if f.name == callee {
-                                if let Some(rt) = &f.ret_ty {
-                                    if is_match {
-                                        if let taut_syntax::TypeExpr::Named { name, args, .. } = rt {
-                                            if (name == "Result" || name == "Option") && !args.is_empty() {
-                                                return Some(args[0].display_name());
-                                            }
-                                        }
-                                    }
-                                    return Some(rt.display_name());
-                                }
-                            }
-                        }
-                    }
+                if ty_tok.chars().next().is_some_and(|c| c.is_uppercase()) {
+                    return Some(ty_tok);
                 }
             }
         }

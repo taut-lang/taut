@@ -25,6 +25,307 @@ pub(super) struct CallDepCtx<'a> {
     pub(super) lifted_method_fns: &'a BTreeMap<(String, String), String>,
 }
 
+struct CallDepVisitor<'a, 'b> {
+    dctx: &'a CallDepCtx<'a>,
+    locals: BTreeSet<String>,
+    local_types: BTreeMap<String, String>,
+    deps: &'b mut BTreeSet<String>,
+    ok: bool,
+}
+
+impl<'ast> AstVisitor<'ast> for CallDepVisitor<'_, '_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _: &'ast Pattern) {}
+
+    fn visit_block(&mut self, blk: &'ast Block) {
+        if !self.ok {
+            return;
+        }
+        let saved_locals = self.locals.clone();
+        let saved_types = self.local_types.clone();
+        for st in &blk.stmts {
+            self.visit_stmt(st);
+            if !self.ok {
+                break;
+            }
+        }
+        if self.ok
+            && let Some(t) = &blk.tail
+        {
+            self.visit_expr(t);
+        }
+        self.locals = saved_locals;
+        self.local_types = saved_types;
+    }
+
+    fn visit_stmt(&mut self, st: &'ast Stmt) {
+        if !self.ok {
+            return;
+        }
+        match st {
+            Stmt::Let { name, ty, value, .. } => {
+                self.visit_expr(value);
+                if !self.ok {
+                    return;
+                }
+                self.locals.insert(name.clone());
+                let resolved = ty.as_ref().and_then(short_named_type).or_else(|| {
+                    resolve_expr_type_name(
+                        value,
+                        &self.local_types,
+                        self.dctx.record_field_types,
+                        self.dctx.repr_tag_fns,
+                    )
+                });
+                if let Some(t) = resolved {
+                    self.local_types.insert(name.clone(), t);
+                }
+            }
+            Stmt::LetRecord { fields, value, .. } => {
+                self.visit_expr(value);
+                if !self.ok {
+                    return;
+                }
+                for (_, bname, _) in fields {
+                    if bname != "_" {
+                        self.locals.insert(bname.clone());
+                    }
+                }
+            }
+            Stmt::Return { value: Some(v), .. } => self.visit_expr(v),
+            Stmt::Expr { expr, .. } => {
+                if let Some((bname, _, off, val)) = parse_oop_bytes_write_stmt(expr)
+                    && self.locals.contains(bname)
+                {
+                    self.visit_expr(off);
+                    self.visit_expr(val);
+                } else {
+                    self.ok = false;
+                }
+            }
+            Stmt::Ghost { .. } | Stmt::Assert { .. } | Stmt::Return { value: None, .. } => {}
+            _ => self.ok = false,
+        }
+    }
+
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if !self.ok || super::eval_layout_expr(expr, self.dctx.layout).is_some() {
+            return;
+        }
+        let known_globals = self.dctx.known_globals;
+        let overloaded = self.dctx.overloaded;
+        match &expr.kind {
+            ExprKind::Ident(s) => {
+                let trimmed = s.strip_prefix('.').unwrap_or(s);
+                if self.locals.contains(s)
+                    || known_globals.contains(s)
+                    || known_globals.contains(trimmed)
+                    || map_lean_ctor_name(trimmed).is_some()
+                    || matches!(s.as_str(), "result" | "self" | "value")
+                {
+                } else if s.starts_with('.') {
+                    self.ok = false;
+                } else {
+                    self.deps.insert(disambiguate_fn_key(s, 0, overloaded));
+                }
+            }
+            ExprKind::Cast { expr: e, ty, mode, .. } => {
+                if *mode == CastMode::Wrapping {
+                    let is_fixed_int = matches!(
+                        ty,
+                        TypeExpr::Named { name, args, .. }
+                            if args.is_empty()
+                                && matches!(
+                                    name.rsplit('.').next().unwrap_or(name.as_str()),
+                                    "UInt8" | "Byte" | "UInt16" | "UInt32" | "UInt64"
+                                        | "Int8" | "Int16" | "Int32" | "Int64" | "Int"
+                                )
+                    );
+                    if !is_fixed_int {
+                        self.ok = false;
+                        return;
+                    }
+                }
+                self.visit_expr(e);
+            }
+            ExprKind::Field { target, field } => {
+                if matches!(
+                    &target.kind,
+                    ExprKind::Ident(t)
+                        if matches!(t.as_str(), "Float" | "Float32" | "Float64" | "Int" | "Bytes" | "Text")
+                ) || matches!(
+                    field.as_str(),
+                    "from_bits" | "to_bits" | "display" | "to_text" | "parse_int" | "slice" | "byte_at"
+                ) {
+                    self.ok = false;
+                    return;
+                }
+                self.visit_expr(target);
+            }
+            ExprKind::Call { callee, args } => {
+                if let ExprKind::Field { target, field } = &callee.kind {
+                    if field == "raw" && args.is_empty() {
+                        self.visit_expr(target);
+                        return;
+                    }
+                    if (field == "from" || field == "new")
+                        && args.len() == 1
+                        && target_distinct_name(target).is_some_and(|n| {
+                            let short = n.rsplit('.').next().unwrap_or(n);
+                            known_globals.contains(n) || known_globals.contains(short)
+                        })
+                    {
+                        self.visit_expr(&args[0].value);
+                        return;
+                    }
+                    if field == "from_tag" && args.len() == 1 {
+                        if let Some(tname) = static_type_target_name(target)
+                            && let Some(ft_fn) = self
+                                .dctx
+                                .repr_from_tag_fns
+                                .get(tname)
+                                .or_else(|| self.dctx.repr_from_tag_fns.get(tname.rsplit('.').next().unwrap_or(tname)))
+                        {
+                            self.deps.insert(ft_fn.clone());
+                            self.visit_expr(&args[0].value);
+                            return;
+                        }
+                        self.ok = false;
+                        return;
+                    }
+                    if field == "empty" && args.is_empty() && static_type_target_name(target) == Some("GhostSeq") {
+                        return;
+                    }
+                    if field == "from_raw" && args.len() == 1 {
+                        let is_bf = static_type_target_name(target).is_some_and(|tn| {
+                            let short = tn.rsplit('.').next().unwrap_or(tn);
+                            self.dctx.layout.is_some_and(|l| {
+                                l.bitfields.contains_key(tn)
+                                    || l.bitfields.keys().any(|k| k.rsplit('.').next() == Some(short))
+                            })
+                        });
+                        if is_bf {
+                            self.visit_expr(&args[0].value);
+                        } else {
+                            self.ok = false;
+                        }
+                        return;
+                    }
+                    let target_ty = resolve_expr_type_name(
+                        target,
+                        &self.local_types,
+                        self.dctx.record_field_types,
+                        self.dctx.repr_tag_fns,
+                    );
+                    if field == "tag" && args.is_empty() {
+                        if let Some(enum_ty) = target_ty.as_deref()
+                            && let Some(fn_key) = self
+                                .dctx
+                                .repr_tag_fns
+                                .get(enum_ty)
+                                .or_else(|| self.dctx.lifted_method_fns.get(&(enum_ty.to_string(), "tag".to_string())))
+                        {
+                            self.deps.insert(fn_key.clone());
+                            self.visit_expr(target);
+                            return;
+                        }
+                        self.ok = false;
+                        return;
+                    }
+                    if !is_supported_lean_builtin_method(
+                        field.as_str(),
+                        args.len(),
+                        target_ty.as_deref(),
+                        self.dctx.layout,
+                    ) {
+                        if let Some(ty_name) = target_ty.as_deref()
+                            && let Some(lifted) = self.dctx.lifted_method_fns.get(&(ty_name.to_string(), field.clone()))
+                        {
+                            self.deps.insert(lifted.clone());
+                        } else {
+                            self.ok = false;
+                            return;
+                        }
+                    }
+                    self.visit_expr(target);
+                    for a in args {
+                        self.visit_expr(&a.value);
+                    }
+                    return;
+                }
+                if let ExprKind::GenericInst { expr: inner, .. } = &callee.kind
+                    && let ExprKind::Ident(cname) = &inner.kind
+                    && matches!(cname.as_str(), "size_of" | "align_of" | "offset_of")
+                {
+                    return;
+                }
+                if let ExprKind::Ident(cname) = &callee.kind {
+                    let trimmed = cname.strip_prefix('.').unwrap_or(cname);
+                    if !matches!(
+                        trimmed,
+                        "len" | "bytes_len" | "bytes_read_u16_le" | "bytes_read_u32_le" | "bytes_read_u64_le"
+                            | "bytes_write_u16_le" | "bytes_write_u32_le" | "bytes_write_u64_le"
+                            | "implies" | "size_of" | "align_of" | "offset_of"
+                    ) && map_lean_ctor_name(trimmed).is_none()
+                        && !known_globals.contains(cname)
+                        && !known_globals.contains(trimmed)
+                        && !self.locals.contains(cname)
+                    {
+                        if cname.starts_with('.') {
+                            self.ok = false;
+                            return;
+                        }
+                        self.deps.insert(disambiguate_fn_key(cname, args.len(), overloaded));
+                    }
+                } else {
+                    self.visit_expr(callee);
+                }
+                for a in args {
+                    self.visit_expr(&a.value);
+                }
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.visit_expr(scrutinee);
+                for arm in arms {
+                    if !self.ok {
+                        break;
+                    }
+                    let saved = self.locals.clone();
+                    for pat in &arm.patterns {
+                        collect_pattern_bindings(pat, &mut self.locals);
+                    }
+                    if let Some(g) = &arm.guard {
+                        self.visit_expr(g);
+                    }
+                    self.visit_expr(&arm.body);
+                    self.locals = saved;
+                }
+            }
+            ExprKind::Quantifier { var, lo, hi, body, .. } => {
+                self.visit_expr(lo);
+                self.visit_expr(hi);
+                let saved = self.locals.clone();
+                self.locals.insert(var.clone());
+                self.visit_expr(body);
+                self.locals = saved;
+            }
+            ExprKind::UnitValue { .. }
+            | ExprKind::Try(_)
+            | ExprKind::Await(_)
+            | ExprKind::Range { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::ArrayRepeat { .. }
+            | ExprKind::ComptimeIf { .. }
+            | ExprKind::ComptimeFor { .. }
+            | ExprKind::MacroCall { .. }
+            | ExprKind::QuoteExpr(_)
+            | ExprKind::QuoteItems(_)
+            | ExprKind::QuoteMatchArms(_) => self.ok = false,
+            _ => walk_expr(self, expr),
+        }
+    }
+}
+
 /// Collects direct function call dependencies and rejects expressions using unmodeled host/stdlib
 /// methods (e.g. `Float32.from_bits`, `.to_bits`, `.display`, `.to_text`, unmapped intrinsics)
 /// so unrelated transitive helper functions never break Lean 4 compilation.
@@ -34,281 +335,15 @@ pub(super) fn collect_expr_call_deps(
     locals: &BTreeSet<String>,
     deps: &mut BTreeSet<String>,
 ) -> bool {
-    if super::eval_layout_expr(expr, dctx.layout).is_some() {
-        return true;
-    }
-    let known_globals = dctx.known_globals;
-    let overloaded = dctx.overloaded;
-    match &expr.kind {
-        ExprKind::Int(_)
-        | ExprKind::Float(_)
-        | ExprKind::Bool(_)
-        | ExprKind::Str(_)
-        | ExprKind::CStr(_)
-        | ExprKind::ByteStr(_) => true,
-        ExprKind::Ident(s) => {
-            let trimmed = s.strip_prefix('.').unwrap_or(s);
-            if locals.contains(s)
-                || known_globals.contains(s)
-                || known_globals.contains(trimmed)
-                || map_lean_ctor_name(trimmed).is_some()
-                || matches!(s.as_str(), "result" | "self" | "value")
-            {
-                true
-            } else if s.starts_with('.') {
-                false
-            } else {
-                deps.insert(disambiguate_fn_key(s, 0, overloaded));
-                true
-            }
-        }
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
-        } => {
-            collect_expr_call_deps(left, dctx, locals, deps)
-                && collect_expr_call_deps(right, dctx, locals, deps)
-        }
-        ExprKind::Cast {
-            expr: e, ty, mode, ..
-        } => {
-            if *mode == CastMode::Wrapping {
-                let is_fixed_int = matches!(
-                    ty,
-                    TypeExpr::Named { name, args, .. }
-                        if args.is_empty()
-                            && matches!(
-                                name.rsplit('.').next().unwrap_or(name.as_str()),
-                                "UInt8"
-                                    | "Byte"
-                                    | "UInt16"
-                                    | "UInt32"
-                                    | "UInt64"
-                                    | "Int8"
-                                    | "Int16"
-                                    | "Int32"
-                                    | "Int64"
-                                    | "Int"
-                            )
-                );
-                if !is_fixed_int {
-                    return false;
-                }
-            }
-            collect_expr_call_deps(e, dctx, locals, deps)
-        }
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Old(e)
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::GenericInst { expr: e, .. }
-        | ExprKind::TupleIndex { target: e, .. } => collect_expr_call_deps(e, dctx, locals, deps),
-        ExprKind::Field { target, field } => {
-            if let ExprKind::Ident(tname) = &target.kind
-                && matches!(
-                    tname.as_str(),
-                    "Float" | "Float32" | "Float64" | "Int" | "Bytes" | "Text"
-                )
-            {
-                return false;
-            }
-            if matches!(
-                field.as_str(),
-                "from_bits" | "to_bits" | "display" | "to_text" | "parse_int" | "slice" | "byte_at"
-            ) {
-                return false;
-            }
-            collect_expr_call_deps(target, dctx, locals, deps)
-        }
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Field { target, field } = &callee.kind {
-                if field == "raw" && args.is_empty() {
-                    return collect_expr_call_deps(target, dctx, locals, deps);
-                }
-                if (field == "from" || field == "new")
-                    && args.len() == 1
-                    && target_distinct_name(target).is_some_and(|n| {
-                        let short = n.rsplit('.').next().unwrap_or(n);
-                        known_globals.contains(n) || known_globals.contains(short)
-                    })
-                {
-                    return collect_expr_call_deps(&args[0].value, dctx, locals, deps);
-                }
-                if field == "from_tag" && args.len() == 1 {
-                    if let Some(tname) = static_type_target_name(target) {
-                        let short = tname.rsplit('.').next().unwrap_or(tname);
-                        if let Some(ft_fn) = dctx
-                            .repr_from_tag_fns
-                            .get(tname)
-                            .or_else(|| dctx.repr_from_tag_fns.get(short))
-                        {
-                            deps.insert(ft_fn.clone());
-                            return collect_expr_call_deps(&args[0].value, dctx, locals, deps);
-                        }
-                    }
-                    return false;
-                }
-                if field == "empty"
-                    && args.is_empty()
-                    && static_type_target_name(target) == Some("GhostSeq")
-                {
-                    return true;
-                }
-                if field == "from_raw" && args.len() == 1 {
-                    let is_bf = static_type_target_name(target).is_some_and(|tn| {
-                        let short = tn.rsplit('.').next().unwrap_or(tn);
-                        dctx.layout.is_some_and(|l| {
-                            l.bitfields.contains_key(tn)
-                                || l.bitfields
-                                    .keys()
-                                    .any(|k| k.rsplit('.').next() == Some(short))
-                        })
-                    });
-                    if is_bf {
-                        return collect_expr_call_deps(&args[0].value, dctx, locals, deps);
-                    }
-                    return false;
-                }
-                let target_ty = resolve_expr_type_name(
-                    target,
-                    dctx.local_types,
-                    dctx.record_field_types,
-                    dctx.repr_tag_fns,
-                );
-                if field == "tag" && args.is_empty() {
-                    if let Some(enum_ty) = target_ty.as_deref() {
-                        if let Some(tag_fn) = dctx.repr_tag_fns.get(enum_ty) {
-                            deps.insert(tag_fn.clone());
-                            return collect_expr_call_deps(target, dctx, locals, deps);
-                        }
-                        if let Some(lifted) =
-                            dctx.lifted_method_fns.get(&(enum_ty.to_string(), "tag".to_string()))
-                        {
-                            deps.insert(lifted.clone());
-                            return collect_expr_call_deps(target, dctx, locals, deps);
-                        }
-                    }
-                    return false;
-                }
-                if !is_supported_lean_builtin_method(
-                    field.as_str(),
-                    args.len(),
-                    target_ty.as_deref(),
-                    dctx.layout,
-                ) {
-                    if let Some(ty_name) = target_ty.as_deref()
-                        && let Some(lifted) =
-                            dctx.lifted_method_fns.get(&(ty_name.to_string(), field.clone()))
-                    {
-                        deps.insert(lifted.clone());
-                        return collect_expr_call_deps(target, dctx, locals, deps)
-                            && args
-                                .iter()
-                                .all(|a| collect_expr_call_deps(&a.value, dctx, locals, deps));
-                    }
-                    return false;
-                }
-                return collect_expr_call_deps(target, dctx, locals, deps)
-                    && args
-                        .iter()
-                        .all(|a| collect_expr_call_deps(&a.value, dctx, locals, deps));
-            }
-            if let ExprKind::GenericInst { expr: inner, .. } = &callee.kind
-                && let ExprKind::Ident(cname) = &inner.kind
-                && matches!(cname.as_str(), "size_of" | "align_of" | "offset_of")
-            {
-                return true;
-            }
-            if let ExprKind::Ident(cname) = &callee.kind {
-                let trimmed = cname.strip_prefix('.').unwrap_or(cname);
-                if !matches!(
-                    trimmed,
-                    "len"
-                        | "bytes_len"
-                        | "bytes_read_u16_le"
-                        | "bytes_read_u32_le"
-                        | "bytes_read_u64_le"
-                        | "bytes_write_u16_le"
-                        | "bytes_write_u32_le"
-                        | "bytes_write_u64_le"
-                        | "implies"
-                        | "size_of"
-                        | "align_of"
-                        | "offset_of"
-                ) && map_lean_ctor_name(trimmed).is_none()
-                    && !known_globals.contains(cname)
-                    && !known_globals.contains(trimmed)
-                    && !locals.contains(cname)
-                {
-                    if cname.starts_with('.') {
-                        return false;
-                    }
-                    deps.insert(disambiguate_fn_key(cname, args.len(), overloaded));
-                }
-            } else if !collect_expr_call_deps(callee, dctx, locals, deps) {
-                return false;
-            }
-            args.iter()
-                .all(|a| collect_expr_call_deps(&a.value, dctx, locals, deps))
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            collect_expr_call_deps(cond, dctx, locals, deps)
-                && collect_block_call_deps(then_block, dctx, locals, deps)
-                && else_branch
-                    .as_deref()
-                    .is_none_or(|e| collect_expr_call_deps(e, dctx, locals, deps))
-        }
-        ExprKind::MatchPred { scrutinee, .. } => collect_expr_call_deps(scrutinee, dctx, locals, deps),
-        ExprKind::Match { scrutinee, arms } => {
-            if !collect_expr_call_deps(scrutinee, dctx, locals, deps) {
-                return false;
-            }
-            for arm in arms {
-                let mut arm_locals = locals.clone();
-                for pat in &arm.patterns {
-                    collect_pattern_bindings(pat, &mut arm_locals);
-                }
-                if let Some(g) = &arm.guard
-                    && !collect_expr_call_deps(g, dctx, &arm_locals, deps)
-                {
-                    return false;
-                }
-                if !collect_expr_call_deps(&arm.body, dctx, &arm_locals, deps) {
-                    return false;
-                }
-            }
-            true
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            collect_block_call_deps(b, dctx, locals, deps)
-        }
-        ExprKind::Quantifier {
-            var, lo, hi, body, ..
-        } => {
-            let mut q_locals = locals.clone();
-            q_locals.insert(var.clone());
-            collect_expr_call_deps(lo, dctx, locals, deps)
-                && collect_expr_call_deps(hi, dctx, locals, deps)
-                && collect_expr_call_deps(body, dctx, &q_locals, deps)
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            es.iter().all(|e| collect_expr_call_deps(e, dctx, locals, deps))
-        }
-        ExprKind::RecordLit { fields, .. } => fields
-            .iter()
-            .all(|(_, v)| collect_expr_call_deps(v, dctx, locals, deps)),
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            collect_expr_call_deps(base, dctx, locals, deps)
-                && fields
-                    .iter()
-                    .all(|(_, v)| collect_expr_call_deps(v, dctx, locals, deps))
-        }
-        _ => false,
-    }
+    let mut v = CallDepVisitor {
+        dctx,
+        locals: locals.clone(),
+        local_types: dctx.local_types.clone(),
+        deps,
+        ok: true,
+    };
+    v.visit_expr(expr);
+    v.ok
 }
 
 pub(super) fn collect_pattern_bindings(pat: &Pattern, out: &mut BTreeSet<String>) {
@@ -329,97 +364,22 @@ pub(super) fn collect_block_call_deps(
     locals: &BTreeSet<String>,
     deps: &mut BTreeSet<String>,
 ) -> bool {
-    let mut cur_locals = locals.clone();
-    let mut cur_types = dctx.local_types.clone();
-    for st in &blk.stmts {
-        let step_ctx = CallDepCtx {
-            local_types: &cur_types,
-            ..*dctx
-        };
-        match st {
-            Stmt::Let { name, ty, value, .. } => {
-                if !collect_expr_call_deps(value, &step_ctx, &cur_locals, deps) {
-                    return false;
-                }
-                cur_locals.insert(name.clone());
-                let resolved = ty.as_ref().and_then(short_named_type).or_else(|| {
-                    resolve_expr_type_name(
-                        value,
-                        &cur_types,
-                        dctx.record_field_types,
-                        dctx.repr_tag_fns,
-                    )
-                });
-                if let Some(t) = resolved {
-                    cur_types.insert(name.clone(), t);
-                }
-            }
-            Stmt::LetRecord { fields, value, .. } => {
-                if !collect_expr_call_deps(value, &step_ctx, &cur_locals, deps) {
-                    return false;
-                }
-                for (_, bname, _) in fields {
-                    if bname != "_" {
-                        cur_locals.insert(bname.clone());
-                    }
-                }
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                if !collect_expr_call_deps(v, &step_ctx, &cur_locals, deps) {
-                    return false;
-                }
-            }
-            Stmt::Expr { expr, .. } => {
-                if let Some((bname, _, off, val)) = parse_oop_bytes_write_stmt(expr) {
-                    if !cur_locals.contains(bname)
-                        || !collect_expr_call_deps(off, &step_ctx, &cur_locals, deps)
-                        || !collect_expr_call_deps(val, &step_ctx, &cur_locals, deps)
-                    {
-                        return false;
-                    }
-                } else {
-                    return false;
-                }
-            }
-            Stmt::Ghost { .. } | Stmt::Assert { .. } | Stmt::Return { value: None, .. } => {}
-            _ => return false,
-        }
-    }
-    let tail_ctx = CallDepCtx {
-        local_types: &cur_types,
-        ..*dctx
+    let mut v = CallDepVisitor {
+        dctx,
+        locals: locals.clone(),
+        local_types: dctx.local_types.clone(),
+        deps,
+        ok: true,
     };
-    blk.tail
-        .as_deref()
-        .is_none_or(|t| collect_expr_call_deps(t, &tail_ctx, &cur_locals, deps))
+    v.visit_block(blk);
+    v.ok
 }
 
 pub(super) fn collect_type_named_refs(ty: &TypeExpr, out: &mut BTreeSet<String>) {
-    match ty {
-        TypeExpr::Named { name, args, .. } => {
-            let short = name.rsplit('.').next().unwrap_or(name.as_str());
-            out.insert(short.to_string());
-            for a in args {
-                collect_type_named_refs(a, out);
-            }
-        }
-        TypeExpr::Tuple(es, _) => {
-            for e in es {
-                collect_type_named_refs(e, out);
-            }
-        }
-        TypeExpr::Array { elem, .. } => collect_type_named_refs(elem, out),
-        TypeExpr::Fn { params, ret, .. } => {
-            for p in params {
-                collect_type_named_refs(p, out);
-            }
-            if let Some(r) = ret {
-                collect_type_named_refs(r, out);
-            }
-        }
-        TypeExpr::Dyn { interface, .. } => {
-            out.insert(interface.clone());
-        }
+    let mut raw = BTreeSet::new();
+    taut_syntax::ast_helpers::collect_type_expr_names(ty, &mut raw);
+    for name in raw {
+        out.insert(name.rsplit('.').next().unwrap_or(name.as_str()).to_string());
     }
 }
 

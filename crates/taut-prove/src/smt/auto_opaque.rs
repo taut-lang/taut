@@ -16,161 +16,67 @@ pub fn auto_summary_stats() -> (usize, usize) {
     )
 }
 
-fn expr_ast_nodes(e: &Expr, limit: usize) -> usize {
-    if limit == 0 {
-        return 1;
-    }
-    let mut n = 1usize;
-    match &e.kind {
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            n += expr_ast_nodes(left, limit.saturating_sub(n));
-            n += expr_ast_nodes(right, limit.saturating_sub(n));
-        }
-        ExprKind::Unary { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::TryCast { expr, .. }
-        | ExprKind::Old(expr)
-        | ExprKind::Try(expr)
-        | ExprKind::Await(expr)
-        | ExprKind::Field { target: expr, .. }
-        | ExprKind::TupleIndex { target: expr, .. }
-        | ExprKind::GenericInst { expr, .. } => {
-            n += expr_ast_nodes(expr, limit.saturating_sub(n));
-        }
-        ExprKind::Index { target, index } => {
-            n += expr_ast_nodes(target, limit.saturating_sub(n));
-            n += expr_ast_nodes(index, limit.saturating_sub(n));
-        }
-        ExprKind::Call { callee, args } => {
-            n += expr_ast_nodes(callee, limit.saturating_sub(n));
-            for a in args {
-                if n > limit {
-                    break;
-                }
-                n += expr_ast_nodes(&a.value, limit.saturating_sub(n));
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            n += expr_ast_nodes(cond, limit.saturating_sub(n));
-            n += block_ast_nodes(then_block, limit.saturating_sub(n));
-            if let Some(eb) = else_branch {
-                n += expr_ast_nodes(eb, limit.saturating_sub(n));
-            }
-        }
-        ExprKind::Match { scrutinee, arms } => {
-            n += expr_ast_nodes(scrutinee, limit.saturating_sub(n));
-            for a in arms {
-                if n > limit {
-                    break;
-                }
-                if let Some(g) = &a.guard {
-                    n += expr_ast_nodes(g, limit.saturating_sub(n));
-                }
-                n += expr_ast_nodes(&a.body, limit.saturating_sub(n));
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => {
-            n += block_ast_nodes(b, limit.saturating_sub(n));
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            for elem in es {
-                if n > limit {
-                    break;
-                }
-                n += expr_ast_nodes(elem, limit.saturating_sub(n));
-            }
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            for (_, v) in fields {
-                if n > limit {
-                    break;
-                }
-                n += expr_ast_nodes(v, limit.saturating_sub(n));
-            }
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            n += expr_ast_nodes(lo, limit.saturating_sub(n));
-            n += expr_ast_nodes(hi, limit.saturating_sub(n));
-            n += expr_ast_nodes(body, limit.saturating_sub(n));
-        }
-        _ => {}
-    }
-    n
-}
-
 fn block_has_loop(blk: &Block) -> bool {
-    for s in &blk.stmts {
-        match s {
-            Stmt::While { .. } | Stmt::For { .. } => return true,
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Return { value: Some(value), .. } => {
-                if expr_has_loop(value) {
-                    return true;
-                }
+    struct HasLoop(bool);
+    impl<'ast> AstVisitor<'ast> for HasLoop {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if self.0 {
+                return;
             }
-            _ => {}
+            if matches!(stmt, Stmt::While { .. } | Stmt::For { .. }) {
+                self.0 = true;
+                return;
+            }
+            walk_stmt(self, stmt);
+        }
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if !self.0 {
+                walk_expr(self, expr);
+            }
         }
     }
-    blk.tail.as_deref().is_some_and(expr_has_loop)
-}
-
-fn expr_has_loop(e: &Expr) -> bool {
-    match &e.kind {
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_has_loop(cond)
-                || block_has_loop(then_block)
-                || else_branch.as_deref().is_some_and(expr_has_loop)
-        }
-        ExprKind::Block(b) | ExprKind::Wrapping(b) | ExprKind::Unsafe(b) => block_has_loop(b),
-        ExprKind::Match { scrutinee, arms } => {
-            expr_has_loop(scrutinee) || arms.iter().any(|a| expr_has_loop(&a.body))
-        }
-        _ => false,
-    }
+    let mut v = HasLoop(false);
+    v.visit_block(blk);
+    v.0
 }
 
 fn block_ast_nodes(blk: &Block, limit: usize) -> usize {
-    let mut n = 0usize;
-    for s in &blk.stmts {
-        if n > limit {
-            break;
+    struct NodeCounter {
+        count: usize,
+        limit: usize,
+    }
+    impl<'ast> AstVisitor<'ast> for NodeCounter {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_stmt(&mut self, stmt: &'ast Stmt) {
+            if self.count > self.limit {
+                return;
+            }
+            self.count += 1;
+            match stmt {
+                Stmt::Assert { cond, .. } => self.visit_expr(cond),
+                Stmt::Let { .. }
+                | Stmt::LetTuple { .. }
+                | Stmt::LetRecord { .. }
+                | Stmt::Expr { .. }
+                | Stmt::Return { .. }
+                | Stmt::Assign { .. } => walk_stmt(self, stmt),
+                _ => {}
+            }
         }
-        n += 1;
-        match s {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Expr { expr: value, .. }
-            | Stmt::Return { value: Some(value), .. } => {
-                n += expr_ast_nodes(value, limit.saturating_sub(n));
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.count > self.limit {
+                return;
             }
-            Stmt::Assign { target, value, .. } => {
-                n += expr_ast_nodes(target, limit.saturating_sub(n));
-                n += expr_ast_nodes(value, limit.saturating_sub(n));
-            }
-            Stmt::Assert { cond, .. } => {
-                n += expr_ast_nodes(cond, limit.saturating_sub(n));
-            }
-            _ => {}
+            self.count += 1;
+            walk_expr(self, expr);
         }
     }
-    if let Some(t) = &blk.tail {
-        if n <= limit {
-            n += expr_ast_nodes(t, limit.saturating_sub(n));
-        }
-    }
-    n
+    let mut v = NodeCounter { count: 0, limit };
+    v.visit_block(blk);
+    v.count
 }
 
 fn fn_can_reach_self(start: &str, pure_fns: &BTreeMap<String, FnDecl>) -> bool {
@@ -213,61 +119,31 @@ pub(super) fn is_small_acyclic_body(f: &FnDecl, pure_fns: &BTreeMap<String, FnDe
 }
 
 fn expr_mentions_fn_or_old(e: &Expr, fname: &str) -> bool {
-    match &e.kind {
-        ExprKind::Old(_) => true,
-        ExprKind::Call { callee, args } => {
-            if let ExprKind::Ident(c) = &callee.kind {
-                if c == fname {
-                    return true;
-                }
+    struct MentionsFnOrOld<'a> {
+        fname: &'a str,
+        found: bool,
+    }
+    impl<'ast> AstVisitor<'ast> for MentionsFnOrOld<'_> {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.found {
+                return;
             }
-            expr_mentions_fn_or_old(callee, fname)
-                || args.iter().any(|a| expr_mentions_fn_or_old(&a.value, fname))
+            match &expr.kind {
+                ExprKind::Old(_) => self.found = true,
+                ExprKind::Call { callee, .. }
+                    if matches!(&callee.kind, ExprKind::Ident(c) if c == self.fname) =>
+                {
+                    self.found = true;
+                }
+                _ => walk_expr(self, expr),
+            }
         }
-        ExprKind::Binary { left, right, .. } | ExprKind::Range { start: left, end: right } => {
-            expr_mentions_fn_or_old(left, fname) || expr_mentions_fn_or_old(right, fname)
-        }
-        ExprKind::Unary { expr, .. }
-        | ExprKind::Cast { expr, .. }
-        | ExprKind::TryCast { expr, .. }
-        | ExprKind::Field { target: expr, .. }
-        | ExprKind::TupleIndex { target: expr, .. } => expr_mentions_fn_or_old(expr, fname),
-        ExprKind::Index { target, index } => {
-            expr_mentions_fn_or_old(target, fname) || expr_mentions_fn_or_old(index, fname)
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_mentions_fn_or_old(cond, fname)
-                || then_block
-                    .tail
-                    .as_deref()
-                    .is_some_and(|t| expr_mentions_fn_or_old(t, fname))
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|eb| expr_mentions_fn_or_old(eb, fname))
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_mentions_fn_or_old(lo, fname)
-                || expr_mentions_fn_or_old(hi, fname)
-                || expr_mentions_fn_or_old(body, fname)
-        }
-        ExprKind::Block(b) | ExprKind::Wrapping(b) => b
-            .tail
-            .as_deref()
-            .is_some_and(|t| expr_mentions_fn_or_old(t, fname)),
-        _ => false,
     }
-}
-
-fn fmt_smt_i128(v: i128) -> String {
-    if v < 0 {
-        format!("(- {})", v.unsigned_abs())
-    } else {
-        v.to_string()
-    }
+    let mut v = MentionsFnOrOld { fname, found: false };
+    v.visit_expr(e);
+    v.found
 }
 
 impl SmtQuery {
@@ -396,56 +272,39 @@ impl SmtQuery {
         if let Some(pred) = &p.predicate {
             param_refinements.push((p.name.clone(), pred.clone()));
         }
-        let mut cur = &p.ty;
-        let mut seen_aliases = BTreeSet::new();
-        loop {
-            match cur {
-                TypeExpr::Named { name, args, .. } => {
-                    if let Some(alias) = self.type_aliases.get(name) {
-                        if !seen_aliases.insert(name.clone()) {
-                            return false;
-                        }
-                        if !alias.type_params.is_empty() || !args.is_empty() {
-                            return false;
-                        }
-                        if let Some(pred) = &alias.predicate {
-                            param_refinements.push((p.name.clone(), pred.clone()));
-                        }
-                        cur = &alias.base;
-                        continue;
-                    }
-                    if !args.is_empty() {
-                        return sort.is_ghost_view();
-                    }
-                    if let Some(sk) = taut_syntax::ScalarKind::from_name(name) {
-                        if sk.is_int() {
-                            if sort != SmtSort::Int {
-                                return false;
-                            }
-                            let (Some(lo), Some(hi)) = (sk.min_i128(), sk.max_i128()) else {
-                                return false;
-                            };
-                            domain_terms.push(format!("(<= {} {})", fmt_smt_i128(lo), psym));
-                            domain_terms.push(format!("(<= {} {})", psym, fmt_smt_i128(hi)));
-                            return true;
-                        }
-                        if sk.is_float() {
-                            return sort.is_float_like();
-                        }
-                        return false;
-                    }
-                    if name == "Bool" {
-                        return sort == SmtSort::Bool;
-                    }
-                    if name == "Real" {
-                        return sort == SmtSort::Real;
-                    }
-                    // Fail closed on records, enums, raw pointers, or unknown nominal types whose
-                    // implicit invariants/domains are not captured by an unbounded SMT `Int`.
-                    return false;
-                }
-                _ => return false,
+        let Ok((base_ty, alias_preds)) = unwrap_smt_type_aliases(&p.ty, &self.type_aliases) else {
+            return false;
+        };
+        for (_, pred) in alias_preds {
+            param_refinements.push((p.name.clone(), pred));
+        }
+        let TypeExpr::Named { name, args, .. } = &base_ty else {
+            return false;
+        };
+        if !args.is_empty() {
+            return sort.is_ghost_view();
+        }
+        if !name.contains('.')
+            && let Some(ir) = crate::IntRangeDomain::from_scalar_name(
+                name,
+                crate::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+            )
+        {
+            if sort != SmtSort::Int {
+                return false;
             }
+            let (lo, hi) = ir.smt_bounds();
+            domain_terms.push(format!("(<= {} {})", lo, psym));
+            domain_terms.push(format!("(<= {} {})", psym, hi));
+            return true;
+        }
+        if let Some(sk) = taut_syntax::ScalarKind::from_name(name) {
+            return sk.is_float() && sort.is_float_like();
+        }
+        match name.as_str() {
+            "Bool" => sort == SmtSort::Bool,
+            "Real" => sort == SmtSort::Real,
+            _ => false,
         }
     }
 

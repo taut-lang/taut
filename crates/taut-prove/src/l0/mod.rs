@@ -13,8 +13,9 @@ mod simp;
 pub use bitpack::{BitPackSpec, BitSegment, BitUnpackProof, BitUnpackWitness};
 pub use bv_decide::known_bits_add;
 pub use bytes::{
-    BytesWriteEntry, bytes_length_preserving_root, is_bytes_read_expr, parse_bytes_read_call,
-    parse_bytes_read_op_name, parse_bytes_write_call, parse_bytes_write_op_name,
+    BytesWriteEntry, bytes_length_preserving_root, is_bytes_read_expr, parse_bytes_endian_suffix,
+    parse_bytes_read_call, parse_bytes_read_op_name, parse_bytes_write_call,
+    parse_bytes_write_op_name,
 };
 pub use ctfe::CtfeVal;
 pub use domain::{AbsInt, Congruence, Interval};
@@ -507,37 +508,29 @@ impl L0Env {
     }
 
     pub(super) fn expr_mentions_var_matching(expr: &Expr, name: &str) -> bool {
-        if let Some(v) = expr_var_name(expr, None)
-            && key_matches_var(&v, name)
-        {
-            return true;
+        struct VarMention<'a> {
+            name: &'a str,
+            found: bool,
         }
-        match &expr.kind {
-            ExprKind::Ident(s) => key_matches_var(s, name),
-            ExprKind::Binary { left, right, .. }
-            | ExprKind::Index { target: left, index: right }
-            | ExprKind::Range { start: left, end: right } => {
-                Self::expr_mentions_var_matching(left, name)
-                    || Self::expr_mentions_var_matching(right, name)
+        impl<'ast> AstVisitor<'ast> for VarMention<'_> {
+            fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+            fn visit_pattern(&mut self, _: &'ast Pattern) {}
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                if self.found {
+                    return;
+                }
+                if expr_var_name(expr, None).is_some_and(|v| key_matches_var(&v, self.name))
+                    || matches!(&expr.kind, ExprKind::Ident(s) if key_matches_var(s, self.name))
+                {
+                    self.found = true;
+                    return;
+                }
+                walk_expr(self, expr);
             }
-            ExprKind::Unary { expr: e, .. }
-            | ExprKind::Field { target: e, .. }
-            | ExprKind::TupleIndex { target: e, .. }
-            | ExprKind::Cast { expr: e, .. }
-            | ExprKind::TryCast { expr: e, .. }
-            | ExprKind::MatchPred { scrutinee: e, .. }
-            | ExprKind::Old(e) => Self::expr_mentions_var_matching(e, name),
-            ExprKind::Call { callee, args } => {
-                Self::expr_mentions_var_matching(callee, name)
-                    || args
-                        .iter()
-                        .any(|a| Self::expr_mentions_var_matching(&a.value, name))
-            }
-            ExprKind::Tuple(es) | ExprKind::List(es) => {
-                es.iter().any(|e| Self::expr_mentions_var_matching(e, name))
-            }
-            _ => false,
         }
+        let mut v = VarMention { name, found: false };
+        v.visit_expr(expr);
+        v.found
     }
 
     pub fn set_bit_mask(&mut self, name: impl Into<String>, must_ones: u64, possible_ones: u64) {

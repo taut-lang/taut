@@ -878,15 +878,6 @@ pub(super) fn resolve_call_target_fn<'a>(
     }
 }
 
-/// Extract display type string for a `For` loop binding from its iterator expression.
-#[allow(dead_code)]
-pub(super) fn infer_for_elem_type(
-    iter: &Expr,
-    locals: &std::collections::BTreeMap<String, String>,
-) -> Option<String> {
-    taut_syntax::ide_ast::infer_for_iter_elem_type(iter, locals)
-}
-
 /// Helper to check whether a `TypeExpr` is a named `Tuple` and split its display elements.
 pub(super) fn split_tuple_type_display(ty_disp: &str) -> Option<Vec<String>> {
     let inner = ty_disp.strip_prefix('(')?.strip_suffix(')')?;

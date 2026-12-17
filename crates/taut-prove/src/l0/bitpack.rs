@@ -178,83 +178,31 @@ impl L0Env {
                 value.span,
             );
             sub.assume_expr(&eq, self_var);
-            let inlined_val = Self::substitute_block_locals(value, &local_lets, 0);
+            let inlined_val = Self::substitute_block_locals(value, &local_lets);
             local_lets.insert(name.clone(), inlined_val);
         }
         Some((sub, local_lets, tail))
     }
 
-    fn substitute_block_locals(
-        expr: &Expr,
-        locals: &BTreeMap<String, Expr>,
-        depth: usize,
-    ) -> Expr {
-        if depth > 16 || locals.is_empty() {
+    fn substitute_block_locals(expr: &Expr, locals: &BTreeMap<String, Expr>) -> Expr {
+        if locals.is_empty() {
             return expr.clone();
         }
-        match &expr.kind {
-            ExprKind::Ident(v) => locals
-                .get(v)
-                .cloned()
-                .unwrap_or_else(|| expr.clone()),
-            ExprKind::Unary { op, expr: inner } => Expr::new(
-                ExprKind::Unary {
-                    op: *op,
-                    expr: Box::new(Self::substitute_block_locals(inner, locals, depth + 1)),
-                },
-                expr.span,
-            ),
-            ExprKind::Binary { op, left, right } => Expr::new(
-                ExprKind::Binary {
-                    op: *op,
-                    left: Box::new(Self::substitute_block_locals(left, locals, depth + 1)),
-                    right: Box::new(Self::substitute_block_locals(right, locals, depth + 1)),
-                },
-                expr.span,
-            ),
-            ExprKind::Cast { expr: inner, ty, mode } => Expr::new(
-                ExprKind::Cast {
-                    expr: Box::new(Self::substitute_block_locals(inner, locals, depth + 1)),
-                    ty: ty.clone(),
-                    mode: *mode,
-                },
-                expr.span,
-            ),
-            ExprKind::If {
-                cond,
-                then_block,
-                else_branch,
-            } => {
-                let mut tb = then_block.clone();
-                if tb.stmts.is_empty()
-                    && let Some(t) = &tb.tail
+        let mut out = taut_syntax::subst_expr_map(expr, locals);
+        struct UnwrapTrivialBlocks;
+        impl AstMutVisitor for UnwrapTrivialBlocks {
+            fn visit_expr_mut(&mut self, e: &mut Expr) {
+                walk_expr_mut(self, e);
+                if let ExprKind::Block(b) = &mut e.kind
+                    && b.stmts.is_empty()
+                    && let Some(t) = b.tail.take()
                 {
-                    tb.tail = Some(Box::new(Self::substitute_block_locals(
-                        t,
-                        locals,
-                        depth + 1,
-                    )));
-                }
-                Expr::new(
-                    ExprKind::If {
-                        cond: Box::new(Self::substitute_block_locals(cond, locals, depth + 1)),
-                        then_block: tb,
-                        else_branch: else_branch
-                            .as_deref()
-                            .map(|e| Box::new(Self::substitute_block_locals(e, locals, depth + 1))),
-                    },
-                    expr.span,
-                )
-            }
-            ExprKind::Block(b) if b.stmts.is_empty() => {
-                if let Some(t) = &b.tail {
-                    Self::substitute_block_locals(t, locals, depth + 1)
-                } else {
-                    expr.clone()
+                    *e = *t;
                 }
             }
-            _ => expr.clone(),
         }
+        UnwrapTrivialBlocks.visit_expr_mut(&mut out);
+        out
     }
 
     #[inline(never)]
@@ -268,7 +216,7 @@ impl L0Env {
         let mut spec = sub.extract_bit_pack_with_inline(tail, self_var, inline_var)?;
         for seg in &mut spec.segments {
             if let Some(se) = &mut seg.expr {
-                *se = Self::substitute_block_locals(se, &local_lets, 0);
+                *se = Self::substitute_block_locals(se, &local_lets);
             }
         }
         Some(spec)
@@ -359,7 +307,7 @@ impl L0Env {
         ) {
             for mut seg in sub_spec.segments {
                 if let Some(se) = &mut seg.expr {
-                    *se = Self::substitute_block_locals(se, &local_lets, 0);
+                    *se = Self::substitute_block_locals(se, &local_lets);
                 }
                 if !out.try_push(seg) {
                     return false;

@@ -48,7 +48,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
     let mut inout_params: Vec<String> = Vec::new();
     let mut inout_record_names: BTreeSet<String> = BTreeSet::new();
     for p in &decl.params {
-        let p_eff_ty = subst_m5_type_expr(&p.effective_type(), &self_tmap);
+        let p_eff_ty = subst_type_expr(&p.effective_type(), &self_tmap);
         let (pshape, ppreds) = match resolve_m5_type(&p_eff_ty, ctx, 0) {
             Ok(v) => v,
             Err(r) => return MirVerifyOutcome::Unsupported(r),
@@ -94,7 +94,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
         entry_env.insert(p.name.clone(), psym);
     }
 
-    let ret_ty_subst = decl.ret_ty.as_ref().map(|rt| subst_m5_type_expr(rt, &self_tmap));
+    let ret_ty_subst = decl.ret_ty.as_ref().map(|rt| subst_type_expr(rt, &self_tmap));
     let ret_resolved: Option<(M5Shape, Vec<Expr>)> = match &ret_ty_subst {
         Some(rt) => match resolve_m5_type(rt, ctx, 0) {
             Ok(v) => Some(v),
@@ -1253,6 +1253,18 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                                 storage: M5ListStorage::Scalar(arr_term),
                             },
                         );
+                    } else if matches!(callee.as_str(), "push" | "list_push") && args.len() == 2 {
+                        b.uses_array = true;
+                        let (Some(lv), Some(nv)) =
+                            (val_syms.get(&args[0]).cloned(), val_syms.get(&args[1]).cloned())
+                        else {
+                            return MirVerifyOutcome::Unsupported("missing push args".into());
+                        };
+                        let new_list = match encode_m5_list_push(lv, &nv) {
+                            Ok(l) => l,
+                            Err(r) => return MirVerifyOutcome::Unsupported(r),
+                        };
+                        val_syms.insert(*dst, new_list);
                     } else if callee == "__mir_to_int" && args.len() == 1 {
                         let Some(av) = val_syms.get(&args[0]) else {
                             return MirVerifyOutcome::Unsupported("missing __mir_to_int arg".into());
@@ -1622,26 +1634,12 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         }
                     } else if method == "push" && args.len() == 1 {
                         b.uses_array = true;
-                        let M5Sym::List {
-                            elem_shape,
-                            len,
-                            storage: M5ListStorage::Scalar(arr),
-                        } = rv
-                        else {
-                            return MirVerifyOutcome::Unsupported("MethodCall push() on non-scalar List".into());
-                        };
                         let Some(nv) = val_syms.get(&args[0]).cloned() else {
                             return MirVerifyOutcome::Unsupported("missing push arg".into());
                         };
-                        let nterm = match &nv {
-                            M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
-                            M5Sym::Bool(t) | M5Sym::Text(t) => t.clone(),
-                            _ => return MirVerifyOutcome::Unsupported("non-scalar push elem".into()),
-                        };
-                        let new_list = M5Sym::List {
-                            elem_shape,
-                            len: format!("(+ {} 1)", len),
-                            storage: M5ListStorage::Scalar(format!("(store {} {} {})", arr, len, nterm)),
+                        let new_list = match encode_m5_list_push(rv, &nv) {
+                            Ok(l) => l,
+                            Err(r) => return MirVerifyOutcome::Unsupported(r),
                         };
                         if let Some(slot_name) = inout_slot {
                             slots.insert(slot_name.clone(), new_list.clone());
@@ -1689,7 +1687,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                             let Some(sv) = val_syms.get(av).cloned() else {
                                 return MirVerifyOutcome::Unsupported("missing method call arg".into());
                             };
-                            let pty = subst_m5_type_expr(&p.effective_type(), &callee_self_tmap);
+                            let pty = subst_type_expr(&p.effective_type(), &callee_self_tmap);
                             if let Ok((_, ppreds)) = resolve_m5_type(&pty, ctx, 0) {
                                 for pp in &ppreds {
                                     match encode_m5_contract(pp, &BTreeMap::new(), None, Some(&sv), ctx, &mut b)
@@ -1730,7 +1728,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                         let Some(crt_raw) = &cdecl.ret_ty else {
                             return MirVerifyOutcome::Unsupported("unit method unsupported in M5".into());
                         };
-                        let crt = subst_m5_type_expr(crt_raw, &callee_self_tmap);
+                        let crt = subst_type_expr(crt_raw, &callee_self_tmap);
                         let (crshape, crpreds) = match resolve_m5_type(&crt, ctx, 0) {
                             Ok(v) => v,
                             Err(r) => return MirVerifyOutcome::Unsupported(r),

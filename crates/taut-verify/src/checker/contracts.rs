@@ -875,6 +875,22 @@ impl CheckerCtx {
     }
 
     pub(super) fn compute_elem_abs_int(&self, elem_ty: &TypeExpr, base_env: &L0Env) -> Option<AbsInt> {
+        let resolver = taut_prove::TypeDomainResolver::from_defs(
+            &self.defs.type_aliases,
+            &self.defs.enums,
+            taut_prove::IntRangeDomain::VALUE_PTR_WIDTH_BITS,
+        );
+        let dom = resolver.resolve(elem_ty);
+        let alias_pred = self
+            .resolve_alias_predicate(elem_ty)
+            .filter(|p| !matches!(p.kind, ExprKind::Bool(false)));
+        let narrow_int = (!dom.is_repr_unit_enum)
+            .then_some(dom.underlying_int)
+            .flatten()
+            .filter(|ir| ir.is_narrow_or_unsigned());
+        if alias_pred.is_none() && narrow_int.is_none() {
+            return None;
+        }
         let mut tmp = L0Env {
             pure_fns: base_env.pure_fns.clone(),
             pure_fn_overloads: base_env.pure_fn_overloads.clone(),
@@ -882,44 +898,19 @@ impl CheckerCtx {
             overridden_distinct_ctors: base_env.overridden_distinct_ctors.clone(),
             ..Default::default()
         };
-        let mut cur = elem_ty.clone();
-        let mut refined = false;
-        for _ in 0..8 {
-            let TypeExpr::Named { name, args, .. } = cur else {
-                break;
-            };
-            if let Some(ir) = self.target_int_domain(&name) {
-                if ir.is_narrow_or_unsigned() {
-                    let base_iv = AbsInt::from_interval(Interval {
-                        min: ir.min,
-                        max: ir.max,
-                    });
-                    let next = if tmp.ints.contains_key("__elem__") {
-                        tmp.get_int("__elem__").meet_preserving_wide(base_iv)
-                    } else {
-                        base_iv
-                    };
-                    tmp.set_int("__elem__", next);
-                    refined = true;
-                }
-                break;
-            } else if ScalarKind::from_name(&name).is_some() {
-                break;
-            } else if let Some(alias) = self.defs.type_aliases.get(&name) {
-                if let Some(pred) = instantiate_alias_predicate(alias, &args) {
-                    tmp.assume_expr(&pred, Some("__elem__"));
-                    refined = true;
-                }
-                cur = alias.base.clone();
+        if let Some(pred) = &alias_pred {
+            tmp.assume_expr(pred, Some("__elem__"));
+        }
+        if let Some(ir) = narrow_int {
+            let base_iv = AbsInt::from_interval(Interval { min: ir.min, max: ir.max });
+            let next = if tmp.ints.contains_key("__elem__") {
+                tmp.get_int("__elem__").meet_preserving_wide(base_iv)
             } else {
-                break;
-            }
+                base_iv
+            };
+            tmp.set_int("__elem__", next);
         }
-        if refined {
-            Some(tmp.get_int("__elem__"))
-        } else {
-            None
-        }
+        Some(tmp.get_int("__elem__"))
     }
 
     pub(super) fn resolve_alias_predicate(&self, ty: &TypeExpr) -> Option<Expr> {

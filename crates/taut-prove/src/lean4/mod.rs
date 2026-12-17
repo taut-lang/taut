@@ -14,7 +14,7 @@
 //! - Zero external crate dependencies (100% `wasm32-unknown-unknown` compatible; invokes local
 //!   `lean` binary on native targets if installed and requested).
 
-mod audit;
+pub mod audit;
 pub mod bridge;
 mod deps;
 mod export;
@@ -1468,94 +1468,48 @@ pub(super) fn render_lean_block_with_ctx(
     }
 }
 
-fn rewrite_wrapping_expr_for_lean(expr: &Expr) -> Expr {
-    let mut e = expr.clone();
-    match &mut e.kind {
-        ExprKind::Binary { op, left, right } => {
-            let nl = rewrite_wrapping_expr_for_lean(left);
-            let nr = rewrite_wrapping_expr_for_lean(right);
-            if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) {
+struct RewriteWrappingForLean;
+
+impl AstMutVisitor for RewriteWrappingForLean {
+    fn visit_type_expr_mut(&mut self, _: &mut TypeExpr) {}
+    fn visit_pattern_mut(&mut self, _: &mut Pattern) {}
+    fn visit_expr_mut(&mut self, expr: &mut Expr) {
+        walk_expr_mut(self, expr);
+        match &mut expr.kind {
+            ExprKind::Binary { op, left, right }
+                if matches!(op, BinOp::Add | BinOp::Sub | BinOp::Mul) =>
+            {
                 let m = match op {
                     BinOp::Add => "wrapping_add",
                     BinOp::Sub => "wrapping_sub",
                     _ => "wrapping_mul",
                 };
-                return Expr::new(
-                    ExprKind::Call {
-                        callee: Box::new(Expr::new(
-                            ExprKind::Field {
-                                target: Box::new(nl),
-                                field: m.to_string(),
-                            },
-                            e.span,
-                        )),
-                        args: vec![CallArg {
-                            name: None,
-                            value: nr,
-                        }],
-                    },
-                    e.span,
-                );
+                let dummy = || Expr::new(ExprKind::Bool(false), expr.span);
+                let nl = std::mem::replace(left.as_mut(), dummy());
+                let nr = std::mem::replace(right.as_mut(), dummy());
+                expr.kind = ExprKind::Call {
+                    callee: Box::new(Expr::new(
+                        ExprKind::Field {
+                            target: Box::new(nl),
+                            field: m.to_string(),
+                        },
+                        expr.span,
+                    )),
+                    args: vec![CallArg {
+                        name: None,
+                        value: nr,
+                    }],
+                };
             }
-            *left = Box::new(nl);
-            *right = Box::new(nr);
+            ExprKind::Cast { mode, .. } => *mode = CastMode::Wrapping,
+            _ => {}
         }
-        ExprKind::Cast {
-            expr: inner, mode, ..
-        } => {
-            *inner = Box::new(rewrite_wrapping_expr_for_lean(inner));
-            *mode = CastMode::Wrapping;
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::GenericInst { expr: inner, .. } => {
-            *inner = Box::new(rewrite_wrapping_expr_for_lean(inner));
-        }
-        ExprKind::Call { callee, args } => {
-            *callee = Box::new(rewrite_wrapping_expr_for_lean(callee));
-            for a in args {
-                a.value = rewrite_wrapping_expr_for_lean(&a.value);
-            }
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            *cond = Box::new(rewrite_wrapping_expr_for_lean(cond));
-            *then_block = rewrite_wrapping_block_for_lean(then_block);
-            if let Some(eb) = else_branch {
-                *eb = Box::new(rewrite_wrapping_expr_for_lean(eb));
-            }
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
-            *b = rewrite_wrapping_block_for_lean(b);
-        }
-        _ => {}
     }
-    e
 }
 
 fn rewrite_wrapping_block_for_lean(blk: &Block) -> Block {
     let mut b = blk.clone();
-    for st in &mut b.stmts {
-        match st {
-            Stmt::Let { value, .. }
-            | Stmt::LetTuple { value, .. }
-            | Stmt::LetRecord { value, .. }
-            | Stmt::Assign { value, .. }
-            | Stmt::Expr { expr: value, .. } => {
-                *value = rewrite_wrapping_expr_for_lean(value);
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                *v = rewrite_wrapping_expr_for_lean(v);
-            }
-            _ => {}
-        }
-    }
-    if let Some(t) = &mut b.tail {
-        *t = Box::new(rewrite_wrapping_expr_for_lean(t));
-    }
+    RewriteWrappingForLean.visit_block_mut(&mut b);
     b
 }
 
@@ -1586,90 +1540,38 @@ fn is_simple_pure_body(blk: &Block) -> bool {
             .any(|s| matches!(s, Stmt::Return { value: Some(_), .. }))
 }
 
-pub(super) fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
-    match &expr.kind {
-        ExprKind::Ident(s) => s == target,
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Index {
-            target: left,
-            index: right,
+struct IdentMentionFinder<'a> {
+    target: &'a str,
+    found: bool,
+}
+
+impl<'ast> AstVisitor<'ast> for IdentMentionFinder<'_> {
+    fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+    fn visit_pattern(&mut self, _: &'ast Pattern) {}
+    fn visit_expr(&mut self, expr: &'ast Expr) {
+        if self.found {
+            return;
         }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => expr_mentions_ident(left, target) || expr_mentions_ident(right, target),
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Old(e)
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. } => expr_mentions_ident(e, target),
-        ExprKind::Call { callee, args } => {
-            expr_mentions_ident(callee, target)
-                || args.iter().any(|a| expr_mentions_ident(&a.value, target))
+        if let ExprKind::Ident(s) = &expr.kind
+            && s == self.target
+        {
+            self.found = true;
+            return;
         }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_mentions_ident(cond, target)
-                || block_mentions_ident(then_block, target)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(|e| expr_mentions_ident(e, target))
-        }
-        ExprKind::MatchPred { scrutinee, .. } => expr_mentions_ident(scrutinee, target),
-        ExprKind::Match { scrutinee, arms } => {
-            expr_mentions_ident(scrutinee, target)
-                || arms.iter().any(|a| expr_mentions_ident(&a.body, target))
-        }
-        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
-            block_mentions_ident(b, target)
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_mentions_ident(lo, target)
-                || expr_mentions_ident(hi, target)
-                || expr_mentions_ident(body, target)
-        }
-        ExprKind::List(es) | ExprKind::Tuple(es) => {
-            es.iter().any(|e| expr_mentions_ident(e, target))
-        }
-        ExprKind::RecordLit { fields, .. } => {
-            fields.iter().any(|(_, v)| expr_mentions_ident(v, target))
-        }
-        ExprKind::RecordUpdate { base, fields, .. } => {
-            expr_mentions_ident(base, target)
-                || fields.iter().any(|(_, v)| expr_mentions_ident(v, target))
-        }
-        _ => false,
+        walk_expr(self, expr);
     }
 }
 
+pub(super) fn expr_mentions_ident(expr: &Expr, target: &str) -> bool {
+    let mut f = IdentMentionFinder { target, found: false };
+    f.visit_expr(expr);
+    f.found
+}
+
 fn block_mentions_ident(blk: &Block, target: &str) -> bool {
-    for st in &blk.stmts {
-        match st {
-            Stmt::Let { value, .. } => {
-                if expr_mentions_ident(value, target) {
-                    return true;
-                }
-            }
-            Stmt::Return { value: Some(v), .. } => {
-                if expr_mentions_ident(v, target) {
-                    return true;
-                }
-            }
-            Stmt::Expr { expr, .. } => {
-                if expr_mentions_ident(expr, target) {
-                    return true;
-                }
-            }
-            _ => {}
-        }
-    }
-    blk.tail
-        .as_deref()
-        .is_some_and(|t| expr_mentions_ident(t, target))
+    let mut f = IdentMentionFinder { target, found: false };
+    f.visit_block(blk);
+    f.found
 }
 
 fn render_kernel_term_to_lean4(term: &Term, bvars: &[String]) -> String {
@@ -1808,109 +1710,56 @@ fn is_layer3_proof_fn(f: &FnDecl) -> bool {
 }
 
 fn expr_uses_old_recursive(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Old(_) => true,
-        ExprKind::Binary { left, right, .. }
-        | ExprKind::Range {
-            start: left,
-            end: right,
-        } => expr_uses_old_recursive(left) || expr_uses_old_recursive(right),
-        ExprKind::Unary { expr: e, .. }
-        | ExprKind::Cast { expr: e, .. }
-        | ExprKind::TryCast { expr: e, .. }
-        | ExprKind::Field { target: e, .. }
-        | ExprKind::TupleIndex { target: e, .. } => expr_uses_old_recursive(e),
-        ExprKind::Index { target, index } => {
-            expr_uses_old_recursive(target) || expr_uses_old_recursive(index)
+    struct OldFinder(bool);
+    impl<'ast> AstVisitor<'ast> for OldFinder {
+        fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _: &'ast Pattern) {}
+        fn visit_expr(&mut self, expr: &'ast Expr) {
+            if self.0 {
+                return;
+            }
+            if matches!(expr.kind, ExprKind::Old(_)) {
+                self.0 = true;
+                return;
+            }
+            walk_expr(self, expr);
         }
-        ExprKind::Call { callee, args } => {
-            expr_uses_old_recursive(callee)
-                || args.iter().any(|a| expr_uses_old_recursive(&a.value))
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            expr_uses_old_recursive(lo)
-                || expr_uses_old_recursive(hi)
-                || expr_uses_old_recursive(body)
-        }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            expr_uses_old_recursive(cond)
-                || then_block
-                    .tail
-                    .as_deref()
-                    .is_some_and(expr_uses_old_recursive)
-                || else_branch
-                    .as_deref()
-                    .is_some_and(expr_uses_old_recursive)
-        }
-        _ => false,
     }
+    let mut f = OldFinder(false);
+    f.visit_expr(expr);
+    f.0
 }
-
-
 
 pub(super) use taut_syntax::subst_ident_in_expr;
 
 fn prefix_record_fields_in_expr(expr: &Expr, fields: &BTreeSet<String>) -> Expr {
-    let mut out = expr.clone();
-    match &mut out.kind {
-        ExprKind::Ident(s) if fields.contains(s.as_str()) => {
-            let fname = s.clone();
-            out.kind = ExprKind::Field {
-                target: Box::new(Expr {
-                    kind: ExprKind::Ident("self".into()),
-                    span: expr.span,
-                    id: Default::default(),
-                }),
-                field: fname,
-            };
-        }
-        ExprKind::Binary { left, right, .. } => {
-            *left = Box::new(prefix_record_fields_in_expr(left, fields));
-            *right = Box::new(prefix_record_fields_in_expr(right, fields));
-        }
-        ExprKind::Unary { expr: inner, .. }
-        | ExprKind::Cast { expr: inner, .. }
-        | ExprKind::TryCast { expr: inner, .. }
-        | ExprKind::Field { target: inner, .. }
-        | ExprKind::TupleIndex { target: inner, .. } => {
-            *inner = Box::new(prefix_record_fields_in_expr(inner, fields));
-        }
-        ExprKind::Index { target, index } => {
-            *target = Box::new(prefix_record_fields_in_expr(target, fields));
-            *index = Box::new(prefix_record_fields_in_expr(index, fields));
-        }
-        ExprKind::Call { callee, args } => {
-            if !matches!(&callee.kind, ExprKind::Ident(_)) {
-                *callee = Box::new(prefix_record_fields_in_expr(callee, fields));
-            }
-            for a in args {
-                a.value = prefix_record_fields_in_expr(&a.value, fields);
+    struct PrefixRecordFields<'a>(&'a BTreeSet<String>);
+    impl AstMutVisitor for PrefixRecordFields<'_> {
+        fn visit_type_expr_mut(&mut self, _: &mut TypeExpr) {}
+        fn visit_pattern_mut(&mut self, _: &mut Pattern) {}
+        fn visit_expr_mut(&mut self, expr: &mut Expr) {
+            match &mut expr.kind {
+                ExprKind::Ident(s) if self.0.contains(s.as_str()) => {
+                    let fname = std::mem::take(s);
+                    expr.kind = ExprKind::Field {
+                        target: Box::new(Expr::new(ExprKind::Ident("self".into()), expr.span)),
+                        field: fname,
+                    };
+                }
+                ExprKind::Call { callee, args } => {
+                    if !matches!(&callee.kind, ExprKind::Ident(_)) {
+                        self.visit_expr_mut(callee);
+                    }
+                    for a in args {
+                        self.visit_expr_mut(&mut a.value);
+                    }
+                }
+                _ => walk_expr_mut(self, expr),
             }
         }
-        ExprKind::If {
-            cond,
-            then_block,
-            else_branch,
-        } => {
-            *cond = Box::new(prefix_record_fields_in_expr(cond, fields));
-            if let Some(t) = &mut then_block.tail {
-                *t = Box::new(prefix_record_fields_in_expr(t, fields));
-            }
-            if let Some(eb) = else_branch {
-                *eb = Box::new(prefix_record_fields_in_expr(eb, fields));
-            }
-        }
-        ExprKind::Quantifier { lo, hi, body, .. } => {
-            *lo = Box::new(prefix_record_fields_in_expr(lo, fields));
-            *hi = Box::new(prefix_record_fields_in_expr(hi, fields));
-            *body = Box::new(prefix_record_fields_in_expr(body, fields));
-        }
-        _ => {}
     }
+    let mut out = expr.clone();
+    PrefixRecordFields(fields).visit_expr_mut(&mut out);
     out
 }
 

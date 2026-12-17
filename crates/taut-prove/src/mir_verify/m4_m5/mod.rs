@@ -1015,6 +1015,27 @@ fn encode_m5_mir_binop(
     }
 }
 
+fn encode_m5_list_push(list_sym: M5Sym, elem_sym: &M5Sym) -> Result<M5Sym, String> {
+    let M5Sym::List {
+        elem_shape,
+        len,
+        storage: M5ListStorage::Scalar(arr),
+    } = list_sym
+    else {
+        return Err("push() on non-scalar List".into());
+    };
+    let nterm = match elem_sym {
+        M5Sym::Int { term, .. } | M5Sym::Float { term, .. } => term.clone(),
+        M5Sym::Bool(t) | M5Sym::Text(t) => t.clone(),
+        _ => return Err("non-scalar push elem".into()),
+    };
+    Ok(M5Sym::List {
+        elem_shape,
+        len: format!("(+ {} 1)", len),
+        storage: M5ListStorage::Scalar(format!("(store {} {} {})", arr, len, nterm)),
+    })
+}
+
 #[cfg(test)]
 mod wave6a_m5_closure_tests {
     use super::*;
@@ -1175,5 +1196,96 @@ pub pure fn try_cast_bad(x Int) Int
                 rep.outcome_of(bad_fn)
             );
         }
+    }
+
+    #[test]
+    fn ext_mir_verifier_proves_lists_floats_refined_records_bitwise_and_catches_bugs() {
+        use crate::mir_verify::run_mir_hybrid_pass;
+        let ok_prog = taut_syntax::parse(
+            r#"
+pub alias Positive = Int where self >= 1
+pub alias NonNegative = Int where self >= 0
+pub alias FiniteFloat = Float where is_finite(self)
+
+pub record Box2D {
+    min_x FiniteFloat where -1000.0 <= self && self <= 1000.0
+    max_x FiniteFloat where -1000.0 <= self && self <= 1000.0
+    where min_x <= max_x
+}
+
+pub pure fn box_width(b Box2D) Float
+    ensures result >= 0.0
+{
+    b.max_x - b.min_x
+}
+
+pub pure fn fill_and_push_len(n Positive) Int
+    ensures result == n + 1
+{
+    var xs = list_filled(n, 0.0)
+    xs = push(xs, 1.0)
+    len(xs)
+}
+
+pub pure fn mask_nonneg(x NonNegative, mask NonNegative) NonNegative {
+    x & mask
+}
+"#,
+        )
+        .unwrap();
+        let (diags, summary) = run_mir_hybrid_pass(&ok_prog);
+        assert!(diags.is_empty(), "expected valid M5 MIR program to pass: {:?}", diags);
+        assert!(
+            summary.mir_proved >= 3,
+            "expected >=3 functions proved via M5 MIR CFG, got: {:?}",
+            summary
+        );
+
+        // IEEE-754 soundness regression: unbounded Float subtraction `-Inf - (-Inf) = NaN`
+        // must NOT be falsely proved by MIR verifier!
+        let nan_prog = taut_syntax::parse(
+            r#"
+pub record UnboundedBox {
+    lo Float
+    hi Float
+    where lo <= hi
+}
+pub pure fn unsafe_width(b UnboundedBox) Float
+    ensures result >= 0.0
+{
+    b.hi - b.lo
+}
+"#,
+        )
+        .unwrap();
+        let (_nan_diags, nan_sum) = run_mir_hybrid_pass(&nan_prog);
+        assert_eq!(nan_sum.mir_proved, 0, "M5 MIR must NOT falsely prove unbounded Float arithmetic");
+    }
+
+    #[test]
+    fn r3_ext_mir_cast_u64_to_i64_wraps_signed_and_refutes_checkfree_neg_min() {
+        let mut prog = taut_syntax::parse(
+            r#"
+import std.verify
+
+@verify.checkfree
+pub pure fn bad_ext_u64_wrap_neg(x Int) Int
+    ensures true
+{
+    let u = wrapping { x.as!(UInt64) }
+    let y = wrapping { u.as!(Int) }
+    -y
+}
+"#,
+        )
+        .unwrap();
+        taut_syntax::expand_program(&mut prog).unwrap();
+        let rep = verify_program_via_mir_m5(&prog);
+        let outcome = rep.outcome_of("bad_ext_u64_wrap_neg");
+        assert!(
+            matches!(outcome, Some(MirVerifyOutcome::Refuted { .. })),
+            "M5 MIR MUST wrap u64->i64 signed and refute `-y` at i64::MIN, got: {:?}",
+            outcome
+        );
     }
 }

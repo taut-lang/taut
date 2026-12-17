@@ -180,13 +180,49 @@ impl LspServer {
                 }
             };
 
-            let ctx = BodyHintCtx {
+            let match_verified_fn = |f: &FnDecl| -> Option<&FnDecl> {
+                if analyzed.full_program.is_none() {
+                    return None;
+                }
+                full_prog.items.iter().find_map(|it| match it {
+                    Item::Fn(cand)
+                        if span_in_active_file(cand.span.file_id)
+                            && cand.name == f.name
+                            && cand.span.start == f.span.start
+                            && cand.span.end == f.span.end
+                            && cand.body.span.start == f.body.span.start
+                            && cand.body.span.end == f.body.span.end =>
+                    {
+                        Some(cand)
+                    }
+                    _ => None,
+                })
+            };
+            let match_verified_method = |m: &FnDecl| -> Option<&FnDecl> {
+                if analyzed.full_program.is_none() {
+                    return None;
+                }
+                full_prog.items.iter().find_map(|it| match it {
+                    Item::Impl(imp) => imp.methods.iter().find(|cand| {
+                        span_in_active_file(cand.span.file_id)
+                            && cand.name == m.name
+                            && cand.span.start == m.span.start
+                            && cand.span.end == m.span.end
+                            && cand.body.span.start == m.body.span.start
+                            && cand.body.span.end == m.body.span.end
+                    }),
+                    _ => None,
+                })
+            };
+
+            let base_ctx = BodyHintCtx {
                 text: &doc.text,
                 lines: &lines,
                 raw_prog: prog,
                 full_prog,
                 semantic: Some(&rep.semantic),
                 active_file_id: analyzed.active_file_id,
+                hir_ids_valid: false,
                 config: &self.config,
                 range_start_line,
                 range_end_line,
@@ -199,7 +235,11 @@ impl LspServer {
                     for p in &f.params {
                         locals.insert(p.name.clone(), p.ty.display_name());
                     }
-                    collect_body_inlay_hints(&f.body, &ctx, &mut locals, &mut hints);
+                    let (body_fn, hir_ids_valid) = match_verified_fn(f)
+                        .map(|c| (c, true))
+                        .unwrap_or((f, false));
+                    let ctx = BodyHintCtx { hir_ids_valid, ..base_ctx };
+                    collect_body_inlay_hints(&body_fn.body, &ctx, &mut locals, &mut hints);
                 } else if let Item::Impl(im) = item {
                     let target_disp = im.target_ty.display_name();
                     let target_base = target_disp.split('[').next().unwrap_or(&target_disp);
@@ -215,7 +255,11 @@ impl LspServer {
                             };
                             locals.insert(p.name.clone(), pty);
                         }
-                        collect_body_inlay_hints(&m.body, &ctx, &mut locals, &mut hints);
+                        let (body_m, hir_ids_valid) = match_verified_method(m)
+                            .map(|c| (c, true))
+                            .unwrap_or((m, false));
+                        let ctx = BodyHintCtx { hir_ids_valid, ..base_ctx };
+                        collect_body_inlay_hints(&body_m.body, &ctx, &mut locals, &mut hints);
                     }
                 }
             }
@@ -789,40 +833,7 @@ impl LspServer {
     }
 }
 
-pub(super) fn guess_var_type_in_source(src: &str, var_name: &str) -> Option<String> {
-    // 1. Parameter pattern: `var_name TypeName` inside `(...)`
-    for line in src.lines() {
-        let tokens: Vec<&str> = line
-            .split(|c: char| !c.is_alphanumeric() && c != '_')
-            .filter(|t| !t.is_empty())
-            .collect();
-        for w in tokens.windows(2) {
-            if w[0] == var_name && w[1].chars().next().is_some_and(|c| c.is_uppercase()) {
-                return Some(w[1].to_string());
-            }
-        }
-        // 2. Binding pattern: `let var_name = TypeName {` or `var var_name = TypeName.new(`
-        for prefix in [format!("let {} = ", var_name), format!("var {} = ", var_name)] {
-            if let Some(idx) = line.find(&prefix) {
-                let rest = line[idx + prefix.len()..].trim();
-                let ty_tok: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
-                if ty_tok.chars().next().is_some_and(|c| c.is_uppercase()) {
-                    return Some(ty_tok);
-                }
-            }
-        }
-    }
-    None
-}
-
-fn infer_let_inlay_type(
-    expr: &Expr,
-    prog: &Program,
-    locals: &BTreeMap<String, String>,
-) -> Option<String> {
-    taut_syntax::infer_expr_display_type(expr, prog, locals)
-}
-
+#[derive(Clone, Copy)]
 struct BodyHintCtx<'a> {
     text: &'a str,
     lines: &'a [&'a str],
@@ -830,6 +841,7 @@ struct BodyHintCtx<'a> {
     full_prog: &'a Program,
     semantic: Option<&'a SemanticIndex>,
     active_file_id: u32,
+    hir_ids_valid: bool,
     config: &'a LspConfig,
     range_start_line: u32,
     range_end_line: u32,
@@ -839,6 +851,78 @@ impl BodyHintCtx<'_> {
     #[inline]
     fn in_range(&self, line: u32) -> bool {
         line >= self.range_start_line && line <= self.range_end_line
+    }
+
+    fn resolve_hir_call_target(&self, call_expr: &Expr) -> Option<(&FnDecl, bool)> {
+        let hir = &self.semantic?.hir;
+        if !self.hir_ids_valid {
+            return None;
+        }
+        if let Some(mc) = hir.method_calls.get(&call_expr.id) {
+            if let Some(ds) = mc.method_def_span {
+                for it in &self.full_prog.items {
+                    if let Item::Impl(im) = it
+                        && let Some(m) = im
+                            .methods
+                            .iter()
+                            .find(|m| m.span == ds && m.name == mc.method_name)
+                    {
+                        return Some((m, mc.has_self));
+                    }
+                }
+            }
+            let recv_disp = mc.receiver_ty.display_name();
+            let recv_base = super::format::type_head_base(&recv_disp);
+            for it in &self.full_prog.items {
+                if let Item::Impl(im) = it
+                    && (super::format::impl_matches_receiver_type(im, &recv_disp)
+                        || super::resolve::strip_pkg_mangle(super::format::type_head_base(
+                            &im.target_ty.display_name(),
+                        )) == recv_base)
+                    && let Some(m) = im.methods.iter().find(|m| m.name == mc.method_name)
+                {
+                    return Some((m, mc.has_self));
+                }
+            }
+        }
+        if let Some(gc) = hir.generic_calls.get(&call_expr.id) {
+            if let Some(ds) = gc.callee_def_span {
+                for it in &self.full_prog.items {
+                    if let Item::Fn(f) = it
+                        && f.span == ds
+                    {
+                        return Some((f, false));
+                    }
+                }
+            }
+            for it in &self.full_prog.items {
+                if let Item::Fn(f) = it
+                    && f.name == gc.callee_name
+                {
+                    return Some((f, false));
+                }
+            }
+        }
+        None
+    }
+
+    fn lookup_let_type(&self, value: &Expr, span: Span) -> Option<String> {
+        let s = self.semantic?;
+        if self.hir_ids_valid
+            && let Some(ty) = s.hir.expr_type(value.id)
+        {
+            return Some(ty.display_name());
+        }
+        s.local_type(self.active_file_id, span.start)
+            .or_else(|| {
+                if self.active_file_id != 0 {
+                    s.local_type(span.file_id, span.start)
+                } else {
+                    None
+                }
+            })
+            .or_else(|| s.lookup_expr_type_ending_at(self.active_file_id, value.span.end))
+            .map(ToString::to_string)
     }
 }
 
@@ -925,17 +1009,25 @@ struct LspHintEmitter<'a> {
 }
 
 impl InlayHintVisitor for LspHintEmitter<'_> {
-    fn on_call(&mut self, callee: &Expr, args: &[CallArg], locals: &BTreeMap<String, String>) {
+    fn on_call(
+        &mut self,
+        call_expr: &Expr,
+        callee: &Expr,
+        args: &[CallArg],
+        locals: &BTreeMap<String, String>,
+    ) {
         if !self.ctx.config.inlay_parameters || args.is_empty() {
             return;
         }
-        let Some((fdecl, skip_self)) = resolve_call_target_fn(
-            callee,
-            self.ctx.full_prog,
-            Some(self.ctx.raw_prog),
-            self.ctx.active_file_id,
-            locals,
-        ) else {
+        let Some((fdecl, skip_self)) = self.ctx.resolve_hir_call_target(call_expr).or_else(|| {
+            resolve_call_target_fn(
+                callee,
+                self.ctx.full_prog,
+                Some(self.ctx.raw_prog),
+                self.ctx.active_file_id,
+                locals,
+            )
+        }) else {
             return;
         };
         let params: Vec<&taut_syntax::ParamDecl> = fdecl
@@ -996,20 +1088,7 @@ impl InlayHintVisitor for LspHintEmitter<'_> {
                 }
             }
         } else if name != "_" {
-            let from_semantic = self.ctx.semantic.and_then(|s| {
-                s.local_type(self.ctx.active_file_id, span.start)
-                    .or_else(|| {
-                        if self.ctx.active_file_id != 0 {
-                            s.local_type(span.file_id, span.start)
-                        } else {
-                            None
-                        }
-                    })
-                    .map(|st| st.to_string())
-            });
-            if let Some(inferred) =
-                from_semantic.or_else(|| infer_let_inlay_type(value, self.ctx.full_prog, locals))
-            {
+            if let Some(inferred) = self.ctx.lookup_let_type(value, span) {
                 locals.insert(name.to_string(), inferred.clone());
                 let ln = span.line.saturating_sub(1) as u32;
                 if self.ctx.config.inlay_types && self.ctx.in_range(ln) {
@@ -1061,12 +1140,7 @@ impl InlayHintVisitor for LspHintEmitter<'_> {
                 }
             }
         } else {
-            let inferred = self
-                .ctx
-                .semantic
-                .and_then(|s| s.local_type(self.ctx.active_file_id, span.start).map(|st| st.to_string()))
-                .or_else(|| infer_let_inlay_type(value, self.ctx.full_prog, locals));
-            if let Some(tup_ty) = inferred {
+            if let Some(tup_ty) = self.ctx.lookup_let_type(value, span) {
                 if let Some(parts) = split_tuple_type_display(&tup_ty) {
                     let ln = span.line.saturating_sub(1) as u32;
                     let lstart = line_start_offset(self.ctx.text, ln as usize);

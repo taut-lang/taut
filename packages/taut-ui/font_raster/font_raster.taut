@@ -134,7 +134,7 @@ pub pure fn maybe_blit_glyph_5x7(
     requires len(pixels) == atlas_w * atlas_h
     ensures len(result) == atlas_w * atlas_h
 {
-    if gx + 5 <= atlas_w && gy + 7 <= atlas_h {
+    if gx <= atlas_w - 5 && gy <= atlas_h - 7 {
         return blit_glyph_5x7(pixels, atlas_w, atlas_h, gx, gy, cp)
     }
     return pixels

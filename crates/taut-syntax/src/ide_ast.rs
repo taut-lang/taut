@@ -912,7 +912,13 @@ pub fn should_show_param_hint_for_expr(
 
 /// Callback visitor for lexically-scoped inlay hint emission (`taut-cli/src/lsp/hints.rs`).
 pub trait InlayHintVisitor {
-    fn on_call(&mut self, callee: &Expr, args: &[CallArg], locals: &BTreeMap<String, String>);
+    fn on_call(
+        &mut self,
+        call_expr: &Expr,
+        callee: &Expr,
+        args: &[CallArg],
+        locals: &BTreeMap<String, String>,
+    );
     fn on_let(
         &mut self,
         name: &str,
@@ -1005,7 +1011,7 @@ fn walk_expr_for_inlay_hints<V: InlayHintVisitor>(
     match &expr.kind {
         ExprKind::Call { callee, args } => {
             walk_expr_for_inlay_hints(callee, locals, visitor);
-            visitor.on_call(callee, args, locals);
+            visitor.on_call(expr, callee, args, locals);
             for a in args {
                 walk_expr_for_inlay_hints(&a.value, locals, visitor);
             }

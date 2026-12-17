@@ -106,7 +106,7 @@ pub(super) fn resolve_m5_type(
                         .collect();
                     let mut fields = BTreeMap::new();
                     for f in &rdecl.fields {
-                        let fty = subst_m5_type_expr(&f.ty, &tmap);
+                        let fty = subst_type_expr(&f.ty, &tmap);
                         let (fs, _) = resolve_m5_type(&fty, ctx, depth + 1)?;
                         fields.insert(f.name.clone(), fs);
                     }
@@ -136,7 +136,7 @@ pub(super) fn resolve_m5_type(
                     for v in &edecl.variants {
                         let mut psyms = Vec::with_capacity(v.fields.len());
                         for pty in &v.fields {
-                            let ity = subst_m5_type_expr(&pty.ty, &tmap);
+                            let ity = subst_type_expr(&pty.ty, &tmap);
                             let (ps, _) = resolve_m5_type(&ity, ctx, depth + 1)?;
                             psyms.push(ps);
                         }
@@ -188,42 +188,6 @@ pub(super) fn resolve_m5_type(
             Ok((M5Shape::List { elem: Box::new(eshape) }, Vec::new()))
         }
         _ => Err(format!("unsupported type `{}` in M5 MIR verifier", ty.display_name())),
-    }
-}
-
-pub(super) fn subst_m5_type_expr(ty: &TypeExpr, tmap: &BTreeMap<String, TypeExpr>) -> TypeExpr {
-    if tmap.is_empty() {
-        return ty.clone();
-    }
-    match ty {
-        TypeExpr::Named {
-            name,
-            version,
-            args,
-            span,
-        } => {
-            if args.is_empty()
-                && let Some(rep) = tmap.get(name)
-            {
-                return rep.clone();
-            }
-            TypeExpr::Named {
-                name: name.clone(),
-                version: version.clone(),
-                args: args.iter().map(|a| subst_m5_type_expr(a, tmap)).collect(),
-                span: *span,
-            }
-        }
-        TypeExpr::Tuple(es, sp) => TypeExpr::Tuple(
-            es.iter().map(|e| subst_m5_type_expr(e, tmap)).collect(),
-            *sp,
-        ),
-        TypeExpr::Array { elem, len, span } => TypeExpr::Array {
-            elem: Box::new(subst_m5_type_expr(elem, tmap)),
-            len: *len,
-            span: *span,
-        },
-        other => other.clone(),
     }
 }
 
