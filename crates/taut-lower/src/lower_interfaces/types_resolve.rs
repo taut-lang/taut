@@ -947,6 +947,10 @@ impl LowerCtx {
         let prev_fid = self.cur_file_id;
         let prev_tmp_id = self.next_tmp_id;
         let prev_fn_name = self.cur_fn_name.replace(f.name.clone());
+        let prev_in_async = self.in_async_fn;
+        let prev_in_gpu = self.in_gpu_kernel;
+        self.in_async_fn = f.is_async;
+        self.in_gpu_kernel = f.attrs.iter().any(|a| a.name == "gpu.kernel");
         let prev_subst = std::mem::replace(
             &mut self.active_type_subst,
             self.mono_type_substs.get(&f.name).cloned().unwrap_or_default(),
@@ -964,6 +968,8 @@ impl LowerCtx {
         self.cur_file_id = prev_fid;
         self.next_tmp_id = prev_tmp_id;
         self.cur_fn_name = prev_fn_name;
+        self.in_async_fn = prev_in_async;
+        self.in_gpu_kernel = prev_in_gpu;
         self.active_type_subst = prev_subst;
         out
     }

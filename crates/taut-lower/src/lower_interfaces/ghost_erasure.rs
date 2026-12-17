@@ -85,6 +85,15 @@ impl AstMutVisitor for GhostRecordEraser<'_> {
                     self.visit_expr_mut(value);
                     new_stmts.push(s);
                 }
+                Stmt::LetTuple { names, value, .. } => {
+                    for n in names {
+                        if n != "_" {
+                            self.erased_locals.remove(n);
+                        }
+                    }
+                    self.visit_expr_mut(value);
+                    new_stmts.push(s);
+                }
                 Stmt::LetRecord { ty, fields, value, .. } => {
                     if (self.is_ghost_ty)(ty) {
                         for (_, bname, _) in fields {

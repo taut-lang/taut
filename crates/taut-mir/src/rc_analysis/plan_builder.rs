@@ -301,6 +301,18 @@ pub fn analyze_mir_rc_plan(
         BTreeSet::new()
     };
 
+    // 3c. Moving `TupleLoad` destructuring (`DEF-211` Gap A): promote distinct-index RC
+    // `TupleLoad`s out of non-escaping same-block `FreshOwned` tuples to `FreshOwned` via
+    // runtime-uniqueness-checked `taut_rc_take_slot(target, index, 1)`.
+    let moving_tuple_loads = compute_moving_tuple_loads(
+        mfn,
+        reachable,
+        hooks,
+        &val_def_pos,
+        &stack_promoted_vals,
+        &mut val_ownership,
+    );
+
     // 4. Collect ALL uses & owning sink sites for every `MirVal`.
     let mut all_uses: BTreeMap<MirVal, Vec<(u32, Option<usize>)>> = BTreeMap::new();
     let mut owning_sinks: BTreeMap<MirVal, Vec<(u32, Option<usize>, ConsumeSite)>> =
@@ -623,6 +635,7 @@ pub fn analyze_mir_rc_plan(
         drops_after_term_acquire: drop_audit.drops_after_term_acquire,
         spilled_frontier_drops,
         rmw_move_out_loads: config.rmw_move_out_loads,
+        moving_tuple_loads,
         retain_on_def,
         zero_only_transfer_vals: drop_audit.zero_only_transfer_vals,
     };
@@ -635,5 +648,93 @@ pub fn analyze_mir_rc_plan(
     );
 
     plan
+}
+
+/// Identifies RC `MirInst::TupleLoad` instructions unpacking a dying same-block `FreshOwned`
+/// tuple where every use of the tuple is a `TupleLoad` in the defining block and each extracted
+/// element index is loaded at most once. Runs to fixpoint for nested tuple destructuring.
+fn compute_moving_tuple_loads(
+    mfn: &MirFunction,
+    reachable: &[usize],
+    hooks: &dyn MirRcHooks,
+    val_def_pos: &BTreeMap<MirVal, (u32, Option<usize>)>,
+    stack_promoted_vals: &BTreeSet<MirVal>,
+    val_ownership: &mut BTreeMap<MirVal, ValOwnership>,
+) -> BTreeSet<MirVal> {
+    let mut non_tuple_load_uses: BTreeSet<MirVal> = BTreeSet::new();
+    let mut tuple_loads_by_target: BTreeMap<MirVal, Vec<(u32, MirVal, usize)>> = BTreeMap::new();
+
+    for ancs in mfn.inout_move_out_loads.values() {
+        for &a in ancs {
+            non_tuple_load_uses.insert(a);
+        }
+    }
+    for &bi in reachable {
+        let bb = &mfn.blocks[bi];
+        let bid = bb.id.0;
+        for inst in &bb.insts {
+            if let MirInst::TupleLoad {
+                dst, target, index, ..
+            } = inst
+            {
+                tuple_loads_by_target
+                    .entry(*target)
+                    .or_default()
+                    .push((bid, *dst, *index));
+            } else {
+                visit_inst_uses(inst, |u| {
+                    non_tuple_load_uses.insert(u);
+                });
+            }
+        }
+        super::cfg::visit_term_uses(&bb.term, |u| {
+            non_tuple_load_uses.insert(u);
+        });
+    }
+
+    let mut moving: BTreeSet<MirVal> = BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for (&target, loads) in &tuple_loads_by_target {
+            if non_tuple_load_uses.contains(&target)
+                || stack_promoted_vals.contains(&target)
+                || val_ownership.get(&target) != Some(&ValOwnership::FreshOwned)
+            {
+                continue;
+            }
+            let Some(&(def_bb, _)) = val_def_pos.get(&target) else {
+                continue;
+            };
+            if !loads.iter().all(|&(ubb, _, _)| ubb == def_bb) {
+                continue;
+            }
+            let mut seen_indices: BTreeSet<usize> = BTreeSet::new();
+            let mut distinct_ok = true;
+            for &(_, _, idx) in loads {
+                if !seen_indices.insert(idx) {
+                    distinct_ok = false;
+                    break;
+                }
+            }
+            if !distinct_ok {
+                continue;
+            }
+            for &(_, dst, idx) in loads {
+                if idx < 64
+                    && val_ownership.get(&dst) == Some(&ValOwnership::Borrowed)
+                    && hooks.is_val_rc(dst)
+                    && !hooks.is_val_fixed_array(dst)
+                    && moving.insert(dst)
+                {
+                    val_ownership.insert(dst, ValOwnership::FreshOwned);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    moving
 }
 

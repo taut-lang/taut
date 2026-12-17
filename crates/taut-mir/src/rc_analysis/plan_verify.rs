@@ -318,6 +318,69 @@ pub fn verify_mir_rc_plan(
         }
     }
 
+    // 8. `moving_tuple_loads` soundness: every entry MUST be a `TupleLoad` whose `dst` and
+    //    `target` are both `FreshOwned`, with each extracted index taken at most once per tuple.
+    if !plan.moving_tuple_loads.is_empty() {
+        let mut tuple_load_info: BTreeMap<MirVal, (BlockId, MirVal, usize)> = BTreeMap::new();
+        for &bi in reachable {
+            let bb = &mfn.blocks[bi];
+            for inst in &bb.insts {
+                if let MirInst::TupleLoad {
+                    dst, target, index, ..
+                } = inst
+                {
+                    tuple_load_info.insert(*dst, (bb.id, *target, *index));
+                }
+            }
+        }
+        let mut seen_target_idx: BTreeSet<(MirVal, usize)> = BTreeSet::new();
+        for &v in &plan.moving_tuple_loads {
+            let Some(&(bb, target, idx)) = tuple_load_info.get(&v) else {
+                errs.push(MirVerifyError {
+                    fn_name: mfn.name.clone(),
+                    block: val_def_bb.get(&v).copied().unwrap_or(entry_block),
+                    message: format!(
+                        "RC plan error: moving_tuple_loads entry %{} is not a reachable TupleLoad",
+                        v.0
+                    ),
+                });
+                continue;
+            };
+            if plan.val_ownership.get(&v) != Some(&ValOwnership::FreshOwned) {
+                errs.push(MirVerifyError {
+                    fn_name: mfn.name.clone(),
+                    block: bb,
+                    message: format!(
+                        "RC plan error: moving_tuple_loads dst %{} is not FreshOwned ({:?})",
+                        v.0,
+                        plan.val_ownership.get(&v)
+                    ),
+                });
+            }
+            if plan.val_ownership.get(&target) != Some(&ValOwnership::FreshOwned) {
+                errs.push(MirVerifyError {
+                    fn_name: mfn.name.clone(),
+                    block: bb,
+                    message: format!(
+                        "RC plan error: moving_tuple_loads target %{} is not FreshOwned ({:?})",
+                        target.0,
+                        plan.val_ownership.get(&target)
+                    ),
+                });
+            }
+            if !seen_target_idx.insert((target, idx)) {
+                errs.push(MirVerifyError {
+                    fn_name: mfn.name.clone(),
+                    block: bb,
+                    message: format!(
+                        "RC plan error: moving_tuple_loads takes tuple %{} index {} twice",
+                        target.0, idx
+                    ),
+                });
+            }
+        }
+    }
+
     if errs.is_empty() {
         Ok(())
     } else {

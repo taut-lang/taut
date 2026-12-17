@@ -2,8 +2,10 @@ mod exprs;
 mod exprs_calls;
 mod exprs_casts;
 mod niche;
+mod places;
 
 use super::*;
+pub(crate) use places::SavedMirPlace;
 
 #[derive(Debug, Clone)]
 pub(crate) struct LoopFrame {
@@ -23,23 +25,6 @@ pub(crate) enum MirConst {
     Float(f64),
     Text(String),
     CStr(Vec<u8>),
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum SavedMirPlace {
-    Ident {
-        name: String,
-        id: NodeId,
-    },
-    Field {
-        target: Box<SavedMirPlace>,
-        field: String,
-    },
-    Index {
-        target: Box<SavedMirPlace>,
-        idx_val: MirVal,
-        safe: bool,
-    },
 }
 
 pub(crate) struct FnLowerer<'a> {
@@ -707,378 +692,6 @@ impl<'a> FnLowerer<'a> {
         }
     }
 
-    /// Pre-evaluates all index subexpressions along a mutable place (`a.b.c`, `xs[i]`,
-    /// `inst.memories[0].data`) left-to-right BEFORE any `inout` move-out load so Step 2 -> Step 4
-    /// executes unconditionally with zero intervening user expression evaluation.
-    pub(crate) fn is_mir_mutable_place(place: &Expr) -> bool {
-        match &place.kind {
-            ExprKind::Ident(_) => true,
-            ExprKind::Field { target, .. } | ExprKind::Index { target, .. } => {
-                Self::is_mir_mutable_place(target)
-            }
-            _ => false,
-        }
-    }
-
-    pub(crate) fn pre_eval_mir_place(&mut self, place: &Expr) -> Option<SavedMirPlace> {
-        match &place.kind {
-            ExprKind::Ident(n) => Some(SavedMirPlace::Ident {
-                name: n.clone(),
-                id: place.id,
-            }),
-            ExprKind::Field { target, field } => {
-                let inner = self.pre_eval_mir_place(target)?;
-                Some(SavedMirPlace::Field {
-                    target: Box::new(inner),
-                    field: field.clone(),
-                })
-            }
-            ExprKind::Index { target, index } => {
-                let inner = self.pre_eval_mir_place(target)?;
-                let idx_val = self.lower_expr(index, None)?;
-                let safe = self
-                    .hints
-                    .proved_safe_indices
-                    .contains_for(place.id, Some(&self.fn_name));
-                Some(SavedMirPlace::Index {
-                    target: Box::new(inner),
-                    idx_val,
-                    safe,
-                })
-            }
-            _ => None,
-        }
-    }
-
-    /// Loads the leaf value of `saved` (using pre-evaluated indices) and, when `record_move_out`
-    /// is true and the leaf is a `FieldLoad`/`LoadIndex`, records the ordered ancestor container
-    /// `MirVal`s above the leaf's parent into `self.inout_move_out_loads` for zero-CoW `taut_rc_take_slot`.
-    pub(crate) fn load_saved_mir_place_for_inout(
-        &mut self,
-        saved: &SavedMirPlace,
-        record_move_out: bool,
-    ) -> Option<MirVal> {
-        fn walk(
-            this: &mut FnLowerer<'_>,
-            place: &SavedMirPlace,
-            ancestors: &mut Vec<MirVal>,
-            is_leaf: bool,
-            record_move_out: bool,
-        ) -> Option<MirVal> {
-            match place {
-                SavedMirPlace::Ident { name, id } => {
-                    let slot = this.resolve_slot(name);
-                    this.non_movable.insert(slot);
-                    let v = this.record_load(name, *id);
-                    if !is_leaf {
-                        ancestors.push(v);
-                    }
-                    Some(v)
-                }
-                SavedMirPlace::Field { target, field } => {
-                    let cur_obj = walk(this, target, ancestors, false, false)?;
-                    let rname = this.resolve_val_record_name(cur_obj);
-                    let fty = rname
-                        .as_ref()
-                        .and_then(|rn| {
-                            this.record_field_types
-                                .get(&(rn.clone(), field.clone()))
-                                .copied()
-                        })
-                        .unwrap_or(MirType::Any);
-                    let cur_f = this.fresh_val(fty);
-                    if let Some(f_ast) = rname.as_ref().and_then(|rn| {
-                        this.record_field_ast_types
-                            .get(&(rn.clone(), field.clone()))
-                            .cloned()
-                    }) {
-                        this.record_val_ast_type(cur_f, f_ast);
-                    }
-                    this.emit(MirInst::FieldLoad {
-                        dst: cur_f,
-                        target: cur_obj,
-                        field: field.clone(),
-                        ty: fty,
-                    });
-                    if is_leaf {
-                        if record_move_out {
-                            let anc = ancestors[..ancestors.len().saturating_sub(1)].to_vec();
-                            this.inout_move_out_loads.insert(cur_f, anc);
-                        }
-                    } else {
-                        ancestors.push(cur_f);
-                    }
-                    Some(cur_f)
-                }
-                SavedMirPlace::Index {
-                    target,
-                    idx_val,
-                    safe,
-                } => {
-                    let cur_arr = walk(this, target, ancestors, false, false)?;
-                    let cur_elem = this.fresh_val(MirType::Any);
-                    if let Some(et) = this
-                        .val_ast_types
-                        .get(&cur_arr)
-                        .cloned()
-                        .and_then(|a| this.resolve_seq_elem_ast(&a))
-                    {
-                        this.record_val_ast_type(cur_elem, et);
-                    }
-                    this.emit(MirInst::LoadIndex {
-                        dst: cur_elem,
-                        target: cur_arr,
-                        index: *idx_val,
-                        proved_in_bounds: *safe,
-                    });
-                    if is_leaf {
-                        if record_move_out {
-                            let anc = ancestors[..ancestors.len().saturating_sub(1)].to_vec();
-                            this.inout_move_out_loads.insert(cur_elem, anc);
-                        }
-                    } else {
-                        ancestors.push(cur_elem);
-                    }
-                    Some(cur_elem)
-                }
-            }
-        }
-        let mut ancestors = Vec::new();
-        walk(self, saved, &mut ancestors, true, record_move_out)
-    }
-
-    /// Writes `new_val` back to the LIVE root of `saved` (using pre-evaluated indices) WITHOUT
-    /// emitting a redundant leaf `FieldLoad`/`LoadIndex` (critical when Step 2 moved out the leaf).
-    pub(crate) fn store_saved_mir_place(
-        &mut self,
-        saved: &SavedMirPlace,
-        new_val: MirVal,
-    ) -> Option<()> {
-        match saved {
-            SavedMirPlace::Ident { name, .. } => {
-                let slot = self.resolve_slot(name);
-                self.non_movable.insert(slot.clone());
-                if let Some(rn) = self.val_records.get(&new_val).cloned() {
-                    self.local_records.insert(slot.clone(), rn);
-                }
-                if let Some(at) = self.val_ast_types.get(&new_val).cloned() {
-                    self.local_ast_types.insert(slot.clone(), at);
-                }
-                self.emit(MirInst::StoreLocal {
-                    name: slot,
-                    val: new_val,
-                });
-                Some(())
-            }
-            SavedMirPlace::Index {
-                target,
-                idx_val,
-                safe,
-            } if matches!(**target, SavedMirPlace::Ident { .. }) => {
-                let SavedMirPlace::Ident { name, .. } = target.as_ref() else {
-                    unreachable!();
-                };
-                let slot = self.resolve_slot(name);
-                self.non_movable.insert(slot.clone());
-                self.emit(MirInst::StoreIndex {
-                    target: slot,
-                    index: *idx_val,
-                    val: new_val,
-                    proved_in_bounds: *safe,
-                });
-                Some(())
-            }
-            SavedMirPlace::Field { target, field } => {
-                let field_owned = field.clone();
-                self.update_saved_mir_place(
-                    target,
-                    Box::new(move |this, cur_obj| {
-                        let rname = this.resolve_val_record_name(cur_obj);
-                        let updated_obj = this.fresh_val(MirType::Any);
-                        if let Some(at) = this.val_ast_types.get(&cur_obj).cloned() {
-                            this.val_ast_types.insert(updated_obj, at);
-                        }
-                        if let Some(rn) = rname {
-                            this.val_records.insert(updated_obj, rn);
-                        }
-                        this.emit(MirInst::FieldStore {
-                            dst: updated_obj,
-                            target: cur_obj,
-                            field: field_owned,
-                            val: new_val,
-                        });
-                        Some(updated_obj)
-                    }),
-                )
-            }
-            SavedMirPlace::Index {
-                target,
-                idx_val,
-                safe,
-            } => {
-                let iv = *idx_val;
-                let is_safe = *safe;
-                self.update_saved_mir_place(
-                    target,
-                    Box::new(move |this, cur_arr| {
-                        let arr_ast = this.val_ast_types.get(&cur_arr).cloned();
-                        let tmp_slot = this.alloc_local_slot("__mir_rmw_idx", MirType::Any);
-                        if let Some(at) = arr_ast.clone() {
-                            this.local_ast_types.insert(tmp_slot.clone(), at);
-                        }
-                        this.emit(MirInst::StoreLocal {
-                            name: tmp_slot.clone(),
-                            val: cur_arr,
-                        });
-                        this.emit(MirInst::StoreIndex {
-                            target: tmp_slot.clone(),
-                            index: iv,
-                            val: new_val,
-                            proved_in_bounds: is_safe,
-                        });
-                        let updated_arr = this.fresh_val(MirType::Any);
-                        if let Some(at) = arr_ast {
-                            this.val_ast_types.insert(updated_arr, at);
-                        }
-                        this.emit(MirInst::LoadLocal {
-                            dst: updated_arr,
-                            name: tmp_slot.clone(),
-                            ty: MirType::Any,
-                            is_last_use_move: false,
-                            node_id: NodeId::DUMMY,
-                        });
-                        this.emit(MirInst::DropLocal { name: tmp_slot });
-                        Some(updated_arr)
-                    }),
-                )
-            }
-        }
-    }
-
-    fn update_saved_mir_place<'b>(
-        &mut self,
-        place: &SavedMirPlace,
-        apply: Box<dyn FnOnce(&mut Self, MirVal) -> Option<MirVal> + 'b>,
-    ) -> Option<()> {
-        match place {
-            SavedMirPlace::Ident { name, id } => {
-                let cur = self.record_load(name, *id);
-                let updated = apply(self, cur)?;
-                let slot = self.resolve_slot(name);
-                self.non_movable.insert(slot.clone());
-                if let Some(rn) = self.val_records.get(&updated).cloned() {
-                    self.local_records.insert(slot.clone(), rn);
-                }
-                self.emit(MirInst::StoreLocal {
-                    name: slot,
-                    val: updated,
-                });
-                Some(())
-            }
-            SavedMirPlace::Field { target, field } => {
-                let field_owned = field.clone();
-                self.update_saved_mir_place(
-                    target,
-                    Box::new(move |this, cur_obj| {
-                        let rname = this.resolve_val_record_name(cur_obj);
-                        let fty = rname
-                            .as_ref()
-                            .and_then(|rn| {
-                                this.record_field_types
-                                    .get(&(rn.clone(), field_owned.clone()))
-                                    .copied()
-                            })
-                            .unwrap_or(MirType::Any);
-                        let cur_f = this.fresh_val(fty);
-                        if let Some(f_ast) = rname.as_ref().and_then(|rn| {
-                            this.record_field_ast_types
-                                .get(&(rn.clone(), field_owned.clone()))
-                                .cloned()
-                        }) {
-                            this.record_val_ast_type(cur_f, f_ast);
-                        }
-                        this.emit(MirInst::FieldLoad {
-                            dst: cur_f,
-                            target: cur_obj,
-                            field: field_owned.clone(),
-                            ty: fty,
-                        });
-                        let updated_f = apply(this, cur_f)?;
-                        let updated_obj = this.fresh_val(MirType::Any);
-                        if let Some(at) = this.val_ast_types.get(&cur_obj).cloned() {
-                            this.val_ast_types.insert(updated_obj, at);
-                        }
-                        if let Some(rn) = rname {
-                            this.val_records.insert(updated_obj, rn);
-                        }
-                        this.emit(MirInst::FieldStore {
-                            dst: updated_obj,
-                            target: cur_obj,
-                            field: field_owned,
-                            val: updated_f,
-                        });
-                        Some(updated_obj)
-                    }),
-                )
-            }
-            SavedMirPlace::Index {
-                target,
-                idx_val,
-                safe,
-            } => {
-                let iv = *idx_val;
-                let is_safe = *safe;
-                self.update_saved_mir_place(
-                    target,
-                    Box::new(move |this, cur_arr| {
-                        let cur_elem = this.fresh_val(MirType::Any);
-                        let arr_ast = this.val_ast_types.get(&cur_arr).cloned();
-                        if let Some(et) = arr_ast
-                            .as_ref()
-                            .and_then(|a| this.resolve_seq_elem_ast(a))
-                        {
-                            this.record_val_ast_type(cur_elem, et);
-                        }
-                        this.emit(MirInst::LoadIndex {
-                            dst: cur_elem,
-                            target: cur_arr,
-                            index: iv,
-                            proved_in_bounds: is_safe,
-                        });
-                        let updated_elem = apply(this, cur_elem)?;
-                        let tmp_slot = this.alloc_local_slot("__mir_rmw_idx", MirType::Any);
-                        if let Some(at) = arr_ast.clone() {
-                            this.local_ast_types.insert(tmp_slot.clone(), at);
-                        }
-                        this.emit(MirInst::StoreLocal {
-                            name: tmp_slot.clone(),
-                            val: cur_arr,
-                        });
-                        this.emit(MirInst::StoreIndex {
-                            target: tmp_slot.clone(),
-                            index: iv,
-                            val: updated_elem,
-                            proved_in_bounds: is_safe,
-                        });
-                        let updated_arr = this.fresh_val(MirType::Any);
-                        if let Some(at) = arr_ast {
-                            this.val_ast_types.insert(updated_arr, at);
-                        }
-                        this.emit(MirInst::LoadLocal {
-                            dst: updated_arr,
-                            name: tmp_slot.clone(),
-                            ty: MirType::Any,
-                            is_last_use_move: false,
-                            node_id: NodeId::DUMMY,
-                        });
-                        this.emit(MirInst::DropLocal { name: tmp_slot });
-                        Some(updated_arr)
-                    }),
-                )
-            }
-        }
-    }
-
     pub(crate) fn run_defer_blocks(&mut self, items: Vec<(BTreeMap<String, String>, Block)>) {
         if items.is_empty() || self.cur_terminated {
             return;
@@ -1217,7 +830,10 @@ impl<'a> FnLowerer<'a> {
                 Stmt::LetTuple { names, ty, value, span, .. } => {
                     let prev_exp = self.pending_expected_ast.take();
                     if let Some(t) = ty {
-                        self.pending_expected_ast = Some(self.resolve_self_ty(t));
+                        let resolved_t = self.resolve_alias_ast(&self.resolve_self_ty(t));
+                        if resolved_t.display_name() != "Any" {
+                            self.pending_expected_ast = Some(resolved_t);
+                        }
                     }
                     let res = self.lower_expr(value, None);
                     self.pending_expected_ast = prev_exp;
@@ -1226,8 +842,13 @@ impl<'a> FnLowerer<'a> {
                     };
                     let tuple_ast_ty = ty
                         .as_ref()
-                        .map(|t| self.resolve_self_ty(t))
-                        .or_else(|| self.val_ast_types.get(&v).cloned());
+                        .map(|t| self.resolve_alias_ast(&self.resolve_self_ty(t)))
+                        .filter(|t| matches!(t, TypeExpr::Tuple(_, _)))
+                        .or_else(|| {
+                            self.val_ast_types
+                                .get(&v)
+                                .map(|t| self.resolve_alias_ast(t))
+                        });
                     let elem_ast_tys: Option<Vec<TypeExpr>> = match tuple_ast_ty {
                         Some(TypeExpr::Tuple(ts, _)) => Some(ts),
                         _ => None,
@@ -1252,7 +873,7 @@ impl<'a> FnLowerer<'a> {
                                 if let Some(rn) = resolve_record_name_ty(&at, self.aliases, self.known_records) {
                                     self.local_records.insert(slot.clone(), rn);
                                 }
-                                self.val_ast_types.insert(elem, at.clone());
+                                self.record_val_ast_type(elem, at.clone());
                                 self.local_ast_types.insert(slot.clone(), at);
                             }
                             self.emit(MirInst::StoreLocal { name: slot, val: elem });
@@ -1416,6 +1037,51 @@ impl<'a> FnLowerer<'a> {
                                     val: new_fv,
                                 });
                                 self.emit(MirInst::StoreLocal { name: slot, val: updated });
+                            } else if Self::is_mir_mutable_place(obj) {
+                                // DEF-211 Gap C: Pre-evaluate outer place indices and `value`
+                                // BEFORE moving out `obj` via `inout_move_out_loads`
+                                // (`taut_rc_take_slot` / Kova `mo_uniq`), mirroring `ExprKind::Index`
+                                // so `inst.heap.headers = v`, `inst.heap.count += 1`, and
+                                // `mem.take(inst.heap.headers, [])` writebacks mutate uniquely owned
+                                // parent records in place with ZERO CoW clones across LLVM, Kova,
+                                // and JIT while safely CoW-cloning whenever any parent is shared!
+                                let Some(saved) = self.pre_eval_mir_place(obj) else {
+                                    break;
+                                };
+                                let field_exp = if *op == AssignOp::Set {
+                                    self.peek_expr_ast_type(obj).and_then(|pt| {
+                                        let rn = resolve_record_name_ty(
+                                            &pt,
+                                            self.aliases,
+                                            self.known_records,
+                                        )?;
+                                        self.record_field_ast_types
+                                            .get(&(rn, field.clone()))
+                                            .cloned()
+                                    })
+                                } else {
+                                    None
+                                };
+                                let Some(rhs) =
+                                    self.lower_expr_with_expected(value, None, field_exp)
+                                else {
+                                    break;
+                                };
+                                let Some(cur_obj) = self.load_saved_mir_place_for_inout(&saved, true)
+                                else {
+                                    break;
+                                };
+                                let updated = self.emit_field_assign_on_obj(
+                                    cur_obj,
+                                    field,
+                                    *op,
+                                    rhs,
+                                    *stmt_id,
+                                    *assign_span,
+                                );
+                                if self.store_saved_mir_place(&saved, updated).is_none() {
+                                    break;
+                                }
                             } else {
                                 let field_owned = field.clone();
                                 let op_val = *op;
@@ -1424,54 +1090,14 @@ impl<'a> FnLowerer<'a> {
                                 if self
                                     .lower_place_update_mir(obj, Box::new(move |this, cur_obj| {
                                         let rhs = this.lower_expr(&val_clone, None)?;
-                                        let rname = this.resolve_val_record_name(cur_obj);
-                                        let field_ty = rname
-                                            .as_ref()
-                                            .and_then(|rn| {
-                                                this.record_field_types
-                                                    .get(&(rn.clone(), field_owned.clone()))
-                                                    .copied()
-                                            })
-                                            .unwrap_or(MirType::Any);
-                                        let field_int_spec = field_ty.int_spec();
-                                        let mut new_fv = if op_val != AssignOp::Set {
-                                            let old_f = this.fresh_val(field_ty);
-                                            if let Some(f_ast) = rname.as_ref().and_then(|rn| {
-                                                this.record_field_ast_types
-                                                    .get(&(rn.clone(), field_owned.clone()))
-                                                    .cloned()
-                                            }) {
-                                                this.record_val_ast_type(old_f, f_ast);
-                                            }
-                                            this.emit(MirInst::FieldLoad {
-                                                dst: old_f,
-                                                target: cur_obj,
-                                                field: field_owned.clone(),
-                                                ty: field_ty,
-                                            });
-                                            let is_u64 = field_ty.is_u64();
-                                            let ty = if matches!(op_val, AssignOp::ShlSet | AssignOp::ShrSet) {
-                                                field_ty
-                                            } else {
-                                                this.val_ty(old_f).unify(this.val_ty(rhs))
-                                            };
-                                            this.emit_assign_binop(op_val, old_f, rhs, ty, is_u64, assign_node_id, this.cur_span)
-                                        } else {
-                                            rhs
-                                        };
-                                        if let Some(spec) = field_int_spec {
-                                            new_fv = this.maybe_normalize_int(new_fv, spec);
-                                        }
-                                        let updated = this.fresh_val(MirType::Any);
-                                        if let Some(rn) = rname {
-                                            this.val_records.insert(updated, rn);
-                                        }
-                                        this.emit(MirInst::FieldStore {
-                                            dst: updated,
-                                            target: cur_obj,
-                                            field: field_owned,
-                                            val: new_fv,
-                                        });
+                                        let updated = this.emit_field_assign_on_obj(
+                                            cur_obj,
+                                            &field_owned,
+                                            op_val,
+                                            rhs,
+                                            assign_node_id,
+                                            this.cur_span,
+                                        );
                                         Some((updated, None))
                                     }))
                                     .is_none()

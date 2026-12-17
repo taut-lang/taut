@@ -161,21 +161,36 @@ pub fn compute_slot_move_outs_and_frontier_drops(
     BTreeMap<(ConsumeSite, MirVal), String>,
     BTreeMap<u32, Vec<String>>,
 ) {
-    let mut slot_read_bbs: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    let mut slot_use_before_kill: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    let mut slot_kill_before_use: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
     for &bi in reachable {
         let bb = &mfn.blocks[bi];
         let bid = bb.id.0;
+        let mut decided: BTreeSet<String> = BTreeSet::new();
+        let mut mark = |s: &str, is_kill: bool| {
+            if decided.insert(s.to_string()) {
+                let map = if is_kill {
+                    &mut slot_kill_before_use
+                } else {
+                    &mut slot_use_before_kill
+                };
+                map.entry(s.to_string()).or_default().insert(bid);
+            }
+        };
         for inst in &bb.insts {
             match inst {
+                MirInst::StoreLocal { name, .. } | MirInst::DropLocal { name } => {
+                    mark(name, true);
+                }
                 MirInst::LoadLocal { name, .. }
                 | MirInst::AddrOfLocal { name, .. }
                 | MirInst::StoreIndex { target: name, .. } => {
-                    slot_read_bbs.entry(name.clone()).or_default().insert(bid);
+                    mark(name, false);
                 }
                 MirInst::Call { dst, .. } => {
                     if let Some(wbs) = mfn.call_inout_writebacks.get(dst) {
                         for (_, s) in wbs {
-                            slot_read_bbs.entry(s.clone()).or_default().insert(bid);
+                            mark(s, false);
                         }
                     }
                 }
@@ -186,14 +201,14 @@ pub fn compute_slot_move_outs_and_frontier_drops(
                     ..
                 } => {
                     if let Some(s) = inout_slot {
-                        slot_read_bbs.entry(s.clone()).or_default().insert(bid);
+                        mark(s, false);
                     }
                     if let Some((s, _)) = inout_field {
-                        slot_read_bbs.entry(s.clone()).or_default().insert(bid);
+                        mark(s, false);
                     }
                     if let Some(wbs) = mfn.call_inout_writebacks.get(dst) {
                         for (_, s) in wbs {
-                            slot_read_bbs.entry(s.clone()).or_default().insert(bid);
+                            mark(s, false);
                         }
                     }
                 }
@@ -201,6 +216,39 @@ pub fn compute_slot_move_outs_and_frontier_drops(
             }
         }
     }
+    let slot_live_after_bb = |slot_name: &str, start_bid: u32| -> bool {
+        let Some(use_bbs) = slot_use_before_kill.get(slot_name) else {
+            return false;
+        };
+        if use_bbs.is_empty() {
+            return false;
+        }
+        let kill_bbs = slot_kill_before_use.get(slot_name);
+        let mut visited: BTreeSet<u32> = BTreeSet::new();
+        let mut stack: Vec<u32> = Vec::new();
+        if let Some(&sbi) = id_to_bb.get(&start_bid) {
+            for (tgt, _) in crate::verify::terminator_edges(&mfn.blocks[sbi].term) {
+                stack.push(tgt.0);
+            }
+        }
+        while let Some(cur) = stack.pop() {
+            if !visited.insert(cur) {
+                continue;
+            }
+            if use_bbs.contains(&cur) {
+                return true;
+            }
+            if kill_bbs.is_some_and(|ks| ks.contains(&cur)) {
+                continue;
+            }
+            if let Some(&cbi) = id_to_bb.get(&cur) {
+                for (tgt, _) in crate::verify::terminator_edges(&mfn.blocks[cbi].term) {
+                    stack.push(tgt.0);
+                }
+            }
+        }
+        false
+    };
     let mut loads_by_slot: BTreeMap<String, Vec<MirVal>> = BTreeMap::new();
     for (&v, sname) in hooks.load_local_names() {
         loads_by_slot.entry(sname.clone()).or_default().push(v);
@@ -217,7 +265,6 @@ pub fn compute_slot_move_outs_and_frontier_drops(
     for &bi in reachable {
         let bb = &mfn.blocks[bi];
         let bid = bb.id.0;
-        let reach_from_bid = can_reach.get(&bid);
         for (ii, inst) in bb.insts.iter().enumerate() {
             let mut cands: Vec<(MirVal, ConsumeSite, Option<&str>)> = Vec::new();
             match inst {
@@ -444,11 +491,7 @@ pub fn compute_slot_move_outs_and_frontier_drops(
                 let dead_in_reachable = is_local_owned
                     && !read_or_blocked_in_bb
                     && !next_is_overwrite_or_drop
-                    && !reach_from_bid.is_some_and(|rs| {
-                        slot_read_bbs
-                            .get(slot_name)
-                            .is_some_and(|rbs| rbs.iter().any(|rb| rs.contains(rb)))
-                    });
+                    && !slot_live_after_bb(slot_name, bid);
                 if next_is_overwrite_or_drop || dead_in_reachable {
                     moved_slots_at_inst.insert((bid, ii, slot_name.to_string()));
                     slot_move_outs.insert((site, arg_v), slot_name.to_string());

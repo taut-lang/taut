@@ -434,10 +434,18 @@ fn analyze_single_fn(
         opts.meta.as_ref(),
         uses_taut_rt,
     );
-    let (freeable_tuple_loads, moving_tuple_unwraps): (
-        BTreeMap<(BlockId, usize), BTreeSet<usize>>,
-        BTreeSet<MirVal>,
-    ) = (BTreeMap::new(), BTreeSet::new());
+    let freeable_tuple_loads: BTreeMap<(BlockId, usize), BTreeSet<usize>> = BTreeMap::new();
+    let moving_tuple_unwraps = super::record_cow::compute_moving_tuple_unwraps(
+        f,
+        &val_tys,
+        &val_ty_names,
+        record_drop_graph,
+        layouts,
+        unboxed_scalar_records,
+        flat_pod_enabled,
+        opts.meta.as_ref(),
+        uses_taut_rt,
+    );
     let mut mvs_cow = compute_mvs_cow_info(
         f,
         sigs,

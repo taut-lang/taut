@@ -143,7 +143,7 @@ pub(crate) fn compile_split_kir_units_to_objs(
                 let unit = plan.assemble_unit(unit_idx);
                 let unit_cache_path = pkg_cache_dir.as_ref().map(|pcd| {
                     let mut h = Sha256::new();
-                    h.update(b"kova-pkg-obj-v3-def149-perceus-live0-r11\0");
+                    h.update(b"kova-pkg-obj-v3-def149-perceus-live0-r12\0");
                     h.update(kova_fp.as_bytes());
                     h.update(b"\0");
                     h.update(sanitize_env.as_bytes());
@@ -439,7 +439,7 @@ pub(crate) fn compile_split_kir_units_to_objs(
             }
             let unit_cache_path = pkg_cache_dir.as_ref().map(|pcd| {
                 let mut h = Sha256::new();
-                h.update(b"kova-pkg-obj-v3-def149-perceus-live0-r11\0");
+                h.update(b"kova-pkg-obj-v3-def149-perceus-live0-r12\0");
                 h.update(kova_fp.as_bytes());
                 h.update(b"\0");
                 h.update(sanitize_env.as_bytes());

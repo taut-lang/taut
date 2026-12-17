@@ -579,7 +579,7 @@ fn compute_fast_whole_build_key_with_sanitize(
     sanitize_mode: Option<&str>,
 ) -> String {
     let mut h = Sha256::new();
-    h.update(b"fastbin-v3-def148\x00");
+    h.update(b"fastbin-v4-def211\x00");
     h.update(runtime_c_templates_digest().as_bytes());
     h.update(b"\x00");
     h.update(taut_verify::program_full_hash(program).as_bytes());

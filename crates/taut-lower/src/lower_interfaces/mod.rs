@@ -260,6 +260,8 @@ struct LowerCtx {
     file_visibility: Vec<FileVisibility>,
     cur_file_id: u32,
     in_wrapping: bool,
+    in_async_fn: bool,
+    in_gpu_kernel: bool,
 }
 
 
@@ -442,6 +444,8 @@ where
         file_visibility: expanded.file_visibility.clone(),
         cur_file_id: 0,
         in_wrapping: false,
+        in_async_fn: false,
+        in_gpu_kernel: false,
     };
 
     // Pre-pass: collect type aliases & non-ghost top-level fn counts so overload sig keys see all aliases
