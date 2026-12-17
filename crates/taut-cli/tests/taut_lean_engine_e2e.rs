@@ -48,14 +48,8 @@ fn write_mock_script(dir: &Path, name: &str, unix_body: &str, win_body: &str) ->
     }
 }
 
-fn is_live_taut_lean_env() -> Option<PathBuf> {
-    let raw = std::env::var_os("TAUT_LEAN_BIN").filter(|v| !v.is_empty())?;
-    let pb = PathBuf::from(raw);
-    let name = pb.file_name()?.to_str()?.to_ascii_lowercase();
-    if name == "lean" || name == "lean.exe" || !pb.is_file() {
-        return None;
-    }
-    Some(pb)
+fn find_live_taut_lean_bin() -> Option<PathBuf> {
+    taut_verify::find_taut_lean_bin()
 }
 
 #[test]
@@ -214,8 +208,8 @@ pub pure fn pair_sum(p Pair) Int
 
 #[test]
 fn live_real_taut_lean_full_workflow_and_adversarial_e2e() {
-    let Some(tl_bin) = is_live_taut_lean_env() else {
-        eprintln!("skipping live real-binary taut-lean E2E: TAUT_LEAN_BIN not set to a taut-lean binary");
+    let Some(tl_bin) = find_live_taut_lean_bin() else {
+        eprintln!("skipping live real-binary taut-lean E2E: `taut-lean` not found via TAUT_LEAN_BIN or PATH");
         return;
     };
 
@@ -288,6 +282,13 @@ pub pure fn color_code(c Color) Int
         Color.Blue => 2,
     }
 }
+
+pub pure fn read_byte_at(buf Bytes, off Int) Int
+    requires off >= 0 && off < buf.len()
+    ensures result == buf[off].as(Int)
+{
+    buf[off].as(Int)
+}
 "#,
     )
     .unwrap();
@@ -346,7 +347,17 @@ pub pure fn color_code(c Color) Int
         chk_stdout
     );
 
-    // 3. Run `taut verify-proofs <export_dir> --solver taut-lean` -> measure wall-clock ms!
+    // 3. Run `taut verify-proofs <export_dir> --solver taut-lean` (verbatim Bytes/tautIdx/TautGet!)
+    let exported_spec = fs::read_to_string(export_dir.join("TautSpec.lean")).unwrap();
+    assert!(
+        exported_spec.contains("def tautIdx") && exported_spec.contains("class TautGet"),
+        "expected verbatim LEAN4_CORE_PRELUDE with tautIdx & TautGet in TautSpec.lean"
+    );
+    assert!(
+        exported_spec.contains("(Int.ofNat ((tautIdx buf off)).toNat)"),
+        "expected verbatim Bytes indexing obligation in TautSpec.lean"
+    );
+
     let t_tl0 = Instant::now();
     let vp_tl = Command::new(taut_bin())
         .args(["verify-proofs"])
@@ -364,9 +375,31 @@ pub pure fn color_code(c Color) Int
         String::from_utf8_lossy(&vp_tl.stderr)
     );
     assert!(
-        vp_tl_stdout.contains("PASS (4/4"),
-        "expected 4/4 PASS:\n{}",
+        vp_tl_stdout.contains("PASS (5/5"),
+        "expected 5/5 PASS (incl. verbatim Bytes indexing):\n{}",
         vp_tl_stdout
+    );
+
+    // 3b. Verify `--no-lean-worker` clean-process replay parity on the exact same verbatim export!
+    let t_now0 = Instant::now();
+    let vp_now = Command::new(taut_bin())
+        .args(["verify-proofs"])
+        .arg(&export_dir)
+        .args(["--solver", "taut-lean", "--no-lean-worker"])
+        .env("TAUT_LEAN_BIN", &tl_bin)
+        .output()
+        .expect("verify-proofs --solver taut-lean --no-lean-worker");
+    let now_ms = t_now0.elapsed().as_secs_f64() * 1000.0;
+    assert!(
+        vp_now.status.success(),
+        "verify-proofs --solver taut-lean --no-lean-worker failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&vp_now.stdout),
+        String::from_utf8_lossy(&vp_now.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&vp_now.stdout).contains("PASS (5/5"),
+        "expected 5/5 PASS with --no-lean-worker:\n{}",
+        String::from_utf8_lossy(&vp_now.stdout)
     );
 
     // Compare against official `lean` when installed AND test `--cross-check-lean` dual-oracle!
@@ -460,16 +493,17 @@ pub pure fn color_code(c Color) Int
             String::from_utf8_lossy(&sync_both.stderr)
         );
         eprintln!(
-            "[M5.1 LIVE BENCH] verify-proofs(4 thms): taut-lean={:.1}ms vs official lean4-kernel={:.1}ms (speedup={:.1}x); lean sync(--engine taut-lean)={:.1}ms",
+            "[M5.2 LIVE BENCH] verify-proofs(5 verbatim thms incl. Bytes): taut-lean(worker)={:.1}ms vs taut-lean(--no-lean-worker)={:.1}ms vs official lean4-kernel={:.1}ms (speedup={:.1}x); lean sync(--engine taut-lean)={:.1}ms",
             tl_ms,
+            now_ms,
             ln_ms,
             ln_ms / tl_ms.max(0.1),
             sync_ms
         );
     } else {
         eprintln!(
-            "[M5.1 LIVE BENCH] verify-proofs(4 thms): taut-lean={:.1}ms; lean sync(--engine taut-lean)={:.1}ms",
-            tl_ms, sync_ms
+            "[M5.2 LIVE BENCH] verify-proofs(5 verbatim thms incl. Bytes): taut-lean(worker)={:.1}ms vs taut-lean(--no-lean-worker)={:.1}ms; lean sync(--engine taut-lean)={:.1}ms",
+            tl_ms, now_ms, sync_ms
         );
     }
 
@@ -523,6 +557,119 @@ pub pure fn color_code(c Color) Int
         .output()
         .expect("run adversarial sha");
     assert!(!r_sha.status.success(), "corrupted SHA-256 must fail closed");
+
+    let _ = fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn live_real_taut_lean_sync_multi_theorem_persistent_worker_batch_e2e() {
+    let Some(tl_bin) = find_live_taut_lean_bin() else {
+        eprintln!("skipping live multi-theorem batch benchmark: `taut-lean` not found");
+        return;
+    };
+
+    let tmp = make_temp_dir("live_batch_sync");
+    fs::write(
+        tmp.join("taut.toml"),
+        "[package]\nname = \"m52_batch\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+
+    let lean_dir = tmp.join("proofs").join("lean4");
+    fs::create_dir_all(&lean_dir).unwrap();
+
+    let mut taut_src = String::from("import std.verify\n\n");
+    let mut lean_proofs = String::from("import TautSpecDefs\nopen TautSpec_batch\n\n");
+    const N: usize = 8;
+    for i in 0..N {
+        taut_src.push_str(&format!(
+            "@verify.lean(\"proofs/lean4/BatchProofs.lean#inc_{i}_ok\")\n\
+             pub pure fn inc_{i}(x Int) Int\n\
+                 requires x >= 0\n\
+                 ensures result == x + {k} && result > x\n\
+             {{\n\
+                 x + {k}\n\
+             }}\n\n",
+            i = i,
+            k = i + 1
+        ));
+        lean_proofs.push_str(&format!(
+            "theorem inc_{i}_ok : TautObligation.inc_{i}_ensures := by\n  dsimp only [TautObligation.inc_{i}_ensures, TautObligation.inc_{i}_ensures_0, inc_{i}]\n  intro x h\n  omega\n\n",
+            i = i
+        ));
+    }
+    let batch_taut = tmp.join("batch.taut");
+    fs::write(&batch_taut, &taut_src).unwrap();
+    fs::write(lean_dir.join("BatchProofs.lean"), &lean_proofs).unwrap();
+
+    // 1. Warm persistent worker inside `taut lean sync --engine taut-lean` (8 external theorems in 1 CLI run)
+    let t_w0 = Instant::now();
+    let out_w = Command::new(taut_bin())
+        .args(["lean", "sync", "--engine", "taut-lean"])
+        .arg(&batch_taut)
+        .env("TAUT_LEAN_BIN", &tl_bin)
+        .output()
+        .expect("taut lean sync --engine taut-lean (worker)");
+    let worker_ms = t_w0.elapsed().as_secs_f64() * 1000.0;
+    assert!(
+        out_w.status.success(),
+        "batch sync (worker) failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_w.stdout),
+        String::from_utf8_lossy(&out_w.stderr)
+    );
+
+    // 2. Cold one-shot `verify-file` via `TAUT_LEAN_NO_WORKER=1`
+    let t_c0 = Instant::now();
+    let out_c = Command::new(taut_bin())
+        .args(["lean", "sync", "--engine", "taut-lean"])
+        .arg(&batch_taut)
+        .env("TAUT_LEAN_BIN", &tl_bin)
+        .env("TAUT_LEAN_NO_WORKER", "1")
+        .output()
+        .expect("taut lean sync --engine taut-lean (no-worker)");
+    let cold_ms = t_c0.elapsed().as_secs_f64() * 1000.0;
+    assert!(
+        out_c.status.success(),
+        "batch sync (no-worker) failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&out_c.stdout),
+        String::from_utf8_lossy(&out_c.stderr)
+    );
+
+    let has_official_lean = Command::new("lean")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if has_official_lean {
+        let t_l0 = Instant::now();
+        let out_l = Command::new(taut_bin())
+            .args(["lean", "sync", "--engine", "lean4"])
+            .arg(&batch_taut)
+            .env("TAUT_LEAN_BIN", &tl_bin)
+            .output()
+            .expect("taut lean sync --engine lean4");
+        let lean_ms = t_l0.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            out_l.status.success(),
+            "batch sync (lean4) failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out_l.stdout),
+            String::from_utf8_lossy(&out_l.stderr)
+        );
+        eprintln!(
+            "[M5.2 LIVE CLI BATCH] taut lean sync ({N} @verify.lean thms): taut-lean(worker)={:.1}ms vs taut-lean(no-worker)={:.1}ms ({:.2}x) vs official lean4={:.1}ms ({:.1}x)",
+            worker_ms,
+            cold_ms,
+            cold_ms / worker_ms.max(0.1),
+            lean_ms,
+            lean_ms / worker_ms.max(0.1),
+        );
+    } else {
+        eprintln!(
+            "[M5.2 LIVE CLI BATCH] taut lean sync ({N} @verify.lean thms): taut-lean(worker)={:.1}ms vs taut-lean(no-worker)={:.1}ms ({:.2}x)",
+            worker_ms,
+            cold_ms,
+            cold_ms / worker_ms.max(0.1),
+        );
+    }
 
     let _ = fs::remove_dir_all(&tmp);
 }

@@ -891,13 +891,7 @@ fn assemble_audit_lean_file_inner(
         }
         body_without_imports = body;
     }
-    if use_root_prefix {
-        out.push_str(&spec_out.spec_lean);
-    } else {
-        out.push_str(&super::taut_lean::prepare_lean_source_for_taut_lean(
-            &spec_out.spec_lean,
-        ));
-    }
+    out.push_str(&spec_out.spec_lean);
     out.push('\n');
 
     match spec {

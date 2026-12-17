@@ -1176,11 +1176,12 @@ mod native {
         }
     }
 
-    /// Shuts down and reaps all resident Lean 4 worker child processes immediately.
+    /// Shuts down and reaps all resident Lean 4 and `taut-lean` worker child processes immediately.
     pub fn shutdown_resident_lean_workers() {
         if let Ok(mut pool) = global_worker_pool().lock() {
             pool.shutdown_all();
         }
+        super::super::taut_lean_worker::shutdown_taut_lean_worker();
     }
 }
 

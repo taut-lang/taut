@@ -65,7 +65,7 @@ pub use taut_prove::lean4::{
     resolve_lean_proof_path, resolve_project_root_for_file, scaffold_external_proof_file,
     scaffold_external_proof_file_with_import, seal_and_write_lean4_receipt, seal_lean4_receipt,
     seal_lean4_receipt_entry, set_lean_worker_disabled, shutdown_resident_lean_workers,
-    sync_workspace_taut_spec_lean, verify_external_theorem_with_engine,
+    shutdown_taut_lean_worker, sync_workspace_taut_spec_lean, verify_external_theorem_with_engine,
     verify_external_theorem_with_kernel, verify_external_theorem_with_taut_lean,
     verify_fn_against_lean4_receipt, verify_fn_with_lean4_bridge,
     verify_fn_with_lean4_bridge_with_engine, verify_lean4_certificates_dir,

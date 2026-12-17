@@ -47,7 +47,9 @@ pub use lean4::{
     TautLeanVerifyResult, audit_lean4_dir_cross_check, audit_lean4_dir_with_taut_lean,
     compute_lean4_proof_sha256, export_program_to_lean4, export_program_to_lean4_with_context,
     find_taut_lean_bin, lean_worker_disabled, parse_taut_lean_verify_output,
-    set_lean_worker_disabled, shutdown_resident_lean_workers, verify_lean4_certificates_dir,
+    run_taut_lean_verify_file, run_taut_lean_verify_file_oneshot, run_taut_lean_verify_source,
+    run_taut_lean_verify_source_oneshot, set_lean_worker_disabled, shutdown_resident_lean_workers,
+    shutdown_taut_lean_worker, verify_lean4_certificates_dir,
     verify_lean4_certificates_dir_with_full_opts, verify_lean4_certificates_dir_with_opts,
     write_lean4_export_dir, write_lean4_export_dir_with_context,
 };

@@ -1,13 +1,15 @@
-//! Native `taut-lean` Pure-Taut Lean 4.x Formal Engine Adapter (`M5.1`).
+//! Native `taut-lean` Pure-Taut Lean 4.x Formal Engine Adapter (`M5.1` / `M5.2`).
 //!
-//! Integrates the standalone compiled `taut-lean` CLI (`taut-lean verify-file`) into:
-//! - `taut verify-proofs <dir> --solver taut-lean [--cross-check-lean]`
+//! Integrates the standalone compiled `taut-lean` CLI (via persistent NDJSON `taut-lean worker`
+//! with automatic one-shot `taut-lean verify-file` fallback) into:
+//! - `taut verify-proofs <dir> --solver taut-lean [--cross-check-lean] [--no-lean-worker]`
 //! - `taut lean sync --engine auto|taut-lean|lean4|both`
 //! - `.taut/lean4_receipt.json` (`taut-lean4-receipt-v1`) sealing & verification
 //!
-//! Reuses existing fail-closed manifest SHA-256 verification (`audit.rs`), static forbidden-token
-//! / syntax-hijack checks (`audit.rs` / `bridge.rs`), and `.taut/lean4_receipt.json` schema
-//! (`receipt.rs`) with zero duplicated verification logic and zero hardcoded user paths.
+//! Passes exported `TautSpec.lean` / `TautSpecDefs.lean` 100% verbatim (zero prelude rewriting)
+//! and reuses existing fail-closed manifest SHA-256 verification (`audit.rs`), static
+//! forbidden-token / syntax-hijack checks (`audit.rs` / `bridge.rs`), and `.taut/lean4_receipt.json`
+//! schema (`receipt.rs`) with zero duplicated verification logic and zero hardcoded user paths.
 
 use super::audit::{
     contains_forbidden_lean_interpolator_or_meta_import, contains_forbidden_lean_syntax_command,
@@ -24,10 +26,13 @@ use super::receipt::{
     LEAN4_RECEIPT_FORMAT, Lean4Receipt, Lean4ReceiptEntry, seal_lean4_receipt,
     verify_external_theorem_with_kernel, write_lean4_receipt_atomic,
 };
+pub use super::taut_lean_worker::{
+    run_taut_lean_verify_file, run_taut_lean_verify_file_oneshot, run_taut_lean_verify_source,
+    run_taut_lean_verify_source_oneshot, shutdown_taut_lean_worker,
+};
 use super::*;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 /// Receipt engine tag written into `Lean4Receipt::lean_version` when certified by `taut-lean`
 /// in default (certified LIA/BV solver) mode.
@@ -46,8 +51,6 @@ pub static ALLOWED_TAUT_LEAN_AXIOMS: &[&str] = &[
     "Taut.CertifiedOmega",
     "Taut.CertifiedBv",
 ];
-
-static TAUT_LEAN_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
 /// Execution engine selector for `taut lean sync --engine <mode>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -507,70 +510,6 @@ pub fn validate_taut_lean_axioms(
     Ok(())
 }
 
-/// Alpha-equivalent core prelude for `taut-lean` when the verbatim Taut-exported
-/// `LEAN4_CORE_PRELUDE` is present and `tautIdx`/`TautGet`/`tautGet` are unused in the file.
-/// Explicit `{K V : Type}` / `{K : Type}` binders match Lean 4's `autoImplicit` elaboration 1:1.
-const TAUT_LEAN_COMPAT_CORE_PRELUDE: &str = r#"-- Taut Standard & Ghost Collection Prelude (pure total Lean 4 encodings)
-abbrev Bytes := List UInt8
-abbrev BytesSlice := List UInt8
-abbrev TautGhostMap (K V : Type) := K → V
-abbrev TautGhostSet (K : Type) := K → Prop
-abbrev TautGhostMultiset (K : Type) := K → Int
-abbrev Map (K V : Type) := TautGhostMap K V
-abbrev Set (K : Type) := TautGhostSet K
-inductive TautResult (T E : Type) where
-  | Ok : T → TautResult T E
-  | Err : E → TautResult T E
-  deriving Inhabited
-open TautResult
-def tautMapGet {K V : Type} (m : TautGhostMap K V) (k : K) : V := m k
-def tautMapInsert {K V : Type} [DecidableEq K] (m : TautGhostMap K V) (k : K) (v : V) : TautGhostMap K V :=
-  fun x => if x = k then v else m x
-def tautSetContains {K : Type} (s : TautGhostSet K) (k : K) : Prop := s k
-def tautSetInsert {K : Type} (s : TautGhostSet K) (k : K) : TautGhostSet K := fun x => x = k ∨ s x
-def tautSetUnion {K : Type} (a b : TautGhostSet K) : TautGhostSet K := fun x => a x ∨ b x
-def tautMsetCount {K : Type} (m : TautGhostMultiset K) (k : K) : Int := m k
-def tautWrapAdd (a b : Int) : Int := (BitVec.ofInt 64 a + BitVec.ofInt 64 b).toInt
-def tautWrapSub (a b : Int) : Int := (BitVec.ofInt 64 a - BitVec.ofInt 64 b).toInt
-def tautWrapMul (a b : Int) : Int := (BitVec.ofInt 64 a * BitVec.ofInt 64 b).toInt
-
-"#;
-
-fn stripped_uses_ident(stripped: &str, needle: &str) -> bool {
-    stripped
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-        .any(|tok| tok == needle)
-}
-
-/// Adapts ONLY the exact verbatim `LEAN4_CORE_PRELUDE` block emitted by Taut's own exporter when
-/// `tautIdx`/`TautGet`/`tautGet` are unused in the remainder of the file. User declarations,
-/// theorems, and proof scripts are NEVER modified. Static SHA-256 and forbidden-token checks
-/// ALWAYS run on the unmodified on-disk file before calling this helper.
-pub(super) fn prepare_lean_source_for_taut_lean(raw_src: &str) -> String {
-    let prelude = super::prelude::LEAN4_CORE_PRELUDE;
-    let Some(pos) = raw_src.find(prelude) else {
-        return raw_src.to_string();
-    };
-    let before = &raw_src[..pos];
-    let after = &raw_src[pos + prelude.len()..];
-    let stripped_rest = format!(
-        "{}\n{}",
-        strip_lean_comments_ex(before, true),
-        strip_lean_comments_ex(after, true)
-    );
-    if stripped_uses_ident(&stripped_rest, "tautIdx")
-        || stripped_uses_ident(&stripped_rest, "TautGet")
-        || stripped_uses_ident(&stripped_rest, "tautGet")
-    {
-        return raw_src.to_string();
-    }
-    let mut out = String::with_capacity(raw_src.len());
-    out.push_str(before);
-    out.push_str(TAUT_LEAN_COMPAT_CORE_PRELUDE);
-    out.push_str(after);
-    out
-}
-
 /// Returns `true` when an error represents a hard soundness/hygiene violation (`sorry`, `admit`,
 /// `axiom`, `unsafe`, `native_decide`, `implemented_by`, missing proof file, tampered SHA-256)
 /// where `--engine auto` MUST fail closed immediately instead of falling back to official `lean`.
@@ -686,69 +625,8 @@ fn validate_user_lean_for_taut_lean_stub(user_src: &str, proof_label: &str) -> R
     Ok(())
 }
 
-/// Runs `<bin> verify-file` on `lean_file` with strict output parsing and axiom allowlist checking.
-pub fn run_taut_lean_verify_file(
-    bin: &Path,
-    lean_file: &Path,
-    allow_axioms: &[&str],
-    strict: bool,
-) -> Result<TautLeanVerifyResult, String> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (bin, lean_file, allow_axioms, strict);
-        Err("`taut-lean` subprocess execution is unavailable on wasm32".to_string())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let effective_allowed: &[&str] = if strict {
-            &[]
-        } else if allow_axioms.is_empty() {
-            ALLOWED_TAUT_LEAN_AXIOMS
-        } else {
-            allow_axioms
-        };
-
-        let mut cmd = std::process::Command::new(bin);
-        cmd.arg("verify-file");
-        if strict {
-            cmd.arg("--strict");
-        } else {
-            for ax in effective_allowed {
-                cmd.arg("--allow-axiom").arg(ax);
-            }
-        }
-        cmd.arg("--verbose").arg(lean_file);
-
-        let out = cmd.output().map_err(|e| {
-            format!(
-                "failed to launch `taut-lean` (`{}`) on `{}`: {}",
-                bin.display(),
-                lean_file.display(),
-                e
-            )
-        })?;
-        let exit_code = out.status.code().unwrap_or(-1);
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        let parsed = parse_taut_lean_verify_output(&stdout, &stderr, exit_code)?;
-
-        if strict && parsed.mode != "strict-zero-axiom" {
-            return Err(format!(
-                "`taut-lean` strict zero-axiom check expected `mode=strict-zero-axiom`, got `mode={}`",
-                parsed.mode
-            ));
-        }
-        validate_taut_lean_axioms(&parsed.transitive_axioms, effective_allowed, strict)?;
-        for (thm, axs) in &parsed.theorem_axioms {
-            validate_taut_lean_axioms(axs, effective_allowed, strict).map_err(|e| {
-                format!("theorem `{}` failed axiom audit: {}", thm, e)
-            })?;
-        }
-        Ok(parsed)
-    }
-}
-
-/// Audits a standalone `.lean` file with static soundness checks + `taut-lean verify-file`.
+/// Audits a standalone `.lean` file verbatim with static soundness checks + `taut-lean`
+/// (via persistent `taut-lean worker` when enabled, or one-shot `verify-file` when disabled).
 pub fn verify_standalone_lean_file_with_taut_lean(
     lean_file: &Path,
     allow_axioms: &[&str],
@@ -780,33 +658,7 @@ pub fn verify_standalone_lean_file_with_taut_lean(
     }
 
     let bin = resolve_taut_lean_bin_strict()?;
-    let prepared = prepare_lean_source_for_taut_lean(&raw_src);
-    if prepared == raw_src {
-        return run_taut_lean_verify_file(&bin, lean_file, allow_axioms, strict);
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let seq = TAUT_LEAN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "taut_lean_file_{}_{}",
-            std::process::id(),
-            seq
-        ));
-        fs::create_dir_all(&tmp_dir)
-            .map_err(|e| format!("failed to create temp dir: {}", e))?;
-        let tmp_file = tmp_dir.join("Verify.lean");
-        let write_res = fs::write(&tmp_file, &prepared)
-            .map_err(|e| format!("failed to write temp Lean file: {}", e));
-        let res = write_res.and_then(|_| run_taut_lean_verify_file(&bin, &tmp_file, allow_axioms, strict));
-        let _ = fs::remove_dir_all(&tmp_dir);
-        res
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        let _ = (bin, allow_axioms, strict);
-        Err("`taut-lean` native formal engine is unavailable on wasm32".to_string())
-    }
+    run_taut_lean_verify_file(&bin, lean_file, allow_axioms, strict)
 }
 
 /// Fail-closed native `taut-lean` directory auditor (`taut verify-proofs <dir> --solver taut-lean`):
@@ -989,40 +841,17 @@ fn audit_lean4_dir_with_taut_lean_loaded(
             ));
         }
 
-        // Prepare `manifest.spec_file` with `#print axioms <thm_ref>` per manifest obligation so
-        // `taut-lean verify-file --verbose` proves both elaboration + exact per-theorem axiom closure.
-        struct TempDirGuard(PathBuf);
-        impl Drop for TempDirGuard {
-            fn drop(&mut self) {
-                let _ = fs::remove_dir_all(&self.0);
-            }
-        }
-        let seq = TAUT_LEAN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "taut_lean_dir_audit_{}_{}",
-            std::process::id(),
-            seq
-        ));
-        let _ = fs::remove_dir_all(&tmp_dir);
-        fs::create_dir_all(&tmp_dir)
-            .map_err(|e| format!("failed to create temp dir `{}`: {}", tmp_dir.display(), e))?;
-        let _guard = TempDirGuard(tmp_dir.clone());
-
-        let mut verify_src = prepare_lean_source_for_taut_lean(&static_check.lean_src);
+        // Verify `manifest.spec_file` 100% verbatim with `#print axioms <thm_ref>` per manifest
+        // obligation so `taut-lean` proves both elaboration + exact obligation existence & axiom closure.
+        let mut verify_src = static_check.lean_src.clone();
         if !verify_src.ends_with('\n') {
             verify_src.push('\n');
         }
         for (_obl_id, thm_ref, _) in &static_check.expected_kernel_checks {
             verify_src.push_str(&format!("#print axioms {}\n", thm_ref));
         }
-        let spec_tmp = tmp_dir.join(&manifest.spec_file);
-        if let Some(parent) = spec_tmp.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        fs::write(&spec_tmp, &verify_src)
-            .map_err(|e| format!("failed to write temp Lean spec `{}`: {}", spec_tmp.display(), e))?;
 
-        match run_taut_lean_verify_file(bin, &spec_tmp, allow_axioms, strict) {
+        match run_taut_lean_verify_source(bin, &verify_src, allow_axioms, strict) {
             Ok(parsed) => {
                 if parsed.thms < total {
                     failed.push(format!(
@@ -1075,17 +904,9 @@ fn audit_lean4_dir_with_taut_lean_loaded(
             }
         }
 
-        // Audit any additional `.lean` files in `dir`.
-        for (idx, extra_path) in extra_lean_files.iter().enumerate() {
-            let extra_src = fs::read_to_string(extra_path).map_err(|e| {
-                format!("failed to read `{}`: {}", extra_path.display(), e)
-            })?;
-            let prep = prepare_lean_source_for_taut_lean(&extra_src);
-            let extra_tmp = tmp_dir.join(format!("extra_{}.lean", idx));
-            fs::write(&extra_tmp, &prep).map_err(|e| {
-                format!("failed to write temp file `{}`: {}", extra_tmp.display(), e)
-            })?;
-            if let Err(e) = run_taut_lean_verify_file(bin, &extra_tmp, allow_axioms, strict) {
+        // Audit any additional `.lean` files in `dir` verbatim (zero preprocessing, zero temp copy).
+        for extra_path in &extra_lean_files {
+            if let Err(e) = run_taut_lean_verify_file(bin, extra_path, allow_axioms, strict) {
                 if e.contains("sorry") || e.contains("FrontSorryRejected") {
                     hit_sorry = true;
                 } else if e.contains("axiom") || e.contains("FrontAxiomViolation") {
@@ -1180,11 +1001,71 @@ pub fn audit_lean4_dir_cross_check(
     })
 }
 
+/// Checks whether an on-disk `TautSpecDefs.lean` (written by `taut lean sync` for multi-theorem
+/// packages) is clean and contains every non-comment line of the authoritative single-function
+/// `spec_out.spec_lean` verbatim (anti-split-brain). When valid, allows multi-theorem external
+/// proof files importing `TautSpecDefs` to elaborate cleanly inside single-file `taut-lean`.
+#[cfg(not(target_arch = "wasm32"))]
+fn load_verified_spec_defs_for_taut_lean(
+    spec_defs_path: Option<&Path>,
+    spec_out: &Lean4BridgeSpecOutput,
+) -> Option<Lean4BridgeSpecOutput> {
+    let p = spec_defs_path?;
+    if !p.is_file() {
+        return None;
+    }
+    let defs_src = fs::read_to_string(p).ok()?;
+    let stripped = strip_lean_comments_ex(&defs_src, true);
+    if contains_unsound_lean_token_in_stripped(&stripped).is_some()
+        || contains_forbidden_lean_interpolator_or_meta_import(&stripped).is_some()
+        || contains_forbidden_lean_syntax_command(&stripped).is_some()
+    {
+        return None;
+    }
+    let defs_lines: BTreeSet<&str> = defs_src
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("--"))
+        .collect();
+    for line in spec_out.spec_lean.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with("--") {
+            continue;
+        }
+        if !defs_lines.contains(t) {
+            return None;
+        }
+    }
+    let mut combined = spec_out.clone();
+    combined.spec_lean = defs_src;
+    Some(combined)
+}
+
 /// Verifies an external `@verify.lean` theorem directly through native `taut-lean`
 /// (assembling single-source `TautSpec` + user proof + `_taut_audit_check` type-equality stub +
 /// `#print axioms _taut_audit_check`). Strictly fail-closed with zero fallback.
 pub fn verify_external_theorem_with_taut_lean(
+    lean_dir: &Path,
+    proof_path: &Path,
+    spec_out: &Lean4BridgeSpecOutput,
+    info: &Lean4FnObligationInfo,
+    theorem_name: &str,
+    strict: bool,
+) -> Result<LeanEngineTheoremOutcome, String> {
+    verify_external_theorem_with_taut_lean_inner(
+        lean_dir,
+        None,
+        proof_path,
+        spec_out,
+        info,
+        theorem_name,
+        strict,
+    )
+}
+
+fn verify_external_theorem_with_taut_lean_inner(
     _lean_dir: &Path,
+    spec_defs_path: Option<&Path>,
     proof_path: &Path,
     spec_out: &Lean4BridgeSpecOutput,
     info: &Lean4FnObligationInfo,
@@ -1193,7 +1074,7 @@ pub fn verify_external_theorem_with_taut_lean(
 ) -> Result<LeanEngineTheoremOutcome, String> {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (proof_path, spec_out, info, theorem_name, strict);
+        let _ = (spec_defs_path, proof_path, spec_out, info, theorem_name, strict);
         Err("`taut-lean` native formal engine is unavailable on wasm32".to_string())
     }
     #[cfg(not(target_arch = "wasm32"))]
@@ -1220,22 +1101,11 @@ pub fn verify_external_theorem_with_taut_lean(
             span: Span::default(),
             positional: true,
         };
+        let verified_defs = load_verified_spec_defs_for_taut_lean(spec_defs_path, spec_out);
+        let effective_spec = verified_defs.as_ref().unwrap_or(spec_out);
         let audit_src =
-            assemble_audit_lean_file_for_taut_lean(spec_out, info, &spec, Some(&user_src));
-
-        let seq = TAUT_LEAN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "taut_lean_ext_{}_{}",
-            std::process::id(),
-            seq
-        ));
-        fs::create_dir_all(&tmp_dir)
-            .map_err(|e| format!("failed to create temp dir: {}", e))?;
-        let audit_file = tmp_dir.join("AuditCheck.lean");
-        let run_res = fs::write(&audit_file, &audit_src)
-            .map_err(|e| format!("failed to write `{}`: {}", audit_file.display(), e))
-            .and_then(|_| run_taut_lean_verify_file(&bin, &audit_file, &[], strict));
-        let _ = fs::remove_dir_all(&tmp_dir);
+            assemble_audit_lean_file_for_taut_lean(effective_spec, info, &spec, Some(&user_src));
+        let run_res = run_taut_lean_verify_source(&bin, &audit_src, &[], strict);
 
         let parsed = run_res.map_err(|e| {
             format!(
@@ -1296,8 +1166,9 @@ pub fn verify_external_theorem_with_engine(
     engine: LeanSyncEngine,
 ) -> Result<LeanEngineTheoremOutcome, String> {
     match engine {
-        LeanSyncEngine::TautLean => verify_external_theorem_with_taut_lean(
+        LeanSyncEngine::TautLean => verify_external_theorem_with_taut_lean_inner(
             lean_dir,
+            Some(spec_defs_path),
             proof_path,
             spec_out,
             info,
@@ -1322,8 +1193,9 @@ pub fn verify_external_theorem_with_engine(
             })
         }
         LeanSyncEngine::Both => {
-            let tl = verify_external_theorem_with_taut_lean(
+            let tl = verify_external_theorem_with_taut_lean_inner(
                 lean_dir,
+                Some(spec_defs_path),
                 proof_path,
                 spec_out,
                 info,
@@ -1348,8 +1220,9 @@ pub fn verify_external_theorem_with_engine(
         }
         LeanSyncEngine::Auto => {
             if find_taut_lean_bin().is_some() {
-                match verify_external_theorem_with_taut_lean(
+                match verify_external_theorem_with_taut_lean_inner(
                     lean_dir,
+                    Some(spec_defs_path),
                     proof_path,
                     spec_out,
                     info,
@@ -1506,20 +1379,7 @@ pub(super) fn verify_fn_inline_or_external_with_taut_lean(
             spec,
             external_src.as_deref(),
         );
-
-        let seq = TAUT_LEAN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_dir = std::env::temp_dir().join(format!(
-            "taut_lean_bridge_{}_{}",
-            std::process::id(),
-            seq
-        ));
-        fs::create_dir_all(&tmp_dir)
-            .map_err(|e| format!("failed to create temp dir: {}", e))?;
-        let audit_file = tmp_dir.join("AuditCheck.lean");
-        let run_res = fs::write(&audit_file, &audit_src)
-            .map_err(|e| format!("failed to write `{}`: {}", audit_file.display(), e))
-            .and_then(|_| run_taut_lean_verify_file(&bin, &audit_file, &[], strict));
-        let _ = fs::remove_dir_all(&tmp_dir);
+        let run_res = run_taut_lean_verify_source(&bin, &audit_src, &[], strict);
 
         let parsed = run_res.map_err(|e| {
             format!(
@@ -1596,6 +1456,9 @@ mod tests {
         Lean4ReceiptVerdict, compute_canonical_fn_contract_sha256, load_and_validate_lean4_receipt,
         verify_fn_against_lean4_receipt,
     };
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TAUT_LEAN_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
     fn make_temp_dir(tag: &str) -> PathBuf {
         let seq = TAUT_LEAN_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -2000,13 +1863,9 @@ VERIFIED [lean4-native, mode=strict] decls=16 thms=3 defs=10 inds=3 axioms=0 cer
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn live_taut_lean_binary_e2e_when_env_configured() {
-        let Some(raw_bin) = std::env::var_os("TAUT_LEAN_BIN").filter(|v| !v.is_empty()) else {
+        let Some(bin) = find_taut_lean_bin() else {
             return;
         };
-        let bin = PathBuf::from(raw_bin);
-        if is_official_lean_bin_name(&bin) || !bin.is_file() {
-            return;
-        }
 
         let tmp = make_temp_dir("live_e2e");
         let export_dir = tmp.join("exported");
@@ -2044,21 +1903,33 @@ pub pure fn color_code(c Color) Int
         Color.Blue => 2,
     }
 }
+
+pub pure fn read_byte_at(buf Bytes, off Int) Int
+    requires off >= 0 && off < buf.len()
+    ensures result == buf[off].as(Int)
+{
+    buf[off].as(Int)
+}
 "#;
         let prog = taut_syntax::parse(src).expect("parse");
         let manifest = write_lean4_export_dir(&export_dir, &prog, "live_demo").expect("export");
-        assert_eq!(manifest.obligations.len(), 3);
+        assert_eq!(manifest.obligations.len(), 4);
+        let exported_spec = fs::read_to_string(export_dir.join(&manifest.spec_file)).unwrap();
+        assert!(
+            exported_spec.contains("tautIdx") && exported_spec.contains("class TautGet"),
+            "exported spec must exercise verbatim LEAN4_CORE_PRELUDE including tautIdx/TautGet"
+        );
 
         let t0 = std::time::Instant::now();
         let rep = audit_lean4_dir_with_taut_lean_bin(&export_dir, &bin, &[], false)
             .expect("live taut-lean audit");
         let ms = t0.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
-            "[live_taut_lean_e2e] verified {}/{} in {:.2}ms (axioms={:?})",
+            "[live_taut_lean_e2e] verified {}/{} verbatim (incl. Bytes indexing) in {:.2}ms (axioms={:?})",
             rep.verified, rep.total, ms, rep.theorem_axioms
         );
         assert!(rep.ok, "live taut-lean audit failed: {:?}", rep.failed);
-        assert_eq!(rep.verified, 3);
+        assert_eq!(rep.verified, 4);
         assert_eq!(rep.lean_state, LeanReceiptState::Verified);
 
         // Negative control 1: `1 = 2 := by omega` MUST fail closed in real `taut-lean`!
