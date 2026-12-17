@@ -19,8 +19,8 @@ import taut_nn.gpu as g
 
 @g.kernel(grid_x = 8, grid_y = 1, grid_z = 1, group_x = 4, group_y = 1, group_z = 1)
 pub fn clear_buf(inout out List[Float32]) {
-    let i = gpu_global_id_x() as Int
-    out[i] = 0.0 as Float32
+    let i = gpu_global_id_x().as!(Int)
+    out[i] = 0.0.as(Float32)
 }
 
 pub fn main() Int { 0 }

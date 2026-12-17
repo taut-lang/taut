@@ -61,7 +61,7 @@ pub pure fn ln_f64(x Float) Float {
     acc = acc + p / 13.0
     p = p * t2
     acc = acc + p / 15.0
-    2.0 * acc + (k as Float) * math.LN2
+    2.0 * acc + (k.as(Float)) * math.LN2
 }
 
 /// Base-10 logarithm `log10(x)` accurate to `< 1e-14`.
@@ -74,13 +74,13 @@ pub pure fn exp_f64(x Float) Float {
     if x > 700.0 { return 1.0e300 }
     if x < -700.0 { return 0.0 }
     let kf = math.round(x / math.LN2)
-    let k = (kf as Int)
+    let k = (kf.as!(Int))
     let r = x - kf * math.LN2
     var term = 1.0
     var sum = 1.0
     var i = 1
     while i <= 12 {
-        term = term * r / (i as Float)
+        term = term * r / (i.as(Float))
         sum = sum + term
         i += 1
     }
@@ -113,10 +113,10 @@ pub record WavAudio {
 }
 
 pure fn tag_eq4(buf Bytes, off Int, c0 Int, c1 Int, c2 Int, c3 Int) Bool {
-    (buf[off] as Int) == c0 &&
-    (buf[off + 1] as Int) == c1 &&
-    (buf[off + 2] as Int) == c2 &&
-    (buf[off + 3] as Int) == c3
+    (buf[off].as(Int)) == c0 &&
+    (buf[off + 1].as(Int)) == c1 &&
+    (buf[off + 2].as(Int)) == c2 &&
+    (buf[off + 3].as(Int)) == c3
 }
 
 /// Parses a RIFF/WAVE 16-bit PCM mono 16 kHz audio file into normalized `Float32` samples in `[-1.0, 1.0]`.
@@ -140,17 +140,17 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
 
     var pos = 12
     while pos + 8 <= n {
-        let csz = raw.read_u32_le(pos + 4) as Int
+        let csz = raw.read_u32_le(pos + 4).as(Int)
         let payload = pos + 8
         // "fmt " = (102, 109, 116, 32)
         if tag_eq4(raw, pos, 102, 109, 116, 32) {
             if payload + 16 > n {
                 return Err("WAV fmt chunk truncated")
             }
-            audio_fmt = raw.read_u16_le(payload) as Int
-            channels = raw.read_u16_le(payload + 2) as Int
-            sample_rate = raw.read_u32_le(payload + 4) as Int
-            bits_per_sample = raw.read_u16_le(payload + 14) as Int
+            audio_fmt = raw.read_u16_le(payload).as(Int)
+            channels = raw.read_u16_le(payload + 2).as(Int)
+            sample_rate = raw.read_u32_le(payload + 4).as(Int)
+            bits_per_sample = raw.read_u16_le(payload + 14).as(Int)
             found_fmt = true
         } else if tag_eq4(raw, pos, 100, 97, 116, 97) {
             // "data" = (100, 97, 116, 97)
@@ -181,9 +181,9 @@ pub pure fn parse_wav_pcm16_mono(raw Bytes) Result[WavAudio, Text] {
     let inv32768 = 1.0 / 32768.0
     var i = 0
     while i < num_samples {
-        let u = raw.read_u16_le(data_off + i * 2) as Int
+        let u = raw.read_u16_le(data_off + i * 2).as(Int)
         let s = if u >= 32768 { u - 65536 } else { u }
-        samples[i] = ((s as Float) * inv32768) as Float32
+        samples[i] = ((s.as(Float)) * inv32768).as!(Float32)
         i += 1
     }
     Ok(WavAudio {
@@ -229,7 +229,7 @@ pub pure fn build_whisper_mel_filters() List[Float32] {
     var f_pts List[Float] = List.filled(WHISPER_N_MELS + 2, 0.0)
     var i = 0
     while i < WHISPER_N_MELS + 2 {
-        let t = (i as Float) / ((WHISPER_N_MELS + 1) as Float)
+        let t = (i.as(Float)) / ((WHISPER_N_MELS + 1).as(Float))
         f_pts[i] = mel_to_hz_slaney(m_min + t * (m_max - m_min))
         i += 1
     }
@@ -245,12 +245,12 @@ pub pure fn build_whisper_mel_filters() List[Float32] {
         let enorm = 2.0 / (f_hi - f_lo)
         var k = 0
         while k < WHISPER_N_FREQS {
-            let freq = ((k as Float) * 8000.0) / 200.0
+            let freq = ((k.as(Float)) * 8000.0) / 200.0
             let down = (freq - f_lo) / d_down
             let up = (f_hi - freq) / d_up
             let tri = if down < up { down } else { up }
             let val = if tri > 0.0 { tri * enorm } else { 0.0 }
-            filters[m * WHISPER_N_FREQS + k] = val as Float32
+            filters[m * WHISPER_N_FREQS + k] = val.as!(Float32)
             k += 1
         }
         m += 1
@@ -286,8 +286,8 @@ pub pure fn build_whisper_hann_window() List[Float32] {
     var win List[Float32] = List.filled(WHISPER_N_FFT, 0.0)
     var i = 0
     while i < WHISPER_N_FFT {
-        let v = 0.5 * (1.0 - fft.cos_f64(math.TAU * (i as Float) / 400.0))
-        win[i] = v as Float32
+        let v = 0.5 * (1.0 - fft.cos_f64(math.TAU * (i.as(Float)) / 400.0))
+        win[i] = v.as!(Float32)
         i += 1
     }
     win
@@ -308,7 +308,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     var w16_im List[Float] = List.filled(16, 0.0)
     var i16 = 0
     while i16 < 16 {
-        let ang = -math.TAU * (i16 as Float) / 16.0
+        let ang = -math.TAU * (i16.as(Float)) / 16.0
         w16_re[i16] = fft.cos_f64(ang)
         w16_im[i16] = fft.sin_f64(ang)
         i16 += 1
@@ -321,7 +321,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     while k1 < 16 {
         var n2 = 0
         while n2 < 25 {
-            let ang = -math.TAU * ((k1 * n2) as Float) / 400.0
+            let ang = -math.TAU * ((k1 * n2).as(Float)) / 400.0
             tw_re[k1 * 25 + n2] = fft.cos_f64(ang)
             tw_im[k1 * 25 + n2] = fft.sin_f64(ang)
             n2 += 1
@@ -336,7 +336,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
     while k2 < 13 {
         var n2 = 0
         while n2 < 25 {
-            let ang = -math.TAU * (((k2 * n2) % 25) as Float) / 25.0
+            let ang = -math.TAU * (((k2 * n2) % 25).as(Float)) / 25.0
             w25_re[k2 * 25 + n2] = fft.cos_f64(ang)
             w25_im[k2 * 25 + n2] = fft.sin_f64(ang)
             n2 += 1
@@ -365,7 +365,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
             var n1 = 0
             while n1 < 16 {
                 let src_idx = 25 * bitrev16[n1] + n2
-                b_re[n1] = (ref_sig[fbase + src_idx] as Float) * (win[src_idx] as Float)
+                b_re[n1] = (ref_sig[fbase + src_idx].as(Float)) * (win[src_idx].as(Float))
                 b_im[n1] = 0.0
                 n1 += 1
             }
@@ -446,7 +446,7 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
             var acc = 0.0
             var k = 0
             while k < WHISPER_N_FREQS {
-                let wv = filters[foff + k] as Float
+                let wv = filters[foff + k].as(Float)
                 if wv != 0.0 {
                     acc += wv * mag[k]
                 }
@@ -457,14 +457,14 @@ pub pure fn compute_whisper_log_mel_cpu(samples List[Float32]) List[Float32] {
             if lv > max_log {
                 max_log = lv
             }
-            out[obase + m] = lv as Float32
+            out[obase + m] = lv.as!(Float32)
             m += 1
         }
         frame += 1
     }
 
     // Stage 4: Dynamic range compression `max(x, max_log - 8.0)` and scale `(x + 4.0) / 4.0`
-    let floor_v = (max_log - 8.0) as Float32
+    let floor_v = (max_log - 8.0).as!(Float32)
     let total_mel = WHISPER_N_FRAMES * WHISPER_N_MELS
     var idx = 0
     while idx < total_mel {
@@ -495,7 +495,7 @@ pub record WhisperVocab {
 pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
     let n = vocab_bytes.len()
     var p = bpe.json_bytes_skip_ws(vocab_bytes, n, 0)
-    if p >= n || (vocab_bytes[p] as Int) != 123 {
+    if p >= n || (vocab_bytes[p].as(Int)) != 123 {
         return Err("vocab.json does not start with '{'")
     }
     p += 1
@@ -504,12 +504,12 @@ pub pure fn parse_whisper_vocab(vocab_bytes Bytes) Result[WhisperVocab, Text] {
     while p < n {
         p = bpe.json_bytes_skip_ws(vocab_bytes, n, p)
         if p >= n { break }
-        let ch = vocab_bytes[p] as Int
+        let ch = vocab_bytes[p].as(Int)
         if ch == 125 { break }
         if ch == 44 { p += 1; continue }
         let (tok_str, p1) = bpe.json_bytes_parse_str(vocab_bytes, n, p)
         p = bpe.json_bytes_skip_ws(vocab_bytes, n, p1)
-        if p < n && (vocab_bytes[p] as Int) == 58 { p += 1 }
+        if p < n && (vocab_bytes[p].as(Int)) == 58 { p += 1 }
         let (tid, p2) = bpe.json_bytes_parse_int(vocab_bytes, n, p)
         p = p2
         if tid >= 0 && tid < 50258 {

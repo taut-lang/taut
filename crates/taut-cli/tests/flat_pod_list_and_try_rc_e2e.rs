@@ -163,7 +163,7 @@ fn check_small_pod_cow_pop_clear() Int {
     assert(snap.len() == 3)
     assert(empty.len() == 2)
     let got_a = match popped {
-        Some(v) => v.a as Int
+        Some(v) => v.a.as!(Int)
         None => -1
     }
     assert(got_a == 5)
@@ -183,7 +183,7 @@ fn check_small_pod_cow_pop_clear() Int {
     // Regrow cleared flat-POD list past initial cap and shrink back down
     var i = 0
     while i < 20 {
-        cleared.push(SmallPod { a = (i as UInt8), b = ((i + 1) as UInt8), c = (i % 2 == 0) })
+        cleared.push(SmallPod { a = (i.as!(UInt8)), b = ((i + 1).as!(UInt8)), c = (i % 2 == 0) })
         i += 1
     }
     assert(cleared.len() == 20)
@@ -204,7 +204,7 @@ fn check_small_pod_cow_pop_clear() Int {
     cleared.clear()
     assert(cleared.len() == 0)
 
-    got_a + (empty[5].a as Int) + (snap[0].b as Int)
+    got_a + (empty[5].a.as!(Int)) + (snap[0].b.as!(Int))
 }
 
 fn check_padded_12b_pod_alignment_and_pop_clear() Int {
@@ -213,8 +213,8 @@ fn check_padded_12b_pod_alignment_and_pop_clear() Int {
     var i = 0
     while i < 16 {
         xs.push(PaddedPod {
-            a = (i * 10) as Int32,
-            b = (i * 100 + 7) as Int32,
+            a = (i * 10).as!(Int32),
+            b = (i * 100 + 7).as!(Int32),
             flag = (i % 2 == 1),
         })
         i += 1
@@ -225,8 +225,8 @@ fn check_padded_12b_pod_alignment_and_pop_clear() Int {
     let snap = xs
     let p15 = xs.pop()
     let p14 = xs.pop()
-    let s15 = match p15 { Some(v) => v.a as Int, None => -1 }
-    let s14 = match p14 { Some(v) => v.b as Int, None => -1 }
+    let s15 = match p15 { Some(v) => v.a.as!(Int), None => -1 }
+    let s14 = match p14 { Some(v) => v.b.as!(Int), None => -1 }
     assert(s15 == 150)
     assert(s14 == 1407)
     assert(snap.len() == 16 && xs.len() == 14)
@@ -234,7 +234,7 @@ fn check_padded_12b_pod_alignment_and_pop_clear() Int {
     assert(xs[3].a == 333i32 && xs[3].b == 444i32 && xs[3].flag)
     xs.clear()
     assert(xs.len() == 0 && snap.len() == 16)
-    s15 + s14 + (snap[1].a as Int)
+    s15 + s14 + (snap[1].a.as!(Int))
 }
 
 fn check_holder_wide_and_nested_pods() Int {
@@ -246,8 +246,8 @@ fn check_holder_wide_and_nested_pods() Int {
     }
     var i = 0
     while i < 8 {
-        h.frames.push(SmallPod { a = i as UInt8, b = 99u8, c = true })
-        h.pads.push(PaddedPod { a = i as Int32, b = (i + 1) as Int32, flag = true })
+        h.frames.push(SmallPod { a = i.as!(UInt8), b = 99u8, c = true })
+        h.pads.push(PaddedPod { a = i.as!(Int32), b = (i + 1).as!(Int32), flag = true })
         h.wide.push(WidePod { x = i, y = i * 2, z = 1.5 })
         h.labels.push("lbl_" ++ i.to_text())
         i += 1
@@ -382,7 +382,7 @@ fn loop_with_try_and_pods(fail_at Int) Result[Int, Text] {
     var tags List[Text] = []
     var i = 0
     while i < 6 {
-        o.frames.push(SmallFrame { op = i as UInt8, depth = (i + 1) as UInt8, active = true })
+        o.frames.push(SmallFrame { op = i.as!(UInt8), depth = (i + 1).as!(UInt8), active = true })
         tags.push("tag_" ++ i.to_text())
         let v = may_fail_int(i == fail_at)?
         o.sub.items.push("v_" ++ v.to_text())

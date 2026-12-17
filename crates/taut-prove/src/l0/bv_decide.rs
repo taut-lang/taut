@@ -512,7 +512,7 @@ impl L0Env {
                 Self::bv_scalar_bits_signed(sk)?;
                 match mode {
                     CastMode::Wrapping => Some((Self::bv_truncate_to_kind(v, sk)?, Some(sk))),
-                    CastMode::Proved | CastMode::CheckedTrap | CastMode::LegacyInfix => {
+                    CastMode::Proved | CastMode::CheckedTrap => {
                         if Self::bv_fits_in_kind(v, sk) {
                             Some((v, Some(sk)))
                         } else {

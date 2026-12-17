@@ -30,6 +30,11 @@ pub struct ComptimeDiagnostic {
     pub span: Span,
     #[serde(default)]
     pub notes: Vec<String>,
+    /// True ONLY for compiler-emitted non-fatal warnings (e.g. `W0455`); user
+    /// `@comptime.check` `compile_error_at(...)` diagnostics MUST stay `false`
+    /// so custom error codes starting with `'W'` (e.g. `"WIRE001"`) fail closed.
+    #[serde(default)]
+    pub is_warning: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -1005,14 +1010,12 @@ impl Expr {
     }
 }
 
-/// Explicit cast mode distinguishing legacy infix `as` from the chained cast quartet (`D-08`/`D-76`).
+/// Explicit cast mode for the chained cast quartet (`D-08`/`D-76`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum CastMode {
-    /// Legacy infix `x as T` (D-08 checked-trap semantics with transitional `W0454`).
-    #[default]
-    LegacyInfix,
     /// Chained `x.as(T)`: MUST be statically proved lossless/in-range (or inside `wrapping { ... }`);
     /// unproved narrowing/sign-changing/lossy numeric casts fail at compile time with `E0413`.
+    #[default]
     Proved,
     /// Chained `x.as!(T)`: explicit runtime-checked cast (elides trap when proved safe;
     /// rejected under `@verify.checkfree` with `E0622` unless proved trap-free).
@@ -1095,13 +1098,10 @@ pub enum ExprKind {
         #[serde(default)]
         mode: CastMode,
     },
+    /// Chained fallible cast `x.as?(T)` returning `Option[T]` (0 heap alloc, `D-76`).
     TryCast {
         expr: Box<Expr>,
         ty: TypeExpr,
-        /// `true` for chained `x.as?(T)` returning `Option[T]` (0 heap alloc);
-        /// `false` for legacy infix `x as? T` returning `Result[T, Text]` (`W0454`).
-        #[serde(default)]
-        returns_option: bool,
     },
     Unsafe(Block),
     /// Block-scoped two's-complement wrapping integer arithmetic (`wrapping { ... }`).

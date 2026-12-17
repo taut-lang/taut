@@ -202,79 +202,36 @@ pub pure fn bad() Percent { 101 }
 }
 
 #[test]
-fn transitional_distinct_attr_emits_w0452_on_type_and_fails_closed_on_alias() {
-    // 1. `@distinct type` emits non-fatal W0452 while remaining strictly nominal.
-    let warn_src = r#"
-@distinct
-@derive(Eq)
-pub type LegacyId = Int where self >= 0
+fn retired_distinct_attr_fails_closed_on_type_and_alias() {
+    // 1. `@distinct type` fails closed at parse time with E0452 + migration hint
+    //    (even when annotated with retired `@allow(redundant_distinct)`).
+    for src in [
+        "@distinct\n@derive(Eq)\npub type LegacyId = Int where self >= 0\n",
+        "@allow(redundant_distinct)\n@distinct\npub type SilencedId = Int where self >= 0\n",
+    ] {
+        let err = parse(src).expect_err("@distinct type must fail closed");
+        assert!(
+            err.message.contains("E0452") && err.message.contains("alias"),
+            "expected E0452 and `alias` guidance, got: {}",
+            err.message
+        );
+    }
 
-@allow(redundant_distinct)
-@distinct
-pub type SilencedId = Int where self >= 0
-
-pub pure fn ok_use(id LegacyId, s SilencedId) Int {
-    id.raw() + s.raw()
-}
-"#;
-    let prog = parse_expanded(warn_src);
-    let rep = check_program(&prog);
-    assert!(
-        rep.ok && rep.diagnostics.is_empty(),
-        "@distinct type must remain non-fatal (ok=true), got: {:?}",
-        rep.diagnostics
-    );
-    let w0452: Vec<_> = rep.warnings.iter().filter(|w| w.code == "W0452").collect();
-    assert_eq!(
-        w0452.len(),
-        1,
-        "expected exactly 1 W0452 warning (LegacyId warns, SilencedId suppressed), got: {:?}",
-        rep.warnings
-    );
-    assert!(
-        w0452[0].message.contains("LegacyId") && w0452[0].message.contains("alias"),
-        "W0452 message should mention type name and `alias` guidance, got: {}",
-        w0452[0].message
-    );
-
-    // Still strictly nominal even with `@distinct`!
-    let bad_mix = "@distinct pub type LegacyId = Int\npub fn f(x LegacyId) Int { x.raw() }\npub fn g() Int { f(1) }\n";
-    assert!(!check_program(&parse_expanded(bad_mix)).ok);
-
-    // Survives warm `.tautmeta` cache hits!
-    let tmp = std::env::temp_dir().join(format!("taut_w0452_meta_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
-    std::fs::create_dir_all(&tmp).unwrap();
-    let fpath = tmp.join("legacy_mod.taut");
-    std::fs::write(&fpath, warn_src).unwrap();
-    let p_disk = taut_pkg::load_program_with_imports(&fpath).expect("load legacy_mod.taut");
-    let r_cold = taut_verify::check_program_cli_with_meta(&p_disk, true, true);
-    let r_warm = taut_verify::check_program_cli_with_meta(&p_disk, true, true);
-    assert!(r_cold.ok && r_warm.ok);
-    assert_eq!(r_cold.warnings.iter().filter(|w| w.code == "W0452").count(), 1);
-    assert_eq!(
-        r_warm.warnings.iter().filter(|w| w.code == "W0452").count(),
-        1,
-        "warm .tautmeta hit must preserve W0452, got: {:?}",
-        r_warm.warnings
-    );
-    let _ = std::fs::remove_dir_all(&tmp);
-
-    // 2. `@distinct alias` fails closed with E0216!
+    // 2. `@distinct alias` also fails closed with E0452!
     let bad_alias = "@distinct pub alias Pct = Int where self >= 0\n";
-    let rep_bad = check_program(&parse_expanded(bad_alias));
+    let err_alias = parse(bad_alias).expect_err("@distinct alias must fail closed");
     assert!(
-        !rep_bad.ok && rep_bad.diagnostics.iter().any(|d| d.code == "E0216"),
-        "@distinct alias MUST fail closed with E0216, got: {:?}",
-        rep_bad.diagnostics
+        err_alias.message.contains("E0452") && err_alias.message.contains("alias"),
+        "@distinct alias MUST fail closed with E0452, got: {}",
+        err_alias.message
     );
 }
 
 #[test]
-fn taut_fmt_round_trip_for_type_alias_and_preserves_distinct() {
+fn taut_fmt_round_trip_for_type_and_alias() {
     let raw = r#"@derive(Eq, Hash) pub type UserId = Int where self > 0
 @doc("pct") pub alias Percent = Int where 0 <= self && self <= 100
-@distinct @derive(Eq) pub type LegacyId = Int where self >= 0
+@doc("legacy") @derive(Eq) pub type Id2 = Int where self >= 0
 
 pub fn f() Int {
     var alias = 1
@@ -296,8 +253,8 @@ pub fn f() Int {
         once
     );
     assert!(
-        once.contains("@distinct\n@derive(Eq)\npub type LegacyId = Int where self >= 0\n"),
-        "fmt must NOT strip `@distinct` during transitional period, got:\n{}",
+        once.contains("@doc(\"legacy\")\n@derive(Eq)\npub type Id2 = Int where self >= 0\n"),
+        "fmt must hoist stacked attrs on `type`, got:\n{}",
         once
     );
     assert!(

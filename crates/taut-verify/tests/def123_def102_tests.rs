@@ -578,7 +578,7 @@ pub enum AluOp { Add = 1, Sub = 2 }
 
 pub fn ok_usage(tl TypedList[BlockId, Int], sp mem.Span[UInt8], bid BlockId, op AluOp) Int {
     let a = tl[bid]
-    let b = sp[bid.raw()] as Int
+    let b = sp[bid.raw()].as!(Int)
     let c = match op {
         AluOp.Add => 1
         _ => 0

@@ -216,7 +216,7 @@ pub record Boxed { val Int where self >= 0 }
 
 pub fn demo(r Range[3, 5], inout b Boxed) Int {
     let w = refine_cast[Range[2, 6]](r)
-    let bad Range[2, 4] = r as Range[2, 4]
+    let bad Range[2, 4] = r.as!(Range[2, 4])
     b.val = 10
     w + bad
 }
@@ -359,25 +359,25 @@ fn test_safe_add() {
         let gpu_src = r#"import taut_nn.gpu
 @gpu.kernel("elementwise")
 pub pure fn add_bias(x List[Float32], b List[Float32], inout out List[Float32], n UInt32) {
-    let i = gpu_global_id_x() as Int
-    if i < (n as Int) {
+    let i = gpu_global_id_x().as!(Int)
+    if i < (n.as!(Int)) {
         out[i] = x[i] + b[i]
     }
 }
 
 @gpu.kernel("elementwise")
 pub pure fn relu_act(x List[Float32], inout out List[Float32], n UInt32) {
-    let i = gpu_global_id_x() as Int
-    if i < (n as Int) {
+    let i = gpu_global_id_x().as!(Int)
+    if i < (n.as!(Int)) {
         let v = x[i]
-        out[i] = if v > (0.0 as Float32) { v } else { 0.0 as Float32 }
+        out[i] = if v > (0.0.as(Float32)) { v } else { 0.0.as(Float32) }
     }
 }
 
 @gpu.graph
 pub pure fn mlp_graph(x List[Float32], b List[Float32], n UInt32) List[Float32] {
-    var biased List[Float32] = list_filled(16, 0.0 as Float32)
-    var out List[Float32] = list_filled(16, 0.0 as Float32)
+    var biased List[Float32] = list_filled(16, 0.0.as(Float32))
+    var out List[Float32] = list_filled(16, 0.0.as(Float32))
     add_bias(x, b, biased, n)
     relu_act(biased, out, n)
     out

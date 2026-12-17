@@ -2052,10 +2052,9 @@ pub(super) fn subst_ident_in_expr(expr: &Expr, repl: &BTreeMap<String, String>) 
             ty: ty.clone(),
             mode: *mode,
         },
-        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
             expr: Box::new(subst_ident_in_expr(inner, repl)),
             ty: ty.clone(),
-            returns_option: *returns_option,
         },
         ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
             scrutinee: Box::new(subst_ident_in_expr(scrutinee, repl)),

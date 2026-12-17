@@ -617,49 +617,15 @@ impl<'a> FnLowerer<'a> {
         expr: &Expr,
         inner: &Expr,
         ty: &TypeExpr,
-        returns_option: &bool,
     ) -> Option<MirVal> {
-                // Lower `x.as?(T)` -> `Option[T]` (0 heap alloc) or legacy `x as? T` -> `Result[T, Text]`.
-                let (enum_nm, ok_var, err_var, result_ast_ty) = if *returns_option {
-                    (
-                        "Option",
-                        "Some",
-                        "None",
-                        TypeExpr::Named {
-                            name: "Option".into(),
-                            version: None,
-                            args: vec![ty.clone()],
-                            span: expr.span,
-                        },
-                    )
-                } else {
-                    (
-                        "Result",
-                        "Ok",
-                        "Err",
-                        TypeExpr::Named {
-                            name: "Result".into(),
-                            version: None,
-                            args: vec![
-                                ty.clone(),
-                                TypeExpr::Named {
-                                    name: "Text".into(),
-                                    version: None,
-                                    args: Vec::new(),
-                                    span: expr.span,
-                                },
-                            ],
-                            span: expr.span,
-                        },
-                    )
-                };
-                let raw = self.lower_expr(inner, None)?;
+                // Lower `x.as?(T)` -> `Option[T]` (0 heap alloc, D-76).
                 let option_ast_ty = TypeExpr::Named {
                     name: "Option".into(),
                     version: None,
                     args: vec![ty.clone()],
                     span: expr.span,
                 };
+                let raw = self.lower_expr(inner, None)?;
                 let dst_raw_name = ty.display_name();
                 let src_raw_name = self
                     .val_ast_types
@@ -717,8 +683,7 @@ impl<'a> FnLowerer<'a> {
                     });
                     return Some(d);
                 }
-                if let TypeExpr::Named { name: dn, args, .. } = ty
-                    && (*returns_option || args.is_empty())
+                if let TypeExpr::Named { name: dn, .. } = ty
                     && self.distinct_aliases.contains(dn)
                 {
                     let q = format!("{}.try_from", dn);
@@ -785,7 +750,7 @@ impl<'a> FnLowerer<'a> {
                         let err_bb = self.new_block("trycast_err");
                         let join_bb = self.new_block("trycast_join");
                         let join_param = self.fresh_val(MirType::Any);
-                        self.val_ast_types.insert(join_param, result_ast_ty.clone());
+                        self.val_ast_types.insert(join_param, option_ast_ty.clone());
                         self.blocks[join_bb.0 as usize].params.push(crate::BlockParam {
                             val: join_param,
                             ty: MirType::Any,
@@ -807,11 +772,11 @@ impl<'a> FnLowerer<'a> {
                             signed,
                         });
                         let ok_val = self.fresh_val(MirType::Any);
-                        self.val_ast_types.insert(ok_val, result_ast_ty.clone());
+                        self.val_ast_types.insert(ok_val, option_ast_ty.clone());
                         self.emit(MirInst::AllocEnum {
                             dst: ok_val,
-                            enum_name: enum_nm.into(),
-                            variant: ok_var.into(),
+                            enum_name: "Option".into(),
+                            variant: "Some".into(),
                             fields: vec![casted],
                         });
                         self.set_term(MirTerminator::Jump {
@@ -819,23 +784,13 @@ impl<'a> FnLowerer<'a> {
                             args: vec![ok_val],
                         });
                         self.switch_to(err_bb);
-                        let err_fields = if *returns_option {
-                            Vec::new()
-                        } else {
-                            let err_msg = self.fresh_val(MirType::Any);
-                            self.emit(MirInst::ConstText {
-                                dst: err_msg,
-                                val: format!("try-cast out of range for {}", ty.display_name()),
-                            });
-                            vec![err_msg]
-                        };
                         let err_val = self.fresh_val(MirType::Any);
-                        self.val_ast_types.insert(err_val, result_ast_ty);
+                        self.val_ast_types.insert(err_val, option_ast_ty);
                         self.emit(MirInst::AllocEnum {
                             dst: err_val,
-                            enum_name: enum_nm.into(),
-                            variant: err_var.into(),
-                            fields: err_fields,
+                            enum_name: "Option".into(),
+                            variant: "None".into(),
+                            fields: Vec::new(),
                         });
                         self.set_term(MirTerminator::Jump {
                             target: join_bb,
@@ -853,21 +808,21 @@ impl<'a> FnLowerer<'a> {
                         signed,
                     });
                     let ok_val = self.fresh_val(MirType::Any);
-                    self.val_ast_types.insert(ok_val, result_ast_ty);
+                    self.val_ast_types.insert(ok_val, option_ast_ty);
                     self.emit(MirInst::AllocEnum {
                         dst: ok_val,
-                        enum_name: enum_nm.into(),
-                        variant: ok_var.into(),
+                        enum_name: "Option".into(),
+                        variant: "Some".into(),
                         fields: vec![casted],
                     });
                     return Some(ok_val);
                 }
                 let ok_val = self.fresh_val(MirType::Any);
-                self.val_ast_types.insert(ok_val, result_ast_ty);
+                self.val_ast_types.insert(ok_val, option_ast_ty);
                 self.emit(MirInst::AllocEnum {
                     dst: ok_val,
-                    enum_name: enum_nm.into(),
-                    variant: ok_var.into(),
+                    enum_name: "Option".into(),
+                    variant: "Some".into(),
                     fields: vec![raw],
                 });
                 Some(ok_val)

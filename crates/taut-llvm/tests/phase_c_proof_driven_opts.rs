@@ -304,10 +304,10 @@ pure fn opt_code(o Option[Int]) Int {
 
 pub fn main() Int {
     let a = bounded_percent(40)
-    let b = get_u8_val(200 as UInt8) as Int
+    let b = get_u8_val(200.as(UInt8)).as!(Int)
     let f = if is_positive(5) { 1 } else { 0 }
     let u = full_range_int(9)
-    let e = unsafe { abs((-7) as Int32) as Int }
+    let e = unsafe { abs((-7).as!(Int32)).as!(Int) }
     let c = color_code(Color.Green)
     let o = opt_code(Some(11))
     let x = ffi_untrusted_param(25)
@@ -705,12 +705,12 @@ pure fn bounded_percent(p Int) Int
 
 pub fn main() Int {
     // High-bit UInt64 (`2^63 + 5` = `0x8000_0000_0000_0005`), negative as signed i64!
-    let hi = ((1 as UInt64) << 63) + (5 as UInt64)
+    let hi = ((1.as(UInt64)) << 63) + (5.as(UInt64))
     let a = u64_ge_ten(hi)
-    let b = u64_bounded_small(42 as UInt64)
+    let b = u64_bounded_small(42.as(UInt64))
     let c = unsafe { unsafe_untrusted_req(5) }
     let d = bounded_percent(30)
-    ((a - hi) as Int) + (b as Int) + c + d
+    ((a - hi).as!(Int)) + (b.as!(Int)) + c + d
 }
 "#;
     let prog = parse(src).expect("parse def145 prog");

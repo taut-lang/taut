@@ -1419,10 +1419,9 @@ fn rename_expr(expr: &Expr, rename: &BTreeMap<String, String>) -> Expr {
             ty: ty.clone(),
             mode: *mode,
         },
-        ExprKind::TryCast { expr: e, ty, returns_option } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
             expr: Box::new(rename_expr(e, rename)),
             ty: ty.clone(),
-            returns_option: *returns_option,
         },
         ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
             scrutinee: Box::new(rename_expr(scrutinee, rename)),

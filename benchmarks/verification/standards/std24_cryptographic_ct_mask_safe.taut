@@ -15,10 +15,10 @@ pub pure fn ct_select_u8(mask CtMask, a U8, b U8) U8
 
 // Lossless big-endian 32-bit word packing verified purely by L0Fast bit-field intervals (0 Z3 calls!).
 pub pure fn pack_be32(b0 U8, b1 U8, b2 U8, b3 U8) UInt32
-    ensures (((result as Int) >> 24) & 255) == b0
-    ensures (((result as Int) >> 16) & 255) == b1
-    ensures (((result as Int) >> 8) & 255) == b2
-    ensures ((result as Int) & 255) == b3
+    ensures (((result.as(Int)) >> 24) & 255) == b0
+    ensures (((result.as(Int)) >> 16) & 255) == b1
+    ensures (((result.as(Int)) >> 8) & 255) == b2
+    ensures ((result.as(Int)) & 255) == b3
 {
     pack_bits[UInt32](31..24: b0, 23..16: b1, 15..8: b2, 7..0: b3)
 }
@@ -27,9 +27,9 @@ pub fn main() Int {
     assert ct_select_u8(255, 173, 42) == 173
     assert ct_select_u8(0, 173, 42) == 42
     let w = pack_be32(0x12, 0x34, 0x56, 0x78)
-    assert (((w as Int) >> 24) & 255) == 0x12
-    assert (((w as Int) >> 16) & 255) == 0x34
-    assert (((w as Int) >> 8) & 255) == 0x56
-    assert ((w as Int) & 255) == 0x78
+    assert (((w.as(Int)) >> 24) & 255) == 0x12
+    assert (((w.as(Int)) >> 16) & 255) == 0x34
+    assert (((w.as(Int)) >> 8) & 255) == 0x56
+    assert ((w.as(Int)) & 255) == 0x78
     0
 }

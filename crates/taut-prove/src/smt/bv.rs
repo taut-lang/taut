@@ -1660,15 +1660,15 @@ pub record Sv39Pte {
 
         let fn_src = r#"
 fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
-    let wb = if w { 1 as UInt64 } else { 0 as UInt64 }
-    let xb = if x { 1 as UInt64 } else { 0 as UInt64 }
+    let wb = if w { 1.as(UInt64) } else { 0.as(UInt64) }
+    let xb = if x { 1.as(UInt64) } else { 0.as(UInt64) }
     let pte = Sv39Pte {
-        valid = 1 as UInt64,
-        read = 1 as UInt64,
+        valid = 1.as(UInt64),
+        read = 1.as(UInt64),
         write = wb,
         exec = xb,
-        ppn = ppn & (17592186044415 as UInt64),
-        reserved = 0 as UInt64,
+        ppn = ppn & (17592186044415.as(UInt64)),
+        reserved = 0.as(UInt64),
     }
     pte.raw()
 }
@@ -1681,7 +1681,7 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
         let raw_expr = f.body.tail.as_deref().unwrap();
 
         let p_wx = parse("fn p(w Bool, x Bool) Bool { !(w && x) }").unwrap();
-        let g_wx = parse("fn g(result UInt64) Bool { ((result & (4 as UInt64)) == (0 as UInt64)) || ((result & (8 as UInt64)) == (0 as UInt64)) }").unwrap();
+        let g_wx = parse("fn g(result UInt64) Bool { ((result & 4u64) == 0u64) || ((result & 8u64) == 0u64) }").unwrap();
         let (Item::Fn(fp), Item::Fn(fg)) = (&p_wx.items[0], &g_wx.items[0]) else { unreachable!() };
 
         // Positive: `requires !(w && x)` proves `pte.raw()` never has both write (bit 2) and exec (bit 3) set!
@@ -1750,7 +1750,7 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
         let mut ckinds = BTreeMap::new();
         ckinds.insert("Z".to_string(), taut_syntax::ScalarKind::U8);
 
-        let p_ok = parse("fn g() Bool { ((~Z) as Int) == 255 }").unwrap();
+        let p_ok = parse("fn g() Bool { (~Z).as(Int) == 255 }").unwrap();
         let Item::Fn(fg_ok) = &p_ok.items[0] else { unreachable!() };
         let mut q_c_ok = SmtQuery::new(BTreeMap::new())
             .with_const_ints(cints.clone())
@@ -1758,7 +1758,7 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
         q_c_ok.set_goal_expr(fg_ok.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
         assert_eq!(try_solve_exact_qfbv(&q_c_ok), Some(SmtOutcome::Proved));
 
-        let p_bad = parse("fn g() Bool { ((~Z) as Int) < 0 }").unwrap();
+        let p_bad = parse("fn g() Bool { (~Z).as(Int) < 0 }").unwrap();
         let Item::Fn(fg_bad) = &p_bad.items[0] else { unreachable!() };
         let mut q_c_bad = SmtQuery::new(BTreeMap::new())
             .with_const_ints(cints)
@@ -1770,13 +1770,13 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
         );
 
         // 3. Narrow `Int8` shift wrap: `((~((64 as Int8) << 1)) as Int) == 127`, NOT `-129`!
-        let p_shl_ok = parse("fn h() Bool { ((~((64 as Int8) << 1)) as Int) == 127 }").unwrap();
+        let p_shl_ok = parse("fn h() Bool { (~(64i8 << 1)).as(Int) == 127 }").unwrap();
         let Item::Fn(fh_ok) = &p_shl_ok.items[0] else { unreachable!() };
         let mut q_shl_ok = SmtQuery::new(BTreeMap::new());
         q_shl_ok.set_goal_expr(fh_ok.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
         assert_eq!(try_solve_exact_qfbv(&q_shl_ok), Some(SmtOutcome::Proved));
 
-        let p_shl_bad = parse("fn h() Bool { ((~((64 as Int8) << 1)) as Int) == -129 }").unwrap();
+        let p_shl_bad = parse("fn h() Bool { (~(64i8 << 1)).as(Int) == -129 }").unwrap();
         let Item::Fn(fh_bad) = &p_shl_bad.items[0] else { unreachable!() };
         let mut q_shl_bad = SmtQuery::new(BTreeMap::new());
         q_shl_bad.set_goal_expr(fh_bad.body.tail.as_deref().unwrap(), &BTreeMap::new()).unwrap();
@@ -1813,7 +1813,7 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
         // 5. P0-04 Round-5 (Item 1): Bounded quantifier `forall i in lo..hi` ALWAYS has checker
         //    binder type `Int` (`I64`), NEVER unsigned `UInt64` inferred from `lo`/`hi` endpoints!
         //    So `forall i in (0 as UInt64)..(1 as UInt64) { (~i) >= 0 }` MUST NOT prove true (`~0 == -1`)!
-        let p_bq = parse("fn bq() Bool { forall i in (0 as UInt64)..(1 as UInt64) { (~i) >= 0 } }")
+        let p_bq = parse("fn bq() Bool { forall i in 0u64..1u64 { (~i) >= 0 } }")
             .unwrap();
         let Item::Fn(fbq) = &p_bq.items[0] else { unreachable!() };
         let mut q_bq = SmtQuery::new(BTreeMap::new());
@@ -1894,9 +1894,9 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
         );
 
         // 9. Round-6/7 Item 3: Branch-local shadowing in BOTH `if` branches MUST NOT inherit outer
-        //    signed `x: Int` kind for `~(if ... { let x = 0 as UInt8; x } else { let x = 0 as UInt8; x })`!
+        //    signed `x: Int` kind for `~(if ... { let x = 0.as(UInt8); x } else { let x = 0.as(UInt8); x })`!
         let p_if_shad = parse(
-            "fn ish() Bool { forall x Int { (~(if x == 0 { let x = 0 as UInt8\n x } else { let x = 0 as UInt8\n x })) < 0 } }",
+            "fn ish() Bool { forall x Int { (~(if x == 0 { let x = 0.as(UInt8)\n x } else { let x = 0.as(UInt8)\n x })) < 0 } }",
         )
         .unwrap();
         let Item::Fn(fish) = &p_if_shad.items[0] else { unreachable!() };
@@ -1904,14 +1904,14 @@ fn sv39_check(ppn UInt64, w Bool, x Bool) UInt64 {
         let set_res = q_if_shad.set_goal_expr(fish.body.tail.as_deref().unwrap(), &BTreeMap::new());
         assert!(
             set_res.is_err() || !matches!(q_if_shad.solve_rendered(), SmtOutcome::Proved),
-            "R7 Part A #1a: `if` branches shadowing `x: Int` with `let x = 0 as UInt8` MUST NOT prove `~(...) < 0`!"
+            "R7 Part A #1a: `if` branches shadowing `x: Int` with `let x = 0.as(UInt8)` MUST NOT prove `~(...) < 0`!"
         );
 
         // 10. Round-7 P0-1: Shadowing an SMT keyword quantifier binder (`select`) with a `let`
         //     whose initializer scalar kind is unknown (`None`) MUST remove BOTH raw `select` AND
         //     canonical `__tn_kw_select` from active int kinds (never recover stale signed `I64`)!
         let p_kw_shad = parse(
-            "fn kwsh() Bool { forall select Int { let select = if true { let a = 0 as UInt8\n a } else { 0 as UInt8 }\n (~select) < 0 } }",
+            "fn kwsh() Bool { forall select Int { let select = if true { let a = 0.as(UInt8)\n a } else { 0.as(UInt8) }\n (~select) < 0 } }",
         )
         .unwrap();
         let Item::Fn(fkwsh) = &p_kw_shad.items[0] else { unreachable!() };

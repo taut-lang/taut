@@ -520,7 +520,7 @@ pub fn classify_item(item: &Item) -> CapabilityRow {
             C::partial("verified through lowered shift/mask ops"),
             C::full(),
             Some((
-                "pub record CtrlFlags {\n    mode    UInt8 : 4\n    enabled Bool  : 1\n}\npub pure fn bf_pack_unpack(m Int) Int requires m >= 0 && m <= 15 ensures result == m { var f = CtrlFlags { mode = m as UInt8, enabled = true }\n if f.enabled { f.mode as Int } else { 0 } }\n",
+                "pub record CtrlFlags {\n    mode    UInt8 : 4\n    enabled Bool  : 1\n}\npub pure fn bf_pack_unpack(m Int) Int requires m >= 0 && m <= 15 ensures result == m { var f = CtrlFlags { mode = m.as(UInt8), enabled = true }\n if f.enabled { f.mode.as(Int) } else { 0 } }\n",
                 "bf_pack_unpack",
             )),
         ),
@@ -1180,7 +1180,7 @@ pub fn classify_expr_kind(ek: &ExprKind) -> CapabilityRow {
             "ExprKind", "Cast (as)",
             C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(), C::full(),
             C::na("explicit truncation/widening cast (modular by definition)"),
-            Some(("pub pure fn e_cast(x Int) Int ensures result >= 0 && result <= 255 { (x as UInt8) as Int }\n", "e_cast")),
+            Some(("pub pure fn e_cast(x Int) Int ensures result >= 0 && result <= 255 { x.as!(UInt8).as(Int) }\n", "e_cast")),
         ),
         ExprKind::TryCast { .. } => CapabilityRow::new(
             "ExprKind", "TryCast (as?)",
@@ -1191,7 +1191,7 @@ pub fn classify_expr_kind(ek: &ExprKind) -> CapabilityRow {
             C::full(),
             C::partial("infallible casts verified as Cast"),
             C::full(),
-            Some(("pub pure fn e_try_cast(x Int) Int ensures result >= -1 && result <= 255 { match x as? UInt8 { Ok(v) => v as Int\n Err(_) => -1 } }\n", "e_try_cast")),
+            Some(("pub pure fn e_try_cast(x Int) Int ensures result >= -1 && result <= 255 { match x.as?(UInt8) { Some(v) => v.as(Int)\n None => -1 } }\n", "e_try_cast")),
         ),
         ExprKind::Unsafe(_) => CapabilityRow::new(
             "ExprKind", "Unsafe",
@@ -1358,7 +1358,7 @@ pub(crate) fn all_expr_kind_samples() -> Vec<ExprKind> {
         ExprKind::List(vec![]),
         ExprKind::ArrayRepeat { value: Box::new(dummy_expr()), len: 1 },
         ExprKind::Cast { expr: Box::new(dummy_expr()), ty: dummy_ty(), mode: taut_syntax::CastMode::Proved },
-        ExprKind::TryCast { expr: Box::new(dummy_expr()), ty: dummy_ty(), returns_option: true },
+        ExprKind::TryCast { expr: Box::new(dummy_expr()), ty: dummy_ty() },
         ExprKind::Unsafe(dummy_block()),
         ExprKind::Wrapping(dummy_block()),
         ExprKind::Comptime(dummy_block()),

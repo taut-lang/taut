@@ -57,10 +57,10 @@ fn test_wav_pcm16_parser_with_extra_chunk() {
     }
     assert(wav.sample_rate == 16000)
     assert(wav.num_samples == 4)
-    assert(math.approx_eq(wav.samples[0] as Float, 0.0, 1.0e-6))
-    assert(math.approx_eq(wav.samples[1] as Float, 0.5, 1.0e-6))
-    assert(math.approx_eq(wav.samples[2] as Float, -0.5, 1.0e-6))
-    assert(math.approx_eq(wav.samples[3] as Float, -1.0, 1.0e-6))
+    assert(math.approx_eq(wav.samples[0].as(Float), 0.0, 1.0e-6))
+    assert(math.approx_eq(wav.samples[1].as(Float), 0.5, 1.0e-6))
+    assert(math.approx_eq(wav.samples[2].as(Float), -0.5, 1.0e-6))
+    assert(math.approx_eq(wav.samples[3].as(Float), -1.0, 1.0e-6))
 }
 
 @test
@@ -68,15 +68,15 @@ fn test_slaney_mel_filterbank_matches_hf_reference() {
     let fb = build_whisper_mel_filters()
     assert(len(fb) == WHISPER_N_MELS * WHISPER_N_FREQS)
     // HF WhisperFeatureExtractor mel_filters[1, 0] == 0.02486259490251541
-    assert(math.approx_eq(fb[0 * WHISPER_N_FREQS + 0] as Float, 0.0, 1.0e-7))
-    assert(math.approx_eq(fb[0 * WHISPER_N_FREQS + 1] as Float, 0.0248625949, 1.0e-6))
+    assert(math.approx_eq(fb[0 * WHISPER_N_FREQS + 0].as(Float), 0.0, 1.0e-7))
+    assert(math.approx_eq(fb[0 * WHISPER_N_FREQS + 1].as(Float), 0.0248625949, 1.0e-6))
     // Every filter weight is non-negative and at least one non-zero bin exists per mel band
     var m = 0
     while m < WHISPER_N_MELS {
         var s = 0.0
         var k = 0
         while k < WHISPER_N_FREQS {
-            let v = fb[m * WHISPER_N_FREQS + k] as Float
+            let v = fb[m * WHISPER_N_FREQS + k].as(Float)
             assert(v >= 0.0)
             s += v
             k += 1
@@ -139,15 +139,15 @@ fn test_whisper_pad_reflect_and_hann_window() {
     let ref_sig = whisper_pad_and_reflect(samples)
     assert(len(ref_sig) == WHISPER_N_SAMPLES + 400)
     // Center starts at index 200; left reflect mirrors samples[1]=0.2 at 199, samples[2]=0.3 at 198
-    assert(math.approx_eq(ref_sig[200] as Float, 0.1, 1.0e-6))
-    assert(math.approx_eq(ref_sig[199] as Float, 0.2, 1.0e-6))
-    assert(math.approx_eq(ref_sig[198] as Float, 0.3, 1.0e-6))
-    assert(math.approx_eq(ref_sig[204] as Float, 0.0, 1.0e-6))
+    assert(math.approx_eq(ref_sig[200].as(Float), 0.1, 1.0e-6))
+    assert(math.approx_eq(ref_sig[199].as(Float), 0.2, 1.0e-6))
+    assert(math.approx_eq(ref_sig[198].as(Float), 0.3, 1.0e-6))
+    assert(math.approx_eq(ref_sig[204].as(Float), 0.0, 1.0e-6))
 
     let win = build_whisper_hann_window()
     assert(len(win) == WHISPER_N_FFT)
-    assert(math.approx_eq(win[0] as Float, 0.0, 1.0e-6))
-    assert(math.approx_eq(win[200] as Float, 1.0, 1.0e-6))
+    assert(math.approx_eq(win[0].as(Float), 0.0, 1.0e-6))
+    assert(math.approx_eq(win[200].as(Float), 1.0, 1.0e-6))
     // Periodic Hann symmetry: win[k] == win[400 - k]
-    assert(math.approx_eq(win[50] as Float, win[350] as Float, 1.0e-6))
+    assert(math.approx_eq(win[50].as(Float), win[350].as!(Float), 1.0e-6))
 }

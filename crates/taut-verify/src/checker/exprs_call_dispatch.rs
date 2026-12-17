@@ -691,6 +691,13 @@ impl CheckerCtx {
                         var_types,
                         expr.span,
                     );
+                    if matches!(
+                        fname.as_str(),
+                        "size_of" | "align_of" | "offset_of" | "type_name" | "size_of_c" | "align_of_c" | "offset_of_c"
+                    ) && !self.defs.fn_overloads.contains_key(fname.as_str())
+                    {
+                        self.maybe_warn_legacy_type_info(fname, expr.span, cur_fn);
+                    }
                     if fname == "offset_of" && args.len() == 2 {
                         match (&args[0].value.kind, &args[1].value.kind) {
                             (ExprKind::Ident(tname), ExprKind::Str(field_name)) => {

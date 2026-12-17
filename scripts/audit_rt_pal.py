@@ -104,11 +104,11 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
         let a = mem.alloc(64)
         let b = mem.alloc(64)
         discard mem.memset(a, 65, 64)
-        discard mem.memcpy(b, a as Ptr[UInt8], 64)
-        assert mem.memcmp(a as Ptr[UInt8], b as Ptr[UInt8], 64) == 0
+        discard mem.memcpy(b, a.as(Ptr[UInt8]), 64)
+        assert mem.memcmp(a.as(Ptr[UInt8]), b.as(Ptr[UInt8]), 64) == 0
         discard mem.memset(b, 66, 1)
-        assert mem.memcmp(a as Ptr[UInt8], b as Ptr[UInt8], 64) == -1
-        assert mem.memcmp(b as Ptr[UInt8], a as Ptr[UInt8], 64) == 1
+        assert mem.memcmp(a.as(Ptr[UInt8]), b.as(Ptr[UInt8]), 64) == -1
+        assert mem.memcmp(b.as(Ptr[UInt8]), a.as(Ptr[UInt8]), 64) == 1
         mem.free(a, 64)
         mem.free(b, 64)
     }
@@ -240,23 +240,23 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
     buf.push_u64_le(0x0102030405060708)
     buf.push_u64_be(0x1122334455667788)
     assert buf.len() == 28
-    assert (buf.read_u16_le(0) as Int) == 0x1234
-    assert (buf.read_u16_be(2) as Int) == 0x1234
-    assert (buf.read_u32_le(4) as Int) == 0x89ABCDEF
-    assert (buf.read_u32_be(8) as Int) == 0x01020304
-    assert (buf.read_u64_le(12) as Int) == 0x0102030405060708
-    assert (buf.read_u64_be(20) as Int) == 0x1122334455667788
+    assert buf.read_u16_le(0).as(Int) == 0x1234
+    assert buf.read_u16_be(2).as(Int) == 0x1234
+    assert buf.read_u32_le(4).as(Int) == 0x89ABCDEF
+    assert buf.read_u32_be(8).as(Int) == 0x01020304
+    assert buf.read_u64_le(12).as!(Int) == 0x0102030405060708
+    assert buf.read_u64_be(20).as!(Int) == 0x1122334455667788
 
     // COW isolation on shared Bytes
     let shared_snap = buf
     buf.write_u16_le(0, 0xBEEFu16)
     buf.write_u32_be(8, 0xCAFEBABEu32)
     buf.write_u64_le(12, 0x0A0B0C0D0E0F1011u64)
-    assert (buf.read_u16_le(0) as Int) == 0xBEEF
-    assert (buf.read_u32_be(8) as Int) == 0xCAFEBABE
-    assert (buf.read_u64_le(12) as Int) == 0x0A0B0C0D0E0F1011
-    assert (shared_snap.read_u16_le(0) as Int) == 0x1234
-    assert (shared_snap.read_u32_be(8) as Int) == 0x01020304
+    assert buf.read_u16_le(0).as(Int) == 0xBEEF
+    assert buf.read_u32_be(8).as(Int) == 0xCAFEBABE
+    assert buf.read_u64_le(12).as!(Int) == 0x0A0B0C0D0E0F1011
+    assert shared_snap.read_u16_le(0).as(Int) == 0x1234
+    assert shared_snap.read_u32_be(8).as(Int) == 0x01020304
 
     var msg = Bytes.new(8)
     msg.push_text("taut")
@@ -266,7 +266,7 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
     assert msg_copy.to_text() == "taut"
     let sl = msg.slice(2, 6)
     assert sl.len() == 4
-    assert (sl.get(0) as Int) == 117 && (sl.get(3) as Int) == 97
+    assert sl.get(0).as(Int) == 117 && sl.get(3).as(Int) == 97
     var dst = Bytes.zeroed(0)
     dst.append_range(msg, 2, 4)
     assert dst.to_text() == "utta"
@@ -296,8 +296,8 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
     assert (0u64).clz() == 64 && (1u64).clz() == 63
     assert (0u64).ctz() == 64 && (8u64).ctz() == 3
     assert (0xF0F0u64).popcnt() == 8
-    assert ((0x1234u16).bswap() as Int) == 0x3412
-    assert ((0x12345678u32).bswap() as Int) == 0x78563412
+    assert (0x1234u16).bswap().as(Int) == 0x3412
+    assert (0x12345678u32).bswap().as(Int) == 0x78563412
     assert (1u64).rotl(4) == 16u64 && (16u64).rotr(4) == 1u64
     let imin = -9223372036854775807 - 1
     assert imin.to_text() == "-9223372036854775808"
@@ -348,13 +348,13 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
     var f32s List[Int32] = []
     var fi = 0
     while fi < 32 {
-        f32s.push((fi * 3) as Int32)
+        f32s.push((fi * 3).as!(Int32))
         fi += 1
     }
     let f32_sl = f32s[10..15]
-    assert len(f32_sl) == 5 && (f32_sl[0] as Int) == 30 && (f32_sl[4] as Int) == 42
+    assert len(f32_sl) == 5 && f32_sl[0].as(Int) == 30 && f32_sl[4].as(Int) == 42
     f32s.extend(f32_sl)
-    assert len(f32s) == 37 && (f32s[36] as Int) == 42
+    assert len(f32s) == 37 && f32s[36].as(Int) == 42
     f32s.clear()
     assert len(f32s) == 0
 
@@ -367,26 +367,26 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
         Err(_) => { assert true }
     }
     match Float32.parse("2.5") {
-        Ok(v) => { assert (v as Float) == 2.5 }
+        Ok(v) => { assert v.as(Float) == 2.5 }
         Err(_) => { assert false }
     }
-    let h16 = (1.5 as Float16) as Float
+    let h16 = (1.5).as!(Float16).as(Float)
     assert h16 == 1.5
-    let bf = (3.5 as BFloat16) as Float
+    let bf = (3.5).as!(BFloat16).as(Float)
     assert bf == 3.5
     let v4 = Float32x4.new(1.0f32, 2.0f32, 3.0f32, 4.0f32)
     let v4b = Float32x4.splat(2.0f32)
     let v4c = v4.fma(v4b, Float32x4.splat(1.0f32))
-    assert (v4c.lane(0) as Float) == 3.0 && (v4c.lane(3) as Float) == 9.0
+    assert v4c.lane(0).as(Float) == 3.0 && v4c.lane(3).as(Float) == 9.0
     let d4 = Float64x4.new(1.0, 2.0, 3.0, 4.0)
     assert d4.dot(d4) == 30.0
     let i4 = Int32x4.new(10i32, 20i32, 30i32, 40i32)
-    assert (i4.reduce_sum() as Int) == 100
+    assert i4.reduce_sum().as(Int) == 100
     let q4 = Int64x4.new(1, 2, 3, 4)
     assert q4.add(q4).reduce_sum() == 20
     var u16 = UInt8x16.splat(5u8)
     u16.set_lane(3, 9u8)
-    assert (u16.lane(3) as Int) == 9 && u16.reduce_sum() == 84
+    assert u16.lane(3).as(Int) == 9 && u16.reduce_sum() == 84
     let probe_b = Bytes.from_text("0123456789abcdef")
     assert probe_b.cmpeq_mask16(0, 97) == 1024
     unsafe { atomic_fence(4) }
@@ -604,33 +604,33 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
         let p4 = abuf.add(8)
         let p8 = abuf.add(16)
         sync.atomic_mem_store(p1, 1, 10)
-        assert sync.atomic_mem_load(p1 as Ptr[UInt8], 1) == 10
+        assert sync.atomic_mem_load(p1.as(Ptr[UInt8]), 1) == 10
         assert sync.atomic_mem_rmw(p1, 1, sync.RMW_ADD, 5) == 10
         assert sync.atomic_mem_rmw(p1, 1, sync.RMW_XOR, 3) == 15
         assert sync.atomic_mem_cas(p1, 1, 12, 77) == 12
-        assert sync.atomic_mem_load(p1 as Ptr[UInt8], 1) == 77
+        assert sync.atomic_mem_load(p1.as(Ptr[UInt8]), 1) == 77
 
         sync.atomic_mem_store(p2, 2, 1000)
         assert sync.atomic_mem_rmw(p2, 2, sync.RMW_SUB, 250) == 1000
         assert sync.atomic_mem_cas(p2, 2, 750, 900) == 750
-        assert sync.atomic_mem_load(p2 as Ptr[UInt8], 2) == 900
+        assert sync.atomic_mem_load(p2.as(Ptr[UInt8]), 2) == 900
 
         sync.atomic_mem_store(p4, 4, 100)
         assert sync.atomic_mem_rmw(p4, 4, sync.RMW_OR, 7) == 100
         assert sync.atomic_mem_rmw(p4, 4, sync.RMW_AND, 15) == 103
         assert sync.atomic_mem_rmw(p4, 4, sync.RMW_XCHG, 55) == 7
-        assert sync.atomic_mem_load(p4 as Ptr[UInt8], 4) == 55
+        assert sync.atomic_mem_load(p4.as(Ptr[UInt8]), 4) == 55
 
         sync.atomic_mem_store(p8, 8, 0)
-        let addr4 = p4 as Int
-        let addr8 = p8 as Int
+        let addr4 = p4.as!(Int)
+        let addr8 = p8.as!(Int)
         sync.atomic_mem_store(p4, 4, 0)
         let at1 = sync.spawn(|| {
             var i = 0
             while i < 500 {
                 unsafe {
-                    discard sync.atomic_mem_rmw(addr4 as MutPtr[UInt8], 4, sync.RMW_ADD, 1)
-                    discard sync.atomic_mem_rmw(addr8 as MutPtr[UInt8], 8, sync.RMW_ADD, 2)
+                    discard sync.atomic_mem_rmw(addr4.as!(MutPtr[UInt8]), 4, sync.RMW_ADD, 1)
+                    discard sync.atomic_mem_rmw(addr8.as!(MutPtr[UInt8]), 8, sync.RMW_ADD, 2)
                 }
                 i += 1
             }
@@ -640,18 +640,18 @@ fn test_pure_taut_pal_full_surface_and_concurrency() {
             var i = 0
             while i < 500 {
                 unsafe {
-                    discard sync.atomic_mem_rmw(addr4 as MutPtr[UInt8], 4, sync.RMW_ADD, 1)
-                    discard sync.atomic_mem_rmw(addr8 as MutPtr[UInt8], 8, sync.RMW_ADD, 2)
+                    discard sync.atomic_mem_rmw(addr4.as!(MutPtr[UInt8]), 4, sync.RMW_ADD, 1)
+                    discard sync.atomic_mem_rmw(addr8.as!(MutPtr[UInt8]), 8, sync.RMW_ADD, 2)
                 }
                 i += 1
             }
             1
         })
         assert sync.join(at1) + sync.join(at2) == 2
-        assert sync.atomic_mem_load(p4 as Ptr[UInt8], 4) == 1000
-        assert sync.atomic_mem_load(p8 as Ptr[UInt8], 8) == 2000
+        assert sync.atomic_mem_load(p4.as(Ptr[UInt8]), 4) == 1000
+        assert sync.atomic_mem_load(p8.as(Ptr[UInt8]), 8) == 2000
         assert sync.atomic_mem_cas(p8, 8, 2000, 4242) == 2000
-        assert sync.atomic_mem_load(p8 as Ptr[UInt8], 8) == 4242
+        assert sync.atomic_mem_load(p8.as(Ptr[UInt8]), 8) == 4242
         mem.free(abuf, 32)
     }
 
@@ -834,8 +834,8 @@ fn main() Int {
         var j = 0
         while j < 80000 {
             discard mem.memset(a, j & 255, 256)
-            discard mem.memcpy(b, a as Ptr[UInt8], 256)
-            acc = acc + mem.memcmp(a as Ptr[UInt8], b as Ptr[UInt8], 256)
+            discard mem.memcpy(b, a.as(Ptr[UInt8]), 256)
+            acc = acc + mem.memcmp(a.as(Ptr[UInt8]), b.as(Ptr[UInt8]), 256)
             j += 1
         }
         mem.free(a, 256)
@@ -853,7 +853,7 @@ fn main() Int {
         buf.clear()
         buf.push_u32_le(m)
         buf.push_u32_be(m + 1)
-        acc = acc + ((buf.read_u32_le(0) as Int) & 7) + ((buf.read_u32_be(4) as Int) & 7)
+        acc = acc + (buf.read_u32_le(0).as(Int) & 7) + (buf.read_u32_be(4).as(Int) & 7)
         m += 1
     }
     // D-36c List push/clear + Int formatting benchmark leg

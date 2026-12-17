@@ -35,12 +35,12 @@ pub fn tiled_gemm_16x16(
     let ly = gpu_local_id_y()
     let row = gy * 16 + ly
     let col = gx * 16 + lx
-    let n = dims.n as Int
-    let num_tiles = dims.tiles as Int
+    let n = dims.n.as(Int)
+    let num_tiles = dims.tiles.as(Int)
 
     var tile_a = gpu_shared_f32(256)
     var tile_b = gpu_shared_f32(256)
-    var acc Float32 = 0.0 as Float32
+    var acc Float32 = 0.0.as(Float32)
     var t = 0
     while t < num_tiles {
         let a_col = t * 16 + lx
@@ -62,7 +62,7 @@ pub fn tiled_gemm_16x16(
 @gpu.kernel("elementwise")
 pub fn add_bias_gemm(x List[Float32], bias List[Float32], inout out List[Float32], total UInt32) {
     let i = gpu_global_id_x()
-    if i < (total as Int) {
+    if i < (total.as(Int)) {
         out[i] = x[i] + bias[i]
     }
 }
@@ -70,9 +70,9 @@ pub fn add_bias_gemm(x List[Float32], bias List[Float32], inout out List[Float32
 @gpu.kernel("elementwise")
 pub fn relu_gemm(x List[Float32], inout out List[Float32], total UInt32) {
     let i = gpu_global_id_x()
-    if i < (total as Int) {
+    if i < (total.as(Int)) {
         let v = x[i]
-        out[i] = if v > (0.0 as Float32) { v } else { 0.0 as Float32 }
+        out[i] = if v > (0.0.as(Float32)) { v } else { 0.0.as(Float32) }
     }
 }
 
@@ -85,9 +85,9 @@ pub fn gemm_mlp_graph(
     dims GemmDims,
     total UInt32,
 ) List[Float32] {
-    var mm List[Float32] = List.filled(65536, 0.0 as Float32)
-    var biased List[Float32] = List.filled(65536, 0.0 as Float32)
-    var out List[Float32] = List.filled(65536, 0.0 as Float32)
+    var mm List[Float32] = List.filled(65536, 0.0.as(Float32))
+    var biased List[Float32] = List.filled(65536, 0.0.as(Float32))
+    var out List[Float32] = List.filled(65536, 0.0.as(Float32))
     tiled_gemm_16x16(a, b, mm, dims)
     add_bias_gemm(mm, bias, biased, total)
     relu_gemm(biased, out, total)
@@ -110,7 +110,7 @@ pure fn cpu_matmul_bias_relu(
     n Int where self > 0,
 ) List[Float32] {
     let total = n * n
-    var out List[Float32] = List.filled(total, 0.0 as Float32)
+    var out List[Float32] = List.filled(total, 0.0.as(Float32))
     var r = 0
     while r < n {
         var c = 0
@@ -121,14 +121,14 @@ pure fn cpu_matmul_bias_relu(
                 let idx_a = r * n + k
                 let idx_b = k * n + c
                 if idx_a < len(a) && idx_b < len(b) {
-                    acc += (a[idx_a] as Float) * (b[idx_b] as Float)
+                    acc += (a[idx_a].as(Float)) * (b[idx_b].as(Float))
                 }
                 k += 1
             }
             let idx_o = r * n + c
             if idx_o < len(bias) && idx_o < len(out) {
-                let v = acc + (bias[idx_o] as Float)
-                out[idx_o] = (if v > 0.0 { v } else { 0.0 }) as Float32
+                let v = acc + (bias[idx_o].as(Float))
+                out[idx_o] = (if v > 0.0 { v } else { 0.0 }).as!(Float32)
             }
             c += 1
         }
@@ -152,14 +152,14 @@ pub fn main() Int {
     let total = n * n // 65,536 elements
     let nbytes = total * 4
 
-    var a List[Float32] = List.filled(total, 0.0 as Float32)
-    var b List[Float32] = List.filled(total, 0.0 as Float32)
-    var bias List[Float32] = List.filled(total, 0.0 as Float32)
+    var a List[Float32] = List.filled(total, 0.0.as(Float32))
+    var b List[Float32] = List.filled(total, 0.0.as(Float32))
+    var bias List[Float32] = List.filled(total, 0.0.as(Float32))
     var i = 0
     while i < total {
-        a[i] = ((((i % 13) - 6) as Float) * 0.125) as Float32
-        b[i] = (((((i * 3) % 11) - 5) as Float) * 0.125) as Float32
-        bias[i] = ((((i % 5) - 2) as Float) * 0.5) as Float32
+        a[i] = ((((i % 13) - 6).as(Float)) * 0.125).as!(Float32)
+        b[i] = (((((i * 3) % 11) - 5).as(Float)) * 0.125).as!(Float32)
+        bias[i] = ((((i % 5) - 2).as(Float)) * 0.5).as!(Float32)
         i += 1
     }
 
@@ -194,7 +194,7 @@ pub fn main() Int {
     }
     let gpu_avg_ns = (time.monotonic_ns() - t_gpu0) / iters
 
-    var gpu_out List[Float32] = List.filled(total, 0.0 as Float32)
+    var gpu_out List[Float32] = List.filled(total, 0.0.as(Float32))
     buf_out.read_into_f32(gpu_out)
 
     buf_a.destroy()
@@ -212,9 +212,9 @@ pub fn main() Int {
     var mismatches = 0
     var k = 0
     while k < total {
-        let diff = (cpu_out[k] as Float) - (gpu_out[k] as Float)
+        let diff = (cpu_out[k].as(Float)) - (gpu_out[k].as(Float))
         let ad = if diff < 0.0 { 0.0 - diff } else { diff }
-        let scaled = ((ad * 10000.0) as Int)
+        let scaled = ((ad * 10000.0).as!(Int))
         if scaled > max_err_x10000 { max_err_x10000 = scaled }
         if ad > 0.005 { mismatches += 1 }
         k += 1

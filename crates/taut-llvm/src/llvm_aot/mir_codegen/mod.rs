@@ -921,9 +921,9 @@ pub fn dir_score(d Int) Int {
 }
 
 pub fn narrow_arith(a Int32, b UInt16) Int {
-    let s Int32 = a + (5 as Int32)
-    let u UInt16 = b + (3 as UInt16)
-    (s as Int) + (u as Int)
+    let s Int32 = a + (5.as(Int32))
+    let u UInt16 = b + (3.as(UInt16))
+    (s.as!(Int)) + (u.as!(Int))
 }
 
 pub fn list_push_loop(n Int) Int {
@@ -957,7 +957,7 @@ pub fn defer_counter(inout acc Int) Int {
 
 pub fn main() Int {
     let d = dir_score(2)
-    let n = narrow_arith(10 as Int32, 4 as UInt16)
+    let n = narrow_arith(10.as(Int32), 4.as(UInt16))
     let l = list_push_loop(3)
     let g = greet_tag("hi", "taut")
     let g_ok = if g == "hi-taut" && len(g) == 7 { 100 } else { 0 }
@@ -1017,22 +1017,22 @@ pub fn main() Int {
     fn mir_llvm_float16_and_bfloat16_arith_cmp_neg_and_casts_zero_leaks() {
         let src = r#"
 pub fn f16_ops() Int {
-    let xs List[Float16] = [1.5 as Float16, 6.5 as Float16, 2.0 as Float16]
+    let xs List[Float16] = [1.5.as!(Float16), 6.5.as!(Float16), 2.0.as!(Float16)]
     let s Float16 = xs[0] + xs[1]
     let neg Float16 = -xs[2]
-    let prod Float16 = (s + neg) * (3.0 as Float16)
-    let cmp_ok = if xs[0] < xs[1] && s == (8.0 as Float16) { 1 } else { 0 }
-    let as_f32 Float32 = s as Float32
-    let as_f64 Float = prod as Float
-    (as_f32 as Int) + (as_f64 as Int) + (s as Int) + cmp_ok
+    let prod Float16 = (s + neg) * (3.0.as!(Float16))
+    let cmp_ok = if xs[0] < xs[1] && s == (8.0.as!(Float16)) { 1 } else { 0 }
+    let as_f32 Float32 = s.as!(Float32)
+    let as_f64 Float = prod.as(Float)
+    (as_f32.as!(Int)) + (as_f64.as!(Int)) + (s.as!(Int)) + cmp_ok
 }
 
 pub fn bf16_ops() Int {
-    let ys List[BFloat16] = [2.0 as BFloat16, 10.0 as BFloat16]
+    let ys List[BFloat16] = [2.0.as!(BFloat16), 10.0.as!(BFloat16)]
     let sum BFloat16 = ys[0] + ys[1]
     let neg BFloat16 = -ys[0]
-    let f32v Float32 = (sum + neg) as Float32
-    (f32v as Int) + (sum as Int)
+    let f32v Float32 = (sum + neg).as!(Float32)
+    (f32v.as!(Int)) + (sum.as!(Int))
 }
 
 pub fn main() Int {
@@ -1234,7 +1234,7 @@ fn make_summary(n Int) Summary {
     var xs List[Int32] = []
     var i = 0
     while i < n {
-        xs = push(xs, (i * 3 + 1) as Int32)
+        xs = push(xs, (i * 3 + 1).as!(Int32))
         i += 1
     }
     var ts List[Text] = []
@@ -1279,9 +1279,9 @@ fn spilled_enum_borrowed_child(n Int, extra Bool) Int {
         BoxedList.Full(xs) => {
             var acc = 0
             if extra {
-                acc = (xs[0] as Int) + len(xs)
+                acc = (xs[0].as!(Int)) + len(xs)
             } else {
-                acc = (xs[len(xs) - 1] as Int)
+                acc = (xs[len(xs) - 1].as!(Int))
             }
             acc
         }
@@ -1293,7 +1293,7 @@ fn spilled_enum_borrowed_child(n Int, extra Bool) Int {
 // slot overwrite!
 fn mutate_summary(inout s Summary) Int32 {
     s = make_summary(2)
-    99 as Int32
+    99.as(Int32)
 }
 
 fn borrow_across_slot_mutation() Int {
@@ -1319,7 +1319,7 @@ pub fn main() Int {
         let b = branch_field_from_temp(k % 2 == 0, 3)
         let t = nested_elem_from_temp(4)
         let s = spilled_enum_borrowed_child(4, k % 2 == 0)
-        total += (a[3] as Int) + len(b) + len(t) + s
+        total += (a[3].as!(Int)) + len(b) + len(t) + s
         k += 1
     }
     let m = borrow_across_slot_mutation()
@@ -1372,9 +1372,9 @@ pub fn main() Int {
         // a NULL hole and silently corrupting `saved`!
         let run_case = |label: &str, use_wrapping: bool, inject_alias_read: bool| {
             let cast_expr = if use_wrapping {
-                "wrapping { v as Int32 }"
+                "wrapping { v.as(Int32) }"
             } else {
-                "v as Int32"
+                "v.as!(Int32)"
             };
             let src = format!(
                 r#"
@@ -1385,14 +1385,14 @@ pub record Buf32 {{
 pub fn push_and_save(inout r Buf32, v Int) Int {{
     var saved List[Int32] = []
     r.xs = push(r.xs, {cast_expr})
-    let s_sum = if len(saved) >= 2 {{ (saved[0] as Int) + (saved[1] as Int) }} else {{ 0 }}
-    (len(saved) * 1000) + (len(r.xs) * 100) + s_sum + (r.xs[len(r.xs) - 1] as Int)
+    let s_sum = if len(saved) >= 2 {{ (saved[0].as!(Int)) + (saved[1].as!(Int)) }} else {{ 0 }}
+    (len(saved) * 1000) + (len(r.xs) * 100) + s_sum + (r.xs[len(r.xs) - 1].as!(Int))
 }}
 
 pub fn main() Int {{
     var b = Buf32 {{ xs = [] }}
-    b.xs = push(b.xs, 10 as Int32)
-    b.xs = push(b.xs, 20 as Int32)
+    b.xs = push(b.xs, 10.as(Int32))
+    b.xs = push(b.xs, 20.as(Int32))
     let res = push_and_save(b, 42)
     res * 10 + len(b.xs)
 }}

@@ -31,16 +31,16 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
 
     let vn = vocab_bytes.len()
     var p = bpe.json_bytes_skip_ws(vocab_bytes, vn, 0)
-    if p < vn && (vocab_bytes[p] as Int) == 123 { p += 1 }
+    if p < vn && (vocab_bytes[p].as(Int)) == 123 { p += 1 }
     while p < vn {
         p = bpe.json_bytes_skip_ws(vocab_bytes, vn, p)
         if p >= vn { break }
-        let ch = vocab_bytes[p] as Int
+        let ch = vocab_bytes[p].as(Int)
         if ch == 125 { break }
         if ch == 44 { p += 1; continue }
         let (key, p1) = bpe.json_bytes_parse_str(vocab_bytes, vn, p)
         p = bpe.json_bytes_skip_ws(vocab_bytes, vn, p1)
-        if p < vn && (vocab_bytes[p] as Int) == 58 { p += 1 }
+        if p < vn && (vocab_bytes[p].as(Int)) == 58 { p += 1 }
         let (tid, p2) = bpe.json_bytes_parse_int(vocab_bytes, vn, p)
         p = p2
         let idx = len(vkeys)
@@ -65,7 +65,7 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
     let mn = merges_bytes.len()
     var mp = 0
     // Skip first line (`#version: 0.2`)
-    while mp < mn && (merges_bytes[mp] as Int) != 10 { mp += 1 }
+    while mp < mn && (merges_bytes[mp].as(Int)) != 10 { mp += 1 }
     if mp < mn { mp += 1 }
 
     var rank = 0
@@ -73,7 +73,7 @@ pub pure fn parse_clip_tokenizer(vocab_bytes Bytes, merges_bytes Bytes) ClipToke
         let h = builder.TextBuilder.new()
         var line_len = 0
         while mp < mn {
-            let b = merges_bytes[mp] as Int
+            let b = merges_bytes[mp].as(Int)
             mp += 1
             if b == 10 { break }
             if b != 13 {
@@ -258,10 +258,10 @@ pub pure fn clip_tokenize_77(tok ClipTokenizer, prompt Text) List[Int32] {
     }
     ids = push(ids, 49407) // <|endoftext|>
 
-    var out List[Int32] = List.filled(77, 0 as Int32)
+    var out List[Int32] = List.filled(77, 0.as(Int32))
     var j = 0
     while j < len(ids) && j < 77 {
-        out[j] = ids[j] as Int32
+        out[j] = ids[j].as!(Int32)
         j += 1
     }
     out
@@ -319,7 +319,7 @@ pub fn pure_clip_load(model_dir Text) Result[PureClipModel, Text] {
     let mmap_buf = gpu_mmap_file(st_path)
     if mmap_buf == 0 { return Err("Failed to mmap CLIP safetensors: " ++ st_path) }
     let hdr_prefix = gpu_mmap_read_bytes(mmap_buf, 0, 8)
-    let hlen = hdr_prefix.read_u64_le(0) as Int
+    let hlen = hdr_prefix.read_u64_le(0).as!(Int)
     let hdr_all = gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     let st = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s

@@ -271,18 +271,18 @@ pub fn consume(tok Token) Int {
 #[test]
 fn def180_const_wrapping_and_def181_u32_to_i32_wrapping() {
     let src = r#"
-const NEG_TAG Int = wrapping { (0xFFF8000000000000u64) as Int }
+const NEG_TAG Int = wrapping { (0xFFF8000000000000u64).as!(Int) }
 
 pub fn get_neg_tag() Int {
     NEG_TAG
 }
 
 pub fn wrap_win_exit(code UInt32) Int {
-    (wrapping { code as Int32 }) as Int
+    (wrapping { code.as!(Int32) }).as!(Int)
 }
 
 pub fn unchecked_win_exit(code UInt32) Int {
-    (code as Int32) as Int
+    (code.as!(Int32)).as!(Int)
 }
 "#;
     let prog = parse_expanded(src);

@@ -958,10 +958,10 @@ import std.ffi
 
 @ffi.export("boot_zero_512")
 pub fn boot_zero_512(seed UInt64) Int64 {
-    var buf [UInt8; 512] = [0 as UInt8; 512]
-    buf[0] = (seed & (255 as UInt64)) as UInt8
-    let a = buf[0] as Int64
-    let b = buf[511] as Int64
+    var buf [UInt8; 512] = [0.as(UInt8); 512]
+    buf[0] = (seed & (255.as(UInt64))).as!(UInt8)
+    let a = buf[0].as!(Int64)
+    let b = buf[511].as!(Int64)
     a + b
 }
 "#;

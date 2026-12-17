@@ -801,6 +801,7 @@ impl<'a> Evaluator<'a> {
                     message,
                     span,
                     notes,
+                    is_warning: false,
                 });
                 return Ok(Some(CtVal::Unit));
             }

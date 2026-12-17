@@ -800,21 +800,21 @@ pub pure fn u64_mod_cmp(a UInt64, b UInt64) UInt64 {
 }
 
 pub pure fn cast_mix(x Int) Int {
-    let b = (x as UInt8) as Int
-    let s = (x as Int8) as Int
-    let w = (x as UInt16) as Int
-    let i16v = (x as Int16) as Int
-    let u32v = (x as UInt32) as Int
-    let i32v = (x as Int32) as Int
-    let u64v = (x as UInt64) as Int
+    let b = (x.as!(UInt8)).as!(Int)
+    let s = (x.as!(Int8)).as!(Int)
+    let w = (x.as!(UInt16)).as!(Int)
+    let i16v = (x.as!(Int16)).as!(Int)
+    let u32v = (x.as!(UInt32)).as!(Int)
+    let i32v = (x.as!(Int32)).as!(Int)
+    let u64v = (x.as!(UInt64)).as!(Int)
     b + s + w + i16v + u32v + i32v + (u64v & 255)
 }
 
 pub fn main() Int {
-    let s1 = (narrow_i8(10, 20) as Int) + (narrow_u8(12, 7) as Int)
-    let s2 = (narrow_i16(300, 120) as Int) + (narrow_u16(40, 50) as Int)
-    let s3 = (narrow_i32(100, 33) as Int) + (narrow_u32(90, 40) as Int)
-    s1 + s2 + s3 + (u64_div_shift(1000, 7) as Int) + (u64_mod_cmp(1000, 7) as Int) + cast_mix(42)
+    let s1 = (narrow_i8(10, 20).as!(Int)) + (narrow_u8(12, 7).as!(Int))
+    let s2 = (narrow_i16(300, 120).as!(Int)) + (narrow_u16(40, 50).as!(Int))
+    let s3 = (narrow_i32(100, 33).as!(Int)) + (narrow_u32(90, 40).as!(Int))
+    s1 + s2 + s3 + (u64_div_shift(1000, 7).as!(Int)) + (u64_mod_cmp(1000, 7).as!(Int)) + cast_mix(42)
 }
 "#;
     let prog = taut_syntax::parse(src).expect("parse");
@@ -1188,7 +1188,7 @@ pub pure fn unsat_req_fn(x Int) Int
 }
 
 pub fn main() Int {
-    bounded_percent(25) + diff_nonneg(20, 5) + (u64_ge_ten(15 as UInt64) as Int) + ffi_untrusted_param(7)
+    bounded_percent(25) + diff_nonneg(20, 5) + (u64_ge_ten(15.as(UInt64)).as!(Int)) + ffi_untrusted_param(7)
 }
 "#;
     let prog = taut_syntax::parse(src).expect("parse precondition TV suite");

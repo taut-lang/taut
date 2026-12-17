@@ -14,19 +14,19 @@ import std.time
 
 async fn slow_worker_with_rc(label Text, ms Int) Text {
     let tag = "slow:" ++ label
-    discard await async_net.async_sleep_ms(ms)
+    discard async_net.async_sleep_ms(ms).await
     tag
 }
 
 async fn fast_label(name Text) Text {
-    discard await async_net.async_sleep_ms(10)
+    discard async_net.async_sleep_ms(10).await
     "fast:" ++ name
 }
 
 async fn cancellable_counter(tok async_net.CancelToken) Int {
     var ticks = 0
     while !tok.is_cancelled() && ticks < 100 {
-        discard await yield_val(0)
+        discard yield_val(0).await
         ticks += 1
         if ticks == 5 {
             tok.cancel()
@@ -36,20 +36,20 @@ async fn cancellable_counter(tok async_net.CancelToken) Int {
 }
 
 async fn async_echo_server_task(listen_fd Int) Int {
-    let cfd = await async_net.async_accept_nb(listen_fd, 2000)
+    let cfd = async_net.async_accept_nb(listen_fd, 2000).await
     if cfd < 0 { return -1 }
-    let req = await async_net.async_tcp_read(cfd, 64, 2000)
-    let n = await async_net.async_tcp_write(cfd, req, 2000)
+    let req = async_net.async_tcp_read(cfd, 64, 2000).await
+    let n = async_net.async_tcp_write(cfd, req, 2000).await
     net.raw_close(cfd)
     n
 }
 
 async fn async_echo_client_task(port Int) Int {
-    discard await async_net.async_sleep_ms(10)
+    discard async_net.async_sleep_ms(10).await
     let fd = net.raw_tcp_connect(f"127.0.0.1:{text.from_int(port)}")
     if fd < 0 { return -2 }
-    discard await async_net.async_tcp_write(fd, "ASYNC_REACTOR_OK".to_bytes(), 2000)
-    let resp = await async_net.async_tcp_read(fd, 64, 2000)
+    discard async_net.async_tcp_write(fd, "ASYNC_REACTOR_OK".to_bytes(), 2000).await
+    let resp = async_net.async_tcp_read(fd, 64, 2000).await
     net.raw_close(fd)
     if resp.to_text() == "ASYNC_REACTOR_OK" { resp.len() } else { -3 }
 }
@@ -238,23 +238,23 @@ extern "C" {{
 
 pub fn main() Int {{
     let v = unsafe {{
-        c_jit_add_vec2(Vec2 {{ x = 1.5 as Float32, y = 2.25 as Float32 }}, Vec2 {{ x = 2.5 as Float32, y = 3.75 as Float32 }})
+        c_jit_add_vec2(Vec2 {{ x = 1.5.as(Float32), y = 2.25.as(Float32) }}, Vec2 {{ x = 2.5.as(Float32), y = 3.75.as(Float32) }})
     }}
-    let vx = (v.x as Float64) as Int
-    let vy = (v.y as Float64) as Int
+    let vx = (v.x.as(Float64)).as!(Int)
+    let vy = (v.y.as(Float64)).as!(Int)
     if vx != 4 || vy != 6 {{ return -1 }}
 
     let p = unsafe {{
-        c_jit_mix_pair16(Pair16 {{ a = 100 as Int64, b = 7 as Int32, c = 3 as Int32 }}, 5 as Int32)
+        c_jit_mix_pair16(Pair16 {{ a = 100.as(Int64), b = 7.as(Int32), c = 3.as(Int32) }}, 5.as(Int32))
     }}
-    if (p.a as Int) != 105 || (p.b as Int) != 14 || (p.c as Int) != 10 {{ return -2 }}
+    if (p.a.as!(Int)) != 105 || (p.b.as!(Int)) != 14 || (p.c.as!(Int)) != 10 {{ return -2 }}
 
     let b = unsafe {{
-        c_jit_shift_big32(Big32 {{ a = 1 as Int64, b = 2 as Int64, c = 3 as Int64, d = 4 as Int64 }}, 10 as Int64)
+        c_jit_shift_big32(Big32 {{ a = 1.as(Int64), b = 2.as(Int64), c = 3.as(Int64), d = 4.as(Int64) }}, 10.as(Int64))
     }}
-    let sum = (b.a as Int) + (b.b as Int) + (b.c as Int) + (b.d as Int)
+    let sum = (b.a.as!(Int)) + (b.b.as!(Int)) + (b.c.as!(Int)) + (b.d.as!(Int))
     if sum != 110 {{ return -3 }}
-    vx * 100 + vy * 10 + (p.b as Int) + sum
+    vx * 100 + vy * 10 + (p.b.as!(Int)) + sum
 }}
 "#,
         dylib = dylib_path.to_string_lossy().replace('\\', "/")
@@ -651,15 +651,15 @@ impl StateMachine for WrapCounter {
     @verify.strict_match
     pure fn step(self, event WrapEv) Result[WrapCounter, WrapErr] {
         match event {
-            IncU => Ok(WrapCounter { u = wrapping { wrapping_add(self.u as Int, 1) as UInt8 }, s = self.s })
-            IncS => Ok(WrapCounter { u = self.u, s = wrapping { wrapping_add(self.s as Int, 1) as Int8 } })
+            IncU => Ok(WrapCounter { u = wrapping { wrapping_add(self.u.as!(Int), 1).as!(UInt8) }, s = self.s })
+            IncS => Ok(WrapCounter { u = self.u, s = wrapping { wrapping_add(self.s.as!(Int), 1).as!(Int8) } })
             RejectMe => Err(Rejected)
         }
     }
 }
 
 pure fn init_wrap() WrapCounter {
-    WrapCounter { u = 254 as UInt8, s = 126 as Int8 }
+    WrapCounter { u = 254.as(UInt8), s = 126.as(Int8) }
 }
 
 pure fn wrap_events() List[WrapEv] {
@@ -667,7 +667,7 @@ pure fn wrap_events() List[WrapEv] {
 }
 
 pure fn never_wraps_both(c WrapCounter) Bool {
-    !((c.u as Int) == 0 && (c.s as Int) == -128)
+    !((c.u.as!(Int)) == 0 && (c.s.as!(Int)) == -128)
 }
 
 @verify.model_check(
@@ -682,7 +682,7 @@ pure fn check_wrap() Bool { true }
 pub fn main() Int {
     let r = replay(init_wrap(), [IncU, IncU, IncS, IncS])
     match r {
-        Ok(c) => if (c.u as Int) == 0 && (c.s as Int) == -128 { 42 } else { 1 }
+        Ok(c) => if (c.u.as!(Int)) == 0 && (c.s.as!(Int)) == -128 { 42 } else { 1 }
         Err(_) => 2
     }
 }
@@ -1022,7 +1022,7 @@ pub pure fn pack_business_state(st EffectBudget) Int {{
 }}
 
 pub pure fn eb_runtime_size() Int {{
-    size_of[EffectBudget]() as Int
+    EffectBudget.type.size
 }}
 
 pub pure fn replay_eb(init EffectBudget, evs List[EffectEvent]) Result[EffectBudget, EffectReject] {{

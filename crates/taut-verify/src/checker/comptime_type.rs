@@ -2,42 +2,9 @@
 //! - Chained `x.match(Pat)` anti-footgun guard (`E0306`) & pattern typing
 //! - `T.type` / `x.type` comptime `TypeInfo` properties (`.size`, `.align`, `.name`, `.offset_of(f)`)
 //!   with compile-time purity guard against C `sizeof(f())` footguns (`E0610`)
-//! - Transitional `@allow(...)` checks for `W0453` (prefix `await`) and `W0454` (infix `as`/`as?`)
 
 use super::*;
 use taut_syntax::ComptimeTypePropVal;
-
-pub(super) fn has_allow_legacy_await(attrs: &[Attr]) -> bool {
-    attrs.iter().any(|a| {
-        a.name == "allow"
-            && a.args.iter().any(|arg| {
-                let name = match &arg.value.kind {
-                    ExprKind::Ident(s) | ExprKind::Str(s) => Some(s.as_str()),
-                    _ => None,
-                };
-                matches!(
-                    name,
-                    Some("legacy_await" | "W0453" | "w0453" | "all" | "warnings")
-                )
-            })
-    })
-}
-
-pub(super) fn has_allow_legacy_cast(attrs: &[Attr]) -> bool {
-    attrs.iter().any(|a| {
-        a.name == "allow"
-            && a.args.iter().any(|arg| {
-                let name = match &arg.value.kind {
-                    ExprKind::Ident(s) | ExprKind::Str(s) => Some(s.as_str()),
-                    _ => None,
-                };
-                matches!(
-                    name,
-                    Some("legacy_cast" | "W0454" | "w0454" | "all" | "warnings")
-                )
-            })
-    })
-}
 
 /// Returns `Some(operand)` when `expr` is `operand.type`.
 pub(super) fn unwrap_dot_type_expr(expr: &Expr) -> Option<&Expr> {
@@ -92,46 +59,28 @@ pub(super) fn eval_const_comptime_type_int(expr: &Expr, layout: &LayoutEngine) -
 }
 
 impl CheckerCtx {
-    /// Emits transitional warning `W0453` for legacy prefix `await expr`.
-    pub(super) fn maybe_warn_legacy_await(&mut self, expr: &Expr, inner: &Expr, cur_fn: &FnDecl) {
-        if expr.span.file_id == inner.span.file_id
-            && expr.span.start < inner.span.start
-            && !has_allow_legacy_await(&cur_fn.attrs)
-        {
-            self.acc.warnings.push(Diagnostic {
-                code: "W0453".into(),
-                message: "prefix `await expr` is deprecated; use chained postfix `expr.await` instead".into(),
-                span: expr.span,
-                notes: vec![
-                    "run `taut fmt` to rewrite prefix `await expr` to `expr.await` automatically (or suppress with `@allow(legacy_await)` during migration)".into(),
-                ],
-                counterexample: BTreeMap::new(),
-            });
-        }
-    }
-
-    /// Emits transitional warning `W0454` for legacy infix `x as T` / `x as? T`.
-    pub(super) fn maybe_warn_legacy_cast(
-        &mut self,
-        expr: &Expr,
-        is_try: bool,
-        cur_fn: &FnDecl,
-    ) {
-        if has_allow_legacy_cast(&cur_fn.attrs) {
+    /// Emits transitional non-fatal warning `W0455` for procedural `size_of`/`align_of`/`offset_of`/`type_name`
+    /// when not suppressed via `@allow(legacy_type_info)` (deduped by span against comptime-collected warnings).
+    pub(super) fn maybe_warn_legacy_type_info(&mut self, fname: &str, span: Span, cur_fn: &FnDecl) {
+        if taut_syntax::comptime::has_allow_legacy_type_info(&cur_fn.attrs) {
             return;
         }
-        let msg = if is_try {
-            "infix `x as? T` is deprecated; use chained `x.as?(T)` (returns `Option[T]`)"
-        } else {
-            "infix `x as T` is deprecated; use chained `x.as(T)`, `x.as?(T)`, `x.as!(T)`, or `x.wrapping_as(T)`"
+        let Some((msg, note)) = taut_syntax::comptime::legacy_type_info_warning_msg(fname) else {
+            return;
         };
+        if self.acc.warnings.iter().any(|w| {
+            w.code == "W0455"
+                && w.span.file_id == span.file_id
+                && w.span.start == span.start
+                && w.span.end == span.end
+        }) {
+            return;
+        }
         self.acc.warnings.push(Diagnostic {
-            code: "W0454".into(),
+            code: "W0455".into(),
             message: msg.into(),
-            span: expr.span,
-            notes: vec![
-                "suppress during migration with `@allow(legacy_cast)`".into(),
-            ],
+            span,
+            notes: vec![note.into()],
             counterexample: BTreeMap::new(),
         });
     }

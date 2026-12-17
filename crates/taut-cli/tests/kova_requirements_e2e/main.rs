@@ -177,15 +177,15 @@ pure fn run_compact_lists() Int {
     var i16s List[Int16] = []
     var i = 0
     while i < 128 {
-        u8s.push((i & 255) as UInt8)
-        i16s.push((i * 3 - 200) as Int16)
+        u8s.push((i & 255).as!(UInt8))
+        i16s.push((i * 3 - 200).as!(Int16))
         i += 1
     }
     var sum = 0
     var j = 0
     while j < 128 {
         if j < len(u8s) && j < len(i16s) {
-            sum += (u8s[j] as Int) + (i16s[j] as Int)
+            sum += (u8s[j].as!(Int)) + (i16s[j].as!(Int))
         }
         j += 1
     }
@@ -348,7 +348,7 @@ comptime {
         let __unquote_fn = row.fn_name
         let w = row.weighted_cost()
         let is_add = if row.op == IsaOp.Add { 1 } else { 0 }
-        let code = row.op as Int
+        let code = row.op.as!(Int)
         out.push(quote items {
             pub pure fn __unquote_fn(x Int) Int
                 requires x >= 0 && x <= 100
@@ -429,7 +429,7 @@ pure fn roundtrip_u16_le(x Int) Int
 {
     var b = Bytes.filled(8, 0)
     b.write_u16_le(2, x)
-    b.read_u16_le(2) as Int
+    b.read_u16_le(2).as!(Int)
 }
 
 pure fn roundtrip_u32_le_and_frame(x Int, y Int) Int
@@ -439,7 +439,7 @@ pure fn roundtrip_u32_le_and_frame(x Int, y Int) Int
     var b = Bytes.filled(16, 0)
     b.write_u32_le(0, x)
     b.write_u32_le(8, y)
-    b.read_u32_le(0) as Int
+    b.read_u32_le(0).as!(Int)
 }
 
 pure fn roundtrip_u32_be(x Int) Int
@@ -448,7 +448,7 @@ pure fn roundtrip_u32_be(x Int) Int
 {
     var b = Bytes.filled(8, 0)
     b.write_u32_be(4, x)
-    b.read_u32_be(4) as Int
+    b.read_u32_be(4).as!(Int)
 }
 
 pure fn roundtrip_push_u32_le(x Int) Int
@@ -457,7 +457,7 @@ pure fn roundtrip_push_u32_le(x Int) Int
 {
     var b = Bytes.new()
     b.push_u32_le(x)
-    b.read_u32_le(0) as Int
+    b.read_u32_le(0).as!(Int)
 }
 
 pub fn main() Int {
@@ -488,7 +488,7 @@ pure fn clobbered_u32_le(x Int, y Int) Int
     var b = Bytes.filled(16, 0)
     b.write_u32_le(0, x)
     b.write_u32_le(2, y)
-    b.read_u32_le(0) as Int
+    b.read_u32_le(0).as!(Int)
 }
 "#;
     fs::write(&bad_path, bad_src).expect("write bytes_bad.taut");
@@ -684,14 +684,14 @@ pure fn stack_array_work(k Int) Int
     var bytes [UInt8; 32] = [7u8; 32]
     var i = 0
     while i < a.len() {
-        a[i] = (i * 2) as Int32
+        a[i] = (i * 2).as!(Int32)
         i += 1
     }
     a[k] = 42i32
     var b = a
     b[k] = 99i32
     let iso_bonus = if a[k] == 42i32 && b[k] == 99i32 && !a.is_empty() { 100 } else { 0 }
-    a.len() + bytes.len() + iso_bonus + (a[k] as Int) + (b[k] as Int) + (bytes[15] as Int)
+    a.len() + bytes.len() + iso_bonus + (a[k].as!(Int)) + (b[k].as!(Int)) + (bytes[15].as!(Int))
 }
 
 pub fn main() Int {
@@ -800,7 +800,7 @@ pub fn main() Int {
 pure fn oob_write() Int {
     var a [Int32; 16] = [0i32; 16]
     a[16] = 1i32
-    a[0] as Int
+    a[0].as!(Int)
 }
 "#;
     fs::write(&bad_path, bad_src).expect("write stack_arr_oob.taut");
@@ -1523,23 +1523,23 @@ pub fn main() Int {
     //    exact f32 rounds UP to 0x5D800001 (1568669697), whereas i64->f64->f32 rounds to 0x5D800000!
     //    And 9007199515836417 (2^53 + 2^28 + 1) tests i64->f32 single rounding as well.
     let s1 = 0x0080000080000001i64
-    let f1 = s1 as Float32
-    let b1 = f1.to_bits() as Int
+    let f1 = s1.as!(Float32)
+    let b1 = f1.to_bits().as!(Int)
 
     // 2. u64 -> Float32 & u64 -> Float64 for values >= 2^63 (high bit set!)
     let u_hi = 0x8000000000000000u64
     let u_dr = 0x8000008000000001u64
-    let b2 = (u_hi as Float32).to_bits() as Int
-    let b3 = (u_dr as Float32).to_bits() as Int
-    let b4 = (u_hi as Float64).to_bits() as Int
+    let b2 = (u_hi.as!(Float32)).to_bits().as!(Int)
+    let b3 = (u_dr.as!(Float32)).to_bits().as!(Int)
+    let b4 = (u_hi.as(Float64)).to_bits().as!(Int)
 
     // 3. List[UInt64] indexed u64 -> Float32 (MirType::Any with val_int_specs=(64,false))
     let us List[UInt64] = [u_dr]
-    let b5 = (us[0] as Float32).to_bits() as Int
+    let b5 = (us[0].as!(Float32)).to_bits().as!(Int)
 
     // 4. Float64 -> UInt64 for value > 2^63 (1.2e19)
     let big_f = 12000000000000000000.0
-    let big_u = big_f as UInt64
+    let big_u = big_f.as!(UInt64)
     let ok_u64 = if big_u > 10000000000000000000u64 && big_u < 13000000000000000000u64 { 1 } else { 0 }
 
     // 5. Native Float32 arithmetic (no f64 double-rounding in fa * fb + fc):
@@ -1550,7 +1550,7 @@ pub fn main() Int {
     let fb = Float32.from_bits(0x3F800001u32)
     let fc = Float32.from_bits(0x33800000u32)
     let fsum = fa * fb + fc
-    let b6 = fsum.to_bits() as Int
+    let b6 = fsum.to_bits().as!(Int)
 
     // Expected exact IEEE-754 bit patterns:
     // b1 = 0x5B000001 (1526726657), b2 = 0x5F000000 (1593835520), b3 = 0x5F000001 (1593835521)
@@ -1659,7 +1659,7 @@ pure fn hot_loop(inst Inst, inout mem Bytes, inout regs List[Int], inout hdrs Li
         hdrs[i % 3] = i
         i += 1
     }
-    (mem.read_u32_le(0) as Int) + regs[0] + hdrs[0]
+    (mem.read_u32_le(0).as!(Int)) + regs[0] + hdrs[0]
 }
 
 pure fn exec_swap(inout inst Inst, n Int) Int {
@@ -1689,14 +1689,14 @@ pure fn safety_controls() Result[Int, Text] {
     // Control A: snapshot `inst.memories[0]` before overwriting it
     let snap_mem = inst.memories[0]
     inst.memories[0] = LinearMem { ..inst.memories[0], data = Bytes.new(0) }
-    let a = snap_mem.data.read_u32_le(0) as Int
+    let a = snap_mem.data.read_u32_le(0).as!(Int)
 
     // Control B: snapshot `inst.memories` list, clone via `[1] = ...`, then overwrite `[0]`
     var inst2 = make_inst()?
     let mems_copy = inst2.memories
     inst2.memories[1] = LinearMem { pages = 2, data = Bytes.new(0) }
     inst2.memories[0] = LinearMem { pages = 3, data = Bytes.new(0) }
-    let b = mems_copy[0].data.read_u32_le(0) as Int
+    let b = mems_copy[0].data.read_u32_le(0).as!(Int)
 
     // Control C: snapshot `inst2.locals_lo` before replacing with `[]`
     var inst3 = make_inst()?

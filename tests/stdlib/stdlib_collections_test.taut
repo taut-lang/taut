@@ -416,9 +416,9 @@ pub fn test_ordered_map_lru_store_bytes() Int {
 
     // Bytes hex & endian I/O
     var b = Bytes.zeroed(4)
-    b.write_u32_be(0, 305419896 as UInt32) // 0x12345678
+    b.write_u32_be(0, 305419896.as(UInt32)) // 0x12345678
     assert b.to_hex() == "12345678"
-    assert (b.read_u32_be(0) as Int) == 305419896
+    assert (b.read_u32_be(0).as(Int)) == 305419896
     let b2 = match Bytes.from_hex("deadbeef") {
         Ok(x) => x
         Err(_) => Bytes.new(0)

@@ -72,80 +72,80 @@ pub pure fn wrapped_add(a Int, b Int) Int {
 }
 
 pub pure fn cast_u8_unchecked(x Int) UInt8 {
-    x as UInt8
+    x.as!(UInt8)
 }
 
 pub pure fn cast_i32_unchecked(x Int) Int32 {
-    x as Int32
+    x.as!(Int32)
 }
 
 pub pure fn cast_u64_from_neg_unchecked(x Int) UInt64 {
-    x as UInt64
+    x.as!(UInt64)
 }
 
 pub pure fn cast_int_from_u64_unchecked(u UInt64) Int {
-    u as Int
+    u.as!(Int)
 }
 
 pub pure fn cast_i32_to_u32_unchecked(x Int32) UInt32 {
-    x as UInt32
+    x.as!(UInt32)
 }
 
 @verify.checkfree
 pub pure fn cast_u8_masked_elided(x Int) UInt8 {
-    (x & 255) as UInt8
+    (x & 255).as!(UInt8)
 }
 
 @verify.checkfree
 pub pure fn cast_u8_guarded_elided(x Int) UInt8
     requires 0 <= x && x <= 255
 {
-    x as UInt8
+    x.as!(UInt8)
 }
 
 @verify.checkfree
 pub pure fn cast_u64_nonneg_elided(x Int) UInt64
     requires x >= 0
 {
-    x as UInt64
+    x.as!(UInt64)
 }
 
 @verify.checkfree
 pub pure fn cast_u8_wrapping(x Int) UInt8 {
-    wrapping { x as UInt8 }
+    wrapping { x.as!(UInt8) }
 }
 
 @verify.checkfree
 pub pure fn cast_u64_wrapping(x Int) UInt64 {
-    wrapping { x as UInt64 }
+    wrapping { x.as!(UInt64) }
 }
 
 @verify.checkfree
 pub pure fn cast_int_from_u64_wrapping(u UInt64) Int {
-    wrapping { u as Int }
+    wrapping { u.as!(Int) }
 }
 
 pub pure fn u64_max_val() UInt64 {
-    wrapping { (-1) as UInt64 }
+    wrapping { (-1).as!(UInt64) }
 }
 
 pub pure fn trap_300_u8() Int {
-    (300 as UInt8) as Int
+    300.as!(UInt8).as(Int)
 }
 
 pub pure fn trap_neg1_u64() Int {
-    let u = (-1) as UInt64
-    wrapping { u as Int }
+    let u = (-1).as!(UInt64)
+    wrapping { u.as!(Int) }
 }
 
 pub pure fn trap_u64_max_to_int() Int {
     let u = u64_max_val()
-    u as Int
+    u.as!(Int)
 }
 
 pub pure fn trap_i32_neg1_to_u32() Int {
-    let n = (-1) as Int32
-    (n as UInt32) as Int
+    let n = (-1).as!(Int32)
+    (n.as!(UInt32)).as!(Int)
 }
 "#;
     let prog = parse_expanded(src);
@@ -230,10 +230,10 @@ pub pure fn trap_i32_neg1_to_u32() Int {
 
     // - `@verify.checkfree` MUST reject unproved narrowing/sign-changing casts with E0622!
     for bad_cf in [
-        "import std.verify\n@verify.checkfree\npub fn f(x Int) UInt8 { x as UInt8 }",
-        "import std.verify\n@verify.checkfree\npub fn f(x Int) UInt64 { x as UInt64 }",
-        "import std.verify\n@verify.checkfree\npub fn f(u UInt64) Int { u as Int }",
-        "import std.verify\n@verify.checkfree\npub fn f(x Int32) UInt32 { x as UInt32 }",
+        "import std.verify\n@verify.checkfree\npub fn f(x Int) UInt8 { x.as!(UInt8) }",
+        "import std.verify\n@verify.checkfree\npub fn f(x Int) UInt64 { x.as!(UInt64) }",
+        "import std.verify\n@verify.checkfree\npub fn f(u UInt64) Int { u.as!(Int) }",
+        "import std.verify\n@verify.checkfree\npub fn f(x Int32) UInt32 { x.as!(UInt32) }",
     ] {
         let rep_bad = check_program(&parse_expanded(bad_cf));
         assert!(
@@ -253,70 +253,70 @@ pub type Port = Int where self >= 0 && self <= 65535
 
 pub pure fn check_try_casts() Int {
     var score = 0
-    // Out-of-range literals return Err(...) cleanly (NOT E0416!)
-    match 300 as? UInt8 {
-        Ok(_) => {}
-        Err(_) => { score += 1 }
+    // Out-of-range literals return None cleanly (NOT E0416!)
+    match 300.as?(UInt8) {
+        Some(_) => {}
+        None => { score += 1 }
     }
-    match 200 as? UInt8 {
-        Ok(v) => { if (v as Int) == 200 { score += 1 } }
-        Err(_) => {}
+    match 200.as?(UInt8) {
+        Some(v) => { if v.as(Int) == 200 { score += 1 } }
+        None => {}
     }
-    match (-1) as? Byte {
-        Ok(_) => {}
-        Err(_) => { score += 1 }
+    match (-1).as?(Byte) {
+        Some(_) => {}
+        None => { score += 1 }
     }
-    match 127 as? Int8 {
-        Ok(v) => { if (v as Int) == 127 { score += 1 } }
-        Err(_) => {}
+    match 127.as?(Int8) {
+        Some(v) => { if v.as(Int) == 127 { score += 1 } }
+        None => {}
     }
-    match 128 as? Int8 {
-        Ok(_) => {}
-        Err(_) => { score += 1 }
+    match 128.as?(Int8) {
+        Some(_) => {}
+        None => { score += 1 }
     }
-    match (-1) as? UInt16 {
-        Ok(_) => {}
-        Err(_) => { score += 1 }
+    match (-1).as?(UInt16) {
+        Some(_) => {}
+        None => { score += 1 }
     }
-    match 40000 as? Int16 {
-        Ok(_) => {}
-        Err(_) => { score += 1 }
+    match 40000.as?(Int16) {
+        Some(_) => {}
+        None => { score += 1 }
     }
-    match (-1) as? UInt32 {
-        Ok(_) => {}
-        Err(_) => { score += 1 }
+    match (-1).as?(UInt32) {
+        Some(_) => {}
+        None => { score += 1 }
     }
-    match 3000000000 as? Int32 {
-        Ok(_) => {}
-        Err(_) => { score += 1 }
+    match 3000000000.as?(Int32) {
+        Some(_) => {}
+        None => { score += 1 }
     }
-    match (-1) as? UInt64 {
-        Ok(_) => {}
-        Err(_) => { score += 1 }
+    match (-1).as?(UInt64) {
+        Some(_) => {}
+        None => { score += 1 }
     }
-    match (-1) as? USize {
-        Ok(_) => {}
-        Err(_) => { score += 1 }
+    match (-1).as?(USize) {
+        Some(_) => {}
+        None => { score += 1 }
     }
-    let big_u64 = wrapping { (-1) as UInt64 }
-    match big_u64 as? Int {
-        Ok(_) => {}
-        Err(_) => { score += 1 }
+    let big_u64 = wrapping { (-1).as(UInt64) }
+    match big_u64.as?(Int) {
+        Some(_) => {}
+        None => { score += 1 }
     }
-    match (42 as UInt64) as? ISize {
-        Ok(v) => { if (v as Int) == 42 { score += 1 } }
-        Err(_) => {}
+    match 42u64.as?(ISize) {
+        Some(v) => { if v.as(Int) == 42 { score += 1 } }
+        None => {}
     }
     score
 }
 
 pub pure fn verify_refined_and_distinct_try_casts(a Int, b Int) Int {
     var score = 0
-    match a as? SmallByte {
-        Ok(v) => { if v == 50 { score += 1 } }
-        Err(_) => { score += 1 }
+    match a.as?(SmallByte) {
+        Some(v) => { if v == 50 { score += 1 } }
+        None => { score += 1 }
     }
-    match b as? Port {
+    match b.as?(Port) {
         Some(p) => { if p.raw() == 8080 { score += 1 } }
         None => { score += 1 }
     }
@@ -371,7 +371,7 @@ pub async fn remote_step() Int {
             "straight_line_linear_across_await",
             r#"
 pub async fn bad_straight(tok Tx) Int {
-    let v = await remote_step()
+    let v = remote_step().await
     tok.commit() + v
 }
 "#,
@@ -381,7 +381,7 @@ pub async fn bad_straight(tok Tx) Int {
             r#"
 pub async fn bad_branch(tok Tx, flag Bool) Int {
     if flag {
-        let v = await remote_step()
+        let v = remote_step().await
         return tok.commit() + v
     }
     tok.commit()
@@ -395,7 +395,7 @@ pub async fn bad_loop(tok Tx, n Int) Int {
     var i = 0
     var acc = 0
     while i < n {
-        acc = acc + await remote_step()
+        acc = acc + remote_step().await
         i = i + 1
     }
     tok.commit() + acc
@@ -406,7 +406,7 @@ pub async fn bad_loop(tok Tx, n Int) Int {
             "enum_wrapping_linear_across_await",
             r#"
 pub async fn bad_enum(w TxWrap) Int {
-    let v = await remote_step()
+    let v = remote_step().await
     close_wrap(w) + v
 }
 "#,
@@ -415,7 +415,7 @@ pub async fn bad_enum(w TxWrap) Int {
             "option_wrapping_linear_across_await",
             r#"
 pub async fn bad_option(opt Option[Tx]) Int {
-    let v = await remote_step()
+    let v = remote_step().await
     match opt {
         Some(t) => t.commit() + v
         None => v
@@ -427,7 +427,7 @@ pub async fn bad_option(opt Option[Tx]) Int {
             "result_wrapping_linear_across_await",
             r#"
 pub async fn bad_result(res Result[Tx, Int]) Int {
-    let v = await remote_step()
+    let v = remote_step().await
     match res {
         Ok(t) => t.commit() + v
         Err(e) => e + v
@@ -439,7 +439,7 @@ pub async fn bad_result(res Result[Tx, Int]) Int {
             "tuple_wrapping_linear_across_await",
             r#"
 pub async fn bad_tuple(p (Tx, Int)) Int {
-    let v = await remote_step()
+    let v = remote_step().await
     let (t, n) = p
     t.commit() + n + v
 }
@@ -449,7 +449,7 @@ pub async fn bad_tuple(p (Tx, Int)) Int {
             "call_arg_linear_before_later_await_arg",
             r#"
 pub async fn bad_call_sibling(tok Tx) Int {
-    pair_consume(tok, await remote_step())
+    pair_consume(tok, remote_step().await)
 }
 "#,
         ),
@@ -457,7 +457,7 @@ pub async fn bad_call_sibling(tok Tx) Int {
             "tuple_lit_linear_before_later_await_elem",
             r#"
 pub async fn bad_tuple_sibling(tok Tx) Int {
-    let (t, v) = (tok, await remote_step())
+    let (t, v) = (tok, remote_step().await)
     t.commit() + v
 }
 "#,
@@ -497,18 +497,18 @@ pub async fn remote_step() Int {
 
 pub async fn ok_consume_before_await(tok Tx) Int {
     let id = tok.commit()
-    let v = await remote_step()
+    let v = remote_step().await
     id + v
 }
 
 pub async fn ok_branch_consume_before_await(tok Tx, flag Bool) Int {
     let base = if flag { tok.commit() + 1 } else { tok.commit() }
-    let v = await remote_step()
+    let v = remote_step().await
     base + v
 }
 
 pub async fn ok_create_and_consume_after_await() Int {
-    let v = await remote_step()
+    let v = remote_step().await
     let t = mint_tx(v)
     t.commit()
 }
@@ -772,16 +772,16 @@ fn r2_slice1_slice2_slice4_d08_and_w0451_soundness_regressions() {
     // MUST NEVER be proved infallible and MUST return `Err(...)` at runtime when `u > i64::MAX`.
     let f1_src = r#"
 pub pure fn u64_param_try_int(u UInt64) Int {
-    match u as? Int {
-        Ok(v) => v
-        Err(_) => -999
+    match u.as?(Int) {
+        Some(v) => v
+        None => -999
     }
 }
 
 pub pure fn u64_expr_try_int(u UInt64) Int {
-    match wrapping { u + (0 as UInt64) } as? Int {
-        Ok(v) => v
-        Err(_) => -888
+    match (wrapping { u + 0u64 }).as?(Int) {
+        Some(v) => v
+        None => -888
     }
 }
 "#;
@@ -813,7 +813,7 @@ pub alias Pos = Int where self > 0
 pub alias AliasPos = Pos
 
 pub fn bypass_inherited_refinement(x Int) AliasPos {
-    x as AliasPos
+    x.as(AliasPos)
 }
 "#;
     let rep3_bad = check_program(&parse_expanded(f3_bad));
@@ -827,9 +827,9 @@ pub alias Pos = Int where self > 0
 pub alias AliasPos = Pos
 
 pub pure fn checked_inherited_try_cast(x Int) Int {
-    match x as? AliasPos {
-        Ok(v) => v
-        Err(_) => -1
+    match x.as?(AliasPos) {
+        Some(v) => v
+        None => -1
     }
 }
 "#;
@@ -848,7 +848,7 @@ import std.verify
 const NEG Int = -1
 @verify.checkfree
 pub pure fn bad_const_neg_u64() UInt64 {
-    NEG as UInt64
+    NEG.as!(UInt64)
 }
 "#;
     let rep4_cf = check_program(&parse_expanded(f4_cf_bad));
@@ -861,16 +861,16 @@ pub pure fn bad_const_neg_u64() UInt64 {
     let f4_rt = r#"
 const NEG Int = -1
 pub pure fn trap_const_neg_u64() Int {
-    let u = NEG as UInt64
-    wrapping { u as Int }
+    let u = NEG.as!(UInt64)
+    wrapping { u.as!(Int) }
 }
 pub pure fn trap_comptime_neg_u64() Int {
-    let u = (comptime { -1 }) as UInt64
-    wrapping { u as Int }
+    let u = (comptime { -1 }).as!(UInt64)
+    wrapping { u.as!(Int) }
 }
 pub pure fn ok_suffixed_u64_lit() Int {
     let u UInt64 = 18446744073709551614u64
-    if u > (0 as UInt64) { 1 } else { 0 }
+    if u > (0.as(UInt64)) { 1 } else { 0 }
 }
 "#;
     let (_, mir4) = lower_verified_mir(f4_rt);
@@ -890,15 +890,15 @@ pub pure fn ok_suffixed_u64_lit() Int {
     // Finding #5 [P1]: Chained `((x as? Int)?) as? UInt64` MUST return `Err(...)` for `x = -1`
     // (NOT `Ok(-1)` via `MirType::Any` fallback!).
     let f5_src = r#"
-pub pure fn chained_try_u64(x Int) Result[UInt64, Text] {
-    let v = (x as? Int)?
-    v as? UInt64
+pub pure fn chained_try_u64(x Int) Option[UInt64] {
+    let v = x.as?(Int)?
+    v.as?(UInt64)
 }
 
 pub pure fn run_chained(x Int) Int {
     match chained_try_u64(x) {
-        Ok(u) => wrapping { u as Int }
-        Err(_) => -777
+        Some(u) => wrapping { u.as(Int) }
+        None => -777
     }
 }
 "#;
@@ -1047,7 +1047,7 @@ pub async fn ready() Bool {
             r#"
 pub async fn bad_defer_await(tok Tx) Int {
     defer { discard tok.commit() }
-    await remote_step()
+    remote_step().await
 }
 "#,
         ),
@@ -1056,7 +1056,7 @@ pub async fn bad_defer_await(tok Tx) Int {
             r#"
 @mem.consume
 pub async fn bad_consume_await(t Tx) Int {
-    let v = await remote_step()
+    let v = remote_step().await
     t.id + v
 }
 "#,
@@ -1066,7 +1066,7 @@ pub async fn bad_consume_await(t Tx) Int {
             r#"
 impl Tx {
     pub async fn bad_self_await(self) Int {
-        let v = await remote_step()
+        let v = remote_step().await
         self.id + v
     }
 }
@@ -1079,7 +1079,7 @@ pub async fn bad_while_zero_iter(tok Tx, cond Bool) Int {
     while cond {
         return tok.commit()
     }
-    let v = await remote_step()
+    let v = remote_step().await
     tok.commit() + v
 }
 "#,
@@ -1091,7 +1091,7 @@ pub async fn bad_for_zero_iter(tok Tx, n Int) Int {
     for i in 0..n {
         return tok.commit() + i
     }
-    let v = await remote_step()
+    let v = remote_step().await
     tok.commit() + v
 }
 "#,
@@ -1101,7 +1101,7 @@ pub async fn bad_for_zero_iter(tok Tx, n Int) Int {
             r#"
 pub async fn bad_match_guard(opt Option[Tx]) Int {
     match opt {
-        _ if await ready() => 0
+        _ if ready().await => 0
         Some(t) => t.commit()
         None => 0
     }
@@ -1112,7 +1112,7 @@ pub async fn bad_match_guard(opt Option[Tx]) Int {
             "finding_11_borrow_fresh_temp_sibling_await",
             r#"
 pub async fn bad_borrow_temp_arg() Int {
-    borrow_pair(mint_tx(1), await remote_step())
+    borrow_pair(mint_tx(1), remote_step().await)
 }
 "#,
         ),
@@ -1120,7 +1120,7 @@ pub async fn bad_borrow_temp_arg() Int {
             "finding_11_borrow_method_fresh_temp_recv_await",
             r#"
 pub async fn bad_borrow_temp_recv() Int {
-    mint_tx(1).peek_with(await remote_step())
+    mint_tx(1).peek_with(remote_step().await)
 }
 "#,
         ),
@@ -1157,29 +1157,29 @@ pub fn ok_while_zero_iter_without_await(tok Tx, cond Bool) Int {
 impl Tx {
     pub async fn ok_self_consume_before_await(self) Int {
         let id = self.commit()
-        let v = await remote_step()
+        let v = remote_step().await
         id + v
     }
 }
 
 pub async fn ok_combine_consumed_method_and_await(tok Tx) Int {
-    combine_ints(tok.commit(), await remote_step())
+    combine_ints(tok.commit(), remote_step().await)
 }
 
 pub async fn ok_combine_consumed_fn_and_await(tok Tx) Int {
-    combine_ints(consume_tx(tok), await remote_step())
+    combine_ints(consume_tx(tok), remote_step().await)
 }
 
 pub async fn ok_tuple_consumed_and_await(tok Tx) (Int, Int) {
-    (tok.commit(), await remote_step())
+    (tok.commit(), remote_step().await)
 }
 
 pub async fn ok_list_consumed_and_await(tok Tx) List[Int] {
-    [tok.commit(), await remote_step()]
+    [tok.commit(), remote_step().await]
 }
 
 pub async fn ok_record_consumed_and_await(tok Tx) NumPair {
-    NumPair { a = tok.commit(), b = await remote_step() }
+    NumPair { a = tok.commit(), b = remote_step().await }
 }
 "#
     );
@@ -1198,12 +1198,12 @@ pub async fn ok_record_consumed_and_await(tok Tx) NumPair {
         r#"
 pub async fn mir_factory_local_await() Int {
     let t = mint_tx(7)
-    let v = await remote_step()
+    let v = remote_step().await
     t.commit() + v
 }
 
 pub async fn mir_unbound_ssa_temp_await() Int {
-    pair_consume(mint_tx(9), await remote_step())
+    pair_consume(mint_tx(9), remote_step().await)
 }
 "#
     );
@@ -1258,7 +1258,7 @@ fn r3_final_7_soundness_p1_regressions() {
     for i in 1..=18 {
         deep_src.push_str(&format!("pub alias A{} = A{}\n", i, i - 1));
     }
-    deep_src.push_str("pub fn deep_bypass(x Int) A18 { x as A18 }\n");
+    deep_src.push_str("pub fn deep_bypass(x Int) A18 { x.as(A18) }\n");
     let rep_deep = check_program(&parse_expanded(&deep_src));
     assert!(
         !rep_deep.ok,
@@ -1270,9 +1270,9 @@ fn r3_final_7_soundness_p1_regressions() {
     let tup_src = r#"
 pub pure fn u64_tuple_try_int(u UInt64) Int {
     let pair = (u, 0)
-    match pair.0 as? Int {
-        Ok(v) => v
-        Err(_) => -555
+    match pair.0.as?(Int) {
+        Some(v) => v
+        None => -555
     }
 }
 "#;
@@ -1296,7 +1296,7 @@ import std.verify
 pub pure fn bad_wrap_u64_neg(u UInt64) Int
     ensures true
 {
-    let x = wrapping { u as Int }
+    let x = wrapping { u.as!(Int) }
     -x
 }
 
@@ -1304,8 +1304,8 @@ pub pure fn bad_wrap_u64_neg(u UInt64) Int
 pub pure fn bad_ext_u64_wrap_neg(x Int) Int
     ensures true
 {
-    let u = wrapping { x as UInt64 }
-    let y = wrapping { u as Int }
+    let u = wrapping { x.as!(UInt64) }
+    let y = wrapping { u.as!(Int) }
     -y
 }
 
@@ -1313,7 +1313,7 @@ pub pure fn bad_ext_u64_wrap_neg(x Int) Int
 pub pure fn bad_u64_list_to_int_neg(xs List[UInt64]) Int
     requires len(xs) > 0
 {
-    let x = wrapping { xs[0] as Int }
+    let x = wrapping { xs[0].as!(Int) }
     -x
 }
 "#;
@@ -1376,11 +1376,11 @@ pub async fn ok_while_true_consume_break_then_await(tok Tx) Int {
         discard tok.commit()
         break
     }
-    await remote_step()
+    remote_step().await
 }
 
 pub async fn ok_nonlinear_txid_across_await(id TxId) Int {
-    let v = await remote_step()
+    let v = remote_step().await
     id.raw + v
 }
 "#
@@ -1439,7 +1439,7 @@ pub fn bad_while_flag_break_double_consume(tok Tx, flag Bool) Int {
             "record_update_linear_base_field_await",
             r#"
 pub async fn bad_rec_update_lin_base(tok Tx) Int {
-    let t2 = Tx { ..tok, id = await remote_step() }
+    let t2 = Tx { ..tok, id = remote_step().await }
     t2.commit()
 }
 "#,
@@ -1448,7 +1448,7 @@ pub async fn bad_rec_update_lin_base(tok Tx) Int {
             "record_update_plain_base_with_live_linear",
             r#"
 pub async fn bad_rec_update_plain_with_live(tok Tx, p PlainRec) Int {
-    let p2 = PlainRec { ..p, a = await remote_step() }
+    let p2 = PlainRec { ..p, a = remote_step().await }
     tok.commit() + p2.a
 }
 "#,
@@ -1471,7 +1471,7 @@ pub async fn bad_rec_update_plain_with_live(tok Tx, p PlainRec) Int {
         r#"
 pub async fn bad_method_factory_await(fac Factory) Int {
     let t = fac.make()
-    let v = await remote_step()
+    let v = remote_step().await
     t.commit() + v
 }
 "#

@@ -294,9 +294,9 @@ pure fn build_gpu_mel_trig_table() List[Float32] {
     var i = 0
     while i < 400 {
         tbl[i] = win[i]
-        let ang = math.TAU * (i as Float) / 400.0
-        tbl[400 + i] = fft.cos_f64(ang) as Float32
-        tbl[800 + i] = (0.0 - fft.sin_f64(ang)) as Float32
+        let ang = math.TAU * (i.as(Float)) / 400.0
+        tbl[400 + i] = fft.cos_f64(ang).as!(Float32)
+        tbl[800 + i] = (0.0 - fft.sin_f64(ang)).as!(Float32)
         i += 1
     }
     tbl
@@ -317,7 +317,7 @@ pub fn pure_whisper_load(model_dir Text) Result[PureWhisperModel, Text] {
     }
     let fsize = gpu_mmap_size(mmap_buf)
     let hdr_prefix = gpu_mmap_read_bytes(mmap_buf, 0, 8)
-    let hlen = hdr_prefix.read_u64_le(0) as Int
+    let hlen = hdr_prefix.read_u64_le(0).as(Int)
     let hdr_all = gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     let st_raw = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
@@ -529,7 +529,7 @@ pub fn pure_whisper_transcribe(
     let t0 = gpu_now_ms()
     let raw_wav = bench_read_file(wav_path)?
     let wav = whisper_audio.parse_wav_pcm16_mono(raw_wav)?
-    let audio_sec = (wav.num_samples as Float) / 16000.0
+    let audio_sec = (wav.num_samples.as(Float)) / 16000.0
     let ref_sig = whisper_audio.whisper_pad_and_reflect(wav.samples)
     gpu_buf_write_f32(m.b_sig, 0, ref_sig)
     let t_wav = gpu_now_ms()
@@ -573,10 +573,10 @@ pub fn pure_whisper_transcribe(
 
     // Stage 2: Decoder 4-Token Forced Prefix Prefill `[50258, 50259, 50359, 50363]`
     var prefix_i32 List[Int32] = [
-        whisper_audio.WHISPER_SOT_ID as Int32,
-        whisper_audio.WHISPER_LANG_EN_ID as Int32,
-        whisper_audio.WHISPER_TRANSCRIBE_ID as Int32,
-        whisper_audio.WHISPER_NO_TIMESTAMPS_ID as Int32,
+        whisper_audio.WHISPER_SOT_ID.as(Int32),
+        whisper_audio.WHISPER_LANG_EN_ID.as(Int32),
+        whisper_audio.WHISPER_TRANSCRIBE_ID.as(Int32),
+        whisper_audio.WHISPER_NO_TIMESTAMPS_ID.as(Int32),
     ]
     gpu_buf_write_i32(m.b_dec_ids, 0, prefix_i32)
 
@@ -597,7 +597,7 @@ pub fn pure_whisper_transcribe(
     gpu_cmd_commit_wait()
 
     let tok0_vec = gpu_buf_read_i32(m.ctx.b_tok, 0, 1)
-    var next_tok = tok0_vec[0] as Int
+    var next_tok = tok0_vec[0].as(Int)
 
     var tokens List[Int] = [
         whisper_audio.WHISPER_SOT_ID,
@@ -608,11 +608,11 @@ pub fn pure_whisper_transcribe(
     ]
 
     // Stage 3: Greedy Autoregressive Decode Loop (max 224 new tokens, stop on 50257 `<|endoftext|>`)
-    var step_id List[Int32] = [0 as Int32]
+    var step_id List[Int32] = [0.as(Int32)]
     var pos = 4
     var gen = 1
     while next_tok != whisper_audio.WHISPER_EOT_ID && gen < 224 && pos < WHISPER_DEC_MAX_SEQ {
-        step_id[0] = next_tok as Int32
+        step_id[0] = next_tok.as(Int32)
         gpu_buf_write_i32(m.b_dec_ids, 0, step_id)
 
         gpu_cmd_begin()
@@ -630,7 +630,7 @@ pub fn pure_whisper_transcribe(
         gpu_cmd_commit_wait()
 
         let tv = gpu_buf_read_i32(m.ctx.b_tok, 0, 1)
-        next_tok = tv[0] as Int
+        next_tok = tv[0].as(Int)
         tokens = push(tokens, next_tok)
         pos += 1
         gen += 1

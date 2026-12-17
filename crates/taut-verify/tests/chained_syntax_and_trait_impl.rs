@@ -3,10 +3,10 @@
 //!      (explicit > inherent > trait default > `E0501`, signature `E0502`, effect `E0503`,
 //!       `D-61` Liskov contract `E0504`, `@verify.requires_gate` Liskov `E0504`, `VerifiedHir` target,
 //!       and foreign-package isolation).
-//!   2. Chained postfix `expr.await` (+ transitional `W0453` on legacy `await expr` & `@allow`).
+//!   2. Chained postfix `expr.await` (+ retired prefix `await expr` fail-closed `E0453`).
 //!   3. Chained cast quartet (`.as(T)` proved-lossless + `E0413`, `.as?(T)` `Option[T]` zero-alloc,
 //!      `.as!(T)` runtime-checked + `@verify.checkfree` `E0622`, `.wrapping_as(T)` + refined reject `E0205`,
-//!      legacy `x as T` / `x as? T` `W0454`).
+//!      retired infix `x as T` / `x as? T` fail-closed `E0454`).
 //!   4. Postfix `.match(Pat)` pure Bool predicate (OR/range/nested, L0/L1 path refinement,
 //!      `@linear` non-consuming inspection, anti-footgun `E0306` on fresh bindings) & chained `.match { ... }`.
 //!   5. Comptime `T.type` / `x.type` (`TypeInfo`, 0 RTTI, `.size`/`.align`/`.name`/`.offset_of`,
@@ -265,11 +265,11 @@ impl Ping for Node {}
 }
 
 // =========================================================================
-// 2. Chained Postfix `expr.await` (+ Transitional `W0453`)
+// 2. Chained Postfix `expr.await` (+ Retired Prefix `await expr` Hard Error)
 // =========================================================================
 
 #[test]
-fn postfix_await_chains_cleanly_and_legacy_prefix_emits_w0453() {
+fn postfix_await_chains_cleanly_and_legacy_prefix_fails_closed() {
     let chained = r#"
 async fn fetch_code(id Int) Result[Int, Text] {
     if id >= 0 { Ok(id) } else { Err("neg") }
@@ -287,17 +287,19 @@ pub async fn run_chain(id Int) Result[Int, Text] {
     assert!(rep.ok, "chained .await failed: {:?}", rep.diagnostics);
     assert!(rep.warnings.is_empty(), "unexpected warnings: {:?}", rep.warnings);
 
-    // Legacy prefix `await expr` warns W0453; `@allow(legacy_await)` silences it.
-    let legacy = r#"
-async fn step(x Int) Int { x + 1 }
-pub async fn old_style(x Int) Int { await step(x) }
-@allow(legacy_await)
-pub async fn allowed_style(x Int) Int { await step(x) }
-"#;
-    let rep_leg = check_program(&parse_expanded(legacy));
-    assert!(rep_leg.ok, "legacy await should still verify: {:?}", rep_leg.diagnostics);
-    let w453_count = rep_leg.warnings.iter().filter(|w| w.code == "W0453").count();
-    assert_eq!(w453_count, 1, "expected exactly 1 W0453 warning, got: {:?}", rep_leg.warnings);
+    // Retired prefix `await expr` fails closed at parse time with E0453 + `.await` hint
+    // (even when annotated with retired `@allow(legacy_await)`).
+    for legacy in [
+        "async fn step(x Int) Int { x + 1 }\npub async fn old_style(x Int) Int { await step(x) }\n",
+        "async fn step(x Int) Int { x + 1 }\n@allow(legacy_await)\npub async fn old_style(x Int) Int { await step(x) }\n",
+    ] {
+        let err = parse(legacy).expect_err("prefix `await expr` must fail closed");
+        assert!(
+            err.message.contains("E0453") && err.message.contains("expr.await"),
+            "prefix await error must mention E0453 and `expr.await`, got: {}",
+            err.message
+        );
+    }
 }
 
 // =========================================================================
@@ -398,15 +400,23 @@ pub pure fn bad_wrap_ref(x Int) Pos { x.wrapping_as(Pos) }
     ));
     assert!(!rep_ref.ok && has_err(&rep_ref, "E0205"), "{:?}", rep_ref.diagnostics);
 
-    // Legacy infix `x as T` and `x as? T` emit W0454
-    let rep_leg = check_program(&parse_expanded(
-        r#"
-pub pure fn leg_a(x Int) UInt8 { x as UInt8 }
-pub pure fn leg_b(x Int) Result[UInt8, Text] { x as? UInt8 }
-"#,
-    ));
-    assert!(rep_leg.ok, "{:?}", rep_leg.diagnostics);
-    assert!(has_warn(&rep_leg, "W0454"), "{:?}", rep_leg.warnings);
+    // Retired infix `x as T` and `x as? T` fail closed with E0454 + migration hints
+    let err_as = parse("pub pure fn leg_a(x Int) UInt8 { x as UInt8 }\n")
+        .expect_err("infix `x as T` must fail closed");
+    assert!(
+        err_as.message.contains("E0454")
+            && err_as.message.contains("x.as(T)")
+            && err_as.message.contains("x.wrapping_as(T)"),
+        "infix `as` error must cite E0454 and chained cast hints, got: {}",
+        err_as.message
+    );
+    let err_asq = parse("pub pure fn leg_b(x Int) Option[UInt8] { x as? UInt8 }\n")
+        .expect_err("infix `x as? T` must fail closed");
+    assert!(
+        err_asq.message.contains("E0454") && err_asq.message.contains("x.as?(T)"),
+        "infix `as?` error must cite E0454 and `x.as?(T)`, got: {}",
+        err_asq.message
+    );
 }
 
 // =========================================================================
@@ -776,4 +786,278 @@ pub fn ok_local_proj(w Wrap) Int {
             rep.diagnostics
         );
     }
+}
+
+#[test]
+fn procedural_type_info_emits_non_fatal_w0455_and_respects_allow() {
+    let legacy_src = r#"
+import std.ffi
+
+@ffi.repr(C)
+pub record PairHdr {
+    a Int64
+    b Int64
+}
+
+pub const LEGACY_SZ Int = comptime size_of[PairHdr]()
+
+@allow(legacy_type_info)
+pub const ALLOWED_SZ Int = comptime size_of[PairHdr]()
+
+pub pure fn warn_fn() USize {
+    let s = size_of[PairHdr]()
+    let a = align_of[PairHdr]()
+    let o = offset_of[PairHdr, b]()
+    let n = type_name[PairHdr]()
+    discard n
+    s + a + o
+}
+
+@allow(legacy_type_info)
+pub pure fn silenced_fn() USize {
+    let s = size_of[PairHdr]()
+    let a = align_of[PairHdr]()
+    let o = offset_of[PairHdr, b]()
+    let n = type_name[PairHdr]()
+    discard n
+    s + a + o
+}
+"#;
+    let rep = check_program(&parse_expanded(legacy_src));
+    assert!(rep.ok, "W0455 must be non-fatal (ok=true), got: {:?}", rep.diagnostics);
+    assert!(has_warn(&rep, "W0455"), "expected W0455 warnings, got: {:?}", rep.warnings);
+    let w455: Vec<_> = rep.warnings.iter().filter(|w| w.code == "W0455").collect();
+    assert_eq!(
+        w455.len(),
+        5,
+        "expected exactly 5 W0455 warnings (1 const + 4 in warn_fn; silenced_fn and ALLOWED_SZ suppressed), got: {:?}",
+        w455
+    );
+    assert!(w455.iter().any(|w| w.message.contains("T.type.size")));
+    assert!(w455.iter().any(|w| w.message.contains("T.type.align")));
+    assert!(w455.iter().any(|w| w.message.contains("T.type.offset_of(field)")));
+    assert!(w455.iter().any(|w| w.message.contains("T.type.name")));
+
+    // Canonical `T.type.*` emits zero W0455 warnings.
+    let modern_src = r#"
+import std.ffi
+
+@ffi.repr(C)
+pub record PairHdr {
+    a Int64
+    b Int64
+}
+
+pub const MODERN_SZ Int = PairHdr.type.size
+
+pub pure fn modern_fn() Int {
+    let n = PairHdr.type.name
+    discard n
+    PairHdr.type.size + PairHdr.type.align + PairHdr.type.offset_of(b)
+}
+"#;
+    let rep_mod = check_program(&parse_expanded(modern_src));
+    assert!(rep_mod.ok, "{:?}", rep_mod.diagnostics);
+    assert!(!has_warn(&rep_mod, "W0455"), "modern T.type.* must emit 0 W0455, got: {:?}", rep_mod.warnings);
+}
+
+#[test]
+fn comptime_check_w_prefixed_error_fails_closed_cold_and_warm_while_w0455_warns() {
+    use taut_syntax::{ComptimeDiagnostic, Span};
+    use taut_verify::check_program_cli_with_meta;
+
+    // 1. User `@comptime.check` calling `compile_error_at(..., "WIRE001", ...)` MUST fail closed
+    //    (ok == false, error `WIRE001` in `diagnostics`, NOT downgraded to `warnings`), while a
+    //    procedural `size_of[Int]()` in the same program still emits non-fatal `warning[W0455]`.
+    let wire_bad_src = r#"
+pub attr wire_pkt()
+
+@comptime.check
+pub comptime fn check_wire_format() {
+    for f in fns_with_attr(attr_id(wire_pkt)) {
+        compile_error_at(f.span, "WIRE001", "invalid wire format")
+    }
+}
+
+@wire_pkt
+pub pure fn encode_hdr() USize {
+    size_of[Int]()
+}
+"#;
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_wire001_w0455_meta_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // Cold + repeat check on failing `@comptime.check` with W-prefixed error code `"WIRE001"`.
+    let bad_path = tmp.join("wire_bad.taut");
+    std::fs::write(&bad_path, wire_bad_src).unwrap();
+    let p_bad = taut_pkg::load_program_with_imports(&bad_path).expect("load wire_bad.taut");
+    assert!(
+        p_bad
+            .comptime_diagnostics
+            .iter()
+            .any(|d| d.code == "WIRE001" && !d.is_warning),
+        "compile_error_at must set is_warning=false, got: {:?}",
+        p_bad.comptime_diagnostics
+    );
+    assert!(
+        p_bad
+            .comptime_diagnostics
+            .iter()
+            .any(|d| d.code == "W0455" && d.is_warning),
+        "W0455 deprecation warning must set is_warning=true, got: {:?}",
+        p_bad.comptime_diagnostics
+    );
+    for pass in ["cold", "repeat"] {
+        let rep_bad = check_program_cli_with_meta(&p_bad, true, true);
+        assert!(
+            !rep_bad.ok,
+            "[{}] WIRE001 compile_error_at MUST fail closed (ok=false), got ok=true warnings={:?}",
+            pass,
+            rep_bad.warnings
+        );
+        assert!(
+            rep_bad
+                .diagnostics
+                .iter()
+                .any(|d| d.code == "WIRE001" && d.message.contains("invalid wire format")),
+            "[{}] expected WIRE001 in diagnostics, got: {:?}",
+            pass,
+            rep_bad.diagnostics
+        );
+        assert!(
+            !rep_bad.warnings.iter().any(|w| w.code == "WIRE001"),
+            "[{}] WIRE001 MUST NOT be downgraded to warnings, got: {:?}",
+            pass,
+            rep_bad.warnings
+        );
+        assert!(
+            has_warn(&rep_bad, "W0455"),
+            "[{}] size_of[Int]() should still emit warning[W0455], got: {:?}",
+            pass,
+            rep_bad.warnings
+        );
+    }
+
+    // 2. Warm `.tautmeta` cache path:
+    //    (a) Valid package with `size_of[Int]()` passes cold AND hits `.tautmeta` warm while
+    //        preserving non-fatal `warning[W0455]`.
+    //    (b) Injecting a `WIRE001` (`is_warning: false`) comptime diagnostic onto the SAME
+    //        already-warm-cached program MUST bypass `.tautmeta` short-circuiting and fail closed!
+    let warn_dir = tmp.join("warn_pkg");
+    std::fs::create_dir_all(&warn_dir).unwrap();
+    let warn_path = warn_dir.join("main.taut");
+    std::fs::write(
+        &warn_path,
+        "pub pure fn legacy_int_sz() USize {\n    size_of[Int]()\n}\n",
+    )
+    .unwrap();
+    let p_warn = taut_pkg::load_program_with_imports(&warn_path).expect("load warn_pkg/main.taut");
+    let r_cold = check_program_cli_with_meta(&p_warn, true, true);
+    assert!(r_cold.ok, "cold W0455-only program must pass: {:?}", r_cold.diagnostics);
+    assert!(
+        has_warn(&r_cold, "W0455"),
+        "cold run must emit W0455, got: {:?}",
+        r_cold.warnings
+    );
+
+    let r_warm = check_program_cli_with_meta(&p_warn, true, true);
+    assert!(r_warm.ok, "warm .tautmeta W0455-only program must pass: {:?}", r_warm.diagnostics);
+    assert!(
+        r_warm.meta_stats.user_pkg_hits >= 1,
+        "expected warm .tautmeta hit, got stats={:?}",
+        r_warm.meta_stats
+    );
+    assert!(
+        has_warn(&r_warm, "W0455"),
+        "warm .tautmeta hit must still surface W0455, got: {:?}",
+        r_warm.warnings
+    );
+
+    let mut p_warm_with_wire_err = p_warn.clone();
+    p_warm_with_wire_err.comptime_diagnostics.push(ComptimeDiagnostic {
+        code: "WIRE001".into(),
+        message: "invalid wire format".into(),
+        span: Span::new(0, 0, 1, 1),
+        notes: vec![],
+        is_warning: false,
+    });
+    let r_warm_fail = check_program_cli_with_meta(&p_warm_with_wire_err, true, true);
+    assert!(
+        !r_warm_fail.ok,
+        "warm .tautmeta cache MUST NOT short-circuit to ok=true when WIRE001 (is_warning=false) is present! warnings={:?} stats={:?}",
+        r_warm_fail.warnings,
+        r_warm_fail.meta_stats
+    );
+    assert!(
+        r_warm_fail
+            .diagnostics
+            .iter()
+            .any(|d| d.code == "WIRE001" && d.message.contains("invalid wire format")),
+        "warm path must surface WIRE001 as fatal diagnostic, got: {:?}",
+        r_warm_fail.diagnostics
+    );
+    assert!(
+        !r_warm_fail.warnings.iter().any(|w| w.code == "WIRE001"),
+        "warm path MUST NOT downgrade WIRE001 into warnings, got: {:?}",
+        r_warm_fail.warnings
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn const_array_index_followed_by_chained_cast_parses_as_index_not_generic_inst() {
+    use taut_syntax::ExprKind;
+
+    let src = r#"
+const SQUARES List[UInt8] = [0u8, 1u8, 4u8, 9u8]
+
+pub record IdxBox { idx Int }
+pub record Wrap[T] { val T }
+impl[T] Wrap[T] {
+    pub pure fn of(v T) Wrap[T] { Wrap { val = v } }
+}
+
+pub pure fn sum_indexed(idx Int, s IdxBox) Int
+    requires idx >= 0 && idx < 4
+    requires s.idx >= 0 && s.idx < 4
+{
+    let a = SQUARES[idx].as(Int)
+    let b = SQUARES[0].as(Int)
+    let c = SQUARES[s.idx].as(Int)
+    let w = Wrap[Int].of(a + b + c)
+    w.val
+}
+"#;
+    let rep = check_program(&parse_expanded(src));
+    assert!(
+        rep.ok,
+        "ALL_CAPS[idx].as(Int), ALL_CAPS[0].as(Int), and ALL_CAPS[s.idx].as(Int) must parse as Index (not GenericInst), got: {:?}",
+        rep.diagnostics
+    );
+
+    // Module-qualified type arg `pool.DbPool[postgres.PgClient].new(1)` has a lowercase module
+    // prefix (`postgres`) but an uppercase type leaf (`PgClient`) -> MUST parse as `GenericInst`!
+    let qual_prog = parse("pub fn mk() Int { pool.DbPool[postgres.PgClient].new(1) }\n")
+        .expect("parse qualified generic inst");
+    let Item::Fn(f) = &qual_prog.items[0] else {
+        panic!("expected fn item");
+    };
+    let tail = f.body.tail.as_deref().expect("fn tail expr");
+    let ExprKind::Call { callee, .. } = &tail.kind else {
+        panic!("expected Call, got {:?}", tail.kind);
+    };
+    let ExprKind::Field { target, field } = &callee.kind else {
+        panic!("expected Field `.new`, got {:?}", callee.kind);
+    };
+    assert_eq!(field, "new");
+    assert!(
+        matches!(&target.kind, ExprKind::GenericInst { type_args, .. } if type_args.len() == 1),
+        "pool.DbPool[postgres.PgClient].new(1) MUST parse receiver as GenericInst, got {:?}",
+        target.kind
+    );
 }

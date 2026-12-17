@@ -679,7 +679,7 @@ pub fn bump_tls(delta Int) Int {
 pub fn key_first_byte() Int {
     unsafe {
         let p = g_key
-        p.read() as Int
+        p.read().as!(Int)
     }
 }
 "#,
@@ -701,7 +701,7 @@ pub fn main() Int {
         assert pkg_state.g_counter == 42
         let addr_here = static_addr(pkg_state.g_counter)
         let addr_there = pkg_state.counter_addr()
-        assert (addr_here as Int) == (addr_there as Int)
+        assert (addr_here.as!(Int)) == (addr_there.as!(Int))
 
         pkg_state.g_counter += 10
         assert pkg_state.g_counter == 52

@@ -339,6 +339,7 @@ fn emit_e0236_if_exceeds(
             manifest_label,
             intro_ver.major_minor_string()
         )],
+        is_warning: false,
     });
 }
 

@@ -1,0 +1,512 @@
+// Taut Standard Library — Layer 2: std/encoding/json/parser.taut
+// Recursive-descent SIMD-accelerated JSON cursor parser & UTF-8 codepoint unescaping.
+
+import std.core as types
+import std.text
+import std.text as builder
+
+// =========================================================================
+// 5. Full Recursive-Descent Parser (backing `JsonValue.parse`)
+// =========================================================================
+
+pub pure fn codepoint_to_utf8(cp types.NonNegative) Text {
+    let b = builder.TextBuilder.new()
+    json_push_codepoint_utf8(b, cp)
+    b.finish()
+}
+
+pure fn json_push_codepoint_utf8(b builder.TextBuilder, cp types.NonNegative) {
+    if cp < 128 {
+        b.push_byte(cp)
+        return
+    }
+    if cp < 2048 {
+        b.push_byte(192 + (cp / 64))
+        b.push_byte(128 + (cp % 64))
+        return
+    }
+    if cp < 65536 {
+        b.push_byte(224 + (cp / 4096))
+        b.push_byte(128 + ((cp / 64) % 64))
+        b.push_byte(128 + (cp % 64))
+        return
+    }
+    if cp <= 1114111 {
+        b.push_byte(240 + (cp / 262144))
+        b.push_byte(128 + ((cp / 4096) % 64))
+        b.push_byte(128 + ((cp / 64) % 64))
+        b.push_byte(128 + (cp % 64))
+    }
+}
+
+@cold
+pure fn json_unescape_range(raw Text, start Int, end Int) Text {
+    let raw_len = len(raw)
+    if start < 0 || end < start || end > raw_len {
+        return ""
+    }
+    let b = builder.TextBuilder.new()
+    var run_start = start
+    var i = start
+    while i >= 0 && i < end {
+        if end >= 16 {
+            let lim16 = end - 16
+            while i >= 0 && i <= lim16 {
+                let m = simd_bytes_cmpeq_mask16(raw, i, 92)
+                if m != 0 {
+                    let off = ctz(m)
+                    if off >= 0 && off < 16 {
+                        i += off
+                    }
+                    break
+                }
+                i += 16
+            }
+        }
+        if i < 0 || i >= end {
+            break
+        }
+        if byte_at(raw, i) == b'\\' && end >= 2 && i <= end - 2 {
+            if i > run_start {
+                b.push_slice(raw, run_start, i)
+            }
+            let esc = byte_at(raw, i + 1)
+            if esc == 110 {
+                b.push_byte(10)
+                i += 2
+            } else if esc == 114 {
+                b.push_byte(13)
+                i += 2
+            } else if esc == 116 {
+                b.push_byte(9)
+                i += 2
+            } else if esc == 34 {
+                b.push_byte(34)
+                i += 2
+            } else if esc == 92 {
+                b.push_byte(92)
+                i += 2
+            } else if esc == 47 {
+                b.push_byte(47)
+                i += 2
+            } else if esc == 98 {
+                b.push_byte(8)
+                i += 2
+            } else if esc == 102 {
+                b.push_byte(12)
+                i += 2
+            } else if esc == 117 && end >= 6 && i <= end - 6 {
+                let h0 = types.parse_hex_digit_raw(byte_at(raw, i + 2))
+                let h1 = types.parse_hex_digit_raw(byte_at(raw, i + 3))
+                let h2 = types.parse_hex_digit_raw(byte_at(raw, i + 4))
+                let h3 = types.parse_hex_digit_raw(byte_at(raw, i + 5))
+                if h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0 {
+                    let cp = types.clamp_non_neg((h0 << 12) | (h1 << 8) | (h2 << 4) | h3)
+                    if cp >= 55296 && cp <= 56319 {
+                        // RFC 8259 UTF-16 surrogate pair (`\uD800..\uDBFF` followed by `\uDC00..\uDFFF`)
+                        var next_i = i + 6
+                        var decoded_pair = false
+                        if end >= 12 && i <= end - 12 && byte_at(raw, i + 6) == 92 && byte_at(raw, i + 7) == 117 {
+                            let l0 = types.parse_hex_digit_raw(byte_at(raw, i + 8))
+                            let l1 = types.parse_hex_digit_raw(byte_at(raw, i + 9))
+                            let l2 = types.parse_hex_digit_raw(byte_at(raw, i + 10))
+                            let l3 = types.parse_hex_digit_raw(byte_at(raw, i + 11))
+                            if l0 >= 0 && l1 >= 0 && l2 >= 0 && l3 >= 0 {
+                                let lo = types.clamp_non_neg((l0 << 12) | (l1 << 8) | (l2 << 4) | l3)
+                                if lo >= 56320 && lo <= 57343 {
+                                    let scalar = types.clamp_non_neg(65536 + (cp - 55296) * 1024 + (lo - 56320))
+                                    json_push_codepoint_utf8(b, scalar)
+                                    next_i = i + 12
+                                    decoded_pair = true
+                                }
+                            }
+                        }
+                        if !decoded_pair {
+                            // Unpaired high surrogate -> U+FFFD replacement character
+                            json_push_codepoint_utf8(b, 65533)
+                        }
+                        i = next_i
+                    } else if cp >= 56320 && cp <= 57343 {
+                        // Unpaired low surrogate -> U+FFFD replacement character
+                        json_push_codepoint_utf8(b, 65533)
+                        i += 6
+                    } else {
+                        json_push_codepoint_utf8(b, cp)
+                        i += 6
+                    }
+                } else {
+                    if esc >= 0 && esc <= 255 {
+                        b.push_byte(esc)
+                    }
+                    i += 2
+                }
+            } else {
+                if esc >= 0 && esc <= 255 {
+                    b.push_byte(esc)
+                }
+                i += 2
+            }
+            run_start = i
+        } else {
+            i += 1
+        }
+    }
+    if end > run_start {
+        b.push_slice(raw, run_start, end)
+    }
+    b.finish()
+}
+
+pure fn json_unescape(raw Text) Text {
+    let n = raw.len()
+    var k = 0
+    if n >= 16 {
+        let lim16 = n - 16
+        while k >= 0 && k <= lim16 {
+            if simd_bytes_cmpeq_mask16(raw, k, 92) != 0 {
+                return json_unescape_range(raw, 0, n)
+            }
+            k += 16
+        }
+    }
+    while k < n {
+        if byte_at(raw, k) == b'\\' {
+            return json_unescape_range(raw, 0, n)
+        }
+        k += 1
+    }
+    raw
+}
+
+@inline
+pure fn json_skip_ws_cursor(src Text, n Int, inout pos Int) {
+    if n < 0 || pos < 0 || pos >= n {
+        return
+    }
+    if byte_at(src, pos) > 32 {
+        return
+    }
+    while pos >= 0 && pos < n {
+        if n >= 16 && pos <= n - 16 && byte_at(src, pos) == b' ' {
+            let m = simd_bytes_cmpeq_mask16(src, pos, 32)
+            if m == 65535 {
+                pos += 16
+                continue
+            }
+            let non_sp = 65535 ^ m
+            if non_sp != 0 {
+                let off = ctz(non_sp)
+                if off >= 0 && off < 16 {
+                    pos += off
+                }
+            }
+        }
+        if pos >= n {
+            return
+        }
+        let b = byte_at(src, pos)
+        if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+            pos += 1
+        } else {
+            break
+        }
+    }
+}
+
+pure fn json_parse_string_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) Text {
+    if n < 0 || pos < 0 || pos >= n || byte_at(src, pos) != b'"' {
+        err_pos = pos
+        err_msg = "expected opening '\"'"
+        return ""
+    }
+    let start = pos + 1
+    var i = start
+    var has_esc = false
+    while i >= 0 && i < n {
+        if n >= 16 {
+            let lim16 = n - 16
+            while i >= 0 && i <= lim16 {
+                let m = simd_bytes_cmpeq_mask16(src, i, 34) | simd_bytes_cmpeq_mask16(src, i, 92)
+                if m != 0 {
+                    let off = ctz(m)
+                    if off >= 0 && off < 16 {
+                        i += off
+                    }
+                    break
+                }
+                i += 16
+            }
+        }
+        if i < 0 || i >= n {
+            break
+        }
+        let b = byte_at(src, i)
+        if b == b'\\' {
+            if n < 2 || i > n - 2 {
+                err_pos = i
+                err_msg = "unterminated escape in JSON string"
+                return ""
+            }
+            has_esc = true
+            i += 2
+            continue
+        }
+        if b == b'"' {
+            pos = i + 1
+            if has_esc {
+                return json_unescape_range(src, start, i)
+            }
+            return src[start..i]
+        }
+        i += 1
+    }
+    err_pos = pos
+    err_msg = "unterminated JSON string"
+    ""
+}
+
+pure fn json_parse_number_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) JsonValue {
+    let start = pos
+    var i = start
+    var neg = false
+    if i < n && byte_at(src, i) == b'-' {
+        neg = true
+        i += 1
+    }
+    if i >= n || !types.is_digit_byte(byte_at(src, i)) {
+        err_pos = start
+        err_msg = "invalid JSON number"
+        return JNull
+    }
+    var acc = 0
+    var overflow = false
+    var nb = -1
+    while i < n {
+        let b = byte_at(src, i)
+        if b >= b'0' && b <= b'9' {
+            if !overflow {
+                let d = b - 48
+                if neg {
+                    if acc < -922337203685477580 || acc > 0 {
+                        overflow = true
+                    } else if acc == -922337203685477580 {
+                        if d > 8 {
+                            overflow = true
+                        } else {
+                            acc = -9223372036854775800 - d
+                        }
+                    } else {
+                        acc = acc * 10 - d
+                    }
+                } else {
+                    if acc > 922337203685477580 || acc < 0 {
+                        overflow = true
+                    } else if acc == 922337203685477580 {
+                        if d > 7 {
+                            overflow = true
+                        } else {
+                            acc = 9223372036854775800 + d
+                        }
+                    } else {
+                        acc = acc * 10 + d
+                    }
+                }
+            }
+            i += 1
+        } else {
+            nb = b
+            break
+        }
+    }
+    if nb != 46 && nb != 101 && nb != 69 {
+        if overflow {
+            err_pos = start
+            err_msg = "JSON integer overflow"
+            return JNull
+        }
+        pos = i
+        return JInt(acc)
+    }
+    var is_float = false
+    if i < n && nb == 46 {
+        is_float = true
+        i += 1
+        if i >= n || !types.is_digit_byte(byte_at(src, i)) {
+            err_pos = i
+            err_msg = "expected digit after '.' in JSON number"
+            return JNull
+        }
+        while i < n && types.is_digit_byte(byte_at(src, i)) {
+            i += 1
+        }
+    }
+    if i < n && (byte_at(src, i) == b'e' || byte_at(src, i) == b'E') {
+        is_float = true
+        i += 1
+        if i < n && (byte_at(src, i) == b'+' || byte_at(src, i) == b'-') {
+            i += 1
+        }
+        if i >= n || !types.is_digit_byte(byte_at(src, i)) {
+            err_pos = i
+            err_msg = "expected digit in JSON number exponent"
+            return JNull
+        }
+        while i < n && types.is_digit_byte(byte_at(src, i)) {
+            i += 1
+        }
+    }
+    if is_float {
+        let raw = src[start..i]
+        let f = parse_float(raw)
+        if float_is_nan(f) {
+            err_pos = start
+            err_msg = "invalid JSON float"
+            return JNull
+        }
+        pos = i
+        return JFloat(f)
+    }
+    if overflow {
+        err_pos = start
+        err_msg = "JSON integer overflow"
+        return JNull
+    }
+    pos = i
+    JInt(acc)
+}
+
+pure fn json_parse_array_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) JsonValue {
+    let start = pos
+    if pos < 0 || pos >= n {
+        err_pos = start
+        err_msg = "unterminated JSON array"
+        return JNull
+    }
+    pos += 1
+    json_skip_ws_cursor(src, n, pos)
+    var items List[JsonValue] = []
+    if pos < n && byte_at(src, pos) == b']' {
+        pos += 1
+        return JArr(items)
+    }
+    while pos < n {
+        let item = json_parse_value_cursor(src, n, pos, err_pos, err_msg)
+        if err_pos >= 0 {
+            return JNull
+        }
+        items.push(item)
+        json_skip_ws_cursor(src, n, pos)
+        if pos < n && byte_at(src, pos) == b',' {
+            pos += 1
+            json_skip_ws_cursor(src, n, pos)
+            continue
+        }
+        if pos < n && byte_at(src, pos) == b']' {
+            pos += 1
+            return JArr(items)
+        }
+        err_pos = pos
+        err_msg = "expected ',' or ']' in JSON array"
+        return JNull
+    }
+    err_pos = start
+    err_msg = "unterminated JSON array"
+    JNull
+}
+
+pure fn json_parse_object_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) JsonValue {
+    let start = pos
+    if pos < 0 || pos >= n {
+        err_pos = start
+        err_msg = "unterminated JSON object"
+        return JNull
+    }
+    pos += 1
+    json_skip_ws_cursor(src, n, pos)
+    var entries List[JsonEntry] = []
+    if pos < n && byte_at(src, pos) == b'}' {
+        pos += 1
+        return JObj(entries)
+    }
+    while pos < n {
+        let key_text = json_parse_string_cursor(src, n, pos, err_pos, err_msg)
+        if err_pos >= 0 {
+            return JNull
+        }
+        json_skip_ws_cursor(src, n, pos)
+        if pos >= n || byte_at(src, pos) != b':' {
+            err_pos = pos
+            err_msg = "expected ':' after JSON object key"
+            return JNull
+        }
+        pos += 1
+        let val = json_parse_value_cursor(src, n, pos, err_pos, err_msg)
+        if err_pos >= 0 {
+            return JNull
+        }
+        entries.push(JsonEntry { key = key_text, val })
+        json_skip_ws_cursor(src, n, pos)
+        if pos < n && byte_at(src, pos) == b',' {
+            pos += 1
+            json_skip_ws_cursor(src, n, pos)
+            continue
+        }
+        if pos < n && byte_at(src, pos) == b'}' {
+            pos += 1
+            return JObj(entries)
+        }
+        err_pos = pos
+        err_msg = "expected ',' or '}' in JSON object"
+        return JNull
+    }
+    err_pos = start
+    err_msg = "unterminated JSON object"
+    JNull
+}
+
+pure fn json_parse_value_cursor(src Text, n Int, inout pos Int, inout err_pos Int, inout err_msg Text) JsonValue {
+    json_skip_ws_cursor(src, n, pos)
+    if pos >= n {
+        err_pos = pos
+        err_msg = "unexpected end of JSON input"
+        return JNull
+    }
+    let b = byte_at(src, pos)
+    if b == b'"' {
+        let s = json_parse_string_cursor(src, n, pos, err_pos, err_msg)
+        if err_pos >= 0 {
+            return JNull
+        }
+        return JStr(s)
+    }
+    if b == b'{' {
+        return json_parse_object_cursor(src, n, pos, err_pos, err_msg)
+    }
+    if b == b'[' {
+        return json_parse_array_cursor(src, n, pos, err_pos, err_msg)
+    }
+    if b == b'-' || (b >= b'0' && b <= b'9') {
+        return json_parse_number_cursor(src, n, pos, err_pos, err_msg)
+    }
+    if b == b't' && pos >= 0 && n >= 4 && pos <= n - 4 && byte_at(src, pos + 1) == b'r'
+        && byte_at(src, pos + 2) == b'u'
+        && byte_at(src, pos + 3) == b'e' {
+        pos += 4
+        return JBool(true)
+    }
+    if b == b'f' && pos >= 0 && n >= 5 && pos <= n - 5 && byte_at(src, pos + 1) == b'a'
+        && byte_at(src, pos + 2) == b'l'
+        && byte_at(src, pos + 3) == b's' && byte_at(src, pos + 4) == b'e' {
+        pos += 5
+        return JBool(false)
+    }
+    if b == b'n' && pos >= 0 && n >= 4 && pos <= n - 4 && byte_at(src, pos + 1) == b'u'
+        && byte_at(src, pos + 2) == b'l'
+        && byte_at(src, pos + 3) == b'l' {
+        pos += 4
+        return JNull
+    }
+    err_pos = pos
+    err_msg = "unexpected token in JSON input"
+    JNull
+}

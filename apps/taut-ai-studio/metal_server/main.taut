@@ -309,7 +309,7 @@ pub fn main() Int {
                         let _first_raw = llm.prefill(ptoks)
                         var next_tok = llm.sample(temperature=0.35, top_k=40, top_p=0.92, seed=2026 + req_seq)
                         let t_first = ai.now_ms()
-                        let ttft = (t_first - t_start + 0.5) as Int
+                        let ttft = (t_first - t_start + 0.5).as!(Int)
                         let safe_ttft = if ttft < 1 { 1 } else { ttft }
 
                         if is_stream {
@@ -346,13 +346,13 @@ pub fn main() Int {
                         let t_end = ai.now_ms()
                         let decode_ms = t_end - t_first
                         let tps_f = if decode_ms > 0.5 && n_gen > 1 {
-                            (((n_gen - 1) as Float) * 1000.0) / decode_ms
+                            (((n_gen - 1).as(Float)) * 1000.0) / decode_ms
                         } else if t_end - t_start > 0.5 {
-                            ((n_gen as Float) * 1000.0) / (t_end - t_start)
+                            ((n_gen.as(Float)) * 1000.0) / (t_end - t_start)
                         } else {
                             0.0
                         }
-                        let tps_x10 = (tps_f * 10.0 + 0.5) as Int
+                        let tps_x10 = (tps_f * 10.0 + 0.5).as!(Int)
                         let safe_tps = if tps_x10 < 0 { 0 } else { tps_x10 }
                         total_gen_toks += n_gen
                         last_ttft_ms = safe_ttft
@@ -423,7 +423,7 @@ pub fn main() Int {
                         if !handled {
                             let t0 = ai.now_ms()
                             let (png, resp_json) = studio_core.generate_native_image_json(prompt, iw, ih, img_url)
-                            let dt_ms = (ai.now_ms() - t0 + 0.5) as Int
+                            let dt_ms = (ai.now_ms() - t0 + 0.5).as!(Int)
                             png_gallery = push(png_gallery, png.to_text())
                             send_http(cfd, 200, "OK", "application/json", resp_json)
                             io.println(f"[taut-ai-studio] image #{img_id} via taut-native-pbr {iw}x{ih} in {dt_ms}ms ({png.len()} bytes)")

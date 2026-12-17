@@ -296,7 +296,7 @@ pub fn main() Int {
 fn step4_cfg_async_await_in_control_flow() {
     let src = r#"
 pub async fn async_double(x Int) Int {
-    let y = await yield_val(x)
+    let y = yield_val(x).await
     y * 2
 }
 
@@ -308,7 +308,7 @@ pub async fn async_while_and_rc(n Int, prefix Text) Text {
         if i == 2 {
             continue
         }
-        let v = await async_double(i)
+        let v = async_double(i).await
         if v >= 8 {
             break
         }
@@ -320,28 +320,28 @@ pub async fn async_while_and_rc(n Int, prefix Text) Text {
 pub async fn async_if_match_and_expr(opt Option[Int], flag Bool) Int {
     // 1. `await` inside `if`/`else` expression
     let branch_v = if flag {
-        await async_double(10)
+        async_double(10).await
     } else {
-        await async_double(3)
+        async_double(3).await
     }
     // 2. `await` inside `match` arm + early return
     let match_v = match opt {
         Some(k) => {
-            let dk = await async_double(k)
+            let dk = async_double(k).await
             if dk < 0 {
                 return -99
             }
             dk + 1
         }
-        None => await yield_val(5)
+        None => yield_val(5).await
     }
     // 3. Multiple `await`s inside one expression
-    let expr_v = (await async_double(2)) + (await async_double(3))
+    let expr_v = (async_double(2).await) + (async_double(3).await)
     // 4. `await` inside `for` loop
     var fsum = 0
     let xs List[Int] = [1, 2, 3]
     for item in xs {
-        fsum += await async_double(item)
+        fsum += async_double(item).await
     }
     branch_v + match_v + expr_v + fsum
 }
@@ -633,17 +633,17 @@ extern "C" fn qsort(base MutPtr[CVoid], nmemb UInt64, size UInt64, compar Ptr[CV
 fn cmp_i32(a Ptr[Int32], b Ptr[Int32]) Int32 {
     let va = unsafe { ptr_read(a) }
     let vb = unsafe { ptr_read(b) }
-    if va < vb { return -1 as Int32 }
-    if va > vb { return 1 as Int32 }
-    0 as Int32
+    if va < vb { return (-1).as!(Int32) }
+    if va > vb { return 1.as(Int32) }
+    0.as(Int32)
 }
 
 pub fn main() Int {
-    var arr [Int32; 5] = [42 as Int32, -7 as Int32, 19 as Int32, 3 as Int32, 100 as Int32]
+    var arr [Int32; 5] = [42.as(Int32), (-7).as!(Int32), 19.as(Int32), 3.as(Int32), 100.as(Int32)]
     unsafe {
-        qsort(mut_ptr_of(arr), 5 as UInt64, 4 as UInt64, c_fn_ptr(cmp_i32))
+        qsort(mut_ptr_of(arr), 5.as(UInt64), 4.as(UInt64), c_fn_ptr(cmp_i32))
     }
-    if arr[0] == (-7 as Int32) && arr[1] == (3 as Int32) && arr[2] == (19 as Int32) && arr[3] == (42 as Int32) && arr[4] == (100 as Int32) {
+    if arr[0] == ((-7).as!(Int32)) && arr[1] == (3.as(Int32)) && arr[2] == (19.as(Int32)) && arr[3] == (42.as(Int32)) && arr[4] == (100.as(Int32)) {
         777
     } else {
         -1
@@ -775,11 +775,11 @@ extern "C" fn c_map_big4(b Big4, cb Ptr[CVoid]) Big4
 extern "C" fn c_call_taut_exports() Int64
 
 fn cb_triple(x Int32) Int32 {
-    x * (3 as Int32)
+    x * (3.as(Int32))
 }
 
 fn cb_flip_vec2(v Vec2) Vec2 {
-    Vec2 { x = v.y * (2 as Int32), y = v.x + (5 as Int32) }
+    Vec2 { x = v.y * (2.as(Int32)), y = v.x + (5.as(Int32)) }
 }
 
 fn cb_inc_big4(b Big4) Big4 {
@@ -788,7 +788,7 @@ fn cb_inc_big4(b Big4) Big4 {
 
 @ffi.export("taut_export_vec2")
 pub fn exp_vec2(v Vec2) Vec2 {
-    Vec2 { x = v.x + (1 as Int32), y = v.y + (2 as Int32) }
+    Vec2 { x = v.x + (1.as(Int32)), y = v.y + (2.as(Int32)) }
 }
 
 @ffi.export("taut_export_big4")
@@ -797,8 +797,8 @@ pub fn exp_big4(b Big4) Big4 {
 }
 
 pub fn main() Int {
-    let v = unsafe { c_add_vec2(Vec2 { x = 3 as Int32, y = 4 as Int32 }, Vec2 { x = 10 as Int32, y = 20 as Int32 }) }
-    if v.x != (13 as Int32) || v.y != (24 as Int32) { return -1 }
+    let v = unsafe { c_add_vec2(Vec2 { x = 3.as(Int32), y = 4.as(Int32) }, Vec2 { x = 10.as(Int32), y = 20.as(Int32) }) }
+    if v.x != (13.as(Int32)) || v.y != (24.as(Int32)) { return -1 }
 
     let pt = unsafe { c_scale_point(Point2D { x = 1.5, y = -2.25 }, 4.0) }
     if pt.x != 6.0 || pt.y != -9.0 { return -2 }
@@ -806,8 +806,8 @@ pub fn main() Int {
     let pr = unsafe { c_swap_pair(Pair64 { a = 111, b = 222 }) }
     if pr.a != 222 || pr.b != 111 { return -3 }
 
-    let mx = unsafe { c_bump_mixed(Mixed { tag = 7 as Int32, val = 2.5 }, 3 as Int32) }
-    if mx.tag != (10 as Int32) || mx.val != 5.5 { return -4 }
+    let mx = unsafe { c_bump_mixed(Mixed { tag = 7.as(Int32), val = 2.5 }, 3.as(Int32)) }
+    if mx.tag != (10.as(Int32)) || mx.val != 5.5 { return -4 }
 
     let bg = unsafe {
         c_add_big4(
@@ -818,12 +818,12 @@ pub fn main() Int {
     if bg.a != 11 || bg.b != 22 || bg.c != 33 || bg.d != 44 { return -5 }
 
     // Callbacks: scalar, 8B by-value struct, 32B sret/byval struct
-    let r_cb = unsafe { c_apply_i32(4 as Int32, c_fn_ptr(cb_triple)) }
+    let r_cb = unsafe { c_apply_i32(4.as(Int32), c_fn_ptr(cb_triple)) }
     // 4*3 + 5*3 = 27
-    if r_cb != (27 as Int32) { return -6 }
+    if r_cb != (27.as(Int32)) { return -6 }
 
-    let v_cb = unsafe { c_map_vec2(Vec2 { x = 7 as Int32, y = 9 as Int32 }, c_fn_ptr(cb_flip_vec2)) }
-    if v_cb.x != (18 as Int32) || v_cb.y != (12 as Int32) { return -7 }
+    let v_cb = unsafe { c_map_vec2(Vec2 { x = 7.as(Int32), y = 9.as(Int32) }, c_fn_ptr(cb_flip_vec2)) }
+    if v_cb.x != (18.as(Int32)) || v_cb.y != (12.as(Int32)) { return -7 }
 
     let b_cb = unsafe { c_map_big4(Big4 { a = 1, b = 2, c = 3, d = 4 }, c_fn_ptr(cb_inc_big4)) }
     if b_cb.a != 11 || b_cb.b != 22 || b_cb.c != 33 || b_cb.d != 44 { return -8 }
@@ -868,16 +868,16 @@ fn k1(a Int) Int { a * 3 }
 fn k2(a Int, b Int) Int { a + b }
 fn k3(a Int, b Int, c Int) Int { a * 100 + b * 10 + c }
 fn k4_ptr(p Ptr[Int32], mul Int, add Int, bias Int) Int {
-    let v = unsafe { ptr_read(p) as Int }
+    let v = unsafe { ptr_read(p).as!(Int) }
     v * mul + add + bias
 }
 
 pub fn main() Int {
-    var x Int32 = 7 as Int32
+    var x Int32 = 7.as(Int32)
     let p0 = c_fn_ptr(k0)
-    let p1 = c_fn_ptr(k1) as Int
+    let p1 = c_fn_ptr(k1).as!(Int)
     let p2 = c_fn_ptr(k2)
-    let p3 = c_fn_ptr(k3) as Int
+    let p3 = c_fn_ptr(k3).as!(Int)
     let p4 = c_fn_ptr(k4_ptr)
     let r0 = unsafe { c_call_ptr(p0) }
     let r1 = unsafe { c_call_ptr(p1, 14) }

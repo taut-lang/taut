@@ -33,11 +33,11 @@ pub pure fn check_int_mins() Int {
     let c Int32 = -2147483648i32
     let d Int64 = -9223372036854775808i64
     let e ISize = -1isize
-    assert (a as Int) == -128
-    assert (b as Int) == -32768
-    assert (c as Int) == -2147483648
-    assert (d as Int) == (-9223372036854775807 - 1)
-    assert (e as Int) == -1
+    assert (a.as!(Int)) == -128
+    assert (b.as!(Int)) == -32768
+    assert (c.as!(Int)) == -2147483648
+    assert (d.as!(Int)) == (-9223372036854775807 - 1)
+    assert (e.as!(Int)) == -1
     0
 }
 
@@ -484,11 +484,11 @@ import std.mem
 
         // 3. Cross-thread atomic_wait64 + atomic_notify wake
         sync.atomic_mem_store(p64, 8, 77)
-        let addr_int = p64 as Int
+        let addr_int = p64.as!(Int)
         let t = sync.thread_start(|| {
             sync.sleep_ms(15)
             unsafe {
-                let tp = addr_int as MutPtr[UInt8]
+                let tp = addr_int.as(MutPtr[UInt8])
                 sync.atomic_mem_store(tp, 8, 88)
                 sync.atomic_notify(tp, 1)
             }

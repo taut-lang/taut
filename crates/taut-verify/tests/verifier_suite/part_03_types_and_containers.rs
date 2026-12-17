@@ -352,13 +352,13 @@ pub fn match_enum_outside_subset(c Color) Int
 pub fn narrowing_cast_refuted() Int
     ensures result == 256
 {
-    (wrapping { 256 as UInt8 }) as Int
+    (wrapping { 256.as(UInt8) }).as!(Int)
 }
 
 pub fn uint64_cast_outside_subset() Int
     ensures result == 1
 {
-    (1 as UInt64) as Int
+    (1.as(UInt64)).as!(Int)
 }
 "#;
         let p1_2_prog = parse(p1_2_src).unwrap();
@@ -1478,7 +1478,7 @@ pub fn loop_spec_in_cast() Int {
             i = i + 1
         }
         i
-    }) as Int
+    }).as!(Int)
 }
 
 pub fn loop_spec_in_unsupported_cast() Int {
@@ -1491,7 +1491,7 @@ pub fn loop_spec_in_unsupported_cast() Int {
             i = i + 1
         }
         i
-    }) as UInt64) as Int
+    }).as!(UInt64)).as!(Int)
 }
 
 // P2-1b: Standalone loop spec wrapped inside Tuple / Call / Assert MUST enter report as Unsupported!

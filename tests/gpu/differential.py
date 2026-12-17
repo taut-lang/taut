@@ -26,7 +26,7 @@ def cases(seed):
          [i + k + 1 for i in range(LANES)]),
         ("guard", f"var x = 0; var hits = 0; match 0 {{ _ if {{ x = lane + {k}; false }} => {{}} _ => {{ hits = x }} }}",
          [i + k for i in range(LANES)]),
-        ("cast", f"let n = {big} + lane; let rounded = (n as Float32) as Int; let hits = if n == rounded {{ {k} }} else {{ 0 }}",
+        ("cast", f"let n = {big} + lane; let rounded = n.as!(Float32).as!(Int); let hits = if n == rounded {{ {k} }} else {{ 0 }}",
          [k, 0, k, 0]),
         ("range_bound", f"var start = 0; var hits = 0; for j in start..{{ start = lane + 1; {k} }} {{ hits += 1 }}; hits += start",
          [k + i + 1 for i in range(LANES)]),
@@ -51,7 +51,7 @@ def precision_cases(taut, directory):
     # the spacing above 2**24 is two and the midpoints round to even.
     entries = []
     for ty, expected in [("Float64", [0, 1, 2, 3]), ("Float32", [0, 0, 2, 4])]:
-        body = f"let x = (16777216 + lane) as {ty}; let base = 16777216 as {ty}; (x - base) as Int"
+        body = f"let x = (16777216 + lane).as!({ty}); let base = (16777216).as!({ty}); (x - base).as!(Int)"
         source = directory / f"precision_{ty}.taut"
         host = f"pub fn scalar(lane Int) Int {{ {body} }}\npub fn main() Int {{ for i in 0..4 {{ discard print(scalar(i)) }}; 0 }}"
         source.write_text(host)
@@ -61,7 +61,7 @@ def precision_cases(taut, directory):
             if numeric(run(cmd)) != expected:
                 raise AssertionError(f"{ty} host precision: {cmd}")
         source.write_text("import taut_nn.gpu\n@gpu.kernel\npub fn probe(inout out List[Float32]) { let lane = gpu_global_id_x(); "
-                          + f"if lane < 4 {{ out[lane] = ({{ {body} }}) as Float32 }} }}\n" + host)
+                          + f"if lane < 4 {{ out[lane] = ({{ {body} }}).as!(Float32) }} }}\n" + host)
         targets = ["--emit-msl", source.with_suffix(".metal"), "--emit-wgsl", source.with_suffix(".wgsl")]
         if ty == "Float64":
             rejected = subprocess.run([taut, "build", source, "-o", binary, *targets], cwd=ROOT, capture_output=True, text=True)
@@ -90,7 +90,7 @@ pub fn probe(inout out List[Float32]) {{
     if gpu_global_id_y() == 0 && lane < {LANES} {{
         {body}
         let measured = {{ {visits} }}
-        out[lane] = measured as Float32
+        out[lane] = measured.as!(Float32)
     }}
 }}
 pub fn scalar(lane Int) Int {{ {body}; {visits} }}

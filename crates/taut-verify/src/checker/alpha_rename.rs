@@ -517,10 +517,9 @@ impl CheckerCtx {
                 ty: ty.clone(),
                 mode: *mode,
             },
-            ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
+            ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
                 expr: Box::new(self.alpha_rename_expr(inner, env_map, old_map, used_names)),
                 ty: ty.clone(),
-                returns_option: *returns_option,
             },
             ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
                 scrutinee: Box::new(self.alpha_rename_expr(scrutinee, env_map, old_map, used_names)),

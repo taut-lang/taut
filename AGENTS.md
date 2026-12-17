@@ -108,7 +108,13 @@ All new systems, runtime, compiler, FFI, and domain code in `std/`, `packages/`,
    - At raw `@ffi.export` / `extern "C"` boundaries, wrap incoming raw `Int` handles/addresses immediately into nominal `type`s (`ObjPtr.from(ptr)`, `SocketFd.from(fd)`) and unwrap only at the exit edge (`.raw()`).
 2. **Use `@ffi.repr(UInt8|Int32|...)` unit enums (`D-60`)** for C-ABI tags, wire opcodes, syscalls, and error codes instead of raw integer constants, using `.tag()` / `Enum.from_tag(raw)` for exhaustively checked conversions.
 3. **Use `@linear pub record` typestates (`D-62`, `E0821`) & package-private fields (`D-63`, `E0235`)** for must-consume resources, capability tokens, and irreversible protocol/transaction state transitions (marking only genuine DTO fields `pub`, keeping internal handles/tokens package-private).
-4. **Use `comptime size_of[T]()` / `align_of[T]()` / `offset_of[T, field]()` (`D-56`) and `.rodata` `c"..."`/`b"..."` literals (`D-55`)** for FFI/kernel/runtime struct layouts and static C strings instead of hand-computed magic byte offsets or heap-allocated temporary `Text` buffers.
+4. **Use `T.type.size` / `T.type.align` / `T.type.name` / `T.type.offset_of(field)` (`D-76`) and `.rodata` `c"..."`/`b"..."` literals (`D-55`)** for FFI/kernel/runtime struct layouts and static C strings instead of hand-computed magic byte offsets, heap-allocated temporary `Text` buffers, or deprecated procedural `size_of`/`align_of`/`offset_of`/`type_name` (`W0455`).
+
+### Ecosystem Style Governance (`S001`–`S041`, `D-77`)
+All `.taut` source code across `taut` and downstream ecosystem repositories MUST conform to the canonical `S001`–`S041` idiomatic style rules enforced by Pure-Taut [`taut-kit/tools/lint_style`](../taut-kit/tools/lint_style/main.taut):
+- **Hard-Retired Legacy Syntax (`E0452`–`E0454`)**: `@distinct` (`E0452` -> use `type Name = Base` or `alias Name = Base`), prefix `await expr` (`E0453` -> use `expr.await`), and infix `x as T` / `x as? T` (`E0454` -> use `x.as(T)` / `x.as!(T)` / `x.as?(T)` / `x.wrapping_as(T)`).
+- **Transitional Deprecation (`W0455`)**: procedural `size_of`/`align_of`/`offset_of`/`type_name` -> migrate to `T.type.{size, align, name, offset_of(field)}` (suppressible via `@allow(legacy_type_info)`).
+- **Unified Style Rules (`lint_style [--fix]`)**: `S001` (suffixed numeric literals over `<lit>.as(T)`), `S003` (`.wrapping_as(T)` over single-expr `wrapping { x.as(T) }`), `S004` (no legacy syntax/procedural type info), `S010` (`??` coalesce), `S011` (`x.match(A | B | C)`), `S012` (`?` try-propagate), `S020` (no OOP procedural mirrors, Error), `S040` (compiler-delegated `W0451`), `S041` (no retired `--strict-overflow`, `mutate x { ... }`, or `@verify.induct`, Error).
 
 ---
 
@@ -117,7 +123,7 @@ All new systems, runtime, compiler, FFI, and domain code in `std/`, `packages/`,
 Run these checks locally before pushing:
 
 ```bash
-# 1. Static hygiene gate (H1–H13: codecs, GPU HAL, O(N^2), StdIntrinsic firewall, C11 rt, .wasm, stdlib OOP API)
+# 1. Static hygiene gate (H1–H20: codecs, GPU HAL, O(N^2), StdIntrinsic firewall, C11 rt, .wasm, stdlib OOP API, decisions, modularity, TCB, hot-paths)
 python3 scripts/audit_hygiene.py
 
 # 2. If std/ or docs/references changed, keep site indexes in sync

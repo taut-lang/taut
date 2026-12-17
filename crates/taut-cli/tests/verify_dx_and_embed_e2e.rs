@@ -133,8 +133,8 @@ fn unchecked_ops(xs List[Int], i Int, a Int, b Int) Int {
     let v = xs[i]
     let q = a / b
     let s = a + b
-    let u = a as UInt8
-    v + q + s + (u as Int)
+    let u = a.as!(UInt8)
+    v + q + s + (u.as!(Int))
 }
 "#,
     )
@@ -238,7 +238,7 @@ pure fn sum_fw() Int {
         invariant 0 <= i && i <= FW.len()
         decreases FW.len() - i
     {
-        acc = wrapping { acc + (FW[i] as Int) }
+        acc = wrapping { acc + (FW[i].as!(Int)) }
         i = i + 1
     }
     acc
@@ -253,15 +253,15 @@ pure fn inspect_assets_no_heap() Int {
     let idx_miss = ASSETS.find_bytes(b"nope.bin")
     let first_name = ASSETS.name_at(0)
     let nested_data = ASSETS.data_at(1)
-    let b0 = if first_name.len() > 0 { first_name[0] as Int } else { 0 }
-    let nd2 = if nested_data.len() > 2 { nested_data[2] as Int } else { 0 }
+    let b0 = if first_name.len() > 0 { first_name[0].as!(Int) } else { 0 }
+    let nd2 = if nested_data.len() > 2 { nested_data[2].as!(Int) } else { 0 }
     wrapping { n * 10000 + empty_flag * 1000 + idx_nested * 100 + (idx_miss + 2) * 10 + b0 + nd2 }
 }
 
 fn main() Int {
     let fw_len = FW.len()
     let fw_sum = sum_fw()
-    let fw_nul = FW[1] as Int
+    let fw_nul = FW[1].as!(Int)
     let no_heap_sig = inspect_assets_no_heap()
     let z_len = match ASSETS.get("z.bin") {
         Some(sp) => sp.len(),
@@ -272,7 +272,7 @@ fn main() Int {
         None => -9,
     }
     let a_first = match ASSETS.get_bytes(b"a.txt") {
-        Some(sp) => if sp.len() > 0 { sp[0] as Int } else { -1 },
+        Some(sp) => if sp.len() > 0 { sp[0].as!(Int) } else { -1 },
         None => -1,
     }
     print(fw_len)
@@ -407,13 +407,13 @@ const ROM_ASSETS EmbedDir
 @mem.no_heap
 @verify.checkfree
 pub fn mcu_boot_checksum() Int64 {
-    let b0 = BOOT_IMG[0] as Int64
-    let b5 = BOOT_IMG[5] as Int64
-    let n = ROM_ASSETS.len() as Int64
+    let b0 = BOOT_IMG[0].as!(Int64)
+    let b5 = BOOT_IMG[5].as!(Int64)
+    let n = ROM_ASSETS.len().as!(Int64)
     let lut_idx = ROM_ASSETS.find_bytes(b"lut.bin")
     let cfg = ROM_ASSETS.data_at(0)
-    let c0 = if cfg.len() > 0 { cfg[0] as Int64 } else { 0 as Int64 }
-    wrapping { b0 + b5 + n + (lut_idx as Int64) + c0 + (BOOT_IMG.len() as Int64) }
+    let c0 = if cfg.len() > 0 { cfg[0].as!(Int64) } else { 0.as(Int64) }
+    wrapping { b0 + b5 + n + (lut_idx.as!(Int64)) + c0 + (BOOT_IMG.len().as!(Int64)) }
 }
 "#,
     )
@@ -572,7 +572,7 @@ pub const MAGIC Span[UInt8]
 pub fn verify_first_byte() Int
     ensures result == 7
 {
-    MAGIC[0] as Int
+    MAGIC[0].as!(Int)
 }
 "#,
     )
@@ -663,7 +663,7 @@ const PRIV Span[UInt8]
 pub pure fn priv_head() Int
     ensures result == 42
 {
-    PRIV[0] as Int
+    PRIV[0].as!(Int)
 }
 "#,
     )
@@ -1076,7 +1076,7 @@ fn twelve_hop_escape(inout out_slot Pod4, seed Int) Pod4 {
 
 fn mixed_phi_span(use_rom Bool, heap_buf Span[UInt8]) Int {
     let chosen = if use_rom { ROM } else { heap_buf }
-    chosen.len() + (if chosen.len() > 0 { chosen[0] as Int } else { 0 })
+    chosen.len() + (if chosen.len() > 0 { chosen[0].as!(Int) } else { 0 })
 }
 
 fn main() Int {
@@ -1292,7 +1292,7 @@ import chain_pkg
 pub fn check_chain() Int
     ensures result == 7
 {
-    chain_pkg.DATA[0] as Int
+    chain_pkg.DATA[0].as!(Int)
 }
 "#,
     )
@@ -1342,7 +1342,7 @@ impl Span {
 }
 
 fn check_oob_cast(x Int) Int {
-    Span { ptr = x as SmallByte, len = 3 }.len()
+    Span { ptr = x.as!(SmallByte), len = 3 }.len()
 }
 
 fn main() Int {

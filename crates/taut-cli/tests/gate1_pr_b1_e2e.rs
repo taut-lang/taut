@@ -58,22 +58,22 @@ pub type Port = Int where self >= 0 && self <= 65535
 
 @verify.checkfree
 pub pure fn mask_u8(x Int) Int {
-    ((x & 255) as UInt8) as Int
+    (x & 255).as(UInt8).as(Int)
 }
 
 @verify.checkfree
 pub pure fn wrap_u8(x Int) Int {
-    (wrapping { x as UInt8 }) as Int
+    (wrapping { x.as(UInt8) }).as(Int)
 }
 
 @verify.checkfree
 pub pure fn wrap_u64_roundtrip() Int {
-    let u = wrapping { (-1) as UInt64 }
-    wrapping { u as Int }
+    let u = wrapping { (-1).as(UInt64) }
+    wrapping { u.as(Int) }
 }
 
 pub pure fn try_port(x Int) Int {
-    match x as? Port {
+    match x.as?(Port) {
         Some(p) => p.raw()
         None => 40
     }
@@ -83,11 +83,11 @@ pub fn main() Int {
     let m = mask_u8(300)
     let w = wrap_u8(300)
     let u_rt = wrap_u64_roundtrip()
-    let t1 = match 300 as? UInt8 { Ok(_) => -1, Err(_) => 10 }
-    let t2 = match 200 as? UInt8 { Ok(v) => v as Int, Err(_) => -1 }
-    let t3 = match (-1) as? UInt64 { Ok(_) => -1, Err(_) => 20 }
-    let umax = wrapping { (-1) as UInt64 }
-    let t4 = match umax as? Int { Ok(_) => -1, Err(_) => 30 }
+    let t1 = match 300.as?(UInt8) { Some(_) => -1, None => 10 }
+    let t2 = match 200.as?(UInt8) { Some(v) => v.as(Int), None => -1 }
+    let t3 = match (-1).as?(UInt64) { Some(_) => -1, None => 20 }
+    let umax = wrapping { (-1).as(UInt64) }
+    let t4 = match umax.as?(Int) { Some(_) => -1, None => 30 }
     let t5 = try_port(8080)
     let t6 = try_port(70000)
     let total = m + w + u_rt + t1 + t2 + t3 + t4 + t5 + t6
@@ -127,19 +127,19 @@ pub fn main() Int {
     let trap_cases: &[(&str, &str)] = &[
         (
             "trap_u8_300",
-            "pub fn main() Int {\n    let x = 300\n    (x as UInt8) as Int\n}\n",
+            "pub fn main() Int {\n    let x = 300\n    x.as!(UInt8).as(Int)\n}\n",
         ),
         (
             "trap_neg1_u64",
-            "pub fn main() Int {\n    let x = -1\n    let u = x as UInt64\n    wrapping { u as Int }\n}\n",
+            "pub fn main() Int {\n    let x = -1\n    let u = x.as!(UInt64)\n    wrapping { u.as(Int) }\n}\n",
         ),
         (
             "trap_u64max_int",
-            "pub fn main() Int {\n    let u = wrapping { (-1) as UInt64 }\n    u as Int\n}\n",
+            "pub fn main() Int {\n    let u = wrapping { (-1).as(UInt64) }\n    u.as!(Int)\n}\n",
         ),
         (
             "trap_i32_to_u32",
-            "pub fn main() Int {\n    let x = (-1) as Int32\n    (x as UInt32) as Int\n}\n",
+            "pub fn main() Int {\n    let x = (-1).as(Int32)\n    x.as!(UInt32).as(Int)\n}\n",
         ),
     ];
 
@@ -194,7 +194,7 @@ impl Lease {
 }
 pub async fn ping() Int { 1 }
 pub async fn bad(l Lease) Int {
-    let x = await ping()
+    let x = ping().await
     l.release() + x
 }
 "#,
@@ -329,16 +329,16 @@ fn gate1_r2_soundness_three_way_runtime_parity_e2e() {
     fs::write(
         &ok_file,
         r#"pub pure fn u64_param_try_int(u UInt64) Int {
-    match u as? Int {
-        Ok(v) => v
-        Err(_) => 100
+    match u.as?(Int) {
+        Some(v) => v
+        None => 100
     }
 }
 
 pub pure fn u64_expr_try_int(u UInt64) Int {
-    match wrapping { u + (0 as UInt64) } as? Int {
-        Ok(v) => v
-        Err(_) => 200
+    match (wrapping { u + 0u64 }).as?(Int) {
+        Some(v) => v
+        None => 200
     }
 }
 
@@ -346,36 +346,36 @@ pub alias Pos = Int where self > 0
 pub alias AliasPos = Pos
 
 pub pure fn try_alias_pos(x Int) Int {
-    match x as? AliasPos {
-        Ok(v) => v
-        Err(_) => 50
+    match x.as?(AliasPos) {
+        Some(v) => v
+        None => 50
     }
 }
 
 pub pure fn u64_tuple_try_int(u UInt64) Int {
     let pair = (u, 0)
-    match pair.0 as? Int {
-        Ok(v) => v
-        Err(_) => 70
+    match pair.0.as?(Int) {
+        Some(v) => v
+        None => 70
     }
 }
 
-pub pure fn chained_try_u64(x Int) Result[UInt64, Text] {
-    let v = (x as? Int)?
-    v as? UInt64
+pub pure fn chained_try_u64(x Int) Option[UInt64] {
+    let v = x.as?(Int)?
+    v.as?(UInt64)
 }
 
 pub fn main() Int {
-    let umax = wrapping { (-1) as UInt64 }
+    let umax = wrapping { (-1).as(UInt64) }
     let a = u64_param_try_int(umax)
     let b = u64_expr_try_int(umax)
     let c = match chained_try_u64(-1) {
-        Ok(_) => -1
-        Err(_) => 300
+        Some(_) => -1
+        None => 300
     }
     let d = match chained_try_u64(42) {
-        Ok(u) => wrapping { u as Int }
-        Err(_) => -1
+        Some(u) => wrapping { u.as(Int) }
+        None => -1
     }
     let e = try_alias_pos(-5) + try_alias_pos(7)
     let f = u64_tuple_try_int(umax)
@@ -412,9 +412,9 @@ pub fn main() Int {
             "finding2_trycast_inner_user_cast_traps",
             r#"pub fn main() Int {
     let x = 300
-    match (x as UInt8) as? Int {
-        Ok(v) => v
-        Err(_) => 0
+    match x.as!(UInt8).as?(Int) {
+        Some(v) => v
+        None => 0
     }
 }
 "#,
@@ -428,8 +428,8 @@ pub fn main() Int {
 pub fn main() Int {
     let x = 300
     var fl = Flags { fin = 0, rsv = 0 }
-    fl.fin = x as UInt8
-    fl.fin as Int
+    fl.fin = x.as!(UInt8)
+    fl.fin.as(Int)
 }
 "#,
         ),
@@ -437,8 +437,8 @@ pub fn main() Int {
             "finding4_const_neg_u64_traps",
             r#"const NEG Int = -1
 pub fn main() Int {
-    let u = NEG as UInt64
-    wrapping { u as Int }
+    let u = NEG.as!(UInt64)
+    wrapping { u.as(Int) }
 }
 "#,
         ),

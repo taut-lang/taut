@@ -82,8 +82,8 @@ pub pure fn matmul_checked(a Tensor2D, b Tensor2D) Int
 }
 
 pub pure fn bad_dims() Int {
-    let a = Tensor2D { rows = 2, cols = 3, data = list_filled(6, 1.0 as Float32) }
-    let b = Tensor2D { rows = 4, cols = 2, data = list_filled(8, 1.0 as Float32) }
+    let a = Tensor2D { rows = 2, cols = 3, data = list_filled(6, 1.0.as(Float32)) }
+    let b = Tensor2D { rows = 4, cols = 2, data = list_filled(8, 1.0.as(Float32)) }
     matmul_checked(a, b)
 }
 "#,
@@ -151,7 +151,7 @@ pub pure fn average_no_manual_inv(scores List[Percentage]) Percentage
 }
 
 pub pure fn mat_mul_2x3_3x2(a Matrix[2, 3], b Matrix[3, 2]) Matrix[2, 2] {
-    var out List[Float32] = list_filled(4, 0.0 as Float32)
+    var out List[Float32] = list_filled(4, 0.0.as(Float32))
     Tensor2D { rows = 2, cols = 2, data = out }
 }
 
@@ -226,7 +226,7 @@ pub pure fn matmul_stub(a Tensor2D, b Tensor2D) Tensor2D
     requires a.cols == b.rows
     ensures result.rows == a.rows && result.cols == b.cols && len(result.data) == a.rows * b.cols
 {
-    let out List[Float32] = list_filled(a.rows * b.cols, 0.0 as Float32)
+    let out List[Float32] = list_filled(a.rows * b.cols, 0.0.as(Float32))
     Tensor2D { rows = a.rows, cols = b.cols, data = out }
 }
 
@@ -757,7 +757,7 @@ pub pure fn tensor_fill_and_discard(n Int where self >= 1, factor Float) Int
 {
     discard factor
     discard n
-    let out List[Float32] = list_filled(n, 0.0 as Float32)
+    let out List[Float32] = list_filled(n, 0.0.as(Float32))
     var i = 0
     while i < n invariant len(out) == n {
         i += 1
@@ -884,7 +884,7 @@ pub fn bad_floor(x Float) Int
     requires x == -1.5
     ensures result == -2
 {
-    x as Int
+    x.as!(Int)
 }
 "#;
         let rep_rtz_bad = check_program(&parse(rtz_bad).unwrap());
@@ -899,21 +899,21 @@ pub fn ok_neg(x Float) Int
     requires x == -1.5
     ensures result == -1
 {
-    x as Int
+    x.as!(Int)
 }
 
 pub fn ok_pos(x Float) Int
     requires x == 1.9
     ensures result == 1
 {
-    x as Int
+    x.as!(Int)
 }
 
 pub fn ok_neg_half(x Float) Int
     requires x == -0.5
     ensures result == 0
 {
-    x as Int
+    x.as!(Int)
 }
 "#;
         let rep_rtz_ok = check_program(&parse(rtz_ok).unwrap());
@@ -1033,7 +1033,7 @@ pub fn bad_f32_round(x Float) Float
     requires x == 16777217.0
     ensures result == 16777217.0
 {
-    (x as Float32) as Float
+    (x.as!(Float32)).as(Float)
 }
 "#;
         let rep4_bad = check_program(&parse(f32_round_bad).unwrap());
@@ -1048,7 +1048,7 @@ pub fn ok_f32_round(x Float) Float
     requires x == 16777217.0
     ensures result == 16777216.0
 {
-    (x as Float32) as Float
+    (x.as!(Float32)).as(Float)
 }
 "#;
         let rep4_ok = check_program(&parse(f32_round_ok).unwrap());
@@ -1061,9 +1061,9 @@ pub fn ok_f32_round(x Float) Float
         // 5. P1-5: Outer `as Float32` must NOT narrow inner Float64 subtraction prematurely!
         let f32_sub_bad = r#"
 pub fn bad_sub_f32() Float32
-    ensures result == (0.0 as Float32)
+    ensures result == (0.0.as(Float32))
 {
-    (16777217.0 - 16777216.0) as Float32
+    (16777217.0 - 16777216.0).as!(Float32)
 }
 "#;
         let rep5_bad = check_program(&parse(f32_sub_bad).unwrap());
@@ -1075,9 +1075,9 @@ pub fn bad_sub_f32() Float32
 
         let f32_sub_ok = r#"
 pub fn ok_sub_f32() Float32
-    ensures result == (1.0 as Float32)
+    ensures result == (1.0.as(Float32))
 {
-    (16777217.0 - 16777216.0) as Float32
+    (16777217.0 - 16777216.0).as!(Float32)
 }
 "#;
         let rep5_ok = check_program(&parse(f32_sub_ok).unwrap());
@@ -1099,7 +1099,7 @@ pub alias Fin = Float where is_finite(self)
 pub fn bad_f32_mul_ovf(x Float32, y Float32) Fin
     requires x >= 0.0 && x <= 1.0e20 && y >= 0.0 && y <= 1.0e20
 {
-    (x * y) as Float
+    (x * y).as(Float)
 }
 "#;
         let rep1a = check_program(&parse(f32_mul_ovf).unwrap());
@@ -1116,19 +1116,19 @@ pub alias Eq16777217 = Float where self == 16777217.0
 pub fn bad_f32_add_var(x Float32, y Float32) Eq16777217
     requires x == 16777216.0 && y == 1.0
 {
-    (x + y) as Float
+    (x + y).as(Float)
 }
 
 pub fn bad_f32_add_lit() Float
     ensures result == 16777217.0
 {
-    ((16777216.0 as Float32) + (1.0 as Float32)) as Float
+    ((16777216.0.as(Float32)) + (1.0.as(Float32))).as(Float)
 }
 
 pub fn bad_f32_add_cast_ensures() Float32
-    ensures (result as Float) == 16777217.0
+    ensures (result.as(Float)) == 16777217.0
 {
-    (16777216.0 as Float32) + (1.0 as Float32)
+    (16777216.0.as(Float32)) + (1.0.as(Float32))
 }
 "#;
         let rep1b = check_program(&parse(f32_add_round).unwrap());
@@ -1142,7 +1142,7 @@ pub fn bad_f32_add_cast_ensures() Float32
 pub fn ok_f32_add_lit() Float
     ensures result == 16777216.0
 {
-    ((16777216.0 as Float32) + (1.0 as Float32)) as Float
+    ((16777216.0.as(Float32)) + (1.0.as(Float32))).as(Float)
 }
 "#;
         let rep1b_ok = check_program(&parse(f32_add_exact_ok).unwrap());
@@ -1159,7 +1159,7 @@ pub alias Fin = Float where is_finite(self)
 pub fn ok_f32_mul(x Float32, y Float32) Fin
     requires x >= 0.0 && x <= 1000.0 && y >= 0.0 && y <= 1000.0
 {
-    (x * y) as Float
+    (x * y).as(Float)
 }
 "#;
         let rep1_ok = check_program(&parse(f32_safe).unwrap());
@@ -1224,7 +1224,7 @@ pub alias Scalar = Float
 pub fn bad_alias_is_finite(x Float) Bool
     ensures result == true
 {
-    is_finite(x as Scalar)
+    is_finite(x.as!(Scalar))
 }
 "#;
         let rep3_bad = check_program(&parse(alias_is_finite_bad).unwrap());
@@ -1241,7 +1241,7 @@ pub alias Fin = Float where is_finite(self)
 pub fn ok_alias_is_finite(x Fin) Bool
     ensures result == true
 {
-    is_finite(x as Scalar)
+    is_finite(x.as!(Scalar))
 }
 "#;
         let rep3_ok = check_program(&parse(alias_is_finite_ok).unwrap());
@@ -1427,7 +1427,7 @@ pub alias Le16777219 = Float where self <= 16777219.0
 
 pub fn bad_f32_cmp(x Float32) Le16777219 {
     if x <= 16777219.0 {
-        x as Float
+        x.as(Float)
     } else {
         0.0
     }
@@ -1445,7 +1445,7 @@ pub alias Le16777220 = Float where self <= 16777220.0
 
 pub fn ok_f32_cmp(x Float32) Le16777220 {
     if x <= 16777219.0 {
-        x as Float
+        x.as(Float)
     } else {
         0.0
     }

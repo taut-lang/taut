@@ -32,14 +32,14 @@ pure fn sd_exp(x Float) Float {
     // Range reduction: x = k * ln(2) + r, |r| <= ln(2)/2
     let ln2 = 0.6931471805599453
     let inv_ln2 = 1.4426950408889634
-    let kf = if x >= 0.0 { ((x * inv_ln2 + 0.5) as Int) } else { ((x * inv_ln2 - 0.5) as Int) }
-    let r = x - (kf as Float) * ln2
+    let kf = if x >= 0.0 { ((x * inv_ln2 + 0.5).as!(Int)) } else { ((x * inv_ln2 - 0.5).as!(Int)) }
+    let r = x - (kf.as(Float)) * ln2
     // Degree-9 Taylor polynomial for exp(r)
     var term = 1.0
     var sum = 1.0
     var n = 1
     while n <= 12 {
-        term = term * r / (n as Float)
+        term = term * r / (n.as(Float))
         sum += term
         n += 1
     }
@@ -63,11 +63,11 @@ pure fn sd_ln(x Float) Float {
     var sum = 0.0
     var i = 0
     while i < 12 {
-        sum += yp / ((2 * i + 1) as Float)
+        sum += yp / ((2 * i + 1).as(Float))
         yp *= y2
         i += 1
     }
-    2.0 * sum + (k as Float) * 0.6931471805599453
+    2.0 * sum + (k.as(Float)) * 0.6931471805599453
 }
 
 /// Deterministic Box-Muller standard normal `[count]` tensor using splitmix64 PRNG.
@@ -79,16 +79,16 @@ pure fn generate_gaussian_latents(count Int, seed Int, sigma Float) List[Float32
     var i = 0
     while i < count {
         st = (st * 1103515245 + 12345) & 2147483647
-        let u1_raw = (st as Float) / 2147483648.0
+        let u1_raw = (st.as(Float)) / 2147483648.0
         let u1 = if u1_raw < 0.0000001 { 0.0000001 } else { u1_raw }
         st = (st * 1103515245 + 12345) & 2147483647
-        let u2 = (st as Float) / 2147483648.0
+        let u2 = (st.as(Float)) / 2147483648.0
         let mag = math.sqrt(types.clamp_non_neg(-2.0 * sd_ln(u1))) * sigma
         let z0 = mag * fft.cos_f64(two_pi * u2)
         let z1 = mag * fft.sin_f64(two_pi * u2)
-        out[i] = z0 as Float32
+        out[i] = z0.as!(Float32)
         if i + 1 < count {
-            out[i + 1] = z1 as Float32
+            out[i + 1] = z1.as!(Float32)
         }
         i += 2
     }
@@ -177,7 +177,7 @@ pub record PureSdTurbo {
 
 fn load_st_index(mmap_buf Int) Result[pure_safetensors.SafetensorsIndex, Text] {
     let pfx = gpu_mmap_read_bytes(mmap_buf, 0, 8)
-    let hlen = pfx.read_u64_le(0) as Int
+    let hlen = pfx.read_u64_le(0).as(Int)
     let hdr = gpu_mmap_read_bytes(mmap_buf, 0, 8 + hlen)
     pure_safetensors.parse_safetensors_header(hdr)
 }
@@ -679,9 +679,9 @@ fn pure_unet_step(m PureSdTurbo, timestep Float, sigma Float, sigma_next Float) 
     let log_max = sd_ln(10000.0)
     var ti = 0
     while ti < 160 {
-        let freq = sd_exp(-log_max * (ti as Float) / 160.0) * timestep
-        tsin[ti] = fft.cos_f64(freq) as Float32
-        tsin[160 + ti] = fft.sin_f64(freq) as Float32
+        let freq = sd_exp(-log_max * (ti.as(Float)) / 160.0) * timestep
+        tsin[ti] = fft.cos_f64(freq).as!(Float32)
+        tsin[160 + ti] = fft.sin_f64(freq).as!(Float32)
         ti += 1
     }
     gpu_buf_write_f32(m.b_tsin_f32, 0, tsin)
@@ -986,16 +986,16 @@ pub fn pure_sd_generate(
     let t_clip = gpu_now_ms() - t0
     if dbg {
         let ce = gpu_buf_read_f32(m.clip.b_out, 0, 1029)
-        io.println("[DBG] CLIP ids[0..5]=" ++ text.from_int(cids[0] as Int) ++ "," ++ text.from_int(cids[1] as Int) ++ "," ++ text.from_int(cids[2] as Int) ++ "," ++ text.from_int(cids[3] as Int) ++ "," ++ text.from_int(cids[4] as Int))
-        io.println("[DBG] CLIP out[0,0..3]=" ++ Text.from_float(ce[0] as Float) ++ "," ++ Text.from_float(ce[1] as Float) ++ "," ++ Text.from_float(ce[2] as Float))
-        io.println("[DBG] CLIP out[1,0..3]=" ++ Text.from_float(ce[1024] as Float) ++ "," ++ Text.from_float(ce[1025] as Float) ++ "," ++ Text.from_float(ce[1026] as Float))
+        io.println("[DBG] CLIP ids[0..5]=" ++ text.from_int(cids[0].as(Int)) ++ "," ++ text.from_int(cids[1].as(Int)) ++ "," ++ text.from_int(cids[2].as(Int)) ++ "," ++ text.from_int(cids[3].as(Int)) ++ "," ++ text.from_int(cids[4].as!(Int)))
+        io.println("[DBG] CLIP out[0,0..3]=" ++ Text.from_float(ce[0].as(Float)) ++ "," ++ Text.from_float(ce[1].as(Float)) ++ "," ++ Text.from_float(ce[2].as(Float)))
+        io.println("[DBG] CLIP out[1,0..3]=" ++ Text.from_float(ce[1024].as(Float)) ++ "," ++ Text.from_float(ce[1025].as(Float)) ++ "," ++ Text.from_float(ce[1026].as(Float)))
     }
 
     let init_sigma = 14.614647
     let latents = generate_gaussian_latents(4 * 64 * 64, seed, init_sigma)
     gpu_buf_write_f32(m.b_latents, 0, latents)
     if dbg {
-        io.println("[DBG] latents[0..3]=" ++ Text.from_float(latents[0] as Float) ++ "," ++ Text.from_float(latents[1] as Float) ++ "," ++ Text.from_float(latents[2] as Float))
+        io.println("[DBG] latents[0..3]=" ++ Text.from_float(latents[0].as(Float)) ++ "," ++ Text.from_float(latents[1].as(Float)) ++ "," ++ Text.from_float(latents[2].as(Float)))
     }
 
     let t1 = gpu_now_ms()
@@ -1012,8 +1012,8 @@ pub fn pure_sd_generate(
     if dbg {
         let ep = gpu_buf_read_f32(m.b_eps, 0, 5)
         let la = gpu_buf_read_f32(m.b_latents, 0, 5)
-        io.println("[DBG] eps[0..3]=" ++ Text.from_float(ep[0] as Float) ++ "," ++ Text.from_float(ep[1] as Float) ++ "," ++ Text.from_float(ep[2] as Float))
-        io.println("[DBG] latents_after[0..3]=" ++ Text.from_float(la[0] as Float) ++ "," ++ Text.from_float(la[1] as Float) ++ "," ++ Text.from_float(la[2] as Float))
+        io.println("[DBG] eps[0..3]=" ++ Text.from_float(ep[0].as(Float)) ++ "," ++ Text.from_float(ep[1].as(Float)) ++ "," ++ Text.from_float(ep[2].as(Float)))
+        io.println("[DBG] latents_after[0..3]=" ++ Text.from_float(la[0].as(Float)) ++ "," ++ Text.from_float(la[1].as(Float)) ++ "," ++ Text.from_float(la[2].as(Float)))
     }
 
     let t2 = gpu_now_ms()
@@ -1021,8 +1021,8 @@ pub fn pure_sd_generate(
     let t_vae = gpu_now_ms() - t2
     if dbg {
         let vf = gpu_buf_read_f32(m.b_vb, 0, 5)
-        io.println("[DBG] vae_f32[0..3]=" ++ Text.from_float(vf[0] as Float) ++ "," ++ Text.from_float(vf[1] as Float) ++ "," ++ Text.from_float(vf[2] as Float))
-        io.println("[DBG] rgb[0..6]=" ++ text.from_int(rgb[0] as Int) ++ "," ++ text.from_int(rgb[1] as Int) ++ "," ++ text.from_int(rgb[2] as Int))
+        io.println("[DBG] vae_f32[0..3]=" ++ Text.from_float(vf[0].as!(Float)) ++ "," ++ Text.from_float(vf[1].as(Float)) ++ "," ++ Text.from_float(vf[2].as(Float)))
+        io.println("[DBG] rgb[0..6]=" ++ text.from_int(rgb[0].as(Int)) ++ "," ++ text.from_int(rgb[1].as(Int)) ++ "," ++ text.from_int(rgb[2].as(Int)))
     }
 
     let t3 = gpu_now_ms()

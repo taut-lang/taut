@@ -285,14 +285,14 @@ import std.mem
 pub pure fn combine(a Int, b Int) Int { a * 2 + b }
 
 pub async fn step(seed Int) Int {
-    let first = await yield_val(seed + 10)
-    let second = await yield_val(first + 5)
+    let first = yield_val(seed + 10).await
+    let second = yield_val(first + 5).await
     second
 }
 
 pub async fn pipeline(base Int) Int {
-    let x = await step(base)
-    let y = await yield_val(base * 3)
+    let x = step(base).await
+    let y = yield_val(base * 3).await
     combine(x, y)
 }
 
@@ -1167,7 +1167,7 @@ pub fn simd_flat_dot() Int {
         s = s + simd_f64x4_dot(a[i], b[i])
         i += 1
     }
-    s as Int
+    s.as!(Int)
 }
 
 pub fn main() Int {
@@ -1611,8 +1611,8 @@ pub pure fn test_signed_shr() Int {
     let a = (-16) >> 2
     var b = -32
     b >>= 3
-    let c = (100 as UInt64) >> 2
-    a + b + (c as Int)
+    let c = (100.as(UInt64)) >> 2
+    a + b + (c.as!(Int))
 }
 
 pub pure fn test_wrapping_explicit() Int {
@@ -1871,12 +1871,12 @@ pub fn main() Int {
     var i = 0
     while i < 1000 {
         let op = make_op(i)
-        acc = acc + eval_op(op) + (op as Int)
+        acc = acc + eval_op(op) + (op.as!(Int))
         i += 1
     }
     let f = Flag.Sticky
-    let sz = (size_of[Op]() as Int) * 10 + (size_of[Flag]() as Int)
-    acc + (f as Int) + sz
+    let sz = (size_of[Op]().as!(Int)) * 10 + (size_of[Flag]().as!(Int))
+    acc + (f.as!(Int)) + sz
 }
 "#;
         let prog = parse(src).expect("parse @ffi.repr(Int32) enum test");

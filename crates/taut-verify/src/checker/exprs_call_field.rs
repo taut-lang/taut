@@ -655,6 +655,13 @@ impl CheckerCtx {
         lambdas_checked: &mut bool,
     ) {
                 if let ExprKind::Ident(fname) = &inner.kind {
+                    if matches!(
+                        fname.as_str(),
+                        "size_of" | "align_of" | "offset_of" | "type_name" | "size_of_c" | "align_of_c" | "offset_of_c"
+                    ) && !self.defs.fn_overloads.contains_key(fname.as_str())
+                    {
+                        self.maybe_warn_legacy_type_info(fname, expr.span, cur_fn);
+                    }
                     if fname == "offset_of" && ((type_args.len() == 2 && args.is_empty()) || (type_args.len() == 1 && args.len() == 1)) {
                         let tname = type_args[0].display_name();
                         let field_opt = if type_args.len() == 2 && args.is_empty() {

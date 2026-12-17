@@ -1033,7 +1033,7 @@ pub pure fn bf_ok(m Int) CtrlFlags
     requires m >= 0 && m <= 15
     ensures result.mode == m && result.enabled == true
 {
-    var f = CtrlFlags { mode = m as UInt8, level = 2 as UInt8, enabled = true }
+    var f = CtrlFlags { mode = m.as(UInt8), level = 2u8, enabled = true }
     f
 }
 
@@ -1041,17 +1041,17 @@ pub pure fn bf_all_sym_ok(m Int, lvl Int, en Bool) CtrlFlags
     requires m >= 0 && m <= 15 && lvl >= 0 && lvl <= 7
     ensures result.mode == m && result.level == lvl && result.enabled == en
 {
-    CtrlFlags { mode = m as UInt8, level = lvl as UInt8, enabled = en }
+    CtrlFlags { mode = m.as(UInt8), level = lvl.as(UInt8), enabled = en }
 }
 
 pub pure fn bf_update_ok(m Int) Int
     requires m >= 0 && m <= 15
     ensures result == m
 {
-    var f = CtrlFlags { mode = 0 as UInt8, level = 1 as UInt8, enabled = false }
-    f.mode = m as UInt8
+    var f = CtrlFlags { mode = 0u8, level = 1u8, enabled = false }
+    f.mode = m.as(UInt8)
     f.enabled = true
-    if f.enabled { f.mode as Int } else { -1 }
+    if f.enabled { f.mode.as(Int) } else { -1 }
 }
 
 pub pure fn quant_forall_ok(xs List[Int]) Int
@@ -1093,9 +1093,9 @@ pub pure fn text_match_ok(s Text) Int
 pub pure fn try_cast_ok(x Int) Int
     ensures result >= -1 && result <= 255
 {
-    match x as? UInt8 {
-        Ok(v) => v as Int
-        Err(_) => -1
+    match x.as?(UInt8) {
+        Some(v) => v.as(Int)
+        None => -1
     }
 }
 
@@ -1104,7 +1104,7 @@ pub pure fn bf_bad(m Int) CtrlFlags
     requires m >= 0 && m <= 14
     ensures result.mode == m + 1
 {
-    CtrlFlags { mode = m as UInt8, level = 0 as UInt8, enabled = true }
+    CtrlFlags { mode = m.as(UInt8), level = 0u8, enabled = true }
 }
 
 pub pure fn quant_bad(xs List[Int]) Int
@@ -1132,9 +1132,9 @@ pub pure fn text_match_bad(s Text) Int
 pub pure fn try_cast_bad(x Int) Int
     ensures result >= 0
 {
-    match x as? UInt8 {
-        Ok(v) => v as Int
-        Err(_) => -1
+    match x.as?(UInt8) {
+        Some(v) => v.as(Int)
+        None => -1
     }
 }
 "#;

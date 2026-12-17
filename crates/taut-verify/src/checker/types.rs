@@ -747,14 +747,7 @@ impl CheckerCtx {
                 }
             }
             ExprKind::Cast { ty, .. } => ty.clone(),
-            ExprKind::TryCast { expr: inner, ty, returns_option } => {
-                let raw_src = self.infer_expr_type(inner, var_types);
-                if *returns_option || self.is_option_try_cast(&raw_src, ty) {
-                    generic_ty("Option", vec![ty.clone()])
-                } else {
-                    generic_ty("Result", vec![ty.clone(), named_ty("Text")])
-                }
-            }
+            ExprKind::TryCast { ty, .. } => generic_ty("Option", vec![ty.clone()]),
             ExprKind::MatchPred { .. } => named_ty("Bool"),
             ExprKind::Unsafe(b) | ExprKind::Wrapping(b) | ExprKind::Comptime(b) => {
                 self.infer_block_type_expected(b, expected, var_types)

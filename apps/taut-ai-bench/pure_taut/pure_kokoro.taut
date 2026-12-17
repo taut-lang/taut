@@ -831,8 +831,8 @@ pub record KokoroSynthResult {
 
 pub pure fn kokoro_round_dur(v Float) Int {
     if v <= 1.0 { return 1 }
-    let fl = (v as Int)
-    let frac = v - (fl as Float)
+    let fl = (v.as!(Int))
+    let frac = v - (fl.as(Float))
     var r = fl
     if frac > 0.5 {
         r = fl + 1
@@ -862,11 +862,11 @@ pub pure fn kokoro_encode_wav_pcm16(samples List[Float32], sample_rate Int) Byte
 
     var i = 0
     while i < n {
-        var v = samples[i] as Float
+        var v = samples[i].as(Float)
         if v > 1.0 { v = 1.0 }
         if v < -1.0 { v = -1.0 }
         let scaled = v * 32767.0
-        var s = if scaled >= 0.0 { ((scaled + 0.5) as Int) } else { 0 - (((0.0 - scaled) + 0.5) as Int) }
+        var s = if scaled >= 0.0 { ((scaled + 0.5).as!(Int)) } else { 0 - (((0.0 - scaled) + 0.5).as!(Int)) }
         if s > 32767 { s = 32767 }
         if s < -32768 { s = -32768 }
         let u = if s < 0 { s + 65536 } else { s }
@@ -889,7 +889,7 @@ pub fn pure_kokoro_load(model_dir Text) Result[PureKokoroModel, Text] {
     let weights_buf = gpu_mmap_file(st_path)
     if weights_buf == 0 { return Err("Failed to mmap Kokoro safetensors: " ++ st_path) }
     let hdr_prefix = gpu_mmap_read_bytes(weights_buf, 0, 8)
-    let hlen = hdr_prefix.read_u64_le(0) as Int
+    let hlen = hdr_prefix.read_u64_le(0).as(Int)
     let hdr_all = gpu_mmap_read_bytes(weights_buf, 0, 8 + hlen)
     let st_idx = match pure_safetensors.parse_safetensors_header(hdr_all) {
         Ok(s) => s
@@ -1408,9 +1408,9 @@ pub fn pure_kokoro_synthesize_ids(
     var t_frame = 0
     var di = 0
     while di < t_txt {
-        let dv = kokoro_round_dur(dur_f32[di] as Float)
+        let dv = kokoro_round_dur(dur_f32[di].as(Float))
         pred_dur = push(pred_dur, dv)
-        pred_dur_i32 = push(pred_dur_i32, dv as Int32)
+        pred_dur_i32 = push(pred_dur_i32, dv.as!(Int32))
         t_frame += dv
         di += 1
     }
@@ -1424,14 +1424,14 @@ pub fn pure_kokoro_synthesize_ids(
         gpu_buf_free(b_pd)
     }
 
-    var aln_idx List[Int32] = List.filled(t_frame, 0 as Int32)
+    var aln_idx List[Int32] = List.filled(t_frame, 0.as(Int32))
     var pos = 0
     var pi = 0
     while pi < t_txt {
         let cnt = pred_dur[pi]
         var k = 0
         while k < cnt {
-            aln_idx[pos] = pi as Int32
+            aln_idx[pos] = pi.as(Int32)
             pos += 1
             k += 1
         }
@@ -1455,7 +1455,7 @@ pub fn pure_kokoro_synthesize_ids(
         t_txt,
         t_frame,
         t_audio,
-        audio_sec = (t_audio as Float) / 24000.0,
+        audio_sec = (t_audio.as(Float)) / 24000.0,
         total_ms,
         peak_arena_mb = peak_mb,
         profile = KokoroStageProfile {
@@ -1480,10 +1480,10 @@ pub fn pure_kokoro_synthesize_ids(
 fn read_i32_file(path Text) Result[List[Int32], Text] {
     let raw = bench_read_file(path)?
     let n = raw.len() / 4
-    var out List[Int32] = List.filled(n, 0 as Int32)
+    var out List[Int32] = List.filled(n, 0.as(Int32))
     var i = 0
     while i < n {
-        out[i] = (raw.read_u32_le(i * 4) as Int) as Int32
+        out[i] = (raw.read_u32_le(i * 4).as(Int)).as!(Int32)
         i += 1
     }
     Ok(out)
@@ -1495,7 +1495,7 @@ pure fn k_ids_json(ids List[Int32]) Text {
     var i = 0
     while i < len(ids) {
         if i > 0 { tb.push(",") }
-        tb.push(text.from_int(ids[i] as Int))
+        tb.push(text.from_int(ids[i].as(Int)))
         i += 1
     }
     tb.push("]")
@@ -1554,7 +1554,7 @@ pub fn run_pure_kokoro_bench() Int {
         ref_s_idx = g2p.phoneme_len - 1
         var k = 0
         while k < len(g2p.token_ids) {
-            ids = push(ids, g2p.token_ids[k] as Int32)
+            ids = push(ids, g2p.token_ids[k].as!(Int32))
             k += 1
         }
         if len(randn_override) > 0 {

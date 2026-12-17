@@ -7,15 +7,15 @@ pub fn main() Int {
     let n = match env.Env.get("TAUT_MLP_SIZE").unwrap_or("") {
         "4" => 4 "16" => 16 "32" => 32 "64" => 64 "128" => 128 "256" => 256 _ => 1
     }
-    let xs List[Float32] = List.filled(n*n, 0.5 as Float32)
-    let bs List[Float32] = List.filled(n, 0.25 as Float32)
+    let xs List[Float32] = List.filled(n*n, 0.5.as(Float32))
+    let bs List[Float32] = List.filled(n, 0.25.as(Float32))
     let a = tensor.tensor2d_from_data(n,n,xs)
     let bias = tensor.tensor2d_from_data(1,n,bs)
     let cpu = env.Env.get("TAUT_MLP_DEVICE").unwrap_or("") == "cpu"
     let two = env.Env.get("TAUT_MLP_LAYERS").unwrap_or("") == "2"
     let policy = if cpu { CpuOnly } else { RequireGpu }
-    let first = (n as Float)*0.25 + 0.25
-    let expected = if two { first*(n as Float)*0.5 + 0.25 } else { first }
+    let first = (n.as(Float))*0.25 + 0.25
+    let expected = if two { first*(n.as(Float))*0.5 + 0.25 } else { first }
     var i = 0
     while i < 8 {
         let begin = time.monotonic_ns()
@@ -27,7 +27,7 @@ pub fn main() Int {
                 let correct_backend = match r.trace.actual_backend { CpuBackend => cpu _ => !cpu }
                 if !correct_backend || len(r.output.data) != n*n { return 2 }
                 var j = 0
-                while j < n*n { if r.output.data[j] != (expected as Float32) { return 3 }; j += 1 }
+                while j < n*n { if r.output.data[j] != (expected.as!(Float32)) { return 3 }; j += 1 }
             }
         }
         print(elapsed)

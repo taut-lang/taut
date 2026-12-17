@@ -125,18 +125,18 @@ pub alias Reg5 = Int where 0 <= self && self <= 31
 pub alias Op6 = Int where 0 <= self && self <= 63
 
 pub pure fn pack_inst(op Op6, rd Reg5, rs Reg5) UInt32
-    ensures ((result as Int) & 31) == rs
-    ensures (((result as Int) >> 5) & 31) == rd
-    ensures (((result as Int) >> 10) & 63) == op
+    ensures ((result.as!(Int)) & 31) == rs
+    ensures (((result.as!(Int)) >> 5) & 31) == rd
+    ensures (((result.as!(Int)) >> 10) & 63) == op
 {
     pack_bits[UInt32](15..10: op, 9..5: rd, 4..0: rs)
 }
 
 pub fn entry() Int {
     let w = pack_inst(17, 9, 4)
-    var acc = (w as Int) & 31
-    acc += ((w as Int) >> 5) & 31
-    acc += ((w as Int) >> 10) & 63
+    var acc = (w.as!(Int)) & 31
+    acc += ((w.as!(Int)) >> 5) & 31
+    acc += ((w.as!(Int)) >> 10) & 63
     acc
 }
 "#,
@@ -164,8 +164,8 @@ pub pure fn sum_filtered(n Int) Int
         if i == 8 {
             break
         }
-        let step Int8 = (i as Int8) + (1 as Int8)
-        acc += step as Int
+        let step Int8 = (i.as!(Int8)) + (1.as(Int8))
+        acc += step.as!(Int)
         i += 1
     }
     acc

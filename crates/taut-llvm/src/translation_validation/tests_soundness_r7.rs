@@ -400,10 +400,10 @@ entry:
     );
     let u8_loop_wrap_src = r#"
 pub fn loop_u8_wrap(n Int) UInt8 {
-    var acc UInt8 = 0 as UInt8
+    var acc UInt8 = 0.as(UInt8)
     var i = 0
     while i < n {
-        acc = wrapping_add(acc, 1 as UInt8)
+        acc = wrapping_add(acc, 1.as(UInt8))
         i = i + 1
     }
     acc

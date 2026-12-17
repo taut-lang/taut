@@ -109,15 +109,15 @@ pub fn escape_unsealed(inout p Pair) Int {
 fn mir_native_u64_div_mod_shr_cmp_and_pure_local_closure_eval() {
     let src = r#"
 pub pure fn test_u64_high_bit() Int {
-    let hi UInt64 = wrapping { (-1) as UInt64 }
-    let half UInt64 = hi / (2 as UInt64)
-    let rem UInt64 = hi % (10 as UInt64)
-    let shifted UInt64 = hi >> (63 as UInt64)
+    let hi UInt64 = wrapping { (-1).as(UInt64) }
+    let half UInt64 = hi / (2.as(UInt64))
+    let rem UInt64 = hi % (10.as(UInt64))
+    let shifted UInt64 = hi >> (63.as(UInt64))
     var mut_u UInt64 = hi
-    mut_u /= (2 as UInt64)
-    mut_u >>= (62 as UInt64)
-    let cmp_ok = hi > (0 as UInt64) && (0 as UInt64) < hi
-    if cmp_ok && half == (9223372036854775807 as UInt64) && rem == (5 as UInt64) && shifted == (1 as UInt64) && mut_u == (1 as UInt64) {
+    mut_u /= (2.as(UInt64))
+    mut_u >>= (62.as(UInt64))
+    let cmp_ok = hi > (0.as(UInt64)) && (0.as(UInt64)) < hi
+    if cmp_ok && half == (9223372036854775807.as(UInt64)) && rem == (5.as(UInt64)) && shifted == (1.as(UInt64)) && mut_u == (1.as(UInt64)) {
         1
     } else {
         0

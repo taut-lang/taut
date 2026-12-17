@@ -265,7 +265,7 @@ extern "C" fn c_copy_len(n USize, delta ISize) USize
 pub pure fn x86_text_and_usize(a Text, b Text, n USize) Int {
     let eq = if a == b { 1 } else { 0 }
     let s = a ++ b
-    eq + len(s) + (n as Int)
+    eq + len(s) + (n.as!(Int))
 }
 
 pub fn call_ext(n USize, d ISize) USize {
@@ -405,8 +405,8 @@ extern "C" fn close(fd Int32) Int32
 
 pub fn probe_fd(p Ptr[UInt8]) Int32 {
     let exists = fs.exists("/nonexistent_taut_path")
-    let fd = unsafe { open(p, 0 as Int32) }
-    if fd >= (0 as Int32) {
+    let fd = unsafe { open(p, 0.as(Int32)) }
+    if fd >= (0.as(Int32)) {
         discard unsafe { close(fd) }
     }
     if exists { fd } else { fd }

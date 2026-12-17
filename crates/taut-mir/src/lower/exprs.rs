@@ -1344,8 +1344,8 @@ proved_nonzero_div: false,
                     self.lower_cast_expr(expr.id, inner, ty, *mode)
                 }
             }
-            ExprKind::TryCast { expr: inner, ty, returns_option } => {
-                self.lower_try_cast_expr(expr, inner, ty, returns_option)
+            ExprKind::TryCast { expr: inner, ty } => {
+                self.lower_try_cast_expr(expr, inner, ty)
             }
             ExprKind::GenericInst { expr: inner, .. } => self.lower_expr(inner, bind_name),
             ExprKind::Await(inner) => {

@@ -79,7 +79,7 @@ pub pure fn audit_all_four(
     let k = m >> 1
     let se = (x << 52) >> 52
     let v = xs[3]
-    v + (s as Int) + k + (se & 15)
+    v + (s.as!(Int)) + k + (se & 15)
 }
 "#;
     let prog = parse(src).expect("parse");
@@ -393,10 +393,10 @@ pub pure fn bv_ok_{k}(a UInt8, b UInt8) Int
     ensures result >= 0 && result <= 255
 {{
     let s UInt8 = a + b
-    (s as Int) & 255
+    (s.as!(Int)) & 255
 }}
 pub fn main() Int {{
-    bv_ok_{k}(5 as UInt8, 7 as UInt8)
+    bv_ok_{k}(5.as(UInt8), 7.as(UInt8))
 }}
 "#,
             k = k,
@@ -420,7 +420,7 @@ pub pure fn bv_bad_{k}(a UInt8, b UInt8) Int
     ensures result <= 254
 {{
     let s UInt8 = a + b
-    s as Int
+    s.as!(Int)
 }}
 "#,
             k = k,
@@ -689,7 +689,7 @@ fn pillar4_relative_completeness_8_decidable_fragments_100_percent() {
         ),
         (
             "F3_fixed_width_bv_masking",
-            r#"pub pure fn f(x Int, a UInt8, b UInt8) Int requires x >= 0 && x <= 1000 && a <= 120 && b <= 120 ensures result >= 0 && result <= 512 { let s UInt8 = a + b; (s as Int) + ((x & 255) >> 1) }"#,
+            r#"pub pure fn f(x Int, a UInt8, b UInt8) Int requires x >= 0 && x <= 1000 && a <= 120 && b <= 120 ensures result >= 0 && result <= 512 { let s UInt8 = a + b; (s.as!(Int)) + ((x & 255) >> 1) }"#,
         ),
         (
             "F4_euf_congruence",
@@ -1818,7 +1818,7 @@ pub pure fn audit_all_four_3way(
     let k = m >> 1
     let se = (x << 52) >> 52
     let v = xs[3]
-    v + (s as Int) + k + (se & 15)
+    v + (s.as!(Int)) + k + (se & 15)
 }
 "#;
     let prog = parse(src).expect("parse");

@@ -206,7 +206,6 @@ impl CheckerCtx {
                     saw_return,
                 );
                 if matches!(&expr.kind, ExprKind::Await(_)) {
-                    self.maybe_warn_legacy_await(expr, inner, cur_fn);
                     self.check_await_unsealed_records(&cur_fn.name, env, smt_int_vars, smt_premises, expr.span);
                 }
             }
@@ -640,7 +639,7 @@ impl CheckerCtx {
                                     rt.display_name()
                                 ),
                                 span: expr.span,
-                                notes: vec!["convert explicitly with `as` cast (e.g. `x as Int64`)".into()],
+                                notes: vec!["convert explicitly with a chained cast (e.g. `x.as(Int64)`)".into()],
                                 counterexample: BTreeMap::new(),
                             });
                         } else if l_int
@@ -1252,9 +1251,9 @@ impl CheckerCtx {
                     var_types, mutable_vars, active_mutate, saw_return,
                 );
             }
-            ExprKind::TryCast { expr: inner, ty, returns_option } => {
+            ExprKind::TryCast { expr: inner, ty } => {
                 self.check_expr_try_cast(
-                    expr, inner, ty, returns_option, cur_fn, env, smt_int_vars, smt_premises,
+                    expr, inner, ty, cur_fn, env, smt_int_vars, smt_premises,
                     var_types, mutable_vars, active_mutate, saw_return,
                 );
             }

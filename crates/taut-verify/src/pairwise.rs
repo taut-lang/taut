@@ -461,10 +461,10 @@ fn synthesize_pairwise_fn(
     let shape_setup = match shape {
         MirShape::Int64 => "let base = a + b + 5".to_string(),
         MirShape::NarrowInt => {
-            "let na = (a as UInt8)\n    let nb = (b as Int16)\n    let base = (na as Int) + (nb as Int) + 5".to_string()
+            "let na = a.as(UInt8)\n    let nb = b.as(Int16)\n    let base = na.as(Int) + nb.as(Int) + 5".to_string()
         }
         MirShape::UInt64 => {
-            "let ua = (a as UInt64) + (4 as UInt64)\n    let ub = (b as UInt64) + (1 as UInt64)\n    let uq = (ua / ub) & (255 as UInt64)\n    let us = (ua >> 1) & (255 as UInt64)\n    let base = ((uq + us) as Int) & 255".to_string()
+            "let ua = a.as(UInt64) + 4u64\n    let ub = b.as(UInt64) + 1u64\n    let uq = (ua / ub) & 255u64\n    let us = (ua >> 1) & 255u64\n    let base = (uq + us).as(Int) & 255".to_string()
         }
         MirShape::FlatRecord => {
             "let rec = PwPair { a = a + 2, b = b + 3 }\n    let base = rec.a + rec.b".to_string()
@@ -819,10 +819,10 @@ pub fn run_deep_differential_audit(seed: u64, cases: usize) -> DeepAuditReport {
                 // Bounded while loop + compound assignment + narrow cast
                 let trips = (rng.gen_range(5) + 2) as i64;
                 let orig = format!(
-                    "var acc = (a as UInt8) as Int\n    var i = 0\n    while i < {trips} invariant i >= 0 && i <= {trips} && acc >= 0 && acc <= 255 + i * 30 decreases {trips} - i {{\n        acc += (b & 15) + {k2}\n        i += 1\n    }}\n    acc"
+                    "var acc = a.as(UInt8).as(Int)\n    var i = 0\n    while i < {trips} invariant i >= 0 && i <= {trips} && acc >= 0 && acc <= 255 + i * 30 decreases {trips} - i {{\n        acc += (b & 15) + {k2}\n        i += 1\n    }}\n    acc"
                 );
                 let twin = format!(
-                    "var acc = (a as UInt8) as Int\n    var i = 0\n    while i < {trips} invariant i >= 0 && i <= {trips} && acc >= 0 && acc <= 255 + i * 30 decreases {trips} - i {{\n        let step = (b & 15) + {k2}\n        acc = acc + step\n        i = i + 1\n    }}\n    (acc + {k1}) - {k1}"
+                    "var acc = a.as(UInt8).as(Int)\n    var i = 0\n    while i < {trips} invariant i >= 0 && i <= {trips} && acc >= 0 && acc <= 255 + i * 30 decreases {trips} - i {{\n        let step = (b & 15) + {k2}\n        acc = acc + step\n        i = i + 1\n    }}\n    (acc + {k1}) - {k1}"
                 );
                 (orig, twin)
             }
@@ -839,10 +839,10 @@ pub fn run_deep_differential_audit(seed: u64, cases: usize) -> DeepAuditReport {
             4 => {
                 // UInt64 unsigned division/modulo/shift + local list indexing
                 let orig = format!(
-                    "let ua = ((a + {k1}) as UInt64)\n    let ub = ((b + 1) as UInt64)\n    let q = ((ua / ub) as Int) & 255\n    let r = ((ua % ub) as Int) & 255\n    let xs = [q, r, (q + r)]\n    (xs[0] & 255) + (xs[1] & 255) + (xs[2] & 511)"
+                    "let ua = (a + {k1}).as(UInt64)\n    let ub = (b + 1).as(UInt64)\n    let q = (ua / ub).as(Int) & 255\n    let r = (ua % ub).as(Int) & 255\n    let xs = [q, r, (q + r)]\n    (xs[0] & 255) + (xs[1] & 255) + (xs[2] & 511)"
                 );
                 let twin = format!(
-                    "let ua = ((a + {k1}) as UInt64)\n    let ub = ((b + 1) as UInt64)\n    let q = ((ua / ub) as Int) & 255\n    let r = ((ua % ub) as Int) & 255\n    let sum_qr = q + r\n    let xs = [q, r, sum_qr]\n    ((xs[2] & 511) + (xs[1] & 255)) + (xs[0] & 255)"
+                    "let ua = (a + {k1}).as(UInt64)\n    let ub = (b + 1).as(UInt64)\n    let q = (ua / ub).as(Int) & 255\n    let r = (ua % ub).as(Int) & 255\n    let sum_qr = q + r\n    let xs = [q, r, sum_qr]\n    ((xs[2] & 511) + (xs[1] & 255)) + (xs[0] & 255)"
                 );
                 (orig, twin)
             }

@@ -394,7 +394,7 @@ pub fn shared_nested_inout_preserves_cow_isolation() Int {
     bump(inst.memories[0].data)
     assert copy.memories[0].data.read_u32_le(0) == 77
     assert inst.memories[0].data.read_u32_le(0) == 0x01020304
-    copy.memories[0].data.read_u32_le(0) as Int
+    copy.memories[0].data.read_u32_le(0).as!(Int)
 }
 
 pub fn frozen_and_scalar_freeze_safety() Int {
@@ -581,8 +581,8 @@ pure fn make_piece(n Int) Text {
 
 pure fn make_bytes_piece(n Int) Bytes {
     var b = Bytes.new(0)
-    b.push((65 + (n % 26)) as UInt8)
-    b.push((66 + (n % 26)) as UInt8)
+    b.push((65 + (n % 26)).as!(UInt8))
+    b.push((66 + (n % 26)).as!(UInt8))
     b
 }
 

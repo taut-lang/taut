@@ -87,7 +87,7 @@ pub fn main() Int {
     assert describe_kind("hi") == "text:hi"
 
     // Compile-time reflection + `comptime for` unrolling over struct fields!
-    assert type_name[vec.Vec2]() == "Vec2"
+    assert vec.Vec2.type.name == "Vec2"
     assert type_kind[vec.Vec2]() == "Record"
     assert field_count[vec.Vec2]() == 2
     assert has_field[vec.Vec2]("x")

@@ -38,8 +38,8 @@ pub fn shift_prev(inout d Date) {
 }
 
 pub async fn async_add(v Int) Int {
-    let a = await yield_val(v + 5)
-    let b = await yield_val(a + 7)
+    let a = yield_val(v + 5).await
+    let b = yield_val(a + 7).await
     b
 }
 
@@ -365,28 +365,28 @@ fn llvm_aot_systems_suite_simd_threads_tcp_zero_leaks() {
 fn llvm_aot_and_jit_simd_f32x8_masks_operators_parity_zero_leaks() {
     let src = r#"
 fn main() Int {
-    let a = simd_f32x4_new(1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32)
-    let b = simd_f32x4_new(5.0 as Float32, 6.0 as Float32, 7.0 as Float32, 8.0 as Float32)
-    let c = (a + b) * simd_f32x4_splat(2.0 as Float32) - a
-    let s4 = simd_f32x4_reduce_sum(c) as Int
+    let a = simd_f32x4_new(1.0.as(Float32), 2.0.as(Float32), 3.0.as(Float32), 4.0.as(Float32))
+    let b = simd_f32x4_new(5.0.as(Float32), 6.0.as(Float32), 7.0.as(Float32), 8.0.as(Float32))
+    let c = (a + b) * simd_f32x4_splat(2.0.as(Float32)) - a
+    let s4 = simd_f32x4_reduce_sum(c).as!(Int)
 
     let xs = [
-        1.0 as Float32, 2.0 as Float32, 3.0 as Float32, 4.0 as Float32,
-        5.0 as Float32, 6.0 as Float32, 7.0 as Float32, 8.0 as Float32
+        1.0.as(Float32), 2.0.as(Float32), 3.0.as(Float32), 4.0.as(Float32),
+        5.0.as(Float32), 6.0.as(Float32), 7.0.as(Float32), 8.0.as(Float32)
     ]
     let v8 = simd_f32x8_load(xs, 0)
-    let w8 = simd_f32x8_from_halves(simd_f32x4_splat(1.0 as Float32), simd_f32x4_splat(2.0 as Float32))
-    let f8 = simd_f32x8_fma(v8, w8, simd_f32x8_splat(1.0 as Float32))
+    let w8 = simd_f32x8_from_halves(simd_f32x4_splat(1.0.as(Float32)), simd_f32x4_splat(2.0.as(Float32)))
+    let f8 = simd_f32x8_fma(v8, w8, simd_f32x8_splat(1.0.as(Float32)))
     let sel8 = simd_f32x8_select(85, v8 + w8, f8)
-    let d8 = simd_f32x8_dot(v8, w8) as Int
-    let r8 = simd_f32x8_reduce_sum(sel8) as Int
+    let d8 = simd_f32x8_dot(v8, w8).as!(Int)
+    let r8 = simd_f32x8_reduce_sum(sel8).as!(Int)
 
     let txt = "012345\"789\\bcdef"
     let mq = simd_bytes_cmpeq_mask16(txt, 0, 34)
     let mb = simd_bytes_cmpeq_mask16(txt, 0, 92)
     let u = simd_u8x16_load_bytes(txt, 0)
     let mu = simd_u8x16_cmpeq_mask(u, 34)
-    let ux = u ^ simd_u8x16_splat(0 as UInt8)
+    let ux = u ^ simd_u8x16_splat(0.as(UInt8))
     let mv = simd_u8x16_cmpeq_vec_mask(u, ux)
 
     let tbl = simd_u8x16_load_bytes("ABCDEFGHIJKLMNOP", 0)
@@ -394,7 +394,7 @@ fn main() Int {
     ib = bytes_set(ib, 0, 15)
     ib = bytes_set(ib, 1, 0)
     let shuf = simd_u8x16_shuffle(tbl, simd_u8x16_load_bytes(ib, 0))
-    let sh0 = simd_u8x16_lane(shuf, 0) as Int
+    let sh0 = simd_u8x16_lane(shuf, 0).as!(Int)
 
     s4 + d8 + r8 + ctz(mq) + ctz(mb) + (if mu == mq { 1 } else { 0 }) + (if mv == 65535 { 1 } else { 0 }) + sh0
 }
@@ -500,7 +500,7 @@ let res = unsafe {
 }
 assert res == 48087
 assert pt.x == 123
-(res as Int) + (pt.x as Int)
+(res.as!(Int)) + (pt.x.as!(Int))
 }
 "#,
     )
@@ -543,7 +543,7 @@ y   Float32
 pub fn compute_point(p Ptr[CPoint], scale Int32) Int32 {
 unsafe {
     let pt = ptr_read(p)
-    pt.x * scale + (pt.tag as Int32)
+    pt.x * scale + (pt.tag.as!(Int32))
 }
 }
 "#,
@@ -784,24 +784,24 @@ pub fn wrap_last_use(n Int) Boxed {
 }
 
 pub fn flat_int32_sum(n Int where self >= 1 && self <= 16) Int {
-    var xs List[Int32] = list_filled(n, -3 as Int32)
+    var xs List[Int32] = list_filled(n, (-3).as!(Int32))
     let copy = xs
-    xs[0] = 10 as Int32
-    xs = push(xs, 5 as Int32)
+    xs[0] = 10.as(Int32)
+    xs = push(xs, 5.as(Int32))
     var s = 0
     var i = 0
     while i < len(xs) {
-        s = s + (xs[i] as Int)
+        s = s + (xs[i].as!(Int))
         i += 1
     }
-    s + (copy[0] as Int)
+    s + (copy[0].as!(Int))
 }
 
 pub fn flat_float32_dot() Int {
-    var a List[Float32] = [1.5 as Float32, 2.5 as Float32, 3.0 as Float32]
-    a[1] = 4.0 as Float32
-    a = push(a, 2.0 as Float32)
-    let sum = (a[0] as Float) + (a[1] as Float) + (a[2] as Float) + (a[3] as Float)
+    var a List[Float32] = [1.5.as(Float32), 2.5.as(Float32), 3.0.as(Float32)]
+    a[1] = 4.0.as(Float32)
+    a = push(a, 2.0.as(Float32))
+    let sum = (a[0].as(Float)) + (a[1].as(Float)) + (a[2].as(Float)) + (a[3].as(Float))
     float_to_int(sum * 2.0)
 }
 

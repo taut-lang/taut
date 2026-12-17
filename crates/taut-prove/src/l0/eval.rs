@@ -1999,7 +1999,7 @@ pub pure fn f(name Text) Int {
         "X1" => 1
         "S0" | "FP" => 8
         _ => {
-            if name.len() >= 2 && (name.byte_at(0) as Int) == 88 {
+            if name.len() >= 2 && (name.byte_at(0).as!(Int)) == 88 {
                 return 15
             }
             -1

@@ -8,26 +8,26 @@ use taut_syntax::parse;
 fn llvm_aot_freestanding_narrow_flat_list_int16_cow_within_default_32kib_heap() {
     let src = r#"
 pub fn narrow_int16_cow() Int {
-    var a List[Int16] = list_filled(1024, 1 as Int16)
+    var a List[Int16] = list_filled(1024, 1.as(Int16))
     let b = a
-    a[0] = 2 as Int16
-    (a[0] as Int) + (b[0] as Int)
+    a[0] = 2.as(Int16)
+    (a[0].as!(Int)) + (b[0].as!(Int))
 }
 
 pub fn main() Int {
     let r1 = narrow_int16_cow()
 
-    var c List[Int32] = list_filled(256, 10 as Int32)
+    var c List[Int32] = list_filled(256, 10.as(Int32))
     let d = c
-    c[0] = 20 as Int32
-    let r2 = (c[0] as Int) + (d[0] as Int)
+    c[0] = 20.as(Int32)
+    let r2 = (c[0].as!(Int)) + (d[0].as!(Int))
 
     var e List[Int16] = []
-    e = push(e, 7 as Int16)
-    e = push(e, 8 as Int16)
+    e = push(e, 7.as(Int16))
+    e = push(e, 8.as(Int16))
     let f = e
-    e[1] = 9 as Int16
-    let r3 = (e[0] as Int) + (e[1] as Int) + (f[1] as Int)
+    e[1] = 9.as(Int16)
+    let r3 = (e[0].as!(Int)) + (e[1].as!(Int)) + (f[1].as!(Int))
 
     r1 * 10000 + r2 * 100 + r3
 }
@@ -334,14 +334,14 @@ pub fn main() Int {
     b3.raw = bytes_push(b3.raw, 65)
     b3.raw = bytes_push(b3.raw, 66)
     b3.raw = bytes_push(b3.raw, replace_bytes(b3_other))
-    assert bytes_len(b3.raw) == 3 && (bytes_get(b3.raw, 0) as Int) == 65 && (bytes_get(b3.raw, 1) as Int) == 66 && (bytes_get(b3.raw, 2) as Int) == 67
+    assert bytes_len(b3.raw) == 3 && (bytes_get(b3.raw, 0).as!(Int)) == 65 && (bytes_get(b3.raw, 1).as!(Int)) == 66 && (bytes_get(b3.raw, 2).as!(Int)) == 67
 
     // 5. Pure read-only self-reference still works identically on both backends:
     var b4 = Buf { xs = [1, 2], raw = bytes_new(0) }
     b4.xs = push(b4.xs, b4.xs[0] + 100)
     assert len(b4.xs) == 3 && b4.xs[0] == 1 && b4.xs[1] == 2 && b4.xs[2] == 101
 
-    b1.xs[0] * 1000 + b2.xs[1] * 100 + xs[2] * 10 + ((bytes_get(b3.raw, 0) as Int) - 60)
+    b1.xs[0] * 1000 + b2.xs[1] * 100 + xs[2] * 10 + ((bytes_get(b3.raw, 0).as!(Int)) - 60)
 }
 "#;
     // DEF-177 fail-closed control: overlapping inout/block mutation of arg 0 inside arg 1 MUST emit E0820!
@@ -670,7 +670,7 @@ fn evolve_round11_jit_aot_verifier_parity_for_if_sign_nested_match_two_ifaces_an
             "if_false_u64_then_i64_else",
             r#"
 pub pure fn compute() Int {
-    let a = wrapping { (-1) as UInt64 }
+    let a = wrapping { (-1).as!(UInt64) }
     let b = (0 + 0) + a
     if (if false { a } else { b }) > 0 { 7 } else { 0 }
 }
@@ -682,7 +682,7 @@ pub pure fn compute() Int {
             "if_false_i64_then_u64_else",
             r#"
 pub pure fn compute() Int {
-    let a = wrapping { (-1) as UInt64 }
+    let a = wrapping { (-1).as!(UInt64) }
     let b = (0 + 0) + a
     if (if false { b } else { a }) > 0 { 7 } else { 0 }
 }
@@ -765,8 +765,8 @@ pub pure fn compute() Int {
         (
             "explicit_cast_opt_i8",
             r#"
-pub pure fn take_opt(x Option[Int8]) Int { match x { Some(v) => v as Int  None => 0 } }
-pub pure fn compute() Int { let a Option[Int8] = Some(1 as Int8); take_opt(a) }
+pub pure fn take_opt(x Option[Int8]) Int { match x { Some(v) => v.as!(Int)  None => 0 } }
+pub pure fn compute() Int { let a Option[Int8] = Some(1.as(Int8)); take_opt(a) }
 "#,
             1,
             0,
@@ -774,8 +774,8 @@ pub pure fn compute() Int { let a Option[Int8] = Some(1 as Int8); take_opt(a) }
         (
             "explicit_cast_tup_i8",
             r#"
-pub pure fn take_tup(p (Int8, Int)) Int { (p.0 as Int) + p.1 }
-pub pure fn compute() Int { let t (Int8, Int) = (1 as Int8, 2); take_tup(t) }
+pub pure fn take_tup(p (Int8, Int)) Int { (p.0.as!(Int)) + p.1 }
+pub pure fn compute() Int { let t (Int8, Int) = (1.as(Int8), 2); take_tup(t) }
 "#,
             3,
             0,
@@ -784,9 +784,9 @@ pub pure fn compute() Int { let t (Int8, Int) = (1 as Int8, 2); take_tup(t) }
             "explicit_cast_b_as_u64_eq_a",
             r#"
 pub pure fn compute() Int {
-    let a = wrapping { (-1) as UInt64 }
+    let a = wrapping { (-1).as!(UInt64) }
     let b = (0 + 0) + a
-    if (wrapping { b as UInt64 }) == a { 7 } else { 0 }
+    if (wrapping { b.as!(UInt64) }) == a { 7 } else { 0 }
 }
 "#,
             7,
@@ -848,28 +848,28 @@ pub pure fn compute() Int {
         (
             "opt_bool_none_to_i8",
             r#"
-pub pure fn take_opt(x Option[Int8]) Int { match x { Some(v) => v as Int  None => 0 } }
+pub pure fn take_opt(x Option[Int8]) Int { match x { Some(v) => v.as!(Int)  None => 0 } }
 pub pure fn compute() Int { let a Option[Bool] = None; take_opt(a) }
 "#,
         ),
         (
             "res_i8_text_ok_to_i8_bool",
             r#"
-pub pure fn take_res(r Result[Int8, Bool]) Int { match r { Ok(v) => v as Int  Err(_) => 0 } }
-pub pure fn compute() Int { let r Result[Int8, Text] = Ok(1 as Int8); take_res(r) }
+pub pure fn take_res(r Result[Int8, Bool]) Int { match r { Ok(v) => v.as!(Int)  Err(_) => 0 } }
+pub pure fn compute() Int { let r Result[Int8, Text] = Ok(1.as(Int8)); take_res(r) }
 "#,
         ),
         (
             "opt_i8_untyped_some_1",
             r#"
-pub pure fn take_opt(x Option[Int8]) Int { match x { Some(v) => v as Int  None => 0 } }
+pub pure fn take_opt(x Option[Int8]) Int { match x { Some(v) => v.as!(Int)  None => 0 } }
 pub pure fn compute() Int { let a Option[Int8] = Some(1); take_opt(a) }
 "#,
         ),
         (
             "tup_i8_untyped_1_2",
             r#"
-pub pure fn take_tup(p (Int8, Int)) Int { (p.0 as Int) + p.1 }
+pub pure fn take_tup(p (Int8, Int)) Int { (p.0.as!(Int)) + p.1 }
 pub pure fn compute() Int { let t (Int8, Int) = (1, 2); take_tup(t) }
 "#,
         ),
@@ -877,7 +877,7 @@ pub pure fn compute() Int { let t (Int8, Int) = (1, 2); take_tup(t) }
             "compound_b_eq_a",
             r#"
 pub pure fn compute() Int {
-    let a = (-1) as UInt64
+    let a = (-1).as!(UInt64)
     let b = (0 + 0) + a
     if b == a { 7 } else { 0 }
 }
@@ -887,7 +887,7 @@ pub pure fn compute() Int {
             "compound_inline_eq_a",
             r#"
 pub pure fn compute() Int {
-    let a = (-1) as UInt64
+    let a = (-1).as!(UInt64)
     if ((0 + 0) + a) == a { 7 } else { 0 }
 }
 "#,
@@ -981,8 +981,8 @@ pub pure fn compute() Int { pick(None) }
             r#"
 pub enum Payload { Value(Int8) }
 pub pure fn compute() Int {
-    let p = Payload.Value(7 as Int8)
-    match p { Value(x) => x as Int }
+    let p = Payload.Value(7.as(Int8))
+    match p { Value(x) => x.as!(Int) }
 }
 "#,
             7,
@@ -991,7 +991,7 @@ pub pure fn compute() Int {
         (
             "match_expected_i8_arg",
             r#"
-pub pure fn id_i8(v Int8) Int { v as Int }
+pub pure fn id_i8(v Int8) Int { v.as!(Int) }
 pub pure fn compute() Int {
     id_i8(match true {
         true => 3
@@ -1055,14 +1055,14 @@ pub pure fn compute() Int {
             "helper_ret_i64_as_i8",
             r#"
 pub pure fn f(x Int64) Int8 { x }
-pub pure fn compute() Int { f(7 as Int64) as Int }
+pub pure fn compute() Int { f(7.as(Int64)).as!(Int) }
 "#,
         ),
         (
             "helper_ret_tuple_i64_as_i8",
             r#"
 pub pure fn f(x Int64) (Int8, Int) { (x, 1) }
-pub pure fn compute() Int { f(7 as Int64).0 as Int }
+pub pure fn compute() Int { f(7.as(Int64)).0.as!(Int) }
 "#,
         ),
         (
@@ -1071,7 +1071,7 @@ pub pure fn compute() Int { f(7 as Int64).0 as Int }
 pub pure fn f(x Option[Bool]) Option[Int8] { x }
 pub pure fn compute() Int {
     let a Option[Bool] = None
-    match f(a) { Some(v) => v as Int  None => 0 }
+    match f(a) { Some(v) => v.as!(Int)  None => 0 }
 }
 "#,
         ),
@@ -1080,8 +1080,8 @@ pub pure fn compute() Int {
             r#"
 pub enum Payload { Value(Int8) }
 pub pure fn compute() Int {
-    let p = Payload.Value(7 as Int64)
-    match p { Value(x) => x as Int }
+    let p = Payload.Value(7.as(Int64))
+    match p { Value(x) => x.as!(Int) }
 }
 "#,
         ),
@@ -1091,7 +1091,7 @@ pub pure fn compute() Int {
 pub enum Payload { Value(Int8) }
 pub pure fn compute() Int {
     let p = Payload.Value(7)
-    match p { Value(x) => x as Int }
+    match p { Value(x) => x.as!(Int) }
 }
 "#,
         ),
@@ -1121,7 +1121,7 @@ pub record Buf32 {
 
 impl Buf32 {
     pub fn push_checked(inout self, v Int) {
-        self.xs = push(self.xs, v as Int32)
+        self.xs = push(self.xs, v.as!(Int32))
     }
 }
 
@@ -1130,13 +1130,13 @@ pub fn push_local_checked(n Int, base Int) Int {
     var i = 0
     while i < n {
         let v = base + i
-        xs = push(xs, v as Int32)
+        xs = push(xs, v.as!(Int32))
         i += 1
     }
     var sum = 0
     var k = 0
     while k < len(xs) {
-        sum += xs[k] as Int
+        sum += xs[k].as!(Int)
         k += 1
     }
     sum
@@ -1152,7 +1152,7 @@ pub fn run_field_checked(n Int, base Int) Int {
     var sum = 0
     var k = 0
     while k < len(b.xs) {
-        sum += b.xs[k] as Int
+        sum += b.xs[k].as!(Int)
         k += 1
     }
     sum
@@ -1205,7 +1205,7 @@ pub record Buf32 {
 
 impl Buf32 {
     pub fn push_checked(inout self, v Int) {
-        self.xs = push(self.xs, v as Int32)
+        self.xs = push(self.xs, v.as!(Int32))
     }
 }
 

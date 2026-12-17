@@ -7,7 +7,7 @@ fn f0() Int { 7 }
 fn f2(a Int, b Int) Int { a + b }
 pub fn main() Int {
     let p0 = c_fn_ptr(f0)
-    let p2 = c_fn_ptr(f2) as Int
+    let p2 = c_fn_ptr(f2).as!(Int)
     let a = unsafe { c_call_ptr(p0) }
     let b = unsafe { c_call_ptr(p2, 19, 23) }
     let (r0, r1) = unsafe { c_call_ptr_pair(p2, 10, 20) }
@@ -270,14 +270,14 @@ pub alias Range2to6 = Int where self >= 2 && self <= 6
 pub alias Range2to4 = Int where self >= 2 && self <= 4
 
 pub pure fn ok_casts(x Range3to5) Int {
-    let w1 Range2to6 = x as Range2to6
+    let w1 Range2to6 = x.as(Range2to6)
     let w2 = refine_cast[Range2to6](x)
     let _w Range2to6 = w2
     let n1 Result[Range2to4, Text] = refine_cast[Range2to4](x)
-    let n2 Result[Range2to4, Text] = x as? Range2to4
+    let n2 Option[Range2to4] = x.as?(Range2to4)
     let sub = comptime if is_subtype[Range3to5, Range2to6]() { 1 } else { 0 }
     let v1 = match n1 { Ok(v) => v  Err(_) => 0 }
-    let v2 = match n2 { Ok(v) => v  Err(_) => 0 }
+    let v2 = match n2 { Some(v) => v  None => 0 }
     w1 + w2 + v1 + v2 + sub
 }
 "#)
@@ -301,9 +301,9 @@ pub alias Range2to4   = Int where self >= 2 && self <= 4
 pub alias Range10to20 = Int where self >= 10 && self <= 20
 
 pub pure fn bad_casts(x Range3to5) Int {
-    let a Range2to4 = x as Range2to4
-    let b Range10to20 = x as Range10to20
-    let c = x as? Range10to20
+    let a Range2to4 = x.as(Range2to4)
+    let b Range10to20 = x.as(Range10to20)
+    let c = x.as?(Range10to20)
     let d = refine_cast[Range10to20](x)
     discard c
     discard d
@@ -406,7 +406,7 @@ pub pure fn narrow_range(x Range[3, 5]) Result[Range[2, 4], Text] {
 }
 
 pub pure fn neg_range(x Range[-5, -1]) Range[-10, 0] {
-    x as Range[-10, 0]
+    x.as!(Range[-10, 0])
 }
 
 pub pure fn comptime_param_sub() Int {
@@ -927,11 +927,11 @@ pub record Counter {
 pub async fn bad_await_in_mutate_and_lock() Int {
     var c = Counter { n = 1 }
     c.n = -1
-    let v = await yield_val(1)
+    let v = yield_val(1).await
     c.n = 1
     let m = mutex_new(10)
     mutex_lock(m)
-    let w = await yield_val(2)
+    let w = yield_val(2).await
     mutex_unlock(m)
     c.n + v + w
 }

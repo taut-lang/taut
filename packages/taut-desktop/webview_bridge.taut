@@ -22,8 +22,8 @@ pub record NativeWindowRect {
 }
 
 comptime {
-    comptime_assert(size_of[NativeWindowRect]() == 16, "NativeWindowRect must be 16 bytes for C ABI")
-    comptime_assert(offset_of(NativeWindowRect, "height") == 12, "height offset must be 12 bytes")
+    comptime_assert(NativeWindowRect.type.size == 16, "NativeWindowRect must be 16 bytes for C ABI")
+    comptime_assert(NativeWindowRect.type.offset_of(height) == 12, "height offset must be 12 bytes")
     ""
 }
 

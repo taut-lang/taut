@@ -482,8 +482,8 @@ impl StateMachine for WrappingArith {
         let bad = parse(r#"
 import std.mem
 pub record Point { x Int, y Int }
-pub async fn a(v Int) Int { await yield_val(v) }
-pub fn bad_sync(v Int) Int { await a(v) }
+pub async fn a(v Int) Int { yield_val(v).await }
+pub fn bad_sync(v Int) Int { a(v).await }
 @mem.no_heap
 pub fn bad_alloc(v Int) Point { Point { x = v, y = v } }
 "#).unwrap();
@@ -1158,7 +1158,7 @@ pub fn ok_systems() Int {
     let _bits = unsafe {
         let p = mut_ptr_of(arr)
         let p1 = ptr_add(p, 1)
-        volatile_write(p1, 42 as Int32)
+        volatile_write(p1, 42.as(Int32))
         let _v = volatile_read(p1)
         let _n = strlen(text_cstr_ptr("ok"))
         fb.u
@@ -1226,7 +1226,7 @@ pub fn bad_systems() Int {
     let _pr = ptr_read(p)
     let _sl = strlen(text_cstr_ptr("hi"))
     let _bad_off = offset_of(CPoint, "missing")
-    over as Int
+    over.as!(Int)
 }
 "#)
         .unwrap();

@@ -368,13 +368,13 @@ fn host_ptr_size() Int { 8 }
 fn host_ptr_size() Int { 4 }
 
 @target(arch = "aarch64")
-fn read_host_ptr(addr Int) Int { unsafe { (addr as Ptr[Int]).read() } }
+fn read_host_ptr(addr Int) Int { unsafe { (addr.as(Ptr[Int])).read() } }
 
 @target(arch = "x86_64")
-fn read_host_ptr(addr Int) Int { unsafe { (addr as Ptr[Int]).read() } }
+fn read_host_ptr(addr Int) Int { unsafe { (addr.as(Ptr[Int])).read() } }
 
 @target(arch = "x86")
-fn read_host_ptr(addr Int) Int { unsafe { (addr as Ptr[UInt32]).read() as Int } }
+fn read_host_ptr(addr Int) Int { unsafe { (addr.as(Ptr[UInt32])).read().as!(Int) } }
 
 @target(os = "macos")
 extern "C" fn _NSGetArgc() Ptr[Int32]
@@ -401,7 +401,7 @@ fn read_c_argv_table(argc Int, argv_ptr Int) List[Text] {
             var tb = text.TextBuilder.new()
             var j = 0
             while j < 4096 {
-                let b = unsafe { ((s_ptr + j) as Ptr[UInt8]).read() as Int }
+                let b = unsafe { ((s_ptr + j).as(Ptr[UInt8])).read().as!(Int) }
                 if b == 0 { break }
                 tb.push_byte(b)
                 j += 1
@@ -417,8 +417,8 @@ fn read_c_argv_table(argc Int, argv_ptr Int) List[Text] {
 fn read_argv() List[Text] {
     let p_argc = unsafe { _NSGetArgc() }
     let p_argv = unsafe { _NSGetArgv() }
-    if (p_argc as Int) == 0 || (p_argv as Int) == 0 { return [] }
-    read_c_argv_table(unsafe { p_argc.read() as Int }, read_host_ptr(p_argv as Int))
+    if (p_argc.as!(Int)) == 0 || (p_argv.as!(Int)) == 0 { return [] }
+    read_c_argv_table(unsafe { p_argc.read().as!(Int) }, read_host_ptr(p_argv.as!(Int)))
 }
 
 @target(os = "linux")
@@ -433,7 +433,7 @@ fn read_argv() List[Text] {
         if got <= 0 { break }
         var k = 0
         while k < got {
-            let b = chunk[k] as Int
+            let b = chunk[k].as!(Int)
             if b == 0 {
                 out.push(tb.finish())
                 tb = text.TextBuilder.new()
@@ -454,8 +454,8 @@ fn read_argv() List[Text] {
 fn read_argv() List[Text] {
     let p_argc = unsafe { __p___argc() }
     let p_argv = unsafe { __p___argv() }
-    if (p_argc as Int) == 0 || (p_argv as Int) == 0 { return [] }
-    read_c_argv_table(unsafe { p_argc.read() as Int }, read_host_ptr(p_argv as Int))
+    if (p_argc.as!(Int)) == 0 || (p_argv.as!(Int)) == 0 { return [] }
+    read_c_argv_table(unsafe { p_argc.read().as!(Int) }, read_host_ptr(p_argv.as!(Int)))
 }
 
 pub fn main() Int {
@@ -606,7 +606,7 @@ pub fn safe_div(x Int, d Int) Int
 }
 
 pub fn safe_udiv(x UInt64, d UInt64) UInt64
-    requires d > (0 as UInt64)
+    requires d > (0.as(UInt64))
 {
     x / d
 }
@@ -619,7 +619,7 @@ pub fn nz_div_maybe_neg1(x Int, d Int) Int
 
 pub fn main() Int {
     let a = safe_div(42, 6)
-    let b = safe_udiv(60 as UInt64, 5 as UInt64) as Int
+    let b = safe_udiv(60.as(UInt64), 5.as(UInt64)).as!(Int)
     let c = nz_div_maybe_neg1(-10, -5)
     let ans = a + b + c
     print(ans)

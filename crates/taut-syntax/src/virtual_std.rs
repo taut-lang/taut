@@ -81,6 +81,7 @@ fn rewrite_attrs_map(
                         ),
                         span: attr.span,
                         notes: vec![format!("available attributes in `{}`: {}", ns, available.join(", "))],
+                        is_warning: false,
                     });
                 }
             }

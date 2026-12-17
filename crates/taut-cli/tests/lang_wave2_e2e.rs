@@ -399,7 +399,7 @@ pub fn weighted_sum_fixed() Int {
     let arr [UInt8; 4] = [10u8, 20u8, 30u8, 40u8]
     var acc = 0
     for i, x in arr {
-        acc = acc + i * (x as Int)
+        acc = acc + i * (x.as!(Int))
     }
     acc
 }
@@ -472,7 +472,7 @@ pub fn main() Unit {
     let u = wrap_u8_add(250u8, 10u8)
     let w = wrap_i64_max_plus_one()
     print(h)
-    print(u as Int)
+    print(u.as!(Int))
     print(w < 0)
 }
 "#,
@@ -617,8 +617,8 @@ pub const OP_COUNT_CHECK Int = comptime {
 
 @verify.checkfree
 pub fn op_cost_from_tag(op Op) Int {
-    let idx = op.tag() as Int
-    OP_COSTS[idx] as Int
+    let idx = op.tag().as!(Int)
+    OP_COSTS[idx].as!(Int)
 }
 
 pub fn dispatch_op(op Op, a Int, b Int) Int {
@@ -750,9 +750,9 @@ pub record ObMeta {
 pub fn sum_squares_no_heap() Int {
     var total = 0
     for i in 0..len(SQUARES) {
-        total = total.wrapping_add(SQUARES[i] as Int)
+        total = total.wrapping_add(SQUARES[i].as!(Int))
     }
-    total.wrapping_add(REPEAT_LUT[2] as Int)
+    total.wrapping_add(REPEAT_LUT[2].as!(Int))
 }
 
 @mem.no_heap
@@ -775,11 +775,11 @@ pub fn main() Unit {
     let inline_raw = ObMeta { kind = 7, gc = 2, is_marked = false }.raw()
     let sum_kg = unpack_kind_plus_gc(raw)
     print(s)
-    print(h.kind as Int)
-    print(h.gc as Int)
+    print(h.kind.as!(Int))
+    print(h.gc.as!(Int))
     print(h.is_marked)
-    print(sum_kg as Int)
-    print(inline_raw as Int)
+    print(sum_kg.as!(Int))
+    print(inline_raw.as!(Int))
 }
 "#,
     )
@@ -922,8 +922,8 @@ extern "C" fn free(ptr UInt64)
 
 fn alloc_and_free_u64() Int {
     unsafe {
-        let p = calloc(4 as UInt64, 8 as UInt64)
-        assert p != (0 as UInt64)
+        let p = calloc(4.as(UInt64), 8.as(UInt64))
+        assert p != (0.as(UInt64))
         free(p)
         1
     }
@@ -933,16 +933,16 @@ fn alloc_and_free_u64() Int {
 fn test_def74_link_section_and_def75_cross_mod_repr_enum() {
     assert alloc_and_free_u64() == 1
     assert kpkg.boot_magic() == 42
-    assert kpkg.KernelErr.PermDenied.tag() == (3 as UInt8)
+    assert kpkg.KernelErr.PermDenied.tag() == (3.as(UInt8))
     assert kpkg.KernelErr.COUNT == 4
-    match kpkg.KernelErr.from_tag(3 as UInt8) {
+    match kpkg.KernelErr.from_tag(3.as(UInt8)) {
         Some(v) => {
-            assert v.tag() == (3 as UInt8)
+            assert v.tag() == (3.as(UInt8))
             assert v.name() == "PermDenied"
         }
         None => { assert false }
     }
-    match kpkg.KernelErr.from_tag(99 as UInt8) {
+    match kpkg.KernelErr.from_tag(99.as(UInt8)) {
         Some(_) => { assert false }
         None => {}
     }

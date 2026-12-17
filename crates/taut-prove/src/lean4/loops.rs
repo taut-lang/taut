@@ -1139,10 +1139,9 @@ fn subst_env_in_expr(expr: &Expr, env: &BTreeMap<String, Expr>) -> Expr {
             ty: ty.clone(),
             mode: *mode,
         },
-        ExprKind::TryCast { expr: e, ty, returns_option } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
             expr: Box::new(subst_env_in_expr(e, env)),
             ty: ty.clone(),
-            returns_option: *returns_option,
         },
         ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
             scrutinee: Box::new(subst_env_in_expr(scrutinee, env)),

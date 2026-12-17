@@ -61,9 +61,9 @@ record RetryPolicy {
     retries NonNegative[Int]
 }
 
-pure fn retry_policy(raw Int) Result[RetryPolicy, Text] {
-    let n = (raw as? NonNegative[Int])?
-    Ok(RetryPolicy { retries = n })
+pure fn retry_policy(raw Int) Option[RetryPolicy] {
+    let n = raw.as?(NonNegative[Int])?
+    Some(RetryPolicy { retries = n })
 }
 ```
 

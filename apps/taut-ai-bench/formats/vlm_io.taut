@@ -37,12 +37,12 @@ pub record RgbImage {
 pure fn ppm_skip_ws_comments(buf Bytes, n Int, p Int) Int {
     var i = p
     while i < n {
-        let b = buf[i] as Int
+        let b = buf[i].as(Int)
         if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
             i += 1
         } else if b == b'#' { // '#' comment to newline
             i += 1
-            while i < n && (buf[i] as Int) != 10 {
+            while i < n && (buf[i].as(Int)) != 10 {
                 i += 1
             }
         } else {
@@ -57,7 +57,7 @@ pure fn ppm_read_uint(buf Bytes, n Int, p Int) (Int, Int, Bool) {
     var val = 0
     var digits = 0
     while i < n {
-        let b = buf[i] as Int
+        let b = buf[i].as(Int)
         if b >= b'0' && b <= b'9' {
             val = val * 10 + (b - 48)
             digits += 1
@@ -75,7 +75,7 @@ pub pure fn parse_ppm_p6(raw Bytes) Result[RgbImage, Text] {
     if n < 11 {
         return Err("PPM too short")
     }
-    if (raw[0] as Int) != 80 || (raw[1] as Int) != 54 {
+    if (raw[0].as(Int)) != 80 || (raw[1].as(Int)) != 54 {
         return Err("PPM magic must be P6")
     }
     let (w, p1, ok1) = ppm_read_uint(raw, n, 2)
@@ -87,7 +87,7 @@ pub pure fn parse_ppm_p6(raw Bytes) Result[RgbImage, Text] {
     if p3 >= n {
         return Err("Truncated PPM header")
     }
-    let bws = raw[p3] as Int
+    let bws = raw[p3].as(Int)
     if bws != 32 && bws != 9 && bws != 10 && bws != 13 {
         return Err("Expected single whitespace byte after PPM maxval")
     }
@@ -99,14 +99,14 @@ pub pure fn parse_ppm_p6(raw Bytes) Result[RgbImage, Text] {
     var rgb = Bytes.filled(need, 0)
     var i = 0
     while i < need {
-        rgb[i] = raw[data_start + i] as Int
+        rgb[i] = raw[data_start + i].as(Int)
         i += 1
     }
     Ok(RgbImage { width = w, height = h, rgb })
 }
 
 pure fn vlm_read_i32_le(buf Bytes, off Int) Int {
-    let u = buf.read_u32_le(off) as Int
+    let u = buf.read_u32_le(off).as(Int)
     if u >= 2147483648 { u - 4294967296 } else { u }
 }
 
@@ -116,14 +116,14 @@ pub pure fn parse_bmp_rgb(raw Bytes) Result[RgbImage, Text] {
     if n < 54 {
         return Err("BMP too short")
     }
-    if (raw[0] as Int) != 66 || (raw[1] as Int) != 77 {
+    if (raw[0].as(Int)) != 66 || (raw[1].as(Int)) != 77 {
         return Err("BMP magic must be BM")
     }
-    let pix_off = raw.read_u32_le(10) as Int
+    let pix_off = raw.read_u32_le(10).as(Int)
     let w = vlm_read_i32_le(raw, 18)
     let raw_h = vlm_read_i32_le(raw, 22)
-    let bpp = raw.read_u16_le(28) as Int
-    let comp = raw.read_u32_le(30) as Int
+    let bpp = raw.read_u16_le(28).as(Int)
+    let comp = raw.read_u32_le(30).as(Int)
     let top_down = raw_h < 0
     let h = if top_down { 0 - raw_h } else { raw_h }
     if w <= 0 || h <= 0 {
@@ -151,9 +151,9 @@ pub pure fn parse_bmp_rgb(raw Bytes) Result[RgbImage, Text] {
         while x < w {
             let sp = src_base + x * bpp_bytes
             let dp = dst_base + x * 3
-            let b_v = raw[sp] as Int
-            let g_v = raw[sp + 1] as Int
-            let r_v = raw[sp + 2] as Int
+            let b_v = raw[sp].as(Int)
+            let g_v = raw[sp + 1].as(Int)
+            let r_v = raw[sp + 2].as(Int)
             rgb[dp] = r_v
             rgb[dp + 1] = g_v
             rgb[dp + 2] = b_v
@@ -170,8 +170,8 @@ pub pure fn decode_image_rgb(raw Bytes) Result[RgbImage, Text] {
     if n < 2 {
         return Err("Image buffer too short")
     }
-    let b0 = raw[0] as Int
-    let b1 = raw[1] as Int
+    let b0 = raw[0].as(Int)
+    let b1 = raw[1].as(Int)
     if b0 == b'P' && b1 == b'6' {
         return parse_ppm_p6(raw)
     }
@@ -197,26 +197,26 @@ pub pure fn resize_rgb_bilinear(img RgbImage, dst_w Int, dst_h Int) RgbImage {
     }
     let sw = img.width
     let sh = img.height
-    let scale_x = (sw as Float) / (dst_w as Float)
-    let scale_y = (sh as Float) / (dst_h as Float)
+    let scale_x = (sw.as(Float)) / (dst_w.as(Float))
+    let scale_y = (sh.as(Float)) / (dst_h.as(Float))
     var out = Bytes.filled(dst_w * dst_h * 3, 0)
 
     var y = 0
     while y < dst_h {
-        let fy_raw = ((y as Float) + 0.5) * scale_y - 0.5
-        let fy = if fy_raw < 0.0 { 0.0 } else if fy_raw > ((sh - 1) as Float) { ((sh - 1) as Float) } else { fy_raw }
-        let y0 = (fy as Int)
+        let fy_raw = ((y.as(Float)) + 0.5) * scale_y - 0.5
+        let fy = if fy_raw < 0.0 { 0.0 } else if fy_raw > ((sh - 1).as(Float)) { ((sh - 1).as(Float)) } else { fy_raw }
+        let y0 = (fy.as!(Int))
         let y1 = vlm_clamp_int(y0 + 1, 0, sh - 1)
-        let wy1 = fy - (y0 as Float)
+        let wy1 = fy - (y0.as(Float))
         let wy0 = 1.0 - wy1
 
         var x = 0
         while x < dst_w {
-            let fx_raw = ((x as Float) + 0.5) * scale_x - 0.5
-            let fx = if fx_raw < 0.0 { 0.0 } else if fx_raw > ((sw - 1) as Float) { ((sw - 1) as Float) } else { fx_raw }
-            let x0 = (fx as Int)
+            let fx_raw = ((x.as(Float)) + 0.5) * scale_x - 0.5
+            let fx = if fx_raw < 0.0 { 0.0 } else if fx_raw > ((sw - 1).as(Float)) { ((sw - 1).as(Float)) } else { fx_raw }
+            let x0 = (fx.as!(Int))
             let x1 = vlm_clamp_int(x0 + 1, 0, sw - 1)
-            let wx1 = fx - (x0 as Float)
+            let wx1 = fx - (x0.as(Float))
             let wx0 = 1.0 - wx1
 
             let p00 = (y0 * sw + x0) * 3
@@ -227,13 +227,13 @@ pub pure fn resize_rgb_bilinear(img RgbImage, dst_w Int, dst_h Int) RgbImage {
 
             var c = 0
             while c < 3 {
-                let v00 = ((img.rgb[p00 + c] as Int) as Float)
-                let v01 = ((img.rgb[p01 + c] as Int) as Float)
-                let v10 = ((img.rgb[p10 + c] as Int) as Float)
-                let v11 = ((img.rgb[p11 + c] as Int) as Float)
+                let v00 = ((img.rgb[p00 + c].as(Int)).as(Float))
+                let v01 = ((img.rgb[p01 + c].as(Int)).as(Float))
+                let v10 = ((img.rgb[p10 + c].as(Int)).as(Float))
+                let v11 = ((img.rgb[p11 + c].as!(Int)).as(Float))
                 let top = v00 * wx0 + v01 * wx1
                 let bot = v10 * wx0 + v11 * wx1
-                let val = ((top * wy0 + bot * wy1 + 0.5) as Int)
+                let val = ((top * wy0 + bot * wy1 + 0.5).as!(Int))
                 out[dp + c] = vlm_clamp_int(val, 0, 255)
                 c += 1
             }
@@ -252,12 +252,12 @@ pub pure fn normalize_siglip_chw(img RgbImage) List[Float32] {
     var i = 0
     while i < hw {
         let base = i * 3
-        let r = ((((img.rgb[base] as Int) as Float) * rescale) - 0.5) * 2.0
-        let g = ((((img.rgb[base + 1] as Int) as Float) * rescale) - 0.5) * 2.0
-        let b = ((((img.rgb[base + 2] as Int) as Float) * rescale) - 0.5) * 2.0
-        out[i] = r as Float32
-        out[hw + i] = g as Float32
-        out[2 * hw + i] = b as Float32
+        let r = ((((img.rgb[base].as(Int)).as(Float)) * rescale) - 0.5) * 2.0
+        let g = ((((img.rgb[base + 1].as(Int)).as(Float)) * rescale) - 0.5) * 2.0
+        let b = ((((img.rgb[base + 2].as(Int)).as(Float)) * rescale) - 0.5) * 2.0
+        out[i] = r.as!(Float32)
+        out[hw + i] = g.as!(Float32)
+        out[2 * hw + i] = b.as!(Float32)
         i += 1
     }
     out
@@ -298,10 +298,10 @@ pure fn tj_parse_int(buf Bytes, n Int, p Int) (Int, Int) { bpe.json_bytes_parse_
 
 pure fn tj_parse_bool(buf Bytes, n Int, p Int) (Bool, Int) {
     let i = tj_skip_ws(buf, n, p)
-    if i + 4 <= n && (buf[i] as Int) == 116 { // 't' -> true
+    if i + 4 <= n && (buf[i].as(Int)) == 116 { // 't' -> true
         return (true, i + 4)
     }
-    if i + 5 <= n && (buf[i] as Int) == 102 { // 'f' -> false
+    if i + 5 <= n && (buf[i].as(Int)) == 102 { // 'f' -> false
         return (false, i + 5)
     }
     (false, i)
@@ -310,11 +310,11 @@ pure fn tj_parse_bool(buf Bytes, n Int, p Int) (Bool, Int) {
 pure fn tj_skip_val(buf Bytes, n Int, p Int) Int {
     var i = tj_skip_ws(buf, n, p)
     if i >= n { return n }
-    let b = buf[i] as Int
+    let b = buf[i].as(Int)
     if b == b'"' {
         i += 1
         while i < n {
-            let c = buf[i] as Int
+            let c = buf[i].as(Int)
             if c == b'\\' { i += 2 }
             else if c == b'"' { return i + 1 }
             else { i += 1 }
@@ -327,7 +327,7 @@ pure fn tj_skip_val(buf Bytes, n Int, p Int) Int {
         var depth = 0
         var in_str = false
         while i < n {
-            let c = buf[i] as Int
+            let c = buf[i].as(Int)
             if in_str {
                 if c == b'\\' { i += 2 }
                 else if c == b'"' { in_str = false; i += 1 }
@@ -345,7 +345,7 @@ pure fn tj_skip_val(buf Bytes, n Int, p Int) Int {
         return i
     }
     while i < n {
-        let c = buf[i] as Int
+        let c = buf[i].as(Int)
         if c == b',' || c == b'}' || c == b']' || c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' {
             return i
         }
@@ -435,7 +435,7 @@ pure fn merge_map_lookup(tok VlmTokenizer, id_a Int, id_b Int) (Int, Int) {
 pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
     let n = json_bytes.len()
     var p = tj_skip_ws(json_bytes, n, 0)
-    if p >= n || (json_bytes[p] as Int) != 123 {
+    if p >= n || (json_bytes[p].as(Int)) != 123 {
         return Err("tokenizer.json must start with '{'")
     }
     p += 1
@@ -454,21 +454,21 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
     while p < n {
         p = tj_skip_ws(json_bytes, n, p)
         if p >= n { break }
-        let ch = json_bytes[p] as Int
+        let ch = json_bytes[p].as(Int)
         if ch == b'}' { break }
         if ch == b',' { p += 1; continue }
 
         let (k, p1) = tj_parse_str(json_bytes, n, p)
         p = tj_skip_ws(json_bytes, n, p1)
-        if p < n && (json_bytes[p] as Int) == 58 { p += 1 }
+        if p < n && (json_bytes[p].as(Int)) == 58 { p += 1 }
         p = tj_skip_ws(json_bytes, n, p)
 
-        if k == "added_tokens" && p < n && (json_bytes[p] as Int) == 91 {
+        if k == "added_tokens" && p < n && (json_bytes[p].as(Int)) == 91 {
             p += 1
             while p < n {
                 p = tj_skip_ws(json_bytes, n, p)
                 if p >= n { break }
-                let ac = json_bytes[p] as Int
+                let ac = json_bytes[p].as(Int)
                 if ac == 93 { p += 1; break }
                 if ac == 44 { p += 1; continue }
                 if ac != 123 { p = tj_skip_val(json_bytes, n, p); continue }
@@ -479,12 +479,12 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                 while p < n {
                     p = tj_skip_ws(json_bytes, n, p)
                     if p >= n { break }
-                    let oc = json_bytes[p] as Int
+                    let oc = json_bytes[p].as(Int)
                     if oc == 125 { p += 1; break }
                     if oc == 44 { p += 1; continue }
                     let (fk, fp1) = tj_parse_str(json_bytes, n, p)
                     p = tj_skip_ws(json_bytes, n, fp1)
-                    if p < n && (json_bytes[p] as Int) == 58 { p += 1 }
+                    if p < n && (json_bytes[p].as(Int)) == 58 { p += 1 }
                     p = tj_skip_ws(json_bytes, n, p)
                     if fk == "id" {
                         let (v, np) = tj_parse_int(json_bytes, n, p)
@@ -511,30 +511,30 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                     tok_map_insert(tok_buckets, id_to_token, acontent, aid)
                 }
             }
-        } else if k == "model" && p < n && (json_bytes[p] as Int) == 123 {
+        } else if k == "model" && p < n && (json_bytes[p].as(Int)) == 123 {
             p += 1
             while p < n {
                 p = tj_skip_ws(json_bytes, n, p)
                 if p >= n { break }
-                let mc = json_bytes[p] as Int
+                let mc = json_bytes[p].as(Int)
                 if mc == 125 { p += 1; break }
                 if mc == 44 { p += 1; continue }
                 let (mk, mp1) = tj_parse_str(json_bytes, n, p)
                 p = tj_skip_ws(json_bytes, n, mp1)
-                if p < n && (json_bytes[p] as Int) == 58 { p += 1 }
+                if p < n && (json_bytes[p].as(Int)) == 58 { p += 1 }
                 p = tj_skip_ws(json_bytes, n, p)
 
-                if mk == "vocab" && p < n && (json_bytes[p] as Int) == 123 {
+                if mk == "vocab" && p < n && (json_bytes[p].as(Int)) == 123 {
                     p += 1
                     while p < n {
                         p = tj_skip_ws(json_bytes, n, p)
                         if p >= n { break }
-                        let vc = json_bytes[p] as Int
+                        let vc = json_bytes[p].as(Int)
                         if vc == 125 { p += 1; break }
                         if vc == 44 { p += 1; continue }
                         let (tstr, vp1) = tj_parse_str(json_bytes, n, p)
                         p = tj_skip_ws(json_bytes, n, vp1)
-                        if p < n && (json_bytes[p] as Int) == 58 { p += 1 }
+                        if p < n && (json_bytes[p].as(Int)) == 58 { p += 1 }
                         let (tid, vp2) = tj_parse_int(json_bytes, n, p)
                         p = vp2
                         if tid >= 0 && tid < VLM_VOCAB_SIZE {
@@ -544,13 +544,13 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                             vocab_count += 1
                         }
                     }
-                } else if mk == "merges" && p < n && (json_bytes[p] as Int) == 91 {
+                } else if mk == "merges" && p < n && (json_bytes[p].as(Int)) == 91 {
                     p += 1
                     var rank = 0
                     while p < n {
                         p = tj_skip_ws(json_bytes, n, p)
                         if p >= n { break }
-                        let ec = json_bytes[p] as Int
+                        let ec = json_bytes[p].as(Int)
                         if ec == 93 { p += 1; break }
                         if ec == 44 { p += 1; continue }
                         var sa = ""
@@ -561,11 +561,11 @@ pub pure fn parse_vlm_tokenizer(json_bytes Bytes) Result[VlmTokenizer, Text] {
                             let (a1, p_a) = tj_parse_str(json_bytes, n, p)
                             sa = a1
                             p = tj_skip_ws(json_bytes, n, p_a)
-                            if p < n && (json_bytes[p] as Int) == 44 { p += 1 }
+                            if p < n && (json_bytes[p].as(Int)) == 44 { p += 1 }
                             let (b1, p_b) = tj_parse_str(json_bytes, n, p)
                             sb = b1
                             p = tj_skip_ws(json_bytes, n, p_b)
-                            if p < n && (json_bytes[p] as Int) == 93 { p += 1 }
+                            if p < n && (json_bytes[p].as(Int)) == 93 { p += 1 }
                         } else if ec == 34 {
                             // Legacy HF format: "a b"
                             let (pair_s, p_s) = tj_parse_str(json_bytes, n, p)

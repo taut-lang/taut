@@ -123,16 +123,16 @@ pub pure fn sext_imm12(imm12 Imm12) Int
 }
 
 pub pure fn enc_b(rel_insts Rel26) UInt32
-    ensures ((result as Int) & 67108863) == (rel_insts & 67108863)
+    ensures ((result.as!(Int)) & 67108863) == (rel_insts & 67108863)
 {
     pack_bits[UInt32](31..26: 5, 25..0: rel_insts)
 }
 
 pub pure fn enc_b(imm12 Imm12, rs2 Reg5, rs1 Reg5, funct3 Int where 0 <= self && self <= 7) UInt32
-    ensures (((result as Int) >> 20) & 31) == rs2
-    ensures (((result as Int) >> 15) & 31) == rs1
-    ensures (((result as Int) >> 12) & 7) == funct3
-    ensures ((result as Int) & 127) == 99
+    ensures (((result.as!(Int)) >> 20) & 31) == rs2
+    ensures (((result.as!(Int)) >> 15) & 31) == rs1
+    ensures (((result.as!(Int)) >> 12) & 7) == funct3
+    ensures ((result.as!(Int)) & 127) == 99
 {
     let u = imm12 & 4095
     pack_bits[UInt32](
@@ -146,44 +146,44 @@ pub pure fn enc_b(imm12 Imm12, rs2 Reg5, rs1 Reg5, funct3 Int where 0 <= self &&
 }
 
 pub pure fn enc_add_x(rd Reg5, rn Reg5, rm Reg5) UInt32
-    ensures (((result as Int) >> 16) & 31) == rm
-    ensures (((result as Int) >> 5) & 31) == rn
-    ensures ((result as Int) & 31) == rd
+    ensures (((result.as!(Int)) >> 16) & 31) == rm
+    ensures (((result.as!(Int)) >> 5) & 31) == rn
+    ensures ((result.as!(Int)) & 31) == rd
 {
-    (2332033024 | (rm << 16) | (rn << 5) | rd) as UInt32
+    (2332033024 | (rm << 16) | (rn << 5) | rd).as!(UInt32)
 }
 
 pub pure fn enc_cbz_x(rt Reg5, rel_insts Rel19) UInt32
-    ensures (((result as Int) >> 5) & 524287) == (rel_insts & 524287)
-    ensures ((result as Int) & 31) == rt
+    ensures (((result.as!(Int)) >> 5) & 524287) == (rel_insts & 524287)
+    ensures ((result.as!(Int)) & 31) == rt
 {
-    (3019898880 | ((rel_insts & 524287) << 5) | rt) as UInt32
+    (3019898880 | ((rel_insts & 524287) << 5) | rt).as!(UInt32)
 }
 
 pub pure fn enc_fp_add(is_f64 Bool, rd Reg5, rn Reg5, rm Reg5) UInt32
-    ensures (((result as Int) >> 16) & 31) == rm
-    ensures (((result as Int) >> 5) & 31) == rn
-    ensures ((result as Int) & 31) == rd
+    ensures (((result.as!(Int)) >> 16) & 31) == rm
+    ensures (((result.as!(Int)) >> 5) & 31) == rn
+    ensures ((result.as!(Int)) & 31) == rd
 {
     let base = if is_f64 { 509618176 } else { 505423872 }
-    (base | (rm << 16) | (rn << 5) | rd) as UInt32
+    (base | (rm << 16) | (rn << 5) | rd).as!(UInt32)
 }
 
 pub pure fn enc_rex(w Bit1, r Bit1, x Bit1, b Bit1) UInt8
-    ensures (((result as Int) >> 4) & 15) == 4
-    ensures (((result as Int) >> 3) & 1) == w
-    ensures (((result as Int) >> 2) & 1) == r
-    ensures (((result as Int) >> 1) & 1) == x
-    ensures ((result as Int) & 1) == b
+    ensures (((result.as!(Int)) >> 4) & 15) == 4
+    ensures (((result.as!(Int)) >> 3) & 1) == w
+    ensures (((result.as!(Int)) >> 2) & 1) == r
+    ensures (((result.as!(Int)) >> 1) & 1) == x
+    ensures ((result.as!(Int)) & 1) == b
 {
     pack_bits[UInt8](7..4: 4, 3: w, 2: r, 1: x, 0: b)
 }
 
 pub pure fn rv64_addw(rd Reg5, rs1 Reg5, rs2 Reg5) UInt32
-    ensures (((result as Int) >> 20) & 31) == rs2
-    ensures (((result as Int) >> 15) & 31) == rs1
-    ensures (((result as Int) >> 7) & 31) == rd
-    ensures ((result as Int) & 127) == 59
+    ensures (((result.as!(Int)) >> 20) & 31) == rs2
+    ensures (((result.as!(Int)) >> 15) & 31) == rs1
+    ensures (((result.as!(Int)) >> 7) & 31) == rd
+    ensures ((result.as!(Int)) & 127) == 59
 {
     pack_bits[UInt32](31..25: 0, 24..20: rs2, 19..15: rs1, 14..12: 0, 11..7: rd, 6..0: 59)
 }
@@ -702,16 +702,16 @@ pub pure fn phys_raw(pa PhysAddr) UInt64
 }
 
 pub pure fn sv39_record_raw(ppn UInt64, r Bool, w Bool, x Bool) UInt64 {
-    let rb = if r { 1 as UInt64 } else { 0 as UInt64 }
-    let wb = if w { 1 as UInt64 } else { 0 as UInt64 }
-    let xb = if x { 1 as UInt64 } else { 0 as UInt64 }
+    let rb = if r { 1.as(UInt64) } else { 0.as(UInt64) }
+    let wb = if w { 1.as(UInt64) } else { 0.as(UInt64) }
+    let xb = if x { 1.as(UInt64) } else { 0.as(UInt64) }
     let pte = Sv39Pte {
-        valid = 1 as UInt64,
+        valid = 1.as(UInt64),
         read = rb,
         write = wb,
         exec = xb,
-        ppn = ppn & (17592186044415 as UInt64),
-        reserved = 0 as UInt64,
+        ppn = ppn & (17592186044415.as(UInt64)),
+        reserved = 0.as(UInt64),
     }
     pte.raw()
 }
@@ -843,27 +843,27 @@ impl Severity {
     pub pure fn lsp_code(self) Int
         ensures result >= 1 && result <= 4
     {
-        self.tag() as Int
+        self.tag().as!(Int)
     }
 }
 
 pub pure fn code_plus_one(s Severity) Int
     ensures result >= 2 && result <= 5
 {
-    (s.tag() as Int) + 1
+    (s.tag().as!(Int)) + 1
 }
 
 pub pure fn scaled_code(s Severity, k Int) Int
     requires k >= 1 && k <= 10
     ensures result >= 1 && result <= 40
 {
-    (s.tag() as Int) * k
+    (s.tag().as!(Int)) * k
 }
 
 pub pure fn is_high_severity(s Severity) Bool
-    ensures result == ((s.tag() as Int) <= 2)
+    ensures result == ((s.tag().as!(Int)) <= 2)
 {
-    (s.tag() as Int) <= 2
+    (s.tag().as!(Int)) <= 2
 }
 "#;
     let mut prog = taut_syntax::parse(src).expect("parse DEF-60 enum tag delegation");
@@ -943,7 +943,7 @@ fn lean4_def61_helper_def_bitwise_in_index_emits_prelude() {
     let src = r#"
 pure fn hex_nibble_byte(n Int) Int {
     let hex = b"0123456789abcdef"
-    hex[n & 15] as Int
+    hex[n & 15].as!(Int)
 }
 
 pub pure fn fmt_indent_advance(cur_indent Int, delta Int) Int
@@ -1003,10 +1003,10 @@ pub pure fn ushr_param_msb(x UInt64) UInt64
 }
 
 pub pure fn sshr_param_neg(x Int64) Int64
-    requires x == (-4 as Int64)
-    ensures result == (-2 as Int64)
+    requires x == ((-4).as!(Int64))
+    ensures result == ((-2).as!(Int64))
 {
-    x >> (1 as Int64)
+    x >> (1.as(Int64))
 }
 "#;
     let prog = taut_syntax::parse(src).expect("parse DEF-83 unsigned/signed right-shift test");
@@ -1172,28 +1172,28 @@ pub pure fn pinned_or_u16(x UInt16) UInt16
 fn lean4_def110_negated_bool_conjunction_and_pure_helper_unfolding_machine_check() {
     let src = r#"
 pub pure fn ramfs_byte_allowed(b UInt8) Bool
-    ensures !result || (b != (0 as UInt8) && b != (92 as UInt8) && b >= (45 as UInt8) && b <= (122 as UInt8))
+    ensures !result || (b != (0.as(UInt8)) && b != (92.as(UInt8)) && b >= (45.as(UInt8)) && b <= (122.as(UInt8)))
 {
-    let is_slash_dot_dash = b == (47 as UInt8) || b == (46 as UInt8) || b == (45 as UInt8)
-    let is_digit = b >= (48 as UInt8) && b <= (57 as UInt8)
-    let is_upper = b >= (65 as UInt8) && b <= (90 as UInt8)
-    let is_under = b == (95 as UInt8)
-    let is_lower = b >= (97 as UInt8) && b <= (122 as UInt8)
+    let is_slash_dot_dash = b == (47.as(UInt8)) || b == (46.as(UInt8)) || b == (45.as(UInt8))
+    let is_digit = b >= (48.as(UInt8)) && b <= (57.as(UInt8))
+    let is_upper = b >= (65.as(UInt8)) && b <= (90.as(UInt8))
+    let is_under = b == (95.as(UInt8))
+    let is_lower = b >= (97.as(UInt8)) && b <= (122.as(UInt8))
     is_slash_dot_dash || is_digit || is_upper || is_under || is_lower
 }
 
 pub pure fn ramfs_path_step_safe(idx UInt64, prev UInt8, cur UInt8) Bool
     ensures !result || (ramfs_byte_allowed(cur)
-        && (idx != (0 as UInt64) || cur == (47 as UInt8))
-        && !(prev == (46 as UInt8) && cur == (46 as UInt8))
-        && !(prev == (47 as UInt8) && cur == (47 as UInt8))
-        && !(prev == (47 as UInt8) && cur == (46 as UInt8)))
+        && (idx != (0.as(UInt64)) || cur == (47.as(UInt8)))
+        && !(prev == (46.as(UInt8)) && cur == (46.as(UInt8)))
+        && !(prev == (47.as(UInt8)) && cur == (47.as(UInt8)))
+        && !(prev == (47.as(UInt8)) && cur == (46.as(UInt8))))
 {
     ramfs_byte_allowed(cur)
-        && (idx != (0 as UInt64) || cur == (47 as UInt8))
-        && !(prev == (46 as UInt8) && cur == (46 as UInt8))
-        && !(prev == (47 as UInt8) && cur == (47 as UInt8))
-        && !(prev == (47 as UInt8) && cur == (46 as UInt8))
+        && (idx != (0.as(UInt64)) || cur == (47.as(UInt8)))
+        && !(prev == (46.as(UInt8)) && cur == (46.as(UInt8)))
+        && !(prev == (47.as(UInt8)) && cur == (47.as(UInt8)))
+        && !(prev == (47.as(UInt8)) && cur == (46.as(UInt8)))
 }
 
 pub pure fn rejects_negated_disjunction(a Int, b Int) Bool
@@ -1253,8 +1253,8 @@ pub pure fn phys_to_ppn_via_let(p PhysAddr) UInt64
 }
 
 pub pure fn signed_off_shr(s SignedOff) Int64
-    requires s.raw() == (-4 as Int64)
-    ensures result == (-2 as Int64)
+    requires s.raw() == ((-4).as!(Int64))
+    ensures result == ((-2).as!(Int64))
 {
     s.raw() >> 1
 }

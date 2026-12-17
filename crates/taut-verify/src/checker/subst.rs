@@ -184,10 +184,9 @@ pub(super) fn subst_expr_self(expr: &Expr, subst: &BTreeMap<String, TypeExpr>) -
             ty: subst_type_expr(ty, subst),
             mode: *mode,
         },
-        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
             expr: Box::new(subst_expr_self(inner, subst)),
             ty: subst_type_expr(ty, subst),
-            returns_option: *returns_option,
         },
         ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
             scrutinee: Box::new(subst_expr_self(scrutinee, subst)),

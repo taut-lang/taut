@@ -1,5 +1,5 @@
 //! End-to-end parity & CLI verification for default-nominal `type`, contextual `alias`,
-//! transitional `W0452`, `@distinct alias` rejection (`E0216`), and 0-byte Pass 4.4 erasure
+//! retired `@distinct` (`E0452`), prefix `await` (`E0453`), infix `as`/`as?` (`E0454`), and 0-byte Pass 4.4 erasure
 //! across MIR, Cranelift JIT, LLVM AOT, and Kova (when installed) with `live_objects == 0`.
 
 use std::fs;
@@ -156,7 +156,7 @@ pub fn main() Int {
         "Pass 4.4 must erase Offset & Percent to 0-byte bare i64 in LLVM IR"
     );
 
-    // 2. CLI transitional `@distinct type` -> warning[W0452] + exit 0; `@distinct alias` -> E0216 + fail closed
+    // 2. CLI retired `@distinct type` & `@distinct alias` -> fail closed with E0452 + migration hints
     let legacy_file = dir.join("legacy_distinct.taut");
     fs::write(
         &legacy_file,
@@ -166,8 +166,8 @@ pub fn main() Int {
     let leg = run_taut(&dir, &cache, &["check", legacy_file.to_str().unwrap()]);
     let leg_err = String::from_utf8_lossy(&leg.stderr);
     assert!(
-        leg.status.success() && leg_err.contains("warning[W0452]"),
-        "@distinct type must exit 0 with warning[W0452], got status={:?} stderr:\n{}",
+        !leg.status.success() && leg_err.contains("E0452") && leg_err.contains("alias"),
+        "@distinct type must fail closed with E0452 + migration hint, got status={:?} stderr:\n{}",
         leg.status.code(),
         leg_err
     );
@@ -181,10 +181,68 @@ pub fn main() Int {
     let bad = run_taut(&dir, &cache, &["check", bad_file.to_str().unwrap()]);
     let bad_err = String::from_utf8_lossy(&bad.stderr);
     assert!(
-        !bad.status.success() && bad_err.contains("E0216"),
-        "@distinct alias must fail closed with E0216, got status={:?} stderr:\n{}",
+        !bad.status.success() && bad_err.contains("E0452"),
+        "@distinct alias must fail closed with E0452, got status={:?} stderr:\n{}",
         bad.status.code(),
         bad_err
+    );
+
+    // 3. CLI retired prefix `await` (E0453) and infix `as`/`as?` (E0454) fail closed with hints
+    let bad_await = dir.join("bad_prefix_await.taut");
+    fs::write(
+        &bad_await,
+        "async fn step(x Int) Int { x + 1 }\npub async fn main() Int { await step(1) }\n",
+    )
+    .unwrap();
+    let aw = run_taut(&dir, &cache, &["check", bad_await.to_str().unwrap()]);
+    let aw_err = String::from_utf8_lossy(&aw.stderr);
+    assert!(
+        !aw.status.success() && aw_err.contains("E0453") && aw_err.contains("expr.await"),
+        "prefix await must fail closed with E0453 + expr.await hint, got status={:?} stderr:\n{}",
+        aw.status.code(),
+        aw_err
+    );
+
+    let bad_cast = dir.join("bad_infix_as.taut");
+    fs::write(&bad_cast, "pub fn main(x Int) UInt8 { x as UInt8 }\n").unwrap();
+    let ca = run_taut(&dir, &cache, &["check", bad_cast.to_str().unwrap()]);
+    let ca_err = String::from_utf8_lossy(&ca.stderr);
+    assert!(
+        !ca.status.success() && ca_err.contains("E0454") && ca_err.contains("x.as(T)"),
+        "infix `as` must fail closed with E0454 + x.as(T) hint, got status={:?} stderr:\n{}",
+        ca.status.code(),
+        ca_err
+    );
+
+    // 4. CLI transitional procedural `size_of`/`align_of`/`offset_of`/`type_name` -> warning[W0455] + exit 0
+    let w455_file = dir.join("legacy_type_info.taut");
+    fs::write(
+        &w455_file,
+        "pub record Pair { a Int64, b Int64 }\npub fn main() Int { size_of[Pair]().as!(Int) }\n",
+    )
+    .unwrap();
+    let w455 = run_taut(&dir, &cache, &["check", w455_file.to_str().unwrap()]);
+    let w455_err = String::from_utf8_lossy(&w455.stderr);
+    assert!(
+        w455.status.success() && w455_err.contains("warning[W0455]") && w455_err.contains("T.type.size"),
+        "procedural size_of must exit 0 with warning[W0455] + T.type.size hint, got status={:?} stderr:\n{}",
+        w455.status.code(),
+        w455_err
+    );
+
+    let w455_ok_file = dir.join("allowed_type_info.taut");
+    fs::write(
+        &w455_ok_file,
+        "pub record Pair { a Int64, b Int64 }\n@allow(legacy_type_info)\npub fn main() Int { size_of[Pair]().as!(Int) }\n",
+    )
+    .unwrap();
+    let w455_ok = run_taut(&dir, &cache, &["check", w455_ok_file.to_str().unwrap()]);
+    let w455_ok_err = String::from_utf8_lossy(&w455_ok.stderr);
+    assert!(
+        w455_ok.status.success() && !w455_ok_err.contains("W0455"),
+        "@allow(legacy_type_info) must silence W0455, got status={:?} stderr:\n{}",
+        w455_ok.status.code(),
+        w455_ok_err
     );
 
     let _ = fs::remove_dir_all(&dir);

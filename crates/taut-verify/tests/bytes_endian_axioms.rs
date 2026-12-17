@@ -35,7 +35,7 @@ pub pure fn oop_roundtrip_u16_const(b_in Bytes, x Int) Int
     var b = b_in
     b.write_u16_le(0, x)
     assert b.len() == b_in.len()
-    b.read_u16_le(0) as Int
+    b.read_u16_le(0).as!(Int)
 }
 
 pub pure fn oop_roundtrip_u32_const(b_in Bytes, x Int) Int
@@ -45,7 +45,7 @@ pub pure fn oop_roundtrip_u32_const(b_in Bytes, x Int) Int
     var b = b_in
     b.write_u32_le(0, x)
     assert b.len() == b_in.len()
-    b.read_u32_le(0) as Int
+    b.read_u32_le(0).as!(Int)
 }
 
 pub pure fn oop_roundtrip_u64_bounded(b_in Bytes, x Int) Int
@@ -56,7 +56,7 @@ pub pure fn oop_roundtrip_u64_bounded(b_in Bytes, x Int) Int
     var b = b_in
     b.write_u64_le(8, x)
     assert b.len() == b_in.len()
-    b.read_u64_le(8) as Int
+    b.read_u64_le(8).as!(Int)
 }
 
 pub pure fn oop_roundtrip_u32_symbolic_off(b_in Bytes, off Int, x Int) Int
@@ -66,7 +66,7 @@ pub pure fn oop_roundtrip_u32_symbolic_off(b_in Bytes, off Int, x Int) Int
     var b = b_in
     b.write_u32_le(off, x)
     assert b.len() == b_in.len()
-    b.read_u32_le(off) as Int
+    b.read_u32_le(off).as!(Int)
 }
 
 pub pure fn oop_disjoint_const_offsets_u32_u16(b_in Bytes, x Int, y Int) Int
@@ -76,42 +76,42 @@ pub pure fn oop_disjoint_const_offsets_u32_u16(b_in Bytes, x Int, y Int) Int
     var b = b_in
     b.write_u32_le(0, x)
     b.write_u16_le(4, y)
-    assert b.read_u16_le(4) as Int == (y & 65535)
+    assert b.read_u16_le(4).as!(Int) == (y & 65535)
     assert b.len() == b_in.len()
-    b.read_u32_le(0) as Int
+    b.read_u32_le(0).as!(Int)
 }
 
 pub pure fn oop_disjoint_symbolic_frame_u32(b_in Bytes, off1 Int, off2 Int, x Int) Int
     requires 0 <= off1 && off1 + 4 <= b_in.len()
     requires 0 <= off2 && off2 + 4 <= b_in.len()
     requires off2 + 4 <= off1 || off1 + 4 <= off2
-    ensures result == (b_in.read_u32_le(off2) as Int)
+    ensures result == (b_in.read_u32_le(off2).as!(Int))
 {
     var b = b_in
     b.write_u32_le(off1, x)
-    b.read_u32_le(off2) as Int
+    b.read_u32_le(off2).as!(Int)
 }
 
 pub pure fn oop_disjoint_cross_width_u64_u16(b_in Bytes, off1 Int, off2 Int, x Int) Int
     requires 0 <= off1 && off1 + 8 <= b_in.len()
     requires 0 <= off2 && off2 + 2 <= b_in.len()
     requires off2 + 2 <= off1 || off1 + 8 <= off2
-    ensures result == (b_in.read_u16_le(off2) as Int)
+    ensures result == (b_in.read_u16_le(off2).as!(Int))
 {
     var b = b_in
     b.write_u64_le(off1, x)
-    b.read_u16_le(off2) as Int
+    b.read_u16_le(off2).as!(Int)
 }
 
 pub pure fn oop_typed_u16_u32_header(b_in Bytes, magic UInt32, flags UInt16) Int
     requires b_in.len() >= 8
-    ensures result == (magic as Int)
+    ensures result == (magic.as!(Int))
 {
     var b = b_in
     b.write_u32_le(0, magic)
     b.write_u16_le(4, flags)
-    assert (b.read_u16_le(4) as Int) == (flags as Int)
-    b.read_u32_le(0) as Int
+    assert (b.read_u16_le(4).as!(Int)) == (flags.as!(Int))
+    b.read_u32_le(0).as!(Int)
 }
 "#;
     let rep = check_user_src(src);
@@ -146,14 +146,14 @@ pub pure fn fn_roundtrip_u16(b Bytes, off Int, x Int) Int
     requires 0 <= off && off + 2 <= len(b)
     ensures result == (x & 65535)
 {
-    bytes_read_u16_le(bytes_write_u16_le(b, off, x), off) as Int
+    bytes_read_u16_le(bytes_write_u16_le(b, off, x), off).as!(Int)
 }
 
 pub pure fn fn_roundtrip_u32(b Bytes, off Int, x Int) Int
     requires 0 <= off && off + 4 <= bytes_len(b)
     ensures result == (x & 4294967295)
 {
-    bytes_read_u32_le(bytes_write_u32_le(b, off, x), off) as Int
+    bytes_read_u32_le(bytes_write_u32_le(b, off, x), off).as!(Int)
 }
 
 pub pure fn fn_roundtrip_u64_bounded(b Bytes, off Int, x Int) Int
@@ -161,7 +161,7 @@ pub pure fn fn_roundtrip_u64_bounded(b Bytes, off Int, x Int) Int
     requires 0 <= x && x <= 9223372036854775807
     ensures result == x
 {
-    bytes_read_u64_le(bytes_write_u64_le(b, off, x), off) as Int
+    bytes_read_u64_le(bytes_write_u64_le(b, off, x), off).as!(Int)
 }
 
 pub pure fn fn_length_preserved_u16(b Bytes, off Int, x Int) Bytes
@@ -189,16 +189,16 @@ pub pure fn fn_disjoint_let_chain(b Bytes, x Int, y Int) Int
     let b1 = bytes_write_u32_le(b, 0, x)
     let b2 = bytes_write_u64_le(b1, 4, y)
     assert len(b2) == len(b)
-    bytes_read_u32_le(b2, 0) as Int
+    bytes_read_u32_le(b2, 0).as!(Int)
 }
 
 pub pure fn fn_disjoint_symbolic_nested(b Bytes, off1 Int, off2 Int, x Int) Int
     requires 0 <= off1 && off1 + 4 <= len(b)
     requires 0 <= off2 && off2 + 4 <= len(b)
     requires off2 + 4 <= off1 || off1 + 4 <= off2
-    ensures result == (bytes_read_u32_le(b, off2) as Int)
+    ensures result == (bytes_read_u32_le(b, off2).as!(Int))
 {
-    bytes_read_u32_le(bytes_write_u32_le(b, off1, x), off2) as Int
+    bytes_read_u32_le(bytes_write_u32_le(b, off1, x), off2).as!(Int)
 }
 "#;
     let rep = check_std_src(src);
@@ -237,7 +237,7 @@ pub pure fn bad_wrong_offset(b_in Bytes, x Int) Int
 {
     var b = b_in
     b.write_u32_le(0, x)
-    b.read_u32_le(4) as Int
+    b.read_u32_le(4).as!(Int)
 }
 "#;
     let rep1 = check_user_src(wrong_offset);
@@ -255,7 +255,7 @@ pub pure fn bad_overlap_clobber(b_in Bytes, x Int, y Int) Int
     var b = b_in
     b.write_u32_le(0, x)
     b.write_u16_le(2, y)
-    b.read_u32_le(0) as Int
+    b.read_u32_le(0).as!(Int)
 }
 "#;
     let rep2 = check_user_src(overlap_clobber);
@@ -272,7 +272,7 @@ pub pure fn bad_corrupted_mask(b_in Bytes, x Int) Int
 {
     var b = b_in
     b.write_u32_le(0, x)
-    b.read_u32_le(0) as Int
+    b.read_u32_le(0).as!(Int)
 }
 "#;
     let rep3 = check_user_src(corrupted_mask);
@@ -289,7 +289,7 @@ pub pure fn bad_oob_write(b_in Bytes, x Int) Int
 {
     var b = b_in
     b.write_u32_le(0, x)
-    b.read_u32_le(0) as Int
+    b.read_u32_le(0).as!(Int)
 }
 "#;
     let rep4 = check_user_src(oob_write);
@@ -303,11 +303,11 @@ pub pure fn bad_oob_write(b_in Bytes, x Int) Int
 pub pure fn bad_missing_disjoint(b_in Bytes, off1 Int, off2 Int, x Int) Int
     requires 0 <= off1 && off1 + 4 <= b_in.len()
     requires 0 <= off2 && off2 + 4 <= b_in.len()
-    ensures result == (b_in.read_u32_le(off2) as Int)
+    ensures result == (b_in.read_u32_le(off2).as!(Int))
 {
     var b = b_in
     b.write_u32_le(off1, x)
-    b.read_u32_le(off2) as Int
+    b.read_u32_le(off2).as!(Int)
 }
 "#;
     let rep5 = check_user_src(missing_disjoint);
@@ -324,7 +324,7 @@ pub pure fn bad_endian_mismatch(b_in Bytes, x Int) Int
 {
     var b = b_in
     b.write_u32_le(0, x)
-    b.read_u32_be(0) as Int
+    b.read_u32_be(0).as!(Int)
 }
 "#;
     let rep6 = check_user_src(endian_mismatch);
@@ -339,7 +339,7 @@ pub pure fn bad_fn_mask(b Bytes, off Int, x Int) Int
     requires 0 <= off && off + 2 <= len(b)
     ensures result == x
 {
-    bytes_read_u16_le(bytes_write_u16_le(b, off, x), off) as Int
+    bytes_read_u16_le(bytes_write_u16_le(b, off, x), off).as!(Int)
 }
 "#;
     let rep7 = check_std_src(fn_bad_mask);

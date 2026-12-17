@@ -490,7 +490,7 @@ pub fn main() Int {
     var payload = Bytes.zeroed(4096)
     var i = 0
     while i < 4096 {
-        payload[i] = ((i * 13 + 5) & 255) as UInt8
+        payload[i] = ((i * 13 + 5) & 255).as!(UInt8)
         i = i + 1
     }
 
@@ -512,7 +512,7 @@ pub fn main() Int {
     b.append_range(hello, 6, 4)
 
     let ok_sizes = len(snap) == 4096 && len(c1) == 1024 && len(c2) == 3072 && len(s.buf) == 0 && len(b_alias) == 10
-    let ok_bytes = (c1[0] as Int) == 5 && (c2[0] as Int) == ((1024 * 13 + 5) & 255) && (snap[4095] as Int) == ((4095 * 13 + 5) & 255)
+    let ok_bytes = (c1[0].as!(Int)) == 5 && (c2[0].as!(Int)) == ((1024 * 13 + 5) & 255) && (snap[4095].as!(Int)) == ((4095 * 13 + 5) & 255)
     let ok_text = snap_b.to_text() == "hello-kovahello" && b.to_text() == "kova" && b_alias.to_text() == "hello-kova"
     if ok_sizes && ok_bytes && ok_text {
         print("BULK_BYTES_OK")

@@ -48,7 +48,7 @@
   <main id="main">
     <section class="section" style="padding-bottom:1.5rem;">
       <div class="container">
-        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->24 namespaces &middot; 92 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
+        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->24 namespaces &middot; 97 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
         <h1>Pure-Taut Standard Library</h1>
         <p class="lead">Zero-GC modules written in Taut and verified with Perceus <code>live_objects = 0</code> (auto-generated from <code>std/</code> via <code>scripts/sync_site.py</code> and guarded in CI). Import any module via <code>import std.&lt;namespace&gt;.&lt;module&gt;</code> (default-qualified <code>module.symbol</code>, or explicit <code>.*</code> / <code>.{Name}</code>) — click any module chip below to open its source.</p>
       </div>
@@ -151,10 +151,10 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/math/sqrt.taut">sqrt</a>
             </div>
           </article>
-          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/encoding encoding base64/base64 base64_decode base64_decode_text base64_encode base64_encode_text base64_url_decode base64_url_encode base64_url_encode_no_pad compress/compress adler32 crc32 crc32_range deflate_compress deflate_decompress deflate_decompress_from gzip_compress gzip_decompress zlib_compress zlib_decompress zlib_store csv/csv csv_encode csv_encode_row csv_parse dotenv/dotenv Dotenv dotenv_lookup dotenv_parse lookup parse json/json FromJson JsonDeserializer JsonEntry JsonError JsonParsed JsonSchema JsonSerializer JsonValue ToJson append array as_bool as_float as_int as_str at begin_record begin_seq begin_variant codepoint_to_utf8 decode derive_from_json_impl derive_json_schema_impl derive_to_json_impl serde/serde Deserialize Deserializer SerdeError Serialize Serializer derive_deserialize_impl derive_serialize_impl rename rename_all serde_err skip skip_if_none tag untagged_str toml/toml TomlDeserializer TomlDoc TomlFrame TomlSerializer emit_bool emit_bytes emit_float emit_int emit_null emit_text end_record end_seq end_variant expect_bool expect_bytes expect_float expect_int expect_text finish from_toml_string get_bool url/url QueryPair query_encode query_parse url_decode url_encode wire/wire WireDeserializer WireSerializer is_next_null new next_field next_seq_elem">
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/encoding encoding base64/base64 base64_decode base64_decode_text base64_encode base64_encode_text base64_url_decode base64_url_encode base64_url_encode_no_pad compress/compress adler32 crc32 crc32_range deflate_compress deflate_decompress deflate_decompress_from gzip_compress gzip_decompress zlib_compress zlib_decompress zlib_store csv/csv csv_encode csv_encode_row csv_parse dotenv/dotenv Dotenv dotenv_lookup dotenv_parse lookup parse json/codec JsonDeserializer JsonSerializer begin_record begin_seq begin_variant emit_bool emit_bytes emit_float emit_int emit_null emit_text end_record end_seq end_variant expect_bool expect_bytes expect_float expect_int expect_text finish from_json_string is_next_null new next_field json/derive derive_from_json_impl derive_json_schema_impl derive_to_json_impl json/derive_helpers json/parser codepoint_to_utf8 json/stringify escape_string push_escaped json/value FromJson JsonEntry JsonError JsonParsed JsonSchema JsonValue ToJson append array as_bool as_float as_int as_str at decode display encode from_json get get_bool get_float get_int get_str is_empty serde/serde Deserialize Deserializer SerdeError Serialize Serializer derive_deserialize_impl derive_serialize_impl rename rename_all serde_err skip skip_if_none tag untagged_str toml/toml TomlDeserializer TomlDoc TomlFrame TomlSerializer from_toml_string url/url QueryPair query_encode query_parse url_decode url_encode wire/wire WireDeserializer WireSerializer next_seq_elem">
             <div class="stdlib-head">
               <span class="language-token">std/encoding</span>
-              <a href="https://github.com/taut-lang/taut/tree/main/std/encoding">9 modules &rarr;</a>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/encoding">14 modules &rarr;</a>
             </div>
             <h3>Serialization &amp; Compression</h3>
             <p class="stdlib-summary">Format-agnostic compile-time reflection <code>serde</code> (<code>@derive(Serialize, Deserialize)</code>), zero-AST streaming SIMD JSON, compact binary <code>wire</code>, TOML, CSV, Base64, URL encoding, <code>.env</code>, and lossless compression.</p>
@@ -163,7 +163,12 @@
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/compress/compress.taut">compress/compress</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/csv/csv.taut">csv/csv</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/dotenv/dotenv.taut">dotenv/dotenv</a>
-              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/json/json.taut">json/json</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/json/codec.taut">json/codec</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/json/derive.taut">json/derive</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/json/derive_helpers.taut">json/derive_helpers</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/json/parser.taut">json/parser</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/json/stringify.taut">json/stringify</a>
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/json/value.taut">json/value</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/serde/serde.taut">serde/serde</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/toml/toml.taut">toml/toml</a>
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/encoding/url/url.taut">url/url</a>

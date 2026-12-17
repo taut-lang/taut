@@ -210,7 +210,7 @@ pub fn main() Int {
     let p = Vec2 { x = 10, y = 20 }
     let t = (3, 7)
     let a = area(Shape.Circle(2))
-    acc + p.x + p.y + t.0 + t.1 + a + (f as Int)
+    acc + p.x + p.y + t.0 + t.1 + a + (f.as!(Int))
 }
 "#;
         let (_prog, _report, mir) = lower_and_verify(src);
@@ -435,7 +435,7 @@ fn poly(x Int, y Int) Int {
 pub fn main() Int {
     let f = (3.0 + 4.0) * 6.0
     print("kbc-wire-ok")
-    poly(0, 5) + poly(1, 7) + poly(2, 20) + poly(5, 6) + (f as Int)
+    poly(0, 5) + poly(1, 7) + poly(2, 20) + poly(5, 6) + (f.as!(Int))
 }
 "#;
         let (_prog, _report, mir) = lower_and_verify(src);
@@ -613,7 +613,7 @@ record HttpReq {
     body Stream
 }
 fn make_req(i Int) HttpReq {
-    let b = Bytes.filled(65536, (i & 127) as UInt8)
+    let b = Bytes.filled(65536, (i & 127).as!(UInt8))
     let s = Stream { buf = b, tag = i }
     HttpReq { code = i + 1, body = s }
 }
@@ -622,8 +622,8 @@ fn check_cow_isolation() Int {
     var r2 = r1
     r2.body.buf[0] = 99u8
     r2.code = 555
-    let orig_b = r1.body.buf[0] as Int
-    let copy_b = r2.body.buf[0] as Int
+    let orig_b = r1.body.buf[0].as!(Int)
+    let copy_b = r2.body.buf[0].as!(Int)
     if orig_b == 7 && copy_b == 99 && r1.code == 8 && r2.code == 555 {
         1
     } else {
@@ -635,7 +635,7 @@ fn run_nested_loop(n Int) Int {
     var i = 0
     while i < n {
         let req = make_req(i)
-        acc += req.body.buf[0] as Int
+        acc += req.body.buf[0].as!(Int)
         i += 1
     }
     acc
@@ -701,10 +701,10 @@ pub fn main() Int {
     buf = bytes_write_u64_le(buf, 7, 0x0102030405060708)
     let snap = buf
     buf = bytes_write_u32_le(buf, 3, 0x76543210)
-    let r16 = bytes_read_u16_le(buf, 1) as Int
-    let r32 = bytes_read_u32_le(buf, 3) as Int
-    let s32 = bytes_read_u32_le(snap, 3) as Int
-    let r64 = bytes_read_u64_le(buf, 7) as Int
+    let r16 = bytes_read_u16_le(buf, 1).as!(Int)
+    let r32 = bytes_read_u32_le(buf, 3).as!(Int)
+    let s32 = bytes_read_u32_le(snap, 3).as!(Int)
+    let r64 = bytes_read_u64_le(buf, 7).as!(Int)
     // Native bitcast roundtrip for f64 and f32 (single-instruction fmov/bitcast, 0 C calls)
     let pi = 3.141592653589793
     let pi_bits = f64_to_bits(pi)
@@ -1476,7 +1476,7 @@ fn write_nested_mem() Int {
     let second = inst.memories[0].data.read_u32_le(0)
     var vp = VecPair { left = [1, 2], right = [3, 4] }
     swap_list(vp.left, vp.right)
-    (first as Int) + (second as Int) + vp.left[0]
+    (first.as!(Int)) + (second.as!(Int)) + vp.left[0]
 }
 
 fn self_read_and_nested_list_swap_safety() Int {
@@ -1484,8 +1484,8 @@ fn self_read_and_nested_list_swap_safety() Int {
     b.write_u32_le(4, 0x55667788)
     var inst = Inst { memories = [Mem { data = b }] }
     // Self-reading arg must NOT observe a NULL hole in `inst.memories[0].data`.
-    inst.memories[0].data.write_u32_le(0, inst.memories[0].data.read_u32_le(4) as Int)
-    let v = inst.memories[0].data.read_u32_le(0) as Int
+    inst.memories[0].data.write_u32_le(0, inst.memories[0].data.read_u32_le(4).as!(Int))
+    let v = inst.memories[0].data.read_u32_le(0).as!(Int)
     // Distinct boxed `List[List[Int]]` slots swapped via `inout` (zero-copy `take_list_slot`).
     var xs List[List[Int]] = [[7, 8]]
     var ys List[List[Int]] = [[9, 10]]
@@ -1631,7 +1631,7 @@ pub fn main() Int {
 
     var b = Bytes.filled(16, 0)
     b.write_u32_le(0, 0x12345678)
-    let r_u32 = b.read_u32_le(0) as Int
+    let r_u32 = b.read_u32_le(0).as!(Int)
     b.clear()
     let b_clr = if b.len() == 0 { 1 } else { 0 }
 
@@ -1751,7 +1751,7 @@ pub fn boot_stub() {
 @codegen.used
 pub fn boot_word_kernel(count Int, scale Float) Int {
     var acc Int = count * 2
-    let extra Int = (scale as Int) + 5
+    let extra Int = (scale.as!(Int)) + 5
     unsafe {
         asm_memory_barrier()
         raw_asm(".inst 0xd503201f")
@@ -1910,7 +1910,7 @@ pub fn use_opaque() Int {
     if h.is_null() {
         0
     } else {
-        unsafe { ctx_poll(h as Ptr[OpaqueCtx]) }
+        unsafe { ctx_poll(h.as(Ptr[OpaqueCtx])) }
     }
 }
 "#;
@@ -1940,7 +1940,7 @@ pub record Vec2i {
 }
 extern "C" fn sum_vec(v Vec2i) Int
 pub fn run_byval() Int {
-    let v = Vec2i { x = 1 as Int32, y = 2 as Int32 }
+    let v = Vec2i { x = 1.as(Int32), y = 2.as(Int32) }
     unsafe { sum_vec(v) }
 }
 "#;
@@ -1969,7 +1969,7 @@ pub record Vec2i {
 }
 extern "C" fn inspect_vec(p Ptr[Vec2i]) Int
 pub fn run_ptr() Int {
-    let v = Vec2i { x = 3 as Int32, y = 4 as Int32 }
+    let v = Vec2i { x = 3.as(Int32), y = 4.as(Int32) }
     unsafe { inspect_vec(ptr_of(v)) }
 }
 "#;
@@ -2058,21 +2058,21 @@ pub fn main() Int {
         let src = r#"
 pub fn main() Int {
     var canary_lo Int = 111222333
-    var buf [UInt8; 64] = [0 as UInt8; 64]
+    var buf [UInt8; 64] = [0.as(UInt8); 64]
     var canary_hi Int = 444555666
-    let mp = unsafe { MutPtr.of(buf) as MutPtr[UInt8] }
+    let mp = unsafe { MutPtr.of(buf).as(MutPtr[UInt8]) }
     var i Int = 0
     while i < 64 {
-        let ep = (mp as Int + i) as MutPtr[UInt8]
-        unsafe { ep.write(((i * 3 + 7) & 255) as UInt8) }
+        let ep = (mp.as!(Int) + i).as(MutPtr[UInt8])
+        unsafe { ep.write(((i * 3 + 7) & 255).as!(UInt8)) }
         i = i + 1
     }
-    let rp = unsafe { Ptr.of(buf) as Ptr[UInt8] }
+    let rp = unsafe { Ptr.of(buf).as(Ptr[UInt8]) }
     var sum Int = 0
     var j Int = 0
     while j < 64 {
-        let b_idx = buf[j] as Int
-        let b_ptr = unsafe { ((rp as Int + j) as Ptr[UInt8]).read() as Int }
+        let b_idx = buf[j].as!(Int)
+        let b_ptr = unsafe { ((rp.as!(Int) + j).as(Ptr[UInt8])).read().as!(Int) }
         if b_idx != b_ptr || b_idx != ((j * 3 + 7) & 255) {
             return -1
         }

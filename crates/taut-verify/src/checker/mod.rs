@@ -726,17 +726,30 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         ctx.acc.diagnostics.extend(ghost_diags);
     }
 
-    // Surface structured diagnostics emitted during module attribute resolution or `@comptime.check` hooks
-    // (e.g. `E0216` unknown/unimported attribute, `P2010`/`P2014` from `std/sync/topology.taut`,
-    // `E0953` from `std/lock/lock.taut`, or custom diagnostics from user domain libraries!).
+    // Surface structured diagnostics emitted during module attribute resolution, deprecation scans
+    // (`W0455`), or `@comptime.check` hooks (e.g. `E0216`, `P2010`/`P2014`, `E0953`, or custom user
+    // error codes such as `WIRE001`). Only explicitly tagged `cd.is_warning` entries route to
+    // `ctx.acc.warnings` (deduped by code+span); all other comptime diagnostics fail closed as errors.
     for cd in &program.comptime_diagnostics {
-        ctx.acc.diagnostics.push(Diagnostic {
+        let diag = Diagnostic {
             code: cd.code.clone(),
             message: cd.message.clone(),
             span: cd.span,
             notes: cd.notes.clone(),
             counterexample: BTreeMap::new(),
-        });
+        };
+        if cd.is_warning {
+            if !ctx.acc.warnings.iter().any(|w| {
+                w.code == diag.code
+                    && w.span.file_id == diag.span.file_id
+                    && w.span.start == diag.span.start
+                    && w.span.end == diag.span.end
+            }) {
+                ctx.acc.warnings.push(diag);
+            }
+        } else {
+            ctx.acc.diagnostics.push(diag);
+        }
     }
 
     // Read Derived DistributedAppManifest emitted by pure-Taut `std/sync/topology.taut`

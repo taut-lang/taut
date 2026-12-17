@@ -1226,10 +1226,9 @@ fn subst_expr(expr: &Expr, state: &SubstState, ctx: &mut AlphaCtx) -> Option<Exp
             ty: subst_type_expr_const(ty, &state.map, &state.type_map)?,
             mode: *mode,
         },
-        ExprKind::TryCast { expr: e, ty, returns_option } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: e, ty } => ExprKind::TryCast {
             expr: Box::new(subst_expr(e, state, ctx)?),
             ty: subst_type_expr_const(ty, &state.map, &state.type_map)?,
-            returns_option: *returns_option,
         },
         ExprKind::MatchPred { scrutinee, patterns } => {
             let ns = Box::new(subst_expr(scrutinee, state, ctx)?);

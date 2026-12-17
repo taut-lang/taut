@@ -120,14 +120,14 @@ pub fn make_inst(k Int32) MirInst
 }
 
 pub fn inst_hash(m MirInst) Int {
-    (m.op as Int) * 1 + (m.dst.raw() as Int) * 7 + (m.src1.raw() as Int) * 13
-        + (m.src2.raw() as Int) * 19 + (m.imm as Int) * 29 + (m.flags as Int) * 37
+    (m.op.as!(Int)) * 1 + (m.dst.raw().as!(Int)) * 7 + (m.src1.raw().as!(Int)) * 13
+        + (m.src2.raw().as!(Int)) * 19 + (m.imm.as!(Int)) * 29 + (m.flags.as!(Int)) * 37
 }
 
 pub fn main() Int {
     var xs List[MirInst] = []
     var i Int32 = 0i32
-    while i < 8i32 invariant i >= 0i32 && i <= 8i32 && len(xs) == (i as Int) {
+    while i < 8i32 invariant i >= 0i32 && i <= 8i32 && len(xs) == (i.as!(Int)) {
         xs.push(make_inst(i))
         i += 1i32
     }
@@ -298,7 +298,7 @@ pub record EmitCtx {
 }
 
 pub fn emit_with_width(inout ec EmitCtx, w BlockId) {
-    ec.bytes_emitted = ec.bytes_emitted + (w.raw() as Int)
+    ec.bytes_emitted = ec.bytes_emitted + (w.raw().as!(Int))
 }
 
 pub fn test_def92(inout ec EmitCtx) {

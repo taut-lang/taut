@@ -52,6 +52,7 @@ fn push_diag(
         message: message.into(),
         span,
         notes,
+        is_warning: false,
     });
 }
 

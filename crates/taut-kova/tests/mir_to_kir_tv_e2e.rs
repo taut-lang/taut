@@ -86,14 +86,14 @@ pub fn checked_u64_add_sub_mul(a UInt64, b UInt64) UInt64 {
 pub fn checked_narrow_i8_u8(a Int8, b UInt8) Int {
     let x = a + 1i8
     let y = b + 2u8
-    (x as Int) + (y as Int)
+    (x.as!(Int)) + (y.as!(Int))
 }
 
 pub fn checked_narrow_i32_u32(a Int32, b UInt32) Int {
     let x = a * 2i32
     let y = b + 5u32
-    let c = ((x as Int) + (y as Int)) as Int32
-    c as Int
+    let c = ((x.as!(Int)) + (y.as!(Int))).as!(Int32)
+    c.as!(Int)
 }
 
 pub fn checked_signed_div_rem(a Int, b Int) Int
@@ -115,7 +115,7 @@ pub fn checked_unsigned_div_rem(a UInt64, b UInt64) UInt64
 pub fn bitwise_and_shifts(a Int, b UInt64) Int {
     let x = (a & 255) | ((a ^ 15) << 2)
     let sr = a >> 3
-    let ur = (b >> 4u64) as Int
+    let ur = (b >> 4u64).as!(Int)
     let nb = ~a
     x.wrapping_add(sr).wrapping_add(ur).wrapping_add(nb)
 }
@@ -230,7 +230,7 @@ pub fn mut_signed_cmp(a Int, b Int) Int {
 }
 
 pub fn mut_narrow_sext(x Int) Int {
-    (x as Int8) as Int
+    (x.as!(Int8)).as!(Int)
 }
 
 pub fn mut_u64_checked_mul(a UInt64, b UInt64) UInt64 {

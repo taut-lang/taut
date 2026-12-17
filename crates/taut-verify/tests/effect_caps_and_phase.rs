@@ -148,7 +148,7 @@ pub async fn bad_await_in_phase() Int {
     let st = MiniStore { items = [1, 2] }
     var x = 0
     phase(st) {
-        x = await tick()
+        x = tick().await
     }
     x
 }

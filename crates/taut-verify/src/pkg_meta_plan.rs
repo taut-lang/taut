@@ -1135,7 +1135,7 @@ pub(crate) fn build_pkg_meta_plan(prog: &Program) -> PkgMetaPlan {
         );
     }
 
-    let allow_hits = prog.comptime_diagnostics.is_empty();
+    let allow_hits = prog.comptime_diagnostics.iter().all(|d| d.is_warning);
     let bundled_std_meta: Option<PathBuf> = if allow_hits && !meta_cache_disabled() {
         crate::db::bundled_std_meta_dir_for_target(&target_fp)
     } else {
@@ -1433,6 +1433,24 @@ impl PkgMetaPlan {
                 proofs.extend(reanchored);
                 warnings.extend(reanchored_warnings);
                 fn_summaries.extend(meta.pub_fn_summaries);
+            }
+        }
+        for cd in &prog.comptime_diagnostics {
+            if cd.is_warning
+                && !warnings.iter().any(|w| {
+                    w.code == cd.code
+                        && w.span.file_id == cd.span.file_id
+                        && w.span.start == cd.span.start
+                        && w.span.end == cd.span.end
+                })
+            {
+                warnings.push(Diagnostic {
+                    code: cd.code.clone(),
+                    message: cd.message.clone(),
+                    span: cd.span,
+                    notes: cd.notes.clone(),
+                    counterexample: BTreeMap::new(),
+                });
             }
         }
         summary.total_proofs =

@@ -509,7 +509,7 @@ fn default_literal_for_ty(ty: &TypeExpr) -> String {
         TypeExpr::Named { name, .. } => match name.as_str() {
             "Bool" => "false".into(),
             "Float" | "Float64" => "0.0".into(),
-            "Float32" => "0.0 as Float32".into(),
+            "Float32" => "0.0f32".into(),
             "Text" => "\"\"".into(),
             "List" => "[]".into(),
             _ => "0".into(),

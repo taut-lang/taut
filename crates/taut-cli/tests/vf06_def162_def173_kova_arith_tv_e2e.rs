@@ -180,16 +180,16 @@ pub pure fn proved_shift(x Int, k Int) Int
 fn main() Int {
     let a = shl_i64_dyn(1, 63)
     let b = shr_i64_dyn(a, 63)
-    let c = ushr_u64_dyn(0x8000000000000000u64, 63u64) as Int
-    let d = shl_u8_dyn(0x81u8, 1u8) as Int
-    let e = shr_u8_dyn(0x80u8, 7u8) as Int
-    let f = shl_i8_dyn(64i8, 1i8) as Int
-    let g = shr_i8_dyn(-128i8, 7i8) as Int
-    let h = shl_u16_dyn(0x8001u16, 1u16) as Int
-    let i = shr_i16_dyn(-32768i16, 15i16) as Int
-    let j = shl_u32_dyn(0x80000001u32, 1u32) as Int
-    let k = shr_i32_dyn(-2147483648i32, 31i32) as Int
-    let l = shr_u32_dyn(0x80000000u32, 31u32) as Int
+    let c = ushr_u64_dyn(0x8000000000000000u64, 63u64).as!(Int)
+    let d = shl_u8_dyn(0x81u8, 1u8).as!(Int)
+    let e = shr_u8_dyn(0x80u8, 7u8).as!(Int)
+    let f = shl_i8_dyn(64i8, 1i8).as!(Int)
+    let g = shr_i8_dyn(-128i8, 7i8).as!(Int)
+    let h = shl_u16_dyn(0x8001u16, 1u16).as!(Int)
+    let i = shr_i16_dyn(-32768i16, 15i16).as!(Int)
+    let j = shl_u32_dyn(0x80000001u32, 1u32).as!(Int)
+    let k = shr_i32_dyn(-2147483648i32, 31i32).as!(Int)
+    let l = shr_u32_dyn(0x80000000u32, 31u32).as!(Int)
     let p = proved_shift(0x12345678, 5)
     let tag = f"{a}:{b}:{c}:{d}:{e}:{f}:{g}:{h}:{i}:{j}:{k}:{l}:{p}"
     print(tag)
@@ -214,11 +214,11 @@ fn main() Int {
     let trap_cases: &[(&str, &str)] = &[
         ("shl_i64_64", "fn sh(x Int, k Int) Int { x << k }\nfn main() Int { sh(1, 64) }"),
         ("shr_i64_neg", "fn sh(x Int, k Int) Int { x >> k }\nfn main() Int { sh(1, -1) }"),
-        ("ushr_u64_64", "fn sh(x UInt64, k UInt64) UInt64 { x >> k }\nfn main() Int { sh(1u64, 64u64) as Int }"),
-        ("shl_u8_8", "fn sh(x UInt8, k UInt8) UInt8 { x << k }\nfn main() Int { sh(1u8, 8u8) as Int }"),
-        ("shr_i8_neg", "fn sh(x Int8, k Int8) Int8 { x >> k }\nfn main() Int { sh(1i8, -1i8) as Int }"),
-        ("shl_u16_16", "fn sh(x UInt16, k UInt16) UInt16 { x << k }\nfn main() Int { sh(1u16, 16u16) as Int }"),
-        ("shr_i32_32", "fn sh(x Int32, k Int32) Int32 { x >> k }\nfn main() Int { sh(1i32, 32i32) as Int }"),
+        ("ushr_u64_64", "fn sh(x UInt64, k UInt64) UInt64 { x >> k }\nfn main() Int { sh(1u64, 64u64).as!(Int) }"),
+        ("shl_u8_8", "fn sh(x UInt8, k UInt8) UInt8 { x << k }\nfn main() Int { sh(1u8, 8u8).as(Int) }"),
+        ("shr_i8_neg", "fn sh(x Int8, k Int8) Int8 { x >> k }\nfn main() Int { sh(1i8, -1i8).as(Int) }"),
+        ("shl_u16_16", "fn sh(x UInt16, k UInt16) UInt16 { x << k }\nfn main() Int { sh(1u16, 16u16).as(Int) }"),
+        ("shr_i32_32", "fn sh(x Int32, k Int32) Int32 { x >> k }\nfn main() Int { sh(1i32, 32i32).as(Int) }"),
     ];
     for (name, code) in trap_cases {
         let p = dir.join(format!("trap_{name}.taut"));
@@ -267,39 +267,39 @@ fn sat_i64_sub(a Int, b Int) Int { a.saturating_sub(b) }
 fn sat_i64_add(a Int, b Int) Int { a.saturating_add(b) }
 fn sat_i64_mul(a Int, b Int) Int { a.saturating_mul(b) }
 fn sat_u8_all(a UInt8, b UInt8) Int {
-    let s1 = a.saturating_add(b) as Int
-    let s2 = a.saturating_sub(b) as Int
-    let s3 = a.saturating_mul(b) as Int
+    let s1 = a.saturating_add(b).as!(Int)
+    let s2 = a.saturating_sub(b).as!(Int)
+    let s3 = a.saturating_mul(b).as!(Int)
     s1 * 1000000 + s2 * 1000 + s3
 }
 fn sat_i8_all(a Int8, b Int8) Int {
-    let s1 = a.saturating_add(b) as Int
-    let s2 = a.saturating_sub(b) as Int
-    let s3 = a.saturating_mul(b) as Int
+    let s1 = a.saturating_add(b).as!(Int)
+    let s2 = a.saturating_sub(b).as!(Int)
+    let s3 = a.saturating_mul(b).as!(Int)
     s1 * 1000000 + s2 * 1000 + s3
 }
 fn sat_u16_all(a UInt16, b UInt16) Int {
-    let s1 = a.saturating_add(b) as Int
-    let s2 = a.saturating_sub(b) as Int
-    let s3 = a.saturating_mul(b) as Int
+    let s1 = a.saturating_add(b).as!(Int)
+    let s2 = a.saturating_sub(b).as!(Int)
+    let s3 = a.saturating_mul(b).as!(Int)
     s1 ^ (s2 << 16) ^ (s3 << 32)
 }
 fn sat_i16_all(a Int16, b Int16) Int {
-    let s1 = a.saturating_add(b) as Int
-    let s2 = a.saturating_sub(b) as Int
-    let s3 = a.saturating_mul(b) as Int
+    let s1 = a.saturating_add(b).as!(Int)
+    let s2 = a.saturating_sub(b).as!(Int)
+    let s3 = a.saturating_mul(b).as!(Int)
     s1 ^ (s2 << 16) ^ (s3 << 32)
 }
 fn sat_u32_all(a UInt32, b UInt32) Int {
-    let s1 = a.saturating_add(b) as Int
-    let s2 = a.saturating_sub(b) as Int
-    let s3 = a.saturating_mul(b) as Int
+    let s1 = a.saturating_add(b).as!(Int)
+    let s2 = a.saturating_sub(b).as!(Int)
+    let s3 = a.saturating_mul(b).as!(Int)
     s1 ^ (s2 << 1) ^ (s3 << 2)
 }
 fn sat_i32_all(a Int32, b Int32) Int {
-    let s1 = a.saturating_add(b) as Int
-    let s2 = a.saturating_sub(b) as Int
-    let s3 = a.saturating_mul(b) as Int
+    let s1 = a.saturating_add(b).as!(Int)
+    let s2 = a.saturating_sub(b).as!(Int)
+    let s3 = a.saturating_mul(b).as!(Int)
     s1 ^ (s2 << 1) ^ (s3 << 2)
 }
 
@@ -309,15 +309,15 @@ fn main() Int {
     let umax = 18446744073709551615u64
 
     // Exact DEF-162.2 repro: UInt64(0).saturating_sub(1) MUST be 0, NOT -1/u64::MAX!
-    let u0 = wrapping { sat_u64_sub(0u64, 1u64) as Int }
-    let u0c = wrapping { U64_ZERO.saturating_sub(1u64) as Int }
-    let u1 = wrapping { sat_u64_sub(5u64, 100u64) as Int }
-    let u2 = wrapping { sat_u64_sub(10u64, 3u64) as Int }
-    let u3 = wrapping { sat_u64_add(umax, 1u64) as Int }
-    let u4 = wrapping { sat_u64_add(umax, umax) as Int }
-    let u5 = wrapping { sat_u64_mul(umax, 2u64) as Int }
-    let u6 = wrapping { sat_u64_mul(0u64, umax) as Int }
-    let u7 = wrapping { sat_u64_mul(10000000000u64, 10000000000u64) as Int }
+    let u0 = wrapping { sat_u64_sub(0u64, 1u64).as!(Int) }
+    let u0c = wrapping { U64_ZERO.saturating_sub(1u64).as!(Int) }
+    let u1 = wrapping { sat_u64_sub(5u64, 100u64).as!(Int) }
+    let u2 = wrapping { sat_u64_sub(10u64, 3u64).as!(Int) }
+    let u3 = wrapping { sat_u64_add(umax, 1u64).as!(Int) }
+    let u4 = wrapping { sat_u64_add(umax, umax).as!(Int) }
+    let u5 = wrapping { sat_u64_mul(umax, 2u64).as!(Int) }
+    let u6 = wrapping { sat_u64_mul(0u64, umax).as!(Int) }
+    let u7 = wrapping { sat_u64_mul(10000000000u64, 10000000000u64).as!(Int) }
 
     // Signed 64-bit boundary cases
     let s0 = sat_i64_add(imax, 1)
@@ -367,7 +367,7 @@ fn test_saturating_all_widths_live_zero() {
     assert (250u8).saturating_add(20u8) == 255u8
     assert (20u8).saturating_mul(20u8) == 255u8
     assert (-128i8).saturating_mul(-1i8) == 127i8
-    let msg = f"sat_ok_{sat_u64_sub(0u64, 1u64) as Int}"
+    let msg = f"sat_ok_{sat_u64_sub(0u64, 1u64).as!(Int)}"
     assert msg == "sat_ok_0"
 }
 "#,
@@ -542,13 +542,13 @@ fn main() Int {
         }
         i = i + 1
     }
-    let b16 = (0x1234u16).bswap() as Int
-    let b32 = (0x12345678u32).bswap() as Int
-    let b64 = wrapping { (0x0123456789abcdefu64).bswap() as Int }
+    let b16 = (0x1234u16).bswap().as!(Int)
+    let b32 = (0x12345678u32).bswap().as!(Int)
+    let b64 = wrapping { (0x0123456789abcdefu64).bswap().as!(Int) }
     let cz = (0x0010000000000000u64).clz()
     let tz = (0x0010000000000000u64).ctz()
     let pc = (0x0123456789abcdefu64).popcnt()
-    let summary = f"{wrapping { acc as Int }}:{b16}:{b32}:{b64}:{cz}:{tz}:{pc}"
+    let summary = f"{acc.wrapping_as(Int)}:{b16}:{b32}:{b64}:{cz}:{tz}:{pc}"
     print(summary)
     0
 }

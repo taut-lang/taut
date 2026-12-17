@@ -814,51 +814,44 @@ impl LowerCtx {
             id: Default::default(),
         };
         let make_err = || {
-            if returns_option {
+            let tail = if returns_option {
                 Expr {
-                    kind: ExprKind::Block(Block {
-                        stmts: vec![],
-                        tail: Some(Box::new(Expr {
-                            kind: ExprKind::Ident("None".into()),
-                            span: sp,
-                            id: Default::default(),
-                        })),
-                        span: sp,
-                    }),
+                    kind: ExprKind::Ident("None".into()),
                     span: sp,
                     id: Default::default(),
                 }
             } else {
                 Expr {
-                    kind: ExprKind::Block(Block {
-                        stmts: vec![],
-                        tail: Some(Box::new(Expr {
-                            kind: ExprKind::Call {
-                                callee: Box::new(Expr {
-                                    kind: ExprKind::Ident("Err".into()),
-                                    span: sp,
-                                    id: Default::default(),
-                                }),
-                                args: vec![CallArg {
-                                    name: None,
-                                    value: Expr {
-                                        kind: ExprKind::Str(format!(
-                                            "refinement check failed for `{}`",
-                                            dst_ty.display_name()
-                                        )),
-                                        span: sp,
-                                        id: Default::default(),
-                                    },
-                                }],
-                            },
+                    kind: ExprKind::Call {
+                        callee: Box::new(Expr {
+                            kind: ExprKind::Ident("Err".into()),
                             span: sp,
                             id: Default::default(),
-                        })),
-                        span: sp,
-                    }),
+                        }),
+                        args: vec![CallArg {
+                            name: None,
+                            value: Expr {
+                                kind: ExprKind::Str(format!(
+                                    "refinement check failed for `{}`",
+                                    dst_ty.display_name()
+                                )),
+                                span: sp,
+                                id: Default::default(),
+                            },
+                        }],
+                    },
                     span: sp,
                     id: Default::default(),
                 }
+            };
+            Expr {
+                kind: ExprKind::Block(Block {
+                    stmts: vec![],
+                    tail: Some(Box::new(tail)),
+                    span: sp,
+                }),
+                span: sp,
+                id: Default::default(),
             }
         };
 

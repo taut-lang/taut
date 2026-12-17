@@ -212,20 +212,20 @@ pub fn main() Int {
     assert store.is_valid(h2)
 
     // 6. S2: Exact C layouts (`@ffi.repr(C)`, `@ffi.packed`, `@ffi.align`), `size_of`, `align_of`, `offset_of`
-    assert size_of[CPoint]() == 12
-    assert align_of[CPoint]() == 4
-    assert offset_of(CPoint, "tag") == 0
-    assert offset_of(CPoint, "x") == 4
-    assert offset_of(CPoint, "y") == 8
+    assert CPoint.type.size == 12
+    assert CPoint.type.align == 4
+    assert CPoint.type.offset_of(tag) == 0
+    assert CPoint.type.offset_of(x) == 4
+    assert CPoint.type.offset_of(y) == 8
 
-    assert size_of[PackedHdr]() == 7
-    assert align_of[PackedHdr]() == 1
-    assert offset_of(PackedHdr, "ver") == 0
-    assert offset_of(PackedHdr, "port") == 1
-    assert offset_of(PackedHdr, "seq") == 3
+    assert PackedHdr.type.size == 7
+    assert PackedHdr.type.align == 1
+    assert PackedHdr.type.offset_of(ver) == 0
+    assert PackedHdr.type.offset_of(port) == 1
+    assert PackedHdr.type.offset_of(seq) == 3
 
-    assert size_of[CacheAligned]() == 64
-    assert align_of[CacheAligned]() == 64
+    assert CacheAligned.type.size == 64
+    assert CacheAligned.type.align == 64
 
     var pt = CPoint { tag = 7, x = -42, y = 3.5 }
     assert pt.tag == 7

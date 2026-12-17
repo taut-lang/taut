@@ -268,7 +268,7 @@ pub fn main() Int {
     inc(acc, 5)
     let p = Pt { x = 4, y = 6 }
     let t = (1, 2)
-    acc + p.x + p.y + t.0 + t.1 + eval_k(Kind.A(5)) + (f as Int)
+    acc + p.x + p.y + t.0 + t.1 + eval_k(Kind.A(5)) + (f.as!(Int))
 }
 "#,
     )
@@ -770,9 +770,9 @@ pub fn main() Int {
         let a = mem.alloc(16)
         let b = mem.alloc(16)
         discard mem.memset(a, 0x42, 16)
-        discard mem.memcpy(b, a as Ptr[UInt8], 16)
-        let eq = mem.memcmp(a as Ptr[UInt8], b as Ptr[UInt8], 16)
-        let v = (b as Ptr[UInt8]).add(7).read() as Int
+        discard mem.memcpy(b, a.as(Ptr[UInt8]), 16)
+        let eq = mem.memcmp(a.as(Ptr[UInt8]), b.as(Ptr[UInt8]), 16)
+        let v = b.as(Ptr[UInt8]).add(7).read().as(Int)
         mem.free(a, 16)
         mem.free(b, 16)
         if eq == 0 && v == 66 { 41 } else { -1000 }
@@ -781,52 +781,52 @@ pub fn main() Int {
 
     // B. `ptr_of` / `mut_ptr_of` on stack locals initialized to 0 AND -1 (must NOT be NULL / value!)
     var z Int = 0
-    var neg_i32 Int32 = -1 as Int32
-    var b8 UInt8 = 0 as UInt8
-    var s16 Int16 = -5 as Int16
-    var f32v Float32 = 1.5 as Float32
+    var neg_i32 Int32 = -1i32
+    var b8 UInt8 = 0u8
+    var s16 Int16 = -5i16
+    var f32v Float32 = 1.5f32
     unsafe {
         let pz = MutPtr.of(z)
         assert !pz.is_null()
         pz.write(12345)
-        MutPtr.of(neg_i32).write(42 as Int32)
-        MutPtr.of(b8).write(200 as UInt8)
-        MutPtr.of(s16).write(-300 as Int16)
-        MutPtr.of(f32v).write(6.25 as Float32)
+        MutPtr.of(neg_i32).write(42i32)
+        MutPtr.of(b8).write(200u8)
+        MutPtr.of(s16).write(-300i16)
+        MutPtr.of(f32v).write(6.25f32)
     }
     let r_z = unsafe { Ptr.of(z).read() }
-    let r_i32 = unsafe { Ptr.of(neg_i32).read() as Int }
-    let r_b8 = unsafe { Ptr.of(b8).read() as Int }
-    let r_s16 = unsafe { Ptr.of(s16).read() as Int }
+    let r_i32 = unsafe { Ptr.of(neg_i32).read().as(Int) }
+    let r_b8 = unsafe { Ptr.of(b8).read().as(Int) }
+    let r_s16 = unsafe { Ptr.of(s16).read().as(Int) }
     let r_f32 = unsafe { Ptr.of(f32v).read() }
     assert z == 12345 && r_z == 12345
-    assert (neg_i32 as Int) == 42 && r_i32 == 42
-    assert (b8 as Int) == 200 && r_b8 == 200
-    assert (s16 as Int) == -300 && r_s16 == -300
-    assert r_f32 > 6.24 && r_f32 < 6.26 && (f32v as Float) > 6.24 && (f32v as Float) < 6.26
+    assert neg_i32.as(Int) == 42 && r_i32 == 42
+    assert b8.as(Int) == 200 && r_b8 == 200
+    assert s16.as(Int) == -300 && r_s16 == -300
+    assert r_f32 > 6.24 && r_f32 < 6.26 && f32v.as(Float) > 6.24 && f32v.as(Float) < 6.26
 
     // C. Width-exact `ptr_write` / `ptr_read` into a packed 16-byte buffer (ZERO adjacent byte clobber!)
     var buf = Bytes.filled(16, 170) // 0xAA sentinel everywhere
     let packed_ok = ffi.with_bytes_slice(buf, |base, _n| {
         unsafe {
-            let p_u8 = base as MutPtr[UInt8]
-            p_u8.add(1).write(0x55 as UInt8)
-            let p_i16 = p_u8.add(4) as MutPtr[Int16]
-            p_i16.write(-1234 as Int16)
-            let p_i32 = p_u8.add(8) as MutPtr[Int32]
-            p_i32.write(0x12345678 as Int32)
-            let p_f32 = p_u8.add(12) as MutPtr[Float32]
-            p_f32.write(3.5 as Float32)
+            let p_u8 = base.as(MutPtr[UInt8])
+            p_u8.add(1).write(0x55u8)
+            let p_i16 = p_u8.add(4).as(MutPtr[Int16])
+            p_i16.write(-1234i16)
+            let p_i32 = p_u8.add(8).as(MutPtr[Int32])
+            p_i32.write(0x12345678i32)
+            let p_f32 = p_u8.add(12).as(MutPtr[Float32])
+            p_f32.write(3.5f32)
 
             // Neighbor sentinels MUST remain 0xAA (170)!
-            assert (p_u8.read() as Int) == 170
-            assert (p_u8.add(1).read() as Int) == 85
-            assert (p_u8.add(2).read() as Int) == 170
-            assert (p_u8.add(3).read() as Int) == 170
-            assert (p_i16.read() as Int) == -1234
-            assert (p_u8.add(6).read() as Int) == 170
-            assert (p_u8.add(7).read() as Int) == 170
-            assert (p_i32.read() as Int) == 305419896
+            assert p_u8.read().as(Int) == 170
+            assert p_u8.add(1).read().as(Int) == 85
+            assert p_u8.add(2).read().as(Int) == 170
+            assert p_u8.add(3).read().as(Int) == 170
+            assert p_i16.read().as(Int) == -1234
+            assert p_u8.add(6).read().as(Int) == 170
+            assert p_u8.add(7).read().as(Int) == 170
+            assert p_i32.read().as(Int) == 305419896
             let fv = p_f32.read()
             assert fv > 3.49 && fv < 3.51
             100
@@ -834,13 +834,13 @@ pub fn main() Int {
     })
 
     // D. Native volatile read/write via D-37 MIR (`load.volatile.*` / `store.volatile`)
-    var vreg Int32 = 10 as Int32
+    var vreg Int32 = 10i32
     let v_after = unsafe {
         let vp = MutPtr.of(vreg)
-        vp.write_volatile(77 as Int32)
-        (vp as Ptr[Int32]).read_volatile() as Int
+        vp.write_volatile(77i32)
+        vp.as(Ptr[Int32]).read_volatile().as(Int)
     }
-    assert v_after == 77 && (vreg as Int) == 77
+    assert v_after == 77 && vreg.as(Int) == 77
 
     // E. Native indirect C function pointer call `c_fn_ptr` + `c_call_ptr`
     let fp = c_fn_ptr(cb_mul_add)
@@ -1474,13 +1474,13 @@ pub fn main() Int {
     assert envs2[0][0].v == 20 && base2[0].v == 22
 
     // 3. FieldLoad -> StoreLocal -> inout mutation (List[Box] + 4B List[Int32])
-    var h = Holder { items = [Box { v = 30 }], tags = [300 as Int32, 301 as Int32] }
+    var h = Holder { items = [Box { v = 30 }], tags = [300.as(Int32), 301.as(Int32)] }
     var hi = h.items
     bump(hi, 33)
     assert h.items[0].v == 30 && hi[0].v == 33
     var ht = h.tags
-    bump_i32(ht, 999 as Int32)
-    assert (h.tags[0] as Int) == 300 && (ht[0] as Int) == 999
+    bump_i32(ht, 999.as(Int32))
+    assert (h.tags[0].as!(Int)) == 300 && (ht[0].as!(Int)) == 999
 
     // 4. TupleLoad & EnumFieldLoad extraction + mutation
     let tup = (h.items, 7)
@@ -1515,20 +1515,20 @@ pub fn main() Int {
     assert envs[0][0].v == 10 && h.items[0].v == 30
 
     // 7. 4B List[Int32] push / StoreIndex / discard-pop inline shrink (both local & field)
-    var i32s = List.filled(4, -5 as Int32)
-    i32s.push(42 as Int32)
-    i32s[1] = -12345 as Int32
-    assert len(i32s) == 5 && (i32s[0] as Int) == -5 && (i32s[1] as Int) == -12345 && (i32s[4] as Int) == 42
+    var i32s = List.filled(4, (-5).as!(Int32))
+    i32s.push(42.as(Int32))
+    i32s[1] = (-12345).as!(Int32)
+    assert len(i32s) == 5 && (i32s[0].as!(Int)) == -5 && (i32s[1].as!(Int)) == -12345 && (i32s[4].as!(Int)) == 42
     discard i32s.pop()
-    assert len(i32s) == 4 && (i32s[3] as Int) == -5
+    assert len(i32s) == 4 && (i32s[3].as!(Int)) == -5
 
-    var h2 = Holder { items = [Box { v = 30 }], tags = [300 as Int32, 301 as Int32] }
+    var h2 = Holder { items = [Box { v = 30 }], tags = [300.as(Int32), 301.as(Int32)] }
     // 8. Read-only snapshot `saved_ro = h2.items` MUST survive subsequent in-place `bump(h2.items, 99)`!
     let saved_ro = h2.items
     bump(h2.items, 99)
     assert saved_ro[0].v == 30 && h2.items[0].v == 99
     discard h2.tags.pop()
-    assert len(h2.tags) == 1 && (h2.tags[0] as Int) == 300
+    assert len(h2.tags) == 1 && (h2.tags[0].as!(Int)) == 300
 
     // 9. Kova Stage-1 repro: nested `if` / loop `BlockParam` (Phi) merging live local & `LoadIndex` (rc == 1)!
     var base_env List[Box] = [Box { v = 99 }]
@@ -1559,7 +1559,7 @@ pub fn main() Int {
     bump(picked, 888)
     assert picked[0].v == 888 && base_env[0].v == 99
 
-    let ans = e2[0].v + h.items[0].v + (h.tags[0] as Int)
+    let ans = e2[0].v + h.items[0].v + (h.tags[0].as!(Int))
     print(ans)
     ans
 }
@@ -1713,8 +1713,8 @@ pub fn sum_to(n Int) Int {
 
 @ffi.export("narrow_mix")
 pub fn narrow_mix(a UInt8, b Int8) Int {
-    let u = a.wrapping_add(100u8) as Int
-    let s = b.wrapping_sub(5i8) as Int
+    let u = a.wrapping_add(100u8).as!(Int)
+    let s = b.wrapping_sub(5i8).as!(Int)
     u + s
 }
 

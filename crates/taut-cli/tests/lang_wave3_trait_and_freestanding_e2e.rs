@@ -430,19 +430,19 @@ pub record Pte {
 @target(os = "freestanding", arch = "riscv64")
 @mem.no_heap
 pub pure fn arch_magic() Int64 {
-    243 as Int64
+    243.as(Int64)
 }
 
 @target(os = "freestanding", arch = "aarch64")
 @mem.no_heap
 pub pure fn arch_magic() Int64 {
-    183 as Int64
+    183.as(Int64)
 }
 
 @target(os = "freestanding", arch = "x86_64")
 @mem.no_heap
 pub pure fn arch_magic() Int64 {
-    62 as Int64
+    62.as(Int64)
 }
 
 @ffi.export
@@ -454,34 +454,34 @@ pub fn keel_boot_init(mmio_addr UInt64, frame_ppn UInt64) Int64 {
     let banner = c"keel-boot"
     let sig = b"KEEL\x00\x01"
     let pte = Pte {
-        valid = 1 as UInt64,
-        read = 1 as UInt64,
-        write = 1 as UInt64,
-        exec = 0 as UInt64,
-        ppn = frame_ppn & (0xFFFFFFFFFFF as UInt64),
-        rsv = 0 as UInt64,
+        valid = 1.as(UInt64),
+        read = 1.as(UInt64),
+        write = 1.as(UInt64),
+        exec = 0.as(UInt64),
+        ppn = frame_ppn & (0xFFFFFFFFFFF.as(UInt64)),
+        rsv = 0.as(UInt64),
     }
     let pte_bits = pte.raw()
-    var acc UInt64 = 0 as UInt64
+    var acc UInt64 = 0.as(UInt64)
     unsafe {
-        if mmio_addr != (0 as UInt64) {
-            let reg = pa.raw() as MutPtr[UInt64]
+        if mmio_addr != (0.as(UInt64)) {
+            let reg = pa.raw().as(MutPtr[UInt64])
             reg.write_volatile(pte_bits)
             atomic_fence(4)
             acc = reg.read_volatile()
         }
-        let b0 = banner.read() as UInt64
+        let b0 = banner.read().as!(UInt64)
         acc = wrapping { acc + b0 }
     }
-    let sig_len = sig.len() as Int64
-    let sig0 = sig[0] as Int64
+    let sig_len = sig.len().as!(Int64)
+    let sig0 = sig[0].as!(Int64)
     // DEF-77: 512-byte zero-initialized stack array must NEVER cause LLVM `-O2`
     // `LoopIdiomRecognize` to synthesize an undefined external `call @memset`!
-    var scratch [UInt8; 512] = [0 as UInt8; 512]
-    scratch[0] = (mmio_addr & (255 as UInt64)) as UInt8
-    let scratch_chk = (scratch[0] as Int64) + (scratch[511] as Int64)
+    var scratch [UInt8; 512] = [0.as(UInt8); 512]
+    scratch[0] = (mmio_addr & (255.as(UInt64))).as!(UInt8)
+    let scratch_chk = (scratch[0].as!(Int64)) + (scratch[511].as!(Int64))
     let arch = arch_magic()
-    wrapping { (acc as Int64) + sig_len + sig0 + scratch_chk + arch }
+    wrapping { (acc.as!(Int64)) + sig_len + sig0 + scratch_chk + arch }
 }
 "#;
     let dir = unique_tmp("freestanding_64");
@@ -675,18 +675,18 @@ pub record Sv39Pte {
 @mem.no_heap
 pub pure fn sv39_pte_record_raw(ppn UInt64, r Bool, w Bool, x Bool) UInt64
     requires !(w && x)
-    ensures ((result & (4 as UInt64)) == (0 as UInt64)) || ((result & (8 as UInt64)) == (0 as UInt64))
+    ensures ((result & 4u64) == 0u64) || ((result & 8u64) == 0u64)
 {
-    let rb = if r { 1 as UInt64 } else { 0 as UInt64 }
-    let wb = if w { 1 as UInt64 } else { 0 as UInt64 }
-    let xb = if x { 1 as UInt64 } else { 0 as UInt64 }
+    let rb = if r { 1u64 } else { 0u64 }
+    let wb = if w { 1u64 } else { 0u64 }
+    let xb = if x { 1u64 } else { 0u64 }
     let pte = Sv39Pte {
-        valid = 1 as UInt64,
+        valid = 1u64,
         read = rb,
         write = wb,
         exec = xb,
-        ppn = ppn & (17592186044415 as UInt64),
-        reserved = 0 as UInt64,
+        ppn = ppn & 17592186044415u64,
+        reserved = 0u64,
     }
     pte.raw()
 }
@@ -699,7 +699,7 @@ pub pure fn phys_raw(pa PhysAddr) UInt64 {
 // DEF-65: user-defined function sharing a CORE_SYSCALLS name (`task_spawn`).
 @mem.no_heap
 pub fn task_spawn(tid UInt64, prio UInt64) UInt64 {
-    wrapping { (tid << (8 as UInt64)) | (prio & (255 as UInt64)) }
+    wrapping { (tid << 8u64) | (prio & 255u64) }
 }
 
 @ffi.export
@@ -707,11 +707,11 @@ pub fn task_spawn(tid UInt64, prio UInt64) UInt64 {
 @mem.no_heap
 pub fn keel_def_entry(ppn UInt64, tid UInt64) UInt64 {
     let err = KernelErr.DoubleFree
-    let t = err.tag() as UInt64
+    let t = err.tag().as(UInt64)
     let pte = sv39_pte_record_raw(ppn, true, false, true)
     let spawned = task_spawn(tid, t)
     let banner = c"KEEL-DEF68"
-    let b0 = unsafe { banner.read() as UInt64 }
+    let b0 = unsafe { banner.read().as(UInt64) }
     wrapping { pte ^ spawned ^ b0 ^ phys_raw(PhysAddr.from(ppn)) }
 }
 "#;

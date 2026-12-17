@@ -1269,19 +1269,7 @@ impl<'a> TrapScanCtx<'a> {
                 }
                 self.scan_expr(inner, inst, fn_disp, locals, subst, in_wrapping);
             }
-            ExprKind::TryCast { expr: inner, ty, returns_option } => {
-                if !*returns_option {
-                    let eff_ty = subst_type_expr(ty, subst);
-                    let proved = Self::proved_in(&self.report.mir.infallible_casts, expr.id, inst);
-                    self.record_site(
-                        fn_disp,
-                        TrapKind::NarrowingCast,
-                        proved,
-                        expr.span,
-                        format!("as? {}", eff_ty.display_name()),
-                        "fallible refinement/narrowing cast not statically proved infallible",
-                    );
-                }
+            ExprKind::TryCast { expr: inner, .. } => {
                 self.scan_expr(inner, inst, fn_disp, locals, subst, in_wrapping);
             }
             ExprKind::Cast { expr: inner, ty, mode } => {

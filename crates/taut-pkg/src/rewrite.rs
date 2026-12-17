@@ -235,6 +235,7 @@ pub(super) fn rewrite_attrs(
                         ),
                         span: attr.span,
                         notes: vec![],
+                        is_warning: false,
                     });
                 } else if !taut_syntax::is_builtin_attr_name(&orig_name) {
                     let available: Vec<String> = dep_exp.pub_attrs.keys().cloned().collect();
@@ -251,6 +252,7 @@ pub(super) fn rewrite_attrs(
                         ),
                         span: attr.span,
                         notes: vec![note],
+                        is_warning: false,
                     });
                 }
             }
@@ -593,6 +595,7 @@ pub(super) fn rewrite_expr_bindings(
                             mods.first().map(|m| m.as_str()).unwrap_or("mod"),
                             s
                         )],
+                        is_warning: false,
                     });
                 } else if let Some((mapped, pkgs)) = bindings.direct_aliases.get(s.as_str()) {
                     *s = mapped.clone();

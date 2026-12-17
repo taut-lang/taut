@@ -24,47 +24,47 @@ pub record BadInvRec {
 pub fn cast_u8_wrap_proved() Int
     ensures result == 0
 {
-    (wrapping { 256 as UInt8 }) as Int
+    (wrapping { 256.as(UInt8) }).as!(Int)
 }
 
 pub fn cast_neg1_u8_proved() Int
     ensures result == 255
 {
-    (wrapping { -1 as UInt8 }) as Int
+    (wrapping { (-1).as!(UInt8) }).as!(Int)
 }
 
 pub fn cast_128_i8_proved() Int
     ensures result == -128
 {
-    (wrapping { 128 as Int8 }) as Int
+    (wrapping { 128.as(Int8) }).as!(Int)
 }
 
 pub fn cast_u8_range_proved(x Int) Int
     ensures result >= 0 && result <= 255
 {
-    (wrapping { x as UInt8 }) as Int
+    (wrapping { x.as!(UInt8) }).as!(Int)
 }
 
 pub fn cast_i16_range_proved(x Int) Int
     ensures result >= -32768 && result <= 32767
 {
-    (wrapping { x as Int16 }) as Int
+    (wrapping { x.as!(Int16) }).as!(Int)
 }
 
 pub fn narrow_u8_add_proved(a UInt8, b UInt8) Int
     ensures result >= 0 && result <= 255
 {
-    (a + b) as Int
+    (a + b).as!(Int)
 }
 
 pub fn narrow_u8_inc_wraps_refuted(a UInt8) Int
-    ensures result > (a as Int)
+    ensures result > (a.as!(Int))
 {
-    (a + (1 as UInt8)) as Int
+    (a + (1.as(UInt8))).as!(Int)
 }
 
 pub fn narrow_i8_after_loop_refuted(a Int8) Int
-    ensures a + 1 == (a as Int) + 1
+    ensures a + 1 == (a.as!(Int)) + 1
 {
     var k = 0
     while false
@@ -73,13 +73,13 @@ pub fn narrow_i8_after_loop_refuted(a Int8) Int
     {
         k = 1
     }
-    a as Int
+    a.as!(Int)
 }
 
 pub fn refined_alias_cast_unsupported(x Int) Int
     ensures result > 0
 {
-    (x as Pos) as Int
+    (x.as!(Pos)).as!(Int)
 }
 
 // --- 2. Flat scalar records, value semantics, branch merges & loop mutation ---
@@ -131,8 +131,8 @@ pub fn record_while_loop_proved(n Int) Int
 pub fn record_narrow_field_proved(x Int) Int
     ensures result >= 0 && result <= 255
 {
-    let bp = BytePair { lo = wrapping { x as UInt8 }, hi = 0 as UInt8 }
-    bp.lo as Int
+    let bp = BytePair { lo = wrapping { x.as!(UInt8) }, hi = 0.as(UInt8) }
+    bp.lo.as!(Int)
 }
 
 pub fn record_with_invariant_unsupported(r BadInvRec) Int
@@ -386,14 +386,14 @@ pub fn caller_impure_unsupported(x Int) Int
     #[test]
     fn gpu_barriers_use_conversion_and_guard_exit_semantics() {
         let cases = [
-            ("let n = 16777216 + gpu_local_id_x(); let d = ((n as Float32) as Int) - n; if d == 0 { discard gpu_barrier() }", "E0842"),
+            ("let n = 16777216 + gpu_local_id_x(); let d = n.as!(Float32).as!(Int) - n; if d == 0 { discard gpu_barrier() }", "E0842"),
             ("var x = 0; match 0 { _ if { x = gpu_local_id_x(); false } => {} _ => { if x == 0 { discard gpu_barrier() } } }", "E0842"),
             ("match 0 { _ if { if gpu_local_id_x() == 0 { return }; false } => {} _ => { discard gpu_barrier() } }", "E0842"),
-            ("var x = gpu_global_id_x(); match 0 { _ if { x = 0; false } => {} _ => { out[x] = 1.0 as Float32 } }", "E0843"),
+            ("var x = gpu_global_id_x(); match 0 { _ if { x = 0; false } => {} _ => { out[x] = 1.0f32 } }", "E0843"),
             ("var x = 0; x += { x = gpu_local_id_x(); 0 }; if x == 0 { discard gpu_barrier() }", "E0842"),
             ("var x = 0; while { x = gpu_local_id_x(); false } { x = 0 }; if x == 0 { discard gpu_barrier() }", "E0842"),
             ("match (1, 2) { 1 => {} _ => {} }", "E0844"),
-            ("let pair = (1, 2); let x = match pair { v => v.1 }; out[gpu_global_id_x()] = x as Float32", "E0844"),
+            ("let pair = (1, 2); let x = match pair { v => v.1 }; out[gpu_global_id_x()] = x.as!(Float32)", "E0844"),
         ];
         for (body, code) in cases {
             let src = format!("import taut_nn.gpu\n@gpu.kernel\npub fn probe(inout out List[Float32]) {{ {body} }}");
@@ -409,12 +409,12 @@ pub fn caller_impure_unsupported(x Int) Int
     #[test]
     fn portable_kernel_rejects_binary64_storage_and_intermediates() {
         let fixtures = [
-            ("", "inout out List[Float32]", "let i = gpu_global_id_x(); out[i] = (((16777216 + i) as Float64) - 16777216.0) as Float32"),
-            ("", "inout out List[Float32]", "let x = 16777217.0; out[gpu_global_id_x()] = x as Float32"),
-            ("", "inout out List[Float32]", "out[gpu_global_id_x()] = (16777217.0 - 16777216.0) as Float32"),
-            ("", "inout out List[Float32]", "let v Float64 = 2.0; out[gpu_global_id_x()] = v as Float32"),
-            ("alias Wide = Float", "input List[Wide], inout out List[Float32]", "let i = gpu_global_id_x(); out[i] = input[i] as Float32"),
-            ("@gpu.struct(\"std430\")\npub record Cell { value Float64 }", "input List[Cell], inout out List[Float32]", "let i = gpu_global_id_x(); out[i] = input[i].value as Float32"),
+            ("", "inout out List[Float32]", "let i = gpu_global_id_x(); out[i] = ((16777216 + i).as(Float64) - 16777216.0).as!(Float32)"),
+            ("", "inout out List[Float32]", "let x = 16777217.0; out[gpu_global_id_x()] = x.as!(Float32)"),
+            ("", "inout out List[Float32]", "out[gpu_global_id_x()] = (16777217.0 - 16777216.0).as!(Float32)"),
+            ("", "inout out List[Float32]", "let v Float64 = 2.0; out[gpu_global_id_x()] = v.as!(Float32)"),
+            ("alias Wide = Float", "input List[Wide], inout out List[Float32]", "let i = gpu_global_id_x(); out[i] = input[i].as!(Float32)"),
+            ("@gpu.struct(\"std430\")\npub record Cell { value Float64 }", "input List[Cell], inout out List[Float32]", "let i = gpu_global_id_x(); out[i] = input[i].value.as!(Float32)"),
         ];
         for (declarations, params, body) in fixtures {
             let src = format!("import taut_nn.gpu\n{declarations}\n@gpu.kernel\npub fn probe({params}) {{ {body} }}");
@@ -457,14 +457,14 @@ pub fn op_weight(op Op) Int {
 }
 
 pub fn op_code(op Op) Int32 {
-    op as Int32
+    op.as!(Int32)
 }
 
 pub fn demo() Int {
     let xs List[Op] = [Op.Add, Op.Sub, Op.Mul, Op.Div]
     let f Flag = Flag.Sticky
-    let sz = (size_of[Op]() as Int) + (size_of[Flag]() as Int)
-    op_weight(xs[0]) + (op_code(Op.Div) as Int) + (f as Int) + sz
+    let sz = (size_of[Op]().as!(Int)) + (size_of[Flag]().as!(Int))
+    op_weight(xs[0]) + (op_code(Op.Div).as!(Int)) + (f.as!(Int)) + sz
 }
 "#;
         let rep = check_program(&parse(ok_src).expect("parse repr-int enum"));
@@ -527,7 +527,7 @@ pub enum Op { Add = 1, Imm(Int32) }
 import std.ffi
 @ffi.repr(Int32)
 pub enum Op { Add = 10, Sub = 11 }
-pub fn bad(x Int32) Op { x as Op }
+pub fn bad(x Int32) Op { x.as!(Op) }
 "#;
         let r = check_program(&parse(bad_forge).unwrap());
         assert!(!r.ok && r.diagnostics.iter().any(|d| d.code == "E0205"), "expected E0205 rejecting Int32 as Op forge: {:?}", r.diagnostics);

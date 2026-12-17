@@ -136,62 +136,91 @@ impl LspServer {
                     }
                 }
             }
-            // Quick Fix 1: `E0410` narrowing cast `expr as T` -> `expr as? T` or `refine_cast[T](expr)`
+            // Quick Fix 1: `E0410` narrowing cast `expr.as(T)` / `expr.as!(T)` -> `expr.as?(T)` or `refine_cast[T](expr)`
             if d.code == "E0410" {
-                if let Some(as_pos) = line_str.find(" as ") {
-                    let fixed_try = format!(
-                        "{} as? {}",
-                        &line_str[..as_pos],
-                        &line_str[as_pos + 4..]
-                    );
-                    actions.push(json!({
-                        "title": "Convert narrowing cast to fallible `as?` (returns Result)",
-                        "kind": "quickfix",
-                        "isPreferred": true,
-                        "edit": {
-                            "changes": {
-                                uri: [{
-                                    "range": {
-                                        "start": { "line": dl, "character": 0 },
-                                        "end": { "line": dl, "character": line_str.len() }
-                                    },
-                                    "newText": fixed_try
-                                }]
+                let cast_match = line_str
+                    .find(".as!(")
+                    .map(|p| (p, 5usize))
+                    .or_else(|| line_str.find(".as(").map(|p| (p, 4usize)));
+                if let Some((as_pos, pat_len)) = cast_match {
+                    // Locate the matching closing `)` for `.as(T)` / `.as!(T)`.
+                    let after_open = &line_str[as_pos + pat_len..];
+                    let mut depth_paren = 1usize;
+                    let mut depth_bracket = 0usize;
+                    let mut close_rel = None;
+                    for (idx, ch) in after_open.char_indices() {
+                        match ch {
+                            '(' => depth_paren += 1,
+                            ')' => {
+                                depth_paren -= 1;
+                                if depth_paren == 0 && depth_bracket == 0 {
+                                    close_rel = Some(idx);
+                                    break;
+                                }
                             }
+                            '[' => depth_bracket += 1,
+                            ']' => depth_bracket = depth_bracket.saturating_sub(1),
+                            _ => {}
                         }
-                    }));
-                    let rhs_ty = line_str[as_pos + 4..].trim();
-                    let lhs_part = &line_str[..as_pos];
-                    let (prefix, expr_str) = if let Some(eq_idx) = lhs_part.rfind('=') {
-                        (&lhs_part[..=eq_idx], lhs_part[eq_idx + 1..].trim())
-                    } else {
-                        ("", lhs_part.trim())
-                    };
-                    let fixed_rc = if prefix.is_empty() {
-                        format!(
-                            "{}refine_cast[{}]({})",
-                            &line_str[..line_str.len() - line_str.trim_start().len()],
+                    }
+                    if let Some(close_idx) = close_rel {
+                        let rhs_ty = after_open[..close_idx].trim();
+                        let tail = &after_open[close_idx + 1..];
+                        let fixed_try = format!(
+                            "{}.as?({}){}",
+                            &line_str[..as_pos],
                             rhs_ty,
-                            expr_str
-                        )
-                    } else {
-                        format!("{} refine_cast[{}]({})", prefix, rhs_ty, expr_str)
-                    };
-                    actions.push(json!({
-                        "title": format!("Convert to subtype-dependent `refine_cast[{}]({})`", rhs_ty, expr_str),
-                        "kind": "quickfix",
-                        "edit": {
-                            "changes": {
-                                uri: [{
-                                    "range": {
-                                        "start": { "line": dl, "character": 0 },
-                                        "end": { "line": dl, "character": line_str.len() }
-                                    },
-                                    "newText": fixed_rc
-                                }]
+                            tail
+                        );
+                        actions.push(json!({
+                            "title": "Convert narrowing cast to fallible `.as?()` (returns Option)",
+                            "kind": "quickfix",
+                            "isPreferred": true,
+                            "edit": {
+                                "changes": {
+                                    uri: [{
+                                        "range": {
+                                            "start": { "line": dl, "character": 0 },
+                                            "end": { "line": dl, "character": line_str.len() }
+                                        },
+                                        "newText": fixed_try
+                                    }]
+                                }
                             }
-                        }
-                    }));
+                        }));
+                        let lhs_part = &line_str[..as_pos];
+                        let (prefix, expr_str) = if let Some(eq_idx) = lhs_part.rfind('=') {
+                            (&lhs_part[..=eq_idx], lhs_part[eq_idx + 1..].trim())
+                        } else {
+                            ("", lhs_part.trim())
+                        };
+                        let fixed_rc = if prefix.is_empty() {
+                            format!(
+                                "{}refine_cast[{}]({}){}",
+                                &line_str[..line_str.len() - line_str.trim_start().len()],
+                                rhs_ty,
+                                expr_str,
+                                tail
+                            )
+                        } else {
+                            format!("{} refine_cast[{}]({}){}", prefix, rhs_ty, expr_str, tail)
+                        };
+                        actions.push(json!({
+                            "title": format!("Convert to subtype-dependent `refine_cast[{}]({})`", rhs_ty, expr_str),
+                            "kind": "quickfix",
+                            "edit": {
+                                "changes": {
+                                    uri: [{
+                                        "range": {
+                                            "start": { "line": dl, "character": 0 },
+                                            "end": { "line": dl, "character": line_str.len() }
+                                        },
+                                        "newText": fixed_rc
+                                    }]
+                                }
+                            }
+                        }));
+                    }
                 }
             }
             // Quick Fix 2 (D-65): `mutate` is retired; `where` / field invariants are checked automatically.

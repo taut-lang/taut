@@ -455,10 +455,10 @@ pub fn pure_llama_generate(
     let n_prompt = len(ptoks)
 
     // Batched Hardware-MMA Prompt Prefill in ONE single Metal CommandBuffer!
-    var pids_i32 List[Int32] = List.filled(n_prompt, 0 as Int32)
+    var pids_i32 List[Int32] = List.filled(n_prompt, 0.as(Int32))
     var pi = 0
     while pi < n_prompt {
-        pids_i32[pi] = ptoks[pi] as Int32
+        pids_i32[pi] = ptoks[pi].as!(Int32)
         pi += 1
     }
     let t0 = gpu_now_ms()
@@ -478,7 +478,7 @@ pub fn pure_llama_generate(
         gpu_cmd_commit_wait()
     }
     let first_vec = gpu_buf_read_i32(m.b_tok, 0, 1)
-    var next_tok = first_vec[0] as Int
+    var next_tok = first_vec[0].as(Int)
     let t1 = gpu_now_ms()
     let ttft_ms = t1 - t0
 
@@ -497,13 +497,13 @@ pub fn pure_llama_generate(
         encode_llama_step(m, next_tok, pos, true)
         gpu_cmd_commit_wait()
         let tv = gpu_buf_read_i32(m.b_tok, 0, 1)
-        next_tok = tv[0] as Int
+        next_tok = tv[0].as(Int)
         pos += 1
     }
     let t2 = gpu_now_ms()
     let dec_ms = t2 - t1
     let dec_tps = if dec_ms > 0.1 && gen > 1 {
-        (((gen - 1) as Float) * 1000.0) / dec_ms
+        (((gen - 1).as(Float)) * 1000.0) / dec_ms
     } else {
         0.0
     }

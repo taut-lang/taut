@@ -49,7 +49,7 @@ pure fn bytes_slice_eq_text(buf Bytes, off Int, slen Int, s Text) Bool {
     if slen != len(s) { return false }
     var i = 0
     while i < slen {
-        if (buf[off + i] as Int) != s.byte_at(i) {
+        if (buf[off + i].as(Int)) != s.byte_at(i) {
             return false
         }
         i += 1
@@ -185,7 +185,7 @@ pub record KokoroVocab {
 pure fn g2p_skip_ws(buf Bytes, n Int, p Int) Int {
     var i = p
     while i < n {
-        let b = buf[i] as Int
+        let b = buf[i].as(Int)
         if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' { i += 1 } else { break }
     }
     i
@@ -193,22 +193,22 @@ pure fn g2p_skip_ws(buf Bytes, n Int, p Int) Int {
 
 pure fn g2p_parse_json_str(buf Bytes, n Int, p Int) (Text, Int) {
     var i = g2p_skip_ws(buf, n, p)
-    if i >= n || (buf[i] as Int) != 34 { return ("", i) }
+    if i >= n || (buf[i].as(Int)) != 34 { return ("", i) }
     i += 1
     let h = builder.TextBuilder.new()
     while i < n {
-        let b = buf[i] as Int
+        let b = buf[i].as(Int)
         if b == b'"' {
             return (h.finish(), i + 1)
         }
         if b == b'\\' && i + 1 < n {
-            let nb = buf[i + 1] as Int
+            let nb = buf[i + 1].as(Int)
             if nb == 117 && i + 5 < n {
                 // \uXXXX
-                let cp = (hex_val(buf[i + 2] as Int) << 12) |
-                         (hex_val(buf[i + 3] as Int) << 8) |
-                         (hex_val(buf[i + 4] as Int) << 4) |
-                         hex_val(buf[i + 5] as Int)
+                let cp = (hex_val(buf[i + 2].as(Int)) << 12) |
+                         (hex_val(buf[i + 3].as(Int)) << 8) |
+                         (hex_val(buf[i + 4].as(Int)) << 4) |
+                         hex_val(buf[i + 5].as(Int))
                 push_utf8_cp(h, cp)
                 i += 6
             } else if nb == 110 { h.push_byte(10); i += 2 }
@@ -227,7 +227,7 @@ pure fn g2p_parse_json_int(buf Bytes, n Int, p Int) (Int, Int) {
     var i = g2p_skip_ws(buf, n, p)
     var val = 0
     while i < n {
-        let b = buf[i] as Int
+        let b = buf[i].as(Int)
         if b >= b'0' && b <= b'9' {
             val = val * 10 + (b - 48)
             i += 1
@@ -241,7 +241,7 @@ pure fn g2p_parse_json_int(buf Bytes, n Int, p Int) (Int, Int) {
 pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
     var i = g2p_skip_ws(buf, n, p)
     if i >= n { return n }
-    let b = buf[i] as Int
+    let b = buf[i].as(Int)
     if b == b'"' {
         let (_, np) = g2p_parse_json_str(buf, n, i)
         return np
@@ -252,7 +252,7 @@ pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
         var depth = 0
         var in_str = false
         while i < n {
-            let c = buf[i] as Int
+            let c = buf[i].as(Int)
             if in_str {
                 if c == b'\\' { i += 2 }
                 else if c == b'"' { in_str = false; i += 1 }
@@ -270,7 +270,7 @@ pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
         return i
     }
     while i < n {
-        let c = buf[i] as Int
+        let c = buf[i].as(Int)
         if c == b',' || c == b'}' || c == b']' || c == b' ' || c == b'\n' || c == b'\r' || c == b'\t' { return i }
         i += 1
     }
@@ -281,7 +281,7 @@ pure fn g2p_skip_json_val(buf Bytes, n Int, p Int) Int {
 pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
     let n = cfg_bytes.len()
     var p = g2p_skip_ws(cfg_bytes, n, 0)
-    if p >= n || (cfg_bytes[p] as Int) != 123 {
+    if p >= n || (cfg_bytes[p].as(Int)) != 123 {
         return Err("Kokoro config.json does not start with '{'")
     }
     p += 1
@@ -294,27 +294,27 @@ pub pure fn parse_kokoro_vocab(cfg_bytes Bytes) Result[KokoroVocab, Text] {
     while p < n {
         p = g2p_skip_ws(cfg_bytes, n, p)
         if p >= n { break }
-        let ch = cfg_bytes[p] as Int
+        let ch = cfg_bytes[p].as(Int)
         if ch == b'}' { break }
         if ch == b',' { p += 1; continue }
 
         let (k, p1) = g2p_parse_json_str(cfg_bytes, n, p)
         p = g2p_skip_ws(cfg_bytes, n, p1)
-        if p < n && (cfg_bytes[p] as Int) == 58 { p += 1 }
+        if p < n && (cfg_bytes[p].as(Int)) == 58 { p += 1 }
         p = g2p_skip_ws(cfg_bytes, n, p)
 
-        if k == "vocab" && p < n && (cfg_bytes[p] as Int) == 123 {
+        if k == "vocab" && p < n && (cfg_bytes[p].as(Int)) == 123 {
             found = true
             p += 1
             while p < n {
                 p = g2p_skip_ws(cfg_bytes, n, p)
                 if p >= n { break }
-                let c2 = cfg_bytes[p] as Int
+                let c2 = cfg_bytes[p].as(Int)
                 if c2 == b'}' { p += 1; break }
                 if c2 == b',' { p += 1; continue }
                 let (vk, p2) = g2p_parse_json_str(cfg_bytes, n, p)
                 p = g2p_skip_ws(cfg_bytes, n, p2)
-                if p < n && (cfg_bytes[p] as Int) == 58 { p += 1 }
+                if p < n && (cfg_bytes[p].as(Int)) == 58 { p += 1 }
                 let (vid, p3) = g2p_parse_json_int(cfg_bytes, n, p)
                 p = p3
                 let idx = len(keys)
@@ -407,10 +407,10 @@ pub pure fn parse_kokoro_lexicon(tsv Bytes) KokoroLexicon {
     var n_lines = 0
     var i = 0
     while i < n {
-        if (tsv[i] as Int) == 10 { n_lines += 1 }
+        if (tsv[i].as(Int)) == 10 { n_lines += 1 }
         i += 1
     }
-    if n > 0 && (tsv[n - 1] as Int) != 10 { n_lines += 1 }
+    if n > 0 && (tsv[n - 1].as(Int)) != 10 { n_lines += 1 }
 
     let cap = next_pow2_min(n_lines * 2 + n_lines / 2 + 16)
     let mask = cap - 1
@@ -425,13 +425,13 @@ pub pure fn parse_kokoro_lexicon(tsv Bytes) KokoroLexicon {
         let line_start = pos
         var tab_pos = -1
         while pos < n {
-            let b = tsv[pos] as Int
+            let b = tsv[pos].as(Int)
             if b == b'\n' { break }
             if b == b'\t' && tab_pos < 0 { tab_pos = pos }
             pos += 1
         }
         var line_end = pos
-        if line_end > line_start && (tsv[line_end - 1] as Int) == 13 {
+        if line_end > line_start && (tsv[line_end - 1].as(Int)) == 13 {
             line_end -= 1
         }
         if tab_pos > line_start && tab_pos + 1 < line_end {

@@ -121,7 +121,6 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
             | "allow"
             | "must_use"
             | "linear"
-            | "distinct"
             | "derive"
             | "derive_impl"
             | "cfg"
@@ -645,7 +644,7 @@ pub fn dropped_by_cfg() Int { 1 }
 pub unsafe fn demo(p Ptr[UInt8]) Int {
     let arr [UInt8; 16] = [0; 16]
     defer { discard arr[0] }
-    let x = (~0b1010) as UInt32
+    let x = (~0b1010).wrapping_as(UInt32)
     let y = unsafe { sin(1.0) }
     0
 }

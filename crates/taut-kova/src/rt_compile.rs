@@ -821,7 +821,7 @@ mod tests {
     #[test]
     fn def180_const_wrapping_cast_emits_zero_trap_kova_kir() {
         let src = r#"
-const NEG_TAG Int = wrapping { (0xFFF8000000000000u64) as Int }
+const NEG_TAG Int = wrapping { (0xFFF8000000000000u64).as!(Int) }
 pub fn main() Int { NEG_TAG }
 "#;
         let mut prog = taut_syntax::parse(src).expect("parse DEF-180");

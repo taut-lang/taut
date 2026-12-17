@@ -373,8 +373,8 @@ fn risky_fn(xs List[Int], i Int, a Int, b Int) Int {
     let v = xs[i]
     let q = a / b
     let s = a + b
-    let c = a as UInt8
-    v + q + s + (c as Int)
+    let c = a.as!(UInt8)
+    v + q + s + (c.as!(Int))
 }
 "#;
     let prog = parse_and_expand(src);
@@ -581,7 +581,7 @@ pure fn f_u8(x UInt8) Int
 fn bad_u8() Int
     ensures result == 2
 {
-    f_u8(1 as UInt8)
+    f_u8(1.as(UInt8))
 }
 "#;
     let prog_u8 = parse_and_expand(src_u8);
@@ -1143,19 +1143,19 @@ impl ops.IndexMut for CustomBuf {
 }
 
 fn narrow_generic[T](x T) UInt8 {
-    x as UInt8
+    x.as!(UInt8)
 }
 
 fn call_generics(a UInt8, b Int) Int {
     let u1 = narrow_generic[UInt8](a)
     let u2 = narrow_generic[Int](b)
-    wrapping { (u1 as Int) + (u2 as Int) }
+    wrapping { (u1.as!(Int)) + (u2.as!(Int)) }
 }
 
 fn float_and_field_cast(p Pt) UInt8 {
     let fsum = p.x + p.y
     discard fsum
-    p.count as UInt8
+    p.count.as!(UInt8)
 }
 
 fn update_with_trap(p Pt, xs List[Int], i Int) Pt {
@@ -1460,7 +1460,7 @@ record T {
 }
 
 fn inner_narrow[X](x X) UInt8 {
-    x as UInt8
+    x.as!(UInt8)
 }
 
 fn outer_wrap[X](x X) UInt8 {
@@ -1483,7 +1483,7 @@ fn entry(a Int, xs List[Int], i Int) Int {
     let u = outer_wrap[Int](a)
     let r = use_concrete_t[T](T { v = 1 }, xs, i)
     let n = negate_opt(Some(a))
-    wrapping { (u as Int) + r + n }
+    wrapping { (u.as!(Int)) + r + n }
 }
 "#;
     let prog = parse_and_expand(src);

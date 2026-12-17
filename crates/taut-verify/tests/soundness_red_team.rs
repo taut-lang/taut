@@ -891,7 +891,7 @@ pub pure fn four_theories_demo(
     let masked = x & 255
     let shifted = masked >> 2
     let elem = xs[2]
-    elem + (sum_u8 as Int) + shifted
+    elem + (sum_u8.as!(Int)) + shifted
 }
 "#;
     let prog4 = taut_syntax::parse(src_4theories).expect("parse 4-theories");
@@ -1610,7 +1610,7 @@ pub pure fn huge_cube_bad(n Int) Bool
 pub pure fn bad_bitnot_u8() Int
     ensures result < 0
 {
-    (~(0 as UInt8)) as Int
+    (~(0.as(UInt8))).as!(Int)
 }
 "#,
     );
@@ -1620,7 +1620,7 @@ pub pure fn bad_bitnot_u8() Int
 pub pure fn bad_bitnot_u8_param(x UInt8) Int
     ensures result < 0
 {
-    (~x) as Int
+    (~x).as!(Int)
 }
 "#,
     );
@@ -1629,12 +1629,12 @@ pub pure fn bad_bitnot_u8_param(x UInt8) Int
 pub pure fn ok_bitnot_u8() Int
     ensures result == 255
 {
-    (~(0 as UInt8)) as Int
+    (~(0.as(UInt8))).as!(Int)
 }
 pub pure fn ok_bitnot_u8_range(x UInt8) Int
     ensures result >= 0 && result <= 255
 {
-    (~x) as Int
+    (~x).as!(Int)
 }
 "#,
     );
@@ -1826,7 +1826,7 @@ pub fn bad_runtime_reveal(x Int)
 pub pure fn bad_u64_if_not(b Bool, x UInt64) Bool
     ensures result
 {
-    (~(if b { x } else { x })) <= (9223372036854775807 as UInt64)
+    (~(if b { x } else { x })) <= (9223372036854775807.as(UInt64))
 }
 "#,
     );
@@ -1836,7 +1836,7 @@ pub pure fn bad_u64_if_not(b Bool, x UInt64) Bool
 pub pure fn bad_i8_shl_not() Bool
     ensures result
 {
-    ((~((64 as Int8) << 1)) as Int) == -129
+    ((~((64.as(Int8)) << 1)).as!(Int)) == -129
 }
 "#,
     );
@@ -1845,7 +1845,7 @@ pub pure fn bad_i8_shl_not() Bool
 pub pure fn ok_i8_shl_not() Bool
     ensures result
 {
-    ((~((64 as Int8) << 1)) as Int) == 127
+    ((~((64.as(Int8)) << 1)).as!(Int)) == 127
 }
 "#,
     );
@@ -1863,7 +1863,7 @@ const INV_Z UInt8 = ~Z
 pub pure fn bad_const_not() Bool
     ensures result
 {
-    ((~Z) as Int) < 0 || (INV_Z as Int) < 0
+    ((~Z).as!(Int)) < 0 || (INV_Z.as!(Int)) < 0
 }
 "#,
     );
@@ -1875,7 +1875,7 @@ const INV_Z UInt8 = ~Z
 pub pure fn ok_const_not() Bool
     ensures result
 {
-    ((~Z) as Int) == 255 && (INV_Z as Int) == 255
+    ((~Z).as!(Int)) == 255 && (INV_Z.as!(Int)) == 255
 }
 "#,
     );
@@ -2029,7 +2029,7 @@ pub pure fn good_i8_shift_id(x Int8) Bool
 pub pure fn bad_u64_index_top(x UInt64) Bool
     ensures result
 {
-    [x][0] <= (9223372036854775807 as UInt64)
+    [x][0] <= (9223372036854775807.as(UInt64))
 }
 "#,
     );

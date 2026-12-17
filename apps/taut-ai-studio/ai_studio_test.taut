@@ -20,11 +20,11 @@ fn test_ai_studio_png_encoder_pbr_raytracer_and_openai_api() {
     let png = render_prompt_pbr_png("cyber neon futuristic gallery", 64, 64)
     assert png.len() > 64 * 64 * 3
     // PNG 8-byte magic header: 137 80 78 71 13 10 26 10
-    assert (png[0] as Int) == 137 && (png[1] as Int) == 80
-    assert (png[2] as Int) == 78 && (png[3] as Int) == 71
+    assert (png[0].as(Int)) == 137 && (png[1].as(Int)) == 80
+    assert (png[2].as(Int)) == 78 && (png[3].as(Int)) == 71
     // IHDR chunk tag at bytes 12..15 ('I','H','D','R')
-    assert (png[12] as Int) == 73 && (png[13] as Int) == 72
-    assert (png[14] as Int) == 68 && (png[15] as Int) == 82
+    assert (png[12].as(Int)) == 73 && (png[13].as(Int)) == 72
+    assert (png[14].as(Int)) == 68 && (png[15].as(Int)) == 82
 
     // 2. Verify OpenAI Chat & Image payload parsing + refinement clamping
     let (

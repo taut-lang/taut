@@ -199,10 +199,9 @@ fn subst_expr_map(expr: &Expr, env: &BTreeMap<String, Expr>) -> Expr {
             ty: ty.clone(),
             mode: *mode,
         },
-        ExprKind::TryCast { expr: inner, ty, returns_option } => ExprKind::TryCast {
+        ExprKind::TryCast { expr: inner, ty } => ExprKind::TryCast {
             expr: Box::new(subst_expr_map(inner, env)),
             ty: ty.clone(),
-            returns_option: *returns_option,
         },
         ExprKind::MatchPred { scrutinee, patterns } => ExprKind::MatchPred {
             scrutinee: Box::new(subst_expr_map(scrutinee, env)),

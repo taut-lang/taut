@@ -131,10 +131,10 @@ fn test_arena_push_never_reallocs() Int {
     var n32 List[Int32] = []
     var k = 0
     while k < 64 {
-        n32 = push(n32, (k - 10) as Int32)
+        n32 = push(n32, (k - 10).as!(Int32))
         k += 1
     }
-    xs[127] + ps[63].b + (n32[63] as Int)
+    xs[127] + ps[63].b + (n32[63].as!(Int))
 }
 
 fn zero_iter_loop_no_cow(inout xs List[Int], n Int) {
@@ -169,15 +169,15 @@ pub fn main() Int {
     assert len(snap_int) == 200 && len(h_int) == 201 && h_int[200] == 999
 
     // 3. Flat Int32 record-field index write + COW isolation
-    var bx = Int32Box { xs = List.filled(32, -1 as Int32) }
+    var bx = Int32Box { xs = List.filled(32, (-1).as!(Int32)) }
     let bx_snap = bx
     var m = 0
     while m < 32 {
-        bx.xs[m] = (m * 7 - 50) as Int32
+        bx.xs[m] = (m * 7 - 50).as!(Int32)
         m += 1
     }
-    assert (bx_snap.xs[0] as Int) == -1 && (bx_snap.xs[31] as Int) == -1
-    assert (bx.xs[0] as Int) == -50 && (bx.xs[31] as Int) == 167
+    assert (bx_snap.xs[0].as!(Int)) == -1 && (bx_snap.xs[31].as!(Int)) == -1
+    assert (bx.xs[0].as!(Int)) == -50 && (bx.xs[31].as!(Int)) == 167
 
     // 4. Flat POD list realloc + pop + COW isolation
     var pods List[Pair] = []
@@ -226,7 +226,7 @@ pub fn main() Int {
     var flts List[Float] = [3.5, 0.0 / 0.0, -2.0, 1.0, 0.0 / 0.0, 0.0]
     var fi = 0
     while fi < 150 {
-        flts = push(flts, (((fi * 37) % 19) - 9) as Float)
+        flts = push(flts, (((fi * 37) % 19) - 9).as(Float))
         fi += 1
     }
     algo.sort(flts)
@@ -284,29 +284,29 @@ pub pure fn mix_casts(v Int, pad Int) Int
     ensures result >= -2147483648
 {
     discard pad
-    let u8v = (wrapping { v as UInt8 }) as Int
-    let i8v = (wrapping { v as Int8 }) as Int
-    let u16v = (wrapping { v as UInt16 }) as Int
-    let i16v = (wrapping { v as Int16 }) as Int
+    let u8v = (wrapping { v.as!(UInt8) }).as!(Int)
+    let i8v = (wrapping { v.as!(Int8) }).as!(Int)
+    let u16v = (wrapping { v.as!(UInt16) }).as!(Int)
+    let i16v = (wrapping { v.as!(Int16) }).as!(Int)
     u8v + i8v * 3 + u16v * 5 + i16v * 7
 }
 
 pub pure fn narrow_u8_wrap_arith(a Int, b Int) Int
     ensures result >= 0 && result <= 255
 {
-    let x = wrapping { a as UInt8 }
-    let y = wrapping { b as UInt8 }
+    let x = wrapping { a.as!(UInt8) }
+    let y = wrapping { b.as!(UInt8) }
     let z = x + y
-    z as Int
+    z.as!(Int)
 }
 
 pub pure fn narrow_i8_neg_wrap(a Int, pad Int) Int
     ensures result >= -128 && result <= 127
 {
     discard pad
-    let x = wrapping { a as Int8 }
+    let x = wrapping { a.as!(Int8) }
     let nx = -x
-    nx as Int
+    nx.as!(Int)
 }
 
 pub pure fn shift_vec2(p Vec2, dx Int, dy Int) Vec2
@@ -599,45 +599,45 @@ pub pure fn gpu_only_norm_add(
 
 pub fn main() Int {
     // Core acceptance check: tg_matmul([2], [3]) == 6
-    let a1 tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
-    let b1 tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [3.0 as Float32])
+    let a1 tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0.as(Float32)])
+    let b1 tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [3.0.as(Float32)])
     let c1 tensor.Matrix[1, 1, Float32] = mm_1x1(a1, b1)
-    let r_f32 = ((c1.data[0] as Float) as Int)
+    let r_f32 = ((c1.data[0].as(Float)).as!(Int))
     assert r_f32 == 6
 
     // Float64 / Float
     let af tensor.Matrix[1, 1, Float] = tensor.tensor2d_of(1, 1, [2.0])
     let bf tensor.Matrix[1, 1, Float] = tensor.tensor2d_of(1, 1, [3.0])
     let cf tensor.Matrix[1, 1, Float] = tensor.tg_matmul(af, bf)
-    assert (cf.data[0] as Int) == 6
+    assert (cf.data[0].as!(Int)) == 6
 
     // Float16 & BFloat16
-    let ah tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [2.0 as Float16])
-    let bh tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [3.0 as Float16])
+    let ah tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [2.0.as!(Float16)])
+    let bh tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [3.0.as!(Float16)])
     let ch tensor.Matrix[1, 1, Float16] = tensor.tg_matmul(ah, bh)
-    assert ((ch.data[0] as Float) as Int) == 6
+    assert ((ch.data[0].as(Float)).as!(Int)) == 6
 
-    let ab tensor.Matrix[1, 1, BFloat16] = tensor.tensor2d_of(1, 1, [2.0 as BFloat16])
-    let bb tensor.Matrix[1, 1, BFloat16] = tensor.tensor2d_of(1, 1, [3.0 as BFloat16])
+    let ab tensor.Matrix[1, 1, BFloat16] = tensor.tensor2d_of(1, 1, [2.0.as!(BFloat16)])
+    let bb tensor.Matrix[1, 1, BFloat16] = tensor.tensor2d_of(1, 1, [3.0.as!(BFloat16)])
     let cb tensor.Matrix[1, 1, BFloat16] = tensor.tg_matmul(ab, bb)
-    assert ((cb.data[0] as Float) as Int) == 6
+    assert ((cb.data[0].as(Float)).as!(Int)) == 6
 
     // 2x3 @ 3x2 = [[58, 64], [139, 154]]
     let a23 tensor.Matrix[2, 3, Float32] = tensor.tensor2d_from_data(2, 3, [
-        1.0 as Float32, 2.0 as Float32, 3.0 as Float32,
-        4.0 as Float32, 5.0 as Float32, 6.0 as Float32,
+        1.0.as(Float32), 2.0.as(Float32), 3.0.as(Float32),
+        4.0.as(Float32), 5.0.as(Float32), 6.0.as(Float32),
     ])
     let b32 tensor.Matrix[3, 2, Float32] = tensor.tensor2d_from_data(3, 2, [
-        7.0 as Float32, 8.0 as Float32,
-        9.0 as Float32, 10.0 as Float32,
-        11.0 as Float32, 12.0 as Float32,
+        7.0.as(Float32), 8.0.as(Float32),
+        9.0.as(Float32), 10.0.as(Float32),
+        11.0.as(Float32), 12.0.as(Float32),
     ])
     let c22 tensor.Matrix[2, 2, Float32] = tensor.tg_matmul(a23, b32)
     assert c22.rows == 2 && c22.cols == 2 && len(c22.data) == 4
-    assert ((c22.data[0] as Float) as Int) == 58
-    assert ((c22.data[1] as Float) as Int) == 64
-    assert ((c22.data[2] as Float) as Int) == 139
-    assert ((c22.data[3] as Float) as Int) == 154
+    assert ((c22.data[0].as(Float)).as!(Int)) == 58
+    assert ((c22.data[1].as(Float)).as!(Int)) == 64
+    assert ((c22.data[2].as(Float)).as!(Int)) == 139
+    assert ((c22.data[3].as(Float)).as!(Int)) == 154
 
     r_f32
 }
@@ -686,10 +686,10 @@ pub fn main() Int {
 import std.core as types
 import taut_gpu.tensor
 pub fn main() Int {
-    let x tensor.Matrix[1, 2, Float32] = tensor.tensor2d_from_data(1, 2, [1.0 as Float32, 2.0 as Float32])
-    let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 2, data = [1.0 as Float32] }
+    let x tensor.Matrix[1, 2, Float32] = tensor.tensor2d_from_data(1, 2, [1.0.as(Float32), 2.0.as(Float32)])
+    let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 2, data = [1.0.as(Float32)] }
     let y = tensor.tg_rmsnorm(x, nw)
-    (y.data[0] as Float) as Int
+    (y.data[0].as(Float)).as!(Int)
 }
 "#,
         ),
@@ -698,7 +698,7 @@ pub fn main() Int {
             r#"
 import taut_gpu.tensor
 pub fn main() Int {
-    let x = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
+    let x = tensor.tensor2d_of(1, 1, [2.as(tensor.Q4_0)])
     let y = tensor.tg_rmsnorm(x, x)
     y.rows
 }
@@ -710,10 +710,10 @@ pub fn main() Int {
 import std.core as types
 import taut_gpu.tensor
 pub fn main() Int {
-    let a tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [2.0 as Float16])
-    let b tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [3 as tensor.Q4_0])
+    let a tensor.Matrix[1, 1, Float16] = tensor.tensor2d_of(1, 1, [2.0.as!(Float16)])
+    let b tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [3.as(tensor.Q4_0)])
     let c = tensor.tg_qmatmul(a, b)
-    (c.data[0] as Float) as Int
+    (c.data[0].as(Float)).as!(Int)
 }
 "#,
         ),
@@ -723,10 +723,10 @@ pub fn main() Int {
 import std.core as types
 import taut_gpu.tensor
 pub fn main() Int {
-    let a tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
-    let b tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [3 as tensor.Q4_0])
+    let a tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [2.as(tensor.Q4_0)])
+    let b tensor.Matrix[1, 1, tensor.Q4_0] = tensor.tensor2d_of(1, 1, [3.as(tensor.Q4_0)])
     let c = tensor.tg_matmul(a, b)
-    c.data[0] as Int
+    c.data[0].as!(Int)
 }
 "#,
         ),
@@ -735,7 +735,7 @@ pub fn main() Int {
             r#"
 import taut_gpu.tensor
 pub fn main() Int {
-    let a = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
+    let a = tensor.tensor2d_of(1, 1, [2.as(tensor.Q4_0)])
     let y = tensor.tg_mul(a, a)
     y.rows
 }
@@ -746,7 +746,7 @@ pub fn main() Int {
             r#"
 import taut_gpu.tensor
 pub fn main() Int {
-    let a = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
+    let a = tensor.tensor2d_of(1, 1, [2.as(tensor.Q4_0)])
     let y = tensor.tg_sub(a, a)
     y.rows
 }
@@ -757,7 +757,7 @@ pub fn main() Int {
             r#"
 import taut_gpu.tensor
 pub fn main() Int {
-    let a = tensor.tensor2d_of(1, 1, [2 as tensor.Q4_0])
+    let a = tensor.tensor2d_of(1, 1, [2.as(tensor.Q4_0)])
     let y = tensor.tg_scale(a, 2.0)
     y.rows
 }
@@ -768,8 +768,8 @@ pub fn main() Int {
             r#"
 import taut_gpu.tensor
 pub fn main() Int {
-    let a = tensor.tensor2d_from_data(1, 2, [1.0 as Float32, 2.0 as Float32])
-    let b tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 2, data = [1.0 as Float32] }
+    let a = tensor.tensor2d_from_data(1, 2, [1.0.as(Float32), 2.0.as(Float32)])
+    let b tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 2, data = [1.0.as(Float32)] }
     let y = tensor.tg_mul(a, b)
     y.rows
 }
@@ -780,8 +780,8 @@ pub fn main() Int {
             r#"
 import taut_gpu.tensor
 pub fn main() Int {
-    let a = tensor.tensor2d_from_data(1, 2, [1.0 as Float32, 2.0 as Float32])
-    let b tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 2, data = [1.0 as Float32, 2.0 as Float32, 3.0 as Float32] }
+    let a = tensor.tensor2d_from_data(1, 2, [1.0.as(Float32), 2.0.as(Float32)])
+    let b tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 2, data = [1.0.as(Float32), 2.0.as(Float32), 3.0.as(Float32)] }
     let y = tensor.tg_sub(a, b)
     y.rows
 }
@@ -849,11 +849,11 @@ pub fn main() Int {
 import std.core as types
 import taut_gpu.tensor
 pub fn main() Int {
-    let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
-    let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0 as Float32, 1.0 as Float32] }
+    let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0.as(Float32)])
+    let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0.as(Float32), 1.0.as(Float32)] }
     let y = tensor.tg_rmsnorm(x, nw)
     discard print(999111)
-    let v = (y.data[0] as Float) as Int
+    let v = (y.data[0].as(Float)).as!(Int)
     discard print(v)
     v
 }
@@ -900,11 +900,11 @@ import taut_gpu.tensor
 import std.sync
 pub fn main() Int {
     let th = sync.thread_start(|| {
-        let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
-        let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0 as Float32, 1.0 as Float32] }
+        let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0.as(Float32)])
+        let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0.as(Float32), 1.0.as(Float32)] }
         let y = tensor.tg_rmsnorm(x, nw)
         discard print(777111)
-        (y.data[0] as Float) as Int
+        (y.data[0].as(Float)).as!(Int)
     })
     let res = th.join()
     discard print(888111)
@@ -921,11 +921,11 @@ import taut_gpu.tensor
 import std.sync as sched
 pub fn main() Int {
     let h = sched.spawn(|| {
-        let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0 as Float32])
-        let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0 as Float32, 1.0 as Float32] }
+        let x tensor.Matrix[1, 1, Float32] = tensor.tensor2d_from_data(1, 1, [2.0.as(Float32)])
+        let nw tensor.Tensor2D[Float32] = tensor.Tensor2D { rows = 1, cols = 1, data = [1.0.as(Float32), 1.0.as(Float32)] }
         let y = tensor.tg_rmsnorm(x, nw)
         discard print(777222)
-        (y.data[0] as Float) as Int
+        (y.data[0].as(Float)).as!(Int)
     })
     let res = sched.join(h)
     discard print(888222)
@@ -1200,7 +1200,7 @@ pub pure fn compute() Int {
 pub pure fn compute() Int {
     let a Int64 = 4
     let b Int8 = 3
-    (a + (b as Int64)) as Int
+    (a + (b.as!(Int64))).as!(Int)
 }
 "#,
             7i64,
@@ -1254,7 +1254,7 @@ pub pure fn compute() Int {
 pub pure fn compute() Int {
     let a Int64 = 4
     let b Int8 = 3
-    (a + b) as Int
+    (a + b).as!(Int)
 }
 pub fn main() Int { compute() }
 "#,
@@ -1327,7 +1327,7 @@ pub pure fn compute() Int {
             r#"
 pub pure fn compute() Int {
     let a UInt8 = 4
-    (a + (1 + 2)) as Int
+    (a + (1 + 2)).as!(Int)
 }
 "#,
             7i64,
@@ -1406,7 +1406,7 @@ fn evolve_round10_jit_aot_verifier_parity_for_u64_cmp_opt_res_match_inherent_eq_
             "compound_lhs_u64_gt_zero",
             r#"
 pub pure fn compute() Int {
-    let a = wrapping { (-1) as UInt64 }
+    let a = wrapping { (-1).as!(UInt64) }
     let b = (0 + 0) + a
     if b > 0 { 7 } else { 0 }
 }
@@ -1418,7 +1418,7 @@ pub pure fn compute() Int {
             "single_lhs_u64_gt_zero_control",
             r#"
 pub pure fn compute() Int {
-    let a = wrapping { (-1) as UInt64 }
+    let a = wrapping { (-1).as!(UInt64) }
     let b = 0 + a
     if b > 0 { 7 } else { 0 }
 }
@@ -1497,7 +1497,7 @@ pub pure fn compute() Int {
         (
             "helper_arg_compound_untyped_lhs_i8",
             r#"
-pub pure fn id_i8(x Int8) Int { x as Int }
+pub pure fn id_i8(x Int8) Int { x.as!(Int) }
 pub pure fn compute() Int {
     let a Int8 = 3
     id_i8((1 + 1) + a)
@@ -1553,14 +1553,14 @@ pub pure fn compute() Int {
         (
             "opt_i64_to_i8",
             r#"
-pub pure fn take_opt(x Option[Int8]) Int { match x { Some(v) => v as Int  None => 0 } }
+pub pure fn take_opt(x Option[Int8]) Int { match x { Some(v) => v.as!(Int)  None => 0 } }
 pub pure fn compute() Int { let a Option[Int64] = Some(1); take_opt(a) }
 "#,
         ),
         (
             "tup_i64_to_i8",
             r#"
-pub pure fn take_tup(p (Int8, Int)) Int { (p.0 as Int) + p.1 }
+pub pure fn take_tup(p (Int8, Int)) Int { (p.0.as!(Int)) + p.1 }
 pub pure fn compute() Int { let t (Int64, Int) = (1, 2); take_tup(t) }
 "#,
         ),

@@ -67,31 +67,31 @@ pub fn main() Int {
     var fail = 0
     unsafe {
         let i32p = dirty_ret_i32_pos()
-        if !(i32p > 0i32 && (i32p as Int) == 7) { fail += 1 }
+        if !(i32p > 0i32 && (i32p.as!(Int)) == 7) { fail += 1 }
 
         let i32n = dirty_ret_i32_neg()
-        if !(i32n < 0i32 && (i32n as Int) == -7) { fail += 2 }
+        if !(i32n < 0i32 && (i32n.as!(Int)) == -7) { fail += 2 }
 
         let u32v = dirty_ret_u32()
-        if (u32v as Int) != 2147483653 { fail += 4 }
+        if (u32v.as!(Int)) != 2147483653 { fail += 4 }
 
         let i16p = dirty_ret_i16_pos()
-        if !(i16p > 0i16 && (i16p as Int) == 42) { fail += 8 }
+        if !(i16p > 0i16 && (i16p.as!(Int)) == 42) { fail += 8 }
 
         let i16n = dirty_ret_i16_neg()
-        if !(i16n < 0i16 && (i16n as Int) == -42) { fail += 16 }
+        if !(i16n < 0i16 && (i16n.as!(Int)) == -42) { fail += 16 }
 
         let u16v = dirty_ret_u16()
-        if (u16v as Int) != 61453 { fail += 32 }
+        if (u16v.as!(Int)) != 61453 { fail += 32 }
 
         let i8p = dirty_ret_i8_pos()
-        if !(i8p > 0i8 && (i8p as Int) == 5) { fail += 64 }
+        if !(i8p > 0i8 && (i8p.as!(Int)) == 5) { fail += 64 }
 
         let i8n = dirty_ret_i8_neg()
-        if !(i8n < 0i8 && (i8n as Int) == -5) { fail += 128 }
+        if !(i8n < 0i8 && (i8n.as!(Int)) == -5) { fail += 128 }
 
         let u8v = dirty_ret_u8()
-        if (u8v as Int) != 229 { fail += 256 }
+        if (u8v.as!(Int)) != 229 { fail += 256 }
 
         if dirty_ret_bool_false() { fail += 512 }
         if !dirty_ret_bool_true() { fail += 1024 }
