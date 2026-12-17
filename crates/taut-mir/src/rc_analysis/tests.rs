@@ -291,6 +291,93 @@ fn append_aliased(inout b BoxList) Int {
         "pre-existing alias observation during `b.xs = push(b.xs, peek(snap))` must reject RMW move-out, got {:?}",
         aliased_res
     );
+
+    // Regression test for Codex R1 P1 #2:
+    // Extracting an element `let t = b.xs[0]` and pushing it back via `b.xs = push(b.xs, t)`
+    // MUST still qualify for zero-CoW Pass C move-out (element extraction does NOT alias `b`).
+    let elem_push_src = r#"
+record BoxText {
+    xs List[Text]
+}
+fn dup_first(inout b BoxText) Int {
+    let t = b.xs[0]
+    b.xs = push(b.xs, t)
+    len(b.xs)
+}
+"#;
+    let prog3 = taut_syntax::parse(elem_push_src).expect("parse");
+    let mir3 = lower_program_to_mir(&prog3);
+    let mfn3 = mir3
+        .functions
+        .iter()
+        .find(|f| f.name == "dup_first")
+        .expect("dup_first");
+    let reach3 = compute_reachable_rpo(mfn3);
+    let elem_res = find_rmw_move_out_loads(mfn3, &reach3, &policy);
+    assert!(
+        !elem_res.is_empty(),
+        "`let t = b.xs[0]; b.xs = push(b.xs, t)` must qualify for Pass C zero-CoW RMW move-out"
+    );
+
+    // Opaque wrapper call (`let w = wrap(b); let b2 = w.0`) MUST still be detected as an alias
+    // of `b` so `b.xs = push(b.xs, b2.xs[0])` cannot observe a NULL hole in `b.xs`.
+    let wrapped_src = r#"
+record BoxText {
+    xs List[Text]
+}
+fn wrap(b BoxText) (BoxText, Int) {
+    (b, 1)
+}
+fn dup_via_wrapped_alias(inout b BoxText) Int {
+    let w = wrap(b)
+    let b2 = w.0
+    b.xs = push(b.xs, b2.xs[0])
+    len(b.xs)
+}
+"#;
+    let prog4 = taut_syntax::parse(wrapped_src).expect("parse");
+    let mir4 = lower_program_to_mir(&prog4);
+    let mfn4 = mir4
+        .functions
+        .iter()
+        .find(|f| f.name == "dup_via_wrapped_alias")
+        .expect("dup_via_wrapped_alias");
+    let reach4 = compute_reachable_rpo(mfn4);
+    let wrapped_res = find_rmw_move_out_loads(mfn4, &reach4, &policy);
+    assert!(
+        wrapped_res.is_empty(),
+        "opaque wrapper `let w = wrap(b); let b2 = w.0; b.xs = push(b.xs, b2.xs[0])` must reject Pass C move-out, got {:?}",
+        wrapped_res
+    );
+
+    // Storing `b` into a list via `StoreIndex` (`xs[0] = b; let b2 = xs[0]`) MUST also mark `b2`
+    // as an alias of `b`.
+    let list_wrap_src = r#"
+record BoxText {
+    xs List[Text]
+}
+fn dup_via_list_slot(inout b BoxText, other BoxText) Int {
+    var xs = [other]
+    xs[0] = b
+    let b2 = xs[0]
+    b.xs = push(b.xs, b2.xs[0])
+    len(b.xs)
+}
+"#;
+    let prog5 = taut_syntax::parse(list_wrap_src).expect("parse");
+    let mir5 = lower_program_to_mir(&prog5);
+    let mfn5 = mir5
+        .functions
+        .iter()
+        .find(|f| f.name == "dup_via_list_slot")
+        .expect("dup_via_list_slot");
+    let reach5 = compute_reachable_rpo(mfn5);
+    let list_wrap_res = find_rmw_move_out_loads(mfn5, &reach5, &policy);
+    assert!(
+        list_wrap_res.is_empty(),
+        "list-stored alias `xs[0] = b; let b2 = xs[0]; b.xs = push(b.xs, b2.xs[0])` must reject Pass C move-out, got {:?}",
+        list_wrap_res
+    );
 }
 
 #[test]

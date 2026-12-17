@@ -7,8 +7,14 @@ use crate::{BasicBlock, MirFunction, MirInst, MirTerminator, MirVal};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Computes a sound flow-insensitive over-approximation `(alias_vals, alias_slots)` of every SSA
-/// value and local slot that may hold a handle, RC projection, container, or raw pointer derived
-/// from `root_local` across `block_indices`.
+/// value and local slot that may hold a handle to `root_local` itself (or a container/aggregate
+/// wrapping `root_local` from which `root_local` could be extracted back out and observed with a
+/// NULL field hole during Pass C `take_slot`).
+///
+/// Field/element projections extracted OUT of `root_local` (e.g. `let t = b.xs[0]`) do NOT hold
+/// `root_local` itself and therefore do NOT poison `alias_slots` / `alias_vals`, allowing zero-CoW
+/// `b.xs.push(t)` while still isolating direct aliases (`let b2 = b`), wrapped aliases
+/// (`let tup = (b, 1); tup.0`), and pre-existing `LoadLocal(b)` handles.
 pub fn compute_local_alias_vals(
     mfn: &MirFunction,
     block_indices: &[usize],
@@ -16,9 +22,11 @@ pub fn compute_local_alias_vals(
     is_val_rc: &dyn Fn(MirVal) -> bool,
     root_local: &str,
 ) -> (BTreeSet<MirVal>, BTreeSet<String>) {
-    let mut alias_slots: BTreeSet<String> = BTreeSet::new();
-    alias_slots.insert(root_local.to_string());
-    let mut alias_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut root_slots: BTreeSet<String> = BTreeSet::new();
+    root_slots.insert(root_local.to_string());
+    let mut wrapper_slots: BTreeSet<String> = BTreeSet::new();
+    let mut direct_root_vals: BTreeSet<MirVal> = BTreeSet::new();
+    let mut wrapper_vals: BTreeSet<MirVal> = BTreeSet::new();
 
     loop {
         let mut changed = false;
@@ -28,12 +36,25 @@ pub fn compute_local_alias_vals(
                 match inst {
                     MirInst::LoadLocal { dst, name, .. }
                     | MirInst::AddrOfLocal { dst, name, .. } => {
-                        if alias_slots.contains(name) && alias_vals.insert(*dst) {
+                        if root_slots.contains(name) && direct_root_vals.insert(*dst) {
+                            changed = true;
+                        }
+                        if wrapper_slots.contains(name) && wrapper_vals.insert(*dst) {
                             changed = true;
                         }
                     }
                     MirInst::StoreLocal { name, val } => {
-                        if alias_vals.contains(val) && alias_slots.insert(name.clone()) {
+                        if direct_root_vals.contains(val) && root_slots.insert(name.clone()) {
+                            changed = true;
+                        }
+                        if wrapper_vals.contains(val) && wrapper_slots.insert(name.clone()) {
+                            changed = true;
+                        }
+                    }
+                    MirInst::StoreIndex { target, val, .. } => {
+                        if (direct_root_vals.contains(val) || wrapper_vals.contains(val))
+                            && wrapper_slots.insert(target.clone())
+                        {
                             changed = true;
                         }
                     }
@@ -41,39 +62,141 @@ pub fn compute_local_alias_vals(
                     | MirInst::LoadIndex { dst, target, .. }
                     | MirInst::TupleLoad { dst, target, .. }
                     | MirInst::EnumFieldLoad { dst, target, .. } => {
-                        if alias_vals.contains(target)
-                            && is_val_rc(*dst)
-                            && alias_vals.insert(*dst)
+                        // Only projections OUT of a wrapper containing `root_local` can recover
+                        // `root_local` itself; extracting a child field/element out of `root_local`
+                        // (`let t = b.xs[0]`) does NOT alias `root_local`.
+                        if wrapper_vals.contains(target) && is_val_rc(*dst) {
+                            if direct_root_vals.insert(*dst) {
+                                changed = true;
+                            }
+                            if wrapper_vals.insert(*dst) {
+                                changed = true;
+                            }
+                        }
+                    }
+                    MirInst::FieldStore { dst, target, val, .. } => {
+                        // Updating a field ON `root_local` produces an updated `root_local` handle
+                        // (NOT a wrapper). Storing `root_local` (or a wrapper) as the field VALUE
+                        // of another record produces a wrapper!
+                        if (direct_root_vals.contains(val) || wrapper_vals.contains(val))
+                            && wrapper_vals.insert(*dst)
                         {
                             changed = true;
                         }
+                        if direct_root_vals.contains(target) && direct_root_vals.insert(*dst) {
+                            changed = true;
+                        }
+                        if wrapper_vals.contains(target) && wrapper_vals.insert(*dst) {
+                            changed = true;
+                        }
                     }
-                    MirInst::FieldStore { dst, .. }
-                    | MirInst::AllocRecord { dst, .. }
+                    MirInst::AllocRecord { dst, .. }
                     | MirInst::AllocEnum { dst, .. }
                     | MirInst::AllocTuple { dst, .. }
                     | MirInst::AllocList { dst, .. } => {
                         if crate::verify::inst_uses(inst)
                             .iter()
-                            .any(|u| alias_vals.contains(u))
-                            && alias_vals.insert(*dst)
+                            .any(|u| direct_root_vals.contains(u) || wrapper_vals.contains(u))
+                            && wrapper_vals.insert(*dst)
                         {
                             changed = true;
                         }
                     }
-                    MirInst::Call { dst, .. }
-                    | MirInst::MethodCall { dst, .. }
-                    | MirInst::UnaryOp { dst, .. }
+                    MirInst::Call { dst, args, .. } => {
+                        let alias_arg_count = args
+                            .iter()
+                            .filter(|u| direct_root_vals.contains(u) || wrapper_vals.contains(u))
+                            .count();
+                        if alias_arg_count > 0 {
+                            // An opaque call receiving `root_local` (e.g. `wrap(b)` or
+                            // `list_push(xs, b)`) may return either `root_local` itself or a
+                            // wrapper containing `root_local`.
+                            if is_val_rc(*dst) {
+                                if wrapper_vals.insert(*dst) {
+                                    changed = true;
+                                }
+                                if direct_root_vals.insert(*dst) {
+                                    changed = true;
+                                }
+                            }
+                            if let Some(wbs) = mfn.call_inout_writebacks.get(dst) {
+                                for (_, slot) in wbs {
+                                    if (slot != root_local || alias_arg_count > 1)
+                                        && wrapper_slots.insert(slot.clone())
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MirInst::MethodCall {
+                        dst,
+                        receiver,
+                        args,
+                        inout_slot,
+                        inout_field,
+                        ..
+                    } => {
+                        let recv_is_alias =
+                            direct_root_vals.contains(receiver) || wrapper_vals.contains(receiver);
+                        let arg_is_alias = args
+                            .iter()
+                            .any(|u| direct_root_vals.contains(u) || wrapper_vals.contains(u));
+                        if recv_is_alias || arg_is_alias {
+                            if is_val_rc(*dst) {
+                                if wrapper_vals.insert(*dst) {
+                                    changed = true;
+                                }
+                                if direct_root_vals.insert(*dst) {
+                                    changed = true;
+                                }
+                            }
+                            if arg_is_alias {
+                                if let Some(s) = inout_slot
+                                    && wrapper_slots.insert(s.clone())
+                                {
+                                    changed = true;
+                                }
+                                if let Some((s, _)) = inout_field
+                                    && wrapper_slots.insert(s.clone())
+                                {
+                                    changed = true;
+                                }
+                            }
+                            if let Some(wbs) = mfn.call_inout_writebacks.get(dst) {
+                                let total_alias = usize::from(recv_is_alias)
+                                    + args
+                                        .iter()
+                                        .filter(|u| {
+                                            direct_root_vals.contains(u) || wrapper_vals.contains(u)
+                                        })
+                                        .count();
+                                for (_, slot) in wbs {
+                                    if (slot != root_local || total_alias > 1)
+                                        && wrapper_slots.insert(slot.clone())
+                                    {
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    MirInst::UnaryOp { dst, .. }
                     | MirInst::BinOp { dst, .. }
                     | MirInst::CastInt { dst, .. }
                     | MirInst::MemLoad { dst, .. } => {
                         if is_val_rc(*dst)
                             && crate::verify::inst_uses(inst)
                                 .iter()
-                                .any(|u| alias_vals.contains(u))
-                            && alias_vals.insert(*dst)
+                                .any(|u| direct_root_vals.contains(u) || wrapper_vals.contains(u))
                         {
-                            changed = true;
+                            if wrapper_vals.insert(*dst) {
+                                changed = true;
+                            }
+                            if direct_root_vals.insert(*dst) {
+                                changed = true;
+                            }
                         }
                     }
                     _ => {}
@@ -82,7 +205,10 @@ pub fn compute_local_alias_vals(
             for (tgt, edge_args) in crate::verify::terminator_edges(&bb.term) {
                 if let Some(&tbi) = id_to_bi.get(&tgt.0) {
                     for (param, arg) in mfn.blocks[tbi].params.iter().zip(edge_args) {
-                        if alias_vals.contains(arg) && alias_vals.insert(param.val) {
+                        if direct_root_vals.contains(arg) && direct_root_vals.insert(param.val) {
+                            changed = true;
+                        }
+                        if wrapper_vals.contains(arg) && wrapper_vals.insert(param.val) {
                             changed = true;
                         }
                     }
@@ -93,6 +219,10 @@ pub fn compute_local_alias_vals(
             break;
         }
     }
+    let mut alias_vals = direct_root_vals;
+    alias_vals.extend(wrapper_vals);
+    let mut alias_slots = root_slots;
+    alias_slots.extend(wrapper_slots);
     (alias_vals, alias_slots)
 }
 
