@@ -24,19 +24,24 @@ impl SmtQuery {
         hasher.update(b"vacuity:");
         hasher.update(script.as_bytes());
         let hash = format!("{:x}", hasher.finalize());
+        let mode = taut_lean_smt::active_smt_engine();
+        let cache_key = taut_lean_smt::vc_cache_key_for_mode(&hash, mode);
 
-        if let Some(hit) = cache().lock().unwrap().get(&hash).cloned() {
+        if let Some(ref ck) = cache_key
+            && let Some(hit) = cache().lock().unwrap().get(ck).cloned()
+        {
             return hit == SmtOutcome::Proved;
         }
-        let outcome = run_z3_check_sat_only(&script);
+        let outcome = taut_lean_smt::solve_smt_script(&script, &BTreeMap::new(), false, false);
         let is_deterministic_unknown = matches!(
             &outcome,
             SmtOutcome::Unknown(msg) if msg == "z3 returned `unknown` (Fail-Closed)"
         );
-        if matches!(outcome, SmtOutcome::Proved | SmtOutcome::Counterexample(_))
-            || is_deterministic_unknown
+        if let Some(ck) = cache_key
+            && (matches!(outcome, SmtOutcome::Proved | SmtOutcome::Counterexample(_))
+                || is_deterministic_unknown)
         {
-            insert_vc_cache(hash, outcome.clone());
+            insert_vc_cache(ck, outcome.clone());
         }
         outcome == SmtOutcome::Proved
     }

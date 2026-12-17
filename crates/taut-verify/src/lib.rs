@@ -39,9 +39,10 @@ pub(crate) mod verify_gate_trait;
 pub use taut_prove::{
     CounterexampleKind, IntRangeDomain, LeanFunctionReceiptStatus, LeanReceiptState,
     LeanReceiptStateCounts, ObligationCategory, ObligationClassCounts, ObligationId,
-    ObligationKind, ResolvedTypeDomain, TheoremAxiomAudit, TypeDomainResolver, dep_kernel, ghost,
-    l0, lean4, mir_verify, modelcheck, proof_kernel, sep_logic, smt, sync_solver, tactic,
-    type_domain,
+    ObligationKind, ResolvedTypeDomain, SmtEngineMode, SmtEngineStats, TheoremAxiomAudit,
+    TypeDomainResolver, active_smt_engine, dep_kernel, ghost, l0, lean4, mir_verify, modelcheck,
+    proof_kernel, sep_logic, smt, smt_engine_stats, sync_solver, tactic, type_domain,
+    z3_pool_stats, z3_query_stats,
 };
 pub use taut_prove::lean4::{
     ALLOWED_TAUT_LEAN_AXIOMS, LEAN4_BRIDGE_CERT_FORMAT, LEAN4_BRIDGE_FORMAT,

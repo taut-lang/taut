@@ -1976,10 +1976,11 @@ pub use receipt::{
 };
 pub use taut_lean::{
     ALLOWED_TAUT_LEAN_AXIOMS, LeanEngineTheoremOutcome, LeanSyncEngine, TAUT_LEAN_ENGINE_TAG,
-    TAUT_LEAN_STRICT_ENGINE_TAG, TautLeanVerifyResult, allowed_axioms_for_receipt_version,
-    audit_lean4_dir_cross_check, audit_lean4_dir_with_taut_lean,
-    audit_lean4_dir_with_taut_lean_bin, find_taut_lean_bin, is_taut_lean_receipt_version,
-    parse_taut_lean_verify_output, resolve_taut_lean_bin_strict, run_taut_lean_verify_file,
+    TAUT_LEAN_STRICT_ENGINE_TAG, TautLeanSmtOutcome, TautLeanVerifyResult,
+    allowed_axioms_for_receipt_version, audit_lean4_dir_cross_check,
+    audit_lean4_dir_with_taut_lean, audit_lean4_dir_with_taut_lean_bin, find_taut_lean_bin,
+    is_taut_lean_receipt_version, is_taut_lean_smt2_unsupported, parse_taut_lean_verify_output,
+    resolve_taut_lean_bin_strict, run_taut_lean_solve_smt2, run_taut_lean_verify_file,
     run_taut_lean_verify_file_oneshot, run_taut_lean_verify_source,
     run_taut_lean_verify_source_oneshot, seal_and_write_lean4_receipt, shutdown_taut_lean_worker,
     validate_taut_lean_axioms, verify_external_theorem_with_engine,

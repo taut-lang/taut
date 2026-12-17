@@ -44,9 +44,10 @@ pub use lean4::{
     ALLOWED_TAUT_LEAN_AXIOMS, LEAN4_BRIDGE_FORMAT, Lean4CertBundle, Lean4ExportContext,
     Lean4ExportOutput, Lean4Manifest, Lean4ObligationEntry, Lean4ProofCert,
     LeanEngineTheoremOutcome, LeanSyncEngine, TAUT_LEAN_ENGINE_TAG, TAUT_LEAN_STRICT_ENGINE_TAG,
-    TautLeanVerifyResult, audit_lean4_dir_cross_check, audit_lean4_dir_with_taut_lean,
-    compute_lean4_proof_sha256, export_program_to_lean4, export_program_to_lean4_with_context,
-    find_taut_lean_bin, lean_worker_disabled, parse_taut_lean_verify_output,
+    TautLeanSmtOutcome, TautLeanVerifyResult, audit_lean4_dir_cross_check,
+    audit_lean4_dir_with_taut_lean, compute_lean4_proof_sha256, export_program_to_lean4,
+    export_program_to_lean4_with_context, find_taut_lean_bin, is_taut_lean_smt2_unsupported,
+    lean_worker_disabled, parse_taut_lean_verify_output, run_taut_lean_solve_smt2,
     run_taut_lean_verify_file, run_taut_lean_verify_file_oneshot, run_taut_lean_verify_source,
     run_taut_lean_verify_source_oneshot, set_lean_worker_disabled, shutdown_resident_lean_workers,
     shutdown_taut_lean_worker, verify_lean4_certificates_dir,
@@ -79,8 +80,9 @@ pub use proof_kernel::{
     verify_kernel_rule,
 };
 pub use smt::{
-    ExportedProofCert, ProofAuditReport, begin_proof_recording, end_proof_recording,
-    export_proof_certificates, solve_batch_parallel, verify_proof_certificates_dir,
+    ExportedProofCert, ProofAuditReport, SmtEngineMode, SmtEngineStats, active_smt_engine,
+    begin_proof_recording, end_proof_recording, export_proof_certificates, smt_engine_stats,
+    solve_batch_parallel, verify_proof_certificates_dir, z3_pool_stats, z3_query_stats,
 };
 pub use sync_solver::{
     DistributedAppManifest, ResolvedStreamSpec, ResolvedSubscriberSpec, ResolvedViewSpec,

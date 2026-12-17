@@ -44,38 +44,69 @@ impl Default for BatchSolveOpts {
 /// goals via balanced `(push 1)` / `(pop 1)` frames without re-parsing declarations or axioms.
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Z3BatchSession {
-    checkout: Z3Checkout,
+    checkout: Option<Z3Checkout>,
     preamble: String,
     poisoned: bool,
+    try_taut_lean_first: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Z3BatchSession {
-    /// Checks out a persistent Z3 daemon from `Z3_POOL` and loads `preamble` once.
+    /// Creates a batch session against `preamble`.
+    /// - Under `TAUT_SMT_ENGINE=z3`: eagerly checks out a persistent Z3 daemon and loads `preamble`.
+    /// - Under `auto` / `taut-lean` / `both`: defers Z3 checkout lazily so goals discharged by
+    ///   persistent `taut-lean worker` (`M5.3c`) spawn ZERO Z3 processes.
     pub fn new(preamble: String) -> Result<Self, String> {
+        if taut_lean_smt::active_smt_engine() == taut_lean_smt::SmtEngineMode::Z3 {
+            return Self::new_z3_only(preamble);
+        }
+        Ok(Self {
+            checkout: None,
+            preamble,
+            poisoned: false,
+            try_taut_lean_first: true,
+        })
+    }
+
+    /// Eagerly checks out a persistent Z3 daemon from `Z3_POOL` and loads `preamble` once,
+    /// bypassing the `taut-lean` fast-path on subsequent `check_goal` calls (used for residual
+    /// `z3_todo` batches after `taut-lean` pre-pass).
+    pub(super) fn new_z3_only(preamble: String) -> Result<Self, String> {
+        let checkout = Self::checkout_and_load(&preamble)?;
+        Ok(Self {
+            checkout: Some(checkout),
+            preamble,
+            poisoned: false,
+            try_taut_lean_first: false,
+        })
+    }
+
+    fn checkout_and_load(preamble: &str) -> Result<Z3Checkout, String> {
         let mut checkout = Z3Checkout::checkout()?;
-        if let Err(err) = checkout.load_context(&preamble) {
+        if let Err(err) = checkout.load_context(preamble) {
             let was_pooled = checkout.from_pool;
             checkout.discard();
             if was_pooled {
                 let mut fresh = Z3Checkout::spawn_fresh()?;
-                if let Err(err2) = fresh.load_context(&preamble) {
+                if let Err(err2) = fresh.load_context(preamble) {
                     fresh.discard();
                     return Err(err2);
                 }
-                return Ok(Self {
-                    checkout: fresh,
-                    preamble,
-                    poisoned: false,
-                });
+                return Ok(fresh);
             }
             return Err(err);
         }
-        Ok(Self {
-            checkout,
-            preamble,
-            poisoned: false,
-        })
+        Ok(checkout)
+    }
+
+    fn ensure_z3(&mut self) -> Result<&mut Z3Checkout, String> {
+        if self.checkout.is_none() {
+            let z = Self::checkout_and_load(&self.preamble)?;
+            self.checkout = Some(z);
+        }
+        self.checkout
+            .as_mut()
+            .ok_or_else(|| "z3 batch session missing checkout".to_string())
     }
 
     /// Appends incremental declarations or assertions at stack depth 0 without resetting Z3.
@@ -83,23 +114,23 @@ impl Z3BatchSession {
         if self.poisoned {
             return Err("z3 batch session poisoned".into());
         }
-        match self.checkout.assert_incremental(stmts) {
-            Ok(()) => {
-                self.preamble.push_str(stmts);
-                if !stmts.ends_with('\n') {
-                    self.preamble.push('\n');
-                }
-                Ok(())
-            }
-            Err(e) => {
+        if let Some(checkout) = self.checkout.as_mut() {
+            if let Err(e) = checkout.assert_incremental(stmts) {
                 self.poisoned = true;
-                self.checkout.discard();
-                Err(e)
+                checkout.discard();
+                self.checkout = None;
+                return Err(e);
             }
         }
+        self.preamble.push_str(stmts);
+        if !stmts.ends_with('\n') {
+            self.preamble.push('\n');
+        }
+        Ok(())
     }
 
-    /// Checks `(assert (not <goal_smt>))` inside `(push 1) ... (pop 1)`.
+    /// Checks `(assert (not <goal_smt>))`, trying `taut-lean` first when enabled and eligible,
+    /// and lazily falling back to `(push 1) ... (pop 1)` on Z3 otherwise.
     pub fn check_goal(
         &mut self,
         goal_smt: &str,
@@ -110,14 +141,65 @@ impl Z3BatchSession {
         if self.poisoned {
             return Err("z3 batch session poisoned".into());
         }
-        match self
-            .checkout
-            .check_scoped_goal(&self.preamble, goal_smt, vars, fetch_model, shrink)
-        {
-            Ok(outcome) => Ok(outcome),
+        let mode = taut_lean_smt::active_smt_engine();
+        if self.try_taut_lean_first {
+            match mode {
+                taut_lean_smt::SmtEngineMode::TautLean => {
+                    let script =
+                        format!("{}(assert (not {}))\n(check-sat)\n", self.preamble, goal_smt);
+                    return Ok(taut_lean_smt::solve_smt_script(
+                        &script,
+                        vars,
+                        fetch_model,
+                        shrink,
+                    ));
+                }
+                taut_lean_smt::SmtEngineMode::Auto => {
+                    if taut_lean_smt::is_preamble_eligible_for_taut_lean(&self.preamble)
+                        && taut_lean_smt::is_goal_eligible_for_taut_lean(goal_smt)
+                        && taut_lean_smt::taut_lean_smt_available()
+                    {
+                        let script = format!(
+                            "{}(assert (not {}))\n(check-sat)\n",
+                            self.preamble, goal_smt
+                        );
+                        if let Some(out) = taut_lean_smt::try_solve_script_with_taut_lean_only(
+                            &script,
+                            vars,
+                            fetch_model,
+                            shrink,
+                        ) {
+                            return Ok(out);
+                        }
+                    }
+                }
+                taut_lean_smt::SmtEngineMode::Z3 | taut_lean_smt::SmtEngineMode::Both => {}
+            }
+        }
+
+        if let Err(e) = self.ensure_z3() {
+            self.poisoned = true;
+            return Err(e);
+        }
+        taut_lean_smt::record_z3_call();
+        let res = {
+            let checkout = self.checkout.as_mut().expect("checkout ensured above");
+            checkout.check_scoped_goal(&self.preamble, goal_smt, vars, fetch_model, shrink)
+        };
+        match res {
+            Ok(outcome) => {
+                if self.try_taut_lean_first && mode == taut_lean_smt::SmtEngineMode::Both {
+                    let script =
+                        format!("{}(assert (not {}))\n(check-sat)\n", self.preamble, goal_smt);
+                    taut_lean_smt::cross_check_script_with_taut_lean_both(&script, &outcome);
+                }
+                Ok(outcome)
+            }
             Err(e) => {
                 self.poisoned = true;
-                self.checkout.discard();
+                if let Some(mut c) = self.checkout.take() {
+                    c.discard();
+                }
                 Err(e)
             }
         }
@@ -444,17 +526,25 @@ fn run_sliced_batch_group(
         && !coi.lossy_connected
         && !dropped_quant;
 
-    // 1. Check VC cache for each goal before touching Z3.
+    let engine_mode = taut_lean_smt::active_smt_engine();
+
+    // 1. Check VC cache for each goal before touching any solver.
     {
         let guard = cache().lock().unwrap();
         for &g_idx in group_indices {
-            let h = goal_vc_hash(&preamble, &goals[g_idx]);
-            let nm_h = (!opts.fetch_model).then(|| format!("nm:{}", h));
-            let hit = guard
-                .get(&h)
-                .cloned()
-                .or_else(|| nm_h.as_ref().and_then(|k| guard.get(k).cloned()));
-            hashes[g_idx] = h;
+            let base_h = goal_vc_hash(&preamble, &goals[g_idx]);
+            let ck = taut_lean_smt::vc_cache_key_for_mode(&base_h, engine_mode);
+            let nm_h = ck
+                .as_ref()
+                .filter(|_| !opts.fetch_model)
+                .map(|k| format!("nm:{}", k));
+            let hit = ck.as_ref().and_then(|k| {
+                guard
+                    .get(k)
+                    .cloned()
+                    .or_else(|| nm_h.as_ref().and_then(|nk| guard.get(nk).cloned()))
+            });
+            hashes[g_idx] = ck.unwrap_or(base_h);
             match hit {
                 Some(SmtOutcome::Proved) => {
                     results[g_idx] = Some(SmtOutcome::Proved);
@@ -474,49 +564,175 @@ fn run_sliced_batch_group(
     if todo.len() == 1 {
         needs_fallback.push(todo[0]);
     } else if todo.len() >= 2 {
-        match Z3BatchSession::new(preamble) {
-            Ok(mut session) => {
-                if opts.conjunctive {
-                    let mut ctx = ConjCtx {
-                        goals,
-                        hashes: &hashes,
-                        vars: &sliced_base.vars,
-                        accept_sat_directly,
-                        accept_unknown_directly,
-                        results,
-                        needs_fallback: &mut needs_fallback,
+        // 2. Zero-Z3 Certified LIA/BV/UFLIA pre-pass via persistent `taut-lean worker` (`M5.3c`):
+        //    Discharge each eligible goal individually (`~0.04ms` each, avoiding conjunctive CDCL(T)
+        //    clause-splitting blowup) BEFORE opening a Z3 batch session. If all goals discharge on
+        //    `taut-lean`, ZERO Z3 processes are spawned or queried!
+        let mut z3_todo: Vec<usize> = Vec::new();
+        match engine_mode {
+            taut_lean_smt::SmtEngineMode::Z3 | taut_lean_smt::SmtEngineMode::Both => {
+                z3_todo = todo;
+            }
+            taut_lean_smt::SmtEngineMode::TautLean => {
+                let preamble_ok = taut_lean_smt::is_preamble_eligible_for_taut_lean(&preamble);
+                for g_idx in todo {
+                    let solved = if preamble_ok
+                        && taut_lean_smt::is_goal_eligible_for_taut_lean(&goals[g_idx])
+                    {
+                        let script =
+                            format!("{}(assert (not {}))\n(check-sat)\n", preamble, goals[g_idx]);
+                        taut_lean_smt::try_solve_script_with_taut_lean_only(
+                            &script,
+                            &sliced_base.vars,
+                            false,
+                            false,
+                        )
+                    } else {
+                        None
                     };
-                    solve_conj_slice(&mut session, &mut ctx, &todo);
-                } else {
+                    match solved {
+                        Some(SmtOutcome::Proved) => {
+                            results[g_idx] = Some(SmtOutcome::Proved);
+                            insert_vc_cache(hashes[g_idx].clone(), SmtOutcome::Proved);
+                        }
+                        Some(SmtOutcome::Counterexample(_)) if accept_sat_directly => {
+                            let ce = SmtOutcome::Counterexample(BTreeMap::new());
+                            results[g_idx] = Some(ce.clone());
+                            insert_vc_cache(format!("nm:{}", hashes[g_idx]), ce);
+                        }
+                        Some(SmtOutcome::Counterexample(_)) => {
+                            needs_fallback.push(g_idx);
+                        }
+                        _ if accept_unknown_directly => {
+                            results[g_idx] = Some(SmtOutcome::Unknown(
+                                "`taut-lean` did not discharge batched goal (`TAUT_SMT_ENGINE=taut-lean`, no Z3 fallback)".into(),
+                            ));
+                        }
+                        _ => {
+                            needs_fallback.push(g_idx);
+                        }
+                    }
+                }
+            }
+            taut_lean_smt::SmtEngineMode::Auto => {
+                if taut_lean_smt::is_preamble_eligible_for_taut_lean(&preamble)
+                    && taut_lean_smt::taut_lean_smt_available()
+                {
+                    let mut tl_hits = 0usize;
+                    let mut tl_consecutive_misses = 0usize;
                     for (pos, &g_idx) in todo.iter().enumerate() {
-                        match session.check_goal(&goals[g_idx], &sliced_base.vars, false, false) {
-                            Ok(SmtOutcome::Proved) => {
+                        // Circuit breaker: if the shared preamble itself causes `taut-lean` to
+                        // miss on the first 2 goals with 0 hits, hand the rest straight to 1-reset
+                        // Z3 batching instead of paying repeated CDCL(T) round-budget fallbacks!
+                        if tl_hits == 0 && tl_consecutive_misses >= 2 {
+                            z3_todo.extend_from_slice(&todo[pos..]);
+                            break;
+                        }
+                        if !taut_lean_smt::is_goal_eligible_for_taut_lean(&goals[g_idx]) {
+                            z3_todo.push(g_idx);
+                            continue;
+                        }
+                        let script =
+                            format!("{}(assert (not {}))\n(check-sat)\n", preamble, goals[g_idx]);
+                        match taut_lean_smt::try_solve_script_with_taut_lean_only(
+                            &script,
+                            &sliced_base.vars,
+                            false,
+                            false,
+                        ) {
+                            Some(SmtOutcome::Proved) => {
+                                tl_hits += 1;
+                                tl_consecutive_misses = 0;
                                 results[g_idx] = Some(SmtOutcome::Proved);
                                 insert_vc_cache(hashes[g_idx].clone(), SmtOutcome::Proved);
                             }
-                            Ok(SmtOutcome::Counterexample(_)) if accept_sat_directly => {
+                            Some(SmtOutcome::Counterexample(_)) if accept_sat_directly => {
+                                tl_hits += 1;
+                                tl_consecutive_misses = 0;
                                 let ce = SmtOutcome::Counterexample(BTreeMap::new());
                                 results[g_idx] = Some(ce.clone());
                                 insert_vc_cache(format!("nm:{}", hashes[g_idx]), ce);
                             }
-                            Ok(SmtOutcome::Unknown(msg)) if accept_unknown_directly => {
-                                results[g_idx] = Some(SmtOutcome::Unknown(msg));
-                            }
-                            Ok(_) => {
+                            Some(SmtOutcome::Counterexample(_)) => {
+                                tl_hits += 1;
+                                tl_consecutive_misses = 0;
+                                // Needs full unsliced premises or shrunk counterexample model.
                                 needs_fallback.push(g_idx);
                             }
-                            Err(_) => {
-                                needs_fallback.extend_from_slice(&todo[pos..]);
-                                break;
+                            _ => {
+                                tl_consecutive_misses += 1;
+                                z3_todo.push(g_idx);
+                            }
+                        }
+                    }
+                } else {
+                    z3_todo = todo;
+                }
+            }
+        }
+
+        if z3_todo.len() == 1 {
+            needs_fallback.push(z3_todo[0]);
+        } else if z3_todo.len() >= 2 {
+            let preamble_for_both = (engine_mode == taut_lean_smt::SmtEngineMode::Both)
+                .then(|| preamble.clone());
+            match Z3BatchSession::new_z3_only(preamble) {
+                Ok(mut session) => {
+                    if opts.conjunctive {
+                        let mut ctx = ConjCtx {
+                            goals,
+                            hashes: &hashes,
+                            vars: &sliced_base.vars,
+                            accept_sat_directly,
+                            accept_unknown_directly,
+                            results,
+                            needs_fallback: &mut needs_fallback,
+                        };
+                        solve_conj_slice(&mut session, &mut ctx, &z3_todo);
+                    } else {
+                        for (pos, &g_idx) in z3_todo.iter().enumerate() {
+                            match session.check_goal(&goals[g_idx], &sliced_base.vars, false, false) {
+                                Ok(SmtOutcome::Proved) => {
+                                    results[g_idx] = Some(SmtOutcome::Proved);
+                                    insert_vc_cache(hashes[g_idx].clone(), SmtOutcome::Proved);
+                                }
+                                Ok(SmtOutcome::Counterexample(_)) if accept_sat_directly => {
+                                    let ce = SmtOutcome::Counterexample(BTreeMap::new());
+                                    results[g_idx] = Some(ce.clone());
+                                    insert_vc_cache(format!("nm:{}", hashes[g_idx]), ce);
+                                }
+                                Ok(SmtOutcome::Unknown(msg)) if accept_unknown_directly => {
+                                    results[g_idx] = Some(SmtOutcome::Unknown(msg));
+                                }
+                                Ok(_) => {
+                                    needs_fallback.push(g_idx);
+                                }
+                                Err(_) => {
+                                    needs_fallback.extend_from_slice(&z3_todo[pos..]);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    // Drop `session` BEFORE fallback calls so the healthy daemon returns to `Z3_POOL`.
+                    drop(session);
+                    if let Some(ref pre) = preamble_for_both {
+                        for &g_idx in &z3_todo {
+                            if let Some(ref z3_out) = results[g_idx] {
+                                let script = format!(
+                                    "{}(assert (not {}))\n(check-sat)\n",
+                                    pre, goals[g_idx]
+                                );
+                                taut_lean_smt::cross_check_script_with_taut_lean_both(
+                                    &script, z3_out,
+                                );
                             }
                         }
                     }
                 }
-                // Drop `session` BEFORE fallback calls so the healthy daemon returns to `Z3_POOL`.
-                drop(session);
-            }
-            Err(_) => {
-                needs_fallback.extend(todo);
+                Err(_) => {
+                    needs_fallback.extend(z3_todo);
+                }
             }
         }
     }

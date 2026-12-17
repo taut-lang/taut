@@ -14,8 +14,24 @@ use taut_verify::{
 };
 
 pub(crate) fn cmd_check(args: &[String]) -> ExitCode {
+    let smt_before = taut_verify::smt_engine_stats();
+    let (_, z3_cs_before, _, _) = taut_verify::z3_query_stats();
+    let (z3_sp_before, _) = taut_verify::z3_pool_stats();
     let mut seen_artifacts: BTreeMap<String, String> = BTreeMap::new();
-    cmd_check_with_artifact_tracker(args, &mut seen_artifacts)
+    let code = cmd_check_with_artifact_tracker(args, &mut seen_artifacts);
+    if std::env::var("TAUT_SMT_STATS").as_deref() == Ok("1") {
+        let d = taut_verify::smt_engine_stats().delta_since(smt_before);
+        let (_, z3_cs_after, _, _) = taut_verify::z3_query_stats();
+        let (z3_sp_after, _) = taut_verify::z3_pool_stats();
+        eprintln!(
+            "{}",
+            d.format_stats_line(
+                z3_cs_after.saturating_sub(z3_cs_before),
+                z3_sp_after.saturating_sub(z3_sp_before),
+            )
+        );
+    }
+    code
 }
 
 fn cmd_check_with_artifact_tracker(
@@ -342,6 +358,7 @@ fn cmd_check_with_artifact_tracker(
         taut_verify::begin_proof_recording();
     }
     let (fn_hits_before, fn_misses_before) = taut_verify::db::fn_cache_stats();
+    let smt_stats_before = taut_verify::smt_engine_stats();
     let t_start = std::time::Instant::now();
     let mut mir_summary: Option<taut_verify::HybridVerifySummary> = None;
     let (report, disk_cache_hit) = if mir_verify_mode {
@@ -380,6 +397,7 @@ fn cmd_check_with_artifact_tracker(
         (taut_verify::check_program_with_config(&prog, cfg), false)
     };
     let (fn_hits_after, fn_misses_after) = taut_verify::db::fn_cache_stats();
+    let smt_stats_delta = taut_verify::smt_engine_stats().delta_since(smt_stats_before);
     let fn_cache_hits_delta = fn_hits_after.saturating_sub(fn_hits_before);
     let fn_cache_misses_delta = fn_misses_after.saturating_sub(fn_misses_before);
     let elapsed_ms = t_start.elapsed().as_secs_f64() * 1000.0;
@@ -894,6 +912,9 @@ fn cmd_check_with_artifact_tracker(
             rows.sort_by(|a, b| (b.2, b.1 + b.2).cmp(&(a.2, a.1 + a.2)));
             for (nm, fl0, fl1, fb, fo, inf) in rows.into_iter().take(20) {
                 println!("  {:<30} {:>6} {:>6} {:>7} {:>7}  {}", nm, fl0, fl1, fb, fo, inf);
+            }
+            if let Some(line) = smt_stats_delta.format_profile_line() {
+                println!("{}", line);
             }
             if !report.mir.gpu_graphs.is_empty() {
                 println!("=== Verified @gpu.graph Plans ===");

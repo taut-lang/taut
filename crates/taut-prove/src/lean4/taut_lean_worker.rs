@@ -26,10 +26,41 @@ use super::taut_lean::{
     ALLOWED_TAUT_LEAN_AXIOMS, validate_taut_lean_axioms,
 };
 use super::taut_lean::TautLeanVerifyResult;
-#[cfg(any(not(target_arch = "wasm32"), test))]
 use std::collections::BTreeMap;
 #[cfg(target_arch = "wasm32")]
 use std::path::Path;
+
+/// Outcome of a single certified `solve_smt2` request against persistent `taut-lean worker` (`M5.3c`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TautLeanSmtOutcome {
+    /// Certified UNSAT (`ok == true && status == "unsat" && certified == true` with non-empty `cert_kind`).
+    Unsat {
+        cert_kind: String,
+        elapsed_ms: Option<u64>,
+    },
+    /// Model-verified SAT (`ok == true && status == "sat"`, independently checked by `Smt2Model.verify_script`).
+    Sat {
+        model: BTreeMap<String, String>,
+        elapsed_ms: Option<u64>,
+    },
+    /// Solver cleanly returned `unknown` (or fail-closed when `unsat` lacks `certified: true`).
+    Unknown(String),
+    /// Worker/binary unavailable, `solve_smt2` unsupported by an older binary, IO/timeout/protocol failure.
+    Unavailable(String),
+}
+
+/// Classification of `solve_smt2` response failures so callers distinguish older binaries lacking
+/// `solve_smt2` (cache `smt2_unsupported = true`) from stream desynchronization (drop worker).
+#[cfg(any(not(target_arch = "wasm32"), test))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Smt2ResponseError {
+    /// Older `taut-lean` binary without `solve_smt2` command support (e.g. `ok: false` "missing `source`").
+    /// Worker process remains alive for Lean verification, and `smt2_unsupported` is cached per binary.
+    UnsupportedCmd(String),
+    /// Malformed JSON, `id` mismatch, missing `ok`/`status`, or contradictory fields.
+    /// Stream may be desynchronized; caller MUST drop the worker and return `Unavailable`.
+    Protocol(String),
+}
 
 /// Resolves the effective axiom allowlist matching `taut-lean` CLI semantics.
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -371,6 +402,192 @@ pub(crate) fn parse_verify_response_line(
     })
 }
 
+/// Builds a strictly escaped single-line NDJSON `solve_smt2` request (`M5.3c`).
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn build_smt2_request_line(
+    req_id: u64,
+    smt2: &str,
+    fuel: u32,
+) -> Result<String, String> {
+    let mut obj = serde_json::Map::new();
+    obj.insert("id".to_string(), serde_json::Value::from(req_id));
+    obj.insert("cmd".to_string(), serde_json::Value::from("solve_smt2"));
+    obj.insert("smt2".to_string(), serde_json::Value::from(smt2));
+    obj.insert("fuel".to_string(), serde_json::Value::from(fuel));
+    let mut line = serde_json::to_string(&serde_json::Value::Object(obj))
+        .map_err(|e| format!("failed to serialize `taut-lean worker` solve_smt2 JSON request: {}", e))?;
+    line.push('\n');
+    Ok(line)
+}
+
+/// Strictly parses and validates a single NDJSON `solve_smt2` response line from `taut-lean worker` (`M5.3c`).
+///
+/// Fail-Closed invariants:
+/// - Exact matching `id` and strict boolean `ok`.
+/// - `status == "unsat"` MUST carry `certified == true` AND non-empty `cert_kind`; otherwise
+///   returns `TautLeanSmtOutcome::Unknown` (NEVER trusts uncertified `unsat`).
+/// - `status == "sat"` MUST carry a JSON object `model` of string->string bindings; otherwise
+///   returns `TautLeanSmtOutcome::Unknown`.
+/// - `ok == false` with non-SMT-parse error (e.g. older pre-M5.3b binary returning `"missing \`source\`"`
+///   or `"request must specify \`path\` or \`source\`"`) returns `Err(Smt2ResponseError::UnsupportedCmd)`.
+#[cfg(any(not(target_arch = "wasm32"), test))]
+pub(crate) fn parse_smt2_response_line(
+    line: &str,
+    expected_id: u64,
+) -> Result<TautLeanSmtOutcome, Smt2ResponseError> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return Err(Smt2ResponseError::Protocol(
+            "empty `solve_smt2` response line from `taut-lean worker`".to_string(),
+        ));
+    }
+    let val: serde_json::Value = serde_json::from_str(trimmed).map_err(|e| {
+        Smt2ResponseError::Protocol(format!(
+            "malformed JSON in `solve_smt2` response from `taut-lean worker`: {} (raw=`{}`)",
+            e, trimmed
+        ))
+    })?;
+    let Some(obj) = val.as_object() else {
+        return Err(Smt2ResponseError::Protocol(format!(
+            "non-object JSON `solve_smt2` response from `taut-lean worker`: `{}`",
+            trimmed
+        )));
+    };
+
+    let got_id = obj.get("id").and_then(|v| v.as_u64());
+    if got_id != Some(expected_id) {
+        return Err(Smt2ResponseError::Protocol(format!(
+            "`taut-lean worker` solve_smt2 response id mismatch: expected {}, got {:?}",
+            expected_id,
+            obj.get("id")
+        )));
+    }
+
+    let Some(ok) = obj.get("ok").and_then(|v| v.as_bool()) else {
+        return Err(Smt2ResponseError::Protocol(format!(
+            "missing boolean `ok` field in `solve_smt2` response: `{}`",
+            trimmed
+        )));
+    };
+
+    if !ok {
+        let err_msg = match obj.get("error") {
+            Some(serde_json::Value::String(s)) if !s.trim().is_empty() => s.trim().to_string(),
+            None | Some(serde_json::Value::Null) => "solve_smt2 rejected (no error detail)".to_string(),
+            Some(other) => {
+                return Err(Smt2ResponseError::Protocol(format!(
+                    "non-string `error` field in `solve_smt2` rejection: {}",
+                    other
+                )));
+            }
+        };
+        if err_msg.starts_with("SMT-LIB2 parse error:") {
+            return Ok(TautLeanSmtOutcome::Unknown(err_msg));
+        }
+        return Err(Smt2ResponseError::UnsupportedCmd(err_msg));
+    }
+
+    // Contradictory `ok: true` with non-empty `error` field MUST fail closed.
+    if let Some(err_val) = obj.get("error")
+        && !err_val.is_null()
+        && err_val.as_str().is_none_or(|s| !s.trim().is_empty())
+    {
+        return Err(Smt2ResponseError::Protocol(format!(
+            "contradictory `ok: true` with `error` field in `solve_smt2` response: `{}`",
+            trimmed
+        )));
+    }
+
+    let elapsed_ms = match obj.get("elapsed_ms") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(v) => Some(v.as_u64().ok_or_else(|| {
+            Smt2ResponseError::Protocol(
+                "`taut-lean worker` solve_smt2 field `elapsed_ms` must be a non-negative integer"
+                    .to_string(),
+            )
+        })?),
+    };
+
+    let Some(status) = obj.get("status").and_then(|v| v.as_str()) else {
+        return Err(Smt2ResponseError::Protocol(format!(
+            "missing string `status` field in `solve_smt2` response: `{}`",
+            trimmed
+        )));
+    };
+
+    match status.trim() {
+        "unsat" => {
+            if obj.get("certified").and_then(|v| v.as_bool()) != Some(true) {
+                return Ok(TautLeanSmtOutcome::Unknown(
+                    "`taut-lean worker` returned `unsat` without `certified: true` (fail-closed)"
+                        .to_string(),
+                ));
+            }
+            let cert_kind = match obj.get("cert_kind").and_then(|v| v.as_str()) {
+                Some(s) if !s.trim().is_empty() => s.trim().to_string(),
+                _ => {
+                    return Ok(TautLeanSmtOutcome::Unknown(
+                        "`taut-lean worker` returned `unsat` without valid `cert_kind` (fail-closed)"
+                            .to_string(),
+                    ));
+                }
+            };
+            Ok(TautLeanSmtOutcome::Unsat {
+                cert_kind,
+                elapsed_ms,
+            })
+        }
+        "sat" => {
+            let Some(model_obj) = obj.get("model").and_then(|v| v.as_object()) else {
+                return Ok(TautLeanSmtOutcome::Unknown(
+                    "`taut-lean worker` returned `sat` without JSON object `model` (fail-closed)"
+                        .to_string(),
+                ));
+            };
+            let mut model = BTreeMap::new();
+            for (k, v) in model_obj {
+                let Some(vs) = v.as_str() else {
+                    return Ok(TautLeanSmtOutcome::Unknown(format!(
+                        "`taut-lean worker` `sat` model binding `{}` is not a string (fail-closed)",
+                        k
+                    )));
+                };
+                model.insert(k.clone(), vs.to_string());
+            }
+            Ok(TautLeanSmtOutcome::Sat { model, elapsed_ms })
+        }
+        "unknown" => {
+            let reason = obj
+                .get("reason")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "unknown".to_string());
+            Ok(TautLeanSmtOutcome::Unknown(reason))
+        }
+        other => Err(Smt2ResponseError::Protocol(format!(
+            "unrecognized `solve_smt2` status `{}` from `taut-lean worker`",
+            other
+        ))),
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn run_taut_lean_solve_smt2(
+    _bin: &Path,
+    _smt2: &str,
+    _fuel: Option<u32>,
+) -> TautLeanSmtOutcome {
+    TautLeanSmtOutcome::Unavailable(
+        "`taut-lean` subprocess execution is unavailable on wasm32".to_string(),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn is_taut_lean_smt2_unsupported(_bin: &Path) -> bool {
+    true
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn run_taut_lean_verify_file_oneshot(
     _bin: &Path,
@@ -421,26 +638,30 @@ mod native {
     };
     use super::super::worker::lean_worker_disabled;
     use super::{
-        WorkerResponseError, build_verify_request_line, effective_allow_axioms,
-        parse_ping_response_line, parse_verify_response_line,
+        Smt2ResponseError, TautLeanSmtOutcome, WorkerResponseError, build_smt2_request_line,
+        build_verify_request_line, effective_allow_axioms, parse_ping_response_line,
+        parse_smt2_response_line, parse_verify_response_line,
     };
     use std::fs;
     use std::io::{BufRead, BufReader, Write};
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, Command, Stdio};
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Mutex, OnceLock, mpsc};
+    use std::sync::{Mutex, Once, OnceLock, mpsc};
     use std::thread::JoinHandle;
     use std::time::{Duration, Instant, UNIX_EPOCH};
 
     const WORKER_IDLE_TIMEOUT: Duration = Duration::from_secs(120);
     const DEFAULT_VERIFY_TIMEOUT_MS: u64 = 30_000;
+    const DEFAULT_SMT2_TIMEOUT_MS: u64 = 1_500;
+    const DEFAULT_SMT2_FUEL: u32 = 10_000;
     const MAX_HANDSHAKE_TIMEOUT_MS: u64 = 5_000;
     const MAX_NDJSON_LINE_BYTES: usize = 16 * 1024 * 1024;
     const MAX_UNSUPPORTED_BIN_CACHE: usize = 16;
 
     static WORKER_THREAD_SEQ: AtomicU64 = AtomicU64::new(1);
     static ONESHOT_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+    static WORKER_ATEXIT_ONCE: Once = Once::new();
 
     /// Temporarily ignores `SIGPIPE` around writing to a child worker's `stdin` pipe on Unix.
     ///
@@ -508,6 +729,18 @@ mod native {
         FallbackOneshot,
     }
 
+    enum Smt2RequestError {
+        /// Broken pipe, EOF, or dead child. Drop dead worker and respawn ONCE.
+        Transport(String),
+        /// Query exceeded `smt2_timeout()`. Kill & drop stuck worker immediately WITHOUT retrying
+        /// the exact same slow query a second time!
+        Timeout(String),
+        /// Older binary lacking `solve_smt2` support. Keep worker alive; cache `smt2_unsupported`.
+        UnsupportedCmd(String),
+        /// Stream corruption / `id` mismatch. Drop worker immediately and return `Unavailable`.
+        Protocol(String),
+    }
+
     fn verify_timeout() -> Duration {
         let ms = std::env::var("TAUT_LEAN_WORKER_TIMEOUT_MS")
             .ok()
@@ -515,6 +748,28 @@ mod native {
             .filter(|&n| n >= 500)
             .unwrap_or(DEFAULT_VERIFY_TIMEOUT_MS);
         Duration::from_millis(ms)
+    }
+
+    fn smt2_timeout() -> Duration {
+        let ms = std::env::var("TAUT_LEAN_SMT_TIMEOUT_MS")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .filter(|&n| n >= 100)
+            .or_else(|| {
+                std::env::var("TAUT_LEAN_WORKER_TIMEOUT_MS")
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                    .filter(|&n| n >= 500)
+            })
+            .unwrap_or(DEFAULT_SMT2_TIMEOUT_MS);
+        Duration::from_millis(ms)
+    }
+
+    fn default_smt2_fuel() -> u32 {
+        std::env::var("TAUT_LEAN_SMT_FUEL")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(DEFAULT_SMT2_FUEL)
     }
 
     fn handshake_timeout() -> Duration {
@@ -732,7 +987,42 @@ mod native {
             })
         }
 
-        fn shutdown_cleanly(&mut self) {
+        fn solve_smt2(&mut self, smt2: &str, fuel: u32) -> Result<TautLeanSmtOutcome, Smt2RequestError> {
+            if !self.is_alive() {
+                return Err(Smt2RequestError::Transport(
+                    "`taut-lean worker` exited before solve_smt2 request".to_string(),
+                ));
+            }
+            let req_id = self.next_req_id;
+            self.next_req_id = self.next_req_id.saturating_add(1).max(1);
+
+            let req_line =
+                build_smt2_request_line(req_id, smt2, fuel).map_err(Smt2RequestError::Protocol)?;
+            self.write_line(&req_line)
+                .map_err(Smt2RequestError::Transport)?;
+            let resp_line = match self.rx.recv_timeout(smt2_timeout()) {
+                Ok(Ok(line)) => line,
+                Ok(Err(e)) => return Err(Smt2RequestError::Transport(e)),
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(Smt2RequestError::Timeout(
+                        "`taut-lean worker` timed out waiting for solve_smt2 response".to_string(),
+                    ));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    return Err(Smt2RequestError::Transport(
+                        "`taut-lean worker` reader channel disconnected".to_string(),
+                    ));
+                }
+            };
+            self.last_used = Instant::now();
+
+            parse_smt2_response_line(&resp_line, req_id).map_err(|e| match e {
+                Smt2ResponseError::UnsupportedCmd(msg) => Smt2RequestError::UnsupportedCmd(msg),
+                Smt2ResponseError::Protocol(msg) => Smt2RequestError::Protocol(msg),
+            })
+        }
+
+        fn begin_shutdown(&mut self) {
             if let Some(mut stdin) = self.stdin.take() {
                 let msg = format!("{{\"id\":{},\"cmd\":\"shutdown\"}}\n", self.next_req_id);
                 let _ = with_sigpipe_ignored(|| {
@@ -740,11 +1030,15 @@ mod native {
                 });
                 drop(stdin);
             }
-            for _ in 0..10 {
+        }
+
+        fn shutdown_cleanly(&mut self) {
+            self.begin_shutdown();
+            for _ in 0..25 {
                 if matches!(self.child.try_wait(), Ok(Some(_))) {
                     return;
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(Duration::from_millis(1));
             }
             let _ = self.child.kill();
             let _ = self.child.wait();
@@ -757,9 +1051,83 @@ mod native {
         }
     }
 
-    fn global_taut_lean_worker() -> &'static Mutex<Option<TautLeanWorkerProcess>> {
-        static WORKER: OnceLock<Mutex<Option<TautLeanWorkerProcess>>> = OnceLock::new();
-        WORKER.get_or_init(|| Mutex::new(None))
+    fn global_taut_lean_worker_pool() -> &'static Mutex<Vec<TautLeanWorkerProcess>> {
+        static POOL: OnceLock<Mutex<Vec<TautLeanWorkerProcess>>> = OnceLock::new();
+        POOL.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    fn worker_pool_capacity() -> usize {
+        std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(2, 8)
+    }
+
+    extern "C" fn atexit_shutdown_taut_lean_worker() {
+        shutdown_taut_lean_worker();
+    }
+
+    fn register_taut_lean_worker_atexit() {
+        WORKER_ATEXIT_ONCE.call_once(|| {
+            unsafe extern "C" {
+                fn atexit(cb: extern "C" fn()) -> std::ffi::c_int;
+            }
+            unsafe {
+                let _ = atexit(atexit_shutdown_taut_lean_worker);
+            }
+        });
+    }
+
+    fn checkout_worker(
+        bin_key: &Path,
+        bin_stamp: BinStamp,
+    ) -> Result<TautLeanWorkerProcess, SpawnError> {
+        let mut stale_to_drop = Vec::new();
+        let reused = {
+            let mut pool = global_taut_lean_worker_pool()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let mut chosen = None;
+            let mut keep = Vec::with_capacity(pool.len());
+            for mut w in pool.drain(..) {
+                let healthy = w.matches_bin(bin_key, bin_stamp)
+                    && w.last_used.elapsed() <= WORKER_IDLE_TIMEOUT
+                    && w.is_alive();
+                if healthy {
+                    if chosen.is_none() {
+                        chosen = Some(w);
+                    } else {
+                        keep.push(w);
+                    }
+                } else {
+                    stale_to_drop.push(w);
+                }
+            }
+            *pool = keep;
+            chosen
+        };
+        drop(stale_to_drop);
+        if let Some(w) = reused {
+            return Ok(w);
+        }
+        register_taut_lean_worker_atexit();
+        TautLeanWorkerProcess::spawn(bin_key.to_path_buf(), bin_stamp)
+    }
+
+    fn return_worker(w: TautLeanWorkerProcess) {
+        let cap = worker_pool_capacity();
+        let overflow = {
+            let mut pool = global_taut_lean_worker_pool()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if pool.len() < cap {
+                pool.push(w);
+                None
+            } else {
+                Some(w)
+            }
+        };
+        drop(overflow);
     }
 
     fn unsupported_worker_bins() -> &'static Mutex<Vec<(PathBuf, BinStamp)>> {
@@ -767,19 +1135,41 @@ mod native {
         CACHE.get_or_init(|| Mutex::new(Vec::new()))
     }
 
-    fn is_cached_unsupported(bin_path: &Path, bin_stamp: BinStamp) -> bool {
-        let guard = unsupported_worker_bins()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+    fn unsupported_smt2_bins() -> &'static Mutex<Vec<(PathBuf, BinStamp)>> {
+        static CACHE: OnceLock<Mutex<Vec<(PathBuf, BinStamp)>>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    fn supported_smt2_bins() -> &'static Mutex<Vec<(PathBuf, BinStamp)>> {
+        static CACHE: OnceLock<Mutex<Vec<(PathBuf, BinStamp)>>> = OnceLock::new();
+        CACHE.get_or_init(|| Mutex::new(Vec::new()))
+    }
+
+    /// Serializes ONLY the first `solve_smt2` capability probe per binary so concurrent threads
+    /// never spawn N redundant workers against an older pre-M5.3b binary. Once confirmed
+    /// supported, all threads bypass this gate and run in parallel on the worker pool.
+    fn smt2_probe_gate() -> &'static Mutex<()> {
+        static GATE: OnceLock<Mutex<()>> = OnceLock::new();
+        GATE.get_or_init(|| Mutex::new(()))
+    }
+
+    fn is_in_bin_cache(
+        cache: &'static Mutex<Vec<(PathBuf, BinStamp)>>,
+        bin_path: &Path,
+        bin_stamp: BinStamp,
+    ) -> bool {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .iter()
             .any(|(p, st)| p == bin_path && *st == bin_stamp)
     }
 
-    fn mark_cached_unsupported(bin_path: PathBuf, bin_stamp: BinStamp) {
-        let mut guard = unsupported_worker_bins()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+    fn mark_in_bin_cache(
+        cache: &'static Mutex<Vec<(PathBuf, BinStamp)>>,
+        bin_path: PathBuf,
+        bin_stamp: BinStamp,
+    ) {
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
         if !guard
             .iter()
             .any(|(p, st)| p == &bin_path && *st == bin_stamp)
@@ -789,6 +1179,29 @@ mod native {
             }
             guard.push((bin_path, bin_stamp));
         }
+    }
+
+    fn is_cached_unsupported(bin_path: &Path, bin_stamp: BinStamp) -> bool {
+        is_in_bin_cache(unsupported_worker_bins(), bin_path, bin_stamp)
+    }
+
+    fn mark_cached_unsupported(bin_path: PathBuf, bin_stamp: BinStamp) {
+        mark_in_bin_cache(unsupported_worker_bins(), bin_path, bin_stamp);
+    }
+
+    fn is_cached_smt2_unsupported(bin_path: &Path, bin_stamp: BinStamp) -> bool {
+        is_in_bin_cache(unsupported_smt2_bins(), bin_path, bin_stamp)
+            || is_in_bin_cache(unsupported_worker_bins(), bin_path, bin_stamp)
+    }
+
+    fn mark_cached_smt2_unsupported(bin_path: PathBuf, bin_stamp: BinStamp) {
+        mark_in_bin_cache(unsupported_smt2_bins(), bin_path, bin_stamp);
+    }
+
+    /// Returns `true` if `bin` has already been observed not to support `worker` or `solve_smt2`.
+    pub fn is_taut_lean_smt2_unsupported(bin: &Path) -> bool {
+        let (bin_key, bin_stamp) = canonical_bin_key(bin);
+        is_cached_smt2_unsupported(&bin_key, bin_stamp)
     }
 
     /// Runs a fresh one-shot `<bin> verify-file` subprocess with strict output parsing and
@@ -901,56 +1314,39 @@ mod native {
             return run_oneshot_payload(bin, payload, allow_axioms, strict);
         }
 
-        let mut slot = global_taut_lean_worker()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-
-        // Drop stale, idle, dead, or mismatched-binary worker handle before checkout.
-        let need_drop = match slot.as_mut() {
-            Some(w) => {
-                !w.matches_bin(&bin_key, bin_stamp)
-                    || w.last_used.elapsed() > WORKER_IDLE_TIMEOUT
-                    || !w.is_alive()
+        let mut worker = match checkout_worker(&bin_key, bin_stamp) {
+            Ok(w) => w,
+            Err(SpawnError::Unsupported(_)) => {
+                mark_cached_unsupported(bin_key, bin_stamp);
+                return run_oneshot_payload(bin, payload, allow_axioms, strict);
             }
-            None => false,
+            Err(SpawnError::SpawnFailed(msg)) => return Err(msg),
         };
-        if need_drop {
-            *slot = None;
-        }
 
-        if slot.is_none() {
-            match TautLeanWorkerProcess::spawn(bin_key.clone(), bin_stamp) {
-                Ok(w) => *slot = Some(w),
-                Err(SpawnError::Unsupported(_)) => {
-                    drop(slot);
-                    mark_cached_unsupported(bin_key, bin_stamp);
-                    return run_oneshot_payload(bin, payload, allow_axioms, strict);
-                }
-                Err(SpawnError::SpawnFailed(msg)) => return Err(msg),
-            }
-        }
-
-        let first_attempt = slot
-            .as_mut()
-            .expect("worker present after spawn")
-            .verify(payload, effective_allowed, strict);
+        let first_attempt = worker.verify(payload, effective_allowed, strict);
 
         match first_attempt {
-            Ok(res) => Ok(res),
-            Err(RequestError::Rejected(msg)) => Err(msg),
+            Ok(res) => {
+                return_worker(worker);
+                Ok(res)
+            }
+            Err(RequestError::Rejected(msg)) => {
+                return_worker(worker);
+                Err(msg)
+            }
             Err(RequestError::Protocol(msg)) => {
                 // Stream may be desynchronized; drop worker and fail closed immediately.
-                *slot = None;
+                drop(worker);
                 Err(msg)
             }
             Err(RequestError::FallbackOneshot) => {
-                drop(slot);
+                return_worker(worker);
                 run_oneshot_payload(bin, payload, allow_axioms, strict)
             }
             Err(RequestError::Transport(first_err)) => {
                 // Broken pipe / unexpected EOF / worker crash: drop dead handle, respawn ONCE,
                 // retry ONCE; fail closed if retry also crashes or rejects.
-                *slot = None;
+                drop(worker);
                 let mut respawned = match TautLeanWorkerProcess::spawn(bin_key, bin_stamp) {
                     Ok(w) => w,
                     Err(SpawnError::SpawnFailed(e)) | Err(SpawnError::Unsupported(e)) => {
@@ -962,11 +1358,11 @@ mod native {
                 };
                 match respawned.verify(payload, effective_allowed, strict) {
                     Ok(res) => {
-                        *slot = Some(respawned);
+                        return_worker(respawned);
                         Ok(res)
                     }
                     Err(RequestError::Rejected(msg)) => {
-                        *slot = Some(respawned);
+                        return_worker(respawned);
                         Err(msg)
                     }
                     Err(RequestError::Protocol(msg)) | Err(RequestError::Transport(msg)) => {
@@ -977,13 +1373,144 @@ mod native {
                         ))
                     }
                     Err(RequestError::FallbackOneshot) => {
-                        *slot = Some(respawned);
-                        drop(slot);
+                        return_worker(respawned);
                         run_oneshot_payload(bin, payload, allow_axioms, strict)
                     }
                 }
             }
         }
+    }
+
+    /// Executes a single certified `solve_smt2` query on the persistent `taut-lean worker` pool (`M5.3c`).
+    ///
+    /// Never panics: returns `TautLeanSmtOutcome::Unavailable` if the worker is disabled, the
+    /// binary lacks `worker`/`solve_smt2` support (cached per binary path+stamp), or IO/protocol
+    /// errors persist after one crash-respawn retry.
+    fn solve_smt2_with_worker_opt(
+        bin: &Path,
+        smt2: &str,
+        fuel: Option<u32>,
+        worker_disabled: bool,
+    ) -> TautLeanSmtOutcome {
+        if worker_disabled {
+            return TautLeanSmtOutcome::Unavailable(
+                "`taut-lean worker` is disabled via `--no-lean-worker` / `TAUT_LEAN_NO_WORKER=1`"
+                    .to_string(),
+            );
+        }
+        let eff_fuel = fuel.unwrap_or_else(default_smt2_fuel);
+        let (bin_key, bin_stamp) = canonical_bin_key(bin);
+        if is_cached_smt2_unsupported(&bin_key, bin_stamp) {
+            return TautLeanSmtOutcome::Unavailable(format!(
+                "`taut-lean` (`{}`) does not support `solve_smt2` (cached)",
+                bin.display()
+            ));
+        }
+
+        let _probe_guard = if is_in_bin_cache(supported_smt2_bins(), &bin_key, bin_stamp) {
+            None
+        } else {
+            let guard = smt2_probe_gate()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if is_cached_smt2_unsupported(&bin_key, bin_stamp) {
+                return TautLeanSmtOutcome::Unavailable(format!(
+                    "`taut-lean` (`{}`) does not support `solve_smt2` (cached)",
+                    bin.display()
+                ));
+            }
+            if is_in_bin_cache(supported_smt2_bins(), &bin_key, bin_stamp) {
+                drop(guard);
+                None
+            } else {
+                Some(guard)
+            }
+        };
+
+        let mut worker = match checkout_worker(&bin_key, bin_stamp) {
+            Ok(w) => w,
+            Err(SpawnError::Unsupported(msg)) => {
+                mark_cached_unsupported(bin_key, bin_stamp);
+                return TautLeanSmtOutcome::Unavailable(msg);
+            }
+            Err(SpawnError::SpawnFailed(msg)) => return TautLeanSmtOutcome::Unavailable(msg),
+        };
+
+        match worker.solve_smt2(smt2, eff_fuel) {
+            Ok(out) => {
+                return_worker(worker);
+                if _probe_guard.is_some() {
+                    mark_in_bin_cache(supported_smt2_bins(), bin_key, bin_stamp);
+                }
+                out
+            }
+            Err(Smt2RequestError::UnsupportedCmd(msg)) => {
+                return_worker(worker);
+                mark_cached_smt2_unsupported(bin_key, bin_stamp);
+                TautLeanSmtOutcome::Unavailable(format!(
+                    "`taut-lean worker` does not support `solve_smt2`: {}",
+                    msg
+                ))
+            }
+            Err(Smt2RequestError::Protocol(msg)) | Err(Smt2RequestError::Timeout(msg)) => {
+                drop(worker);
+                TautLeanSmtOutcome::Unavailable(msg)
+            }
+            Err(Smt2RequestError::Transport(first_err)) => {
+                drop(worker);
+                let mut respawned = match TautLeanWorkerProcess::spawn(bin_key.clone(), bin_stamp) {
+                    Ok(w) => w,
+                    Err(SpawnError::Unsupported(e)) => {
+                        mark_cached_unsupported(bin_key, bin_stamp);
+                        return TautLeanSmtOutcome::Unavailable(format!(
+                            "{} (worker respawn unsupported: {})",
+                            first_err, e
+                        ));
+                    }
+                    Err(SpawnError::SpawnFailed(e)) => {
+                        return TautLeanSmtOutcome::Unavailable(format!(
+                            "{} (worker respawn failed: {})",
+                            first_err, e
+                        ));
+                    }
+                };
+                match respawned.solve_smt2(smt2, eff_fuel) {
+                    Ok(out) => {
+                        return_worker(respawned);
+                        if _probe_guard.is_some() {
+                            mark_in_bin_cache(supported_smt2_bins(), bin_key, bin_stamp);
+                        }
+                        out
+                    }
+                    Err(Smt2RequestError::UnsupportedCmd(msg)) => {
+                        return_worker(respawned);
+                        mark_cached_smt2_unsupported(bin_key, bin_stamp);
+                        TautLeanSmtOutcome::Unavailable(format!(
+                            "`taut-lean worker` does not support `solve_smt2`: {}",
+                            msg
+                        ))
+                    }
+                    Err(Smt2RequestError::Protocol(msg))
+                    | Err(Smt2RequestError::Timeout(msg))
+                    | Err(Smt2RequestError::Transport(msg)) => {
+                        drop(respawned);
+                        TautLeanSmtOutcome::Unavailable(format!(
+                            "`taut-lean worker` solve_smt2 failed after respawn retry: {}",
+                            msg
+                        ))
+                    }
+                }
+            }
+        }
+    }
+
+    /// Runs a certified `solve_smt2` query on the persistent `taut-lean worker` pool.
+    pub fn run_taut_lean_solve_smt2(
+        bin: &Path,
+        smt2: &str,
+        fuel: Option<u32>,
+    ) -> TautLeanSmtOutcome {
+        solve_smt2_with_worker_opt(bin, smt2, fuel, lean_worker_disabled())
     }
 
     /// Primary entrypoint to verify an on-disk `.lean` file with `taut-lean`:
@@ -1023,11 +1550,28 @@ mod native {
         )
     }
 
-    /// Explicitly shuts down and reaps any active persistent `taut-lean worker` child process.
+    /// Explicitly shuts down and reaps all active persistent `taut-lean worker` child processes.
+    /// Sends `shutdown` to all pooled workers first so they exit concurrently instead of serially.
     pub fn shutdown_taut_lean_worker() {
-        if let Ok(mut slot) = global_taut_lean_worker().lock() {
-            *slot = None;
+        let mut drained = {
+            let mut pool = global_taut_lean_worker_pool()
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *pool)
+        };
+        for w in &mut drained {
+            w.begin_shutdown();
         }
+        drop(drained);
+    }
+
+    #[cfg(test)]
+    pub(super) fn solve_smt2_direct_worker_for_test(
+        bin: &Path,
+        smt2: &str,
+        fuel: Option<u32>,
+    ) -> TautLeanSmtOutcome {
+        solve_smt2_with_worker_opt(bin, smt2, fuel, false)
     }
 
     #[cfg(test)]
@@ -1078,6 +1622,12 @@ mod native {
         if let Ok(mut cache) = unsupported_worker_bins().lock() {
             cache.clear();
         }
+        if let Ok(mut cache) = unsupported_smt2_bins().lock() {
+            cache.clear();
+        }
+        if let Ok(mut cache) = supported_smt2_bins().lock() {
+            cache.clear();
+        }
     }
 }
 
@@ -1085,534 +1635,11 @@ mod native {
 pub(crate) use native::with_sigpipe_ignored;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{
-    run_taut_lean_verify_file, run_taut_lean_verify_file_oneshot, run_taut_lean_verify_source,
+    is_taut_lean_smt2_unsupported, run_taut_lean_solve_smt2, run_taut_lean_verify_file,
+    run_taut_lean_verify_file_oneshot, run_taut_lean_verify_source,
     run_taut_lean_verify_source_oneshot, shutdown_taut_lean_worker,
 };
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn worker_json_request_escaping_and_response_validation() {
-        // Strict single-line JSON escaping for paths/sources with quotes, backslashes, newlines, UTF-8.
-        let req_src = build_verify_request_line(
-            7,
-            None,
-            Some("theorem t : \"a\\b\" = \"a\\b\" := rfl\n-- ≤ ≥ →\n"),
-            false,
-            ALLOWED_TAUT_LEAN_AXIOMS,
-        )
-        .expect("serialize verify source request");
-        assert!(req_src.ends_with('\n'));
-        assert_eq!(req_src.trim_end().matches('\n').count(), 0, "must be single-line NDJSON");
-        let parsed_req: serde_json::Value = serde_json::from_str(req_src.trim()).expect("valid JSON");
-        assert_eq!(parsed_req["id"], 7);
-        assert_eq!(parsed_req["cmd"], "verify");
-        assert_eq!(parsed_req["strict"], false);
-        assert!(parsed_req["source"].as_str().unwrap().contains("≤ ≥ →"));
-
-        // Valid ping handshake
-        assert!(parse_ping_response_line(r#"{"id": 0, "ok": true, "pong": true}"#, 0).is_ok());
-        assert!(parse_ping_response_line(r#"{"id": 1, "ok": true, "pong": true}"#, 0).is_err());
-        assert!(parse_ping_response_line(r#"{"id": 0, "ok": false}"#, 0).is_err());
-        assert!(parse_ping_response_line("VERIFIED [lean4-native, mode=strict] ...", 0).is_err());
-
-        // Valid verify response (compatible mode with certified omega)
-        let ok_line = r#"{"id": 3, "ok": true, "mode": "compatible", "decls": 23, "thms": 4, "defs": 15, "inds": 4, "axioms": 0, "certified": 3, "transitive_axioms": ["Taut.CertifiedOmega"], "elapsed_ms": 2}"#;
-        let res = parse_verify_response_line(ok_line, 3, ALLOWED_TAUT_LEAN_AXIOMS, false)
-            .expect("valid verify response");
-        assert_eq!(res.mode, "compatible");
-        assert_eq!(res.decls, 23);
-        assert_eq!(res.thms, 4);
-        assert_eq!(res.defs, 15);
-        assert_eq!(res.inds, 4);
-        assert_eq!(res.certified, 3);
-        assert_eq!(res.transitive_axioms, vec!["Taut.CertifiedOmega"]);
-        assert_eq!(res.elapsed_ms, Some(2));
-
-        // id mismatch -> Protocol error (fail-closed)
-        assert!(matches!(
-            parse_verify_response_line(ok_line, 4, ALLOWED_TAUT_LEAN_AXIOMS, false),
-            Err(WorkerResponseError::Protocol(m)) if m.contains("id mismatch")
-        ));
-
-        // ok: false -> Rejected error (fail-closed)
-        let fail_line = r#"{"id": 3, "ok": false, "error": "[FrontTacticError] omega failed", "elapsed_ms": 0}"#;
-        assert!(matches!(
-            parse_verify_response_line(fail_line, 3, ALLOWED_TAUT_LEAN_AXIOMS, false),
-            Err(WorkerResponseError::Rejected(m)) if m.contains("FrontTacticError")
-        ));
-
-        // Disallowed transitive axiom -> Rejected error (fail-closed)
-        let evil_ax = r#"{"id": 3, "ok": true, "mode": "compatible", "decls": 2, "thms": 1, "transitive_axioms": ["Evil.ForgedAxiom"]}"#;
-        assert!(matches!(
-            parse_verify_response_line(evil_ax, 3, ALLOWED_TAUT_LEAN_AXIOMS, false),
-            Err(WorkerResponseError::Rejected(m)) if m.contains("Evil.ForgedAxiom")
-        ));
-
-        // Strict zero-axiom mode MUST reject `mode=compatible` and any axiom
-        assert!(matches!(
-            parse_verify_response_line(ok_line, 3, &[], true),
-            Err(WorkerResponseError::Rejected(_))
-        ));
-        let zero_ok = r#"{"id": 5, "ok": true, "mode": "strict-zero-axiom", "decls": 1, "thms": 1, "transitive_axioms": [], "elapsed_ms": 0}"#;
-        assert!(parse_verify_response_line(zero_ok, 5, &[], true).is_ok());
-
-        // Malformed / truncated / missing required fields -> Protocol error (fail-closed)
-        assert!(matches!(
-            parse_verify_response_line("{truncated", 3, ALLOWED_TAUT_LEAN_AXIOMS, false),
-            Err(WorkerResponseError::Protocol(_))
-        ));
-        assert!(matches!(
-            parse_verify_response_line(
-                r#"{"id": 3, "ok": true, "mode": "strict", "decls": 1}"#,
-                3,
-                ALLOWED_TAUT_LEAN_AXIOMS,
-                false
-            ),
-            Err(WorkerResponseError::Protocol(_))
-        ));
-        // Contradictory ok: true + error -> Protocol error (fail-closed)
-        assert!(matches!(
-            parse_verify_response_line(
-                r#"{"id": 3, "ok": true, "error": "boom", "mode": "strict", "decls": 1, "thms": 1, "transitive_axioms": []}"#,
-                3,
-                ALLOWED_TAUT_LEAN_AXIOMS,
-                false
-            ),
-            Err(WorkerResponseError::Protocol(_))
-        ));
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn worker_test_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::OnceLock<std::sync::Mutex<()>> = std::sync::OnceLock::new();
-        LOCK.get_or_init(|| std::sync::Mutex::new(()))
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-    }
-
-    #[cfg(unix)]
-    mod unix_mock_tests {
-        use super::*;
-        use std::fs;
-        use std::os::unix::fs::PermissionsExt;
-        use std::path::{Path, PathBuf};
-        use std::sync::atomic::{AtomicU64, Ordering};
-
-        static TEST_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
-
-        fn make_tmp(tag: &str) -> PathBuf {
-            let seq = TEST_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-            let dir = std::env::temp_dir().join(format!(
-                "taut_lean_worker_test_{}_{}_{}",
-                tag,
-                std::process::id(),
-                seq
-            ));
-            let _ = fs::remove_dir_all(&dir);
-            fs::create_dir_all(&dir).expect("create temp dir");
-            dir
-        }
-
-        fn write_sh(dir: &Path, name: &str, script: &str) -> PathBuf {
-            let p = dir.join(name);
-            fs::write(&p, format!("#!/bin/sh\n{}\n", script)).expect("write mock sh");
-            let mut perms = fs::metadata(&p).unwrap().permissions();
-            perms.set_mode(0o755);
-            fs::set_permissions(&p, perms).unwrap();
-            p
-        }
-
-        #[test]
-        fn mock_worker_reuses_single_process_and_respects_disable_toggle() {
-            let _lock = worker_test_lock();
-            shutdown_taut_lean_worker();
-            native::clear_unsupported_cache_for_test();
-
-            let tmp = make_tmp("reuse");
-            let spawn_log = tmp.join("spawns.log");
-            let oneshot_log = tmp.join("oneshot.log");
-            let lean_file = tmp.join("Spec.lean");
-            fs::write(&lean_file, "theorem t : 1 = 1 := rfl\n").unwrap();
-
-            let mock_bin = write_sh(
-                &tmp,
-                "mock_taut_lean_worker",
-                &format!(
-                    r#"if [ "$1" = "worker" ]; then
-  echo "spawn" >> "{spawn_log}"
-  while IFS= read -r line; do
-    id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-    case "$line" in
-      *'"cmd":"ping"'*)
-        printf '{{"id":%s,"ok":true,"pong":true}}\n' "$id"
-        ;;
-      *'"cmd":"shutdown"'*)
-        printf '{{"id":%s,"ok":true,"shutdown":true}}\n' "$id"
-        exit 0
-        ;;
-      *)
-        printf '{{"id":%s,"ok":true,"mode":"compatible","decls":4,"thms":1,"defs":2,"inds":1,"axioms":0,"certified":1,"transitive_axioms":["Taut.CertifiedOmega"],"elapsed_ms":1}}\n' "$id"
-        ;;
-    esac
-  done
-  exit 0
-fi
-echo "oneshot" >> "{oneshot_log}"
-echo "VERIFIED [lean4-native, mode=compatible] decls=4 thms=1 defs=2 inds=1 axioms=0 certified=1 transitive_axioms=['Taut.CertifiedOmega']"
-exit 0"#,
-                    spawn_log = spawn_log.display(),
-                    oneshot_log = oneshot_log.display()
-                ),
-            );
-
-            // 5 consecutive verifications MUST reuse a single spawned worker process!
-            for _ in 0..5 {
-                let res = native::verify_file_direct_worker_for_test(&mock_bin, &lean_file, &[], false)
-                    .expect("mock worker verify");
-                assert_eq!(res.thms, 1);
-                assert_eq!(res.transitive_axioms, vec!["Taut.CertifiedOmega"]);
-            }
-            let spawns = fs::read_to_string(&spawn_log).expect("spawn log");
-            assert_eq!(
-                spawns.lines().count(),
-                1,
-                "5 requests must share exactly 1 persistent worker spawn, got:\n{}",
-                spawns
-            );
-            assert!(!oneshot_log.exists(), "worker path must not invoke one-shot");
-
-            // Explicit `--no-lean-worker` bypass MUST run one-shot `verify-file`!
-            let res_oneshot = native::verify_file_with_disabled_flag_for_test(
-                &mock_bin, &lean_file, &[], false, true,
-            )
-            .expect("oneshot bypass");
-            assert_eq!(res_oneshot.thms, 1);
-            let oneshots = fs::read_to_string(&oneshot_log).expect("oneshot log");
-            assert_eq!(oneshots.lines().count(), 1);
-
-            shutdown_taut_lean_worker();
-            let _ = fs::remove_dir_all(&tmp);
-        }
-
-        #[test]
-        fn mock_worker_fail_closed_on_id_mismatch_ok_false_and_bad_axioms() {
-            let _lock = worker_test_lock();
-            shutdown_taut_lean_worker();
-            native::clear_unsupported_cache_for_test();
-
-            let tmp = make_tmp("rejects");
-            let lean_file = tmp.join("Spec.lean");
-            fs::write(&lean_file, "theorem t : 1 = 1 := rfl\n").unwrap();
-
-            // 1. `id` mismatch MUST fail closed immediately
-            let bad_id_bin = write_sh(
-                &tmp,
-                "mock_bad_id",
-                r#"if [ "$1" = "worker" ]; then
-  while IFS= read -r line; do
-    case "$line" in
-      *'"cmd":"ping"'*) printf '{"id":0,"ok":true,"pong":true}\n' ;;
-      *'"cmd":"shutdown"'*) exit 0 ;;
-      *) printf '{"id":999,"ok":true,"mode":"strict","decls":1,"thms":1,"transitive_axioms":[]}\n' ;;
-    esac
-  done
-fi"#,
-            );
-            let err_id = native::verify_file_direct_worker_for_test(&bad_id_bin, &lean_file, &[], false)
-                .expect_err("id mismatch must fail closed");
-            assert!(err_id.contains("id mismatch"), "unexpected error: {}", err_id);
-
-            // 2. `ok: false` MUST fail closed and keep worker healthy for subsequent requests
-            let ok_false_bin = write_sh(
-                &tmp,
-                "mock_ok_false",
-                r#"if [ "$1" = "worker" ]; then
-  while IFS= read -r line; do
-    id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-    case "$line" in
-      *'"cmd":"ping"'*) printf '{"id":0,"ok":true,"pong":true}\n' ;;
-      *'"cmd":"shutdown"'*) exit 0 ;;
-      *bad_goal*) printf '{"id":%s,"ok":false,"error":"[FrontTacticError] goal is falsifiable"}\n' "$id" ;;
-      *) printf '{"id":%s,"ok":true,"mode":"strict-zero-axiom","decls":1,"thms":1,"transitive_axioms":[]}\n' "$id" ;;
-    esac
-  done
-fi"#,
-            );
-            let err_rej = native::verify_source_direct_worker_for_test(
-                &ok_false_bin,
-                "theorem bad_goal : 1 = 2 := by omega\n",
-                &[],
-                false,
-            )
-            .expect_err("ok:false must fail closed");
-            assert!(err_rej.contains("FrontTacticError"), "unexpected err: {}", err_rej);
-            let ok_after = native::verify_source_direct_worker_for_test(
-                &ok_false_bin,
-                "theorem good_goal : 1 = 1 := rfl\n",
-                &[],
-                true,
-            )
-            .expect("worker must remain usable after clean ok:false rejection");
-            assert_eq!(ok_after.thms, 1);
-
-            // 3. Disallowed `transitive_axioms` MUST fail closed
-            let evil_ax_bin = write_sh(
-                &tmp,
-                "mock_evil_ax",
-                r#"if [ "$1" = "worker" ]; then
-  while IFS= read -r line; do
-    id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-    case "$line" in
-      *'"cmd":"ping"'*) printf '{"id":0,"ok":true,"pong":true}\n' ;;
-      *'"cmd":"shutdown"'*) exit 0 ;;
-      *) printf '{"id":%s,"ok":true,"mode":"compatible","decls":1,"thms":1,"transitive_axioms":["Sneaky.CustomAxiom"]}\n' "$id" ;;
-    esac
-  done
-fi"#,
-            );
-            let err_ax = native::verify_file_direct_worker_for_test(&evil_ax_bin, &lean_file, &[], false)
-                .expect_err("disallowed axiom must fail closed");
-            assert!(
-                err_ax.contains("Sneaky.CustomAxiom"),
-                "unexpected axiom error: {}",
-                err_ax
-            );
-
-            shutdown_taut_lean_worker();
-            let _ = fs::remove_dir_all(&tmp);
-        }
-
-        #[test]
-        fn mock_worker_crash_recovery_respawns_once_and_double_crash_fails_closed() {
-            let _lock = worker_test_lock();
-            shutdown_taut_lean_worker();
-            native::clear_unsupported_cache_for_test();
-
-            let tmp = make_tmp("crash");
-            let marker = tmp.join("crashed_once");
-            let spawns = tmp.join("spawns.log");
-            let lean_file = tmp.join("Spec.lean");
-            fs::write(&lean_file, "theorem t : 1 = 1 := rfl\n").unwrap();
-
-            // Crashes on the FIRST verify request after ping; succeeds on respawned worker!
-            let crash_once_bin = write_sh(
-                &tmp,
-                "mock_crash_once",
-                &format!(
-                    r#"if [ "$1" = "worker" ]; then
-  echo "spawn" >> "{spawns}"
-  while IFS= read -r line; do
-    id=$(printf '%s\n' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
-    case "$line" in
-      *'"cmd":"ping"'*) printf '{{"id":0,"ok":true,"pong":true}}\n' ;;
-      *'"cmd":"shutdown"'*) exit 0 ;;
-      *)
-        if [ ! -f "{marker}" ]; then
-          touch "{marker}"
-          exit 137
-        fi
-        printf '{{"id":%s,"ok":true,"mode":"strict-zero-axiom","decls":1,"thms":1,"transitive_axioms":[]}}\n' "$id"
-        ;;
-    esac
-  done
-fi"#,
-                    spawns = spawns.display(),
-                    marker = marker.display()
-                ),
-            );
-            let recovered =
-                native::verify_file_direct_worker_for_test(&crash_once_bin, &lean_file, &[], true)
-                    .expect("single mid-request crash must respawn once and succeed");
-            assert_eq!(recovered.thms, 1);
-            assert_eq!(
-                fs::read_to_string(&spawns).unwrap().lines().count(),
-                2,
-                "must have spawned original + 1 respawn"
-            );
-
-            // Always crashes after ping -> retry ALSO crashes -> MUST fail closed!
-            let always_crash_bin = write_sh(
-                &tmp,
-                "mock_always_crash",
-                r#"if [ "$1" = "worker" ]; then
-  while IFS= read -r line; do
-    case "$line" in
-      *'"cmd":"ping"'*) printf '{"id":0,"ok":true,"pong":true}\n' ;;
-      *) exit 137 ;;
-    esac
-  done
-fi"#,
-            );
-            let err_crash = native::verify_file_direct_worker_for_test(
-                &always_crash_bin,
-                &lean_file,
-                &[],
-                false,
-            )
-            .expect_err("repeated worker crash must fail closed");
-            assert!(
-                err_crash.contains("respawn retry") || err_crash.contains("EOF"),
-                "unexpected double-crash error: {}",
-                err_crash
-            );
-
-            // Legacy binary without `worker` subcommand that closes stdin and exits immediately
-            // without reading stdin -> must handle `BrokenPipe` cleanly and fall back to `verify-file`!
-            let legacy_bin = write_sh(
-                &tmp,
-                "mock_legacy_no_worker",
-                r#"if [ "$1" = "worker" ]; then
-  exec <&-
-  echo "unknown subcommand: worker" >&2
-  exit 2
-fi
-echo "VERIFIED [lean4-native, mode=strict-zero-axiom] decls=2 thms=1 defs=1 inds=0 axioms=0 certified=0 transitive_axioms=[]"
-exit 0"#,
-            );
-            let fallback_ok =
-                native::verify_file_direct_worker_for_test(&legacy_bin, &lean_file, &[], true)
-                    .expect("legacy binary without worker must fall back cleanly to verify-file");
-            assert_eq!(fallback_ok.thms, 1);
-
-            shutdown_taut_lean_worker();
-            let _ = fs::remove_dir_all(&tmp);
-        }
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    #[test]
-    fn live_taut_lean_worker_cross_request_isolation_and_warm_batch_latency() {
-        let Some(bin) = super::super::taut_lean::find_taut_lean_bin() else {
-            eprintln!("skipping live taut-lean worker test: `taut-lean` not found");
-            return;
-        };
-        let _lock = worker_test_lock();
-        shutdown_taut_lean_worker();
-        native::clear_unsupported_cache_for_test();
-
-        // 1. Cross-request isolation:
-        // Req 1a fails with `axiom evil : False`
-        let err_evil = native::verify_source_direct_worker_for_test(
-            &bin,
-            "axiom evil : False\ntheorem cheat : False := evil\n",
-            &[],
-            false,
-        )
-        .expect_err("axiom evil must be rejected");
-        assert!(
-            err_evil.contains("evil") || err_evil.contains("Axiom"),
-            "unexpected evil axiom error: {}",
-            err_evil
-        );
-
-        // Req 1b defines `theorem leaked_thm : 1 = 1 := rfl`
-        let ok_leak = native::verify_source_direct_worker_for_test(
-            &bin,
-            "theorem leaked_thm : 1 = 1 := rfl\n",
-            &[],
-            true,
-        )
-        .expect("leaked_thm defines cleanly in its own CoW snapshot");
-        assert_eq!(ok_leak.thms, 1);
-
-        // Req 2a MUST NOT see `leaked_thm` from Req 1b (isolated O(1) CoW snapshot!)
-        let err_iso = native::verify_source_direct_worker_for_test(
-            &bin,
-            "theorem try_use_leaked : 1 = 1 := leaked_thm\n",
-            &[],
-            true,
-        )
-        .expect_err("subsequent request must NOT see leaked_thm from previous request");
-        assert!(
-            err_iso.contains("leaked_thm") || err_iso.contains("unknown"),
-            "unexpected isolation error: {}",
-            err_iso
-        );
-
-        // Req 2b verifies cleanly without seeing `evil` or `leaked_thm`
-        let ok_clean = native::verify_source_direct_worker_for_test(
-            &bin,
-            "theorem clean_after_evil (x : Int) (h : x >= 0) : x + 1 > x := by omega\n",
-            &[],
-            false,
-        )
-        .expect("clean request after evil/leaked must verify cleanly");
-        assert_eq!(ok_clean.thms, 1);
-
-        // 2. Warm-batch latency: 8 consecutive verifications via persistent worker vs one-shot `verify-file`
-        // (and official `lean` when installed).
-        let samples: Vec<String> = (0..8)
-            .map(|i| {
-                format!(
-                    "theorem batch_thm_{i} (a b : Int) (h : 0 ≤ a ∧ a ≤ {lo} ∧ 0 ≤ b ∧ b ≤ 500) : a + b ≥ a ∧ a + b ≤ {hi} := by\n  omega\n",
-                    i = i,
-                    lo = 100 + i,
-                    hi = 600 + i,
-                )
-            })
-            .collect();
-
-        // Warmup 1 request on worker
-        let _ = native::verify_source_direct_worker_for_test(&bin, &samples[0], &[], false)
-            .expect("warmup");
-
-        let mut worker_ms: Vec<f64> = Vec::with_capacity(samples.len());
-        for s in &samples {
-            let t0 = std::time::Instant::now();
-            let res = native::verify_source_direct_worker_for_test(&bin, s, &[], false)
-                .expect("warm worker verify");
-            assert_eq!(res.thms, 1);
-            worker_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
-        }
-
-        let mut oneshot_ms: Vec<f64> = Vec::with_capacity(samples.len());
-        for s in &samples {
-            let t0 = std::time::Instant::now();
-            let res = run_taut_lean_verify_source_oneshot(&bin, s, &[], false)
-                .expect("oneshot verify-file");
-            assert_eq!(res.thms, 1);
-            oneshot_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
-        }
-
-        let avg = |xs: &[f64]| xs.iter().sum::<f64>() / (xs.len().max(1) as f64);
-        let w_avg = avg(&worker_ms);
-        let o_avg = avg(&oneshot_ms);
-        let w_total: f64 = worker_ms.iter().sum();
-        let o_total: f64 = oneshot_ms.iter().sum();
-
-        if super::super::worker::resolve_lean_binary_and_version(None).is_some() {
-            let mut lean_oneshot_ms: Vec<f64> = Vec::with_capacity(3);
-            for s in samples.iter().take(3) {
-                let res = super::super::worker::check_lean4_source_oneshot(s, None, None, None)
-                    .expect("official lean oneshot");
-                assert!(res.ok, "official lean failed: {}", res.stderr);
-                lean_oneshot_ms.push(res.elapsed_ms);
-            }
-            let l_avg = avg(&lean_oneshot_ms);
-            eprintln!(
-                "[M5.2 LIVE BENCH] 8-batch: taut-lean worker avg={:.2}ms (total={:.2}ms) vs cold verify-file avg={:.2}ms (total={:.2}ms, {:.1}x faster) vs official lean oneshot avg={:.2}ms ({:.0}x faster)",
-                w_avg,
-                w_total,
-                o_avg,
-                o_total,
-                o_avg / w_avg.max(0.01),
-                l_avg,
-                l_avg / w_avg.max(0.01),
-            );
-        } else {
-            eprintln!(
-                "[M5.2 LIVE BENCH] 8-batch: taut-lean worker avg={:.2}ms (total={:.2}ms) vs cold verify-file avg={:.2}ms (total={:.2}ms, {:.1}x faster)",
-                w_avg,
-                w_total,
-                o_avg,
-                o_total,
-                o_avg / w_avg.max(0.01),
-            );
-        }
-
-        shutdown_taut_lean_worker();
-    }
-}
+#[path = "taut_lean_worker_tests.rs"]
+mod tests;

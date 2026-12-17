@@ -1888,16 +1888,17 @@ impl SmtQuery {
         let hash = format!("{:x}", hasher.finalize());
 
         let fetch_model = self.need_model && !self.speculative;
-        let nm_hash = if fetch_model {
-            None
-        } else {
-            Some(format!("nm:{}", hash))
-        };
+        let mode = taut_lean_smt::active_smt_engine();
+        let cache_key = taut_lean_smt::vc_cache_key_for_mode(&hash, mode);
+        let nm_hash = cache_key
+            .as_ref()
+            .filter(|_| !fetch_model)
+            .map(|ck| format!("nm:{}", ck));
 
-        {
+        if let Some(ref ck) = cache_key {
             let guard = cache().lock().unwrap();
             if let Some(hit) = guard
-                .get(&hash)
+                .get(ck)
                 .cloned()
                 .or_else(|| nm_hash.as_ref().and_then(|k| guard.get(k).cloned()))
             {
@@ -1911,12 +1912,15 @@ impl SmtQuery {
 
         if let Some(ce) = probe::try_probe_smt_counterexample(self) {
             let outcome = SmtOutcome::Counterexample(ce);
-            insert_vc_cache(hash, outcome.clone());
+            if let Some(ck) = cache_key {
+                insert_vc_cache(ck, outcome.clone());
+            }
             return outcome;
         }
 
         let shrink = fetch_model;
-        let initial_outcome = run_z3_with_options(&script, &self.vars, fetch_model, shrink);
+        let initial_outcome =
+            taut_lean_smt::solve_smt_script(&script, &self.vars, fetch_model, shrink);
         if matches!(initial_outcome, SmtOutcome::Unknown(_))
             && (self.goal.contains("int2bv")
                 || self.premises.iter().any(|p| p.contains("int2bv"))
@@ -1946,16 +1950,18 @@ impl SmtQuery {
             &outcome,
             SmtOutcome::Unknown(msg) if msg == "z3 returned `unknown` (Fail-Closed)"
         );
-        match &outcome {
-            SmtOutcome::Proved => insert_vc_cache(hash, outcome.clone()),
-            SmtOutcome::Counterexample(_) => {
-                let cache_key = nm_hash.unwrap_or(hash);
-                insert_vc_cache(cache_key, outcome.clone());
+        if let Some(ck) = cache_key {
+            match &outcome {
+                SmtOutcome::Proved => insert_vc_cache(ck, outcome.clone()),
+                SmtOutcome::Counterexample(_) => {
+                    let key = nm_hash.unwrap_or(ck);
+                    insert_vc_cache(key, outcome.clone());
+                }
+                SmtOutcome::Unknown(_) if is_deterministic_unknown => {
+                    insert_vc_cache(ck, outcome.clone());
+                }
+                SmtOutcome::Unknown(_) => {}
             }
-            SmtOutcome::Unknown(_) if is_deterministic_unknown => {
-                insert_vc_cache(hash, outcome.clone());
-            }
-            SmtOutcome::Unknown(_) => {}
         }
         outcome
     }
