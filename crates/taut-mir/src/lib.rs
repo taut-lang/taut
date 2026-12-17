@@ -1141,6 +1141,7 @@ fn lower_program_core(
     let mut static_global_ast_types: BTreeMap<String, TypeExpr> = BTreeMap::new();
     let mut enum_variants: BTreeMap<String, (String, usize)> = BTreeMap::new();
     let mut enum_variant_fields: BTreeMap<String, EnumVariantFieldSpec> = BTreeMap::new();
+    let mut known_enums: BTreeSet<String> = BTreeSet::new();
     let mut known_type_names: BTreeSet<String> = BTreeSet::new();
     // Built-in Option / Result variants & standard collections
     enum_variants.insert("None".into(), ("Option".into(), 0));
@@ -1229,6 +1230,9 @@ fn lower_program_core(
             }
             Item::Enum(en) => {
                 known_type_names.insert(en.name.clone());
+                if en.type_params.is_empty() {
+                    known_enums.insert(en.name.clone());
+                }
                 let is_repr_int = en.type_params.is_empty()
                     && taut_syntax::layout::enum_repr_int_scalar(en).is_some();
                 if !is_repr_int {
@@ -1558,10 +1562,12 @@ fn lower_program_core(
             &full_name,
             hints,
             &aliases,
+            &full_type_aliases,
             &refined_aliases,
             &distinct_aliases,
             &bitfields,
             &known_records,
+            &known_enums,
             &c_value_records,
             &record_field_types,
             &record_field_ast_types,

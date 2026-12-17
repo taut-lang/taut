@@ -25,9 +25,9 @@ impl<'a> FnLowerer<'a> {
                 if !self.fn_name.contains("__mono__")
                     && !self.val_ast_types.contains_key(&v)
                     && let Some(hint_ty) = self.hints.expr_type(expr.id)
-                    && self.should_seed_hint_type(expr, hint_ty)
+                    && let Some(norm_ty) = self.normalize_and_validate_hint_type(expr, hint_ty)
                 {
-                    self.val_ast_types.insert(v, hint_ty.clone());
+                    self.val_ast_types.insert(v, norm_ty);
                 }
             }
         }
@@ -35,74 +35,148 @@ impl<'a> FnLowerer<'a> {
         res
     }
 
-    /// Returns true iff `hint_ty` from `MirProofHints::expr_type` is concrete and safe to seed
-    /// into `self.val_ast_types` without blocking `Float`/`Float32` literal coercion or polluting
-    /// downstream nominal type tables with unresolved placeholders/generic parameters.
-    fn should_seed_hint_type(&self, expr: &Expr, hint_ty: &TypeExpr) -> bool {
-        if let TypeExpr::Named { name, args, .. } = hint_ty
+    /// Normalizes a pre-lowering `MirProofHints::expr_type` to match post-`taut-lower` MIR types
+    /// (erasing `@distinct` nominal `type` aliases per Pass 4.4 and expanding generic aliases),
+    /// returning `None` for untyped numeric literals or unresolved/un-monomorphized generic types.
+    fn normalize_and_validate_hint_type(&self, expr: &Expr, hint_ty: &TypeExpr) -> Option<TypeExpr> {
+        let norm = self.normalize_hint_type(hint_ty, 0)?;
+        if let TypeExpr::Named { name, args, .. } = &norm
             && args.is_empty()
         {
             match (&expr.kind, name.as_str()) {
-                (ExprKind::Int(_), "Int") | (ExprKind::Float(_), "Float") => return false,
+                (ExprKind::Int(_), "Int") | (ExprKind::Float(_), "Float") => return None,
                 (ExprKind::Unary { op: UnOp::Neg, expr: inner }, "Float")
                     if matches!(inner.kind, ExprKind::Float(_)) =>
                 {
-                    return false;
+                    return None;
                 }
-                (
-                    _,
-                    "List" | "Option" | "Result" | "Tuple" | "Future" | "Cell" | "Channel"
-                    | "Mutex" | "Weak" | "Ptr" | "MutPtr" | "FnPtr",
-                ) => return false,
                 _ => {}
             }
         }
-        self.is_concrete_hint_type(hint_ty)
+        Some(norm)
     }
 
-    fn is_concrete_hint_type(&self, ty: &TypeExpr) -> bool {
+    fn normalize_hint_type(&self, ty: &TypeExpr, depth: usize) -> Option<TypeExpr> {
+        if depth > 16 {
+            return None;
+        }
         match ty {
-            TypeExpr::Named { name, args, .. } => {
+            TypeExpr::Named { name, version, args, span } => {
                 let s = name.as_str();
                 if s.is_empty()
                     || matches!(s, "Any" | "Unknown" | "_" | "Self" | "Never" | "Error")
                     || s.starts_with("__named__:")
                     || s.contains('.')
                 {
-                    return false;
+                    return None;
                 }
-                let is_known_head = matches!(
-                    s,
-                    "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16"
-                    | "UInt32" | "UInt64" | "USize" | "Byte" | "Bool" | "Float" | "Float16"
-                    | "BFloat16" | "Float32" | "Float64" | "Char" | "Unit" | "()" | "Text"
-                    | "Bytes" | "BytesSlice" | "List" | "Option" | "Result" | "Tuple" | "Array"
-                    | "Future" | "Task" | "Cell" | "Ptr" | "MutPtr" | "FnPtr" | "CStr" | "CPtr"
-                    | "CCharPtr" | "RawPtr" | "CVoid" | "CInt" | "CUInt" | "CSize" | "CChar"
-                    | "CSChar" | "CUChar" | "CShort" | "CUShort" | "CLong" | "CULong"
-                    | "CLongLong" | "CULongLong" | "AtomicInt" | "Mutex" | "Channel" | "Weak"
-                    | "RwLock" | "CondVar" | "Arena" | "StringBuf" | "Buf" | "TextBuf" | "File"
-                    | "TcpStream" | "TcpListener" | "HttpStream" | "ThreadHandle" | "TaskHandle"
-                    | "Reactor" | "Span" | "Range" | "Float32x4" | "F32x4" | "Float64x4" | "F64x4"
-                    | "Int32x4" | "I32x4" | "Int64x4" | "I64x4" | "UInt8x16" | "U8x16"
-                    | "Float32x8" | "F32x8" | "Float16x8" | "F16x8"
-                ) || self.known_records.contains(s)
-                    || self.known_type_names.contains(s)
-                    || (args.is_empty() && self.aliases.contains_key(s))
-                    || self.bitfields.contains_key(s);
-                is_known_head && args.iter().all(|a| self.is_concrete_hint_type(a))
+                if let Some(ta) = self.full_type_aliases.get(s) {
+                    // Match `taut-lower` Pass 4.4 (`erase_distinct_type_aliases`) and generic
+                    // alias expansion: pre-lowering `VerifiedHir` types may still name erased
+                    // `@distinct` (`type BlockId = Int32`) or generic aliases (`NonNegative[Int]`).
+                    if ta.is_distinct || !ta.type_params.is_empty() || ta.variadic_param.is_some() {
+                        if ta.variadic_param.is_some() {
+                            return None;
+                        }
+                        let inst = taut_syntax::instantiate_alias_base(ta, args);
+                        return self.normalize_hint_type(&inst, depth + 1);
+                    }
+                    if !args.is_empty() {
+                        return None;
+                    }
+                    return Some(TypeExpr::Named {
+                        name: name.clone(),
+                        version: version.clone(),
+                        args: Vec::new(),
+                        span: *span,
+                    });
+                }
+                let mut norm_args = Vec::with_capacity(args.len());
+                for a in args {
+                    norm_args.push(self.normalize_hint_type(a, depth + 1)?);
+                }
+                let is_known_head = if !norm_args.is_empty() {
+                    // Post-`taut-lower` MIR only keeps type arguments on built-in generic heads;
+                    // user generic records/enums are monomorphized to 0-arg `__mono__` names.
+                    matches!(
+                        s,
+                        "List" | "Option" | "Result" | "Tuple" | "Array" | "Future" | "Task"
+                        | "Cell" | "Ptr" | "MutPtr" | "FnPtr" | "Channel" | "Mutex" | "Weak"
+                        | "RwLock" | "Span" | "Range" | "Map" | "Set" | "OrderedMap"
+                        | "OrderedSet"
+                    )
+                } else {
+                    matches!(
+                        s,
+                        "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8"
+                        | "UInt16" | "UInt32" | "UInt64" | "USize" | "Byte" | "Bool" | "Float"
+                        | "Float16" | "BFloat16" | "Float32" | "Float64" | "Char" | "Unit" | "()"
+                        | "Text" | "Bytes" | "BytesSlice" | "CStr" | "CPtr" | "CCharPtr"
+                        | "RawPtr" | "CVoid" | "CInt" | "CUInt" | "CSize" | "CChar" | "CSChar"
+                        | "CUChar" | "CShort" | "CUShort" | "CLong" | "CULong" | "CLongLong"
+                        | "CULongLong" | "AtomicInt" | "CondVar" | "Arena" | "StringBuf" | "Buf"
+                        | "TextBuf" | "File" | "TcpStream" | "TcpListener" | "HttpStream"
+                        | "ThreadHandle" | "TaskHandle" | "Reactor" | "Range" | "Task"
+                        | "Float32x4" | "F32x4" | "Float64x4" | "F64x4" | "Int32x4" | "I32x4"
+                        | "Int64x4" | "I64x4" | "UInt8x16" | "U8x16" | "Float32x8" | "F32x8"
+                        | "Float16x8" | "F16x8"
+                    ) || self.known_records.contains(s)
+                        || self.known_enums.contains(s)
+                        || self.bitfields.contains_key(s)
+                };
+                if !is_known_head {
+                    return None;
+                }
+                Some(TypeExpr::Named {
+                    name: name.clone(),
+                    version: version.clone(),
+                    args: norm_args,
+                    span: *span,
+                })
             }
-            TypeExpr::Dyn { interface, args, .. } => {
-                !interface.is_empty()
-                    && interface != "Any"
-                    && args.iter().all(|a| self.is_concrete_hint_type(a))
+            TypeExpr::Dyn { interface, args, span } => {
+                if interface.is_empty() || interface == "Any" {
+                    return None;
+                }
+                let mut norm_args = Vec::with_capacity(args.len());
+                for a in args {
+                    norm_args.push(self.normalize_hint_type(a, depth + 1)?);
+                }
+                Some(TypeExpr::Dyn {
+                    interface: interface.clone(),
+                    args: norm_args,
+                    span: *span,
+                })
             }
-            TypeExpr::Tuple(elems, _) => elems.iter().all(|e| self.is_concrete_hint_type(e)),
-            TypeExpr::Fn { params, ret, .. } => {
-                params.iter().all(|p| self.is_concrete_hint_type(p))
-                    && ret.as_deref().is_none_or(|r| self.is_concrete_hint_type(r))
+            TypeExpr::Tuple(elems, span) => {
+                let mut norm_elems = Vec::with_capacity(elems.len());
+                for e in elems {
+                    norm_elems.push(self.normalize_hint_type(e, depth + 1)?);
+                }
+                Some(TypeExpr::Tuple(norm_elems, *span))
             }
-            TypeExpr::Array { elem, .. } => self.is_concrete_hint_type(elem),
+            TypeExpr::Fn { params, ret, effects, contract, span } => {
+                let mut norm_params = Vec::with_capacity(params.len());
+                for p in params {
+                    norm_params.push(self.normalize_hint_type(p, depth + 1)?);
+                }
+                let norm_ret = match ret {
+                    Some(r) => Some(Box::new(self.normalize_hint_type(r, depth + 1)?)),
+                    None => None,
+                };
+                Some(TypeExpr::Fn {
+                    params: norm_params,
+                    ret: norm_ret,
+                    effects: effects.clone(),
+                    contract: contract.clone(),
+                    span: *span,
+                })
+            }
+            TypeExpr::Array { elem, len, span } => Some(TypeExpr::Array {
+                elem: Box::new(self.normalize_hint_type(elem, depth + 1)?),
+                len: *len,
+                span: *span,
+            }),
         }
     }
 
