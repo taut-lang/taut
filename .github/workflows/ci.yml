@@ -96,7 +96,7 @@ jobs:
           done
 
   rust-tests-linux:
-    name: Cargo Workspace & Doc Tests (ubuntu-latest, ${{ matrix.shard }}/3)
+    name: Cargo Workspace & Doc Tests (ubuntu-latest, ${{ matrix.shard }}/4)
     needs: [changes]
     if: needs.changes.outputs.compiler == 'true'
     runs-on: ubuntu-latest
@@ -104,7 +104,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: "1"
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
@@ -123,12 +123,12 @@ jobs:
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources || true
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends z3 cvc5 clang llvm libsqlite3-dev libssl-dev libcurl4-openssl-dev python3-dev
-      - name: Run sharded Cargo workspace tests (parallel nextest, shard ${{ matrix.shard }}/3)
+      - name: Run sharded Cargo workspace tests (parallel nextest, shard ${{ matrix.shard }}/4)
         run: |
           # Exclude the 9 Python formal-eval suite wrappers from test nextest — `formal-eval-fuzz-linux`
           # & `formal-eval-audits-linux` run all 10 scripts with larger budgets using `./target/release/taut` (keeps `smt_seed` test here).
           cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow \
-            --partition "hash:${{ matrix.shard }}/3" \
+            --partition "hash:${{ matrix.shard }}/4" \
             -E 'not (binary(formal_eval_suite_e2e) & not test(smt_seed_env_controls_emitted_smt2_header))'
       - name: Run cold-cache verification & doc tests (shard 1 only)
         if: matrix.shard == 1

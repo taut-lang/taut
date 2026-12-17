@@ -3,20 +3,10 @@ name: Release Multi-Platform Packages
 on:
   pull_request:
     branches: [main]
+    # Taut CI already builds & tests macOS/Linux/Windows on every PR; only run the
+    # 8-target release packaging matrix on PRs touching packaging scripts/workflow
+    # (full release matrix always runs on v* tags and workflow_dispatch).
     paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'crates/**'
-      - 'std/**'
-      - 'api/**'
-      - 'packages/taut-rt/**'
-      - 'packages/taut-kernel/**'
-      - 'packages/taut-pkg/**'
-      - 'packages/taut-polyglot/**'
-      - 'packages/taut-evolve/**'
-      - 'packages/taut-wasm/**'
-      - 'packages/taut-gpu/**'
-      - 'packages/taut-compiler/syntax/**'
       - 'packaging/**'
       - '.github/workflows/release.yml'
   push:

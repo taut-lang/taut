@@ -203,6 +203,10 @@ jobs:
   publish-nightly:
     name: Publish Rolling Nightly Release
     needs: [build-nightly]
+    # Publish all succeeded target archives even if a single scarce runner (e.g. macOS)
+    # is cancelled at queue time; SHA256SUMS.txt & nightly-manifest.json only list
+    # archives actually built at GITHUB_SHA, so missing targets fall back fail-closed.
+    if: ${{ always() && !cancelled() && (needs.build-nightly.result == 'success' || needs.build-nightly.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
