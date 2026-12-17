@@ -519,13 +519,47 @@ impl CheckerCtx {
                 env.assume_expr(&rewritten, Some(&fvar));
                 let mut s = BTreeMap::new();
                 s.insert("self".into(), fvar);
-                smt_premises.push((rewritten, s));
+                push_smt_premise_conjuncts(smt_premises, rewritten, s, false);
             }
         }
         for wc in &rec.where_clauses {
             let rewritten = substitute_field_idents(wc, &rec.fields, var);
             env.assume_expr(&rewritten, Some(var));
-            smt_premises.push((rewritten, BTreeMap::new()));
+            push_smt_premise_conjuncts(smt_premises, rewritten, BTreeMap::new(), false);
+        }
+    }
+
+    /// After merging control-flow branches (`if` / `match`), re-assumes record invariants for
+    /// any invariant-bearing record variable touched by `mutated` that is sealed across all
+    /// surviving branches (not in `cur_unsealed_records` and not inside an active `mutate`).
+    pub(super) fn reassume_sealed_mutated_records(
+        &self,
+        mutated: &BTreeSet<String>,
+        var_types: &BTreeMap<String, TypeExpr>,
+        active_mutate: &Option<String>,
+        env: &mut L0Env,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    ) {
+        let mut roots: BTreeSet<&str> = BTreeSet::new();
+        for m in mutated {
+            let root = m.split('.').next().unwrap_or(m.as_str());
+            if !root.is_empty() && !root.starts_with("__") {
+                roots.insert(root);
+            }
+        }
+        for root in roots {
+            if self.fn_state.cur_unsealed_records.contains_key(root)
+                || active_mutate.as_deref() == Some(root)
+            {
+                continue;
+            }
+            if let Some(ty) = var_types.get(root)
+                && let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(ty)
+                && let Some(rec) = self.defs.records.get(&rname)
+                && self.record_has_field_or_where_invariant(rec)
+            {
+                self.reassume_sealed_record_invariants(root, rec, env, smt_premises);
+            }
         }
     }
 

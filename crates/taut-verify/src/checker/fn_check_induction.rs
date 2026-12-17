@@ -1381,13 +1381,13 @@ impl CheckerCtx {
                         env.assume_expr(&rewritten, Some(&fvar));
                         let mut s = field_subst.clone();
                         s.insert("self".into(), fvar.clone());
-                        smt_premises.push((fpred.clone(), s));
+                        push_smt_premise_conjuncts(smt_premises, fpred.clone(), s, false);
                     }
                 }
                 for wc in &rec.where_clauses {
                     let rewritten = substitute_field_idents(wc, &rec.fields, var_name);
                     env.assume_expr(&rewritten, Some(var_name));
-                    smt_premises.push((rewritten, BTreeMap::new()));
+                    push_smt_premise_conjuncts(smt_premises, rewritten, BTreeMap::new(), false);
                 }
             } else if let Some(bf) = self.defs.bitfields.get(name).cloned() {
                 // Expose the packed bitfield value to L1 SMT (`QF_BV`) so `pte.raw()` and
@@ -1546,23 +1546,42 @@ impl CheckerCtx {
                 env.assume_expr(&rewritten, Some(&fvar));
                 let mut s = field_subst.clone();
                 s.insert("self".into(), fvar.clone());
-                let dup = smt_premises
-                    .iter()
-                    .any(|(p, ps)| ps == &s && p.span == fpred.span && p.kind == fpred.kind);
-                if !dup {
-                    smt_premises.push((fpred.clone(), s));
-                }
+                push_smt_premise_conjuncts(smt_premises, fpred.clone(), s, true);
             }
         }
         for wc in &rec.where_clauses {
             let rewritten = substitute_field_idents(wc, &rec.fields, tpath);
             env.assume_expr(&rewritten, Some(tpath));
-            let dup = smt_premises
-                .iter()
-                .any(|(p, ps)| ps.is_empty() && p.span == rewritten.span && p.kind == rewritten.kind);
-            if !dup {
-                smt_premises.push((rewritten, BTreeMap::new()));
-            }
+            push_smt_premise_conjuncts(smt_premises, rewritten, BTreeMap::new(), true);
         }
+    }
+}
+
+/// Flattens top-level `&&` conjunctions into separate `smt_premises` entries so
+/// frame invalidation when mutating one field (e.g. `self.buf.clear()`) never drops
+/// unrelated conjuncts (e.g. `self.cap >= 0`) from the same `where` / `requires` clause (`DEF-204`).
+pub(super) fn push_smt_premise_conjuncts(
+    smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+    expr: Expr,
+    subst: BTreeMap<String, String>,
+    dedup: bool,
+) {
+    if let ExprKind::Binary {
+        op: BinOp::And,
+        left,
+        right,
+    } = expr.kind
+    {
+        push_smt_premise_conjuncts(smt_premises, *left, subst.clone(), dedup);
+        push_smt_premise_conjuncts(smt_premises, *right, subst, dedup);
+    } else {
+        if dedup
+            && smt_premises
+                .iter()
+                .any(|(p, ps)| ps == &subst && p.span == expr.span && p.kind == expr.kind)
+        {
+            return;
+        }
+        smt_premises.push((expr, subst));
     }
 }

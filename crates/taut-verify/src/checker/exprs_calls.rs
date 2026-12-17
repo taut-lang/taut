@@ -169,6 +169,7 @@ impl CheckerCtx {
                 self.check_channel_send_type(&aty, label, arg0.value.span);
             }
         }
+        self.check_method_visible(label, mdecl, span);
         if mdecl.is_unsafe && !self.fn_state.in_unsafe {
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0800".into(),
