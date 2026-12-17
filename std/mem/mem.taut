@@ -196,7 +196,7 @@ pub record ArenaSlice {
 /// High-throughput scoped linear bump allocator (pure Taut, zero extra C runtime).
 /// Linear typestate (`E0821`): MUST be freed via `release(self)`.
 /// Thread-local (`E0810`): cannot cross `thread.spawn` or `Channel[T]`.
-@thread_local
+@mem.thread_local
 @linear
 pub record ScratchArena {
     buf  Int

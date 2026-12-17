@@ -2,7 +2,7 @@
 // First-Class MMIO / Hardware Register Wrapper (`Volatile[T]`):
 //   - Lowers directly to LLVM `load volatile` / `store volatile` and Kova `load.volatile` / `store.volatile`
 //   - Prevents dead-store elimination, load hoisting, and register caching of hardware registers
-//   - `@no_heap` & `@no_cow` compatible for kernels, drivers, and bare-metal firmware
+//   - `@mem.no_heap` & `@mem.no_cow` compatible for kernels, drivers, and bare-metal firmware
 
 /// First-class volatile memory-mapped I/O (MMIO) location of type `T`.
 pub record Volatile[T] {

@@ -175,7 +175,7 @@ ATTR_DOMAIN_META: dict[str, tuple[str, str, str]] = {
     "std/ffi/ffi.taut": (
         "import std.ffi",
         "<code>record</code> / <code>union</code> / <code>fn</code>",
-        "Deterministic C-ABI layout (<code>size_of</code> / <code>offset_of</code>), stack-promoted SROA on <code>@ffi.packed</code>, symbol export, and native library linking",
+        "Deterministic C-ABI layout (<code>T.type.size</code> / <code>T.type.offset_of(field)</code>), stack-promoted SROA on <code>@ffi.packed</code>, symbol export, and native library linking",
     ),
     "std/mem/mem.taut": (
         "import std.mem",
@@ -358,6 +358,12 @@ def extract_std_inventory() -> list[dict]:
     return result
 
 
+# Deprecated/retired attributes kept in `std/` strictly for frozen `api/taut0.6.txt` ABI compatibility (ADR-0008).
+RETIRED_DOMAIN_ATTRS: set[tuple[str, str]] = {
+    ("std/verify/verify.taut", "induct"),
+}
+
+
 def extract_domain_attrs() -> list[dict]:
     attr_re = re.compile(r"^\s*pub\s+attr\s+([A-Za-z_][A-Za-z0-9_]*)\(([^)]*)\)", re.M)
     groups: list[dict] = []
@@ -374,7 +380,11 @@ def extract_domain_attrs() -> list[dict]:
     ]
     for rel in ordered_files:
         txt = (ROOT / rel).read_text(encoding="utf-8")
-        found = attr_re.findall(txt)
+        found = [
+            (name, sig)
+            for name, sig in attr_re.findall(txt)
+            if (rel, name) not in RETIRED_DOMAIN_ATTRS
+        ]
         if not found:
             continue
         mod_prefix = rel.split("/")[1]

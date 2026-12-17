@@ -2,7 +2,7 @@
 // Zero-RC Borrowed Contiguous Views (`Span[T]` & `MutSpan[T]`):
 //   - Non-owning `(ptr, len)` views with zero Perceus RC overhead
 //   - L0Fast-verified `len >= 0` record invariants and `@verify.checkfree` bounds proofs
-//   - `@no_heap` & `@no_cow` enforced on all query, byte, and element accessors
+//   - `@mem.no_heap` & `@mem.no_cow` enforced on all query, byte, and element accessors
 
 import std.verify
 

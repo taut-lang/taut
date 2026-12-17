@@ -92,7 +92,7 @@ extern "C" fn taut_alloc_scope_active() Int
 /// upon `release(self)`. Do not return non-scalar Perceus values allocated inside the scope
 /// past `release(self)` (copy out or return scalars, matching `@mem.arena` semantics).
 /// Thread-local (`E0810`): bound to the entering thread's TLS bump slab.
-@thread_local
+@mem.thread_local
 @linear
 pub record AllocScope {
     mark Int
