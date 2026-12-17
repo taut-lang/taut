@@ -1,0 +1,49 @@
+// packages/taut-rt/core/verified_math_test.taut
+// Focused unit tests for `rt_checked_alloc_bytes` & `rt_next_list_cap` alignment (`DEF-202`).
+
+import std.testing
+
+@test
+fn test_rt_checked_alloc_bytes_list_cap_def202() {
+    // Zero and small allocations
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, 0, 8), 40, "zero count returns hdr_bytes")
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, 16, 8), 168, "16 * 8 + 40")
+
+    // Old 1M boundary and 2M growth step (`DEF-202`)
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, 1048576, 8), 8388648, "1M * 8 + 40")
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, 1048577, 8), 8388656, "1M+1 * 8 + 40")
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, 2097152, 8), 16777256, "2M * 8 + 40")
+
+    // Exact `MAX_LIST_CAP` (256M elements * 8B = 2 GiB + 40B <= 64 GiB)
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, 268435456, 8), 2147483688, "256M * 8 + 40")
+
+    // Alignment with `rt_next_list_cap` across the 1M -> 2M -> 256M ladder
+    let cap_2m = rt_next_list_cap(1048576, 1048577)
+    testing.assert_eq_int(cap_2m, 2097152, "next_list_cap doubles 1M -> 2M")
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, cap_2m, 8), 16777256, "checked_alloc_bytes accepts 2M cap")
+
+    let cap_128m = rt_next_list_cap(67108864, 67108865)
+    testing.assert_eq_int(cap_128m, 134217728, "next_list_cap doubles 64M -> 128M")
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, cap_128m, 8), 1073741864, "checked_alloc_bytes accepts 128M cap")
+
+    let cap_256m = rt_next_list_cap(134217728, 268435456)
+    testing.assert_eq_int(cap_256m, 268435456, "next_list_cap reaches 256M")
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, cap_256m, 8), 2147483688, "checked_alloc_bytes accepts 256M cap")
+
+    // Fail-closed (`-1`) past `MAX_LIST_CAP`
+    let cap_over = rt_next_list_cap(268435456, 268435457)
+    testing.assert_eq_int(cap_over, 268435457, "next_list_cap passes through > 256M")
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, cap_over, 8), -1, "count > 256M fails closed")
+
+    // Fail-closed (`-1`) when `hdr_bytes + count * elem_bytes > 64 GiB` (no Int64 overflow)
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, 268435456, 512), -1, "128 GiB fails closed")
+    testing.assert_eq_int(rt_checked_alloc_bytes(1024, 268435456, 65536), -1, "16 TiB fails closed without overflow")
+
+    // Fail-closed (`-1`) on invalid/negative arguments
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, -1, 8), -1, "negative count")
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, 16, 0), -1, "zero elem_bytes")
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, 16, -8), -1, "negative elem_bytes")
+    testing.assert_eq_int(rt_checked_alloc_bytes(40, 16, 65537), -1, "elem_bytes > 65536")
+    testing.assert_eq_int(rt_checked_alloc_bytes(-1, 16, 8), -1, "negative hdr_bytes")
+    testing.assert_eq_int(rt_checked_alloc_bytes(1025, 16, 8), -1, "hdr_bytes > 1024")
+}

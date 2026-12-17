@@ -283,7 +283,7 @@ pub pure fn rt_next_list_cap(cur_cap Int, min_needed Int) Int
 pub pure fn rt_checked_alloc_bytes(hdr_bytes Int, count Int, elem_bytes Int) Int
     ensures result == -1 || (hdr_bytes <= result && result <= 68719476736)
 {
-    if count < 0 || elem_bytes <= 0 || hdr_bytes < 0 || hdr_bytes > 1024 || elem_bytes > 65536 || count > 1048576 {
+    if count < 0 || elem_bytes <= 0 || hdr_bytes < 0 || hdr_bytes > 1024 || elem_bytes > 65536 || count > 268435456 {
         -1
     } else {
         let total = hdr_bytes + count * elem_bytes
