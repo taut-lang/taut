@@ -1,132 +1,53 @@
 use super::*;
 
-pub fn render_program_tla_specs(program: &Program) -> Vec<(String, String, String)> {
-    let mut specs = Vec::new();
-    let mut records: BTreeMap<&str, &RecordDecl> = BTreeMap::new();
+fn collect_state_machine_targets(program: &Program) -> Vec<String> {
+    let mut targets = Vec::new();
     for item in &program.items {
-        if let Item::Record(r) = item {
-            records.insert(r.name.as_str(), r);
-        }
-    }
-    for item in &program.items {
-        if let Item::Impl(imp) = item {
-            if imp.interface.as_ref().is_some_and(|i| {
+        if let Item::Impl(imp) = item
+            && imp.interface.as_ref().is_some_and(|i| {
                 matches!(i, TypeExpr::Named { name, .. } if name == "StateMachine")
-            }) {
-                let target = match &imp.target_ty {
-                    TypeExpr::Named { name, .. } => name.clone(),
-                    other => other.display_name(),
-                };
-                let mut tla = String::new();
-                tla.push_str(&format!(
-                    "---- MODULE {} ----\n\\* Generated from executable Taut `impl StateMachine for {}`\nEXTENDS Integers, Sequences\n\n",
-                    target, target
-                ));
-                if let Some(rec) = records.get(target.as_str()) {
-                    let raw_names: Vec<&str> =
-                        rec.fields.iter().map(|f| f.name.as_str()).collect();
-                    if !raw_names.is_empty() {
-                        tla.push_str(&format!("VARIABLES {}\n", raw_names.join(", ")));
-                    }
-                    let ghost_names: Vec<&str> = rec
-                        .fields
-                        .iter()
-                        .filter(|f| f.is_ghost)
-                        .map(|f| f.name.as_str())
-                        .collect();
-                    if !ghost_names.is_empty() {
-                        tla.push_str(&format!(
-                            "\\* Proof-only ghost variables (erased in JIT/AOT runtime layout): {}\n",
-                            ghost_names.join(", ")
-                        ));
-                    }
-                    tla.push('\n');
-                }
-                tla.push_str("\\* Executable Shared-MIR methods:\n");
-                for m in &imp.methods {
-                    let params: Vec<String> = m
-                        .params
-                        .iter()
-                        .map(|p| format!("{}: {}", p.name, p.ty.display_name()))
-                        .collect();
-                    tla.push_str(&format!(
-                        "\\*   fn {}({}) -> {}\n",
-                        m.name,
-                        params.join(", "),
-                        m.ret_ty
-                            .as_ref()
-                            .map(|t| t.display_name())
-                            .unwrap_or_else(|| "Unit".into())
-                    ));
-                }
-                tla.push_str(
-                    "\n\\* Note: Taut verifies `impl StateMachine` directly on Shared-MIR\n",
-                );
-                tla.push_str(
-                    "\\* (same MIR lowered to Cranelift JIT & LLVM AOT — zero model/code drift).\n",
-                );
-                tla.push_str("====\n");
-
-                let cfg = format!(
-                    "\\* Executable StateMachine `{}` checked directly via Shared-MIR BFS + Tarjan-SCC\n",
-                    target
-                );
-                specs.push((target, tla, cfg));
+            })
+        {
+            let target = match &imp.target_ty {
+                TypeExpr::Named { name, .. } => name.clone(),
+                other => other.display_name(),
+            };
+            if !targets.contains(&target) {
+                targets.push(target);
             }
         }
     }
-    specs
+    targets
 }
 
-pub fn export_program_tla_specs(program: &Program, dir: &Path) -> std::io::Result<Vec<String>> {
-    fs::create_dir_all(dir)?;
-    let mut files = Vec::new();
-    for (name, tla, cfg) in render_program_tla_specs(program) {
-        let tla_path = dir.join(format!("{}.tla", name));
-        fs::write(&tla_path, tla)?;
-        files.push(tla_path.display().to_string());
-
-        let cfg_path = dir.join(format!("{}.cfg", name));
-        fs::write(&cfg_path, cfg)?;
-        files.push(cfg_path.display().to_string());
+fn fail_closed_program_export(
+    format: &str,
+    program: &Program,
+) -> Result<Vec<(String, String, String)>, String> {
+    let targets = collect_state_machine_targets(program);
+    if targets.is_empty() {
+        return Ok(Vec::new());
     }
-    Ok(files)
+    Err(format!(
+        "unsupported {format} export for user `impl StateMachine` target(s) [{}] (DEF-198): \
+         automatic {format} translation of user `impl StateMachine` bodies is unsupported and fails closed \
+         to prevent vacuous false-green models; verify directly via Taut's executable Shared-MIR BFS + \
+         Tarjan-SCC checker (`taut modelcheck <file.taut>`)",
+        targets.join(", ")
+    ))
 }
 
-fn taut_type_to_quint(ty: &TypeExpr) -> String {
-    match ty {
-        TypeExpr::Named { name, args, .. } => match name.as_str() {
-            "Int" | "Int8" | "Int16" | "Int32" | "Int64" | "ISize" | "UInt8" | "UInt16"
-            | "UInt32" | "UInt64" | "USize" | "Byte" => "int".into(),
-            "Bool" => "bool".into(),
-            "Text" => "str".into(),
-            "List" if args.len() == 1 => format!("List[{}]", taut_type_to_quint(&args[0])),
-            "Set" if args.len() == 1 => format!("Set[{}]", taut_type_to_quint(&args[0])),
-            "Map" if args.len() == 2 => {
-                format!(
-                    "{} -> {}",
-                    taut_type_to_quint(&args[0]),
-                    taut_type_to_quint(&args[1])
-                )
-            }
-            _ => "int".into(),
-        },
-        _ => "int".into(),
-    }
+/// Fail-closed TLA+ renderer for user `impl StateMachine` programs (`DEF-198`).
+pub fn render_program_tla_specs(program: &Program) -> Result<Vec<(String, String, String)>, String> {
+    fail_closed_program_export("TLA+", program)
 }
 
-fn quint_default_for_type(ty: &TypeExpr) -> &'static str {
-    match ty {
-        TypeExpr::Named { name, .. } => match name.as_str() {
-            "Bool" => "false",
-            "Text" => "\"\"",
-            "List" => "[]",
-            "Set" => "Set()",
-            "Map" => "Map()",
-            _ => "0",
-        },
-        _ => "0",
-    }
+/// Fail-closed TLA+ exporter for user `impl StateMachine` programs (`DEF-198`).
+/// Fails with `io::ErrorKind::Unsupported` before creating any directory or files.
+pub fn export_program_tla_specs(program: &Program, _dir: &Path) -> std::io::Result<Vec<String>> {
+    let _ = render_program_tla_specs(program)
+        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::Unsupported, msg))?;
+    Ok(Vec::new())
 }
 
 fn quint_scope_json(module: &str, qnt_src: &str, max_steps: usize) -> String {
@@ -144,109 +65,19 @@ fn quint_scope_json(module: &str, qnt_src: &str, max_steps: usize) -> String {
     .unwrap_or_default()
 }
 
-/// Renders first-class Quint (`.qnt`) + deterministic `.scope.json` specifications
-/// from user `impl StateMachine for <Record>` declarations (docs/03 §3.4 & ADR-0001 D10).
-pub fn render_program_quint_specs(program: &Program) -> Vec<(String, String, String)> {
-    let mut specs = Vec::new();
-    let mut records: BTreeMap<&str, &RecordDecl> = BTreeMap::new();
-    for item in &program.items {
-        if let Item::Record(r) = item {
-            records.insert(r.name.as_str(), r);
-        }
-    }
-    for item in &program.items {
-        if let Item::Impl(imp) = item {
-            if imp.interface.as_ref().is_some_and(|i| {
-                matches!(i, TypeExpr::Named { name, .. } if name == "StateMachine")
-            }) {
-                let target = match &imp.target_ty {
-                    TypeExpr::Named { name, .. } => name.clone(),
-                    other => other.display_name(),
-                };
-                let mut qnt = String::new();
-                qnt.push_str(&format!(
-                    "// Generated by Taut (`taut modelcheck --export-quint`) from `impl StateMachine for {}`\nmodule {} {{\n",
-                    target, target
-                ));
-                let mut fields: Vec<&FieldDecl> = Vec::new();
-                if let Some(rec) = records.get(target.as_str()) {
-                    for f in &rec.fields {
-                        let q_ty = taut_type_to_quint(&f.ty);
-                        if f.is_ghost {
-                            qnt.push_str(&format!("  // ghost verification variable\n"));
-                        }
-                        qnt.push_str(&format!("  var {}: {}\n", f.name, q_ty));
-                        fields.push(f);
-                    }
-                    qnt.push('\n');
-                }
-                qnt.push_str("  action init = all {\n");
-                if fields.is_empty() {
-                    qnt.push_str("    true,\n");
-                } else {
-                    for f in &fields {
-                        qnt.push_str(&format!(
-                            "    {}' = {},\n",
-                            f.name,
-                            quint_default_for_type(&f.ty)
-                        ));
-                    }
-                }
-                qnt.push_str("  }\n\n");
-
-                let mut action_names: Vec<String> = Vec::new();
-                for m in &imp.methods {
-                    if m.name == "init" || m.name == "invariant" || m.name == "safety" {
-                        continue;
-                    }
-                    let act_name = format!("act_{}", m.name);
-                    action_names.push(act_name.clone());
-                    qnt.push_str(&format!("  // Taut transition `{}`\n", m.name));
-                    qnt.push_str(&format!("  action {} = all {{\n", act_name));
-                    if fields.is_empty() {
-                        qnt.push_str("    true,\n");
-                    } else {
-                        for f in &fields {
-                            qnt.push_str(&format!("    {}' = {},\n", f.name, f.name));
-                        }
-                    }
-                    qnt.push_str("  }\n\n");
-                }
-                if action_names.is_empty() {
-                    qnt.push_str("  action step = init\n\n");
-                } else {
-                    qnt.push_str("  action step = any {\n");
-                    for a in &action_names {
-                        qnt.push_str(&format!("    {},\n", a));
-                    }
-                    qnt.push_str("  }\n\n");
-                }
-                qnt.push_str("  val safety_inv = true\n");
-                qnt.push_str("  temporal liveness = always(eventually(safety_inv))\n");
-                qnt.push_str("}\n");
-
-                let scope = quint_scope_json(&target, &qnt, 12);
-                specs.push((target, qnt, scope));
-            }
-        }
-    }
-    specs
+/// Fail-closed Quint renderer for user `impl StateMachine` programs (`DEF-198`).
+pub fn render_program_quint_specs(
+    program: &Program,
+) -> Result<Vec<(String, String, String)>, String> {
+    fail_closed_program_export("Quint", program)
 }
 
-/// Exports user `impl StateMachine` protocols as `.qnt` + `.scope.json` files.
-pub fn export_program_quint_specs(program: &Program, dir: &Path) -> std::io::Result<Vec<String>> {
-    fs::create_dir_all(dir)?;
-    let mut files = Vec::new();
-    for (name, qnt, scope) in render_program_quint_specs(program) {
-        let qnt_path = dir.join(format!("{}.qnt", name));
-        fs::write(&qnt_path, qnt)?;
-        files.push(qnt_path.display().to_string());
-
-        let scope_path = dir.join(format!("{}.scope.json", name));
-        fs::write(&scope_path, scope)?;
-        files.push(scope_path.display().to_string());
-    }
-    Ok(files)
+/// Fail-closed Quint exporter for user `impl StateMachine` programs (`DEF-198`).
+/// Fails with `io::ErrorKind::Unsupported` before creating any directory or files.
+pub fn export_program_quint_specs(program: &Program, _dir: &Path) -> std::io::Result<Vec<String>> {
+    let _ = render_program_quint_specs(program)
+        .map_err(|msg| std::io::Error::new(std::io::ErrorKind::Unsupported, msg))?;
+    Ok(Vec::new())
 }
 
 /// Exports built-in Taut distributed protocols (`FencedExecution`, `AttemptDualFence`, `SessionMsgListOverlay`)

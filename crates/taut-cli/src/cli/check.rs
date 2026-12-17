@@ -1228,11 +1228,25 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
         .windows(2)
         .find(|w| w[0] == "--export-quint")
         .map(|w| w[1].as_str());
+    if args.last().is_some_and(|a| a == "--backend") {
+        eprintln!("error: `--backend` requires a value (`rust`)");
+        return ExitCode::from(2);
+    }
     let backend = args
         .windows(2)
         .find(|w| w[0] == "--backend")
         .map(|w| w[1].as_str())
+        .or_else(|| args.iter().find_map(|a| a.strip_prefix("--backend=")))
         .unwrap_or("rust");
+    if backend != "rust" {
+        eprintln!(
+            "error: unsupported `--backend {}` for `taut modelcheck` (DEF-198): \
+             external TLC/Quint subprocess verification is not wired and fails closed; \
+             use `--backend rust` (the default executable Shared-MIR BFS + Tarjan-SCC checker)",
+            backend
+        );
+        return ExitCode::from(2);
+    }
     let replay_trace = args
         .windows(2)
         .find(|w| w[0] == "--replay")
@@ -1416,12 +1430,6 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
                         return ExitCode::from(1);
                     }
                 }
-            } else if backend == "quint" {
-                let tmp_q = std::env::temp_dir().join("taut_quint_specs");
-                if let Ok(files) = export_program_quint_specs(&prog, &tmp_q) {
-                    quint_exported_count += files.len();
-                    all_exported.extend(files);
-                }
             }
         }
         // When invoked with no explicit file args / `--workspace` inside a repo whose `taut.toml`
@@ -1449,11 +1457,6 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
                         eprintln!("failed to export built-in Quint specs: {}", e);
                         return ExitCode::from(1);
                     }
-                }
-            } else if backend == "quint" && quint_exported_count == 0 {
-                let tmp_q = std::env::temp_dir().join("taut_quint_specs");
-                if let Ok(files) = export_quint_specs(&tmp_q) {
-                    all_exported.extend(files);
                 }
             }
         }
@@ -1483,11 +1486,6 @@ pub(crate) fn cmd_modelcheck(args: &[String]) -> ExitCode {
                     eprintln!("failed to export Quint specs: {}", e);
                     return ExitCode::from(1);
                 }
-            }
-        } else if backend == "quint" {
-            let tmp_q = std::env::temp_dir().join("taut_quint_specs");
-            if let Ok(files) = export_quint_specs(&tmp_q) {
-                exp.extend(files);
             }
         }
         (rep, exp, false)

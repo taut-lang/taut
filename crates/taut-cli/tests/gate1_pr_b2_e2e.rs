@@ -867,3 +867,120 @@ pub fn main() Int {
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn def198_modelcheck_quint_tla_fail_closed_and_write_zero_vacuous_files() {
+    let tmp = unique_tmp("def198_mc_fail_closed");
+    let sm_file = tmp.join("user_sm.taut");
+    fs::write(
+        &sm_file,
+        r#"
+pub record CounterProto {
+    pub count Int
+    pub active Bool
+}
+
+impl StateMachine for CounterProto {
+    pub fn step_inc(inout self) {
+        self.count = self.count + 1
+    }
+}
+"#,
+    )
+    .unwrap();
+
+    // 1. `--export-quint <dir> <user_sm.taut>` MUST exit non-zero and write ZERO files
+    let qdir = tmp.join("vacuous_qnt_out");
+    let out_q = Command::new(taut_bin())
+        .args([
+            "modelcheck",
+            "--export-quint",
+            qdir.to_str().unwrap(),
+            sm_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut modelcheck --export-quint on user_sm");
+    let q_txt = combined_out(&out_q);
+    assert!(
+        !out_q.status.success()
+            && q_txt.contains("CounterProto")
+            && q_txt.contains("DEF-198")
+            && !q_txt.contains("ALL "),
+        "DEF-198: `--export-quint` on user StateMachine must fail closed:\n{}",
+        q_txt
+    );
+    assert!(!qdir.exists(), "DEF-198: failed `--export-quint` must write ZERO files/dirs");
+
+    // 2. `--export-tla <dir> <user_sm.taut>` MUST exit non-zero and write ZERO files
+    let tdir = tmp.join("vacuous_tla_out");
+    let out_t = Command::new(taut_bin())
+        .args([
+            "modelcheck",
+            "--export-tla",
+            tdir.to_str().unwrap(),
+            sm_file.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run taut modelcheck --export-tla on user_sm");
+    let t_txt = combined_out(&out_t);
+    assert!(
+        !out_t.status.success() && t_txt.contains("CounterProto") && t_txt.contains("DEF-198"),
+        "DEF-198: `--export-tla` on user StateMachine must fail closed:\n{}",
+        t_txt
+    );
+    assert!(!tdir.exists(), "DEF-198: failed `--export-tla` must write ZERO files/dirs");
+
+    // 3. `--backend quint` / `--backend tla` / `--backend=quint` MUST exit code 2 fail-closed
+    for args in [
+        vec!["modelcheck", "--backend", "quint", sm_file.to_str().unwrap()],
+        vec!["modelcheck", "--backend", "tla", sm_file.to_str().unwrap()],
+        vec!["modelcheck", "--backend=quint"],
+    ] {
+        let out_b = Command::new(taut_bin())
+            .args(&args)
+            .output()
+            .expect("run taut modelcheck with unsupported backend");
+        let b_txt = combined_out(&out_b);
+        assert_eq!(
+            out_b.status.code(),
+            Some(2),
+            "DEF-198: {:?} must exit code 2 fail-closed, got:\n{}",
+            args,
+            b_txt
+        );
+        assert!(
+            b_txt.contains("DEF-198") && !b_txt.contains("ALL "),
+            "DEF-198: {:?} must explain fail-closed rejection without claiming PASS:\n{}",
+            args,
+            b_txt
+        );
+    }
+
+    // 4. Built-in zero-arg `--export-quint` / `--export-tla` outside any workspace MUST still pass
+    let empty_cwd = tmp.join("empty_cwd");
+    fs::create_dir_all(&empty_cwd).unwrap();
+    let builtin_qdir = tmp.join("builtin_qnt");
+    let builtin_tdir = tmp.join("builtin_tla");
+    let out_builtin = Command::new(taut_bin())
+        .current_dir(&empty_cwd)
+        .args([
+            "modelcheck",
+            "--export-quint",
+            builtin_qdir.to_str().unwrap(),
+            "--export-tla",
+            builtin_tdir.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run zero-arg built-in modelcheck export");
+    assert!(
+        out_builtin.status.success()
+            && builtin_qdir.join("FencedExecution.qnt").is_file()
+            && builtin_qdir.join("AttemptDualFence.qnt").is_file()
+            && builtin_qdir.join("SessionMsgListOverlay.qnt").is_file()
+            && builtin_tdir.join("FencedExecution.tla").is_file(),
+        "built-in zero-arg Quint/TLA+ export must remain intact:\n{}",
+        combined_out(&out_builtin)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}
