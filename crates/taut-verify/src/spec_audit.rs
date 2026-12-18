@@ -39,6 +39,11 @@ pub struct SpecAuditOptions {
     pub target: String,
     pub include_std: bool,
     pub include_tests: bool,
+    /// Opt-in Phase 4.1a Spec Sufficiency Hard Pre-Gate (`--require-unique-or-spec`):
+    /// automatically runs the Z3 uniqueness check on every pure non-`@test` function with explicit
+    /// `ensures` clauses lacking `@verify.unique_result` and reports non-unique specs under
+    /// `under_specified_results` with concrete counterexamples (`x, result_a != result_b`).
+    pub require_unique_or_spec: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -47,6 +52,7 @@ pub enum SpecAuditKind {
     UnsatPrecondition,
     UnrealizablePostcondition,
     NonUniqueResult,
+    UnderSpecifiedResult,
     RedundantClause,
     UnreachableBranch,
     Unknown,
@@ -58,6 +64,7 @@ impl SpecAuditKind {
             Self::UnsatPrecondition => "unsat_precondition",
             Self::UnrealizablePostcondition => "unrealizable_postcondition",
             Self::NonUniqueResult => "non_unique_result",
+            Self::UnderSpecifiedResult => "under_specified_result",
             Self::RedundantClause => "redundant_clause",
             Self::UnreachableBranch => "unreachable_branch",
             Self::Unknown => "unknown",
@@ -87,6 +94,8 @@ pub struct SpecAuditSummary {
     pub unsat_preconditions: usize,
     pub unrealizable_postconditions: usize,
     pub non_unique_results: usize,
+    #[serde(default)]
+    pub under_specified_results: usize,
     pub redundant_clauses: usize,
     pub unreachable_branches: usize,
     pub unknown: usize,
@@ -98,6 +107,10 @@ pub struct SpecAuditReport {
     pub schema_version: u32,
     pub target: String,
     pub summary: SpecAuditSummary,
+    /// Functions whose `ensures` uniqueness (`P(x) ∧ Q(x, a) ∧ Q(x, b) => a == b`) was proved
+    /// by Z3 during this audit (either via `@verify.unique_result` or `--require-unique-or-spec`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub proved_unique_fns: Vec<String>,
     pub findings: Vec<SpecAuditFinding>,
 }
 
@@ -106,6 +119,7 @@ impl SpecAuditReport {
         self.summary.unsat_preconditions
             + self.summary.unrealizable_postconditions
             + self.summary.non_unique_results
+            + self.summary.under_specified_results
             + self.summary.redundant_clauses
             + self.summary.unreachable_branches
             + self.summary.unknown
@@ -119,6 +133,7 @@ impl SpecAuditReport {
         out.push_str(&format!("  unsat_preconditions          : {}\n", self.summary.unsat_preconditions));
         out.push_str(&format!("  unrealizable_postconditions  : {}\n", self.summary.unrealizable_postconditions));
         out.push_str(&format!("  non_unique_results           : {}\n", self.summary.non_unique_results));
+        out.push_str(&format!("  under_specified_results      : {}\n", self.summary.under_specified_results));
         out.push_str(&format!("  redundant_clauses            : {}\n", self.summary.redundant_clauses));
         out.push_str(&format!("  unreachable_branches         : {}\n", self.summary.unreachable_branches));
         out.push_str(&format!("  unknown                      : {}\n", self.summary.unknown));
@@ -462,7 +477,9 @@ fn audit_single_fn(
     impl_attrs: &[Attr],
     non_witness_fns: &BTreeSet<String>,
     report: Option<&CheckReport>,
+    opts: &SpecAuditOptions,
     summary: &mut SpecAuditSummary,
+    proved_unique_fns: &mut BTreeSet<String>,
     findings: &mut Vec<SpecAuditFinding>,
 ) {
     let has_contracts = !f.requires.is_empty()
@@ -580,7 +597,10 @@ fn audit_single_fn(
             .or_else(|| f.attrs.iter().find(|a| a.name == "verify.unique_result").map(|a| a.span))
             .unwrap_or(f.span);
         match check_unique_result_in_ctx(ctx, f, &BTreeMap::new(), &setup.smt_int_vars, &setup.full_premises, &setup.var_types) {
-            UniqueResultVerdict::Proved => summary.unique_result_proved += 1,
+            UniqueResultVerdict::Proved => {
+                summary.unique_result_proved += 1;
+                proved_unique_fns.insert(f.name.clone());
+            }
             UniqueResultVerdict::NonUnique(ce) => {
                 summary.non_unique_results += 1;
                 findings.push(SpecAuditFinding {
@@ -610,6 +630,76 @@ fn audit_single_fn(
                 });
             }
         }
+    } else if opts.require_unique_or_spec && !post_unrealizable && !f.ensures.is_empty() {
+        // Check 5b (Phase 4.1a Spec Sufficiency Hard Pre-Gate):
+        // For every pure non-`@test` function with explicit `ensures` lacking `@verify.unique_result`,
+        // automatically run Z3 uniqueness (`P(x) ∧ Q(x, r1) ∧ Q(x, r2) => r1 == r2`) so under-specified
+        // contracts (like `return 1` on `ring_batch_take`) fail S-Gate A with a concrete counterexample!
+        let is_test = f.is_test || f.attrs.iter().any(|a| a.name == "test");
+        let is_pure = f.is_pure
+            || report.is_some_and(|r| {
+                r.mir
+                    .fn_summaries
+                    .get(&f.name)
+                    .is_some_and(|s| s.is_pure)
+            });
+        let has_non_unit_ret = f
+            .ret_ty
+            .as_ref()
+            .is_some_and(|t| t.display_name() != "Unit");
+        if !is_test && is_pure && has_non_unit_ret {
+            let span = f.ensures.first().map(|e| e.span).unwrap_or(f.span);
+            match check_unique_result_in_ctx(
+                ctx,
+                f,
+                &BTreeMap::new(),
+                &setup.smt_int_vars,
+                &setup.full_premises,
+                &setup.var_types,
+            ) {
+                UniqueResultVerdict::Proved => {
+                    summary.unique_result_proved += 1;
+                    proved_unique_fns.insert(f.name.clone());
+                }
+                UniqueResultVerdict::NonUnique(ce) => {
+                    summary.under_specified_results += 1;
+                    findings.push(SpecAuditFinding {
+                        kind: SpecAuditKind::UnderSpecifiedResult,
+                        code: "W0466".into(),
+                        fn_name: f.name.clone(),
+                        file: format_source_file(program, span.file_id),
+                        line: span.line,
+                        col: span.col,
+                        message: format!(
+                            "under-specified `ensures` on `{}`: postcondition admits distinct outputs for the same valid input (failed `--require-unique-or-spec` S-Gate A)",
+                            f.name
+                        ),
+                        detail: Some(
+                            "two distinct outputs (`result_a != result_b`) satisfy `ensures` for the same valid input; strengthen `ensures` to uniquely pin `result` and add `@verify.unique_result`"
+                                .into(),
+                        ),
+                        counterexample: ce,
+                    });
+                }
+                UniqueResultVerdict::Unknown(reason) => {
+                    summary.unknown += 1;
+                    findings.push(SpecAuditFinding {
+                        kind: SpecAuditKind::Unknown,
+                        code: "W0466".into(),
+                        fn_name: f.name.clone(),
+                        file: format_source_file(program, span.file_id),
+                        line: span.line,
+                        col: span.col,
+                        message: format!(
+                            "spec-sufficiency uniqueness check (`--require-unique-or-spec`) on `{}` is undetermined (Fail-Closed)",
+                            f.name
+                        ),
+                        detail: Some(reason),
+                        counterexample: BTreeMap::new(),
+                    });
+                }
+            }
+        }
     }
 
     ctx.fn_state.cur_fn_name = prev_fn_name;
@@ -635,13 +725,25 @@ pub fn run_spec_audit(
     );
     let non_witness_fns = compute_non_witness_fns(program, &ctx, report);
     let mut summary = SpecAuditSummary::default();
+    let mut proved_unique_fns = BTreeSet::new();
     let mut findings = Vec::new();
 
     for item in &program.items {
         match item {
             Item::Fn(f) => {
                 if !should_skip_fn(program, f, opts) {
-                    audit_single_fn(program, &mut ctx, f, &[], &non_witness_fns, report, &mut summary, &mut findings);
+                    audit_single_fn(
+                        program,
+                        &mut ctx,
+                        f,
+                        &[],
+                        &non_witness_fns,
+                        report,
+                        opts,
+                        &mut summary,
+                        &mut proved_unique_fns,
+                        &mut findings,
+                    );
                 }
             }
             Item::Impl(imp) => {
@@ -657,7 +759,9 @@ pub fn run_spec_audit(
                             &imp.attrs,
                             &non_witness_fns,
                             report,
+                            opts,
                             &mut summary,
+                            &mut proved_unique_fns,
                             &mut findings,
                         );
                     }
@@ -674,7 +778,9 @@ pub fn run_spec_audit(
                             &iface.attrs,
                             &non_witness_fns,
                             report,
+                            opts,
                             &mut summary,
+                            &mut proved_unique_fns,
                             &mut findings,
                         );
                     }
@@ -689,6 +795,7 @@ pub fn run_spec_audit(
         schema_version: SPEC_AUDIT_SCHEMA_VERSION,
         target: opts.target.clone(),
         summary,
+        proved_unique_fns: proved_unique_fns.into_iter().collect(),
         findings,
     }
 }

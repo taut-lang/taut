@@ -204,6 +204,9 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
                --spec-mutate               Run S1 anti-vacuity mutation testing on `ensures`-bearing functions\n  \
                --spec-mutate-min-score <N> Fail closed if `--spec-mutate` kill score is below `<N>%`\n  \
                --audit-specs               Run Phase 3B.1 spec sufficiency auditor (unsat requires, unrealizable ensures, unique_result, redundant clauses, unreachable branches)\n  \
+               --require-unique-or-spec    With `--audit-specs`, run Z3 uniqueness pre-gate on every pure non-test fn with `ensures` lacking `@verify.unique_result`\n  \
+               --audit-optimality          Run read-only Phase 4.1 5-state optimality audit (clamped L <= OPT <= U <= C0, spec pre-gate, zero codegen rewrites)\n  \
+               --opt-out <file>            Write read-only optimality audit JSON section to `<file>` (implies `--audit-optimality`)\n  \
                --strict                    With `--audit-specs`, fail closed (exit 1) if any spec-sufficiency issue or `unknown` is reported\n  \
                --autoharness               Synthesize S5 symbolic checkfree harnesses for all `pub fn`s\n  \
                --warn-redundant-checks     Emit W0451 warnings for checks already implied by `type`/`alias` `where` invariants\n  \
@@ -371,6 +374,7 @@ fn subcommand_help(subcmd: &str) -> Option<&'static str> {
             "taut receipt — Inspect & diff SHA-256-sealed Verification Receipts (Bounded Two-Surface Review)\n\n\
              USAGE:\n  \
                taut receipt inspect <receipt.json> [--verify] [--json]\n  \
+               taut receipt verify <receipt.json> [--json]\n  \
                taut receipt diff <old.json> <new.json> [--json] [--fail-on-spec-or-assumption-change]\n\n\
              OPTIONS:\n  \
                --verify                            Verify SHA-256 seal & internal consistency fail-closed\n  \
@@ -468,7 +472,7 @@ USAGE:
                                                   Sync `proofs/lean4/TautSpecDefs.lean`, audit proofs via `taut-lean`/Lean 4 & seal `.taut/lean4_receipt.json`
   taut prove --lean [file|pkg_dir]... [--workspace] [--fn <name>]
                                                   Scaffold `.taut/lean/*/TautSpec.lean` & incrementally prove `@verify.lean` obligations
-  taut receipt <inspect|diff> ... [--fail-on-spec-or-assumption-change] [--json]
+  taut receipt <inspect|verify|diff> ... [--fail-on-spec-or-assumption-change] [--json]
                                                   Verify SHA-256 receipt integrity & run two-surface bounded-review diffs
   taut skill [list|show <name>]                   Print built-in authoritative Taut Agent Skills (`SKILL.md`)
   taut audit-completeness [--json] [--write-doc <md>] [--check-doc <md>] [--deep [--seed <u64>] [--cases <N>]]

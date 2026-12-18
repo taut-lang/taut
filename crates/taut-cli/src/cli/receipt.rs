@@ -16,17 +16,75 @@ fn load_and_verify_receipt(path: &str) -> Result<VerificationReceipt, String> {
 pub(crate) fn cmd_receipt(args: &[String]) -> ExitCode {
     let Some(sub) = args.first().map(|s| s.as_str()) else {
         eprintln!(
-            "usage:\n  taut receipt inspect <receipt.json> [--verify] [--json]\n  taut receipt diff <old.json> <new.json> [--json] [--fail-on-spec-or-assumption-change]"
+            "usage:\n  taut receipt inspect <receipt.json> [--verify] [--json]\n  taut receipt verify <receipt.json> [--json]\n  taut receipt diff <old.json> <new.json> [--json] [--fail-on-spec-or-assumption-change]"
         );
         return ExitCode::from(2);
     };
     match sub {
         "inspect" => cmd_receipt_inspect(&args[1..]),
+        "verify" => cmd_receipt_verify(&args[1..]),
         "diff" => cmd_receipt_diff(&args[1..]),
         other => {
-            eprintln!("unknown `taut receipt` subcommand `{}` (expected `inspect` or `diff`)", other);
+            eprintln!(
+                "unknown `taut receipt` subcommand `{}` (expected `inspect`, `verify`, or `diff`)",
+                other
+            );
             ExitCode::from(2)
         }
+    }
+}
+
+fn cmd_receipt_verify(args: &[String]) -> ExitCode {
+    let as_json = args.iter().any(|a| a == "--json");
+    let mut path: Option<&str> = None;
+    for a in args {
+        match a.as_str() {
+            "--json" => {}
+            s if !s.starts_with('-') && path.is_none() => path = Some(s),
+            other => {
+                eprintln!("unknown option `{}` for `taut receipt verify`", other);
+                return ExitCode::from(2);
+            }
+        }
+    }
+    let Some(p) = path else {
+        eprintln!("usage: taut receipt verify <receipt.json> [--json]");
+        return ExitCode::from(2);
+    };
+    let receipt = match load_and_verify_receipt(p) {
+        Ok(r) => r,
+        Err(e) => {
+            eprintln!("FAIL  {}", e);
+            return ExitCode::from(1);
+        }
+    };
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&receipt).unwrap());
+    } else {
+        println!(
+            "RECEIPT VERIFIED  target={}  verdict={:?}  schema={}  sha256={}",
+            receipt.target,
+            receipt.verdict,
+            receipt.format,
+            &receipt.receipt_sha256[..16.min(receipt.receipt_sha256.len())]
+        );
+        if let Some(ref opt) = receipt.optimality {
+            println!(
+                "  optimality (v{}, read_only={}): optimal_within={}, proven_improvement={}, bounded_gap={}, locally_irreducible={}, unknown={}",
+                opt.schema_version,
+                opt.read_only_audit,
+                opt.state_counts.optimal_within,
+                opt.state_counts.proven_improvement,
+                opt.state_counts.bounded_gap,
+                opt.state_counts.locally_irreducible,
+                opt.state_counts.unknown
+            );
+        }
+    }
+    if receipt.verdict == ReceiptVerdict::Failed || receipt.verdict == ReceiptVerdict::Tainted {
+        ExitCode::from(1)
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
@@ -127,6 +185,19 @@ fn cmd_receipt_inspect(args: &[String]) -> ExitCode {
         }
         if !receipt.taint_reasons.is_empty() {
             println!("  taint_reasons: {}", receipt.taint_reasons.join(", "));
+        }
+        if let Some(ref opt) = receipt.optimality {
+            println!(
+                "  optimality (v{}, read_only={}): optimal_within={}, proven_improvement={}, bounded_gap={}, locally_irreducible={}, unknown={} ({} obligation(s))",
+                opt.schema_version,
+                opt.read_only_audit,
+                opt.state_counts.optimal_within,
+                opt.state_counts.proven_improvement,
+                opt.state_counts.bounded_gap,
+                opt.state_counts.locally_irreducible,
+                opt.state_counts.unknown,
+                opt.obligations.len(),
+            );
         }
     }
     if receipt.verdict == ReceiptVerdict::Failed || receipt.verdict == ReceiptVerdict::Tainted {
