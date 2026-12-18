@@ -2,7 +2,7 @@
 //!
 //! Zero external dependencies, deterministic, fail-closed.
 //!
-//! Runs alongside `tbaa_verify` in debug/test builds and when `TAUT_VERIFY_LLVM_RC=1`, enforcing
+//! Runs unconditionally in debug, test, and release builds (`3F.1`), enforcing
 //! three structural compiler-soundness invariants over every emitted LLVM IR module:
 //!
 //! 1. **No duplicate `@__tn_rc_dec` / `@taut_rc_dec` (double-free / double-dec)**:
@@ -17,44 +17,250 @@
 //!    No instruction may appear after a terminator (`ret`, `br`, `switch ... ]`, `unreachable`,
 //!    `resume`, `indirectbr`, `invoke`) inside any LLVM basic block (`DEF-05` terminated-block guard).
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
-#[derive(Debug, Clone)]
-struct ParsedBlock<'a> {
-    label: String,
-    lines: Vec<(usize, &'a str)>,
-    succs: Vec<String>,
-}
+type RegId = u32;
+type SlotId = u32;
 
-#[derive(Debug, Clone)]
-struct ParsedFn<'a> {
-    name: String,
-    blocks: Vec<ParsedBlock<'a>>,
-    alloca_slots: BTreeSet<String>,
-    has_rc_dec: bool,
-}
-
+/// Compact `u64`-word bitset for zero-allocation CFG dataflow sets.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct BitSet {
+    words: Vec<u64>,
+}
+
+impl BitSet {
+    fn with_bits(n: usize) -> Self {
+        Self {
+            words: vec![0u64; n.div_ceil(64)],
+        }
+    }
+
+    #[inline]
+    fn contains(&self, id: u32) -> bool {
+        let idx = (id as usize) >> 6;
+        let bit = 1u64 << (id & 63);
+        self.words.get(idx).is_some_and(|&w| (w & bit) != 0)
+    }
+
+    #[inline]
+    fn insert(&mut self, id: u32) -> bool {
+        let idx = (id as usize) >> 6;
+        let bit = 1u64 << (id & 63);
+        let w = &mut self.words[idx];
+        let old = *w;
+        *w = old | bit;
+        *w != old
+    }
+
+    #[inline]
+    fn remove(&mut self, id: u32) {
+        let idx = (id as usize) >> 6;
+        let bit = 1u64 << (id & 63);
+        if let Some(w) = self.words.get_mut(idx) {
+            *w &= !bit;
+        }
+    }
+
+    #[inline]
+    fn is_empty(&self) -> bool {
+        self.words.iter().all(|&w| w == 0)
+    }
+
+    #[inline]
+    fn union_with(&mut self, other: &BitSet) -> bool {
+        let mut changed = false;
+        for (d, &s) in self.words.iter_mut().zip(other.words.iter()) {
+            let new = *d | s;
+            if new != *d {
+                *d = new;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    #[inline]
+    fn intersect_with(&mut self, other: &BitSet) -> bool {
+        let mut changed = false;
+        for (d, &s) in self.words.iter_mut().zip(other.words.iter()) {
+            let new = *d & s;
+            if new != *d {
+                *d = new;
+                changed = true;
+            }
+        }
+        changed
+    }
+}
+
+/// Compact sorted `(key, val)` vector map for tiny per-function RC maps (0–16 entries typical).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct SmallU32Map {
+    entries: Vec<(u32, u32)>,
+}
+
+impl SmallU32Map {
+    #[inline]
+    fn get(&self, key: u32) -> Option<u32> {
+        self.entries
+            .binary_search_by_key(&key, |&(k, _)| k)
+            .ok()
+            .map(|i| self.entries[i].1)
+    }
+
+    #[inline]
+    fn get_mut(&mut self, key: u32) -> Option<&mut u32> {
+        self.entries
+            .binary_search_by_key(&key, |&(k, _)| k)
+            .ok()
+            .map(|i| &mut self.entries[i].1)
+    }
+
+    #[inline]
+    fn insert(&mut self, key: u32, val: u32) {
+        match self.entries.binary_search_by_key(&key, |&(k, _)| k) {
+            Ok(i) => self.entries[i].1 = val,
+            Err(i) => self.entries.insert(i, (key, val)),
+        }
+    }
+
+    #[inline]
+    fn remove(&mut self, key: u32) {
+        if let Ok(i) = self.entries.binary_search_by_key(&key, |&(k, _)| k) {
+            self.entries.remove(i);
+        }
+    }
+
+    #[inline]
+    fn retain_val_ne(&mut self, val: u32) {
+        self.entries.retain(|&(_, v)| v != val);
+    }
+
+    #[inline]
+    fn intersect_eq(&mut self, other: &SmallU32Map) -> bool {
+        let before = self.entries.len();
+        self.entries.retain(|&(k, v)| other.get(k) == Some(v));
+        self.entries.len() != before
+    }
+
+    #[inline]
+    fn intersect_min(&mut self, other: &SmallU32Map) -> bool {
+        let mut changed = false;
+        let mut i = 0;
+        while i < self.entries.len() {
+            let (k, cur) = self.entries[i];
+            match other.get(k) {
+                None | Some(0) => {
+                    self.entries.remove(i);
+                    changed = true;
+                }
+                Some(ov) => {
+                    if ov < cur {
+                        self.entries[i].1 = ov;
+                        changed = true;
+                    }
+                    i += 1;
+                }
+            }
+        }
+        changed
+    }
+}
+
+#[derive(Debug, Clone)]
+enum RcOp<'a> {
+    RcInc {
+        line_no: usize,
+        reg: RegId,
+    },
+    RcDec {
+        line_no: usize,
+        reg: RegId,
+    },
+    RetI64 {
+        line_no: usize,
+        reg: RegId,
+    },
+    IntToPtr {
+        line_no: usize,
+        dst: Option<RegId>,
+        src: RegId,
+    },
+    StoreI64 {
+        line_no: usize,
+        val: Option<RegId>,
+        is_zero: bool,
+        slot: Option<SlotId>,
+    },
+    LoadSlot {
+        dst: RegId,
+        slot: SlotId,
+    },
+    Call {
+        line_no: usize,
+        code: &'a str,
+        dst: Option<RegId>,
+        deref_arg: Option<RegId>,
+        borrow_parent: Option<RegId>,
+        i64_args_start: u32,
+        i64_args_len: u16,
+        ptr_slots_start: u32,
+        ptr_slots_len: u16,
+    },
+    Redef {
+        dst: RegId,
+    },
+}
+
+struct DecodedBlock<'a> {
+    label: &'a str,
+    ops: Vec<RcOp<'a>>,
+    succs: Vec<usize>,
+}
+
+struct DecodedFn<'a> {
+    blocks: Vec<DecodedBlock<'a>>,
+    reg_names: Vec<&'a str>,
+    num_slots: usize,
+    i64_arg_pool: Vec<RegId>,
+    ptr_slot_pool: Vec<SlotId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct RcCfgState {
     /// SSA handles that MAY have been released (`rc_dec`) without intervening `rc_inc` or redef.
-    may_released: BTreeSet<String>,
+    may_released: BitSet,
     /// Minimum guaranteed extra `rc_inc` retention credits across all incoming CFG paths.
-    min_retained: BTreeMap<String, usize>,
+    min_retained: SmallU32Map,
     /// Stack `alloca` slots whose stored RC handle MAY have been released without a subsequent
     /// `store` or address-taken mutating `call`.
-    slot_may_released: BTreeSet<String>,
+    slot_may_released: BitSet,
     /// Stack `alloca` slots statically proven to hold `0` across all incoming paths.
-    slot_is_zero: BTreeSet<String>,
-    /// Mapping `%ssa -> %slot` when `%ssa = load i64, ptr %slot` and `%slot` has not been
+    slot_is_zero: BitSet,
+    /// Mapping `%ssa -> slot_id` when `%ssa = load i64, ptr %slot` and `%slot` has not been
     /// overwritten since.
-    val_live_slot: BTreeMap<String, String>,
+    val_live_slot: SmallU32Map,
     /// Mapping `%child -> %parent` for un-retained borrowed projections (`@__tn_slot_get`,
     /// `@__tn_list_get*`) so releasing `%parent` invalidates un-retained RC child derefs (`DEF-134`).
-    borrowed_owner: BTreeMap<String, String>,
+    borrowed_owner: SmallU32Map,
     /// Borrowed child handles whose owning parent MAY have been released before the child was
     /// retained via `rc_inc` (`DEF-134`). Scalar fields may still be used arithmetically, but
     /// passing such a handle to `rc_inc`/`rc_dec` or any `@__tn_*` object-deref call is a UAF.
-    child_owner_released: BTreeSet<String>,
+    child_owner_released: BitSet,
+}
+
+impl RcCfgState {
+    fn new(num_regs: usize, num_slots: usize) -> Self {
+        Self {
+            may_released: BitSet::with_bits(num_regs),
+            min_retained: SmallU32Map::default(),
+            slot_may_released: BitSet::with_bits(num_slots),
+            slot_is_zero: BitSet::with_bits(num_slots),
+            val_live_slot: SmallU32Map::default(),
+            borrowed_owner: SmallU32Map::default(),
+            child_owner_released: BitSet::with_bits(num_regs),
+        }
+    }
 }
 
 /// Verifies every defined function in an emitted LLVM IR module for:
@@ -62,8 +268,8 @@ struct RcCfgState {
 /// - Rule 1: no intra- or cross-block duplicate `rc_dec` on an SSA handle or unrefreshed stack slot,
 /// - Rule 2: no intra- or cross-block use-after-dec (runtime deref, `rc_inc`, `inttoptr`, `ret`).
 pub fn verify_emitted_llvm_rc_balance(ir: &str) -> Result<(), String> {
-    let mut cur_name: Option<String> = None;
-    let mut cur_lines: Vec<(usize, &str)> = Vec::new();
+    let mut cur_name: Option<&str> = None;
+    let mut cur_lines: Vec<(usize, &str)> = Vec::with_capacity(256);
 
     for (idx, raw_line) in ir.lines().enumerate() {
         let line_no = idx + 1;
@@ -79,7 +285,7 @@ pub fn verify_emitted_llvm_rc_balance(ir: &str) -> Result<(), String> {
         }
         if line == "}" {
             if let Some(fname) = cur_name.take() {
-                verify_single_function(&fname, &cur_lines)?;
+                verify_single_function(fname, &cur_lines)?;
             }
             cur_lines.clear();
         } else {
@@ -89,8 +295,12 @@ pub fn verify_emitted_llvm_rc_balance(ir: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[inline]
 fn strip_llvm_comment(line: &str) -> &str {
-    // Comments in LLVM IR start with `;` outside string quotes.
+    // Fast path: most LLVM IR lines contain no `;` comment at all.
+    if !line.as_bytes().contains(&b';') {
+        return line.trim();
+    }
     let mut in_quotes = false;
     let bytes = line.as_bytes();
     let mut i = 0;
@@ -108,27 +318,25 @@ fn strip_llvm_comment(line: &str) -> &str {
     line.trim()
 }
 
-fn extract_defined_fn_name(define_line: &str) -> Option<String> {
+fn extract_defined_fn_name(define_line: &str) -> Option<&str> {
     let after_at = define_line.split('@').nth(1)?;
     let name = after_at
         .split(|c: char| c == '(' || c.is_whitespace())
         .next()?
         .trim();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name.to_string())
-    }
+    if name.is_empty() { None } else { Some(name) }
 }
 
-fn parse_block_label(code: &str) -> Option<String> {
+#[inline]
+fn parse_block_label(code: &str) -> Option<&str> {
     let raw = code.strip_suffix(':')?;
     if raw.is_empty() || raw.contains('=') || raw.contains(char::is_whitespace) {
         return None;
     }
-    Some(raw.to_string())
+    Some(raw)
 }
 
+#[inline]
 fn is_terminator_start(code: &str) -> bool {
     code == "ret"
         || code.starts_with("ret ")
@@ -141,15 +349,15 @@ fn is_terminator_start(code: &str) -> bool {
         || code.starts_with("switch ")
 }
 
-fn collect_branch_targets(code: &str, out: &mut Vec<String>) {
+fn collect_branch_targets<'a>(code: &'a str, out: &mut Vec<&'a str>) {
     let clean = code.split(", !").next().unwrap_or(code).trim();
     if let Some(rest) = clean.strip_prefix("br label %") {
         let lbl = rest
             .split(|c: char| c.is_whitespace() || c == ',')
             .next()
             .unwrap_or("");
-        if !lbl.is_empty() && !out.iter().any(|s| s == lbl) {
-            out.push(lbl.to_string());
+        if !lbl.is_empty() && !out.contains(&lbl) {
+            out.push(lbl);
         }
         return;
     }
@@ -164,26 +372,20 @@ fn collect_branch_targets(code: &str, out: &mut Vec<String>) {
                 .split(|c: char| c.is_whitespace() || matches!(c, ',' | ']' | '[' | ')'))
                 .next()
                 .unwrap_or("");
-            if !lbl.is_empty() && !out.iter().any(|s| s == lbl) {
-                out.push(lbl.to_string());
+            if !lbl.is_empty() && !out.contains(&lbl) {
+                out.push(lbl);
             }
         }
     }
 }
 
-fn parse_function_blocks<'a>(
-    fname: &str,
-    lines: &[(usize, &'a str)],
-) -> Result<ParsedFn<'a>, String> {
-    let mut blocks: Vec<ParsedBlock<'a>> = Vec::new();
-    let mut cur_label = "entry".to_string();
-    let mut cur_insts: Vec<(usize, &'a str)> = Vec::new();
-    let mut cur_succs: Vec<String> = Vec::new();
-    let mut started_any_block = false;
+/// Pass 1 (zero heap allocations): verifies Rule 3 (strict basic-block termination + closed
+/// `switch` jump tables) on EVERY function and detects whether `rc_dec` appears in the body.
+fn check_rule3_and_has_rc_dec(fname: &str, lines: &[(usize, &str)]) -> Result<bool, String> {
+    let mut cur_label = "entry";
     let mut terminated = false;
     let mut in_switch_table = false;
     let mut has_rc_dec = false;
-    let mut alloca_slots: BTreeSet<String> = BTreeSet::new();
 
     for &(line_no, raw) in lines {
         let code = strip_llvm_comment(raw);
@@ -196,51 +398,29 @@ fn parse_function_blocks<'a>(
                     "DEF-05 LLVM IR CFG violation in `@{fname}` (line {line_no}): block label `{lbl}:` encountered inside unclosed `switch` jump table"
                 ));
             }
-            if started_any_block {
-                blocks.push(ParsedBlock {
-                    label: cur_label,
-                    lines: std::mem::take(&mut cur_insts),
-                    succs: std::mem::take(&mut cur_succs),
-                });
-            }
             cur_label = lbl;
-            started_any_block = true;
             terminated = false;
             continue;
         }
-
-        if !started_any_block {
-            started_any_block = true;
-        }
-
         if in_switch_table {
-            collect_branch_targets(code, &mut cur_succs);
             if code.contains(']') {
                 in_switch_table = false;
                 terminated = true;
             }
             continue;
         }
-
         if terminated {
             return Err(format!(
                 "DEF-05 post-terminator instruction in `@{fname}` block `{cur_label}` (line {line_no}): `{code}` emitted after block terminator"
             ));
         }
-
-        if code.contains("@__tn_rc_dec(") || code.contains("@taut_rc_dec(") {
+        if !has_rc_dec
+            && code.contains("rc_dec(")
+            && (code.contains("@__tn_rc_dec(") || code.contains("@taut_rc_dec("))
+        {
             has_rc_dec = true;
         }
-        if let Some((lhs, rhs)) = code.split_once(" = ") {
-            let dst = lhs.trim();
-            if dst.starts_with('%') && rhs.trim().starts_with("alloca ") {
-                alloca_slots.insert(dst.to_string());
-            }
-        }
-        cur_insts.push((line_no, code));
-
         if is_terminator_start(code) {
-            collect_branch_targets(code, &mut cur_succs);
             if code.starts_with("switch ") && !code.contains(']') {
                 in_switch_table = true;
             } else {
@@ -254,33 +434,18 @@ fn parse_function_blocks<'a>(
             "DEF-05 LLVM IR CFG violation in `@{fname}`: unclosed `switch` jump table at end of function"
         ));
     }
-    if started_any_block {
-        blocks.push(ParsedBlock {
-            label: cur_label,
-            lines: cur_insts,
-            succs: cur_succs,
-        });
-    }
-
-    Ok(ParsedFn {
-        name: fname.to_string(),
-        blocks,
-        alloca_slots,
-        has_rc_dec,
-    })
+    Ok(has_rc_dec)
 }
 
-fn extract_rc_unary_arg(code: &str, needle: &str) -> Option<String> {
+#[inline]
+fn extract_rc_unary_arg<'a>(code: &'a str, needle: &str) -> Option<&'a str> {
     let after = code.split(needle).nth(1)?;
     let inner = after.split(')').next()?.trim();
     let tok = inner.split_whitespace().last()?;
-    if tok.starts_with('%') {
-        Some(tok.to_string())
-    } else {
-        None
-    }
+    if tok.starts_with('%') { Some(tok) } else { None }
 }
 
+#[inline]
 fn extract_store_i64_slot(code: &str) -> Option<(&str, &str)> {
     let rest = code.strip_prefix("store i64 ")?;
     let mut parts = rest.split(',');
@@ -294,6 +459,7 @@ fn extract_store_i64_slot(code: &str) -> Option<(&str, &str)> {
     }
 }
 
+#[inline]
 fn extract_load_i64_slot(rhs: &str) -> Option<&str> {
     let rest = rhs.strip_prefix("load i64, ptr ")?;
     let slot = rest
@@ -307,66 +473,19 @@ fn extract_load_i64_slot(rhs: &str) -> Option<&str> {
     }
 }
 
-/// Extract every `ptr %slot` argument passed to a call instruction so stack slots whose addresses
-/// escape to callees (`inout`, `sret`, `memcpy`, C FFI) are treated conservatively as mutated.
-fn collect_call_ptr_args<'a>(code: &'a str, out: &mut Vec<&'a str>) {
-    let Some(open) = code.find('(') else {
-        return;
-    };
-    let Some(close) = code.rfind(')') else {
-        return;
-    };
-    if close <= open {
-        return;
-    }
-    for seg in code[open + 1..close].split(',') {
-        let s = seg.trim();
-        if let Some(after_ptr) = s.strip_prefix("ptr ") {
-            let tok = after_ptr
-                .split_whitespace()
-                .last()
-                .unwrap_or("")
-                .trim();
-            if tok.starts_with('%') {
-                out.push(tok);
-            }
-        }
-    }
-}
-
-/// Extract every `i64 %reg` argument passed to a call instruction.
-fn collect_call_i64_args<'a>(code: &'a str, out: &mut Vec<&'a str>) {
-    let Some(open) = code.find('(') else {
-        return;
-    };
-    let Some(close) = code.rfind(')') else {
-        return;
-    };
-    if close <= open {
-        return;
-    }
-    for seg in code[open + 1..close].split(',') {
-        let s = seg.trim();
-        if let Some(after_ty) = s.strip_prefix("i64 ") {
-            let tok = after_ty
-                .split_whitespace()
-                .last()
-                .unwrap_or("")
-                .trim();
-            if tok.starts_with('%') {
-                out.push(tok);
-            }
-        }
-    }
-}
-
+#[inline]
 fn is_debug_or_lifetime_intrinsic(code: &str) -> bool {
-    code.contains("@llvm.dbg.")
-        || code.contains("@llvm.lifetime.")
-        || code.contains("@llvm.assume(")
+    code.contains("@llvm.")
+        && (code.contains("@llvm.dbg.")
+            || code.contains("@llvm.lifetime.")
+            || code.contains("@llvm.assume("))
 }
 
+#[inline]
 fn extract_borrowed_proj_parent(rhs: &str) -> Option<&str> {
+    if !rhs.contains("@__tn_") {
+        return None;
+    }
     let call_needles = [
         "@__tn_slot_get(",
         "@__tn_list_get(",
@@ -385,7 +504,11 @@ fn extract_borrowed_proj_parent(rhs: &str) -> Option<&str> {
     None
 }
 
+#[inline]
 fn extract_rc_deref_first_arg(code: &str) -> Option<&str> {
+    if !code.contains("@__tn_") {
+        return None;
+    }
     let deref_needles = [
         "@__tn_slot_get(",
         "@__tn_slot_set_prim(",
@@ -418,206 +541,511 @@ fn extract_rc_deref_first_arg(code: &str) -> Option<&str> {
     None
 }
 
-fn mark_borrowed_children_owner_released(st: &mut RcCfgState, released_parent: &str) {
-    let mut work: Vec<String> = vec![released_parent.to_string()];
-    let mut visited: BTreeSet<String> = BTreeSet::new();
-    while let Some(cur) = work.pop() {
-        if !visited.insert(cur.clone()) {
-            continue;
+struct RegInterner<'a> {
+    map: HashMap<&'a str, RegId>,
+    names: Vec<&'a str>,
+}
+
+impl<'a> RegInterner<'a> {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            map: HashMap::with_capacity(cap),
+            names: Vec::with_capacity(cap),
         }
-        let children: Vec<String> = st
-            .borrowed_owner
-            .iter()
-            .filter_map(|(ch, par)| if par == &cur { Some(ch.clone()) } else { None })
-            .collect();
-        for ch in children {
-            if st.min_retained.get(&ch).copied().unwrap_or(0) == 0 {
-                st.child_owner_released.insert(ch.clone());
-                work.push(ch);
-            }
+    }
+
+    #[inline]
+    fn intern(&mut self, name: &'a str) -> RegId {
+        if let Some(&id) = self.map.get(name) {
+            return id;
         }
+        let id = self.names.len() as RegId;
+        self.names.push(name);
+        self.map.insert(name, id);
+        id
     }
 }
 
-fn step_block_rc(
-    fname: &str,
-    blk: &ParsedBlock<'_>,
-    alloca_slots: &BTreeSet<String>,
-    mut st: RcCfgState,
-    check_errors: bool,
-) -> Result<RcCfgState, String> {
-    let mut ptr_args: Vec<&str> = Vec::new();
-    let mut i64_args: Vec<&str> = Vec::new();
+/// Pass 2 (runs ONLY on non-`__tn_` functions containing `rc_dec`): decodes blocks, branch
+/// targets, `alloca` slots, and RC-relevant instructions once into integer-indexed structures.
+fn decode_function_for_rc<'a>(lines: &[(usize, &'a str)]) -> DecodedFn<'a> {
+    struct RawBlock<'a> {
+        label: &'a str,
+        lines: Vec<(usize, &'a str)>,
+        succ_labels: Vec<&'a str>,
+    }
 
-    for &(line_no, code) in &blk.lines {
-        // 1. Explicit `rc_inc`
-        if let Some(reg) = extract_rc_unary_arg(code, "@__tn_rc_inc(")
-            .or_else(|| extract_rc_unary_arg(code, "@taut_rc_inc("))
-        {
-            if check_errors && st.may_released.contains(&reg) {
-                return Err(format!(
-                    "DEF-04/DEF-05 use-after-dec in `@{fname}` block `{}` (line {line_no}): `rc_inc(i64 {reg})` called on already-decremented handle",
-                    blk.label
-                ));
-            }
-            if check_errors && st.child_owner_released.contains(&reg) {
-                return Err(format!(
-                    "DEF-134 borrowed-child use-after-dec in `@{fname}` block `{}` (line {line_no}): `rc_inc(i64 {reg})` called after its parent owner was released",
-                    blk.label
-                ));
-            }
-            st.may_released.remove(&reg);
-            st.child_owner_released.remove(&reg);
-            st.borrowed_owner.remove(&reg);
-            *st.min_retained.entry(reg).or_insert(0) += 1;
+    let mut raw_blocks: Vec<RawBlock<'a>> = Vec::with_capacity(16);
+    let mut cur_label = "entry";
+    let mut cur_lines: Vec<(usize, &'a str)> = Vec::new();
+    let mut cur_succs: Vec<&'a str> = Vec::new();
+    let mut started = false;
+    let mut in_switch = false;
+    let mut slot_map: HashMap<&'a str, SlotId> = HashMap::new();
+
+    for &(line_no, raw) in lines {
+        let code = strip_llvm_comment(raw);
+        if code.is_empty() {
             continue;
         }
+        if let Some(lbl) = parse_block_label(code) {
+            if started {
+                raw_blocks.push(RawBlock {
+                    label: cur_label,
+                    lines: std::mem::take(&mut cur_lines),
+                    succ_labels: std::mem::take(&mut cur_succs),
+                });
+            }
+            cur_label = lbl;
+            started = true;
+            continue;
+        }
+        if !started {
+            started = true;
+        }
+        if in_switch {
+            collect_branch_targets(code, &mut cur_succs);
+            if code.contains(']') {
+                in_switch = false;
+            }
+            continue;
+        }
+        if let Some((lhs, rhs)) = code.split_once(" = ") {
+            let dst = lhs.trim();
+            if dst.starts_with('%') && rhs.trim().starts_with("alloca ") {
+                let next_id = slot_map.len() as SlotId;
+                slot_map.entry(dst).or_insert(next_id);
+            }
+        }
+        if is_terminator_start(code) {
+            collect_branch_targets(code, &mut cur_succs);
+            if code.starts_with("switch ") && !code.contains(']') {
+                in_switch = true;
+            }
+        }
+        cur_lines.push((line_no, code));
+    }
+    if started {
+        raw_blocks.push(RawBlock {
+            label: cur_label,
+            lines: cur_lines,
+            succ_labels: cur_succs,
+        });
+    }
 
-        // 2. Explicit `rc_dec`
-        if let Some(reg) = extract_rc_unary_arg(code, "@__tn_rc_dec(")
-            .or_else(|| extract_rc_unary_arg(code, "@taut_rc_dec("))
-        {
-            if let Some(cnt) = st.min_retained.get_mut(&reg) {
-                if *cnt > 0 {
-                    *cnt -= 1;
-                    if *cnt == 0 {
-                        st.min_retained.remove(&reg);
+    let mut label_to_idx: HashMap<&'a str, usize> = HashMap::with_capacity(raw_blocks.len());
+    for (i, b) in raw_blocks.iter().enumerate() {
+        label_to_idx.insert(b.label, i);
+    }
+
+    let mut interner = RegInterner::with_capacity(64);
+    // Pre-collect only SSA registers that can ever enter `may_released`, `min_retained`,
+    // `val_live_slot`, `borrowed_owner`, or `child_owner_released` (`rc_inc`, `rc_dec`,
+    // `load i64, ptr %alloca`, or borrowed projection dst/parent). Un-tracked SSA temps
+    // (arithmetic, comparisons, GEPs, etc.) can never appear in any RC state set, keeping
+    // `BitSet` width to ~1–4 `u64` words even in huge functions.
+    for rb in &raw_blocks {
+        for &(_, code) in &rb.lines {
+            if code.contains("rc_inc(")
+                && let Some(r) = extract_rc_unary_arg(code, "@__tn_rc_inc(")
+                    .or_else(|| extract_rc_unary_arg(code, "@taut_rc_inc("))
+            {
+                interner.intern(r);
+            } else if code.contains("rc_dec(")
+                && let Some(r) = extract_rc_unary_arg(code, "@__tn_rc_dec(")
+                    .or_else(|| extract_rc_unary_arg(code, "@taut_rc_dec("))
+            {
+                interner.intern(r);
+            } else if let Some((lhs, rhs)) = code.split_once(" = ") {
+                let d = lhs.trim();
+                if d.starts_with('%') {
+                    let r = rhs.trim();
+                    if let Some(slot_s) = extract_load_i64_slot(r)
+                        && slot_map.contains_key(slot_s)
+                    {
+                        interner.intern(d);
+                    } else if let Some(parent) = extract_borrowed_proj_parent(r) {
+                        interner.intern(d);
+                        interner.intern(parent);
                     }
-                    continue;
                 }
             }
-            if check_errors && st.child_owner_released.contains(&reg) {
-                return Err(format!(
-                    "DEF-134 borrowed-child use-after-dec in `@{fname}` block `{}` (line {line_no}): `rc_dec(i64 {reg})` called after its parent owner was released",
-                    blk.label
-                ));
-            }
-            if st.may_released.contains(&reg) {
-                if check_errors {
-                    return Err(format!(
-                        "DEF-04/DEF-05 double-dec in `@{fname}` block `{}` (line {line_no}): duplicate `rc_dec(i64 {reg})` without intervening `rc_inc`",
-                        blk.label
-                    ));
-                }
-            } else {
-                st.may_released.insert(reg.clone());
-            }
-            mark_borrowed_children_owner_released(&mut st, &reg);
-            if let Some(slot) = st.val_live_slot.get(&reg).cloned() {
-                if !st.slot_is_zero.contains(&slot) {
-                    st.slot_may_released.insert(slot);
-                }
-            }
-            continue;
         }
+    }
 
-        // 3. Use-after-dec checks (return, runtime/user calls, inttoptr, store of freed handle,
-        //    plus DEF-134 RC/object deref of a borrowed child whose parent owner was released)
-        if check_errors && !st.child_owner_released.is_empty() {
-            if let Some(arg) = extract_rc_deref_first_arg(code) {
-                if st.child_owner_released.contains(arg) {
-                    return Err(format!(
-                        "DEF-134 borrowed-child use-after-dec in `@{fname}` block `{}` (line {line_no}): dereferencing borrowed handle `{arg}` after its parent owner was released in `{code}`",
-                        blk.label
-                    ));
-                }
+    let mut i64_arg_pool: Vec<RegId> = Vec::with_capacity(64);
+    let mut ptr_slot_pool: Vec<SlotId> = Vec::with_capacity(32);
+    let mut blocks: Vec<DecodedBlock<'a>> = Vec::with_capacity(raw_blocks.len());
+
+    for rb in raw_blocks {
+        let mut ops: Vec<RcOp<'a>> = Vec::with_capacity(rb.lines.len() / 4 + 4);
+        for (line_no, code) in rb.lines {
+            // 1. Explicit `rc_inc`
+            if code.contains("rc_inc(")
+                && let Some(reg_s) = extract_rc_unary_arg(code, "@__tn_rc_inc(")
+                    .or_else(|| extract_rc_unary_arg(code, "@taut_rc_inc("))
+            {
+                ops.push(RcOp::RcInc {
+                    line_no,
+                    reg: interner.map[reg_s],
+                });
+                continue;
             }
-        }
-        if check_errors && !st.may_released.is_empty() {
+            // 2. Explicit `rc_dec`
+            if code.contains("rc_dec(")
+                && let Some(reg_s) = extract_rc_unary_arg(code, "@__tn_rc_dec(")
+                    .or_else(|| extract_rc_unary_arg(code, "@taut_rc_dec("))
+            {
+                ops.push(RcOp::RcDec {
+                    line_no,
+                    reg: interner.map[reg_s],
+                });
+                continue;
+            }
+            // 3. `ret i64 %reg`
             if let Some(ret_rest) = code.strip_prefix("ret i64 ") {
                 let tok = ret_rest
                     .split(|c: char| c.is_whitespace() || c == ',')
                     .next()
                     .unwrap_or("");
-                if st.may_released.contains(tok) {
-                    return Err(format!(
-                        "DEF-04/DEF-05 use-after-dec in `@{fname}` block `{}` (line {line_no}): returning already-decremented handle `{tok}`",
-                        blk.label
-                    ));
+                if let Some(&reg) = interner.map.get(tok) {
+                    ops.push(RcOp::RetI64 { line_no, reg });
                 }
-            } else if code.contains("call ") && !is_debug_or_lifetime_intrinsic(code) {
-                i64_args.clear();
-                collect_call_i64_args(code, &mut i64_args);
-                for &arg in &i64_args {
-                    if st.may_released.contains(arg) {
-                        return Err(format!(
-                            "DEF-04/DEF-05 use-after-dec in `@{fname}` block `{}` (line {line_no}): passing already-decremented handle `{arg}` to `{code}`",
-                            blk.label
-                        ));
+                continue;
+            }
+            // 4. `store i64 <val>, ptr %slot`
+            if let Some((val, slot)) = extract_store_i64_slot(code) {
+                let val_id = interner.map.get(val).copied();
+                let slot_id = slot_map.get(slot).copied();
+                if val_id.is_some() || slot_id.is_some() {
+                    ops.push(RcOp::StoreI64 {
+                        line_no,
+                        val: val_id,
+                        is_zero: val == "0" || val == "null",
+                        slot: slot_id,
+                    });
+                }
+                continue;
+            }
+            // 5. `call` instructions (both void calls and `%dst = call ...`)
+            if code.contains("call ") && !is_debug_or_lifetime_intrinsic(code) {
+                let (dst_opt, rhs_opt) = match code.split_once(" = ") {
+                    Some((lhs, rhs)) => {
+                        let d = lhs.trim();
+                        (interner.map.get(d).copied(), Some(rhs.trim()))
                     }
-                }
-            } else if let Some((_, rhs)) = code.split_once(" = ") {
-                let r = rhs.trim();
-                if let Some(rest) = r.strip_prefix("inttoptr i64 ") {
-                    let tok = rest.split_whitespace().next().unwrap_or("");
-                    if st.may_released.contains(tok) {
-                        return Err(format!(
-                            "DEF-04/DEF-05 use-after-dec in `@{fname}` block `{}` (line {line_no}): `inttoptr` dereference of already-decremented handle `{tok}`",
-                            blk.label
-                        ));
-                    }
-                }
-            } else if let Some((val, _slot)) = extract_store_i64_slot(code) {
-                if st.may_released.contains(val) {
-                    return Err(format!(
-                        "DEF-04/DEF-05 use-after-dec in `@{fname}` block `{}` (line {line_no}): storing already-decremented handle `{val}` into stack slot",
-                        blk.label
-                    ));
-                }
-            }
-        }
-
-        // 4. Stack-slot mutation via `store` or address-taken `call ... (ptr %slot)`
-        if let Some((val, slot)) = extract_store_i64_slot(code) {
-            if alloca_slots.contains(slot) {
-                st.slot_may_released.remove(slot);
-                st.val_live_slot.retain(|_, s| s != slot);
-                if val == "0" || val == "null" {
-                    st.slot_is_zero.insert(slot.to_string());
-                } else {
-                    st.slot_is_zero.remove(slot);
-                }
-            }
-            continue;
-        }
-
-        if code.contains("call ") && !is_debug_or_lifetime_intrinsic(code) {
-            ptr_args.clear();
-            collect_call_ptr_args(code, &mut ptr_args);
-            for &slot in &ptr_args {
-                st.slot_may_released.remove(slot);
-                st.slot_is_zero.remove(slot);
-                st.val_live_slot.retain(|_, s| s != slot);
-            }
-        }
-
-        // 5. SSA redefinition `%dst = ...`
-        if let Some((lhs, rhs)) = code.split_once(" = ") {
-            let dst = lhs.trim();
-            if dst.starts_with('%') {
-                let r = rhs.trim();
-                st.may_released.remove(dst);
-                st.min_retained.remove(dst);
-                st.val_live_slot.remove(dst);
-                st.slot_may_released.remove(dst);
-                st.slot_is_zero.remove(dst);
-                st.borrowed_owner.remove(dst);
-                st.child_owner_released.remove(dst);
-                if let Some(slot) = extract_load_i64_slot(r) {
-                    if alloca_slots.contains(slot) {
-                        if st.slot_may_released.contains(slot) {
-                            st.may_released.insert(dst.to_string());
-                        } else if !st.slot_is_zero.contains(slot) {
-                            st.val_live_slot.insert(dst.to_string(), slot.to_string());
+                    None => (None, None),
+                };
+                let deref_arg =
+                    extract_rc_deref_first_arg(code).and_then(|r| interner.map.get(r).copied());
+                let borrow_parent = rhs_opt
+                    .and_then(extract_borrowed_proj_parent)
+                    .and_then(|p| interner.map.get(p).copied());
+                let i64_start = i64_arg_pool.len() as u32;
+                let ptr_start = ptr_slot_pool.len() as u32;
+                if let (Some(open), Some(close)) = (code.find('('), code.rfind(')'))
+                    && close > open
+                {
+                    for seg in code[open + 1..close].split(',') {
+                        let s = seg.trim();
+                        if let Some(after_ty) = s.strip_prefix("i64 ") {
+                            let tok = after_ty.split_whitespace().last().unwrap_or("").trim();
+                            if let Some(&rid) = interner.map.get(tok) {
+                                i64_arg_pool.push(rid);
+                            }
+                        } else if let Some(after_ptr) = s.strip_prefix("ptr ") {
+                            let tok = after_ptr.split_whitespace().last().unwrap_or("").trim();
+                            if let Some(&sid) = slot_map.get(tok) {
+                                ptr_slot_pool.push(sid);
+                            }
                         }
                     }
-                } else if let Some(parent) = extract_borrowed_proj_parent(r) {
-                    if st.may_released.contains(parent) || st.child_owner_released.contains(parent) {
-                        st.child_owner_released.insert(dst.to_string());
-                    } else {
-                        st.borrowed_owner.insert(dst.to_string(), parent.to_string());
+                }
+                let i64_len = (i64_arg_pool.len() - i64_start as usize).min(u16::MAX as usize) as u16;
+                let ptr_len = (ptr_slot_pool.len() - ptr_start as usize).min(u16::MAX as usize) as u16;
+                if dst_opt.is_some()
+                    || deref_arg.is_some()
+                    || borrow_parent.is_some()
+                    || i64_len > 0
+                    || ptr_len > 0
+                {
+                    ops.push(RcOp::Call {
+                        line_no,
+                        code,
+                        dst: dst_opt,
+                        deref_arg,
+                        borrow_parent,
+                        i64_args_start: i64_start,
+                        i64_args_len: i64_len,
+                        ptr_slots_start: ptr_start,
+                        ptr_slots_len: ptr_len,
+                    });
+                }
+                continue;
+            }
+            // 6. `%dst = load i64, ptr %slot`, `%dst = inttoptr i64 %src`, or generic SSA `%dst = ...`
+            if let Some((lhs, rhs)) = code.split_once(" = ") {
+                let d = lhs.trim();
+                if d.starts_with('%') {
+                    let r = rhs.trim();
+                    if let Some(slot_s) = extract_load_i64_slot(r)
+                        && let Some(&sid) = slot_map.get(slot_s)
+                    {
+                        ops.push(RcOp::LoadSlot {
+                            dst: interner.map[d],
+                            slot: sid,
+                        });
+                    } else if let Some(rest) = r.strip_prefix("inttoptr i64 ") {
+                        let tok = rest.split_whitespace().next().unwrap_or("");
+                        if let Some(&src) = interner.map.get(tok) {
+                            ops.push(RcOp::IntToPtr {
+                                line_no,
+                                dst: interner.map.get(d).copied(),
+                                src,
+                            });
+                        } else if let Some(&dst) = interner.map.get(d) {
+                            ops.push(RcOp::Redef { dst });
+                        }
+                    } else if !r.starts_with("alloca ")
+                        && let Some(&dst) = interner.map.get(d)
+                    {
+                        ops.push(RcOp::Redef { dst });
                     }
                 }
+            }
+        }
+        let succs: Vec<usize> = rb
+            .succ_labels
+            .into_iter()
+            .filter_map(|lbl| label_to_idx.get(lbl).copied())
+            .collect();
+        blocks.push(DecodedBlock {
+            label: rb.label,
+            ops,
+            succs,
+        });
+    }
+
+    DecodedFn {
+        blocks,
+        reg_names: interner.names,
+        num_slots: slot_map.len(),
+        i64_arg_pool,
+        ptr_slot_pool,
+    }
+}
+
+fn mark_borrowed_children_owner_released(st: &mut RcCfgState, released_parent: RegId) {
+    if st.borrowed_owner.entries.is_empty() {
+        return;
+    }
+    let mut work: Vec<RegId> = vec![released_parent];
+    let mut visited: Vec<RegId> = Vec::new();
+    while let Some(cur) = work.pop() {
+        if visited.contains(&cur) {
+            continue;
+        }
+        visited.push(cur);
+        let mut idx = 0;
+        while idx < st.borrowed_owner.entries.len() {
+            let (ch, par) = st.borrowed_owner.entries[idx];
+            if par == cur && st.min_retained.get(ch).unwrap_or(0) == 0 {
+                st.child_owner_released.insert(ch);
+                work.push(ch);
+            }
+            idx += 1;
+        }
+    }
+}
+
+#[inline]
+fn clear_ssa_reg(st: &mut RcCfgState, dst: RegId) {
+    st.may_released.remove(dst);
+    st.min_retained.remove(dst);
+    st.val_live_slot.remove(dst);
+    st.borrowed_owner.remove(dst);
+    st.child_owner_released.remove(dst);
+}
+
+fn step_block_rc(
+    fname: &str,
+    dfn: &DecodedFn<'_>,
+    blk: &DecodedBlock<'_>,
+    mut st: RcCfgState,
+    check_errors: bool,
+) -> Result<RcCfgState, String> {
+    for op in &blk.ops {
+        match *op {
+            RcOp::RcInc { line_no, reg } => {
+                if check_errors && st.may_released.contains(reg) {
+                    let rname = dfn.reg_names[reg as usize];
+                    return Err(format!(
+                        "DEF-04/DEF-05 use-after-dec in `@{fname}` block `{}` (line {line_no}): `rc_inc(i64 {rname})` called on already-decremented handle",
+                        blk.label
+                    ));
+                }
+                if check_errors && st.child_owner_released.contains(reg) {
+                    let rname = dfn.reg_names[reg as usize];
+                    return Err(format!(
+                        "DEF-134 borrowed-child use-after-dec in `@{fname}` block `{}` (line {line_no}): `rc_inc(i64 {rname})` called after its parent owner was released",
+                        blk.label
+                    ));
+                }
+                st.may_released.remove(reg);
+                st.child_owner_released.remove(reg);
+                st.borrowed_owner.remove(reg);
+                let cur = st.min_retained.get(reg).unwrap_or(0);
+                st.min_retained.insert(reg, cur.saturating_add(1));
+            }
+            RcOp::RcDec { line_no, reg } => {
+                if let Some(cnt) = st.min_retained.get_mut(reg)
+                    && *cnt > 0
+                {
+                    *cnt -= 1;
+                    if *cnt == 0 {
+                        st.min_retained.remove(reg);
+                    }
+                    continue;
+                }
+                if check_errors && st.child_owner_released.contains(reg) {
+                    let rname = dfn.reg_names[reg as usize];
+                    return Err(format!(
+                        "DEF-134 borrowed-child use-after-dec in `@{fname}` block `{}` (line {line_no}): `rc_dec(i64 {rname})` called after its parent owner was released",
+                        blk.label
+                    ));
+                }
+                if st.may_released.contains(reg) {
+                    if check_errors {
+                        let rname = dfn.reg_names[reg as usize];
+                        return Err(format!(
+                            "DEF-04/DEF-05 double-dec in `@{fname}` block `{}` (line {line_no}): duplicate `rc_dec(i64 {rname})` without intervening `rc_inc`",
+                            blk.label
+                        ));
+                    }
+                } else {
+                    st.may_released.insert(reg);
+                }
+                mark_borrowed_children_owner_released(&mut st, reg);
+                if let Some(slot) = st.val_live_slot.get(reg)
+                    && !st.slot_is_zero.contains(slot)
+                {
+                    st.slot_may_released.insert(slot);
+                }
+            }
+            RcOp::RetI64 { line_no, reg } => {
+                if check_errors && st.may_released.contains(reg) {
+                    let rname = dfn.reg_names[reg as usize];
+                    return Err(format!(
+                        "DEF-04/DEF-05 use-after-dec in `@{fname}` block `{}` (line {line_no}): returning already-decremented handle `{rname}`",
+                        blk.label
+                    ));
+                }
+            }
+            RcOp::IntToPtr { line_no, dst, src } => {
+                if check_errors && st.may_released.contains(src) {
+                    let rname = dfn.reg_names[src as usize];
+                    return Err(format!(
+                        "DEF-04/DEF-05 use-after-dec in `@{fname}` block `{}` (line {line_no}): `inttoptr` dereference of already-decremented handle `{rname}`",
+                        blk.label
+                    ));
+                }
+                if let Some(d) = dst {
+                    clear_ssa_reg(&mut st, d);
+                }
+            }
+            RcOp::StoreI64 {
+                line_no,
+                val,
+                is_zero,
+                slot,
+            } => {
+                if check_errors
+                    && let Some(vreg) = val
+                    && st.may_released.contains(vreg)
+                {
+                    let rname = dfn.reg_names[vreg as usize];
+                    return Err(format!(
+                        "DEF-04/DEF-05 use-after-dec in `@{fname}` block `{}` (line {line_no}): storing already-decremented handle `{rname}` into stack slot",
+                        blk.label
+                    ));
+                }
+                if let Some(sid) = slot {
+                    st.slot_may_released.remove(sid);
+                    st.val_live_slot.retain_val_ne(sid);
+                    if is_zero {
+                        st.slot_is_zero.insert(sid);
+                    } else {
+                        st.slot_is_zero.remove(sid);
+                    }
+                }
+            }
+            RcOp::LoadSlot { dst, slot } => {
+                clear_ssa_reg(&mut st, dst);
+                if st.slot_may_released.contains(slot) {
+                    st.may_released.insert(dst);
+                } else if !st.slot_is_zero.contains(slot) {
+                    st.val_live_slot.insert(dst, slot);
+                }
+            }
+            RcOp::Call {
+                line_no,
+                code,
+                dst,
+                deref_arg,
+                borrow_parent,
+                i64_args_start,
+                i64_args_len,
+                ptr_slots_start,
+                ptr_slots_len,
+            } => {
+                if check_errors {
+                    if let Some(arg) = deref_arg
+                        && st.child_owner_released.contains(arg)
+                    {
+                        let rname = dfn.reg_names[arg as usize];
+                        return Err(format!(
+                            "DEF-134 borrowed-child use-after-dec in `@{fname}` block `{}` (line {line_no}): dereferencing borrowed handle `{rname}` after its parent owner was released in `{code}`",
+                            blk.label
+                        ));
+                    }
+                    if i64_args_len > 0 && !st.may_released.is_empty() {
+                        let s = i64_args_start as usize;
+                        let e = s + i64_args_len as usize;
+                        for &arg in &dfn.i64_arg_pool[s..e] {
+                            if st.may_released.contains(arg) {
+                                let rname = dfn.reg_names[arg as usize];
+                                return Err(format!(
+                                    "DEF-04/DEF-05 use-after-dec in `@{fname}` block `{}` (line {line_no}): passing already-decremented handle `{rname}` to `{code}`",
+                                    blk.label
+                                ));
+                            }
+                        }
+                    }
+                }
+                if ptr_slots_len > 0 {
+                    let s = ptr_slots_start as usize;
+                    let e = s + ptr_slots_len as usize;
+                    for &sid in &dfn.ptr_slot_pool[s..e] {
+                        st.slot_may_released.remove(sid);
+                        st.slot_is_zero.remove(sid);
+                        st.val_live_slot.retain_val_ne(sid);
+                    }
+                }
+                if let Some(d) = dst {
+                    clear_ssa_reg(&mut st, d);
+                    if let Some(parent) = borrow_parent {
+                        if st.may_released.contains(parent)
+                            || st.child_owner_released.contains(parent)
+                        {
+                            st.child_owner_released.insert(d);
+                        } else {
+                            st.borrowed_owner.insert(d, parent);
+                        }
+                    }
+                }
+            }
+            RcOp::Redef { dst } => {
+                clear_ssa_reg(&mut st, dst);
             }
         }
     }
@@ -627,102 +1055,70 @@ fn step_block_rc(
 
 fn merge_rc_state(dst: &mut RcCfgState, incoming: &RcCfgState) -> bool {
     let mut changed = false;
-    for r in &incoming.may_released {
-        if dst.may_released.insert(r.clone()) {
-            changed = true;
-        }
-    }
-    for r in &incoming.child_owner_released {
-        if dst.child_owner_released.insert(r.clone()) {
-            changed = true;
-        }
-    }
-    for s in &incoming.slot_may_released {
-        if dst.slot_may_released.insert(s.clone()) {
-            changed = true;
-        }
-    }
-    let keys: Vec<String> = dst.min_retained.keys().cloned().collect();
-    for k in keys {
-        let other = incoming.min_retained.get(&k).copied().unwrap_or(0);
-        if other == 0 {
-            dst.min_retained.remove(&k);
-            changed = true;
-        } else if let Some(cur) = dst.min_retained.get_mut(&k) {
-            if other < *cur {
-                *cur = other;
-                changed = true;
-            }
-        }
-    }
-    let sz_before = dst.slot_is_zero.len();
-    dst.slot_is_zero
-        .retain(|s| incoming.slot_is_zero.contains(s));
-    if dst.slot_is_zero.len() != sz_before {
-        changed = true;
-    }
-    let vl_before = dst.val_live_slot.len();
-    dst.val_live_slot
-        .retain(|k, v| incoming.val_live_slot.get(k) == Some(v));
-    if dst.val_live_slot.len() != vl_before {
-        changed = true;
-    }
-    let bo_before = dst.borrowed_owner.len();
-    dst.borrowed_owner
-        .retain(|k, v| incoming.borrowed_owner.get(k) == Some(v));
-    if dst.borrowed_owner.len() != bo_before {
-        changed = true;
-    }
+    changed |= dst.may_released.union_with(&incoming.may_released);
+    changed |= dst
+        .child_owner_released
+        .union_with(&incoming.child_owner_released);
+    changed |= dst
+        .slot_may_released
+        .union_with(&incoming.slot_may_released);
+    changed |= dst.min_retained.intersect_min(&incoming.min_retained);
+    changed |= dst.slot_is_zero.intersect_with(&incoming.slot_is_zero);
+    changed |= dst.val_live_slot.intersect_eq(&incoming.val_live_slot);
+    changed |= dst.borrowed_owner.intersect_eq(&incoming.borrowed_owner);
     changed
 }
 
 fn verify_single_function(fname: &str, lines: &[(usize, &str)]) -> Result<(), String> {
-    // Rule 3 runs unconditionally on EVERY defined function (including runtime helpers).
-    let parsed = parse_function_blocks(fname, lines)?;
+    // Rule 3 runs unconditionally on EVERY defined function (including runtime helpers) with zero
+    // heap allocations.
+    let has_rc_dec = check_rule3_and_has_rc_dec(fname, lines)?;
 
     // Rules 1 & 2 skip internal low-level RC helper implementations (`@__tn_*`) and pure-scalar
     // functions that contain zero `rc_dec` calls.
-    if fname.starts_with("__tn_") || !parsed.has_rc_dec || parsed.blocks.is_empty() {
+    if fname.starts_with("__tn_") || !has_rc_dec {
         return Ok(());
     }
 
-    let mut label_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
-    for (i, b) in parsed.blocks.iter().enumerate() {
-        label_to_idx.insert(b.label.as_str(), i);
+    let dfn = decode_function_for_rc(lines);
+    let n = dfn.blocks.len();
+    if n == 0 {
+        return Ok(());
     }
 
-    let n = parsed.blocks.len();
+    let num_regs = dfn.reg_names.len();
+    let num_slots = dfn.num_slots;
     let mut in_states: Vec<Option<RcCfgState>> = vec![None; n];
-    let mut worklist: VecDeque<usize> = VecDeque::new();
-    in_states[0] = Some(RcCfgState::default());
+    let mut in_queue: Vec<bool> = vec![false; n];
+    let mut worklist: VecDeque<usize> = VecDeque::with_capacity(n.min(64));
+    in_states[0] = Some(RcCfgState::new(num_regs, num_slots));
+    in_queue[0] = true;
     worklist.push_back(0);
 
     let max_iters = (n.saturating_mul(12)).max(64);
     let mut iters = 0usize;
     while let Some(bi) = worklist.pop_front() {
+        in_queue[bi] = false;
         iters += 1;
         if iters > max_iters {
             break;
         }
-        let st_in = in_states[bi].clone().unwrap_or_default();
-        let st_out = step_block_rc(
-            &parsed.name,
-            &parsed.blocks[bi],
-            &parsed.alloca_slots,
-            st_in,
-            false,
-        )?;
-        for succ in &parsed.blocks[bi].succs {
-            let Some(&si) = label_to_idx.get(succ.as_str()) else {
-                continue;
-            };
+        let st_in = in_states[bi]
+            .clone()
+            .unwrap_or_else(|| RcCfgState::new(num_regs, num_slots));
+        let st_out = step_block_rc(fname, &dfn, &dfn.blocks[bi], st_in, false)?;
+        for &si in &dfn.blocks[bi].succs {
             match &mut in_states[si] {
                 None => {
                     in_states[si] = Some(st_out.clone());
-                    worklist.push_back(si);
+                    if !in_queue[si] {
+                        in_queue[si] = true;
+                        worklist.push_back(si);
+                    }
                 }
                 Some(existing) => {
-                    if merge_rc_state(existing, &st_out) {
+                    if merge_rc_state(existing, &st_out) && !in_queue[si] {
+                        in_queue[si] = true;
                         worklist.push_back(si);
                     }
                 }
@@ -731,9 +1127,9 @@ fn verify_single_function(fname: &str, lines: &[(usize, &str)]) -> Result<(), St
     }
 
     // Final deterministic verification pass over all reachable blocks.
-    for (bi, blk) in parsed.blocks.iter().enumerate() {
-        if let Some(st_in) = in_states[bi].clone() {
-            let _ = step_block_rc(&parsed.name, blk, &parsed.alloca_slots, st_in, true)?;
+    for (bi, blk) in dfn.blocks.iter().enumerate() {
+        if let Some(st_in) = in_states[bi].take() {
+            let _ = step_block_rc(fname, &dfn, blk, st_in, true)?;
         }
     }
 
@@ -1046,5 +1442,86 @@ entry:
 "#;
         verify_emitted_llvm_rc_balance(fixed_ir)
             .expect("retaining borrowed child before parent rc_dec must pass rc_verify");
+    }
+
+    #[test]
+    fn release_mode_always_on_llvm_rc_verifier_rejects_injected_faults() {
+        // Proves the production unit-verification gate in `ir_module` executes unconditionally
+        // in BOTH debug AND `--release` (`!cfg!(debug_assertions)`) builds without requiring
+        // `TAUT_VERIFY_LLVM_RC=1`, rejecting injected RC faults on single- and multi-unit outputs.
+        let clean_unit = r#"
+define internal i64 @taut_fn_release_clean(i64 %x) {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 4, i64 2)
+  call void @__tn_rc_dec(i64 %h)
+  ret i64 %x
+}
+"#;
+        let poisoned_double_dec = r#"
+define internal i64 @taut_fn_release_double_dec() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 4, i64 2)
+  call void @__tn_rc_dec(i64 %h)
+  call void @__tn_rc_dec(i64 %h)
+  ret i64 0
+}
+"#;
+        let poisoned_uaf = r#"
+define internal i64 @taut_fn_release_uaf() {
+entry:
+  %h = call i64 @taut_rc_alloc(i64 4, i64 2)
+  call void @__tn_rc_dec(i64 %h)
+  %v = call i64 @__tn_slot_get(i64 %h, i64 0)
+  ret i64 %v
+}
+"#;
+        let poisoned_post_term = r#"
+define internal i64 @taut_fn_release_post_term() {
+entry:
+  ret i64 1
+  %dead = add i64 1, 2
+}
+"#;
+        // 1. Clean single-unit and multi-unit bundles pass.
+        crate::llvm_aot::verify_emitted_llvm_units_rc_balance(&[(
+            0,
+            clean_unit.to_string(),
+        )])
+        .expect("clean single unit must pass");
+        crate::llvm_aot::verify_emitted_llvm_units_rc_balance(&[
+            (0, clean_unit.to_string()),
+            (1, clean_unit.to_string()),
+        ])
+        .expect("clean multi-unit bundle must pass");
+
+        // 2. Single-unit fault injection fails closed unconditionally (even under `--release`).
+        let err_single = crate::llvm_aot::verify_emitted_llvm_units_rc_balance(&[(
+            0,
+            poisoned_double_dec.to_string(),
+        )])
+        .expect_err("single-unit release gate MUST reject double-dec");
+        assert!(err_single.contains("double-dec"), "err_single: {err_single}");
+
+        // 3. Multi-unit parallel gate fails closed when any unit contains an injected RC violation.
+        let err_multi_uaf = crate::llvm_aot::verify_emitted_llvm_units_rc_balance(&[
+            (0, clean_unit.to_string()),
+            (1, clean_unit.to_string()),
+            (2, poisoned_uaf.to_string()),
+        ])
+        .expect_err("multi-unit release gate MUST reject use-after-dec");
+        assert!(
+            err_multi_uaf.contains("use-after-dec"),
+            "err_multi_uaf: {err_multi_uaf}"
+        );
+
+        let err_multi_term = crate::llvm_aot::verify_emitted_llvm_units_rc_balance(&[
+            (0, clean_unit.to_string()),
+            (1, poisoned_post_term.to_string()),
+        ])
+        .expect_err("multi-unit release gate MUST reject post-terminator instruction");
+        assert!(
+            err_multi_term.contains("post-terminator"),
+            "err_multi_term: {err_multi_term}"
+        );
     }
 }

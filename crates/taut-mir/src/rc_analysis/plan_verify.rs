@@ -16,13 +16,19 @@
 //!    an `is_owned_rc_cell()` slot, with at most one move-out per `(bb, inst, slot)`.
 //! 7. **Exit-drop slot uniqueness & ownership**: `exit_drop_slots` contains no duplicates, and
 //!    every non-spilled slot in `exit_drop_slots` is `SlotOwnership::OwnedRc`.
+//! 8. **Moving tuple-load soundness**: every `moving_tuple_loads` entry is a reachable `TupleLoad`
+//!    whose `dst` and `target` are both `FreshOwned`, taking each `(target, index)` at most once.
+//! 9. **Moving enum-load soundness**: every `moving_enum_loads` entry is a reachable `EnumFieldLoad`
+//!    whose `dst` is `FreshOwned`, whose `target` has no custom `Drop` impl and is `FreshOwned` or
+//!    an `OwnedRc` `LoadLocal`, with no reachable re-read of `(target, index)`.
 
 use super::{ConsumeSite, DropLocalAction, MirRcPlan, SlotOwnership, ValOwnership};
 use crate::verify::MirVerifyError;
 use crate::{BlockId, MirFunction, MirInst, MirVal};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Independently verifies all 7 Perceus RC soundness invariants on `plan` for `mfn`.
+/// Independently verifies all 9 Perceus RC soundness invariants on `plan` for `mfn`.
+/// Executes unconditionally in debug, test, and release builds (fail-closed).
 pub fn verify_mir_rc_plan(
     mfn: &MirFunction,
     reachable: &[usize],

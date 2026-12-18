@@ -272,7 +272,7 @@ pub(super) fn analyze_jit_rc_plan(
     unit_enum_data_ids: &BTreeMap<i64, DataId>,
     fn_metas: &BTreeMap<String, FnMeta>,
     extern_fns: &BTreeMap<String, ExternFnDecl>,
-) -> MirRcPlan {
+) -> Result<MirRcPlan, String> {
     let fn_returns_rc = f
         .ret_ty
         .as_ref()
@@ -334,7 +334,17 @@ pub(super) fn analyze_jit_rc_plan(
         params: f.params.iter().map(|p| (p.name.clone(), p.is_inout)).collect(),
         rmw_move_out_loads: BTreeMap::new(),
     };
-    let mut plan = analyze_mir_rc_plan(mfn, reachable, &hooks, config);
+    let mut plan = analyze_mir_rc_plan(mfn, reachable, &hooks, config).map_err(|errs| {
+        let msgs: Vec<String> = errs
+            .iter()
+            .map(|e| format!("bb{}: {}", e.block.0, e.message))
+            .collect();
+        format!(
+            "MIR Perceus RC plan verification failed in `{}`: {}",
+            mfn.name,
+            msgs.join("; ")
+        )
+    })?;
     plan.rmw_move_out_loads = rmw_move_out_loads;
-    plan
+    Ok(plan)
 }

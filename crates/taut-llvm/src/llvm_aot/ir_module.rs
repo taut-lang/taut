@@ -1571,15 +1571,61 @@ fn emit_llvm_ir_units_inner(
             crate::tbaa_verify::verify_emitted_llvm_tbaa_soundness(unit_ir)?;
         }
     }
-    if cfg!(any(debug_assertions, test))
-        || std::env::var("TAUT_VERIFY_LLVM_RC").ok().as_deref() == Some("1")
-    {
-        for (_, unit_ir) in &out_units {
+    // Always-on fail-closed LLVM IR Perceus RC balance & block-termination verification
+    // across debug, test, and release builds (`3F.1`). Parallelized across units for multi-unit builds.
+    verify_emitted_llvm_units_rc_balance(&out_units)?;
+
+    Ok((out_units, prepared, mir_stats))
+}
+
+/// Runs `verify_emitted_llvm_rc_balance` unconditionally across all emitted LLVM IR units
+/// (parallelized across worker threads for multi-unit builds). Executes in debug, test, and
+/// release builds with zero opt-out flags so RC balance and block-termination violations always
+/// fail closed.
+pub(crate) fn verify_emitted_llvm_units_rc_balance(
+    out_units: &[(u32, String)],
+) -> Result<(), String> {
+    if out_units.len() >= 2 {
+        let n_threads = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(1)
+            .clamp(1, 8)
+            .min(out_units.len());
+        let next_idx = std::sync::atomic::AtomicUsize::new(0);
+        let first_err: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+        let out_ref = out_units;
+        let err_ref = &first_err;
+        std::thread::scope(|s| {
+            for _ in 0..n_threads {
+                let next_ref = &next_idx;
+                s.spawn(move || loop {
+                    if err_ref.lock().unwrap().is_some() {
+                        break;
+                    }
+                    let wi = next_ref.fetch_add(1, Ordering::Relaxed);
+                    if wi >= out_ref.len() {
+                        break;
+                    }
+                    if let Err(e) = crate::rc_verify::verify_emitted_llvm_rc_balance(&out_ref[wi].1)
+                    {
+                        let mut guard = err_ref.lock().unwrap();
+                        if guard.is_none() {
+                            *guard = Some(e);
+                        }
+                        break;
+                    }
+                });
+            }
+        });
+        if let Some(err) = first_err.into_inner().unwrap() {
+            return Err(err);
+        }
+    } else {
+        for (_, unit_ir) in out_units {
             crate::rc_verify::verify_emitted_llvm_rc_balance(unit_ir)?;
         }
     }
-
-    Ok((out_units, prepared, mir_stats))
+    Ok(())
 }
 
 pub(super) fn escape_llvm_bytes(bytes: &[u8]) -> String {

@@ -685,6 +685,8 @@ pub use ir_module::{
     emit_llvm_ir_with_mir_stats, emit_llvm_ir_with_options,
 };
 pub(crate) use ir_module::emit_llvm_ir_and_prepared;
+#[cfg(test)]
+pub(crate) use ir_module::verify_emitted_llvm_units_rc_balance;
 use c_abi::*;
 
 #[derive(Debug, Clone, PartialEq, Eq)]

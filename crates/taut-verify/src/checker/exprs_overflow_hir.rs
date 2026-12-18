@@ -626,29 +626,11 @@ impl CheckerCtx {
         if !expr.id.is_valid() {
             return;
         }
-        let inst = if fdecl.type_params.is_empty() {
-            fdecl.clone()
+        let (inst, type_args) = if fdecl.type_params.is_empty() {
+            (fdecl.clone(), Vec::new())
         } else {
-            self.instantiate_method_from_args(fdecl, false, args, var_types)
+            self.instantiate_method_from_args_with_targs(fdecl, false, args, var_types)
         };
-        let mut type_args = Vec::new();
-        if !fdecl.type_params.is_empty() {
-            let mut subst = BTreeMap::new();
-            let resolved_slots = resolve_call_args_best_effort(&fdecl.params, args);
-            for (p, opt_ra) in fdecl.params.iter().zip(resolved_slots.iter()) {
-                let Some(ra) = opt_ra else { continue; };
-                if !matches!(ra.arg.value.kind, ExprKind::Lambda { .. }) {
-                    let aty = self.infer_expr_type(&ra.arg.value, var_types);
-                    self.unify_type_pattern(&p.ty, &aty, &fdecl.type_params, &mut subst);
-                }
-            }
-            self.expand_assoc_projections(&mut subst);
-            for tp in &fdecl.type_params {
-                if let Some(ty) = subst.get(tp) {
-                    type_args.push(ty.clone());
-                }
-            }
-        }
         self.record_hir_generic_call(expr, &fdecl.name, &inst, type_args, fdecl.span);
     }
 

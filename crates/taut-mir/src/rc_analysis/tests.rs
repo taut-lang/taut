@@ -164,8 +164,10 @@ fn push_and_return(flag Bool) List[Int] {
         params: vec![("flag".into(), false)],
         ..MirRcConfig::default()
     };
-    let plan = analyze_mir_rc_plan(mfn, &reachable, &hooks, cfg);
-    verify_mir_rc_plan(mfn, &reachable, &plan).expect("computed plan must satisfy all 7 RC invariants");
+    let plan = analyze_mir_rc_plan(mfn, &reachable, &hooks, cfg)
+        .expect("computed plan must satisfy all 9 RC invariants");
+    verify_mir_rc_plan(mfn, &reachable, &plan)
+        .expect("computed plan must satisfy all 9 RC invariants");
     assert!(
         !plan.slot_move_outs.is_empty() || !plan.move_sites.is_empty(),
         "expected move-out or move site for zero-CoW push/return"
@@ -481,7 +483,8 @@ fn unpack_borrowed() Int {
         &reach_fresh,
         &hooks_fresh,
         MirRcConfig::default(),
-    );
+    )
+    .expect("fresh tuple plan must verify");
     let tloads_fresh: Vec<MirVal> = reach_fresh
         .iter()
         .flat_map(|&bi| mfn_fresh.blocks[bi].insts.iter())
@@ -519,7 +522,8 @@ fn unpack_borrowed() Int {
         &reach_borr,
         &hooks_borr,
         MirRcConfig::default(),
-    );
+    )
+    .expect("borrowed tuple plan must verify");
     assert!(
         plan_borr.moving_tuple_loads.is_empty(),
         "borrowed tuple must not populate moving_tuple_loads, got {:?}",
@@ -627,7 +631,8 @@ fn loop_live_no_move(n Int) Int {
         .map(String::as_str)
         .collect();
     let hooks_dead = SimpleTestHooks::from_mir(mfn_dead, &reach_dead, &rc_slots_dead, false);
-    let plan_dead = analyze_mir_rc_plan(mfn_dead, &reach_dead, &hooks_dead, MirRcConfig::default());
+    let plan_dead = analyze_mir_rc_plan(mfn_dead, &reach_dead, &hooks_dead, MirRcConfig::default())
+        .expect("loop_dead_move plan must verify");
     assert!(
         plan_dead
             .slot_move_outs
@@ -651,7 +656,8 @@ fn loop_live_no_move(n Int) Int {
         .map(String::as_str)
         .collect();
     let hooks_live = SimpleTestHooks::from_mir(mfn_live, &reach_live, &rc_slots_live, false);
-    let plan_live = analyze_mir_rc_plan(mfn_live, &reach_live, &hooks_live, MirRcConfig::default());
+    let plan_live = analyze_mir_rc_plan(mfn_live, &reach_live, &hooks_live, MirRcConfig::default())
+        .expect("loop_live_no_move plan must verify");
     assert!(
         !plan_live
             .slot_move_outs
@@ -736,7 +742,8 @@ fn multi_payload_match() Int {
             .map(|(n, _)| n.as_str())
             .collect();
         let hooks = SimpleTestHooks::from_mir(mfn, &reach, &rc_slots, fn_ret_rc);
-        let plan = analyze_mir_rc_plan(mfn, &reach, &hooks, MirRcConfig::default());
+        let plan = analyze_mir_rc_plan(mfn, &reach, &hooks, MirRcConfig::default())
+            .unwrap_or_else(|e| panic!("plan verify failed for `{fn_name}`: {e:?}"));
         verify_mir_rc_plan(mfn, &reach, &plan)
             .unwrap_or_else(|e| panic!("plan verify failed for `{fn_name}`: {e:?}"));
         (mfn, reach, plan)
@@ -841,7 +848,9 @@ fn multi_payload_match() Int {
         }
     }
     assert!(!enum_targets_and_loads.is_empty());
-    let mut plan_drop = analyze_mir_rc_plan(mfn_dead, &reach_dead, &hooks_drop, MirRcConfig::default());
+    let mut plan_drop =
+        analyze_mir_rc_plan(mfn_dead, &reach_dead, &hooks_drop, MirRcConfig::default())
+            .expect("custom-Drop plan must verify");
     assert!(
         plan_drop.moving_enum_loads.is_empty(),
         "custom-Drop enum MUST NOT promote EnumFieldLoad into moving_enum_loads, got {:?}",
@@ -867,5 +876,169 @@ fn multi_payload_match() Int {
             .iter()
             .any(|e| e.message.contains("with custom Drop impl")),
         "unexpected Invariant 9 custom-Drop errors: {drop_errs:?}"
+    );
+}
+
+#[test]
+fn release_mode_always_on_mir_rc_plan_verifier_rejects_all_9_invariants() {
+    // Proves `plan_builder::finalize_verified_rc_plan` (the unconditional gate inside
+    // `analyze_mir_rc_plan`) executes in BOTH debug AND `--release` (`!cfg!(debug_assertions)`)
+    // builds and rejects injected violations across all 9 Perceus RC invariants fail-closed.
+    use super::plan_builder::finalize_verified_rc_plan;
+
+    let src = r#"
+enum Maybe {
+    Some(List[Int])
+    None
+}
+
+fn rc_fixture(flag Bool) List[Int] {
+    var xs = [1, 2, 3]
+    if flag {
+        xs = push(xs, 4)
+    }
+    let (a, _b) = ([10], [20])
+    let c = match Maybe.Some(a) {
+        Maybe.Some(v) => v,
+        Maybe.None => [],
+    }
+    if len(c) > 0 {
+        return c
+    }
+    xs
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse rc_fixture");
+    let mir = lower_program_to_mir(&prog);
+    let mfn = mir
+        .functions
+        .iter()
+        .find(|f| f.name == "rc_fixture")
+        .expect("rc_fixture");
+    let reachable = compute_reachable_rpo(mfn);
+    let rc_slots: Vec<&str> = mfn
+        .local_types
+        .keys()
+        .filter(|n| n.as_str() != "flag")
+        .map(String::as_str)
+        .collect();
+    let hooks = SimpleTestHooks::from_mir(mfn, &reachable, &rc_slots, true);
+    let cfg = MirRcConfig {
+        params: vec![("flag".into(), false)],
+        ..MirRcConfig::default()
+    };
+    let clean_plan = analyze_mir_rc_plan(mfn, &reachable, &hooks, cfg)
+        .expect("clean plan must satisfy all 9 Perceus RC invariants");
+
+    let fresh_v = *clean_plan
+        .val_ownership
+        .iter()
+        .find(|(_, o)| **o == ValOwnership::FreshOwned)
+        .expect("at least one FreshOwned SSA value")
+        .0;
+    let non_fresh_v = mfn
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .filter_map(|i| crate::verify::inst_def(i).map(|(v, _)| v))
+        .find(|v| clean_plan.val_ownership.get(v) != Some(&ValOwnership::FreshOwned))
+        .expect("at least one non-FreshOwned SSA value");
+
+    // Invariant 1: double-move of a FreshOwned SSA value.
+    let mut inv1 = clean_plan.clone();
+    inv1.move_sites.insert((ConsumeSite::Inst(77, 0, 0), fresh_v));
+    inv1.move_sites.insert((ConsumeSite::Inst(77, 1, 0), fresh_v));
+    let e1 = finalize_verified_rc_plan(mfn, &reachable, inv1)
+        .expect_err("Inv 1 (double-move) MUST fail closed in release & debug");
+    assert!(e1.iter().any(|e| e.message.contains("double-move")), "{e1:?}");
+
+    // Invariant 2: move + inline drop conflict on the same FreshOwned SSA value.
+    let mut inv2 = clean_plan.clone();
+    inv2.move_sites.insert((ConsumeSite::Inst(0, 0, 0), fresh_v));
+    inv2.drops_after_inst.entry((0, 0)).or_default().push(fresh_v);
+    let e2 = finalize_verified_rc_plan(mfn, &reachable, inv2)
+        .expect_err("Inv 2 (move + drop conflict) MUST fail closed in release & debug");
+    assert!(
+        e2.iter().any(|e| e.message.contains("conflicting dispositions")),
+        "{e2:?}"
+    );
+
+    // Invariant 3: leaked FreshOwned SSA value (neither moved, spilled, nor dropped).
+    let mut inv3 = clean_plan.clone();
+    inv3.move_sites.retain(|(_, v)| *v != fresh_v);
+    inv3.spilled_owned_slots.remove(&fresh_v);
+    for vs in inv3.drops_after_inst.values_mut() {
+        vs.retain(|v| *v != fresh_v);
+    }
+    for vs in inv3.drops_before_term.values_mut() {
+        vs.retain(|v| *v != fresh_v);
+    }
+    let e3 = finalize_verified_rc_plan(mfn, &reachable, inv3)
+        .expect_err("Inv 3 (leaked FreshOwned) MUST fail closed in release & debug");
+    assert!(e3.iter().any(|e| e.message.contains("leak")), "{e3:?}");
+
+    // Invariant 4: retain_on_def contains non-FreshOwned SSA value.
+    let mut inv4 = clean_plan.clone();
+    inv4.retain_on_def.insert(non_fresh_v);
+    let e4 = finalize_verified_rc_plan(mfn, &reachable, inv4)
+        .expect_err("Inv 4 (retain_on_def non-FreshOwned) MUST fail closed in release & debug");
+    assert!(
+        e4.iter().any(|e| e.message.contains("retain_on_def")),
+        "{e4:?}"
+    );
+
+    // Invariant 5: drop_local_actions pointing to a non-DropLocal instruction.
+    let mut inv5 = clean_plan.clone();
+    inv5.drop_local_actions
+        .insert((999, 999), DropLocalAction::Skip);
+    let e5 = finalize_verified_rc_plan(mfn, &reachable, inv5)
+        .expect_err("Inv 5 (invalid drop_local_actions) MUST fail closed in release & debug");
+    assert!(
+        e5.iter().any(|e| e.message.contains("drop_local_actions")),
+        "{e5:?}"
+    );
+
+    // Invariant 6: slot_move_outs targeting a BorrowedParamRc slot.
+    let mut inv6 = clean_plan.clone();
+    inv6.slot_ownership
+        .insert("p_borrowed".into(), SlotOwnership::BorrowedParamRc);
+    inv6.slot_move_outs
+        .insert((ConsumeSite::Inst(0, 0, 0), fresh_v), "p_borrowed".into());
+    let e6 = finalize_verified_rc_plan(mfn, &reachable, inv6)
+        .expect_err("Inv 6 (slot_move_outs on BorrowedParamRc) MUST fail closed in release & debug");
+    assert!(
+        e6.iter().any(|e| e.message.contains("slot_move_outs")),
+        "{e6:?}"
+    );
+
+    // Invariant 7: duplicate slot in exit_drop_slots.
+    let mut inv7 = clean_plan.clone();
+    inv7.exit_drop_slots.push("xs".into());
+    inv7.exit_drop_slots.push("xs".into());
+    let e7 = finalize_verified_rc_plan(mfn, &reachable, inv7)
+        .expect_err("Inv 7 (duplicate exit_drop_slots) MUST fail closed in release & debug");
+    assert!(
+        e7.iter().any(|e| e.message.contains("duplicate slot")),
+        "{e7:?}"
+    );
+
+    // Invariant 8: invalid moving_tuple_loads entry (not a reachable TupleLoad).
+    let mut inv8 = clean_plan.clone();
+    inv8.moving_tuple_loads.insert(non_fresh_v);
+    let e8 = finalize_verified_rc_plan(mfn, &reachable, inv8)
+        .expect_err("Inv 8 (invalid moving_tuple_loads) MUST fail closed in release & debug");
+    assert!(
+        e8.iter().any(|e| e.message.contains("moving_tuple_loads")),
+        "{e8:?}"
+    );
+
+    // Invariant 9: invalid moving_enum_loads entry (not a reachable EnumFieldLoad).
+    let mut inv9 = clean_plan.clone();
+    inv9.moving_enum_loads.insert(non_fresh_v);
+    let e9 = finalize_verified_rc_plan(mfn, &reachable, inv9)
+        .expect_err("Inv 9 (invalid moving_enum_loads) MUST fail closed in release & debug");
+    assert!(
+        e9.iter().any(|e| e.message.contains("moving_enum_loads")),
+        "{e9:?}"
     );
 }

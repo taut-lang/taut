@@ -305,6 +305,33 @@ impl CheckerCtx {
         }
     }
 
+    /// Refines `VerifiedHir.expr_type(expr.id)` from a concrete contextual `expected` type when
+    /// `inferred` still contains `Any` placeholders (e.g. `None`, `[]`, `Channel.bounded(64)`).
+    /// Never overwrites concrete types with `dyn Trait` (needed by lowering for `__box_dyn`).
+    pub(super) fn upgrade_hir_expr_type_from_expected(
+        &mut self,
+        expr: &Expr,
+        inferred: &TypeExpr,
+        expected: &TypeExpr,
+    ) {
+        let base_exp = self.resolve_base_type(expected);
+        if matches!(base_exp, TypeExpr::Dyn { .. }) || ty_contains_any_placeholder(&base_exp) {
+            return;
+        }
+        if ty_contains_any_placeholder(inferred) && self.types_compatible(expected, inferred) {
+            self.record_hir_expr_type(expr, expected);
+        }
+        if let (ExprKind::Tuple(elems), TypeExpr::Tuple(exp_elems, _)) = (&expr.kind, &base_exp)
+            && elems.len() == exp_elems.len()
+        {
+            for (elem, exp_elem) in elems.iter().zip(exp_elems.iter()) {
+                if let Some(inf_elem) = self.acc.hir.expr_type(elem.id).cloned() {
+                    self.upgrade_hir_expr_type_from_expected(elem, &inf_elem, exp_elem);
+                }
+            }
+        }
+    }
+
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
     fn check_expr_unary(

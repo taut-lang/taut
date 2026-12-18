@@ -87,7 +87,7 @@ pub(super) fn emit_fn_impl(
         env.extern_fns,
         env.stack_promotable_vars,
         sret_lay.is_some(),
-    );
+    )?;
 
     let is_naked = taut_syntax::has_codegen_naked_attr(&f.attrs);
     let is_async_poll = f.attrs.iter().any(|a| a.name == "__taut_async_poll");

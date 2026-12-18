@@ -827,4 +827,129 @@ pub fn bad_nested_cow(r ReNfa, flag Bool) {
         let decoded: taut_syntax::VerifiedHir = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, rep.mir.hir);
     }
+
+    #[test]
+    fn verified_hir_records_concrete_types_and_inferred_call_type_args() {
+        let src = r#"
+pub record Box[T] {
+    pub val T
+}
+
+impl[T] Box[T] {
+    pub fn make(v T) Box[T] {
+        Box { val = v }
+    }
+
+    pub fn pair[U](self, other U) (T, U) {
+        (self.val, other)
+    }
+}
+
+pub fn apply_fn[A, B](x A, f fn(A) B) B {
+    f(x)
+}
+
+pub fn ret_none() Option[Text] {
+    None
+}
+
+pub fn take_opt(x Option[Text]) Int {
+    match x {
+        Some(_) => 1
+        None => 0
+    }
+}
+
+pub fn test_hir_completeness() Int {
+    let b1 = Box.make("hello")
+    let b2 = b1
+    let p = b2.pair(42)
+    let (a, xs) (Option[Text], List[Int]) = (None, [])
+    let Box { val } = b2
+    let r = apply_fn(42, |n| "ok")
+    discard take_opt(None)
+    discard ret_none()
+    discard (p, a, xs, val, r)
+    0
+}
+"#;
+        let prog = taut_syntax::parse(src).unwrap();
+        let rep = check_program(&prog);
+        assert!(rep.ok, "unexpected diagnostics: {:?}", rep.diagnostics);
+        let hir = &rep.mir.hir;
+
+        // 1. Generic method calls must record concrete inferred type_args (not empty Vec).
+        let make_mc = hir
+            .method_calls
+            .values()
+            .find(|mc| mc.method_name == "make")
+            .expect("expected VerifiedHir method_call for Box.make");
+        assert_eq!(
+            make_mc.type_args.iter().map(|t| t.display_name()).collect::<Vec<_>>(),
+            vec!["Text"],
+            "Box.make(\"hello\") must record inferred type_args=[Text], got {:?}",
+            make_mc.type_args
+        );
+        assert_eq!(make_mc.ret_ty.display_name(), "Box[Text]");
+
+        let pair_mc = hir
+            .method_calls
+            .values()
+            .find(|mc| mc.method_name == "pair")
+            .expect("expected VerifiedHir method_call for b2.pair");
+        assert_eq!(pair_mc.receiver_ty.display_name(), "Box[Text]");
+        assert_eq!(
+            pair_mc.type_args.iter().map(|t| t.display_name()).collect::<Vec<_>>(),
+            vec!["Int"],
+            "b2.pair(42) must record inferred method type_args=[Int], got {:?}",
+            pair_mc.type_args
+        );
+        assert_eq!(pair_mc.ret_ty.display_name(), "(Text, Int)");
+
+        // 2. Pass-2 lambda-inferred generic fn call must record ALL type args [Int, Text].
+        let apply_gc = hir
+            .generic_calls
+            .values()
+            .find(|gc| gc.callee_name == "apply_fn")
+            .expect("expected VerifiedHir generic_call for apply_fn");
+        assert_eq!(
+            apply_gc.type_args.iter().map(|t| t.display_name()).collect::<Vec<_>>(),
+            vec!["Int", "Text"],
+            "apply_fn(42, |n| \"ok\") must record Pass-2 inferred type_args=[Int, Text], got {:?}",
+            apply_gc.type_args
+        );
+
+        // 3. Contextual expected types must refine `Any` placeholders (`None`, `[]`, `(None, [])`)
+        //    in `VerifiedHir.expr_type` for let-tuple, return tail, and call arguments.
+        let mut saw_concrete_tuple = false;
+        let mut saw_concrete_list = false;
+        let mut concrete_opt_none_count = 0usize;
+        for (nid, _) in &hir.expr_type_ids {
+            if let Some(ty) = hir.expr_type(*nid) {
+                let disp = ty.display_name();
+                if disp == "(Option[Text], List[Int])" {
+                    saw_concrete_tuple = true;
+                }
+                if disp == "List[Int]" {
+                    saw_concrete_list = true;
+                }
+                if disp == "Option[Text]" {
+                    concrete_opt_none_count += 1;
+                }
+            }
+        }
+        assert!(
+            saw_concrete_tuple,
+            "expected concrete `(Option[Text], List[Int])` in VerifiedHir.expr_type"
+        );
+        assert!(
+            saw_concrete_list,
+            "expected concrete `List[Int]` for `[]` inside let-tuple in VerifiedHir.expr_type"
+        );
+        assert!(
+            concrete_opt_none_count >= 3,
+            "expected concrete `Option[Text]` for `None` in ret_none, take_opt(None), and let-tuple, got {}",
+            concrete_opt_none_count
+        );
+    }
 }

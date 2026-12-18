@@ -296,6 +296,7 @@ impl CheckerCtx {
                             &format!("binding `{}`", name),
                             *span,
                         );
+                        self.upgrade_hir_expr_type_from_expected(value, &inferred, t);
                         t.clone()
                     } else {
                         inferred
@@ -1188,6 +1189,7 @@ impl CheckerCtx {
                             );
                             let actual_ty = self.infer_expr_type_expected(e, Some(ret_ty), var_types);
                             self.record_hir_expr_type(e, &actual_ty);
+                            self.upgrade_hir_expr_type_from_expected(e, &actual_ty, ret_ty);
                             if !self.is_reported_dot_variant_expr(e)
                                 && !self.types_compatible(ret_ty, &actual_ty)
                             {
@@ -1292,7 +1294,8 @@ impl CheckerCtx {
                         active_mutate,
                         saw_return,
                     );
-                    let inferred = self.infer_expr_type(value, var_types);
+                    let inferred = self.infer_expr_type_expected(value, ty.as_ref(), var_types);
+                    self.record_hir_expr_type(value, &inferred);
                     let effective_ty = if let Some(t) = ty {
                         self.check_dyn_type_valid(t, *span);
                         self.check_type_bounds(t, *span);
@@ -1316,6 +1319,7 @@ impl CheckerCtx {
                                 counterexample: BTreeMap::new(), counterexample_kind: None,
                             });
                         }
+                        self.upgrade_hir_expr_type_from_expected(value, &inferred, t);
                         t.clone()
                     } else {
                         inferred
@@ -1558,6 +1562,8 @@ impl CheckerCtx {
                         version: None,
                         span: *span,
                     };
+                    self.record_hir_expr_type(value, &inferred);
+                    self.upgrade_hir_expr_type_from_expected(value, &inferred, &effective_pat_ty);
                     if !self.types_compatible(&effective_pat_ty, &inferred) {
                         self.acc.diagnostics.push(Diagnostic {
                             code: "E0205".into(),

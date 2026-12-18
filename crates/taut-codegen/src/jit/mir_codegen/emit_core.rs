@@ -60,7 +60,7 @@ pub(super) fn compile_fn_impl(
         env.unit_enum_data_ids,
         env.fn_metas,
         env.extern_fns,
-    );
+    )?;
 
     let mut const_texts: BTreeMap<MirVal, String> = BTreeMap::new();
     let mut async_slot_get_vals: BTreeSet<MirVal> = BTreeSet::new();
