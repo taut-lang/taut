@@ -31,7 +31,7 @@ pub fn key_matches_var(key: &str, name: &str) -> bool {
         return true;
     }
     if let Some(rest) = key.strip_prefix(name) {
-        if rest.starts_with('.') {
+        if rest.starts_with('.') || (name.starts_with("__arr__") && rest.starts_with("__f_")) {
             return true;
         }
     }

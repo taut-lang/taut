@@ -59,6 +59,8 @@ fn compute_safety_group_key(q: &SmtQuery) -> u64 {
         k.hash(&mut h);
         (*v as u8).hash(&mut h);
     }
+    q.map_vars.hash(&mut h);
+    q.array_elem_sorts.hash(&mut h);
     q.revealed_fns.hash(&mut h);
     q.auto_opaque_fns.hash(&mut h);
     q.no_auto_opaque_fns.hash(&mut h);
@@ -76,6 +78,8 @@ fn queries_share_preamble(a: &SmtQuery, b: &SmtQuery) -> bool {
         && a.uint64_vars == b.uint64_vars
         && a.int_var_kinds == b.int_var_kinds
         && a.elem_int_kinds == b.elem_int_kinds
+        && a.map_vars == b.map_vars
+        && a.array_elem_sorts == b.array_elem_sorts
         && a.revealed_fns == b.revealed_fns
         && a.auto_opaque_fns == b.auto_opaque_fns
         && a.no_auto_opaque_fns == b.no_auto_opaque_fns

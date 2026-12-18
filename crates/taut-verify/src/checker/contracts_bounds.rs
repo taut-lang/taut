@@ -548,19 +548,7 @@ impl CheckerCtx {
         q.opt_only_prescreen = opt_only_prescreen;
         q.need_model = false;
         q.rlimit = 60_000;
-        for v in smt_int_vars {
-            if v != "_"
-                && !self.fn_state.cur_float_sorts.contains_key(v)
-                && !self.fn_state.cur_bool_vars.contains(v)
-            {
-                q.declare_int(v.clone());
-            }
-        }
-        for bv in &self.fn_state.cur_bool_vars {
-            if bv != "_" {
-                q.declare_bool(bv.clone());
-            }
-        }
+        self.declare_query_vars(&mut q, smt_int_vars);
         let len_sym = expr_simple_path(list_expr)
             .map(|lpath| crate::smt::smt_ident(&format!("__len__{}", lpath.replace('.', "__"))));
         if let Some(ls) = &len_sym {
@@ -676,19 +664,7 @@ impl CheckerCtx {
         q.opt_only_prescreen = opt_only_prescreen;
         q.need_model = false;
         q.rlimit = 60_000;
-        for v in smt_int_vars {
-            if v != "_"
-                && !self.fn_state.cur_float_sorts.contains_key(v)
-                && !self.fn_state.cur_bool_vars.contains(v)
-            {
-                q.declare_int(v.clone());
-            }
-        }
-        for bv in &self.fn_state.cur_bool_vars {
-            if bv != "_" {
-                q.declare_bool(bv.clone());
-            }
-        }
+        self.declare_query_vars(&mut q, smt_int_vars);
         let len_sym = expr_simple_path(list_expr)
             .map(|lpath| crate::smt::smt_ident(&format!("__len__{}", lpath.replace('.', "__"))));
         if let Some(ls) = &len_sym {

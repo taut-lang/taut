@@ -359,15 +359,15 @@ impl CheckerCtx {
                              id: Default::default() },
                             BTreeMap::new(),
                         ));
-                        let copy_int_arr = match effective_ty {
-                            TypeExpr::Array { elem, .. } => self.is_int_ty(elem),
-                            TypeExpr::Named { name: tn, args: ta, .. } if tn == "List" => {
-                                ta.first().is_some_and(|e| self.is_int_ty(e))
-                            }
-                            TypeExpr::Named { name: tn, .. } if tn == "Bytes" => true,
-                            _ => false,
-                        };
-                        if copy_int_arr {
+                        let copy_sort = self.container_smt_array_elem_sort(effective_ty);
+                        if matches!(
+                            copy_sort,
+                            Some(
+                                crate::smt::SmtArrayElemSort::Int
+                                    | crate::smt::SmtArrayElemSort::Bool
+                                    | crate::smt::SmtArrayElemSort::Adt(_)
+                            )
+                        ) {
                             if eff_name == "Bytes" {
                                 env.copy_bytes_state(&src_flat, name);
                             }
@@ -386,28 +386,19 @@ impl CheckerCtx {
                                 BTreeMap::new(),
                             ));
                         }
-                        if let TypeExpr::Named { name: tn, args: ta, .. } = self.resolve_base_type(effective_ty)
-                            && tn == "List"
-                            && let Some(elem_ty) = ta.first()
-                            && let TypeExpr::Named { name: ername, .. } = self.resolve_base_type(elem_ty)
-                            && let Some(erec) = self.defs.records.get(&ername).cloned()
-                        {
-                            for ef in &erec.fields {
-                                if self.is_repr_int_ty(&ef.ty) {
-                                    smt_premises.push((
-                                        Self::make_bind_eq(
-                                            format!("__arr__{}__f_{}", name, ef.name),
-                                            Expr {
-                                                kind: ExprKind::Ident(format!("__arr__{}__f_{}", src_flat, ef.name)),
-                                                span,
-                                                id: Default::default(),
-                                            },
-                                            span,
-                                        ),
-                                        BTreeMap::new(),
-                                    ));
-                                }
-                            }
+                        for (ef_name, _) in self.list_elem_record_soa_fields(effective_ty) {
+                            smt_premises.push((
+                                Self::make_bind_eq(
+                                    format!("__arr__{}__f_{}", name, ef_name),
+                                    Expr {
+                                        kind: ExprKind::Ident(format!("__arr__{}__f_{}", src_flat, ef_name)),
+                                        span,
+                                        id: Default::default(),
+                                    },
+                                    span,
+                                ),
+                                BTreeMap::new(),
+                            ));
                         }
                     } else if sp_src != name && self.is_std_int_map_ty(effective_ty) {
                         let src_flat = sp_src.replace('.', "__");
@@ -564,20 +555,11 @@ impl CheckerCtx {
             TypeExpr::Named { name, args: targs, .. } if name == "List" => targs.first().cloned(),
             _ => None,
         };
-        let soa_field_keys: Vec<String> = elem_ty
-            .as_ref()
-            .and_then(|et| match self.resolve_base_type(et) {
-                TypeExpr::Named { name: rn, .. } => self.defs.records.get(&rn),
-                _ => None,
-            })
-            .map(|rec| {
-                rec.fields
-                    .iter()
-                    .filter(|ef| self.is_repr_int_ty(&ef.ty))
-                    .map(|ef| format!("__arr__{}__f_{}", flat, ef.name))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let soa_field_keys: Vec<String> = self
+            .list_elem_record_soa_fields(&recv_ty)
+            .into_iter()
+            .map(|(ef_name, _)| format!("__arr__{}__f_{}", flat, ef_name))
+            .collect();
         let saved_premises: Vec<(Expr, BTreeMap<String, String>)> = smt_premises
             .iter()
             .filter(|(p, s)| {
@@ -702,26 +684,31 @@ impl CheckerCtx {
         smt_int_vars.insert(prev_l.clone());
 
         // Advance SoA field arrays `__arr__{flat}__f_{ef}` for `List[Record]` BEFORE
-        // renaming `lk` so `arr[i].f` rewrites cleanly to `__smt_list_get(prev_fak, prev_l, i)`.
+        // renaming `ak`/`lk` so `arr[i].f` rewrites cleanly to `__smt_list_get(prev_fak, prev_l, i)`.
         let push_val_ty = self.infer_expr_type(&push_val, var_types);
         let resolved_elem_ty = elem_ty
-            .map(|t| self.resolve_base_type(t))
-            .unwrap_or_else(|| self.resolve_base_type(&push_val_ty));
-        let elem_rec_decl = match &resolved_elem_ty {
-            TypeExpr::Named { name: rn, .. } => self.defs.records.get(rn).cloned(),
-            _ => None,
-        };
+            .map(|t| self.resolve_repr_type(t))
+            .unwrap_or_else(|| self.resolve_repr_type(&push_val_ty));
+        let elem_esort = self.smt_array_elem_sort_of_ty(&resolved_elem_ty);
+        self.fn_state
+            .cur_array_elem_sorts
+            .insert(ak.clone(), elem_esort.clone());
+        self.fn_state
+            .cur_array_elem_sorts
+            .insert(prev_ak.clone(), elem_esort.clone());
         let mut soa_prevs: Vec<(String, String, String)> = Vec::new();
-        if let Some(ref erec) = elem_rec_decl {
-            for ef in &erec.fields {
-                if self.is_repr_int_ty(&ef.ty) {
-                    let fak = format!("__arr__{}__f_{}", flat, ef.name);
-                    let prev_fak = self.fresh_internal_name(&format!("__arr__ssa_{}__f_{}", flat, ef.name));
-                    rename_ident_in_premises(smt_premises, &fak, &prev_fak);
-                    rename_ident_in_premises(&mut saved_premises, &fak, &prev_fak);
-                    soa_prevs.push((ef.name.clone(), fak, prev_fak));
-                }
-            }
+        for (ef_name, ef_sort) in self.record_elem_soa_fields(&resolved_elem_ty) {
+            let fak = format!("__arr__{}__f_{}", flat, ef_name);
+            let prev_fak = self.fresh_internal_name(&format!("__arr__ssa_{}__f_{}", flat, ef_name));
+            self.fn_state
+                .cur_array_elem_sorts
+                .insert(fak.clone(), ef_sort.clone());
+            self.fn_state
+                .cur_array_elem_sorts
+                .insert(prev_fak.clone(), ef_sort);
+            rename_ident_in_premises(smt_premises, &fak, &prev_fak);
+            rename_ident_in_premises(&mut saved_premises, &fak, &prev_fak);
+            soa_prevs.push((ef_name, fak, prev_fak));
         }
         rename_ident_in_premises(smt_premises, &ak, &prev_ak);
         rename_ident_in_premises(&mut saved_premises, &ak, &prev_ak);
@@ -760,7 +747,11 @@ impl CheckerCtx {
             },
             BTreeMap::new(),
         ));
-        if self.is_int_ty(&push_val_ty) && self.expr_smt_encodable(&push_val) {
+        let push_val_esort = self.smt_array_elem_sort_of_ty(&push_val_ty);
+        if elem_esort != crate::smt::SmtArrayElemSort::Unsupported
+            && push_val_esort == elem_esort
+            && self.expr_smt_encodable(&push_val)
+        {
             let mut val_ren = push_val;
             rename_ident_in_expr(&mut val_ren, &ak, &prev_ak);
             rename_ident_in_expr(&mut val_ren, &lk, &prev_l);
@@ -862,6 +853,7 @@ impl CheckerCtx {
         let lk = format!("__len__{}", flat);
         let ak = format!("__arr__{}", flat);
         let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+        self.copy_array_elem_sort(&prev_ak, &ak);
         if let Some(esk) = elem_kind {
             self.fn_state.cur_elem_int_kinds.insert(prev_ak.clone(), esk);
         }
@@ -870,16 +862,17 @@ impl CheckerCtx {
             OopSeqMutKind::ListPush(_) => unreachable!(),
             OopSeqMutKind::ListPop => {
                 let mut soa_prevs: Vec<(String, String)> = Vec::new();
-                if let Some(et) = elem_ty.as_ref()
-                    && let TypeExpr::Named { name: rn, .. } = self.resolve_base_type(et)
-                    && let Some(rec) = self.defs.records.get(&rn).cloned()
-                {
-                    for ef in &rec.fields {
-                        if self.is_repr_int_ty(&ef.ty) {
-                            let fak = format!("__arr__{}__f_{}", flat, ef.name);
-                            let prev_fak = self.fresh_internal_name(&format!("__arr__ssa_{}__f_{}", flat, ef.name));
-                            soa_prevs.push((fak, prev_fak));
-                        }
+                if let Some(et) = elem_ty.as_ref() {
+                    for (ef_name, ef_sort) in self.record_elem_soa_fields(et) {
+                        let fak = format!("__arr__{}__f_{}", flat, ef_name);
+                        let prev_fak = self.fresh_internal_name(&format!("__arr__ssa_{}__f_{}", flat, ef_name));
+                        self.fn_state
+                            .cur_array_elem_sorts
+                            .insert(fak.clone(), ef_sort.clone());
+                        self.fn_state
+                            .cur_array_elem_sorts
+                            .insert(prev_fak.clone(), ef_sort);
+                        soa_prevs.push((fak, prev_fak));
                     }
                 }
                 for (fak, prev_fak) in &soa_prevs {
@@ -924,14 +917,19 @@ impl CheckerCtx {
                 rename_ident_in_premises(&mut saved_premises, &lk, &prev_l);
                 smt_premises.extend(saved_premises);
                 // Pop preserves all remaining prefix elements (guarded by `< lk`).
-                smt_premises.push((
-                    Self::make_bind_eq(
-                        ak.clone(),
-                        Expr { kind: ExprKind::Ident(prev_ak.clone()), span, id: Default::default() },
-                        span,
-                    ),
-                    BTreeMap::new(),
-                ));
+                if !matches!(
+                    self.fn_state.cur_array_elem_sorts.get(&ak),
+                    Some(crate::smt::SmtArrayElemSort::Unsupported)
+                ) {
+                    smt_premises.push((
+                        Self::make_bind_eq(
+                            ak.clone(),
+                            Expr { kind: ExprKind::Ident(prev_ak.clone()), span, id: Default::default() },
+                            span,
+                        ),
+                        BTreeMap::new(),
+                    ));
+                }
                 for (fak, prev_fak) in soa_prevs {
                     smt_premises.push((
                         Self::make_bind_eq(
@@ -1143,17 +1141,18 @@ impl CheckerCtx {
                 }
             }
             OopSeqMutKind::SeqGrow => {
-                if let Some(et) = elem_ty.as_ref()
-                    && let TypeExpr::Named { name: rn, .. } = self.resolve_base_type(et)
-                    && let Some(rec) = self.defs.records.get(&rn).cloned()
-                {
-                    for ef in &rec.fields {
-                        if self.is_repr_int_ty(&ef.ty) {
-                            let fak = format!("__arr__{}__f_{}", flat, ef.name);
-                            let prev_fak = self.fresh_internal_name(&format!("__arr__ssa_{}__f_{}", flat, ef.name));
-                            rename_ident_in_premises(smt_premises, &fak, &prev_fak);
-                            rename_ident_in_premises(&mut saved_premises, &fak, &prev_fak);
-                        }
+                if let Some(et) = elem_ty.as_ref() {
+                    for (ef_name, ef_sort) in self.record_elem_soa_fields(et) {
+                        let fak = format!("__arr__{}__f_{}", flat, ef_name);
+                        let prev_fak = self.fresh_internal_name(&format!("__arr__ssa_{}__f_{}", flat, ef_name));
+                        self.fn_state
+                            .cur_array_elem_sorts
+                            .insert(fak.clone(), ef_sort.clone());
+                        self.fn_state
+                            .cur_array_elem_sorts
+                            .insert(prev_fak.clone(), ef_sort);
+                        rename_ident_in_premises(smt_premises, &fak, &prev_fak);
+                        rename_ident_in_premises(&mut saved_premises, &fak, &prev_fak);
                     }
                 }
                 let lo = old_len.interval.min.max(0);

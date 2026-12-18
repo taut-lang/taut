@@ -970,6 +970,7 @@ impl CheckerCtx {
                             }
                             if let Ok(arr_rhs) = q.encode_bytes_write_chain_arr(te) {
                                 let rak = format!("__arr__{}", ret_sym);
+                                q.set_array_elem_sort(rak.clone(), crate::smt::SmtArrayElemSort::Int);
                                 q.declare_int_array(rak.clone());
                                 q.premises.push(format!("(= {} {})", rak, arr_rhs));
                             }
@@ -978,18 +979,24 @@ impl CheckerCtx {
                             q.declare_int(rlk.clone());
                             q.declare_int(slk.clone());
                             q.premises.push(format!("(= {} {})", rlk, slk));
-                            if f.ret_ty.as_ref().is_some_and(|rt| {
-                                matches!(
-                                    self.resolve_base_type(rt),
-                                    TypeExpr::Named { name, .. }
-                                        if matches!(name.as_str(), "List" | "Array" | "Bytes")
-                                )
-                            }) {
-                                let rak = format!("__arr__{}", ret_sym);
-                                let sak = format!("__arr__{}", fp.replace('.', "__"));
-                                q.declare_int_array(rak.clone());
-                                q.declare_int_array(sak.clone());
-                                q.premises.push(format!("(= {} {})", rak, sak));
+                            if let Some(rt) = &f.ret_ty {
+                                let src_flat = fp.replace('.', "__");
+                                if let Some(esort) = self.container_smt_array_elem_sort(rt)
+                                    && esort != crate::smt::SmtArrayElemSort::Unsupported
+                                {
+                                    let rak = format!("__arr__{}", ret_sym);
+                                    let sak = format!("__arr__{}", src_flat);
+                                    q.set_array_elem_sort(rak.clone(), esort.clone());
+                                    q.set_array_elem_sort(sak.clone(), esort);
+                                    q.premises.push(format!("(= {} {})", rak, sak));
+                                }
+                                for (ef_name, ef_sort) in self.list_elem_record_soa_fields(rt) {
+                                    let rfak = format!("__arr__{}__f_{}", ret_sym, ef_name);
+                                    let sfak = format!("__arr__{}__f_{}", src_flat, ef_name);
+                                    q.set_array_elem_sort(rfak.clone(), ef_sort.clone());
+                                    q.set_array_elem_sort(sfak.clone(), ef_sort);
+                                    q.premises.push(format!("(= {} {})", rfak, sfak));
+                                }
                             }
                         } else if let Some(crs) = self
                             .fn_state.cur_call_ret_syms
@@ -1000,18 +1007,23 @@ impl CheckerCtx {
                             q.declare_int(rlk.clone());
                             q.declare_int(slk.clone());
                             q.premises.push(format!("(= {} {})", rlk, slk));
-                            if f.ret_ty.as_ref().is_some_and(|rt| {
-                                matches!(
-                                    self.resolve_base_type(rt),
-                                    TypeExpr::Named { name, .. }
-                                        if matches!(name.as_str(), "List" | "Array" | "Bytes")
-                                )
-                            }) {
-                                let rak = format!("__arr__{}", ret_sym);
-                                let sak = format!("__arr__{}", crs);
-                                q.declare_int_array(rak.clone());
-                                q.declare_int_array(sak.clone());
-                                q.premises.push(format!("(= {} {})", rak, sak));
+                            if let Some(rt) = &f.ret_ty {
+                                if let Some(esort) = self.container_smt_array_elem_sort(rt)
+                                    && esort != crate::smt::SmtArrayElemSort::Unsupported
+                                {
+                                    let rak = format!("__arr__{}", ret_sym);
+                                    let sak = format!("__arr__{}", crs);
+                                    q.set_array_elem_sort(rak.clone(), esort.clone());
+                                    q.set_array_elem_sort(sak.clone(), esort);
+                                    q.premises.push(format!("(= {} {})", rak, sak));
+                                }
+                                for (ef_name, ef_sort) in self.list_elem_record_soa_fields(rt) {
+                                    let rfak = format!("__arr__{}__f_{}", ret_sym, ef_name);
+                                    let sfak = format!("__arr__{}__f_{}", crs, ef_name);
+                                    q.set_array_elem_sort(rfak.clone(), ef_sort.clone());
+                                    q.set_array_elem_sort(sfak.clone(), ef_sort);
+                                    q.premises.push(format!("(= {} {})", rfak, sfak));
+                                }
                             }
                             if q.is_expr_declared(
                                 &Expr {

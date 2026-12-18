@@ -674,6 +674,9 @@ pub(super) fn cone_of_influence_premises_for_goals_ex(
     for k in query.adt_vars.keys() {
         declared_user_syms.insert(smt_ident(k));
     }
+    for k in query.array_elem_sorts.keys() {
+        declared_user_syms.insert(smt_ident(k));
+    }
     for k in query.pure_fns.keys() {
         declared_user_syms.insert(smt_ident(k));
     }
