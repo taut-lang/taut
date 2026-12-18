@@ -341,6 +341,7 @@ impl L0Env {
             j = v_inc(j)
         }
         self.rel_le = kept_rel
+        self.clear_ne_consts(name)
     }
 
     pub pure fn set_sym_lin(inout self, name Text, lin LinExpr) {

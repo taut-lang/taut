@@ -3,6 +3,7 @@ mod audit_stream;
 mod builtin_methods;
 mod comptime_type;
 mod contracts;
+mod contracts_collections;
 mod contracts_post;
 mod contracts_phi;
 mod contracts_bounds;
@@ -79,7 +80,7 @@ pub use lean_bridge::{
     collect_program_lean_receipt_statuses,
 };
 use diag_polish::polish_diagnostics_for_program;
-pub(crate) use modifies::{ParamModifies, compute_program_fn_modifies};
+pub(crate) use modifies::{ParamModifies, compute_program_fn_modifies, field_path_is_modified};
 
 use helpers::*;
 use helpers_idents::*;

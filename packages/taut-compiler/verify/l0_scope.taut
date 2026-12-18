@@ -375,6 +375,7 @@ impl L0Env {
             j = v_inc(j)
         }
         self.rel_le = kept_rel
+        self.clear_ne_consts(name)
     }
 
     /// Soundly commits mutations and refinements from a finished lexical block `child` back into
@@ -501,6 +502,18 @@ impl L0Env {
                 self.add_rel_le(rb.lhs, rb.rhs, rb.max_diff)
             }
             ri = v_inc(ri)
+        }
+
+        // 7. Commit excluded constants for non-shadowed, unmutated outer variables
+        var ni = 0
+        while ni < len(child.ne_consts) {
+            let nc = child.ne_consts[ni]
+            if !list_has_text(local_decls, nc.name)
+                && self.has_binding(nc.name)
+                && !self.is_mutated(nc.name) {
+                self.add_ne_const(nc.name, nc.val)
+            }
+            ni = v_inc(ni)
         }
     }
 }

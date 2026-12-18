@@ -196,6 +196,8 @@ pub fn infer_private_pure_fns_with_tables(
 struct PurityVisitor<'a> {
     candidates: &'a BTreeSet<String>,
     tables: &'a PurityTables<'a>,
+    cur_impl_type: Option<&'a str>,
+    method_candidates: Option<&'a BTreeSet<(String, String)>>,
     ok: bool,
 }
 
@@ -274,6 +276,13 @@ impl<'ast> AstVisitor<'ast> for PurityVisitor<'_> {
                             if self.tables.enum_variant_names.contains(&q) {
                                 return;
                             }
+                            if tname == "self"
+                                && let Some(imp_ty) = self.cur_impl_type
+                                && let Some(mcands) = self.method_candidates
+                                && mcands.contains(&(imp_ty.to_string(), field.clone()))
+                            {
+                                return;
+                            }
                         }
                         self.visit_expr(target);
                         if !self.tables.pure_method_names.contains(field) {
@@ -306,8 +315,158 @@ fn block_is_pure(blk: &Block, candidates: &BTreeSet<String>, tables: &PurityTabl
     let mut v = PurityVisitor {
         candidates,
         tables,
+        cur_impl_type: None,
+        method_candidates: None,
         ok: true,
     };
     v.visit_block(blk);
     v.ok
+}
+
+fn impl_target_head_name(ty: &TypeExpr) -> String {
+    match ty {
+        TypeExpr::Named { name, .. } => name.clone(),
+        _ => ty.display_name(),
+    }
+}
+
+/// Fixed-point purity inference for module-local private (`!is_pub`) non-`inout` inherent `impl`
+/// methods, complementing [`infer_private_pure_fns_with_tables`].
+pub fn infer_private_pure_methods_with_tables(
+    program: &Program,
+    tables: &PurityTables<'_>,
+    inferred_pure_fns: &BTreeSet<String>,
+) -> BTreeSet<(String, String)> {
+    let mut method_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Impl(imp) = item
+            && imp.interface.is_none()
+        {
+            let tname = impl_target_head_name(&imp.target_ty);
+            for m in &imp.methods {
+                *method_counts.entry((tname.clone(), m.name.clone())).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut candidates: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut cand_decls: BTreeMap<(String, String), &FnDecl> = BTreeMap::new();
+    for item in &program.items {
+        if let Item::Impl(imp) = item
+            && imp.interface.is_none()
+        {
+            let tname = impl_target_head_name(&imp.target_ty);
+            for m in &imp.methods {
+                let key = (tname.clone(), m.name.clone());
+                if m.is_pub
+                    || m.is_pure
+                    || m.is_async
+                    || m.is_ghost
+                    || !m.effects.is_empty()
+                    || m.params.iter().any(|p| p.is_inout)
+                    || method_counts.get(&key).copied().unwrap_or(0) > 1
+                    || m.attrs.iter().any(|a| {
+                        matches!(
+                            a.name.as_str(),
+                            "test" | "bench" | "gpu.kernel" | "ffi.export" | "proof.fn"
+                        )
+                    })
+                {
+                    continue;
+                }
+                candidates.insert(key.clone());
+                cand_decls.insert(key, m);
+            }
+        }
+    }
+    if candidates.is_empty() {
+        return candidates;
+    }
+    loop {
+        let mut removed = Vec::new();
+        for key in &candidates {
+            if let Some(m) = cand_decls.get(key) {
+                let mut v = PurityVisitor {
+                    candidates: inferred_pure_fns,
+                    tables,
+                    cur_impl_type: Some(key.0.as_str()),
+                    method_candidates: Some(&candidates),
+                    ok: true,
+                };
+                v.visit_block(&m.body);
+                if !v.ok {
+                    removed.push(key.clone());
+                }
+            }
+        }
+        if removed.is_empty() {
+            break;
+        }
+        for r in removed {
+            candidates.remove(&r);
+        }
+    }
+    candidates
+}
+
+/// Standalone private pure inherent-method inference directly from a [`Program`] AST.
+pub fn infer_private_pure_methods(program: &Program) -> BTreeSet<(String, String)> {
+    let inferred_fns = infer_private_pure_fns(program);
+    let mut fn_is_pure: BTreeMap<String, bool> = BTreeMap::new();
+    let mut fn_counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut extern_fn_names: BTreeSet<String> = BTreeSet::new();
+    let mut record_names: BTreeSet<String> = BTreeSet::new();
+    let mut enum_variant_names: BTreeSet<String> = BTreeSet::new();
+    let mut method_flags: Vec<(&str, bool)> = Vec::new();
+    for item in &program.items {
+        match item {
+            Item::Fn(f) => {
+                *fn_counts.entry(f.name.clone()).or_insert(0) += 1;
+                fn_is_pure.entry(f.name.clone()).or_insert(f.is_pure);
+            }
+            Item::ExternFn(ef) => {
+                extern_fn_names.insert(ef.name.clone());
+            }
+            Item::Record(r) => {
+                record_names.insert(r.name.clone());
+                if let Some(short) = r.name.rsplit('.').next() {
+                    record_names.insert(short.to_string());
+                }
+            }
+            Item::Enum(en) => {
+                let short_en = en.name.rsplit('.').next().unwrap_or(en.name.as_str());
+                for v in &en.variants {
+                    enum_variant_names.insert(v.name.clone());
+                    enum_variant_names.insert(format!("{}.{}", en.name, v.name));
+                    enum_variant_names.insert(format!("{}.{}", short_en, v.name));
+                }
+            }
+            Item::Impl(imp) => {
+                for m in &imp.methods {
+                    let ok = m.is_pure && !m.params.first().is_some_and(|p| p.is_inout);
+                    method_flags.push((m.name.as_str(), ok));
+                }
+            }
+            Item::Interface(iface) => {
+                for m in &iface.methods {
+                    let ok = m.is_pure && !m.params.first().is_some_and(|p| p.is_inout);
+                    method_flags.push((m.name.as_str(), ok));
+                }
+            }
+            _ => {}
+        }
+    }
+    let overloaded_fns: BTreeSet<String> = fn_counts
+        .into_iter()
+        .filter_map(|(k, n)| (n > 1).then_some(k))
+        .collect();
+    let pure_method_names = build_pure_method_name_set(method_flags);
+    let tables = PurityTables {
+        fn_is_pure: &fn_is_pure,
+        overloaded_fns: &overloaded_fns,
+        extern_fn_names: &extern_fn_names,
+        record_names: &record_names,
+        enum_variant_names: &enum_variant_names,
+        pure_method_names: &pure_method_names,
+    };
+    infer_private_pure_methods_with_tables(program, &tables, &inferred_fns)
 }

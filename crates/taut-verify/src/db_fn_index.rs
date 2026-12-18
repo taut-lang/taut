@@ -29,6 +29,7 @@ pub(crate) struct PureDepEntry {
 pub(crate) struct FnEnvSemantics<'a> {
     pub all_fns: &'a BTreeMap<String, FnDecl>,
     pub fn_modifies: Option<&'a BTreeMap<String, BTreeMap<String, crate::checker::ParamModifies>>>,
+    pub inferred_pure_methods: Option<&'a BTreeSet<(String, String)>>,
     pub non_total_fns: Option<&'a BTreeSet<String>>,
     pub inferred_ghost_fns: Option<&'a BTreeSet<String>>,
     pub recursive_sccs: Option<&'a BTreeMap<String, usize>>,
@@ -42,6 +43,7 @@ impl<'a> FnEnvSemantics<'a> {
         Self {
             all_fns,
             fn_modifies: None,
+            inferred_pure_methods: None,
             non_total_fns: None,
             inferred_ghost_fns: None,
             recursive_sccs: None,
@@ -325,6 +327,14 @@ pub(crate) fn compute_fn_env_index_with_opts(
         None => {
             owned_fn_modifies = crate::checker::compute_program_fn_modifies(prog);
             &owned_fn_modifies
+        }
+    };
+    let owned_inferred_pure_methods;
+    let inferred_pure_methods = match sem.inferred_pure_methods {
+        Some(m) => m,
+        None => {
+            owned_inferred_pure_methods = taut_prove::infer_private_pure_methods(prog);
+            &owned_inferred_pure_methods
         }
     };
     let non_int_types = collect_non_int_type_names(prog);
@@ -726,6 +736,9 @@ pub(crate) fn compute_fn_env_index_with_opts(
 
                 for (mi, m) in imp.methods.iter().enumerate() {
                     let mod_key = format!("{}.{}", impl_head, m.name);
+                    let eff_m_pure = m.is_pure
+                        || (imp.interface.is_none()
+                            && inferred_pure_methods.contains(&(impl_head.to_string(), m.name.clone())));
                     let is_non_total = sem
                         .non_total_fns
                         .is_some_and(|s| s.contains(&mod_key) || s.contains(&m.name));
@@ -736,7 +749,7 @@ pub(crate) fn compute_fn_env_index_with_opts(
                         impl_iface_key,
                         m.is_pub,
                         m.is_pub_pkg,
-                        m.is_pure,
+                        eff_m_pure,
                         m.is_async,
                         m.is_ghost,
                         m.is_unsafe,
@@ -833,13 +846,13 @@ pub(crate) fn compute_fn_env_index_with_opts(
                     }
 
                     // Layer 3: body-unfolding hash ONLY for unfoldable pure / generic / comptime / GPU methods.
-                    let unfolds_normally = (m.is_pure
+                    let unfolds_normally = (eff_m_pure
                         && fn_body_may_unfold_as_pure_callee(m, &non_int_types))
                         || !m.type_params.is_empty()
                         || !imp.type_params.is_empty()
                         || m.is_comptime
                         || fn_is_gpu_body_item(m);
-                    let is_opaque_or_loop_pure = m.is_pure && !unfolds_normally;
+                    let is_opaque_or_loop_pure = eff_m_pure && !unfolds_normally;
 
                     if unfolds_normally || is_opaque_or_loop_pure {
                         let mut bw = Sha256FmtWriter::new();

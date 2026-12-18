@@ -1548,6 +1548,13 @@ impl CheckerCtx {
             // Inherent `impl Target { ... }`
             for m in &imp.methods {
                 let mut concrete_m = subst_fn_self(m, &imp.target_ty);
+                if self
+                    .defs
+                    .inferred_pure_methods
+                    .contains(&(tname.clone(), m.name.clone()))
+                {
+                    concrete_m.is_pure = true;
+                }
                 concrete_m.name = format!("{}::{}", tname, m.name);
                 self.check_fn(&concrete_m);
             }
@@ -1768,6 +1775,13 @@ impl CheckerCtx {
         }
         let m = &imp.methods[method_idx];
         let mut concrete_m = subst_fn_self(m, &imp.target_ty);
+        if self
+            .defs
+            .inferred_pure_methods
+            .contains(&(tname.clone(), m.name.clone()))
+        {
+            concrete_m.is_pure = true;
+        }
         concrete_m.name = format!("{}::{}", tname, m.name);
         self.check_fn(&concrete_m);
         self.fn_state.cur_allow_redundant_check = prev_allow;

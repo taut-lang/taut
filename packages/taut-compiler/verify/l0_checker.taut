@@ -216,7 +216,8 @@ impl L0Verifier {
                         match arena_get_expr(arena, tail_eid) {
                             Some(te) => {
                                 if (te.kind.tag() == syntax.ExprKind.ExIf.tag() && te.rhs.is_some())
-                                    || te.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                                    || te.kind.tag() == syntax.ExprKind.ExBlock.tag()
+                                    || te.kind.tag() == syntax.ExprKind.ExMatch.tag() {
                                     tail_is_branching = true
                                 }
                             }
@@ -275,6 +276,7 @@ impl L0Verifier {
                     ens_env,
                     tail_eid,
                     res_iv,
+                    true,
                     types,
                     d.span
                 )
@@ -642,6 +644,7 @@ impl L0Verifier {
                                         env,
                                         st.expr,
                                         r_iv,
+                                        false,
                                         types,
                                         st.span
                                     )

@@ -549,73 +549,43 @@ impl CheckerCtx {
                                 env.set_float(vname.clone(), lo, hi);
                             }
 
-                            // Update tracked `__len__<vname>` AND `__arr__<vname>` on `xs = push(xs, v)`!
+                            // Unified semantic `List.push` boundary propagation (`xs = push(xs, v)`):
                             if let ExprKind::Call { callee, args } = &new_expr.kind
                                 && matches!(&callee.kind, ExprKind::Ident(fnm) if fnm == "push")
                                 && args.len() == 2
                                 && matches!(&args[0].value.kind, ExprKind::Ident(s) if s == vname)
                             {
-                                let lk = format!("__len__{}", vname);
-                                env.set_int(
-                                    lk.clone(),
-                                    AbsInt::top().refine_interval(old_list_len.interval.add(Interval::exact(1))),
+                                let elem_ty = expected_ty_opt.as_ref().and_then(|t| {
+                                    match self.resolve_base_type(t) {
+                                        TypeExpr::Named { name, args: ta, .. } if name == "List" => ta.first().cloned(),
+                                        _ => None,
+                                    }
+                                });
+                                let elem_kind = self
+                                    .fn_state
+                                    .cur_elem_int_kinds
+                                    .get(vname)
+                                    .copied()
+                                    .or_else(|| {
+                                        expected_ty_opt
+                                            .as_ref()
+                                            .and_then(|t| self.container_elem_scalar_kind(t))
+                                    });
+                                self.apply_list_push_facts(
+                                    vname,
+                                    vname,
+                                    old_list_len,
+                                    Vec::new(),
+                                    elem_kind,
+                                    elem_ty.as_ref(),
+                                    args[1].value.clone(),
+                                    Vec::new(),
+                                    *span,
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    var_types,
                                 );
-                                let prev_l = self.fresh_internal_name(&format!("__ssa_{}", lk));
-                                smt_int_vars.insert(lk.clone());
-                                smt_int_vars.insert(prev_l.clone());
-                                rename_ident_in_premises(smt_premises, &lk, &prev_l);
-                                smt_premises.push((
-                                    Expr {
-                                        kind: ExprKind::Binary {
-                                            op: BinOp::Eq,
-                                            left: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span: *span , id: Default::default() }),
-                                            right: Box::new(Expr {
-                                                kind: ExprKind::Binary {
-                                                    op: BinOp::Add,
-                                                    left: Box::new(Expr { kind: ExprKind::Ident(prev_l.clone()), span: *span , id: Default::default() }),
-                                                    right: Box::new(Expr { kind: ExprKind::Int(1), span: *span , id: Default::default() }),
-                                                },
-                                                span: *span,
-                                             id: Default::default() }),
-                                        },
-                                        span: *span,
-                                     id: Default::default() },
-                                    BTreeMap::new(),
-                                ));
-                                // Soundly advance `__arr__<vname>` via SSA store at index `prev_l`
-                                // (or detach it from the old array when element is non-Int / non-SMT)
-                                // so `xs = push(xs, v)` NEVER leaves a stale constant array at `xs[prev_l]`!
-                                let ak = format!("__arr__{}", vname);
-                                let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", vname));
-                                self.copy_elem_int_kind(&prev_ak, vname);
-                                rename_ident_in_premises(smt_premises, &ak, &prev_ak);
-                                let push_val_ty = self.infer_expr_type(&args[1].value, var_types);
-                                if self.is_int_ty(&push_val_ty) && self.expr_smt_encodable(&args[1].value) {
-                                    let mut val_ren = args[1].value.clone();
-                                    rename_ident_in_expr(&mut val_ren, &lk, &prev_l);
-                                    rename_ident_in_expr(&mut val_ren, &ak, &prev_ak);
-                                    smt_premises.push((
-                                        Expr {
-                                            kind: ExprKind::Binary {
-                                                op: BinOp::Eq,
-                                                left: Box::new(Expr { kind: ExprKind::Ident(ak), span: *span , id: Default::default() }),
-                                                right: Box::new(Expr {
-                                                    kind: ExprKind::Call {
-                                                        callee: Box::new(Expr { kind: ExprKind::Ident("__smt_store".into()), span: *span , id: Default::default() }),
-                                                        args: vec![
-                                                            CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_ak), span: *span , id: Default::default() } },
-                                                            CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_l), span: *span , id: Default::default() } },
-                                                            CallArg { name: None, value: val_ren },
-                                                        ],
-                                                    },
-                                                    span: *span,
-                                                 id: Default::default() }),
-                                            },
-                                            span: *span,
-                                         id: Default::default() },
-                                        BTreeMap::new(),
-                                    ));
-                                }
                             } else if expected_ty_opt
                                 .as_ref()
                                 .is_some_and(|t| {
@@ -1032,15 +1002,39 @@ impl CheckerCtx {
                                         );
                                         false
                                     };
-                                    // Always advance/invalidate `__arr__<lpath_flat>` on ANY index write
-                                    // (`xs[i] = v`, `xs[i] += v`, `p.xs[i] = v`, or non-SMT values) so
-                                    // stale pre-write constant arrays can NEVER survive!
+                                    // Always advance/invalidate `__arr__<lpath_flat>` (and SoA `__arr__<lpath_flat>__f_*`
+                                    // for `List[Record]` / `Array[Record, N]`) on ANY index write so stale pre-write
+                                    // arrays can NEVER survive!
                                     let lpath_flat = lpath.replace('.', "__");
                                     env.invalidate_euf_array_selects(&lpath);
                                     let ak = format!("__arr__{}", lpath_flat);
                                     let lk = format!("__len__{}", lpath_flat);
                                     let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", lpath_flat));
                                     self.copy_elem_int_kind(&prev_ak, &lpath);
+                                    let elem_rec_opt = match &list_ty {
+                                        TypeExpr::Named { name: tn, args: ta, .. } if tn == "List" => {
+                                            ta.first().and_then(|et| match self.resolve_base_type(et) {
+                                                TypeExpr::Named { name: rn, .. } => self.defs.records.get(&rn).cloned(),
+                                                _ => None,
+                                            })
+                                        }
+                                        TypeExpr::Array { elem, .. } => match self.resolve_base_type(elem) {
+                                            TypeExpr::Named { name: rn, .. } => self.defs.records.get(&rn).cloned(),
+                                            _ => None,
+                                        },
+                                        _ => None,
+                                    };
+                                    let mut soa_prevs: Vec<(String, String, String)> = Vec::new();
+                                    if let Some(ref erec) = elem_rec_opt {
+                                        for ef in &erec.fields {
+                                            if self.is_repr_int_ty(&ef.ty) {
+                                                let fak = format!("__arr__{}__f_{}", lpath_flat, ef.name);
+                                                let prev_fak = self.fresh_internal_name(&format!("__arr__ssa_{}__f_{}", lpath_flat, ef.name));
+                                                rename_ident_in_premises(smt_premises, &fak, &prev_fak);
+                                                soa_prevs.push((ef.name.clone(), fak, prev_fak));
+                                            }
+                                        }
+                                    }
                                     rename_ident_in_premises(smt_premises, &ak, &prev_ak);
                                     let store_val_ty = self.infer_expr_type(value, var_types);
                                     if matches!(op, AssignOp::DivSet) && self.is_int_ty(&store_val_ty) {
@@ -1143,19 +1137,96 @@ impl CheckerCtx {
                                                     span: *span,
                                                  id: Default::default() }
                                             };
-                                            smt_premises.push((
-                                                Expr {
-                                                    kind: ExprKind::Binary {
-                                                        op: BinOp::Eq,
-                                                        left: Box::new(Expr { kind: ExprKind::Ident(ak), span: *span , id: Default::default() }),
-                                                        right: Box::new(next_arr_expr),
-                                                    },
-                                                    span: *span,
-                                                 id: Default::default() },
-                                                BTreeMap::new(),
-                                            ));
+                                                smt_premises.push((
+                                                    Expr {
+                                                        kind: ExprKind::Binary {
+                                                            op: BinOp::Eq,
+                                                            left: Box::new(Expr { kind: ExprKind::Ident(ak), span: *span , id: Default::default() }),
+                                                            right: Box::new(next_arr_expr),
+                                                        },
+                                                        span: *span,
+                                                     id: Default::default() },
+                                                    BTreeMap::new(),
+                                                ));
+                                            }
+                                        } else if !soa_prevs.is_empty()
+                                            && matches!(op, AssignOp::Set)
+                                            && self.expr_smt_encodable(index)
+                                        {
+                                            let mut idx_ren = index.clone();
+                                            let mut idx_ok = rename_ident_in_expr_checked(&mut idx_ren, &ak, &prev_ak);
+                                            for (_, ofak, oprev) in &soa_prevs {
+                                                idx_ok &= rename_ident_in_expr_checked(&mut idx_ren, ofak, oprev);
+                                            }
+                                            if idx_ok {
+                                                for (ef_name, fak, prev_fak) in &soa_prevs {
+                                                    if let Some(mut fval) = self.resolve_record_field_val_expr(value, ef_name, *span)
+                                                        && self.expr_smt_encodable(&fval)
+                                                    {
+                                                        let mut val_ok = rename_ident_in_expr_checked(&mut fval, &ak, &prev_ak);
+                                                        for (_, ofak, oprev) in &soa_prevs {
+                                                            val_ok &= rename_ident_in_expr_checked(&mut fval, ofak, oprev);
+                                                        }
+                                                        if val_ok {
+                                                            let store_expr = Expr {
+                                                                kind: ExprKind::Call {
+                                                                    callee: Box::new(Expr { kind: ExprKind::Ident("__smt_store".into()), span: *span, id: Default::default() }),
+                                                                    args: vec![
+                                                                        CallArg { name: None, value: Expr { kind: ExprKind::Ident(prev_fak.clone()), span: *span, id: Default::default() } },
+                                                                        CallArg { name: None, value: (*idx_ren).clone() },
+                                                                        CallArg { name: None, value: fval },
+                                                                    ],
+                                                                },
+                                                                span: *span,
+                                                                id: Default::default(),
+                                                            };
+                                                            let next_arr_expr = if idx_proved_in_bounds {
+                                                                store_expr
+                                                            } else {
+                                                                let in_bounds_cond = Expr {
+                                                                    kind: ExprKind::Binary {
+                                                                        op: BinOp::And,
+                                                                        left: Box::new(Expr {
+                                                                            kind: ExprKind::Binary {
+                                                                                op: BinOp::Ge,
+                                                                                left: Box::new((*idx_ren).clone()),
+                                                                                right: Box::new(Expr { kind: ExprKind::Int(0), span: *span, id: Default::default() }),
+                                                                            },
+                                                                            span: *span,
+                                                                            id: Default::default(),
+                                                                        }),
+                                                                        right: Box::new(Expr {
+                                                                            kind: ExprKind::Binary {
+                                                                                op: BinOp::Lt,
+                                                                                left: Box::new((*idx_ren).clone()),
+                                                                                right: Box::new(Expr { kind: ExprKind::Ident(lk.clone()), span: *span, id: Default::default() }),
+                                                                            },
+                                                                            span: *span,
+                                                                            id: Default::default(),
+                                                                        }),
+                                                                    },
+                                                                    span: *span,
+                                                                    id: Default::default(),
+                                                                };
+                                                                Expr {
+                                                                    kind: ExprKind::If {
+                                                                        cond: Box::new(in_bounds_cond),
+                                                                        then_block: Block { stmts: Vec::new(), tail: Some(Box::new(store_expr)), span: *span },
+                                                                        else_branch: Some(Box::new(Expr { kind: ExprKind::Ident(prev_fak.clone()), span: *span, id: Default::default() })),
+                                                                    },
+                                                                    span: *span,
+                                                                    id: Default::default(),
+                                                                }
+                                                            };
+                                                            smt_premises.push((
+                                                                Self::make_bind_eq(fak.clone(), next_arr_expr, *span),
+                                                                BTreeMap::new(),
+                                                            ));
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
-                                    }
                                 }
                             }
                             if let TypeExpr::Named { name: ln, args: la, .. } = &list_ty {

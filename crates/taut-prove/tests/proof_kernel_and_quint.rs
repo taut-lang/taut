@@ -1137,3 +1137,49 @@ fn l0_widen_preserves_scalar_kind_and_bounded_range_shl_is_sound() {
         "narrow Int8 `(64 as Int8) << [0, 1]` wraps to -128 and MUST fall back to full Int8 [-128, 127]"
     );
 }
+
+#[test]
+fn l0_eval_deep_nested_pure_calls_is_linear_no_4_to_d_blowup() {
+    use taut_prove::l0::{AbsInt, Interval, L0Env};
+
+    // Mirrors `mir_inc` in `packages/taut-compiler/mir/mir_ir.taut` called at depth 24
+    // (previously triggered 4^24 exponential re-evaluation in `eval_abs_int` / `eval_pure_fn_call_summary`).
+    let fn_src = r#"
+pub pure fn mir_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 { 0 } else if i < 9223372036854775807 { i + 1 } else { i }
+}
+pub pure fn call_24(x Int) Int {
+    mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(mir_inc(x))))))))))))))))))))))))
+}
+"#;
+    let prog = parse(fn_src).expect("parse deep mir_inc");
+    let taut_syntax::Item::Fn(inc_fn) = &prog.items[0] else {
+        panic!("expected mir_inc fn");
+    };
+    let taut_syntax::Item::Fn(call_fn) = &prog.items[1] else {
+        panic!("expected call_24 fn");
+    };
+    let mut pfns = std::collections::BTreeMap::new();
+    pfns.insert(inc_fn.name.clone(), inc_fn.clone());
+    let mut env = L0Env {
+        pure_fns: std::sync::Arc::new(pfns),
+        ..Default::default()
+    };
+    env.set_int("x", AbsInt::from_interval(Interval { min: 0, max: 100 }));
+    let tail = call_fn.body.tail.as_ref().expect("tail");
+    let t0 = std::time::Instant::now();
+    let res = env.eval_abs_int(tail, None);
+    let elapsed = t0.elapsed();
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "depth-24 nested pure call eval took {:?} (expected linear < 500ms, no 4^D blowup)",
+        elapsed
+    );
+    assert!(
+        res.interval.min >= 0,
+        "depth-24 mir_inc result must preserve `ensures result >= 0`, got {:?}",
+        res.interval
+    );
+}

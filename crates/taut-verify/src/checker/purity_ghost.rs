@@ -64,6 +64,53 @@ pub(super) fn infer_private_pure_fns(
     taut_prove::infer_private_pure_fns_with_tables(program, &tables)
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) fn infer_private_pure_methods(
+    program: &Program,
+    all_fns: &BTreeMap<String, FnDecl>,
+    fn_overloads: &BTreeMap<String, Vec<FnDecl>>,
+    extern_fns: &BTreeMap<String, ExternFnDecl>,
+    records: &BTreeMap<String, RecordDecl>,
+    enum_variants: &BTreeMap<String, super::VariantInfo>,
+    inherent_methods: &BTreeMap<(String, String), Vec<FnDecl>>,
+    impl_methods: &BTreeMap<(String, String), Vec<(String, FnDecl)>>,
+    inferred_pure_fns: &BTreeSet<String>,
+) -> BTreeSet<(String, String)> {
+    let method_flags = inherent_methods
+        .iter()
+        .flat_map(|((_, mname), cands)| {
+            cands
+                .iter()
+                .map(move |m| (mname.as_str(), m.is_pure && !m.params.first().is_some_and(|p| p.is_inout)))
+        })
+        .chain(impl_methods.iter().flat_map(|((_, mname), cands)| {
+            cands
+                .iter()
+                .map(move |(_, m)| (mname.as_str(), m.is_pure && !m.params.first().is_some_and(|p| p.is_inout)))
+        }));
+    let pure_method_names = taut_prove::build_pure_method_name_set(method_flags);
+    let fn_is_pure: BTreeMap<String, bool> = all_fns
+        .iter()
+        .map(|(k, f)| (k.clone(), f.is_pure))
+        .collect();
+    let overloaded_fns: BTreeSet<String> = fn_overloads
+        .iter()
+        .filter_map(|(k, v)| (v.len() > 1).then_some(k.clone()))
+        .collect();
+    let extern_fn_names: BTreeSet<String> = extern_fns.keys().cloned().collect();
+    let record_names: BTreeSet<String> = records.keys().cloned().collect();
+    let enum_variant_names: BTreeSet<String> = enum_variants.keys().cloned().collect();
+    let tables = taut_prove::PurityTables {
+        fn_is_pure: &fn_is_pure,
+        overloaded_fns: &overloaded_fns,
+        extern_fn_names: &extern_fn_names,
+        record_names: &record_names,
+        enum_variant_names: &enum_variant_names,
+        pure_method_names: &pure_method_names,
+    };
+    taut_prove::infer_private_pure_methods_with_tables(program, &tables, inferred_pure_fns)
+}
+
 /// Returns `true` when `body` consists solely of tactic proof blocks (`proof { ... }` / `by { ... }`)
 /// with zero runtime statements and no tail expression.
 pub(crate) fn body_is_pure_tactic_proof(body: &Block) -> bool {

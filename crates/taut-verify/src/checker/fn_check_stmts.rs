@@ -443,30 +443,71 @@ impl CheckerCtx {
                         } else {
                             None
                         };
-                    let pre_ident_rec_fields: Option<(String, Vec<(String, TypeExpr, AbsInt, Option<(f64, f64)>, bool, Option<ScalarKind>)>)> =
-                        if let ExprKind::Ident(src) = &value.kind {
-                            if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(&effective_ty) {
-                                self.defs.records.get(&rname).map(|rec| {
-                                    let fs = rec
-                                        .fields
-                                        .iter()
-                                        .map(|f| {
-                                            let src_k = format!("{}.{}", src, f.name);
-                                            let fabs = env.get_int(&src_k);
-                                            let fiv = env.floats.get(&src_k).copied();
-                                            let ffin = env.finite_floats.contains(&src_k);
-                                            let fsk = self.float_scalar_of_ty(&f.ty);
-                                            (f.name.clone(), f.ty.clone(), fabs, fiv, ffin, fsk)
-                                        })
-                                        .collect();
-                                    (src.clone(), fs)
-                                })
-                            } else {
-                                None
-                            }
+                    let pre_ident_rec_fields: Option<(
+                        String,
+                        Vec<(String, TypeExpr, AbsInt, Option<(f64, f64)>, bool, Option<ScalarKind>, AbsInt)>,
+                    )> = if let ExprKind::Ident(src) = &value.kind {
+                        if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(&effective_ty) {
+                            self.defs.records.get(&rname).map(|rec| {
+                                fn collect_rec_copy_fields(
+                                    ctx: &CheckerCtx,
+                                    src: &str,
+                                    rel_prefix: &str,
+                                    rec: &RecordDecl,
+                                    env: &L0Env,
+                                    visited: &mut BTreeSet<String>,
+                                    depth: usize,
+                                    out: &mut Vec<(String, TypeExpr, AbsInt, Option<(f64, f64)>, bool, Option<ScalarKind>, AbsInt)>,
+                                ) {
+                                    if depth > 4 {
+                                        return;
+                                    }
+                                    for f in &rec.fields {
+                                        let rel = if rel_prefix.is_empty() {
+                                            f.name.clone()
+                                        } else {
+                                            format!("{}.{}", rel_prefix, f.name)
+                                        };
+                                        let src_k = format!("{}.{}", src, rel);
+                                        let base_fty = ctx.resolve_base_type(&f.ty);
+                                        if let TypeExpr::Named { name: sub_rn, .. } = &base_fty
+                                            && let Some(sub_rec) = ctx.defs.records.get(sub_rn)
+                                            && visited.insert(sub_rn.clone())
+                                        {
+                                            collect_rec_copy_fields(
+                                                ctx,
+                                                src,
+                                                &rel,
+                                                sub_rec,
+                                                env,
+                                                visited,
+                                                depth + 1,
+                                                out,
+                                            );
+                                            visited.remove(sub_rn);
+                                            continue;
+                                        }
+                                        let fabs = env.get_int(&src_k);
+                                        let fiv = env.floats.get(&src_k).copied();
+                                        let ffin = env.finite_floats.contains(&src_k);
+                                        let fsk = ctx.float_scalar_of_ty(&f.ty);
+                                        let src_lk = format!("__len__{}", src_k.replace('.', "__"));
+                                        let labs = env.get_int(&src_lk);
+                                        out.push((rel, f.ty.clone(), fabs, fiv, ffin, fsk, labs));
+                                    }
+                                }
+                                let mut fs = Vec::new();
+                                let mut visited = BTreeSet::new();
+                                visited.insert(rname.clone());
+                                collect_rec_copy_fields(self, src, "", rec, env, &mut visited, 0, &mut fs);
+                                (src.clone(), fs)
+                            })
                         } else {
                             None
-                        };
+                        }
+                    } else {
+                        None
+                    };
                     let pre_list_filled_n: Option<AbsInt> = match &value.kind {
                         ExprKind::Call { callee, args }
                             if (is_list_filled_callee(callee) || is_bytes_filled_callee(callee))
@@ -486,14 +527,17 @@ impl CheckerCtx {
                         self.fn_state.cur_variant_ensures.remove(name);
                         let prev_int_kind = self.fn_state.cur_int_var_kinds.remove(name);
                         self.fn_state.cur_elem_int_kinds.remove(name);
+                        self.fn_state.cur_map_vars.remove(name);
                         self.fn_state.cur_uint64_vars.remove(name);
                         self.fn_state.cur_float_sorts.remove(name);
                         self.fn_state.cur_bool_vars.remove(name);
                         self.fn_state.cur_var_type_names.remove(name);
                         smt_int_vars.remove(name);
                         let dot_pfx = format!("{}.", name);
+                        let flat_pfx = format!("{}__", name);
                         self.fn_state.cur_int_var_kinds.retain(|k, _| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_elem_int_kinds.retain(|k, _| !k.starts_with(&dot_pfx));
+                        self.fn_state.cur_map_vars.retain(|k| !k.starts_with(&flat_pfx));
                         self.fn_state.cur_uint64_vars.retain(|k| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_float_sorts.retain(|k, _| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_bool_vars.retain(|k| !k.starts_with(&dot_pfx));
@@ -779,7 +823,7 @@ impl CheckerCtx {
                             }
                         }
                     } else if let Some((src, fields_snap)) = pre_ident_rec_fields {
-                        for (fname, fty, fabs, fiv, ffin, fsk) in fields_snap {
+                        for (fname, fty, fabs, fiv, ffin, fsk, labs) in fields_snap {
                             let src_k = format!("{}.{}", src, fname);
                             let dst_k = format!("{}.{}", name, fname);
                             env.set_int(dst_k.clone(), fabs);
@@ -830,6 +874,85 @@ impl CheckerCtx {
                                         BTreeMap::new(),
                                     ));
                                 }
+                            } else if let TypeExpr::Named { name: fty_name, args: fty_args, .. } =
+                                self.resolve_base_type(&fty)
+                                && (fty_name == "List" || fty_name == "Bytes")
+                                && src != *name
+                            {
+                                let dst_flat = dst_k.replace('.', "__");
+                                let src_flat = src_k.replace('.', "__");
+                                let dst_lk = format!("__len__{}", dst_flat);
+                                let src_lk = format!("__len__{}", src_flat);
+                                env.set_int(
+                                    dst_lk.clone(),
+                                    labs.refine_interval(Interval {
+                                        min: 0,
+                                        max: i64::MAX as i128,
+                                    }),
+                                );
+                                env.diffs.insert((dst_lk.clone(), src_lk.clone()), 0);
+                                env.diffs.insert((src_lk.clone(), dst_lk.clone()), 0);
+                                smt_int_vars.insert(dst_lk.clone());
+                                smt_int_vars.insert(src_lk.clone());
+                                smt_premises.push((
+                                    Self::make_bind_eq(
+                                        dst_lk,
+                                        Expr { kind: ExprKind::Ident(src_lk), span: *span, id: Default::default() },
+                                        *span,
+                                    ),
+                                    BTreeMap::new(),
+                                ));
+                                let dst_ak = format!("__arr__{}", dst_flat);
+                                let src_ak = format!("__arr__{}", src_flat);
+                                smt_premises.push((
+                                    Self::make_bind_eq(
+                                        dst_ak,
+                                        Expr { kind: ExprKind::Ident(src_ak), span: *span, id: Default::default() },
+                                        *span,
+                                    ),
+                                    BTreeMap::new(),
+                                ));
+                                // Propagate SoA record-element arrays `__arr__{flat}__f_{ef}` for `List[Record]`!
+                                if fty_name == "List"
+                                    && let Some(elem_ty) = fty_args.first()
+                                    && let TypeExpr::Named { name: ername, .. } = self.resolve_base_type(elem_ty)
+                                    && let Some(erec) = self.defs.records.get(&ername).cloned()
+                                {
+                                    for ef in &erec.fields {
+                                        if self.is_repr_int_ty(&ef.ty) {
+                                            let dst_fak = format!("__arr__{}__f_{}", dst_flat, ef.name);
+                                            let src_fak = format!("__arr__{}__f_{}", src_flat, ef.name);
+                                            smt_premises.push((
+                                                Self::make_bind_eq(
+                                                    dst_fak,
+                                                    Expr { kind: ExprKind::Ident(src_fak), span: *span, id: Default::default() },
+                                                    *span,
+                                                ),
+                                                BTreeMap::new(),
+                                            ));
+                                        }
+                                    }
+                                }
+                            } else if self.is_std_int_map_ty(&fty) && src != *name {
+                                let dst_flat = dst_k.replace('.', "__");
+                                let src_flat = src_k.replace('.', "__");
+                                self.fn_state.cur_map_vars.insert(dst_flat.clone());
+                                smt_premises.push((
+                                    Self::make_bind_eq(
+                                        format!("__set__{}", dst_flat),
+                                        Expr { kind: ExprKind::Ident(format!("__set__{}", src_flat)), span: *span, id: Default::default() },
+                                        *span,
+                                    ),
+                                    BTreeMap::new(),
+                                ));
+                                smt_premises.push((
+                                    Self::make_bind_eq(
+                                        format!("__arr__map__{}", dst_flat),
+                                        Expr { kind: ExprKind::Ident(format!("__arr__map__{}", src_flat)), span: *span, id: Default::default() },
+                                        *span,
+                                    ),
+                                    BTreeMap::new(),
+                                ));
                             }
                         }
                     }

@@ -80,7 +80,8 @@ pub use optimality::{
 };
 pub use purity::{
     PurityTables, build_pure_method_name_set, infer_private_pure_fns,
-    infer_private_pure_fns_with_tables,
+    infer_private_pure_fns_with_tables, infer_private_pure_methods,
+    infer_private_pure_methods_with_tables,
 };
 pub use proof_kernel::{
     FarkasLinearLe, KERNEL_PROOF_FORMAT, KernelBvOp, KernelCmp, KernelProofBundle, KernelProofCert,

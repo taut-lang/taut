@@ -926,6 +926,24 @@ impl CheckerCtx {
                 }
             }
         }
+        let inferred_pure_methods = purity_ghost::infer_private_pure_methods(
+            program,
+            &all_fns,
+            &fn_overloads,
+            &extern_fns,
+            &records,
+            &enum_variants,
+            &inherent_methods,
+            &impl_methods,
+            &inferred_pure_fns,
+        );
+        for (tname, mname) in &inferred_pure_methods {
+            if let Some(cands) = inherent_methods.get_mut(&(tname.clone(), mname.clone())) {
+                for m in cands.iter_mut() {
+                    m.is_pure = true;
+                }
+            }
+        }
         let inferred_ghost_fns = purity_ghost::infer_ghost_only_fns(program, &records, &type_aliases);
 
         // Compute fixpoint subset of `pure_fn_overloads` that are strictly scalar (Int/Float/Bool) and SMT-encodable.
@@ -1025,13 +1043,16 @@ impl CheckerCtx {
             {
                 let tname = type_head_name(&imp.target_ty);
                 for m in &imp.methods {
-                    if !m.is_pure
+                    let eff_pure = m.is_pure
+                        || inferred_pure_methods.contains(&(tname.clone(), m.name.clone()));
+                    if !eff_pure
                         || !m.type_params.is_empty()
                         || m.params.iter().any(|p| p.is_inout)
                     {
                         continue;
                     }
-                    let full_m = subst_fn_self(m, &imp.target_ty);
+                    let mut full_m = subst_fn_self(m, &imp.target_ty);
+                    full_m.is_pure = true;
                     let base_key = format!("{}__{}", tname, m.name);
                     let is_overloaded = inherent_methods
                         .get(&(tname.clone(), m.name.clone()))
@@ -1267,6 +1288,44 @@ impl CheckerCtx {
             }
         }
 
+        // Phase 4.2a: Synthesize sound-by-construction definitional `ensures` for simple,
+        // non-recursive pure inherent methods without explicit `ensures` (e.g. `SpanRange.width`)
+        // so callers and sibling methods prove automatically regardless of declaration order.
+        for item in &program.items {
+            if let Item::Impl(imp) = item
+                && imp.interface.is_none()
+                && imp.type_params.is_empty()
+            {
+                let tname = type_head_name(&imp.target_ty);
+                for m in &imp.methods {
+                    let eff_pure = m.is_pure
+                        || inferred_pure_methods.contains(&(tname.clone(), m.name.clone()));
+                    if !eff_pure || !m.ensures.is_empty() || !m.type_params.is_empty() {
+                        continue;
+                    }
+                    let mut full_m = subst_fn_self(m, &imp.target_ty);
+                    full_m.is_pure = true;
+                    let def_ens = fn_check_pure_summary::infer_definitional_pure_method_ensures(
+                        &full_m,
+                        &records,
+                        &type_aliases_arc,
+                        &consts,
+                        &smt_pure_fns,
+                    );
+                    if !def_ens.is_empty()
+                        && let Some(cands) =
+                            inherent_methods.get_mut(&(tname.clone(), m.name.clone()))
+                    {
+                        for cand in cands.iter_mut() {
+                            if cand.span == m.span && cand.ensures.is_empty() {
+                                cand.ensures.extend(def_ens.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         let smt_const_ints: BTreeMap<String, i64> = consts
             .iter()
             .filter_map(|(k, (_, iv, _))| iv.map(|v| (k.clone(), v)))
@@ -1374,6 +1433,7 @@ impl CheckerCtx {
                 fn_lowered_syms: Arc::new(fn_lowered_syms),
                 method_lowered_syms: Arc::new(method_lowered_syms),
                 inferred_pure_fns: Arc::new(inferred_pure_fns),
+                inferred_pure_methods: Arc::new(inferred_pure_methods),
                 inferred_ghost_fns: Arc::new(inferred_ghost_fns),
                 verified_layer3_proof_spans: Arc::new(BTreeSet::new()),
                 erased_layer3_proof_spans: Arc::new(erased_layer3_proof_spans),

@@ -1089,8 +1089,8 @@ fn soundness_60_bounded_arithmetic_differential_gate() {
 fn def230_bug_main_concrete_counterexample_and_cache_version_bump() {
     unsafe { std::env::set_var("TAUT_NO_CACHE", "1"); }
 
-    assert_eq!(VERIFY_CACHE_VERSION, "v90");
-    assert_eq!(FN_VERIFY_CACHE_VERSION, "v80");
+    assert_eq!(VERIFY_CACHE_VERSION, "v91");
+    assert_eq!(FN_VERIFY_CACHE_VERSION, "v81");
 
     let rep = verify_source_uncached(CORPUS_60[0].source);
     assert!(

@@ -1398,12 +1398,14 @@ pub fn encode_smt_tmod(l: &str, r: &str) -> String {
 
 
 mod bytes;
+mod collections;
 mod exprs;
 mod old_expr;
 mod sorts_and_blocks;
 mod triggers;
 
 pub(in crate::smt) use bytes::*;
+pub(in crate::smt) use collections::*;
 pub use exprs::*;
 pub(in crate::smt) use old_expr::*;
 pub use sorts_and_blocks::*;

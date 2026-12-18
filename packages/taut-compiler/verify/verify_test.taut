@@ -366,10 +366,13 @@ pub fn test_preset_refinements_call_propagation_and_match_join() {
     let r_arg = PureVerifier.check_source(bad_arg, false)
     testing.assert_true(!r_arg.ok && r_arg.has_code(DiagCode.E0411), "out-of-range refined call argument must fail with E0411")
 
-    // Negative 2: match arm 32 violates ensures <= 31 -> E0411
+    // Negative 2: match arm 32 violates ensures <= 31 -> concretely Refuted (E0414) or E0411
     let bad_m = "pub pure fn bad_days(m Int) Int\n    ensures 28 <= result && result <= 31\n{\n    match m { 2 => 28, _ => 32 }\n}\n"
     let r_m = PureVerifier.check_source(bad_m, false)
-    testing.assert_true(!r_m.ok && r_m.has_code(DiagCode.E0411), "out-of-range match arm must fail with E0411")
+    testing.assert_true(
+        !r_m.ok && (r_m.has_code(DiagCode.E0414) || r_m.has_code(DiagCode.E0411)),
+        "out-of-range match arm must fail with E0414 or E0411"
+    )
 }
 
 @test
@@ -610,4 +613,66 @@ pub fn test_soundness_60_bounded_arithmetic_differential_gate() {
     }
     // Stage-3 pure-L0 auto-proves 20/22 valid cases (remaining 2 post-join relational cases fail closed cleanly)
     testing.assert_true(valid_proved >= 20, "Stage-3 must auto-prove >= 20/22 valid corpus cases")
+}
+
+@test
+pub fn test_phase42a_stage3_refactoring_stability_family_b_and_c() {
+    // Equivalent valid forms (Family B const/let + Family C branch reordering/CF equivalence)
+    let valid_cases List[(Text, Text)] = [
+        // Family B — Named constants & factored `let` intermediates
+        ("S3_B1_const_clamp", "const MAX_CAP Int = 32\npub pure fn f(x Int) Int\n    requires x >= -50 && x <= 100\n    ensures result >= 0 && result <= MAX_CAP\n{\n    if x < 0 { 0 } else if x > MAX_CAP { MAX_CAP } else { x }\n}\n"),
+        ("S3_B2_derived_const_clamp", "const HEADER Int = 16\nconst TOTAL Int = 64\nconst LIMIT Int = TOTAL - HEADER\npub pure fn f(x Int) Int\n    requires x >= -50 && x <= 100\n    ensures result >= 0 && result <= LIMIT\n{\n    if x < 0 { 0 } else if x > LIMIT { LIMIT } else { x }\n}\n"),
+        ("S3_B3_let_const_clamp", "pub pure fn f(x Int) Int\n    requires x >= -50 && x <= 100\n    ensures result >= 0 && result <= 32\n{\n    let limit = 32\n    if x < 0 { 0 } else if x > limit { limit } else { x }\n}\n"),
+        // Family C — 2-way max across ALL 5 equivalent control-flow forms
+        ("S3_C1a_max_if_lt", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result >= a && result >= b\n{\n    if a < b { b } else { a }\n}\n"),
+        ("S3_C1b_max_if_ge", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result >= a && result >= b\n{\n    if a >= b { a } else { b }\n}\n"),
+        ("S3_C1c_max_if_not_lt", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result >= a && result >= b\n{\n    if !(a < b) { a } else { b }\n}\n"),
+        ("S3_C1d_max_early_ret", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result >= a && result >= b\n{\n    if a < b { return b }\n    a\n}\n"),
+        ("S3_C1e_max_var_assign", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result >= a && result >= b\n{\n    var r = a\n    if a < b { r = b }\n    r\n}\n"),
+        // Family C — 3-way clamp across 4 equivalent forms
+        ("S3_C2a_clamp_lo_first", "pub pure fn f(x Int, lo Int, hi Int) Int\n    requires lo <= hi && lo >= -50 && hi <= 50 && x >= -100 && x <= 100\n    ensures result >= lo && result <= hi\n{\n    if x < lo { lo } else if x > hi { hi } else { x }\n}\n"),
+        ("S3_C2b_clamp_hi_first", "pub pure fn f(x Int, lo Int, hi Int) Int\n    requires lo <= hi && lo >= -50 && hi <= 50 && x >= -100 && x <= 100\n    ensures result >= lo && result <= hi\n{\n    if x > hi { hi } else if x < lo { lo } else { x }\n}\n"),
+        ("S3_C2c_clamp_early_ret", "pub pure fn f(x Int, lo Int, hi Int) Int\n    requires lo <= hi && lo >= -50 && hi <= 50 && x >= -100 && x <= 100\n    ensures result >= lo && result <= hi\n{\n    if x > hi { return hi }\n    if x < lo { return lo }\n    x\n}\n"),
+        ("S3_C2d_clamp_var_assign", "pub pure fn f(x Int, lo Int, hi Int) Int\n    requires lo <= hi && lo >= -50 && hi <= 50 && x >= -100 && x <= 100\n    ensures result >= lo && result <= hi\n{\n    var r = x\n    if x < lo { r = lo } else if x > hi { r = hi }\n    r\n}\n"),
+        // Family C — 3-way classify (`if/else` vs `match` vs reordered `match`)
+        ("S3_C3a_classify_if", "pub pure fn f(code Int) Int\n    requires code >= 0 && code <= 10\n    ensures (code == 0 && result == 10) || (code == 1 && result == 20) || (code != 0 && code != 1 && result == 30)\n{\n    if code == 0 { 10 } else if code == 1 { 20 } else { 30 }\n}\n"),
+        ("S3_C3b_classify_match", "pub pure fn f(code Int) Int\n    requires code >= 0 && code <= 10\n    ensures (code == 0 && result == 10) || (code == 1 && result == 20) || (code != 0 && code != 1 && result == 30)\n{\n    match code {\n        0 => 10\n        1 => 20\n        _ => 30\n    }\n}\n"),
+        ("S3_C3c_classify_match_reordered", "pub pure fn f(code Int) Int\n    requires code >= 0 && code <= 10\n    ensures (code == 0 && result == 10) || (code == 1 && result == 20) || (code != 0 && code != 1 && result == 30)\n{\n    match code {\n        1 => 20\n        0 => 10\n        _ => 30\n    }\n}\n"),
+    ]
+
+    // Paired buggy mutants: HARD ASSERT 0 WrongTrue!
+    let mutant_cases List[(Text, Text)] = [
+        ("S3_B_mut_const", "const MAX_CAP Int = 33\npub pure fn f(x Int) Int\n    requires x >= -50 && x <= 100\n    ensures result >= 0 && result <= 32\n{\n    if x < 0 { 0 } else if x > MAX_CAP { MAX_CAP } else { x }\n}\n"),
+        ("S3_C_mut_if_lt", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result >= a && result >= b\n{\n    if a < b { a } else { a }\n}\n"),
+        ("S3_C_mut_if_ge", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result >= a && result >= b\n{\n    if a >= b { b } else { b }\n}\n"),
+        ("S3_C_mut_if_not_lt", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result >= a && result >= b\n{\n    if !(a < b) { b } else { b }\n}\n"),
+        ("S3_C_mut_early_ret", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result >= a && result >= b\n{\n    if a < b { return a }\n    a\n}\n"),
+        ("S3_C_mut_var_assign", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result >= a && result >= b\n{\n    var r = a\n    if a < b { r = a }\n    r\n}\n"),
+        ("S3_C_mut_clamp_var", "pub pure fn f(x Int, lo Int, hi Int) Int\n    requires lo <= hi && lo >= -50 && hi <= 50 && x >= -100 && x <= 100\n    ensures result >= lo && result <= hi\n{\n    var r = x\n    if x < lo { r = lo } else if x > hi { r = hi + 1 }\n    r\n}\n"),
+        ("S3_C_mut_match", "pub pure fn f(code Int) Int\n    requires code >= 0 && code <= 10\n    ensures (code == 0 && result == 10) || (code == 1 && result == 20) || (code != 0 && code != 1 && result == 30)\n{\n    match code {\n        1 => 10\n        0 => 10\n        _ => 30\n    }\n}\n"),
+    ]
+
+    var m_i = 0
+    while m_i < len(mutant_cases) {
+        let mp = mutant_cases[m_i]
+        let mr = PureVerifier.check_source(mp.1, false)
+        testing.assert_true(!mr.ok && !mr.all_clauses_proved(), "Stage-3 WrongTrue on mutant: " ++ mp.0)
+        m_i = v_inc(m_i)
+    }
+
+    var v_ok = 0
+    var failed_names = ""
+    var v_i = 0
+    while v_i < len(valid_cases) {
+        let vp = valid_cases[v_i]
+        let vr = PureVerifier.check_source(vp.1, false)
+        testing.assert_eq(vr.clauses_refuted, 0, "Stage-3 spurious E0414 on valid case: " ++ vp.0)
+        if vr.ok && vr.all_clauses_proved() {
+            v_ok = v_inc(v_ok)
+        } else {
+            failed_names = failed_names ++ " " ++ vp.0
+        }
+        v_i = v_inc(v_i)
+    }
+    testing.assert_eq(v_ok, len(valid_cases), "Stage-3 valid refactoring cases failed:" ++ failed_names)
 }

@@ -1731,6 +1731,17 @@ impl CheckerCtx {
                 return;
             }
             if name == "List" && args.len() == 1 {
+                if var_name != "_" {
+                    let lk = format!("__len__{}", var_name.replace('.', "__"));
+                    let cur = env.get_int(&lk);
+                    env.set_int(
+                        lk,
+                        cur.refine_interval(Interval {
+                            min: 0,
+                            max: i64::MAX as i128,
+                        }),
+                    );
+                }
                 if var_name != "_"
                     && let Some(esk) = self.repr_scalar_kind_of_ty(&args[0]).filter(|sk| sk.is_int())
                 {
@@ -1745,6 +1756,17 @@ impl CheckerCtx {
                 return;
             }
             if matches!(name.as_str(), "Span" | "MutSpan") && args.len() == 1 {
+                if var_name != "_" {
+                    let lk = format!("__len__{}", var_name.replace('.', "__"));
+                    let cur = env.get_int(&lk);
+                    env.set_int(
+                        lk,
+                        cur.refine_interval(Interval {
+                            min: 0,
+                            max: i64::MAX as i128,
+                        }),
+                    );
+                }
                 if var_name != "_"
                     && let Some(esk) = self.repr_scalar_kind_of_ty(&args[0]).filter(|sk| sk.is_int())
                 {
@@ -1755,9 +1777,32 @@ impl CheckerCtx {
             }
             if matches!(name.as_str(), "Bytes" | "BytesSlice") && args.is_empty() {
                 if var_name != "_" {
+                    let lk = format!("__len__{}", var_name.replace('.', "__"));
+                    let cur = env.get_int(&lk);
+                    env.set_int(
+                        lk,
+                        cur.refine_interval(Interval {
+                            min: 0,
+                            max: i64::MAX as i128,
+                        }),
+                    );
                     self.fn_state
                         .cur_elem_int_kinds
                         .insert(var_name.to_string(), ScalarKind::U8);
+                }
+                return;
+            }
+            if name == "Text" && args.is_empty() {
+                if var_name != "_" {
+                    let lk = format!("__len__{}", var_name.replace('.', "__"));
+                    let cur = env.get_int(&lk);
+                    env.set_int(
+                        lk,
+                        cur.refine_interval(Interval {
+                            min: 0,
+                            max: i64::MAX as i128,
+                        }),
+                    );
                 }
                 return;
             }
@@ -1831,6 +1876,11 @@ impl CheckerCtx {
                     smt_premises.push((pred, subst));
                 }
             } else if let Some(rec) = self.defs.records.get(name).cloned() {
+                if var_name != "_" && self.is_std_int_map_ty(ty) {
+                    self.fn_state
+                        .cur_map_vars
+                        .insert(var_name.replace('.', "__"));
+                }
                 if var_name.matches('.').count() >= 6 {
                     return;
                 }

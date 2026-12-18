@@ -179,6 +179,7 @@ impl L0Env {
         &self,
         fdecl: &FnDecl,
         args: &[CallArg],
+        precomputed_pos_abs: Option<&[AbsInt]>,
         self_var: Option<&str>,
     ) -> AbsInt {
         if self.rec_cycle_fns.contains(&fdecl.name) {
@@ -190,18 +191,40 @@ impl L0Env {
             }
             return AbsInt::unbounded();
         }
+        // Resolve & evaluate every argument's `AbsInt` ONCE (never 3x — eliminates 4^D
+        // exponential blowup on nested pure call chains like `f(f(f(...)))`!).
+        let resolved_slots = resolve_call_args(&fdecl.params, args, Span::default()).ok();
+        let can_reuse_pos = precomputed_pos_abs.is_some_and(|pa| {
+            resolved_slots.as_ref().is_some_and(|slots| {
+                pa.len() == slots.len()
+                    && args.len() == slots.len()
+                    && args.iter().all(|a| a.name.is_none())
+                    && slots.iter().all(|s| !s.is_default)
+            })
+        });
+        let slot_abs: Vec<AbsInt> = match (&resolved_slots, precomputed_pos_abs) {
+            (Some(_), Some(pa)) if can_reuse_pos => pa.to_vec(),
+            (Some(slots), _) => slots
+                .iter()
+                .map(|s| self.eval_abs_int(&s.arg.value, self_var))
+                .collect(),
+            (None, _) => Vec::new(),
+        };
+        let mut next_cycle = self.rec_cycle_fns.clone();
+        next_cycle.insert(fdecl.name.clone());
         let mut summary_env = L0Env {
             pure_fns: self.pure_fns.clone(),
             pure_fn_overloads: self.pure_fn_overloads.clone(),
             type_aliases: self.type_aliases.clone(),
             overridden_distinct_ctors: self.overridden_distinct_ctors.clone(),
             revealed_fns: self.revealed_fns.clone(),
+            rec_cycle_fns: next_cycle.clone(),
             ..Default::default()
         };
-        if let Ok(slots) = resolve_call_args(&fdecl.params, args, Span::default()) {
-            for (p, s) in fdecl.params.iter().zip(slots.iter()) {
+        if let Some(slots) = &resolved_slots {
+            for ((p, _s), abs) in fdecl.params.iter().zip(slots.iter()).zip(slot_abs.iter()) {
                 if !p.is_inout && p.name != "result" && p.name != "self" {
-                    summary_env.set_int(p.name.clone(), self.eval_abs_int(&s.arg.value, self_var));
+                    summary_env.set_int(p.name.clone(), abs.clone());
                     if let Some(sk) = self.resolve_base_scalar(&p.ty).filter(|sk| sk.is_int()) {
                         summary_env.int_kinds.insert(p.name.clone(), sk);
                     }
@@ -232,10 +255,9 @@ impl L0Env {
             && fdecl.body.stmts.is_empty()
             && fdecl.params.iter().all(|p| !p.is_inout)
             && let Some(body_expr) = &fdecl.body.tail
-            && let Ok(slots) = resolve_call_args(&fdecl.params, args, Span::default())
+            && let Some(slots) = &resolved_slots
         {
-            let mut next_cycle = self.rec_cycle_fns.clone();
-            next_cycle.insert(fdecl.name.clone());
+            let body_is_bitwise = Self::is_bitwise_mask_expr(body_expr);
             let mut call_env = L0Env {
                 pure_fns: self.pure_fns.clone(),
                 pure_fn_overloads: self.pure_fn_overloads.clone(),
@@ -245,12 +267,47 @@ impl L0Env {
                 rec_cycle_fns: next_cycle,
                 ..Default::default()
             };
-            for (p, s) in fdecl.params.iter().zip(slots.iter()) {
-                call_env.set_int(p.name.clone(), self.eval_abs_int(&s.arg.value, self_var));
+            for ((p, s), abs) in fdecl.params.iter().zip(slots.iter()).zip(slot_abs.iter()) {
+                call_env.set_int(p.name.clone(), abs.clone());
                 if let Some(sk) = self.resolve_base_scalar(&p.ty).filter(|sk| sk.is_int()) {
                     call_env.int_kinds.insert(p.name.clone(), sk);
                 }
-                if let Some((am, ap)) = self.eval_bit_mask(&s.arg.value, self_var) {
+                let iv_mask = if abs.interval.min >= 0
+                    && abs.interval.max >= abs.interval.min
+                    && abs.interval.max <= i64::MAX as i128
+                {
+                    Some(Self::interval_bit_mask(
+                        abs.interval.min as u64,
+                        abs.interval.max as u64,
+                    ))
+                } else {
+                    None
+                };
+                let arg_mask = if let Some(v) = expr_var_name(&s.arg.value, self_var) {
+                    match (self.bit_masks.get(&v).copied(), iv_mask) {
+                        (Some((m1, p1)), Some((m2, p2))) => {
+                            let m = m1 | m2;
+                            let p = p1 & p2;
+                            if (m & !p) == 0 { Some((m, p)) } else { Some((m2, p2)) }
+                        }
+                        (Some(mp), None) => Some(mp),
+                        (None, Some(mp)) => Some(mp),
+                        (None, None) => None,
+                    }
+                } else if body_is_bitwise
+                    && matches!(
+                        &s.arg.value.kind,
+                        ExprKind::Binary {
+                            op: BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Shl | BinOp::Shr,
+                            ..
+                        }
+                    )
+                {
+                    self.eval_bit_mask_inner(&s.arg.value, self_var, 2).or(iv_mask)
+                } else {
+                    iv_mask
+                };
+                if let Some((am, ap)) = arg_mask {
                     call_env.set_bit_mask(p.name.clone(), am, ap);
                 }
             }
@@ -258,7 +315,7 @@ impl L0Env {
             if body_abs.interval.min <= body_abs.interval.max {
                 out = out.refine_interval(body_abs.interval);
             }
-            if Self::is_bitwise_mask_expr(body_expr)
+            if body_is_bitwise
                 && let Some((rm, rp)) = call_env.eval_bit_mask_inner(body_expr, None, 1)
                 && rp <= i64::MAX as u64
             {
@@ -913,24 +970,30 @@ impl L0Env {
                         return AbsInt::top().refine_interval(Interval { min: -1, max: 255 });
                     }
                     if let Some((assoc_key, fdecl)) = self.resolve_assoc_pure_fn(target, field) {
-                        let mut const_args = Vec::new();
+                        let mut arg_abs = Vec::with_capacity(args.len());
+                        let mut const_args = Vec::with_capacity(args.len());
                         let mut all_const = true;
                         for a in args {
-                            if let Some(v) = self.eval_const_int(&a.value, self_var) {
-                                const_args.push(CtfeVal::Int(v));
-                            } else if let Some(b) = self.eval_const_bool(&a.value, self_var) {
-                                const_args.push(CtfeVal::Bool(b));
-                            } else {
-                                all_const = false;
-                                break;
+                            let abs = self.eval_abs_int(&a.value, self_var);
+                            if all_const {
+                                if let Some(v) = abs.interval.is_exact() {
+                                    const_args.push(CtfeVal::Int(v));
+                                } else if self.expr_is_bool_like(&a.value)
+                                    && let Some(b) = self.eval_const_bool(&a.value, self_var)
+                                {
+                                    const_args.push(CtfeVal::Bool(b));
+                                } else {
+                                    all_const = false;
+                                }
                             }
+                            arg_abs.push(abs);
                         }
                         if all_const {
                             if let Some(CtfeVal::Int(v)) = self.ctfe_call(&assoc_key, &const_args, 256) {
                                 return AbsInt::exact(v);
                             }
                         }
-                        return self.eval_pure_fn_call_summary(fdecl, args, self_var);
+                        return self.eval_pure_fn_call_summary(fdecl, args, Some(&arg_abs), self_var);
                     }
                 }
                 if let ExprKind::Ident(fname) = &callee.kind {
@@ -944,28 +1007,37 @@ impl L0Env {
                     if fname == "byte_at" && args.len() == 2 {
                         return AbsInt::top().refine_interval(Interval { min: -1, max: 255 });
                     }
-                    // 1. Try exact bounded CTFE if all args evaluate to exact constants!
-                    let mut const_args = Vec::new();
-                    let mut all_const = true;
-                    for a in args {
-                        if let Some(v) = self.eval_const_int(&a.value, self_var) {
-                            const_args.push(CtfeVal::Int(v));
-                        } else if let Some(b) = self.eval_const_bool(&a.value, self_var) {
-                            const_args.push(CtfeVal::Bool(b));
-                        } else {
-                            all_const = false;
-                            break;
+                    // 1. Evaluate every argument ONCE for both bounded CTFE and pure-fn summary
+                    //    (eliminates 4^D exponential re-evaluation on nested pure calls!).
+                    if self.pure_fns.contains_key(fname) || self.pure_fn_overloads.contains_key(fname) {
+                        let mut arg_abs = Vec::with_capacity(args.len());
+                        let mut const_args = Vec::with_capacity(args.len());
+                        let mut all_const = true;
+                        for a in args {
+                            let abs = self.eval_abs_int(&a.value, self_var);
+                            if all_const {
+                                if let Some(v) = abs.interval.is_exact() {
+                                    const_args.push(CtfeVal::Int(v));
+                                } else if self.expr_is_bool_like(&a.value)
+                                    && let Some(b) = self.eval_const_bool(&a.value, self_var)
+                                {
+                                    const_args.push(CtfeVal::Bool(b));
+                                } else {
+                                    all_const = false;
+                                }
+                            }
+                            arg_abs.push(abs);
                         }
-                    }
-                    if all_const {
-                        if let Some(CtfeVal::Int(v)) = self.ctfe_call(fname, &const_args, 256) {
-                            return AbsInt::exact(v);
+                        if all_const {
+                            if let Some(CtfeVal::Int(v)) = self.ctfe_call(fname, &const_args, 256) {
+                                return AbsInt::exact(v);
+                            }
                         }
-                    }
-                    // 2. Otherwise use callee return-type refinement & `ensures` summary bounds on `result`
-                    // (strictly gated outside the caller's recursive SCC to prevent circular soundness bugs!).
-                    if let Some(fdecl) = self.resolve_pure_fn(fname, args, self_var) {
-                        return self.eval_pure_fn_call_summary(fdecl, args, self_var);
+                        // 2. Otherwise use callee return-type refinement & `ensures` summary bounds on `result`
+                        // (strictly gated outside the caller's recursive SCC to prevent circular soundness bugs!).
+                        if let Some(fdecl) = self.resolve_pure_fn(fname, args, self_var) {
+                            return self.eval_pure_fn_call_summary(fdecl, args, Some(&arg_abs), self_var);
+                        }
                     }
                     // 3. Higher-order function value call `f(args)` -> apply declared return refinement!
                     if let Some(TypeExpr::Named { name: rty, args: rargs, .. }) =

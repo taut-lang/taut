@@ -104,6 +104,30 @@ pub(crate) fn block_may_unfold_in_l0_or_smt(blk: &Block) -> bool {
                     return false;
                 }
             }
+            Stmt::Assign {
+                target: Expr {
+                    kind: ExprKind::Ident(_),
+                    ..
+                },
+                value,
+                ..
+            } => {
+                if !expr_may_unfold_in_l0_or_smt(value) {
+                    return false;
+                }
+            }
+            Stmt::Expr {
+                expr:
+                    Expr {
+                        kind: ExprKind::Block(b),
+                        ..
+                    },
+                ..
+            } => {
+                if !block_may_unfold_in_l0_or_smt(b) {
+                    return false;
+                }
+            }
             Stmt::Expr {
                 expr:
                     Expr {
