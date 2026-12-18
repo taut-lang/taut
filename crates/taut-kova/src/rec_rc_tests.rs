@@ -367,3 +367,212 @@ pub fn test_def201_user_record_arena() {
         );
     }
 }
+
+#[test]
+fn def226_nested_moving_match_critical_edge_trampoline_and_drop_audit_fault_injection() {
+    // 1. Exact minimized `taut-lean` `Elaborator.tac_omega_ext` pattern:
+    //    `match res { ResOk(DecProved(_, _)) => ..., _ => {} }`
+    //    Outer `ResOk` payload (`Decision`) is extracted by `moving_enum_slot_unwraps` (`emo_uniq_`),
+    //    then inner tag check branches to `bb_proved` vs shared fallback `bb_default` (`pred_count == 2`).
+    //    `RecRcPlan` MUST schedule a `branch_edge_rec_drops` trampoline dropping `Decision` on the
+    //    critical fallback edge so `DecDisproved(List[InnerProb])` never leaks!
+    let src = r#"
+record InnerProb {
+    tags List[Int]
+}
+
+record InnerCert {
+    steps List[Int]
+}
+
+enum Decision {
+    DecProved(InnerProb, InnerCert)
+    DecDisproved(List[InnerProb])
+    DecUnknown
+}
+
+enum OuterRes {
+    ResOk(Decision)
+    ResErr(List[Int])
+}
+
+fn make_res(kind Int) OuterRes {
+    if kind == 0 {
+        OuterRes.ResOk(Decision.DecProved(InnerProb { tags = [1, 2] }, InnerCert { steps = [3] }))
+    } else if kind == 1 {
+        OuterRes.ResOk(Decision.DecDisproved([InnerProb { tags = [10, 20] }, InnerProb { tags = [30] }]))
+    } else if kind == 2 {
+        OuterRes.ResOk(Decision.DecUnknown)
+    } else {
+        OuterRes.ResErr([99])
+    }
+}
+
+pub fn check_nested_fallthrough(kind Int) Int {
+    let res = make_res(kind)
+    match res {
+        OuterRes.ResOk(Decision.DecProved(_, _)) => return 1
+        _ => {}
+    }
+    0
+}
+
+pub fn main() Int {
+    check_nested_fallthrough(0) + check_nested_fallthrough(1) + check_nested_fallthrough(2) + check_nested_fallthrough(3)
+}
+"#;
+    let (mir, meta) = lower_and_prepare(src);
+    let kir = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "def226_crit_edge_guard".into(),
+            meta: Some(meta),
+            ..KirEmitOptions::default()
+        },
+    )
+    .expect("DEF-226 KIR emit + drop-coverage audit must succeed");
+
+    let check_fn = extract_kir_fn(&kir.kir_text, "fn @taut_fn_check_nested_fallthrough(");
+    assert!(
+        check_fn.contains("emo_uniq_"),
+        "expected moving-enum extraction `emo_uniq_` in check_nested_fallthrough:\n{check_fn}"
+    );
+    assert!(
+        (check_fn.contains("br_rce_") || check_fn.contains("br_rct_"))
+            && check_fn.contains("@__kova_drop_enum_Decision("),
+        "DEF-226 regression: expected critical-edge branch trampoline dropping `Decision`:\n{check_fn}"
+    );
+    let _kbc = encode_kir_text_to_kbc(&kir.kir_text).expect("encode KBC");
+
+    // 2. Direct fail-closed unit + fault-injection audit of `verify_rec_rc_drop_coverage`:
+    //    CFG: bb0 -> br(bb1, bb3); bb1 defines %v (AllocEnum), branches to bb2 (uses %v) and
+    //    shared fallback bb3 (pred_count == 2, returns).
+    use std::collections::{BTreeMap, BTreeSet};
+    use taut_mir::{BasicBlock, BlockId, MirInst, MirTerminator, MirType, MirVal};
+
+    let v_cond = MirVal(0);
+    let v_inner = MirVal(1);
+    let v_tag = MirVal(2);
+    let v_fld = MirVal(3);
+    let mut f = mir.functions[0].clone();
+    f.name = "synthetic_crit_edge".to_string();
+    f.blocks = vec![
+        BasicBlock {
+            id: BlockId(0),
+            label: "bb0".to_string(),
+            params: vec![],
+            insts: vec![MirInst::ConstBool {
+                dst: v_cond,
+                val: true,
+            }],
+            term: MirTerminator::Branch {
+                cond: v_cond,
+                then_bb: BlockId(1),
+                then_args: vec![],
+                else_bb: BlockId(3),
+                else_args: vec![],
+            },
+        },
+        BasicBlock {
+            id: BlockId(1),
+            label: "bb1".to_string(),
+            params: vec![],
+            insts: vec![
+                MirInst::AllocEnum {
+                    dst: v_inner,
+                    enum_name: "Decision".to_string(),
+                    variant: "DecDisproved".to_string(),
+                    fields: vec![],
+                },
+                MirInst::EnumTagEq {
+                    dst: v_tag,
+                    target: v_inner,
+                    variant: "DecProved".to_string(),
+                },
+            ],
+            term: MirTerminator::Branch {
+                cond: v_tag,
+                then_bb: BlockId(2),
+                then_args: vec![],
+                else_bb: BlockId(3),
+                else_args: vec![],
+            },
+        },
+        BasicBlock {
+            id: BlockId(2),
+            label: "bb2".to_string(),
+            params: vec![],
+            insts: vec![MirInst::EnumFieldLoad {
+                dst: v_fld,
+                target: v_inner,
+                index: 0,
+                ty: MirType::Int,
+            }],
+            term: MirTerminator::Return(Some(v_fld)),
+        },
+        BasicBlock {
+            id: BlockId(3),
+            label: "bb3".to_string(),
+            params: vec![],
+            insts: vec![],
+            term: MirTerminator::Return(None),
+        },
+    ];
+    let reachable: BTreeSet<BlockId> = [BlockId(0), BlockId(1), BlockId(2), BlockId(3)]
+        .into_iter()
+        .collect();
+    let trapping: BTreeSet<BlockId> = BTreeSet::new();
+    let mut succs: BTreeMap<BlockId, Vec<BlockId>> = BTreeMap::new();
+    succs.insert(BlockId(0), vec![BlockId(1), BlockId(3)]);
+    succs.insert(BlockId(1), vec![BlockId(2), BlockId(3)]);
+    succs.insert(BlockId(2), vec![]);
+    succs.insert(BlockId(3), vec![]);
+    let mut to_drop: BTreeMap<MirVal, (BlockId, Option<usize>)> = BTreeMap::new();
+    to_drop.insert(v_inner, (BlockId(1), Some(0)));
+    let mut all_uses: BTreeMap<MirVal, Vec<(BlockId, Option<usize>)>> = BTreeMap::new();
+    all_uses.insert(v_inner, vec![(BlockId(1), Some(1)), (BlockId(2), Some(0))]);
+
+    // Valid plan: drops in bb2 after inst 0 AND on critical branch edge bb1 -> bb3 (else arm).
+    let mut plan = rec_rc::RecRcPlan::default();
+    plan.after_inst.insert((BlockId(2), 0), vec![v_inner]);
+    plan.branch_edge_rec_drops
+        .insert(BlockId(1), (vec![], vec![v_inner]));
+    rec_rc::verify_rec_rc_drop_coverage(&f, &reachable, &trapping, &succs, &to_drop, &all_uses, &plan)
+        .expect("balanced critical-edge RecRcPlan must pass drop-coverage audit");
+
+    // Fault-injection 1: missing critical-edge drop on bb1 -> bb3 MUST fail closed!
+    let mut leaky_plan = rec_rc::RecRcPlan::default();
+    leaky_plan.after_inst.insert((BlockId(2), 0), vec![v_inner]);
+    let leak_err = rec_rc::verify_rec_rc_drop_coverage(
+        &f,
+        &reachable,
+        &trapping,
+        &succs,
+        &to_drop,
+        &all_uses,
+        &leaky_plan,
+    )
+    .expect_err("audit MUST reject missing critical-edge drop on bb1 -> bb3");
+    assert!(
+        leak_err.contains("RecRcPlan leak"),
+        "expected leak diagnostic, got: {leak_err}"
+    );
+
+    // Fault-injection 2: double-drop on bb2 entry + bb2 after_inst MUST fail closed!
+    let mut dbl_plan = plan;
+    dbl_plan.on_branch_entry.insert(BlockId(2), vec![v_inner]);
+    let dbl_err = rec_rc::verify_rec_rc_drop_coverage(
+        &f,
+        &reachable,
+        &trapping,
+        &succs,
+        &to_drop,
+        &all_uses,
+        &dbl_plan,
+    )
+    .expect_err("audit MUST reject double-drop of %v in bb2");
+    assert!(
+        dbl_err.contains("RecRcPlan double-drop"),
+        "expected double-drop diagnostic, got: {dbl_err}"
+    );
+}

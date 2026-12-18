@@ -177,8 +177,8 @@ jobs:
       - name: Run cold-cache verification & doc tests (shard 1 only)
         if: matrix.shard == 1
         run: |
-          TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1 cargo nextest run --no-fail-fast --status-level fail \
-            -p taut-verify --lib --test verifier_suite
+          TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1 cargo nextest run --workspace --no-fail-fast --status-level fail \
+            -E 'package(taut-verify) & (kind(lib) | binary(verifier_suite))'
           cargo test --doc -p taut-rt
 
   guard-mutation-linux:
@@ -848,13 +848,12 @@ jobs:
           # runs all 10 scripts with larger budgets using `./target/release/taut` (keeps `smt_seed` test here).
           cargo nextest run --workspace --no-fail-fast --status-level fail --final-status-level slow \
             -E 'not (binary(formal_eval_suite_e2e) & not test(smt_seed_env_controls_emitted_smt2_header))'
-          TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1 cargo nextest run --no-fail-fast --status-level fail \
-            -p taut-verify --lib --test verifier_suite
+          TAUT_NO_CACHE=1 TAUT_NO_DISK_CACHE=1 cargo nextest run --workspace --no-fail-fast --status-level fail \
+            -E 'package(taut-verify) & (kind(lib) | binary(verifier_suite))'
           cargo test --doc -p taut-rt
       - name: Run Guard-Mutation & TCB Hygiene Audit (D-24 / H16)
         run: |
           python3 scripts/audit_hygiene.py
-          python3 scripts/audit_guard_mutation.py
 
   build-release-macos:
     needs: [changes]

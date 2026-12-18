@@ -1678,7 +1678,23 @@ pub(crate) fn lower_fn_subset_to_kir(
                 if emitted_tail {
                     break;
                 }
-                if !is_final_step && uses_taut_rt {
+                if !is_final_step && bb.id != chain.tail_block && uses_taut_rt {
+                    if let Some(rdvs) = rec_rc.before_term_drops.get(&bb.id) {
+                        for &dv in rdvs {
+                            let dreg = coerce_reg(
+                                &mut body_out, &mut |p| next_tmp(p), &mut used_bcast,
+                                reg_name(dv),
+                                emitted_tys.get(&dv).copied().unwrap_or(KirScalar::Ptr),
+                                KirScalar::Ptr,
+                            );
+                            super::rec_rc::emit_drop_rec_or_enum_reg(
+                                &mut body_out, &mut needed_rec_drop_helpers, &record_drop_graph,
+                                &layouts, &unboxed_scalar_records, &dreg,
+                                val_ty_names.get(&dv).map(String::as_str),
+                                agg_slots.contains_key(&dv),
+                            );
+                        }
+                    }
                     if let Some(cdvs) = fresh_cow_temp_plan.before_term_cow_drops.get(&bb.id) {
                         for &cv in cdvs {
                             super::rc_cleanup::emit_drop_fresh_cow_val(
@@ -1687,6 +1703,22 @@ pub(crate) fn lower_fn_subset_to_kir(
                                 &flat_pod_enabled, &emitted_tys, cv,
                                 val_ty_names.get(&cv).map(String::as_str),
                                 fresh_cow_temp_plan.carrier_slots.contains(&cv),
+                            );
+                        }
+                    }
+                    if let Some(jrdvs) = rec_rc.jump_edge_rec_drops.get(&bb.id) {
+                        for &dv in jrdvs {
+                            let dreg = coerce_reg(
+                                &mut body_out, &mut |p| next_tmp(p), &mut used_bcast,
+                                reg_name(dv),
+                                emitted_tys.get(&dv).copied().unwrap_or(KirScalar::Ptr),
+                                KirScalar::Ptr,
+                            );
+                            super::rec_rc::emit_drop_rec_or_enum_reg(
+                                &mut body_out, &mut needed_rec_drop_helpers, &record_drop_graph,
+                                &layouts, &unboxed_scalar_records, &dreg,
+                                val_ty_names.get(&dv).map(String::as_str),
+                                agg_slots.contains_key(&dv),
                             );
                         }
                     }

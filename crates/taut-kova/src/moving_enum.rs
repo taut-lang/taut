@@ -307,6 +307,7 @@ pub(crate) fn compute_moving_enum_slot_unwraps(
             if owned_enum_slots.contains(slot)
                 || param_names.contains(slot.as_str())
                 || escaping_locals.contains(slot)
+                || slot.starts_with("__mir_rmw_")
                 || vals.is_empty()
             {
                 continue;
@@ -532,6 +533,27 @@ pub(crate) fn compute_moving_enum_slot_unwraps(
             false
         };
 
+    // Collect direct projection children (`EnumFieldLoad`/`FieldLoad`/`TupleLoad`/`LoadIndex`)
+    // so `is_dead_owned_slot_target` also rejects when an earlier `LoadLocal(slot)` has a live
+    // borrowed child spanning `(def_bb, def_ii)`.
+    let mut proj_children: BTreeMap<MirVal, Vec<MirVal>> = BTreeMap::new();
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) {
+            continue;
+        }
+        for inst in &bb.insts {
+            match inst {
+                MirInst::EnumFieldLoad { dst, target, .. }
+                | MirInst::FieldLoad { dst, target, .. }
+                | MirInst::TupleLoad { dst, target, .. }
+                | MirInst::LoadIndex { dst, target, .. } => {
+                    proj_children.entry(*target).or_default().push(*dst);
+                }
+                _ => {}
+            }
+        }
+    }
+
     // Helper: is `target = LoadLocal(slot)` a strictly dead owned enum slot?
     let is_dead_owned_slot_target =
         |target: MirVal, loads: &[(BlockId, usize, MirVal, usize)]| -> bool {
@@ -557,22 +579,33 @@ pub(crate) fn compute_moving_enum_slot_unwraps(
             if is_live {
                 return false;
             }
-            // Reject if any other `LoadLocal(slot)` has a use live at or after `(def_bb, def_ii)`.
+            // Reject if any other `LoadLocal(slot)` (or a transitive borrowed projection thereof)
+            // has a use live at or after `(def_bb, def_ii)`.
             if let Some(lvs) = loads_by_slot.get(slot) {
+                let mut check_stack: Vec<MirVal> = Vec::new();
+                let mut seen: BTreeSet<MirVal> = BTreeSet::new();
                 for &ov in lvs {
-                    if ov == target {
-                        continue;
+                    if ov != target && seen.insert(ov) {
+                        check_stack.push(ov);
                     }
-                    let Some(ouses) = val_uses.get(&ov) else {
-                        continue;
-                    };
-                    for &(ubb, uii) in ouses {
-                        if ubb == *def_bb {
-                            if uii.is_none_or(|k| k >= *def_ii) {
+                }
+                while let Some(cur) = check_stack.pop() {
+                    if let Some(ouses) = val_uses.get(&cur) {
+                        for &(ubb, uii) in ouses {
+                            if ubb == *def_bb {
+                                if uii.is_none_or(|k| k >= *def_ii) {
+                                    return false;
+                                }
+                            } else if can_reach_avoiding(*def_bb, ubb, *def_bb) {
                                 return false;
                             }
-                        } else if can_reach_avoiding(*def_bb, ubb, *def_bb) {
-                            return false;
+                        }
+                    }
+                    if let Some(kids) = proj_children.get(&cur) {
+                        for &kid in kids {
+                            if seen.insert(kid) {
+                                check_stack.push(kid);
+                            }
                         }
                     }
                 }

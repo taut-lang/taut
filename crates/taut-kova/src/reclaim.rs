@@ -1518,6 +1518,49 @@ pub(crate) fn compute_freeable_enum_plan(
         }
     }
 
+    let reachable = compute_reachable_block_ids(f);
+    let entry_bb = f.blocks.first().map(|b| b.id);
+    let trapping: BTreeSet<BlockId> = f
+        .blocks
+        .iter()
+        .filter(|b| block_always_traps(b))
+        .map(|b| b.id)
+        .collect();
+    // Fail-closed on critical/multi-predecessor dead branches or non-use branch frontiers:
+    // hand those enums cleanly to `RecRcPlan` (which has full `branch_edge_rec_drops` + audit).
+    for bb in &f.blocks {
+        if !reachable.contains(&bb.id) || trapping.contains(&bb.id) {
+            continue;
+        }
+        if let MirTerminator::Branch {
+            then_bb, else_bb, ..
+        } = &bb.term
+            && then_bb != else_bb
+        {
+            for (&target, &def_bb) in &def_bb_of {
+                if bad.contains(&target) {
+                    continue;
+                }
+                let Some(ubs) = use_blocks.get(&target) else {
+                    continue;
+                };
+                let then_live = is_live_from(&[*then_bb], def_bb, ubs);
+                let else_live = is_live_from(&[*else_bb], def_bb, ubs);
+                if then_live != else_live {
+                    let dead_bb = if then_live { *else_bb } else { *then_bb };
+                    if !trapping.contains(&dead_bb)
+                        && (pred_count.get(&dead_bb) != Some(&1)
+                            || dead_bb == def_bb
+                            || Some(dead_bb) == entry_bb
+                            || !last_use_in_bb.contains_key(&(target, bb.id)))
+                    {
+                        bad.insert(target);
+                    }
+                }
+            }
+        }
+    }
+
     for bb in &f.blocks {
         let mut freed_in_bb: BTreeSet<MirVal> = BTreeSet::new();
         for (ii, inst) in bb.insts.iter().enumerate() {

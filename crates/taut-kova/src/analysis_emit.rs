@@ -1076,11 +1076,17 @@ pub(crate) fn emit_chain_terminator(
                 if let Some((td, _)) = fresh_cow_temp_plan.branch_edge_cow_drops.get(&cur) {
                     SwDropBundle::push_uniq(&mut arm_b.cows, td);
                 }
+                if let Some((td, _)) = rec_rc.branch_edge_rec_drops.get(&cur) {
+                    SwDropBundle::push_uniq(&mut arm_b.recs, td);
+                }
                 if idx < case_bundles.len() {
                     case_bundles[idx] = arm_b;
                 }
                 if let Some((_, ed)) = fresh_cow_temp_plan.branch_edge_cow_drops.get(&cur) {
                     SwDropBundle::push_uniq(&mut acc.cows, ed);
+                }
+                if let Some((_, ed)) = rec_rc.branch_edge_rec_drops.get(&cur) {
+                    SwDropBundle::push_uniq(&mut acc.recs, ed);
                 }
                 if sp.absorbed_blocks.contains(else_bb) {
                     if let Some(cs) = fresh_cow_temp_plan.on_branch_entry.get(else_bb) {
@@ -1300,6 +1306,30 @@ pub(crate) fn emit_chain_terminator(
                     needed_rec_drop_helpers,
                 );
                 if uses_taut_rt
+                    && let Some(rec_drops) = rec_rc.jump_edge_rec_drops.get(&tail_blk.id)
+                {
+                    for &dv in rec_drops {
+                        let dreg = coerce_reg(
+                            body_out,
+                            &mut |p| next_tmp(p),
+                            used_bcast,
+                            reg_name(dv),
+                            emitted_tys.get(&dv).copied().unwrap_or(KirScalar::Ptr),
+                            KirScalar::Ptr,
+                        );
+                        super::rec_rc::emit_drop_rec_or_enum_reg(
+                            body_out,
+                            needed_rec_drop_helpers,
+                            record_drop_graph,
+                            layouts,
+                            unboxed_scalar_records,
+                            &dreg,
+                            val_ty_names.get(&dv).map(String::as_str),
+                            agg_slots.contains_key(&dv),
+                        );
+                    }
+                }
+                if uses_taut_rt
                     && let Some(cow_drops) = fresh_cow_temp_plan.jump_edge_cow_drops.get(&tail_blk.id)
                 {
                     for &cv in cow_drops {
@@ -1384,6 +1414,11 @@ pub(crate) fn emit_chain_terminator(
                 } else {
                     None
                 };
+                let branch_rec_drops = if uses_taut_rt {
+                    rec_rc.branch_edge_rec_drops.get(&tail_blk.id)
+                } else {
+                    None
+                };
                 let empty_slice: &[MirVal] = &[];
                 let t_rec_incs = branch_edge_incs.map(|(t, _)| t.as_slice()).unwrap_or(empty_slice);
                 let e_rec_incs = branch_edge_incs.map(|(_, e)| e.as_slice()).unwrap_or(empty_slice);
@@ -1391,12 +1426,42 @@ pub(crate) fn emit_chain_terminator(
                 let e_cow_incs = branch_cow_incs.map(|(_, e)| e.as_slice()).unwrap_or(empty_slice);
                 let t_cow_drops = branch_cow_drops.map(|(t, _)| t.as_slice()).unwrap_or(empty_slice);
                 let e_cow_drops = branch_cow_drops.map(|(_, e)| e.as_slice()).unwrap_or(empty_slice);
+                let t_rec_drops = branch_rec_drops.map(|(t, _)| t.as_slice()).unwrap_or(empty_slice);
+                let e_rec_drops = branch_rec_drops.map(|(_, e)| e.as_slice()).unwrap_or(empty_slice);
                 let has_branch_incs = !t_rec_incs.is_empty()
                     || !e_rec_incs.is_empty()
                     || !t_cow_incs.is_empty()
                     || !e_cow_incs.is_empty()
                     || !t_cow_drops.is_empty()
-                    || !e_cow_drops.is_empty();
+                    || !e_cow_drops.is_empty()
+                    || !t_rec_drops.is_empty()
+                    || !e_rec_drops.is_empty();
+                let emit_rec_edge_drops = |out: &mut String,
+                                           nt: &mut dyn FnMut(&str) -> String,
+                                           ub: &mut bool,
+                                           needed_drops: &mut BTreeSet<String>,
+                                           dvs: &[MirVal]| {
+                    for &dv in dvs {
+                        let dreg = coerce_reg(
+                            out,
+                            &mut |p| nt(p),
+                            ub,
+                            reg_name(dv),
+                            emitted_tys.get(&dv).copied().unwrap_or(KirScalar::Ptr),
+                            KirScalar::Ptr,
+                        );
+                        super::rec_rc::emit_drop_rec_or_enum_reg(
+                            out,
+                            needed_drops,
+                            record_drop_graph,
+                            layouts,
+                            unboxed_scalar_records,
+                            &dreg,
+                            val_ty_names.get(&dv).map(String::as_str),
+                            agg_slots.contains_key(&dv),
+                        );
+                    }
+                };
                 if !has_branch_incs {
                     emit_before_term_drops(
                         body_out,
@@ -1417,7 +1482,8 @@ pub(crate) fn emit_chain_terminator(
                         );
                     }
                     if *then_bb == ploop.exit_bb {
-                        let t_dest = if !t_cow_drops.is_empty() {
+                        let need_t_exit_drop = !t_cow_drops.is_empty() || !t_rec_drops.is_empty();
+                        let t_dest = if need_t_exit_drop {
                             let sid = *split_counter;
                             *split_counter += 1;
                             format!("br_pld_{}_{}", tail_blk.id.0, sid)
@@ -1432,8 +1498,15 @@ pub(crate) fn emit_chain_terminator(
                             blk_label(*else_bb),
                             ea.join(", ")
                         );
-                        if !t_cow_drops.is_empty() {
+                        if need_t_exit_drop {
                             let _ = writeln!(body_out, "{}():", t_dest);
+                            emit_rec_edge_drops(
+                                body_out,
+                                next_tmp,
+                                used_bcast,
+                                needed_rec_drop_helpers,
+                                t_rec_drops,
+                            );
                             for &cv in t_cow_drops {
                                 super::rc_cleanup::emit_drop_fresh_cow_val(
                                     body_out, next_tmp, used_bcast, extern_decls,
@@ -1449,7 +1522,8 @@ pub(crate) fn emit_chain_terminator(
                             body_out, next_tmp, ploop, &ta,
                         );
                     } else if *else_bb == ploop.exit_bb {
-                        let e_dest = if !e_cow_drops.is_empty() {
+                        let need_e_exit_drop = !e_cow_drops.is_empty() || !e_rec_drops.is_empty();
+                        let e_dest = if need_e_exit_drop {
                             let sid = *split_counter;
                             *split_counter += 1;
                             format!("br_pld_{}_{}", tail_blk.id.0, sid)
@@ -1464,8 +1538,15 @@ pub(crate) fn emit_chain_terminator(
                             ta.join(", "),
                             e_dest
                         );
-                        if !e_cow_drops.is_empty() {
+                        if need_e_exit_drop {
                             let _ = writeln!(body_out, "{}():", e_dest);
+                            emit_rec_edge_drops(
+                                body_out,
+                                next_tmp,
+                                used_bcast,
+                                needed_rec_drop_helpers,
+                                e_rec_drops,
+                            );
                             for &cv in e_cow_drops {
                                 super::rc_cleanup::emit_drop_fresh_cow_val(
                                     body_out, next_tmp, used_bcast, extern_decls,
@@ -1498,10 +1579,12 @@ pub(crate) fn emit_chain_terminator(
                     let need_t_tramp = !t_rec_incs.is_empty()
                         || !t_cow_incs.is_empty()
                         || !t_cow_drops.is_empty()
+                        || !t_rec_drops.is_empty()
                         || has_term_drops;
                     let need_e_tramp = !e_rec_incs.is_empty()
                         || !e_cow_incs.is_empty()
                         || !e_cow_drops.is_empty()
+                        || !e_rec_drops.is_empty()
                         || has_term_drops;
                     let sid = *split_counter;
                     *split_counter += 1;
@@ -1565,6 +1648,13 @@ pub(crate) fn emit_chain_terminator(
                             used_bcast,
                             extern_decls,
                             needed_rec_drop_helpers,
+                        );
+                        emit_rec_edge_drops(
+                            body_out,
+                            next_tmp,
+                            used_bcast,
+                            needed_rec_drop_helpers,
+                            t_rec_drops,
                         );
                         for &cv in t_cow_drops {
                             super::rc_cleanup::emit_drop_fresh_cow_val(
@@ -1635,6 +1725,13 @@ pub(crate) fn emit_chain_terminator(
                             used_bcast,
                             extern_decls,
                             needed_rec_drop_helpers,
+                        );
+                        emit_rec_edge_drops(
+                            body_out,
+                            next_tmp,
+                            used_bcast,
+                            needed_rec_drop_helpers,
+                            e_rec_drops,
                         );
                         for &cv in e_cow_drops {
                             super::rc_cleanup::emit_drop_fresh_cow_val(
