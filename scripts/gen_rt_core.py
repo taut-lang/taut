@@ -177,11 +177,11 @@ def render_c_header(src_sha256: str) -> str:
  *
  * Dual-mode zero-overhead binding (36 verified runtime kernels):
  *   - When `TAUT_RT_CORE_USE_LLVM_IR` is defined (native LLVM AOT ThinLTO builds), declares `extern`
- *     symbols supplied on demand by Taut-compiled LLVM IR from embedded `packages/taut-rt-core/*.taut`
+ *     symbols supplied on demand by Taut-compiled LLVM IR from embedded `packages/taut-rt-core/`
  *     (`alwaysinline`, D-74/H17), which LLVM inlines across the LTO boundary with 0 call instructions.
  *   - Otherwise (Cranelift JIT, Wasm32, Freestanding, MSVC, ASan/TSan), provides the mechanically
  *     mirrored `static inline` C11 definitions, cross-checked bit-exact against live-compiled
- *     `packages/taut-rt-core/*.taut` LLVM IR across 350,000+ cases (including exhaustive 65,536-input
+ *     `packages/taut-rt-core/` LLVM IR across 350,000+ cases (including exhaustive 65,536-input
  *     Float16/BFloat16 verification) by `scripts/audit_rt_core_bootstrap.py`.
  */
 #ifndef TAUT_RT_CORE_GEN_H_INCLUDED
