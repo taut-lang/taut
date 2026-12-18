@@ -732,7 +732,10 @@ impl CheckerCtx {
                             .or_default()
                             .extend(sub_arms);
                     }
-                    continue;
+                    // Also fall through to assert the instantiated `match` postcondition into
+                    // `smt_premises` so callers returning the `Result`/`Option` directly (e.g.,
+                    // `tx.commit()` in `std18_cwe404_linear_resource_safe.taut`) retain the
+                    // Z3 ADT postcondition on `__call_ret_*`!
                 }
                 let mut inst = substitute_expr_idents_with_non_callable_env(
                     &norm_ens,

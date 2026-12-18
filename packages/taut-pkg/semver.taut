@@ -269,7 +269,9 @@ pure fn sv_validate_dot_idents(raw Text, is_prerelease Bool) Result[Bool, Text] 
     Ok(true)
 }
 
-pure fn sv_cmp_text_lex(a Text, b Text) Int {
+pure fn sv_cmp_text_lex(a Text, b Text) Int
+    ensures result == -1 || result == 0 || result == 1
+{
     let na = a.len()
     let nb = b.len()
     let limit = if na < nb { na } else { nb }
@@ -294,7 +296,9 @@ pure fn sv_cmp_text_lex(a Text, b Text) Int {
     0
 }
 
-pure fn sv_cmp_prerelease(a Text, b Text) Int {
+pure fn sv_cmp_prerelease(a Text, b Text) Int
+    ensures result == -1 || result == 0 || result == 1
+{
     if a.is_empty() && b.is_empty() {
         return 0
     }

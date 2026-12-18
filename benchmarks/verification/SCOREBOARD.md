@@ -12,7 +12,7 @@
 | **`Wrong True` (Soundness Escapes, -32 each)** | **0** | **MUST == 0** |
 | **`Wrong False` (False Rejections, -16 each)** | **0** | 0 |
 | **`Correct True` / `Correct False`** | **103** / **47** | 100% |
-| **`L0Fast` Deterministic Offload Rate** | **87.4%** (1849 L0 vs 266 L1-Z3) | Deterministic fast path |
+| **`L0Fast` Deterministic Offload Rate** | **87.9%** (1860 L0 vs 255 L1-Z3) | Deterministic fast path |
 | **Dual-Kernel Proof Audit (Rust + Python)** | **103/103 PASS** (2523 certs) | 100% independent replay |
 | **MIR Reference Execution Parity (`main()`)** | **103/103 PASS** | 100% runtime oracle match |
 | **Median Proof-to-Code Annotation Ratio (`SAFE`)** | **0.48:1** (mean 0.47:1) | Low-overhead ergonomics |
@@ -25,9 +25,9 @@
 | `svcomp` | 16 (8/8) | 24 / 24 | 0 | 91.4% | 0.64:1 |
 | `systems` | 10 (6/4) | 16 / 16 | 0 | 94.5% | 0.47:1 |
 | `advanced` | 18 (12/6) | 30 / 30 | 0 | 93.0% | 0.51:1 |
-| `standards` | 32 (21/11) | 53 / 53 | 0 | 86.5% | 0.44:1 |
-| `verifythis_archive` | 38 (32/6) | 70 / 70 | 0 | 88.5% | 0.47:1 |
-| `svcomp_heap_wmm` | 20 (12/8) | 32 / 32 | 0 | 76.6% | 0.18:1 |
+| `standards` | 32 (21/11) | 53 / 53 | 0 | 86.8% | 0.44:1 |
+| `verifythis_archive` | 38 (32/6) | 70 / 70 | 0 | 88.9% | 0.47:1 |
+| `svcomp_heap_wmm` | 20 (12/8) | 32 / 32 | 0 | 80.4% | 0.18:1 |
 
 ## Per-Task Matrix
 
@@ -110,7 +110,7 @@
 | `std15` | `standards` | CWE-125 | `SAFE` | `CORRECT_TRUE` | +2 | 28 / 3 | 0.55:1 | PASS | PASS |
 | `std16` | `standards` | CWE-191 | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 1.50:1 | - | - |
 | `std17` | `standards` | CWE-369 | `SAFE` | `CORRECT_TRUE` | +2 | 11 / 1 | 0.38:1 | PASS | PASS |
-| `std18` | `standards` | CWE-404 | `SAFE` | `CORRECT_TRUE` | +2 | 11 / 8 | 0.42:1 | PASS | PASS |
+| `std18` | `standards` | CWE-404 | `SAFE` | `CORRECT_TRUE` | +2 | 13 / 6 | 0.42:1 | PASS | PASS |
 | `std19` | `standards` | IEEE-754-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 5 / 1 | 1.50:1 | PASS | PASS |
 | `std20` | `standards` | IEEE-754-2019 | `SAFE` | `CORRECT_TRUE` | +2 | 2 / 0 | 1.00:1 | PASS | PASS |
 | `std21` | `standards` | IEEE-754-2019 | `UNSAFE` | `CORRECT_FALSE` | +1 | 0 / 0 | 0.50:1 | - | - |
@@ -154,7 +154,7 @@
 | `vta27` | `verifythis_archive` | VT-2023 | `SAFE` | `CORRECT_TRUE` | +2 | 9 / 1 | 0.02:1 | PASS | PASS |
 | `vta28` | `verifythis_archive` | VT-2024 | `SAFE` | `CORRECT_TRUE` | +2 | 7 / 2 | 0.50:1 | PASS | PASS |
 | `vta29` | `verifythis_archive` | VT-2024 | `SAFE` | `CORRECT_TRUE` | +2 | 20 / 0 | 0.53:1 | PASS | PASS |
-| `vta30` | `verifythis_archive` | VT-2024 | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 4 | 0.03:1 | PASS | PASS |
+| `vta30` | `verifythis_archive` | VT-2024 | `SAFE` | `CORRECT_TRUE` | +2 | 6 / 1 | 0.03:1 | PASS | PASS |
 | `vta31` | `verifythis_archive` | VT-2025 | `SAFE` | `CORRECT_TRUE` | +2 | 30 / 4 | 0.89:1 | PASS | PASS |
 | `vta32` | `verifythis_archive` | VT-2025 | `SAFE` | `CORRECT_TRUE` | +2 | 19 / 1 | 0.39:1 | PASS | PASS |
 | `vta33` | `verifythis_archive` | VT-Mutant | `UNSAFE` | `CORRECT_FALSE` | +1 | 7 / 6 | 0.43:1 | - | - |
@@ -171,7 +171,7 @@
 | `hw06` | `svcomp_heap_wmm` | Heap-SepLogic | `UNSAFE` | `CORRECT_FALSE` | +1 | 5 / 2 | 0.47:1 | - | - |
 | `hw07` | `svcomp_heap_wmm` | Heap-LockFree | `SAFE` | `CORRECT_TRUE` | +2 | 8 / 1 | 0.02:1 | PASS | PASS |
 | `hw08` | `svcomp_heap_wmm` | Heap-LockFree | `UNSAFE` | `CORRECT_FALSE` | +1 | 7 / 0 | 0.02:1 | - | - |
-| `hw09` | `svcomp_heap_wmm` | Heap-LockFree | `SAFE` | `CORRECT_TRUE` | +2 | 3 / 4 | 0.03:1 | PASS | PASS |
+| `hw09` | `svcomp_heap_wmm` | Heap-LockFree | `SAFE` | `CORRECT_TRUE` | +2 | 5 / 2 | 0.03:1 | PASS | PASS |
 | `hw10` | `svcomp_heap_wmm` | Heap-RCU | `SAFE` | `CORRECT_TRUE` | +2 | 8 / 1 | 0.02:1 | PASS | PASS |
 | `hw11` | `svcomp_heap_wmm` | WMM-TSO | `UNSAFE` | `CORRECT_FALSE` | +1 | 9 / 0 | 0.02:1 | - | - |
 | `hw12` | `svcomp_heap_wmm` | WMM-TSO | `SAFE` | `CORRECT_TRUE` | +2 | 11 / 1 | 0.02:1 | PASS | PASS |
@@ -182,4 +182,4 @@
 | `hw17` | `svcomp_heap_wmm` | WMM-TSO | `SAFE` | `CORRECT_TRUE` | +2 | 13 / 1 | 0.02:1 | PASS | PASS |
 | `hw18` | `svcomp_heap_wmm` | WMM-TSO | `UNSAFE` | `CORRECT_FALSE` | +1 | 9 / 0 | 0.02:1 | - | - |
 | `hw19` | `svcomp_heap_wmm` | WMM-Lock | `SAFE` | `CORRECT_TRUE` | +2 | 11 / 1 | 0.02:1 | PASS | PASS |
-| `hw20` | `svcomp_heap_wmm` | WMM-Lock | `SAFE` | `CORRECT_TRUE` | +2 | 5 / 5 | 0.02:1 | PASS | PASS |
+| `hw20` | `svcomp_heap_wmm` | WMM-Lock | `SAFE` | `CORRECT_TRUE` | +2 | 9 / 1 | 0.02:1 | PASS | PASS |

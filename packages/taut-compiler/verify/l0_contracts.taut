@@ -745,7 +745,11 @@ impl L0Verifier {
                         var else_env = cond_env.clone_env()
                         refine_env_from_cond(arena, re.cond, false, else_env, 0)
                         let s_else = if expr_returns_all_paths(arena, re.rhs, 0) {
-                            AtomicCheckRes.proved(ProofTier.TierL0Interval, "else branch verified at explicit return", false)
+                            AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "else branch verified at explicit return",
+                                false
+                            )
                         } else {
                             let else_iv = self.eval_expr_silent(arena, re.rhs, else_env, types)
                             self.verify_ensures_on_expr(
