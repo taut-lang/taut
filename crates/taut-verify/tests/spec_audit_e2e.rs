@@ -23,6 +23,7 @@ fn audit_src(src: &str) -> (taut_verify::CheckReport, taut_verify::SpecAuditRepo
             target: "test.taut".into(),
             include_std: false,
             include_tests: false,
+            require_unique_or_spec: false,
         },
     );
     (rep, audit)
@@ -712,5 +713,65 @@ pub fn nonneg_f64() Float64 ensures result >= 0.0 { 0.0 }
             audit.findings
         );
     }
+}
+
+#[test]
+fn phase4_1a_require_unique_or_spec_catches_under_specified_pure_contracts() {
+    // Reproduces Pilot 2's under-specified `ring_batch_take` (where `return 1` passes normal check!)
+    // alongside a pinned pure function lacking `@verify.unique_result`.
+    let src = r#"
+pub pure fn weak_batch_take(avail Int) Int
+    requires 1 <= avail && avail <= 65536
+    ensures result >= 1 && result <= avail
+{
+    1
+}
+
+pub pure fn pinned_double(x Int) Int
+    requires x >= 0 && x <= 1000
+    ensures result == x * 2
+{
+    x * 2
+}
+"#;
+    let (prog, rep) = check_fresh(src);
+    assert!(rep.ok, "normal check must pass degenerate `return 1`: {:?}", rep.diagnostics);
+
+    // 1. Default `--audit-specs` (`require_unique_or_spec = false`) remains 100% backwards-compatible.
+    let default_audit = run_spec_audit(
+        &prog,
+        Some(&rep),
+        &SpecAuditOptions {
+            target: "pilot2.taut".into(),
+            ..Default::default()
+        },
+    );
+    assert_eq!(default_audit.summary.under_specified_results, 0);
+    assert_eq!(default_audit.total_issues(), 0);
+
+    // 2. Strict S-Gate A `--require-unique-or-spec` flags `weak_batch_take` with concrete counterexample
+    //    `result_a != result_b` while proving `pinned_double` unique!
+    let strict_audit = run_spec_audit(
+        &prog,
+        Some(&rep),
+        &SpecAuditOptions {
+            target: "pilot2.taut".into(),
+            require_unique_or_spec: true,
+            ..Default::default()
+        },
+    );
+    assert_eq!(strict_audit.summary.under_specified_results, 1, "summary: {:?}", strict_audit.summary);
+    assert_eq!(strict_audit.summary.unique_result_proved, 1, "summary: {:?}", strict_audit.summary);
+    assert!(strict_audit.proved_unique_fns.contains(&"pinned_double".to_string()));
+    assert!(!strict_audit.proved_unique_fns.contains(&"weak_batch_take".to_string()));
+    let finding = strict_audit
+        .findings
+        .iter()
+        .find(|f| f.fn_name == "weak_batch_take" && f.kind == SpecAuditKind::UnderSpecifiedResult)
+        .expect("expected UnderSpecifiedResult finding for weak_batch_take");
+    let ra = finding.counterexample.get("result_a").expect("result_a");
+    let rb = finding.counterexample.get("result_b").expect("result_b");
+    assert_ne!(ra, rb, "counterexample must exhibit distinct outputs: {:?}", finding.counterexample);
+    assert!(finding.counterexample.contains_key("avail"));
 }
 

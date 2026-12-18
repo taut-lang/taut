@@ -1,4 +1,5 @@
 pub(crate) mod api;
+pub(crate) mod audit_optimality;
 pub(crate) mod bindgen;
 pub(crate) mod build;
 pub(crate) mod check;

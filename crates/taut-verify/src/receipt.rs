@@ -170,6 +170,10 @@ pub struct VerificationReceipt {
     pub tcb_modules: Vec<String>,
     pub spec_surface: Vec<SpecSurfaceEntry>,
     pub assumptions: Vec<AssumptionEntry>,
+    /// Optional Phase 4.1 read-only optimality audit section (`D-53`: strictly isolated from
+    /// correctness `verdict`; omitted when `None` to preserve byte-exact legacy SHA-256 hashes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optimality: Option<taut_prove::optimality::OptimalityAuditSection>,
     /// SHA-256 seal over the canonical JSON of all fields above (with `receipt_sha256` empty).
     pub receipt_sha256: String,
 }
@@ -210,6 +214,8 @@ pub struct ReceiptBuildOptions {
     pub translation_validation_count: usize,
     /// Optional `--paranoid` dual-kernel audit summary (both `kernel_proofs.json` and `dep_kernel_proofs.json`).
     pub paranoid_audit: Option<ParanoidAuditReceipt>,
+    /// Optional Phase 4.1 read-only optimality audit section (never alters correctness `verdict`).
+    pub optimality: Option<taut_prove::optimality::OptimalityAuditSection>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -388,30 +394,40 @@ fn collect_fn_spec_seed_refs(f: &FnDecl, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Computes the canonical `VerificationReceipt` for a checked program.
-pub fn build_verification_receipt(
-    program: &Program,
-    report: &CheckReport,
-    opts: &ReceiptBuildOptions,
-) -> VerificationReceipt {
-    // 1. Index every definition in the program for spec-cone closure and call-graph traversal.
-    let mut fn_defs: BTreeMap<String, Vec<&FnDecl>> = BTreeMap::new();
-    let mut const_defs: BTreeMap<String, &ConstDecl> = BTreeMap::new();
-    let mut type_defs: BTreeMap<String, &TypeAliasDecl> = BTreeMap::new();
-    let mut record_defs: BTreeMap<String, &RecordDecl> = BTreeMap::new();
-    let mut enum_defs: BTreeMap<String, &EnumDecl> = BTreeMap::new();
-    let mut extern_defs: BTreeMap<String, &ExternFnDecl> = BTreeMap::new();
+/// Computes a span/NodeId-invariant canonical SHA-256 over a full function declaration (including body).
+/// Used as the S-Gate C `semantic_equiv:<sha256>` anchor when auditing semantics-preserving rewrites.
+pub fn canonical_fn_body_sha256(f: &FnDecl) -> String {
+    sha256_hex(canonical_ast_json(f).as_bytes())
+}
 
+struct ProgramDefs<'a> {
+    fn_defs: BTreeMap<String, Vec<&'a FnDecl>>,
+    const_defs: BTreeMap<String, &'a ConstDecl>,
+    type_defs: BTreeMap<String, &'a TypeAliasDecl>,
+    record_defs: BTreeMap<String, &'a RecordDecl>,
+    enum_defs: BTreeMap<String, &'a EnumDecl>,
+    extern_defs: BTreeMap<String, &'a ExternFnDecl>,
+}
+
+fn collect_program_defs(program: &Program) -> ProgramDefs<'_> {
+    let mut defs = ProgramDefs {
+        fn_defs: BTreeMap::new(),
+        const_defs: BTreeMap::new(),
+        type_defs: BTreeMap::new(),
+        record_defs: BTreeMap::new(),
+        enum_defs: BTreeMap::new(),
+        extern_defs: BTreeMap::new(),
+    };
     for item in &program.items {
         match item {
             Item::Fn(f) if !f.is_comptime => {
-                fn_defs.entry(f.name.clone()).or_default().push(f);
+                defs.fn_defs.entry(f.name.clone()).or_default().push(f);
             }
             Item::Impl(imp) => {
                 let tn = imp.target_ty.display_name();
                 for m in &imp.methods {
                     if !m.is_comptime {
-                        fn_defs
+                        defs.fn_defs
                             .entry(format!("{}::{}", tn, m.name))
                             .or_default()
                             .push(m);
@@ -419,25 +435,31 @@ pub fn build_verification_receipt(
                 }
             }
             Item::Const(c) => {
-                const_defs.insert(c.name.clone(), c);
+                defs.const_defs.insert(c.name.clone(), c);
             }
             Item::TypeAlias(ta) => {
-                type_defs.insert(ta.name.clone(), ta);
+                defs.type_defs.insert(ta.name.clone(), ta);
             }
             Item::Record(r) => {
-                record_defs.insert(r.name.clone(), r);
+                defs.record_defs.insert(r.name.clone(), r);
             }
             Item::Enum(e) => {
-                enum_defs.insert(e.name.clone(), e);
+                defs.enum_defs.insert(e.name.clone(), e);
             }
             Item::ExternFn(ef) => {
-                extern_defs.insert(ef.name.clone(), ef);
+                defs.extern_defs.insert(ef.name.clone(), ef);
             }
             _ => {}
         }
     }
+    defs
+}
 
-    // Helper: compute transitive spec cone hash starting from `direct_spec_json` + `seed_refs`.
+fn compute_spec_surface(
+    program: &Program,
+    defs: &ProgramDefs<'_>,
+    include_std: bool,
+) -> Vec<SpecSurfaceEntry> {
     let compute_cone = |self_sym: &str,
                         direct_spec_json: &str,
                         seeds: BTreeSet<String>|
@@ -451,7 +473,7 @@ pub fn build_verification_receipt(
             }
             let mut next_refs = BTreeSet::new();
             let mut matched = false;
-            if let Some(fs) = fn_defs.get(&sym) {
+            if let Some(fs) = defs.fn_defs.get(&sym) {
                 matched = true;
                 // A function referenced inside a specification IS part of the spec's meaning:
                 // hash its FULL FnDecl (including body!) so mutating helper predicates flips the cone!
@@ -463,13 +485,13 @@ pub fn build_verification_receipt(
                 }
                 cone_payloads.insert(format!("fn:{}", sym), chunks.join("|"));
             }
-            if let Some(c) = const_defs.get(&sym) {
+            if let Some(c) = defs.const_defs.get(&sym) {
                 matched = true;
                 cone_payloads.insert(format!("const:{}", sym), canonical_ast_json(c));
                 collect_type_refs(&c.ty, &mut next_refs);
                 collect_expr_refs(&c.value, &mut next_refs);
             }
-            if let Some(ta) = type_defs.get(&sym) {
+            if let Some(ta) = defs.type_defs.get(&sym) {
                 matched = true;
                 cone_payloads.insert(format!("type:{}", sym), canonical_ast_json(ta));
                 collect_type_refs(&ta.base, &mut next_refs);
@@ -477,7 +499,7 @@ pub fn build_verification_receipt(
                     collect_expr_refs(p, &mut next_refs);
                 }
             }
-            if let Some(r) = record_defs.get(&sym) {
+            if let Some(r) = defs.record_defs.get(&sym) {
                 matched = true;
                 cone_payloads.insert(format!("record:{}", sym), canonical_ast_json(r));
                 for fl in &r.fields {
@@ -493,7 +515,7 @@ pub fn build_verification_receipt(
                     collect_expr_refs(w, &mut next_refs);
                 }
             }
-            if let Some(e) = enum_defs.get(&sym) {
+            if let Some(e) = defs.enum_defs.get(&sym) {
                 matched = true;
                 cone_payloads.insert(format!("enum:{}", sym), canonical_ast_json(e));
                 for v in &e.variants {
@@ -502,7 +524,7 @@ pub fn build_verification_receipt(
                     }
                 }
             }
-            if let Some(ef) = extern_defs.get(&sym) {
+            if let Some(ef) = defs.extern_defs.get(&sym) {
                 matched = true;
                 cone_payloads.insert(format!("extern:{}", sym), canonical_ast_json(ef));
                 for p in &ef.params {
@@ -529,16 +551,15 @@ pub fn build_verification_receipt(
             buf.push('=');
             buf.push_str(v);
         }
-        let deps: Vec<String> = cone_payloads.keys().cloned().collect();
-        (sha256_hex(buf.as_bytes()), deps)
+        let dep_keys: Vec<String> = cone_payloads.keys().cloned().collect();
+        (sha256_hex(buf.as_bytes()), dep_keys)
     };
 
-    // 2. Build Spec Surface entries for user items (plus std items if `include_std`).
     let mut spec_surface: Vec<SpecSurfaceEntry> = Vec::new();
     for item in &program.items {
         match item {
             Item::Fn(f) if !f.is_comptime => {
-                if !opts.include_std && is_std_file(program, f.span.file_id) {
+                if !include_std && is_std_file(program, f.span.file_id) {
                     continue;
                 }
                 let direct = canonical_fn_spec_json(f);
@@ -561,7 +582,7 @@ pub fn build_verification_receipt(
                     if m.is_comptime {
                         continue;
                     }
-                    if !opts.include_std && is_std_file(program, m.span.file_id) {
+                    if !include_std && is_std_file(program, m.span.file_id) {
                         continue;
                     }
                     let sym = format!("{}::{}", tn, m.name);
@@ -582,7 +603,7 @@ pub fn build_verification_receipt(
                 }
             }
             Item::Record(r) if !r.where_clauses.is_empty() || r.fields.iter().any(|fl| fl.predicate.is_some()) || r.is_linear => {
-                if !opts.include_std && is_std_file(program, r.span.file_id) {
+                if !include_std && is_std_file(program, r.span.file_id) {
                     continue;
                 }
                 let direct = canonical_ast_json(r);
@@ -608,7 +629,7 @@ pub fn build_verification_receipt(
                 });
             }
             Item::TypeAlias(ta) if ta.predicate.is_some() => {
-                if !opts.include_std && is_std_file(program, ta.span.file_id) {
+                if !include_std && is_std_file(program, ta.span.file_id) {
                     continue;
                 }
                 let direct = canonical_ast_json(ta);
@@ -632,6 +653,29 @@ pub fn build_verification_receipt(
         }
     }
     spec_surface.sort_by(|a, b| a.symbol.cmp(&b.symbol).then_with(|| a.kind.cmp(&b.kind)));
+    spec_surface
+}
+
+/// Returns `symbol -> spec_cone_sha256` matching [`VerificationReceipt::spec_surface`].
+pub fn collect_spec_cone_ids(program: &Program, include_std: bool) -> BTreeMap<String, String> {
+    let defs = collect_program_defs(program);
+    compute_spec_surface(program, &defs, include_std)
+        .into_iter()
+        .map(|e| (e.symbol, e.spec_cone_sha256))
+        .collect()
+}
+
+/// Computes the canonical `VerificationReceipt` for a checked program.
+pub fn build_verification_receipt(
+    program: &Program,
+    report: &CheckReport,
+    opts: &ReceiptBuildOptions,
+) -> VerificationReceipt {
+    // 1–2. Index definitions and build canonical Spec Surface entries.
+    let defs = collect_program_defs(program);
+    let spec_surface = compute_spec_surface(program, &defs, opts.include_std);
+    let fn_defs = &defs.fn_defs;
+    let extern_defs = &defs.extern_defs;
 
     // 3. Build call graph & propagate unverified assumptions transitively.
     let mut call_graph: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -639,7 +683,7 @@ pub fn build_verification_receipt(
     let mut user_fn_symbols: BTreeSet<String> = BTreeSet::new();
     let mut assumptions_set: BTreeSet<AssumptionEntry> = BTreeSet::new();
 
-    for (ef_name, ef) in &extern_defs {
+    for (ef_name, ef) in extern_defs {
         let mut has_c_src = false;
         let mut c_src_paths = Vec::new();
         for a in &ef.attrs {
@@ -682,7 +726,7 @@ pub fn build_verification_receipt(
         }
     }
 
-    for (sym, fns) in &fn_defs {
+    for (sym, fns) in fn_defs {
         let mut callees = BTreeSet::new();
         for f in fns {
             let is_user = opts.include_std || !is_std_file(program, f.span.file_id);
@@ -883,7 +927,7 @@ pub fn build_verification_receipt(
     }
 
     let mut function_breakdown: Vec<FunctionVerificationBreakdown> = Vec::new();
-    for (sym, fns) in &fn_defs {
+    for (sym, fns) in fn_defs {
         for f in fns {
             if !opts.include_std && is_std_file(program, f.span.file_id) {
                 continue;
@@ -948,7 +992,7 @@ pub fn build_verification_receipt(
             });
         }
     }
-    for (ef_name, ef) in &extern_defs {
+    for (ef_name, ef) in extern_defs {
         if !opts.include_std && is_std_file(program, ef.span.file_id) {
             continue;
         }
@@ -1095,6 +1139,7 @@ pub fn build_verification_receipt(
         tcb_modules: TCB_MODULES.iter().map(|s| (*s).to_string()).collect(),
         spec_surface,
         assumptions,
+        optimality: opts.optimality.clone(),
         receipt_sha256: String::new(),
     };
     receipt.receipt_sha256 = compute_receipt_sha256(&receipt);
@@ -1158,6 +1203,10 @@ pub fn verify_receipt_integrity(receipt: &VerificationReceipt) -> Result<(), Str
                     .into(),
             );
         }
+    }
+    if let Some(ref opt) = receipt.optimality {
+        taut_prove::optimality::validate_optimality_section(opt)
+            .map_err(|e| format!("invalid optimality section: {}", e))?;
     }
     Ok(())
 }
@@ -1659,5 +1708,202 @@ impl[T] Bounded[T] {
         });
         r.receipt_sha256 = compute_receipt_sha256(&r);
         verify_receipt_integrity(&r).expect("valid paranoid dep receipt must pass");
+    }
+
+    #[test]
+    fn optimality_section_seals_in_receipt_preserves_none_hash_and_rejects_anti_theatre() {
+        use taut_prove::optimality::*;
+
+        let src = r#"
+pub pure fn inc(x Int) Int
+    requires x >= 0 && x < 100
+    ensures result == x + 1
+{
+    x + 1
+}
+"#;
+        let prog = parse(src).expect("parse fixture");
+        let rep = crate::check_program(&prog);
+        let r_none = build_verification_receipt(
+            &prog,
+            &rep,
+            &ReceiptBuildOptions {
+                target: "opt_fixture.taut".into(),
+                compiler_version: "0.6.1".into(),
+                ..Default::default()
+            },
+        );
+        verify_receipt_integrity(&r_none).expect("baseline receipt valid");
+        // Backwards compatibility: `optimality: None` MUST be omitted from serialized JSON so
+        // pre-Phase-4.1 receipts retain 100% byte-identical SHA-256 hashes!
+        let v_none = serde_json::to_value(&r_none).expect("serialize none");
+        assert!(v_none.get("optimality").is_none(), "None optimality must not serialize");
+        let decoded_none: VerificationReceipt = serde_json::from_value(v_none).unwrap();
+        assert_eq!(decoded_none.receipt_sha256, r_none.receipt_sha256);
+
+        let cone_ids = collect_spec_cone_ids(&prog, false);
+        let spec_id = cone_ids.get("inc").cloned().expect("inc spec_cone_sha256");
+
+        let make_obl = |state: OptimalityState, spec_gate: &str, c0: u64, u: u64, l: Option<u64>, eq: &str| {
+            let mut bc = CostVector::default();
+            bc.heap_alloc_count = Some(c0);
+            OptimalityObligationReceipt {
+                symbol: "inc".into(),
+                file: "opt_fixture.taut".into(),
+                calibration: CalibrationTuple {
+                    spec_id: spec_id.clone(),
+                    spec_gate: spec_gate.into(),
+                    search_space: "frontend_ir:heap_alloc_v1".into(),
+                    cost_model: "cost-v1:heap_alloc_count".into(),
+                    target_arch: "aarch64-macos".into(),
+                },
+                primary_metric: "heap_alloc_count".into(),
+                baseline_c0: c0,
+                candidate_u: u,
+                lower_bound_l: l,
+                state,
+                baseline_cost: bc,
+                candidate_cost: None,
+                equiv_proof_engine: eq.into(),
+                lower_bound_proof_engine: if l.is_some() {
+                    PROOF_ENGINE_L0_KERNEL.into()
+                } else {
+                    PROOF_ENGINE_NONE.into()
+                },
+                lean_theorem: None,
+                lean_state: taut_prove::LeanReceiptState::NotGenerated,
+                unreachable_branches: Some(0),
+            }
+        };
+
+        // 1. Valid OptimalityAuditSection seals into SHA-256 and NEVER contaminates `verdict` (`D-53`).
+        let valid_sec = OptimalityAuditSection::new(
+            true,
+            vec![make_obl(
+                OptimalityState::Unknown {
+                    reason: REASON_SPEC_PRE_GATE_FAILED.into(),
+                },
+                SPEC_GATE_INSUFFICIENT,
+                0,
+                0,
+                None,
+                PROOF_ENGINE_NONE,
+            )],
+        );
+        let r_opt = build_verification_receipt(
+            &prog,
+            &rep,
+            &ReceiptBuildOptions {
+                target: "opt_fixture.taut".into(),
+                compiler_version: "0.6.1".into(),
+                optimality: Some(valid_sec),
+                ..Default::default()
+            },
+        );
+        verify_receipt_integrity(&r_opt).expect("valid optimality receipt must pass");
+        assert_eq!(r_opt.verdict, ReceiptVerdict::ProvedClean, "optimality Unknown must not taint verdict");
+        assert_ne!(
+            r_opt.receipt_sha256, r_none.receipt_sha256,
+            "optimality section must be included in canonical SHA-256 seal"
+        );
+
+        // 2. Unre-sealed tampering breaks SHA-256 check.
+        let mut raw_tamper = r_opt.clone();
+        raw_tamper.optimality.as_mut().unwrap().read_only_audit = false;
+        assert!(verify_receipt_integrity(&raw_tamper).is_err());
+
+        // 3. Re-sealed anti-theatre attacks MUST STILL fail closed inside `verify_receipt_integrity`!
+        let bad_cases: Vec<(&str, OptimalityAuditSection)> = vec![
+            (
+                "inverted L > U",
+                OptimalityAuditSection::new(
+                    true,
+                    vec![make_obl(
+                        OptimalityState::OptimalWithin { epsilon_abs: 0, epsilon_bps: 0 },
+                        SPEC_GATE_UNIQUE_RESULT,
+                        10,
+                        4,
+                        Some(6),
+                        PROOF_ENGINE_Z3_QF_BV,
+                    )],
+                ),
+            ),
+            (
+                "fake OptimalWithin U - L > eps",
+                OptimalityAuditSection::new(
+                    true,
+                    vec![make_obl(
+                        OptimalityState::OptimalWithin { epsilon_abs: 1, epsilon_bps: 100 },
+                        SPEC_GATE_UNIQUE_RESULT,
+                        10,
+                        8,
+                        Some(4),
+                        PROOF_ENGINE_Z3_QF_BV,
+                    )],
+                ),
+            ),
+            (
+                "ProvenImprovement with equiv_proof_engine=none",
+                OptimalityAuditSection::new(
+                    true,
+                    vec![make_obl(
+                        OptimalityState::ProvenImprovement {
+                            proven_savings: 3,
+                            remaining_gap_upper_bound: 2,
+                        },
+                        SPEC_GATE_UNIQUE_RESULT,
+                        10,
+                        7,
+                        Some(5),
+                        PROOF_ENGINE_NONE,
+                    )],
+                ),
+            ),
+            (
+                "insufficient spec_gate with non-Unknown state",
+                OptimalityAuditSection::new(
+                    true,
+                    vec![make_obl(
+                        OptimalityState::OptimalWithin { epsilon_abs: 0, epsilon_bps: 0 },
+                        SPEC_GATE_INSUFFICIENT,
+                        0,
+                        0,
+                        Some(0),
+                        PROOF_ENGINE_NONE,
+                    )],
+                ),
+            ),
+            (
+                "mismatched state_counts",
+                {
+                    let mut s = OptimalityAuditSection::new(
+                        true,
+                        vec![make_obl(
+                            OptimalityState::Unknown {
+                                reason: REASON_SPEC_PRE_GATE_FAILED.into(),
+                            },
+                            SPEC_GATE_INSUFFICIENT,
+                            0,
+                            0,
+                            None,
+                            PROOF_ENGINE_NONE,
+                        )],
+                    );
+                    s.state_counts.optimal_within = 1;
+                    s.state_counts.unknown = 0;
+                    s
+                },
+            ),
+        ];
+        for (label, bad_sec) in bad_cases {
+            let mut forged = r_opt.clone();
+            forged.optimality = Some(bad_sec);
+            forged.receipt_sha256 = compute_receipt_sha256(&forged);
+            assert!(
+                verify_receipt_integrity(&forged).is_err(),
+                "re-sealed forged receipt ({}) MUST fail closed",
+                label
+            );
+        }
     }
 }

@@ -63,6 +63,9 @@ fn cmd_check_with_artifact_tracker(
     let mut autoharness = false;
     let mut audit_specs = false;
     let mut strict_audit_specs = false;
+    let mut require_unique_or_spec = false;
+    let mut audit_optimality = false;
+    let mut opt_out: Option<PathBuf> = None;
     let mut format = "text".to_string();
     let as_json = args.iter().any(|a| a == "--json");
     let profile_proofs = args.iter().any(|a| a == "--profile-proofs");
@@ -193,6 +196,20 @@ fn cmd_check_with_artifact_tracker(
                 audit_specs = true;
                 i += 1;
             }
+            "--require-unique-or-spec" => {
+                audit_specs = true;
+                require_unique_or_spec = true;
+                i += 1;
+            }
+            "--audit-optimality" => {
+                audit_optimality = true;
+                i += 1;
+            }
+            "--opt-out" if i + 1 < args.len() => {
+                audit_optimality = true;
+                opt_out = Some(PathBuf::from(&args[i + 1]));
+                i += 2;
+            }
             "--strict" => {
                 strict_audit_specs = true;
                 i += 1;
@@ -240,7 +257,7 @@ fn cmd_check_with_artifact_tracker(
         let mut j = 0usize;
         while j < args.len() {
             match args[j].as_str() {
-                "--emit-proofs" | "--emit-artifacts" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--emit-meta" | "--format" | "--target" | "--formal-coverage-format" | "--formal-coverage-out" | "--max-unknown" | "--trust-report-json" | "--spec-mutate-min-score" if j + 1 < args.len() => {
+                "--emit-proofs" | "--emit-artifacts" | "--export-lean4" | "--emit-repro-test" | "--receipt-out" | "--emit-meta" | "--format" | "--target" | "--formal-coverage-format" | "--formal-coverage-out" | "--max-unknown" | "--trust-report-json" | "--spec-mutate-min-score" | "--opt-out" if j + 1 < args.len() => {
                     flag_args.push(args[j].clone());
                     flag_args.push(args[j + 1].clone());
                     j += 2;
@@ -281,7 +298,7 @@ fn cmd_check_with_artifact_tracker(
             cur_args.extend(args.iter().cloned());
             return cmd_check_with_artifact_tracker(&cur_args, seen_artifacts);
         }
-        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--trust-report] [--trust-report-json <out.json>] [--spec-mutate] [--audit-specs [--strict]] [--autoharness] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--prewarm-std-cache <out_dir>] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
+        eprintln!("usage: taut check [file.taut|pkg_dir]... [--tests] [--workspace] [--json] [--print-dep-graph] [--profile-proofs] [--profile-compile] [--report-traps] [--trust-report] [--trust-report-json <out.json>] [--spec-mutate] [--audit-specs [--require-unique-or-spec] [--strict]] [--audit-optimality [--opt-out <out.json>]] [--autoharness] [--warn-redundant-checks] [--verbose-std] [--no-meta-cache] [--prewarm-std-cache <out_dir>] [--format text|json|sarif] [--emit-proofs <dir>] [--emit-artifacts <dir>] [--export-lean4 <dir>] [--emit-repro-test <out.taut>] [--emit-meta <out.tautmeta>]");
         return ExitCode::from(2);
     };
 
@@ -357,6 +374,7 @@ fn cmd_check_with_artifact_tracker(
         && !spec_mutate
         && !autoharness
         && !audit_specs
+        && !audit_optimality
         && !paranoid_mode
         && receipt_out.is_none();
     if emit_proofs.is_some() || paranoid_mode {
@@ -542,6 +560,50 @@ fn cmd_check_with_artifact_tracker(
             println!("Emitted counterexample regression test -> `{}`", rpath.display());
         }
     }
+    let opt_audit_opt = if audit_optimality {
+        let target_arch = target_spec
+            .clone()
+            .unwrap_or_else(|| format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS));
+        match super::audit_optimality::run_optimality_audit(
+            &prog,
+            &report,
+            &super::audit_optimality::OptimalityAuditCliOptions {
+                target: file.to_string(),
+                target_arch,
+                include_std: show_std_proofs,
+                include_tests,
+            },
+        ) {
+            Ok(out) => {
+                if let Some(ref opath) = opt_out {
+                    if let Some(parent) = opath.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        let _ = fs::create_dir_all(parent);
+                    }
+                    let tmp_path = opath.with_extension("opt.tmp");
+                    let json = serde_json::to_string_pretty(&out.section).unwrap_or_default();
+                    if let Err(e) =
+                        fs::write(&tmp_path, &json).and_then(|_| fs::rename(&tmp_path, opath))
+                    {
+                        eprintln!(
+                            "error: failed to write optimality audit JSON `{}`: {}",
+                            opath.display(),
+                            e
+                        );
+                        return ExitCode::from(1);
+                    }
+                }
+                Some(out)
+            }
+            Err(e) => {
+                eprintln!("error: optimality audit failed clamping validation: {}", e);
+                return ExitCode::from(1);
+            }
+        }
+    } else {
+        None
+    };
     if let Some(ref rec_path) = receipt_out {
         let mut taint_reasons = Vec::new();
         let paranoid_receipt = if let Some(ref pa) = paranoid_audit_opt {
@@ -566,6 +628,7 @@ fn cmd_check_with_artifact_tracker(
                 include_std: verbose_std,
                 taint_reasons,
                 paranoid_audit: paranoid_receipt,
+                optimality: opt_audit_opt.as_ref().map(|o| o.section.clone()),
                 ..Default::default()
             },
         );
@@ -780,22 +843,30 @@ fn cmd_check_with_artifact_tracker(
         None
     };
     let spec_audit_opt = if audit_specs {
-        let sa = taut_verify::run_spec_audit(
-            &prog,
-            Some(&report),
-            &taut_verify::SpecAuditOptions {
-                target: file.to_string(),
-                include_std: show_std_proofs,
-                include_tests,
-            },
-        );
+        let sa = if require_unique_or_spec
+            && let Some(ref oa) = opt_audit_opt
+        {
+            oa.spec_audit.clone()
+        } else {
+            taut_verify::run_spec_audit(
+                &prog,
+                Some(&report),
+                &taut_verify::SpecAuditOptions {
+                    target: file.to_string(),
+                    include_std: show_std_proofs,
+                    include_tests,
+                    require_unique_or_spec,
+                },
+            )
+        };
         if strict_audit_specs && sa.total_issues() > 0 {
             eprintln!(
-                "error: `--audit-specs --strict` found {} spec-sufficiency issue(s) (unsat_preconditions={}, unrealizable_postconditions={}, non_unique_results={}, redundant_clauses={}, unreachable_branches={}, unknown={})",
+                "error: `--audit-specs --strict` found {} spec-sufficiency issue(s) (unsat_preconditions={}, unrealizable_postconditions={}, non_unique_results={}, under_specified_results={}, redundant_clauses={}, unreachable_branches={}, unknown={})",
                 sa.total_issues(),
                 sa.summary.unsat_preconditions,
                 sa.summary.unrealizable_postconditions,
                 sa.summary.non_unique_results,
+                sa.summary.under_specified_results,
                 sa.summary.redundant_clauses,
                 sa.summary.unreachable_branches,
                 sa.summary.unknown
@@ -813,6 +884,7 @@ fn cmd_check_with_artifact_tracker(
             || spec_mutate_opt.is_some()
             || autoharness_opt.is_some()
             || spec_audit_opt.is_some()
+            || opt_audit_opt.is_some()
             || paranoid_audit_opt.is_some()
         {
             let mut obj = serde_json::Map::new();
@@ -837,6 +909,9 @@ fn cmd_check_with_artifact_tracker(
             }
             if let Some(ref sa) = spec_audit_opt {
                 obj.insert("spec_audit".into(), serde_json::to_value(sa).unwrap());
+            }
+            if let Some(ref oa) = opt_audit_opt {
+                obj.insert("optimality".into(), serde_json::to_value(&oa.section).unwrap());
             }
             if let Some(ref pa) = paranoid_audit_opt {
                 obj.insert("paranoid_audit".into(), pa.to_json_value());
@@ -1047,6 +1122,12 @@ fn cmd_check_with_artifact_tracker(
     }
     if let Some(ref sa) = spec_audit_opt {
         print!("{}", sa.render_table());
+    }
+    if let Some(ref oa) = opt_audit_opt {
+        print!(
+            "{}",
+            super::audit_optimality::render_optimality_table(file, &oa.section)
+        );
     }
     if let Some(ref pa) = paranoid_audit_opt {
         println!("{}", pa.render_line());

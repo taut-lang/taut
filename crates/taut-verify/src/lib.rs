@@ -41,8 +41,16 @@ pub use taut_prove::{
     LeanReceiptStateCounts, ObligationCategory, ObligationClassCounts, ObligationId,
     ObligationKind, ResolvedTypeDomain, SmtEngineMode, SmtEngineStats, TheoremAxiomAudit,
     TypeDomainResolver, active_smt_engine, dep_kernel, ghost, l0, lean4, mir_verify, modelcheck,
-    proof_kernel, sep_logic, smt, smt_engine_stats, sync_solver, tactic, type_domain,
+    optimality, proof_kernel, sep_logic, smt, smt_engine_stats, sync_solver, tactic, type_domain,
     z3_pool_stats, z3_query_stats,
+};
+pub use taut_prove::optimality::{
+    CalibrationTuple, CostVector, OPTIMALITY_AUDIT_SCHEMA_VERSION, OptimalityAuditSection,
+    OptimalityObligationReceipt, OptimalityState, OptimalityStateCounts, PROOF_ENGINE_L0_KERNEL,
+    PROOF_ENGINE_LEAN4_KERNEL, PROOF_ENGINE_NONE, PROOF_ENGINE_TAUT_LEAN_CERT,
+    PROOF_ENGINE_Z3_QF_BV, REASON_SPEC_PRE_GATE_FAILED, SPEC_GATE_BEHAVIORAL_CONTRACT,
+    SPEC_GATE_INSUFFICIENT, SPEC_GATE_SEMANTIC_EQUIV_BODY, SPEC_GATE_UNIQUE_RESULT,
+    validate_obligation, validate_optimality_section,
 };
 pub use taut_prove::lean4::{
     ALLOWED_TAUT_LEAN_AXIOMS, LEAN4_BRIDGE_CERT_FORMAT, LEAN4_BRIDGE_FORMAT,
@@ -125,8 +133,8 @@ pub use receipt::{
     AssumptionEntry, FunctionVerificationBreakdown, ModuleVerificationBreakdown,
     ParanoidAuditReceipt, RECEIPT_FORMAT, RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff,
     ReceiptFunctionCoverage, ReceiptProofSummary, ReceiptVerdict, SpecConeDelta, SpecSurfaceEntry,
-    TCB_MODULES, VerificationReceipt, build_verification_receipt, compute_receipt_sha256,
-    diff_receipts, verify_receipt_integrity,
+    TCB_MODULES, VerificationReceipt, build_verification_receipt, canonical_fn_body_sha256,
+    collect_spec_cone_ids, compute_receipt_sha256, diff_receipts, verify_receipt_integrity,
 };
 pub use autoharness::{
     AUTOHARNESS_FORMAT, AutoharnessFnResult, AutoharnessOptions, AutoharnessReport,
