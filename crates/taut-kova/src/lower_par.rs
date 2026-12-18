@@ -1236,6 +1236,13 @@ fn analyze_single_fn(
         opts.meta.as_ref(),
         uses_taut_rt,
     );
+    if !rec_rc.audit_errors.is_empty() {
+        return Err(format!(
+            "Kova backend: RecRcPlan drop-coverage audit failed in `{}`: {}",
+            f.name,
+            rec_rc.audit_errors.join("; ")
+        ));
+    }
     super::field_borrow_promote::prune_forced_clone_field_rmw_guards(
         f,
         &mut mvs_cow,

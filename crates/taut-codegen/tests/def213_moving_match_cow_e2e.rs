@@ -651,3 +651,158 @@ pub fn kova_no_slot_zero_entry() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn def226_nested_moving_match_critical_edge_fallthrough_and_or_arm_zero_leak_zero_cow() {
+    // Regression for DEF-226 (`taut-lean` `Elaborator.tac_omega_ext` Kova Perceus leak):
+    // 1. Nested moving match `match res { ResOk(DecProved(_, _)) => ..., _ => {} }` where
+    //    `res` is `ResOk(DecDisproved(List[InnerProb]))` takes the critical fallback edge
+    //    (`pred_count[bb_default] >= 2`): MUST drop the moved inner `Decision` on that edge
+    //    with `live_objects == 0` and `cow_clones == 0` across all 3 backends!
+    // 2. Nested moving match mutating an extracted `List[Int]` payload inside `@mem.no_cow`
+    //    while non-matching inner variants fall through `_ => {}` -> `cow_clones == 0`, `live == 0`.
+    // 3. 3-variant `FreeableEnumPlan` critical-edge OR-arm `TriB(_) | TriC => 0` -> `live == 0`, `cow == 0`.
+    let src = r#"
+import std.mem
+
+record InnerProb {
+    tags List[Int]
+}
+
+record InnerCert {
+    steps List[Int]
+}
+
+enum Decision {
+    DecProved(InnerProb, InnerCert)
+    DecDisproved(List[InnerProb])
+    DecUnknown
+}
+
+enum OuterRes {
+    ResOk(Decision)
+    ResErr(List[Int])
+}
+
+enum InnerMut {
+    MutList(List[Int])
+    MutOther(List[Int])
+}
+
+enum OuterMut {
+    Wrap(InnerMut)
+    Empty
+}
+
+enum TriEnum {
+    TriA(List[Int])
+    TriB(List[Int])
+    TriC
+}
+
+fn make_res(kind Int, seed Int) OuterRes {
+    if kind == 0 {
+        OuterRes.ResOk(Decision.DecProved(InnerProb { tags = [seed, seed + 1] }, InnerCert { steps = [seed + 2] }))
+    } else if kind == 1 {
+        OuterRes.ResOk(Decision.DecDisproved([InnerProb { tags = [seed, seed + 10] }, InnerProb { tags = [seed + 20] }]))
+    } else if kind == 2 {
+        OuterRes.ResOk(Decision.DecUnknown)
+    } else {
+        OuterRes.ResErr([seed, seed + 3])
+    }
+}
+
+fn check_tac_omega_pattern(kind Int, seed Int) Int {
+    let res = make_res(kind, seed)
+    match res {
+        OuterRes.ResOk(Decision.DecProved(_, _)) => return 10
+        _ => {}
+    }
+    1
+}
+
+fn make_outer_mut(kind Int, seed Int) OuterMut {
+    if kind == 0 {
+        OuterMut.Wrap(InnerMut.MutList([seed, seed + 1]))
+    } else if kind == 1 {
+        OuterMut.Wrap(InnerMut.MutOther([seed + 10, seed + 20]))
+    } else {
+        OuterMut.Empty
+    }
+}
+
+@mem.no_cow
+fn check_nested_mutate_or_fallthrough(kind Int, seed Int) Int {
+    let w = make_outer_mut(kind, seed)
+    match w {
+        OuterMut.Wrap(InnerMut.MutList(xs)) => {
+            var ys = xs
+            ys.push(seed + 5)
+            return ys.len()
+        }
+        _ => {}
+    }
+    0
+}
+
+fn make_tri(kind Int, seed Int) TriEnum {
+    if kind == 0 {
+        TriEnum.TriA([seed, seed + 1])
+    } else if kind == 1 {
+        TriEnum.TriB([seed + 10, seed + 20, seed + 30])
+    } else {
+        TriEnum.TriC
+    }
+}
+
+fn check_tri_or_arm(kind Int, seed Int) Int {
+    match make_tri(kind, seed) {
+        TriEnum.TriA(xs) => {
+            var v = xs
+            v.push(seed + 9)
+            v.len()
+        }
+        TriEnum.TriB(_) | TriEnum.TriC => 0
+    }
+}
+
+pub fn run_test_entry() {
+    let got = main()
+    assert got == 3800
+}
+
+pub fn main() Int {
+    let c0 = mem.cow_count()
+    var total = 0
+    var i = 0
+    while i < 200 {
+        // 1. Nested match fallthrough (Proved=10, Disproved=1, Unknown=1, Err=1 => 13)
+        total = total + check_tac_omega_pattern(0, i)
+        total = total + check_tac_omega_pattern(1, i)
+        total = total + check_tac_omega_pattern(2, i)
+        total = total + check_tac_omega_pattern(3, i)
+        // 2. Nested moving-match mutate + fallthrough (MutList=3, MutOther=0, Empty=0 => 3)
+        total = total + check_nested_mutate_or_fallthrough(0, i)
+        total = total + check_nested_mutate_or_fallthrough(1, i)
+        total = total + check_nested_mutate_or_fallthrough(2, i)
+        // 3. 3-variant OR-arm critical edge (TriA=3, TriB=0, TriC=0 => 3)
+        total = total + check_tri_or_arm(0, i)
+        total = total + check_tri_or_arm(1, i)
+        total = total + check_tri_or_arm(2, i)
+        i = i + 1
+    }
+    let cows = mem.cow_count() - c0
+    assert cows == 0
+    total
+}
+"#;
+
+    verify_all_three_backends(
+        "def226_nested_crit_edge",
+        src,
+        3800,
+        true,
+        &["@taut_rc_take_slot"],
+        &["emo_uniq_", "br_rc"],
+    );
+}
