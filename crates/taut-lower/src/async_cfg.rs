@@ -21,6 +21,12 @@ pub struct AsyncCfg {
     pub rc_mask_words: Vec<u64>,
     pub total_slots: i64,
     pub blocks: Vec<AsyncCfgBlock>,
+    pub stack_only_vars: BTreeSet<String>,
+    pub referenced_vars: BTreeSet<String>,
+    pub await_states: BTreeMap<usize, usize>,
+    pub preempt_states: BTreeMap<usize, usize>,
+    pub live_at_state: Vec<Vec<String>>,
+    pub opt_stats: crate::async_frame_opt::AsyncFrameOptStats,
 }
 
 #[derive(Debug, Clone)]
@@ -1334,8 +1340,10 @@ fn build_async_cfg_inner(
     builder.switch_to(entry_bb);
 
     let mut rename = BTreeMap::new();
+    let mut param_names = Vec::with_capacity(f.params.len());
     for p in &f.params {
         let s = builder.alloc_slot(&p.name, p.ty.clone());
+        param_names.push(s.clone());
         rename.insert(p.name.clone(), s);
     }
 
@@ -1345,32 +1353,35 @@ fn build_async_cfg_inner(
     }
 
     let mut rc_vars = BTreeSet::new();
-    // Bit 3 tracks the active suspended child future (`fields[3]`), so cancelling/dropping
-    // a pending parent future deterministically drops its entire suspended child chain (`live_objects == 0`).
-    let mut rc_slots: Vec<usize> = vec![3];
-    for (vname, &slot) in &builder.frame_slots {
-        if let Some(ty) = builder.var_types.get(vname) {
-            let eff_ty = layout_engine
-                .map(|le| le.erase_niche_option_ty(ty))
-                .unwrap_or_else(|| ty.clone());
-            if is_rc_type_expr(&eff_ty, alias_bases, record_names, enum_names) {
-                rc_vars.insert(vname.clone());
-                if slot >= 0 {
-                    rc_slots.push(slot as usize);
-                }
-            }
+    for (vname, ty) in &builder.var_types {
+        let eff_ty = layout_engine
+            .map(|le| le.erase_niche_option_ty(ty))
+            .unwrap_or_else(|| ty.clone());
+        if is_rc_type_expr(&eff_ty, alias_bases, record_names, enum_names) {
+            rc_vars.insert(vname.clone());
         }
     }
-    let total = builder.next_slot.max(4) as usize;
-    let bitmap = crate::layout::RcBitmap::from_rc_indices(total, &rc_slots);
+
+    let plan = crate::async_frame_opt::optimize_async_frame(
+        &builder.blocks,
+        &param_names,
+        &builder.var_types,
+        &rc_vars,
+    );
 
     AsyncCfg {
-        frame_slots: builder.frame_slots,
+        frame_slots: plan.frame_slots,
         var_types: builder.var_types,
         rc_vars,
-        rc_mask: bitmap.inline_mask as u64,
-        rc_mask_words: bitmap.overflow_words,
-        total_slots: builder.next_slot,
+        rc_mask: plan.rc_mask,
+        rc_mask_words: plan.rc_mask_words,
+        total_slots: plan.total_slots,
         blocks: builder.blocks,
+        stack_only_vars: plan.stack_only_vars,
+        referenced_vars: plan.referenced_vars,
+        await_states: plan.await_states,
+        preempt_states: plan.preempt_states,
+        live_at_state: plan.live_at_state,
+        opt_stats: plan.stats,
     }
 }
