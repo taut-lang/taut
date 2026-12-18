@@ -1352,8 +1352,14 @@ pub(crate) fn cmd_build_aot(args: &[String]) -> ExitCode {
                 println!("  KIR emit              : {:>8.2} ms", art.kir_emit_ms);
                 if validate_lowering || art.tv_ms > 0.0 {
                     println!(
-                        "  KIR translation valid.: {:>8.2} ms  (proved={}, skipped={})",
-                        art.tv_ms, art.tv_proved, art.tv_skipped
+                        "  KIR translation valid.: {:>8.2} ms  (recognized={}, proved={}, skipped={} [not_emitted={}, non_scalar={}, unsupported_ir={}], failed=0)",
+                        art.tv_ms,
+                        art.tv_recognized,
+                        art.tv_proved,
+                        art.tv_skipped,
+                        art.tv_skip_breakdown.not_emitted,
+                        art.tv_skip_breakdown.non_scalar_sig,
+                        art.tv_skip_breakdown.unsupported_ir,
                     );
                 }
                 println!(

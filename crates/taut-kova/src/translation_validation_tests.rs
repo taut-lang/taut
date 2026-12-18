@@ -705,3 +705,187 @@ pub pure fn checked_to_u16(x Int) Int {
         bad_rep
     );
 }
+
+#[test]
+fn kova_kir_tv_header_parser_handles_all_attribute_prefixes_and_skips_extern() {
+    // Plain and dotted `fn.<attrs>` + `section "..."` forms emitted by `taut-kova/src/lower.rs`:
+    assert_eq!(
+        parse_kir_fn_def_header_sym("fn @taut_fn_id(i64) -> (i64) cc(c) {"),
+        Some("taut_fn_id")
+    );
+    assert_eq!(
+        parse_kir_fn_def_header_sym("fn.used @taut_fn_used_id(i64) -> (i64) cc(c) {"),
+        Some("taut_fn_used_id")
+    );
+    assert_eq!(
+        parse_kir_fn_def_header_sym(
+            "fn.naked.used section \".text.boot\" @keel_boot_magic() -> (i64) cc(c) {"
+        ),
+        Some("keel_boot_magic")
+    );
+    assert_eq!(
+        parse_kir_fn_def_header_sym(
+            "fn section \".text@boot\" @quoted_at_sym(i64) -> (i64) cc(c) {"
+        ),
+        Some("quoted_at_sym")
+    );
+    // Leading attribute prefixes before `fn` (`used fn`, `section("...") fn`, `local`, `cold`, `inline`, `export`):
+    assert_eq!(
+        parse_kir_fn_def_header_sym("used fn @prefixed_used(i64) -> (i64) cc(c) {"),
+        Some("prefixed_used")
+    );
+    assert_eq!(
+        parse_kir_fn_def_header_sym("section(\".text.boot\") fn @prefixed_sec(i64) -> (i64) cc(c) {"),
+        Some("prefixed_sec")
+    );
+    assert_eq!(
+        parse_kir_fn_def_header_sym(
+            "used section(\".text.boot\") local cold inline export fn.used @combo_fn(i64) -> (i64) cc(c) {"
+        ),
+        Some("combo_fn")
+    );
+    // Must strictly reject `extern fn` declarations, data globals, and comments!
+    assert_eq!(
+        parse_kir_fn_def_header_sym("extern fn @ext_sym(i64) -> (i64) cc(c)"),
+        None
+    );
+    assert_eq!(
+        parse_kir_fn_def_header_sym("extern fn @ext_sym(i64) -> (i64) cc(c) {"),
+        None
+    );
+    assert_eq!(
+        parse_kir_fn_def_header_sym("data.used section \".rodata\" @str_0 = \"fn @fake() {\""),
+        None
+    );
+    assert_eq!(
+        parse_kir_fn_def_header_sym("; fn @commented(i64) -> (i64) cc(c) {"),
+        None
+    );
+}
+
+#[test]
+fn kova_kir_tv_4_variant_codegen_attrs_all_proved_and_fault_injected_refuted() {
+    let src = r#"
+pub pure fn id_normal(x Int) Int {
+    x + 1
+}
+
+@codegen.used
+pub pure fn id_used(x Int) Int {
+    x + 1
+}
+
+@codegen.link_section(".text.boot")
+pub pure fn id_section(x Int) Int {
+    x + 1
+}
+
+@codegen.used
+@codegen.link_section(".text.boot")
+pub pure fn id_both(x Int) Int {
+    x + 1
+}
+"#;
+    let mut prog = taut_syntax::parse(src).expect("parse 4-variant attrs");
+    taut_syntax::expand_program(&mut prog).expect("expand 4-variant attrs");
+    let chk = taut_verify::check_program(&prog);
+    assert!(chk.ok, "verify failed: {:?}", chk.diagnostics);
+    let mir = prepare_ssa_mir_for_kova(&prog, &chk).expect("mir");
+    let meta = crate::extract_program_meta(&prog, "linux");
+    let ffi_exports = meta.ffi_exports.clone();
+    let kir = emit_kir_from_mir(
+        &mir,
+        &KirEmitOptions {
+            module_name: "tv_4attr_test".to_string(),
+            checked_overflow: false,
+            meta: Some(meta),
+            ..Default::default()
+        },
+    )
+    .expect("emit KIR for 4-variant attrs");
+
+    assert!(
+        kir.kir_text.contains("fn.used @taut_fn_id_used(")
+            && kir.kir_text.contains("fn section \".text.boot\" @taut_fn_id_section(")
+            && kir.kir_text.contains("fn.used section \".text.boot\" @taut_fn_id_both("),
+        "expected attributed KIR headers in emitted KIR:\n{}",
+        kir.kir_text
+    );
+
+    let emitted_set: BTreeSet<String> = kir.emitted_fns.iter().cloned().collect();
+    let rep = validate_mir_vs_kir_with_metadata(
+        &mir,
+        &kir.kir_text,
+        &KirTvOptions { checked_overflow: false },
+        &ffi_exports,
+        Some(&emitted_set),
+    )
+    .expect("validate 4-variant attrs");
+    assert!(
+        rep.ok && rep.recognized == 4 && rep.proved == 4 && rep.skipped == 0 && rep.failed == 0 && rep.unknown == 0,
+        "ALL 4 attribute variants (normal, @codegen.used, @codegen.link_section, both) MUST be 4/4 PROVED: {:?}",
+        rep
+    );
+
+    // Negative fault-injection control 1: corrupt body of `@codegen.used` function -> REFUTED!
+    let used_pos = kir
+        .kir_text
+        .find("fn.used @taut_fn_id_used(")
+        .expect("id_used header");
+    let used_end = kir.kir_text[used_pos..].find("\n}\n").expect("id_used end") + used_pos;
+    let mut bad_used = kir.kir_text[..used_pos].to_string();
+    bad_used.push_str(&kir.kir_text[used_pos..used_end].replacen("const.i64 1", "const.i64 2", 1));
+    bad_used.push_str(&kir.kir_text[used_end..]);
+    let rep_bad_used = validate_mir_vs_kir_with_metadata(
+        &mir,
+        &bad_used,
+        &KirTvOptions { checked_overflow: false },
+        &ffi_exports,
+        Some(&emitted_set),
+    )
+    .expect("tv bad id_used");
+    assert!(
+        !rep_bad_used.ok && rep_bad_used.failed == 1 && rep_bad_used.proved == 3,
+        "corrupted @codegen.used function MUST be REFUTED (1 failed, 3 proved): {:?}",
+        rep_bad_used
+    );
+
+    // Negative fault-injection control 2: corrupt body of `@codegen.used + @codegen.link_section` -> REFUTED!
+    let both_pos = kir
+        .kir_text
+        .find("fn.used section \".text.boot\" @taut_fn_id_both(")
+        .expect("id_both header");
+    let both_end = kir.kir_text[both_pos..].find("\n}").expect("id_both end") + both_pos;
+    let mut bad_both = kir.kir_text[..both_pos].to_string();
+    bad_both.push_str(&kir.kir_text[both_pos..both_end].replacen("const.i64 1", "const.i64 99", 1));
+    bad_both.push_str(&kir.kir_text[both_end..]);
+    let rep_bad_both = validate_mir_vs_kir_with_metadata(
+        &mir,
+        &bad_both,
+        &KirTvOptions { checked_overflow: false },
+        &ffi_exports,
+        Some(&emitted_set),
+    )
+    .expect("tv bad id_both");
+    assert!(
+        !rep_bad_both.ok && rep_bad_both.failed == 1 && rep_bad_both.proved == 3,
+        "corrupted @codegen.used+@codegen.link_section function MUST be REFUTED: {:?}",
+        rep_bad_both
+    );
+
+    // Negative control 3: fail-closed if emitted_kir_syms claims a function exists that KIR parser misses!
+    let stripped_kir = kir.kir_text.replace("fn.used @taut_fn_id_used(", "unknown_kw @taut_fn_id_used(");
+    let rep_missing = validate_mir_vs_kir_with_metadata(
+        &mir,
+        &stripped_kir,
+        &KirTvOptions { checked_overflow: false },
+        &ffi_exports,
+        Some(&emitted_set),
+    )
+    .expect("tv unparsed emitted fn");
+    assert!(
+        !rep_missing.ok && rep_missing.failed == 1,
+        "unrecognized emitted KIR function MUST fail closed (never silently skip!): {:?}",
+        rep_missing
+    );
+}

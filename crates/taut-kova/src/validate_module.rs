@@ -199,29 +199,10 @@ fn extract_unit_microkernel_suffix(kir_text: &str) -> Option<&str> {
     None
 }
 
-/// Parses the symbol name from a defined KIR function header (`[local|hidden|weak|naked|used] fn[.attr] @name(...) {`).
+/// Parses the symbol name from any defined KIR function header (delegates to the unified
+/// quote/paren-aware `parse_kir_fn_def_header_sym` parser so attributes never cause silent skips).
 fn parse_defined_fn_name(trimmed: &str) -> Option<&str> {
-    if !trimmed.ends_with('{') {
-        return None;
-    }
-    let mut rest = trimmed;
-    loop {
-        rest = rest.trim_start();
-        let tok = rest.split_whitespace().next()?;
-        if matches!(tok, "local" | "hidden" | "weak" | "naked" | "used") {
-            rest = &rest[tok.len()..];
-            continue;
-        }
-        if tok != "fn" && !tok.starts_with("fn.") {
-            return None;
-        }
-        rest = &rest[tok.len()..];
-        break;
-    }
-    let at_pos = rest.find('@')?;
-    let (fname, _) = rest[at_pos + 1..].split_once('(')?;
-    let fname = fname.trim();
-    if fname.is_empty() { None } else { Some(fname) }
+    crate::translation_validation::parse_kir_fn_def_header_sym(trimmed)
 }
 
 /// Resolves a unit-local renamed microkernel symbol (`@<base>_uXXXXXXXX`) emitted by
@@ -1032,11 +1013,10 @@ pub(crate) fn validate_module_no_loop_agg_slot_managed_store(kir_text: &str) -> 
     let mut i = 0usize;
     while i < lines.len() {
         let trimmed = lines[i].trim();
-        let Some(rest) = trimmed.strip_prefix("fn @") else {
+        let Some(fname) = parse_defined_fn_name(trimmed) else {
             i += 1;
             continue;
         };
-        let fname = rest.split('(').next().unwrap_or("").trim();
         i += 1;
         let mut fn_lines: Vec<&str> = Vec::new();
         while i < lines.len() {

@@ -956,6 +956,7 @@ impl PkgMetaPlan {
             semantic: SemanticIndex::default(),
             summary,
             kernel_witnesses: Vec::new(),
+            dep_kernel_bundle: None,
             meta_stats: self.stats,
         })
     }

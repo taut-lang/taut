@@ -510,3 +510,135 @@ pub pure fn mask_disjoint(x Int) Int
 
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn paranoid_dual_kernel_peano_ring_verifies_dep_kernel_certs_and_rejects_tampering() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    let pid = std::process::id();
+    let tmp = std::env::temp_dir().join(format!("taut_paranoid_peano_{}", pid));
+    let _ = fs::remove_dir_all(&tmp);
+    fs::create_dir_all(&tmp).unwrap();
+
+    let proof_dir = tmp.join("proofs");
+    let receipt_path = tmp.join("receipt.json");
+    let out = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args([
+            "check",
+            "--paranoid",
+            "--emit-proofs",
+            proof_dir.to_str().unwrap(),
+            "--receipt-out",
+            receipt_path.to_str().unwrap(),
+            "packages/taut-math-proofs/peano_ring.taut",
+        ])
+        .output()
+        .expect("run taut check --paranoid on peano_ring");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success()
+            && stdout.contains("Paranoid Dual-Kernel Audit: PASS")
+            && !stdout.contains("0/0 dep cert(s)"),
+        "`peano_ring` `--paranoid` must PASS with nonzero dep_kernel certs:\nstdout={}\nstderr={}",
+        stdout,
+        stderr
+    );
+    let dp_path = proof_dir.join("dep_kernel_proofs.json");
+    assert!(dp_path.is_file(), "expected `dep_kernel_proofs.json` exported");
+
+    let receipt_json: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&receipt_path).unwrap()).unwrap();
+    let dep_certs = receipt_json["proof_summary"]["dep_kernel_certs"]
+        .as_u64()
+        .unwrap_or(0);
+    let dep_thms = receipt_json["proof_summary"]["dep_kernel_theorems"]
+        .as_u64()
+        .unwrap_or(0);
+    let pa = &receipt_json["paranoid_audit"];
+    assert!(
+        dep_certs >= 26 && dep_thms >= 26,
+        "receipt proof_summary must record nonzero dep_kernel certs & >=26 theorems: {}",
+        receipt_json["proof_summary"]
+    );
+    assert_eq!(pa["ok"].as_bool(), Some(true));
+    assert_eq!(pa["dep_total"].as_u64(), Some(dep_certs));
+    assert_eq!(pa["dep_verified"].as_u64(), Some(dep_certs));
+    assert_eq!(pa["dep_theorems"].as_u64(), Some(dep_thms));
+    assert!(
+        pa["kernel_verified"].as_u64().unwrap_or(0) > 0
+            && pa["kernel_verified"] == pa["kernel_total"],
+        "receipt paranoid_audit must verify all kernel certs: {}",
+        pa
+    );
+
+    // Offline `taut verify-proofs --paranoid` must PASS on exported proof_dir.
+    let vp_ok = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args(["verify-proofs", proof_dir.to_str().unwrap(), "--paranoid"])
+        .output()
+        .expect("run verify-proofs --paranoid");
+    let vp_ok_out = String::from_utf8_lossy(&vp_ok.stdout);
+    assert!(
+        vp_ok.status.success()
+            && vp_ok_out.contains("Paranoid Dual-Kernel Audit: PASS")
+            && !vp_ok_out.contains("0/0 dep cert(s)"),
+        "`taut verify-proofs --paranoid` on peano_ring failed:\nstdout={}\nstderr={}",
+        vp_ok_out,
+        String::from_utf8_lossy(&vp_ok.stderr)
+    );
+
+    // Negative control 1: tamper a proof term in `dep_kernel_proofs.json` (breaks SHA-256) -> REJECTED!
+    let orig_dp = fs::read_to_string(&dp_path).unwrap();
+    let tampered_sha = orig_dp.replacen("peano_zero_add", "peano_fake_add", 1);
+    assert_ne!(orig_dp, tampered_sha);
+    fs::write(&dp_path, &tampered_sha).unwrap();
+    let vp_bad_sha = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args(["verify-proofs", proof_dir.to_str().unwrap(), "--paranoid"])
+        .output()
+        .expect("run tampered dep_kernel verify-proofs");
+    assert!(
+        !vp_bad_sha.status.success(),
+        "tampered dep_kernel_proofs.json SHA-256 MUST fail closed under --paranoid!\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&vp_bad_sha.stdout),
+        String::from_utf8_lossy(&vp_bad_sha.stderr)
+    );
+
+    // Negative control 2: forge a re-signed `dep_kernel_proofs.json` with an ILL-TYPED proof term
+    // (valid SHA-256, corrupted proof body `val`!) -> MUST be rejected fail-closed by dep_kernel typechecker!
+    let mut bundle: taut_verify::dep_kernel::DepKernelCertBundle =
+        serde_json::from_str(&orig_dp).expect("parse dep bundle");
+    let mut mutated = false;
+    for d in &mut bundle.decls {
+        if let taut_verify::dep_kernel::KernelDecl::Def(def) = d
+            && def.name == "peano_zero_add"
+        {
+            def.val = taut_verify::dep_kernel::Term::c("Nat.zero");
+            mutated = true;
+            break;
+        }
+    }
+    assert!(mutated, "expected peano_zero_add def in dep_kernel_proofs.json");
+    let payload = serde_json::to_string(&bundle.decls).unwrap();
+    bundle.bundle_sha256 = taut_verify::dep_kernel::compute_dep_kernel_bundle_sha256(&payload);
+    fs::write(&dp_path, serde_json::to_string_pretty(&bundle).unwrap()).unwrap();
+    let vp_bad_term = Command::new(taut_bin)
+        .current_dir(repo_root)
+        .args(["verify-proofs", proof_dir.to_str().unwrap(), "--paranoid"])
+        .output()
+        .expect("run re-signed corrupted dep_kernel verify-proofs");
+    assert!(
+        !vp_bad_term.status.success(),
+        "re-signed ill-typed dep_kernel proof term MUST be rejected fail-closed under --paranoid!\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&vp_bad_term.stdout),
+        String::from_utf8_lossy(&vp_bad_term.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&tmp);
+}

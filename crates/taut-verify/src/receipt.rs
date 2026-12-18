@@ -65,12 +65,27 @@ pub struct AssumptionEntry {
     pub detail: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ParanoidAuditReceipt {
+    pub ok: bool,
+    pub kernel_total: usize,
+    pub kernel_verified: usize,
+    pub dep_total: usize,
+    pub dep_verified: usize,
+    #[serde(default)]
+    pub dep_theorems: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReceiptProofSummary {
     pub l0_fast: usize,
     pub l1_smt: usize,
     #[serde(default)]
     pub lean4_certified: usize,
+    #[serde(default)]
+    pub dep_kernel_certs: usize,
+    #[serde(default)]
+    pub dep_kernel_theorems: usize,
     pub total_proofs: usize,
     pub diagnostics_count: usize,
     pub disk_cache_hit: bool,
@@ -130,6 +145,9 @@ pub struct VerificationReceipt {
     pub spec_surface_sha256: String,
     pub assumptions_sha256: String,
     pub proof_summary: ReceiptProofSummary,
+    /// Optional dual-kernel `--paranoid` replay audit totals (Rust + Pure-Taut `taut-kernel`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paranoid_audit: Option<ParanoidAuditReceipt>,
     /// Canonical 5-class obligation counts (`Safety`, `FunctionalContract`, `StateTransition`, `DomainTheorem`, `TranslationValidation`).
     #[serde(default)]
     pub obligation_classes: ObligationClassCounts,
@@ -190,6 +208,8 @@ pub struct ReceiptBuildOptions {
     pub taint_reasons: Vec<String>,
     /// Optional count of `--validate-lowering` MIR <-> LLVM/Kova translation-validation proofs.
     pub translation_validation_count: usize,
+    /// Optional `--paranoid` dual-kernel audit summary (both `kernel_proofs.json` and `dep_kernel_proofs.json`).
+    pub paranoid_audit: Option<ParanoidAuditReceipt>,
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -1032,6 +1052,18 @@ pub fn build_verification_receipt(
             false,
         );
 
+    let (dep_kernel_certs, dep_kernel_theorems) = match &report.dep_kernel_bundle {
+        Some(bundle) if report.ok => {
+            let thms = bundle
+                .decls
+                .iter()
+                .filter(|d| matches!(d, taut_prove::dep_kernel::KernelDecl::Def(def) if def.is_theorem))
+                .count();
+            (bundle.decls.len(), thms)
+        }
+        _ => (0, 0),
+    };
+
     let mut receipt = VerificationReceipt {
         schema_version: RECEIPT_SCHEMA_VERSION,
         format: RECEIPT_FORMAT.into(),
@@ -1045,11 +1077,14 @@ pub fn build_verification_receipt(
             l0_fast,
             l1_smt,
             lean4_certified,
+            dep_kernel_certs,
+            dep_kernel_theorems,
             total_proofs: report.proofs.len(),
             diagnostics_count: report.diagnostics.len(),
             disk_cache_hit: opts.disk_cache_hit,
             mir_verify_enabled: opts.mir_verify_enabled,
         },
+        paranoid_audit: opts.paranoid_audit.clone(),
         obligation_classes,
         function_coverage,
         lean4_receipt_states,
@@ -1109,6 +1144,20 @@ pub fn verify_receipt_integrity(receipt: &VerificationReceipt) -> Result<(), Str
     }
     if receipt.verdict == ReceiptVerdict::ProvedClean && receipt.proof_summary.diagnostics_count > 0 {
         return Err("invalid receipt: PROVED_CLEAN cannot have non-zero diagnostics".into());
+    }
+    if let Some(ref pa) = receipt.paranoid_audit {
+        if !pa.ok && receipt.verdict == ReceiptVerdict::ProvedClean {
+            return Err("invalid receipt: PROVED_CLEAN cannot have failed paranoid_audit".into());
+        }
+        if pa.ok && (pa.kernel_verified != pa.kernel_total || pa.dep_verified != pa.dep_total) {
+            return Err("invalid receipt: paranoid_audit ok=true requires verified == total".into());
+        }
+        if pa.ok && receipt.proof_summary.dep_kernel_certs > 0 && pa.dep_total == 0 {
+            return Err(
+                "invalid receipt: paranoid_audit cannot report 0/0 dep certs when dep_kernel_certs > 0"
+                    .into(),
+            );
+        }
     }
     Ok(())
 }
@@ -1579,5 +1628,36 @@ impl[T] Bounded[T] {
             serde_json::from_value(legacy).expect("legacy receipt JSON must deserialize");
         assert_eq!(decoded.obligation_classes, ObligationClassCounts::default());
         assert_eq!(decoded.function_coverage, ReceiptFunctionCoverage::default());
+    }
+
+    #[test]
+    fn receipt_records_dep_kernel_and_rejects_masked_zero_paranoid_dep_counts() {
+        let mut r = make_receipt("pub pure fn ok(x Int) Int { x }");
+        r.proof_summary.dep_kernel_certs = 36;
+        r.proof_summary.dep_kernel_theorems = 26;
+        r.paranoid_audit = Some(ParanoidAuditReceipt {
+            ok: true,
+            kernel_total: 10,
+            kernel_verified: 10,
+            dep_total: 0,
+            dep_verified: 0,
+            dep_theorems: 0,
+        });
+        r.receipt_sha256 = compute_receipt_sha256(&r);
+        let err = verify_receipt_integrity(&r)
+            .expect_err("receipt masking dep_kernel_certs>0 with 0/0 paranoid dep certs must fail");
+        assert!(err.contains("0/0 dep certs"), "unexpected err: {}", err);
+
+        // Accurate matching counts pass integrity verification.
+        r.paranoid_audit = Some(ParanoidAuditReceipt {
+            ok: true,
+            kernel_total: 10,
+            kernel_verified: 10,
+            dep_total: 36,
+            dep_verified: 36,
+            dep_theorems: 26,
+        });
+        r.receipt_sha256 = compute_receipt_sha256(&r);
+        verify_receipt_integrity(&r).expect("valid paranoid dep receipt must pass");
     }
 }

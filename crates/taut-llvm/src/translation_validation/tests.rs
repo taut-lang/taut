@@ -1616,3 +1616,49 @@ entry:
         rep_arg_ty
     );
 }
+
+#[test]
+fn llvm_tv_4_variant_codegen_attrs_all_proved_and_fault_injected_refuted() {
+    let src = r#"
+pub pure fn id_normal(x Int) Int {
+    x + 1
+}
+
+@codegen.used
+pub pure fn id_used(x Int) Int {
+    x + 1
+}
+
+@codegen.link_section(".text.boot")
+pub pure fn id_section(x Int) Int {
+    x + 1
+}
+
+@codegen.used
+@codegen.link_section(".text.boot")
+pub pure fn id_both(x Int) Int {
+    x + 1
+}
+"#;
+    let mut prog = taut_syntax::parse(src).expect("parse 4-variant attrs");
+    taut_syntax::expand_program(&mut prog).expect("expand 4-variant attrs");
+    let ir = emit_llvm_ir_with_options(&prog, false).expect("emit LLVM IR");
+    let rep = validate_program_lowering(&prog, &ir).expect("LLVM TV 4-variant attrs");
+    assert!(
+        rep.ok && rep.proved == 4 && rep.skipped == 0 && rep.failed == 0,
+        "LLVM TV MUST prove all 4 attribute variants (normal, @codegen.used, @codegen.link_section, both): {:?}\nIR:\n{}",
+        rep,
+        ir
+    );
+    // Negative control: corrupt the `@codegen.used` + `@codegen.link_section` function body!
+    let both_pos = ir.find("@taut_fn_id_both(").expect("taut_fn_id_both in IR");
+    let (h, t) = ir.split_at(both_pos);
+    let bad_ir = format!("{}{}", h, t.replacen("i64 1)", "i64 2)", 1));
+    assert_ne!(bad_ir, ir, "expected fault injection in taut_fn_id_both");
+    let bad_rep = validate_program_lowering(&prog, &bad_ir).expect("LLVM TV fault injection");
+    assert!(
+        !bad_rep.ok && bad_rep.failed == 1 && bad_rep.proved == 3,
+        "LLVM TV MUST refute fault-injected @codegen.used+@codegen.link_section function: {:?}",
+        bad_rep
+    );
+}

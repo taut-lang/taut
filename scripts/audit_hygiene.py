@@ -438,15 +438,24 @@ def _parse_cargo_deps_section(cargo_path: Path) -> set[str]:
 
 
 def check_arch_modularity_ratchets(errors: list[str]) -> None:
-    """Enforce architectural modularity, crate DAG isolation, and AST-sprawl ratchets (`H15`, D-23/D-41)."""
+    """Enforce architectural modularity, byte-size anti-packing guard, crate DAG isolation, and AST-sprawl ratchets (`H15`, D-23/D-41)."""
     max_rs_lines = 2250
+    max_rs_bytes = 105 * 1024  # 105 KiB anti-horizontal-packing ceiling for non-test `.rs` files
     for p in sorted((ROOT / "crates").rglob("*.rs")):
         rel = str(p.relative_to(ROOT))
+        raw_bytes = p.stat().st_size
         n_lines = len(p.read_text(encoding="utf-8").splitlines())
         if n_lines > max_rs_lines:
             errors.append(
                 f"[H15:arch-monolith] {rel}: {n_lines} lines exceeds cap of {max_rs_lines} lines "
                 "(decompose into focused submodules per docs/DECISIONS.md D-23)"
+            )
+        is_test_rs = "/tests/" in rel or rel.endswith("_tests.rs") or rel.endswith("/tests.rs")
+        if not is_test_rs and raw_bytes > max_rs_bytes:
+            errors.append(
+                f"[H15:arch-monolith] {rel}: {raw_bytes} bytes ({raw_bytes / 1024:.1f} KiB) exceeds cap of "
+                f"{max_rs_bytes} bytes ({max_rs_bytes // 1024} KiB) "
+                "(decompose into focused submodules rather than horizontally packing lines)"
             )
     # Enforce AST-sprawl ratchets across CLI and backend crates so new codegen lands in `taut-mir`
     # lowering rather than re-expanding per-backend AST emitters (`D-23` / `D-25`).
@@ -569,15 +578,27 @@ def check_no_checked_in_generated_ll(errors: list[str]) -> None:
             )
 
 
-def check_c11_rt_ceiling(errors: list[str]) -> None:
-    """Enforce zero `.c` files under `std/` and lock `crates/taut-rt-src/c/` raw + active LOC ceilings (`H18`, D-74 Wave 4B).
+def check_c11_rt_ceiling(errors: list[str]) -> dict[str, int]:
+    """Enforce zero `.c` files under `std/` and lock `crates/taut-rt-src/c/` raw + honest active LOC ceilings (`H18`, D-74).
 
-    D-74 Wave 3 deleted `std/os/term_shim.c` (102 -> 0 LOC) and reduced `crates/taut-rt-src/c/`
-    from 13,398 LOC down to 7,955 raw / 1,109 active Hosted Pure-Taut AOT .c LOC.
-    D-74 Wave 4B migrated the M:N scheduler loop, sysmon, poller, OS sync/thread PAL, process exec,
-    async DNS, bump-arena slab allocation, and CLI argv capture into Pure Taut, ratcheting
-    raw C11 to <= 7,850 LOC and active Hosted Pure-Taut AOT C11 down to 395 LOC (ceiling 420).
+    Counts ALL active preprocessed lines originating from `crates/taut-rt-src/c/` — both `.c` files
+    AND same-directory `#include` headers (`taut_slab.h`, `taut_rt_core_gen.h`), deduplicating each
+    local `.h` header once per build mode (`max` across translation units) so shared headers are
+    neither hidden nor double-counted. Enforces tight ceilings on BOTH hand-written active C11 LOC
+    (baseline 772L: .c=363L + taut_slab.h=409L; ceiling <= 800L) and total active C11 LOC including
+    generated headers (baseline 1,019L: 772L hand-written + 247L taut_rt_core_gen.h; ceiling <= 1,050L).
     """
+    stats = {
+        "raw_total": 0,
+        "raw_max": 8500,
+        "active_c": 0,
+        "active_handwritten_h": 0,
+        "active_handwritten": 0,
+        "active_handwritten_max": 800,
+        "active_generated": 0,
+        "active_total": 0,
+        "active_total_max": 1050,
+    }
     std_dir = ROOT / "std"
     if std_dir.is_dir():
         for p in sorted(std_dir.rglob("*.c")):
@@ -587,11 +608,13 @@ def check_c11_rt_ceiling(errors: list[str]) -> None:
             )
     c_dir = ROOT / "crates/taut-rt-src/c"
     if c_dir.is_dir():
+        c_dir_resolved = c_dir.resolve()
         total_loc = 0
         for p in sorted(c_dir.iterdir()):
             if p.is_file() and p.suffix in {".c", ".h"}:
                 total_loc += len(p.read_text(encoding="utf-8").splitlines())
-        max_c11_loc = 8500  # Baseline: 13,398 -> 7,955 (Wave 3) -> 7,811 (Wave 4B) + L1 slab `taut_slab.h` (+703 / -55 perceus)
+        stats["raw_total"] = total_loc
+        max_c11_loc = stats["raw_max"]
         if total_loc > max_c11_loc:
             errors.append(
                 f"[H18:c11-rt-ceiling] crates/taut-rt-src/c/ total LOC is {total_loc} (ceiling {max_c11_loc}); "
@@ -602,7 +625,8 @@ def check_c11_rt_ceiling(errors: list[str]) -> None:
             import subprocess
             clang_bin = shutil.which("clang")
             if clang_bin:
-                active_loc = 0
+                per_c_loc: dict[str, int] = {}
+                per_h_loc: dict[str, int] = {}
                 for p in sorted(c_dir.glob("*.c")):
                     if p.name == "taut_cov.c":
                         continue
@@ -612,26 +636,61 @@ def check_c11_rt_ceiling(errors: list[str]) -> None:
                         "#define TAUT_RT_PURE_TAUT_SYNC 1\n"
                         "#define TAUT_THREAD_SAFE 1\n"
                         "#define TAUT_USE_SYNC 1\n"
-                        f'#include "{p}"\n'
+                        f'#include "{p.resolve()}"\n'
                     )
                     pp = subprocess.run([clang_bin, "-E", "-x", "c", "-"], input=src, text=True, capture_output=True)
-                    if pp.returncode == 0:
-                        in_file = False
-                        target_str = str(p)
-                        for raw in pp.stdout.splitlines():
-                            if raw.startswith("# "):
-                                m = re.match(r'# \d+ "([^"]+)"', raw)
-                                if m:
-                                    in_file = m.group(1) == target_str
-                                continue
-                            if in_file and raw.strip():
-                                active_loc += 1
-                max_active_loc = 420  # Baseline: 2,916 (Wave 6B) -> 1,109 (Wave 3) -> 395 (Wave 4B)
-                if active_loc > max_active_loc:
+                    if pp.returncode != 0:
+                        errors.append(
+                            f"[H18:c11-rt-ceiling] clang -E failed on {p.name}: {pp.stderr.strip()}"
+                        )
+                        continue
+                    cur_local: str | None = None
+                    tu_counts: dict[str, int] = {}
+                    for raw in pp.stdout.splitlines():
+                        if raw.startswith("# "):
+                            m = re.match(r'# \d+ "([^"]+)"', raw)
+                            if m:
+                                inc_path = Path(m.group(1))
+                                try:
+                                    inc_resolved = inc_path.resolve()
+                                except OSError:
+                                    inc_resolved = inc_path
+                                if inc_resolved.parent == c_dir_resolved:
+                                    cur_local = inc_resolved.name
+                                else:
+                                    cur_local = None
+                            continue
+                        if cur_local is not None and raw.strip():
+                            tu_counts[cur_local] = tu_counts.get(cur_local, 0) + 1
+                    for fname, cnt in tu_counts.items():
+                        if fname.endswith(".h"):
+                            # Deduplicate each included local header once per build mode (max across TUs).
+                            if cnt > per_h_loc.get(fname, 0):
+                                per_h_loc[fname] = cnt
+                        else:
+                            per_c_loc[fname] = per_c_loc.get(fname, 0) + cnt
+                active_c = sum(per_c_loc.values())
+                active_gen = sum(v for k, v in per_h_loc.items() if k.endswith("_gen.h"))
+                active_hw_h = sum(v for k, v in per_h_loc.items() if not k.endswith("_gen.h"))
+                active_hw = active_c + active_hw_h
+                active_total = active_hw + active_gen
+                stats["active_c"] = active_c
+                stats["active_handwritten_h"] = active_hw_h
+                stats["active_handwritten"] = active_hw
+                stats["active_generated"] = active_gen
+                stats["active_total"] = active_total
+                if active_hw > stats["active_handwritten_max"]:
                     errors.append(
-                        f"[H18:c11-rt-ceiling] active Hosted Pure-Taut AOT C11 LOC is {active_loc} (ceiling {max_active_loc}); "
-                        f"keep superseded C11 paths guarded under #ifndef TAUT_RT_PURE_TAUT_*"
+                        f"[H18:c11-rt-ceiling] active Hosted Pure-Taut AOT hand-written C11 LOC is {active_hw} "
+                        f"(.c={active_c}, local hand-written .h={active_hw_h}; ceiling {stats['active_handwritten_max']}); "
+                        f"migrate runtime logic to Pure-Taut packages/taut-rt/ or guard under #ifndef TAUT_RT_PURE_TAUT_*"
                     )
+                if active_total > stats["active_total_max"]:
+                    errors.append(
+                        f"[H18:c11-rt-ceiling] active Hosted Pure-Taut AOT total C11 LOC is {active_total} "
+                        f"(hand-written={active_hw} + generated={active_gen}; ceiling {stats['active_total_max']})"
+                    )
+    return stats
 
 
 def check_waitfree_drop_hotpath(errors: list[str]) -> None:
@@ -936,7 +995,7 @@ def main() -> int:
     check_arch_modularity_ratchets(errors)
     check_tcb_boundary(errors)
     check_no_checked_in_generated_ll(errors)
-    check_c11_rt_ceiling(errors)
+    h18 = check_c11_rt_ceiling(errors)
     check_waitfree_drop_hotpath(errors)
     check_jit_mt_cache_hotpath(errors)
     check_no_ghost_attrs(errors)
@@ -945,6 +1004,12 @@ def main() -> int:
         for e in errors:
             print(f"  - {e}", file=sys.stderr)
         return 1
+    h18_desc = (
+        f"H18 0 std/*.c & C11 rt {h18['raw_total']}/{h18['raw_max']} raw, "
+        f"active {h18['active_total']}/{h18['active_total_max']} "
+        f"(hand-written {h18['active_handwritten']}/{h18['active_handwritten_max']} "
+        f"[.c={h18['active_c']} + .h={h18['active_handwritten_h']}] + generated {h18['active_generated']})"
+    )
     print(
         "  [OK] Static hygiene audit PASSED (0 duplicate codecs, 0 raw tn_gpu_dispatch, "
         "0 hot const tables, 0 O(N^2) std/pkg concat loops, 0 stale doc caveats, "
@@ -952,8 +1017,8 @@ def main() -> int:
         "0 retired @ghost/@bitfield/@bits/let _ =, 0 legacy text/SIMD/firewalled StdIntrinsic calls outside std/, "
         "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
         "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
-        "H15 modularity & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
-        "H17 0 checked-in generated .ll blobs, H18 0 std/*.c & C11 rt <= 8500 raw / <= 420 active LOC, "
+        "H15 modularity (<=2250L, <=105KiB non-test .rs) & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
+        f"H17 0 checked-in generated .ll blobs, {h18_desc}, "
         "H19 wait-free Perceus drop lookup hot-path, H20 unified JIT TautMtCache + biased RC hot-path, "
         "H21 0 undeclared compiler/std ghost @-attributes)"
     )

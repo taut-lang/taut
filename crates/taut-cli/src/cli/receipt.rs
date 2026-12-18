@@ -65,14 +65,27 @@ fn cmd_receipt_inspect(args: &[String]) -> ExitCode {
             &receipt.receipt_sha256[..16.min(receipt.receipt_sha256.len())]
         );
         println!(
-            "  proofs: {} L0-fast, {} L1-Z3, {} Lean4-certified (total {}, diagnostics={}, cache_hit={})",
+            "  proofs: {} L0-fast, {} L1-Z3, {} Lean4-certified, {} dep-kernel certs ({} theorem(s)) (total {}, diagnostics={}, cache_hit={})",
             receipt.proof_summary.l0_fast,
             receipt.proof_summary.l1_smt,
             receipt.proof_summary.lean4_certified,
+            receipt.proof_summary.dep_kernel_certs,
+            receipt.proof_summary.dep_kernel_theorems,
             receipt.proof_summary.total_proofs,
             receipt.proof_summary.diagnostics_count,
             receipt.proof_summary.disk_cache_hit,
         );
+        if let Some(ref pa) = receipt.paranoid_audit {
+            println!(
+                "  paranoid_audit: {} ({}/{} kernel cert(s), {}/{} dep cert(s) [{} theorem(s)])",
+                if pa.ok { "PASS" } else { "FAIL" },
+                pa.kernel_verified,
+                pa.kernel_total,
+                pa.dep_verified,
+                pa.dep_total,
+                pa.dep_theorems,
+            );
+        }
         println!(
             "  obligations (5-class): safety={}, functional_contract={}, state_transition={}, domain_theorem={}, translation_validation={}",
             receipt.obligation_classes.safety,

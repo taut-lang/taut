@@ -29,6 +29,7 @@ pub use dep_kernel::{
     CtorDecl, DEP_KERNEL_CERT_FORMAT, DefDecl, DepKernelCertBundle, EnvEntry, InductiveDecl,
     KernelDecl, KernelEnv, KernelError, Level, LocalCtx, RecursorInfo, RecursorRule, Term,
     compute_dep_kernel_bundle_sha256, export_dep_kernel_bundle, verify_dep_kernel_bundle_dir,
+    write_dep_kernel_bundle,
 };
 pub use diag::{
     CastVerdict, CounterexampleKind, Diagnostic, LeanFunctionReceiptStatus, LeanReceiptState,

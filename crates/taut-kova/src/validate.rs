@@ -1418,7 +1418,10 @@ pub(crate) fn validate_fn_kir_soundness(
 
     for (line_idx, raw) in fn_kir.lines().enumerate() {
         let line = raw.trim();
-        if line.is_empty() || line.starts_with("fn @") || line == "}" {
+        if line.is_empty()
+            || crate::translation_validation::parse_kir_fn_def_header_sym(line).is_some()
+            || line == "}"
+        {
             continue;
         }
         if line.ends_with(':') {

@@ -122,11 +122,11 @@ pub use std_meta_bundle::{
     write_std_meta_bundle,
 };
 pub use receipt::{
-    AssumptionEntry, FunctionVerificationBreakdown, ModuleVerificationBreakdown, RECEIPT_FORMAT,
-    RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff, ReceiptFunctionCoverage,
-    ReceiptProofSummary, ReceiptVerdict, SpecConeDelta, SpecSurfaceEntry, TCB_MODULES,
-    VerificationReceipt, build_verification_receipt, compute_receipt_sha256, diff_receipts,
-    verify_receipt_integrity,
+    AssumptionEntry, FunctionVerificationBreakdown, ModuleVerificationBreakdown,
+    ParanoidAuditReceipt, RECEIPT_FORMAT, RECEIPT_SCHEMA_VERSION, ReceiptBuildOptions, ReceiptDiff,
+    ReceiptFunctionCoverage, ReceiptProofSummary, ReceiptVerdict, SpecConeDelta, SpecSurfaceEntry,
+    TCB_MODULES, VerificationReceipt, build_verification_receipt, compute_receipt_sha256,
+    diff_receipts, verify_receipt_integrity,
 };
 pub use autoharness::{
     AUTOHARNESS_FORMAT, AutoharnessFnResult, AutoharnessOptions, AutoharnessReport,
