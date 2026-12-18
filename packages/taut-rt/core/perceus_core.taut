@@ -16,6 +16,7 @@ extern "C" fn abort()
 extern "C" fn taut_rc_inc(ptr Int) Int
 extern "C" fn taut_rc_dec(ptr Int)
 extern "C" fn taut_rc_is_unique_abi(ptr Int) Int
+extern "C" fn taut_slab_is_slab_ptr_abi(ptr Int) Int
 extern "C" fn taut_drops_lock_abi()
 extern "C" fn taut_drops_unlock_abi()
 extern "C" fn taut_rt_live_sub_abi(delta Int)
@@ -645,6 +646,7 @@ pub fn rt_rc_can_realloc_abi(ptr Int) Int {
     let obj = ObjPtr.from(ptr)
     if obj.is_null() { return 0 }
     if !obj.read_rc().is_positive_live() { return 0 }
+    if unsafe { taut_slab_is_slab_ptr_abi(obj.raw()) } != 0 { return 0 }
     if unsafe { taut_rc_is_unique_abi(obj.raw()) } != 0 { 1 } else { 0 }
 }
 

@@ -34,16 +34,17 @@ extern int64_t taut_str_slice(int64_t s, int64_t start, int64_t end);
 
 void* kova_taut_alloc_words(int64_t nwords) {
     if (nwords < 1) nwords = 1;
-    int64_t* raw = (int64_t*)calloc((size_t)(nwords + 1), sizeof(int64_t));
+    size_t bytes = (size_t)(nwords + 1) * sizeof(int64_t);
+    int64_t* raw = (int64_t*)taut_slab_calloc(bytes);
     if (!raw) return NULL;
     raw[0] = 1; // MVS record uniqueness header: 1 = uniquely owned, 2 = shared/aliased
     return (void*)(raw + 1);
 }
 
-// Prefixed libc `free` shim (`DEF-75`) so `kir_bridge.rs` never emits unprefixed
+// Prefixed libc/slab `free` shim (`DEF-75`) so `kir_bridge.rs` never emits unprefixed
 // `extern fn @free(ptr<as0>)` that can collide with user `extern "C" fn free(ptr UInt64)`.
 void kova_taut_libc_free(void* p) {
-    free(p);
+    taut_slab_free(p);
 }
 
 int64_t kova_taut_rt_total_allocs(void) {
@@ -861,6 +862,8 @@ fn is_core_bridge_c_symbol(sym: &str) -> bool {
             | "taut_rc_dec"
             | "taut_rc_alloc_raw_abi"
             | "taut_rc_is_unique_abi"
+            | "taut_slab_is_slab_ptr_abi"
+            | "taut_slab_os_pages_live_abi"
             | "taut_rt_live_sub_abi"
             | "taut_arena_state_ptr_abi"
             | "taut_alloc_aligned64_abi"
@@ -1159,6 +1162,28 @@ fn assemble_rt_bridge_c_source(profile: KovaRtProfile, use_pure_taut: bool) -> S
     full_c
 }
 
+pub(crate) fn kova_rt_sources_digest() -> &'static str {
+    static DIGEST: OnceLock<String> = OnceLock::new();
+    DIGEST
+        .get_or_init(|| {
+            let mut h = Sha256::new();
+            h.update(b"kova-rt-sources-v1-l1-slab\0");
+            h.update(taut_rt_src::taut_aot_runtime_c().as_bytes());
+            h.update(b"\0");
+            h.update(KOVA_TAUT_RT_BRIDGE_EXT_C.as_bytes());
+            h.update(b"\0");
+            h.update(taut_rt_src::SYNC_C_SRC.as_bytes());
+            h.update(b"\0");
+            for b in taut_rt_src::pure_taut_rt_all_source_bytes() {
+                h.update(b);
+                h.update(b"\0");
+            }
+            let dig = h.finalize();
+            dig.iter().take(16).map(|b| format!("{:02x}", b)).collect()
+        })
+        .as_str()
+}
+
 fn compute_rt_bridge_cache_digest(
     bucket_tag: &str,
     target_arch: &str,
@@ -1168,7 +1193,7 @@ fn compute_rt_bridge_cache_digest(
     c_source: &str,
 ) -> String {
     let mut bh = Sha256::new();
-    bh.update(b"kova_taut_perceus_bridge_v19_m53e\0");
+    bh.update(b"kova_taut_perceus_bridge_v20_l1_slab\0");
     bh.update(bucket_tag.as_bytes());
     bh.update(b"\0");
     bh.update(target_arch.as_bytes());

@@ -1116,7 +1116,9 @@ pub fn compile_owned_mir_with_kova(
         } else {
         opts.build_cache_dir.as_ref().and_then(|cdir| {
             let mut h = Sha256::new();
-            h.update(b"kova-fastbin-v12-m53e-rt-profile\0");
+            h.update(b"kova-fastbin-v13-l1-slab\0");
+            h.update(super::driver_bridge::kova_rt_sources_digest().as_bytes());
+            h.update(b"\0");
             h.update(kova_fp.as_bytes());
             h.update(b"\0");
             h.update(sanitize_env.as_bytes());

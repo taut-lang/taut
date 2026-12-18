@@ -43,6 +43,10 @@ pub mod abi {
 /// microkernel C11 binding header auto-generated from `packages/taut-rt-core/rt_core.taut` (`D-32`).
 pub const RT_CORE_GEN_H_SRC: &str = include_str!("../c/taut_rt_core_gen.h");
 
+/// Single-source C11 L1 Per-Thread Size-Class Slab Allocator (`taut_slab.h`, `H11`), shared
+/// identically across Cranelift JIT (`taut-rt`), LLVM AOT (`taut-llvm`), and Kova (`taut-kova`).
+pub const SLAB_H_SRC: &str = include_str!("../c/taut_slab.h");
+
 /// Embedded Pure-Taut runtime `.taut` source modules and C-ABI export contracts (`D-74` Wave 2).
 /// Replaces the 6 retired checked-in `.ll` blobs (`-106,887` LOC): compiled on demand in-process
 /// by `taut-llvm` and `taut-kova` and cached persistently in `TAUT_CACHE_DIR`.
@@ -83,19 +87,22 @@ pub const COV_C_SRC: &str = include_str!("../c/taut_cov.c");
 /// Authoritative AOT core C extensions shared between LLVM AOT (`taut-llvm`) and Kova (`taut-kova`).
 pub const AOT_CORE_EXT_C_SRC: &str = include_str!("../c/taut_aot_core.c");
 
-/// Composes the complete AOT core C runtime (`RT_CORE_GEN_H` + Perceus core + portable text/float
-/// core + AOT core extensions) shared by `taut-llvm` and `taut-kova`.
+/// Composes the complete AOT core C runtime (`RT_CORE_GEN_H` + `SLAB_H` + Perceus core + portable
+/// text/float core + AOT core extensions) shared by `taut-llvm` and `taut-kova`.
 pub fn taut_aot_runtime_c() -> &'static str {
     static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMBINED.get_or_init(|| {
         let mut s = String::with_capacity(
             RT_CORE_GEN_H_SRC.len()
+                + SLAB_H_SRC.len()
                 + PERCEUS_CORE_C_SRC.len()
                 + PORTABLE_CORE_C_SRC.len()
                 + AOT_CORE_EXT_C_SRC.len()
-                + 112,
+                + 128,
         );
         s.push_str(RT_CORE_GEN_H_SRC);
+        s.push('\n');
+        s.push_str(SLAB_H_SRC);
         s.push('\n');
         s.push_str(PERCEUS_CORE_C_SRC);
         s.push_str("\n#define TAUT_PORTABLE_TEXT 1\n");
@@ -112,9 +119,15 @@ pub fn taut_aot_runtime_core_only_c() -> &'static str {
     static COMBINED: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     COMBINED.get_or_init(|| {
         let mut s = String::with_capacity(
-            RT_CORE_GEN_H_SRC.len() + PERCEUS_CORE_C_SRC.len() + AOT_CORE_EXT_C_SRC.len() + 32,
+            RT_CORE_GEN_H_SRC.len()
+                + SLAB_H_SRC.len()
+                + PERCEUS_CORE_C_SRC.len()
+                + AOT_CORE_EXT_C_SRC.len()
+                + 48,
         );
         s.push_str(RT_CORE_GEN_H_SRC);
+        s.push('\n');
+        s.push_str(SLAB_H_SRC);
         s.push('\n');
         s.push_str(PERCEUS_CORE_C_SRC);
         s.push('\n');
