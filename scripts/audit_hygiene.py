@@ -828,6 +828,95 @@ def check_jit_mt_cache_hotpath(errors: list[str]) -> None:
                         )
 
 
+def check_no_ghost_attrs(errors: list[str]) -> None:
+    """Enforce zero undocumented compiler or stdlib ghost `@`-attributes (`H21`).
+
+    Every `@`-attribute string matched by compiler passes in `crates/*/src/**/*.rs` or
+    queried via `has_attr(..., "...")` in `std/**/*.taut` MUST be declared either in
+    `crates/taut-syntax/src/lib.rs::is_builtin_attr_name` or via `pub attr` / `@builtin_attr(...)`
+    in `std/**/*.taut` / `packages/**/*.taut`.
+    """
+    declared: set[str] = set()
+    syntax_lib = (ROOT / "crates/taut-syntax/src/lib.rs").read_text(encoding="utf-8")
+    m_bi = re.search(r"pub fn is_builtin_attr_name\(.*?\n\}", syntax_lib, re.S)
+    if m_bi:
+        for s in re.findall(r'"([^"]+)"', m_bi.group(0)):
+            declared.add(s)
+
+    for root_dir in ("std", "packages"):
+        for p in iter_taut_files(root_dir):
+            txt = strip_line_comments(p.read_text(encoding="utf-8"))
+            for m in re.finditer(r'@builtin_attr\("([^"]+)"\)', txt):
+                declared.add(m.group(1))
+            rel_dir = p.parent.relative_to(ROOT / root_dir).as_posix()
+            parts = [seg for seg in rel_dir.split("/") if seg and seg != "."]
+            dom = parts[-1] if parts else ""
+            # Map hyphenated package dirs like `taut-web` -> `taut_web` and short alias `web`.
+            dom_aliases: set[str] = set()
+            if dom:
+                dom_aliases.add(dom)
+                dom_aliases.add(dom.replace("-", "_"))
+                if dom.startswith("taut-"):
+                    dom_aliases.add(dom[len("taut-"):])
+            for m in re.finditer(r"\bpub\s+attr\s+([A-Za-z_][A-Za-z0-9_]*)", txt):
+                name = m.group(1)
+                declared.add(name)
+                for da in dom_aliases:
+                    declared.add(f"{da}.{name}")
+
+    # Compiler-synthesized internal marker attributes (never user-writable).
+    internal_synth = {
+        "__taut_async_ctor",
+        "__taut_async_poll",
+        "__taut_async_frame_vars",
+        "proof.fn",
+    }
+    # Explicitly retired attributes that exist ONLY to emit fail-closed parse/verify migration errors.
+    retired_error_guards: dict[str, set[str]] = {
+        "crates/taut-syntax/src/parser/items.rs": {"distinct", "bitfield", "bits", "ghost"},
+        "crates/taut-verify/src/checker/distinct.rs": {"distinct"},
+    }
+
+    pat_eq = re.compile(r'\b(?:a|attr|at)\.name(?:\.as_str\(\))?\s*(?:==|!=)\s*"([^"]+)"')
+    pat_has = re.compile(r'\b(?:fn_has_attr|has_attr|find_attr|get_attr)\s*\([^,]+,\s*"([^"]+)"')
+    pat_matches = re.compile(r'matches!\s*\(\s*(?:a|attr|at)\.name\.as_str\(\)\s*,([^\)]+)\)', re.S)
+
+    for p in sorted((ROOT / "crates").rglob("*.rs")):
+        rel = p.relative_to(ROOT).as_posix()
+        if "/tests/" in rel or rel.endswith("_tests.rs") or rel.endswith("/tests.rs"):
+            continue
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        allowed_retired = retired_error_guards.get(rel, set())
+        hits: list[tuple[int, str]] = []
+        for rx in (pat_eq, pat_has):
+            for m in rx.finditer(txt):
+                hits.append((txt.count("\n", 0, m.start()) + 1, m.group(1)))
+        for m in pat_matches.finditer(txt):
+            ln = txt.count("\n", 0, m.start()) + 1
+            for s in re.findall(r'"([^"]+)"', m.group(1)):
+                hits.append((ln, s))
+        for ln, attr_name in hits:
+            if attr_name not in declared and attr_name not in internal_synth and attr_name not in allowed_retired:
+                errors.append(
+                    f"[H21:no-ghost-attrs] {rel}:{ln}: compiler matches undeclared ghost attribute `@{attr_name}` "
+                    "(declare in `is_builtin_attr_name` or `std/`/`packages/` `pub attr`, or purge dead branch)"
+                )
+
+    pat_std_has = re.compile(r'\bhas_attr\s*\([^,]+,\s*"([^"]+)"')
+    for p in iter_taut_files("std"):
+        rel = p.relative_to(ROOT).as_posix()
+        if rel.endswith("_test.taut"):
+            continue
+        txt = strip_line_comments(p.read_text(encoding="utf-8"))
+        for m in pat_std_has.finditer(txt):
+            attr_name = m.group(1)
+            if attr_name not in declared:
+                ln = txt.count("\n", 0, m.start()) + 1
+                errors.append(
+                    f"[H21:no-ghost-attrs] {rel}:{ln}: stdlib queries undeclared ghost attribute `@{attr_name}`"
+                )
+
+
 def main() -> int:
     errors: list[str] = []
     check_duplicate_crypto_codec_tables(errors)
@@ -850,6 +939,7 @@ def main() -> int:
     check_c11_rt_ceiling(errors)
     check_waitfree_drop_hotpath(errors)
     check_jit_mt_cache_hotpath(errors)
+    check_no_ghost_attrs(errors)
     if errors:
         print(f"Hygiene audit FAILED ({len(errors)} violation(s)):", file=sys.stderr)
         for e in errors:
@@ -864,7 +954,8 @@ def main() -> int:
         "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
         "H15 modularity & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
         "H17 0 checked-in generated .ll blobs, H18 0 std/*.c & C11 rt <= 7850 raw / <= 420 active LOC, "
-        "H19 wait-free Perceus drop lookup hot-path, H20 unified JIT TautMtCache + biased RC hot-path)"
+        "H19 wait-free Perceus drop lookup hot-path, H20 unified JIT TautMtCache + biased RC hot-path, "
+        "H21 0 undeclared compiler/std ghost @-attributes)"
     )
     return 0
 

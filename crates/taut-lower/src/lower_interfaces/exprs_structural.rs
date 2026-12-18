@@ -1002,6 +1002,182 @@ impl LowerCtx {
         }
     }
 
+    pub(super) fn build_structural_cmp(
+        &mut self,
+        lhs: Expr,
+        rhs: Expr,
+        ty: &TypeExpr,
+        sp: Span,
+    ) -> Option<Expr> {
+        let base = self.resolve_alias(ty);
+        let TypeExpr::Named { name, args, .. } = &base else {
+            return None;
+        };
+        if !args.is_empty() {
+            return None;
+        }
+        let mk_id = |n: &str| Expr {
+            kind: ExprKind::Ident(n.to_string()),
+            span: sp,
+            id: Default::default(),
+        };
+        let mk_int = |v: i64| Expr {
+            kind: ExprKind::Int(v),
+            span: sp,
+            id: Default::default(),
+        };
+        let mk_bin = |op: BinOp, l: Expr, r: Expr| Expr {
+            kind: ExprKind::Binary {
+                op,
+                left: Box::new(l),
+                right: Box::new(r),
+            },
+            span: sp,
+            id: Default::default(),
+        };
+        let mk_if = |cond: Expr, t: Expr, e: Expr| Expr {
+            kind: ExprKind::If {
+                cond: Box::new(cond),
+                then_block: Block {
+                    stmts: Vec::new(),
+                    tail: Some(Box::new(t)),
+                    span: sp,
+                },
+                else_branch: Some(Box::new(e)),
+            },
+            span: sp,
+            id: Default::default(),
+        };
+        let id = self.fresh_id();
+        let va = format!("__scmp_a_{}", id);
+        let vb = format!("__scmp_b_{}", id);
+        if name == "Bool" {
+            let not_a_and_b = mk_bin(
+                BinOp::And,
+                Expr {
+                    kind: ExprKind::Unary {
+                        op: UnOp::Not,
+                        expr: Box::new(mk_id(&va)),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                },
+                mk_id(&vb),
+            );
+            let a_and_not_b = mk_bin(
+                BinOp::And,
+                mk_id(&va),
+                Expr {
+                    kind: ExprKind::Unary {
+                        op: UnOp::Not,
+                        expr: Box::new(mk_id(&vb)),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                },
+            );
+            let tail = mk_if(not_a_and_b, mk_int(-1), mk_if(a_and_not_b, mk_int(1), mk_int(0)));
+            return Some(Expr {
+                kind: ExprKind::Block(Block {
+                    stmts: vec![
+                        Stmt::Let { name: va, ty: Some(base.clone()), value: lhs, is_mut: false, span: sp },
+                        Stmt::Let { name: vb, ty: Some(base), value: rhs, is_mut: false, span: sp },
+                    ],
+                    tail: Some(Box::new(tail)),
+                    span: sp,
+                }),
+                span: sp,
+                id: Default::default(),
+            });
+        }
+        if matches!(name.as_str(), "Float" | "Float64" | "Float32") {
+            let lhs_f = if name == "Float32" {
+                Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(lhs),
+                        ty: named_ty("Float"),
+                        mode: CastMode::Proved,
+                    },
+                    span: sp,
+                    id: Default::default(),
+                }
+            } else {
+                lhs
+            };
+            let rhs_f = if name == "Float32" {
+                Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(rhs),
+                        ty: named_ty("Float"),
+                        mode: CastMode::Proved,
+                    },
+                    span: sp,
+                    id: Default::default(),
+                }
+            } else {
+                rhs
+            };
+            let van = format!("__scmp_an_{}", id);
+            let vbn = format!("__scmp_bn_{}", id);
+            let mk_isnan = |v: &str| Expr {
+                kind: ExprKind::Call {
+                    callee: Box::new(mk_id("float_is_nan")),
+                    args: vec![CallArg { name: None, value: mk_id(v) }],
+                },
+                span: sp,
+                id: Default::default(),
+            };
+            let ord_tail = mk_if(
+                mk_bin(BinOp::Lt, mk_id(&va), mk_id(&vb)),
+                mk_int(-1),
+                mk_if(mk_bin(BinOp::Gt, mk_id(&va), mk_id(&vb)), mk_int(1), mk_int(0)),
+            );
+            let tail = mk_if(
+                mk_bin(BinOp::And, mk_id(&van), mk_id(&vbn)),
+                mk_int(0),
+                mk_if(
+                    mk_id(&van),
+                    mk_int(1),
+                    mk_if(mk_id(&vbn), mk_int(-1), ord_tail),
+                ),
+            );
+            return Some(Expr {
+                kind: ExprKind::Block(Block {
+                    stmts: vec![
+                        Stmt::Let { name: va.clone(), ty: Some(named_ty("Float")), value: lhs_f, is_mut: false, span: sp },
+                        Stmt::Let { name: vb.clone(), ty: Some(named_ty("Float")), value: rhs_f, is_mut: false, span: sp },
+                        Stmt::Let { name: van, ty: Some(named_ty("Bool")), value: mk_isnan(&va), is_mut: false, span: sp },
+                        Stmt::Let { name: vbn, ty: Some(named_ty("Bool")), value: mk_isnan(&vb), is_mut: false, span: sp },
+                    ],
+                    tail: Some(Box::new(tail)),
+                    span: sp,
+                }),
+                span: sp,
+                id: Default::default(),
+            });
+        }
+        if name == "Text" || ScalarKind::from_name(name).is_some_and(|sk| sk.is_int()) {
+            let tail = mk_if(
+                mk_bin(BinOp::Lt, mk_id(&va), mk_id(&vb)),
+                mk_int(-1),
+                mk_if(mk_bin(BinOp::Gt, mk_id(&va), mk_id(&vb)), mk_int(1), mk_int(0)),
+            );
+            return Some(Expr {
+                kind: ExprKind::Block(Block {
+                    stmts: vec![
+                        Stmt::Let { name: va, ty: Some(base.clone()), value: lhs, is_mut: false, span: sp },
+                        Stmt::Let { name: vb, ty: Some(base), value: rhs, is_mut: false, span: sp },
+                    ],
+                    tail: Some(Box::new(tail)),
+                    span: sp,
+                }),
+                span: sp,
+                id: Default::default(),
+            });
+        }
+        None
+    }
+
     #[inline(never)]
     pub(super) fn lower_concat_buf_fused(
         &mut self,

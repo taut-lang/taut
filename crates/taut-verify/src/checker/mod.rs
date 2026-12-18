@@ -1016,16 +1016,7 @@ impl FrontendTypeOracle {
     pub fn new(program: &Program) -> Self {
         let mut expanded = program.clone();
         taut_syntax::expand_derives(&mut expanded);
-        let mut ctx = CheckerCtx::new(&expanded);
-        // Standalone evolution files often implement `Eq` without importing `std/core/ops.taut`;
-        // register the standard prelude `Eq` interface if the file did not define one explicitly.
-        if !ctx.defs.interfaces.contains_key("Eq") {
-            if let Ok(prelude) = taut_syntax::parse("trait Eq { fn eq(self, other Self) Bool }") {
-                if let Some(Item::Interface(iface)) = prelude.items.into_iter().next() {
-                    Arc::make_mut(&mut ctx.defs.interfaces).insert("Eq".into(), iface);
-                }
-            }
-        }
+        let ctx = CheckerCtx::new(&expanded);
         Self { ctx }
     }
 

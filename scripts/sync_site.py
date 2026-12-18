@@ -33,6 +33,11 @@ REPO_URL = "https://github.com/taut-lang/taut"
 # Curated category + title + concise summary per std/ namespace.
 # Any brand-new std/<ns>/ directory automatically falls back to category="core" and auto-extracted comments.
 STDLIB_META: dict[str, tuple[str, str, str]] = {
+    "prelude": (
+        "core",
+        "Zero-OS Core Prelude & Derives",
+        "Single source of truth for core traits (<code>Eq</code>, <code>Ord</code>, <code>PartialOrd</code>, <code>Hash</code>, <code>Display</code>, <code>Default</code>, <code>Zero</code>, <code>From</code>, <code>TryFrom</code>, <code>Drop</code>, <code>StateMachine</code>), <code>Span[T]</code>, <code>NonNegative</code>, and pure-Taut <code>@derive_impl</code>s (opt out with <code>@no_prelude</code>).",
+    ),
     "core": (
         "core",
         "Core Primitives & Interfaces",

@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 fn virtual_std_module(dotted: &str) -> Option<(&'static str, &'static str)> {
     match dotted {
+        "std.prelude" => Some(("std.prelude", crate::prelude::STD_PRELUDE_SRC)),
         "std.lock" => {
             Some(("std.lock", include_str!("../../../std/lock/lock.taut")))
         }
@@ -397,27 +398,39 @@ fn load_virtual_mod_table(
                         for cmi in cprog.items {
                             if let Item::Import {
                                 alias: calias,
-                                kind: Some(ImportKind::Package(cs)),
+                                kind: Some(ckind),
                                 ..
                             } = &cmi
                             {
-                                let cdep = cs.join(".");
-                                if let Some(ctbl) = load_virtual_mod_table(
-                                    &cdep,
-                                    loaded_mods,
-                                    loaded_fids,
-                                    extra_items,
-                                    next_fid,
-                                )? {
-                                    let ns = calias
-                                        .clone()
-                                        .unwrap_or_else(|| cs.last().cloned().unwrap_or_default());
-                                    core_ns_attrs.insert(ns, ctbl.clone());
-                                    if calias.is_none() && cs.len() > 1 {
-                                        core_ns_attrs.insert(cdep, ctbl);
+                                let cs_opt = match ckind {
+                                    ImportKind::Package(cs)
+                                    | ImportKind::Glob(cs)
+                                    | ImportKind::Selective { segments: cs, .. } => {
+                                        Some(cs.as_slice())
                                     }
+                                    _ => None,
+                                };
+                                if let Some(cs) = cs_opt {
+                                    let cdep = cs.join(".");
+                                    if let Some(ctbl) = load_virtual_mod_table(
+                                        &cdep,
+                                        loaded_mods,
+                                        loaded_fids,
+                                        extra_items,
+                                        next_fid,
+                                    )? {
+                                        if matches!(ckind, ImportKind::Package(_)) {
+                                            let ns = calias.clone().unwrap_or_else(|| {
+                                                cs.last().cloned().unwrap_or_default()
+                                            });
+                                            core_ns_attrs.insert(ns, ctbl.clone());
+                                            if calias.is_none() && cs.len() > 1 {
+                                                core_ns_attrs.insert(cdep, ctbl);
+                                            }
+                                        }
+                                    }
+                                    continue;
                                 }
-                                continue;
                             }
                             core_items.push(cmi);
                         }

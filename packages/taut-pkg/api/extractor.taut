@@ -458,6 +458,72 @@ fn ext_collect_pkg_dirs(
     }
 }
 
+pure fn ext_collect_pub_reexports(
+    pkg Text,
+    src Text,
+    inout dst_pkgs List[Text],
+    inout src_pkgs List[Text],
+    inout sym_names List[Text]
+) {
+    let tokens = match syntax.Lexer.tokenize(src) {
+        Ok(ts) => ts
+        Err(_) => { return }
+    }
+    var parser = syntax.Parser.new(tokens, false)
+    let prog = match parser.parse_program() {
+        Ok(pr) => pr
+        Err(_) => { return }
+    }
+    let arena = parser.arena
+    let dn = prog.decls.len()
+    var i = 0
+    while i < dn {
+        let did = prog.decls[i]
+        if did.is_some() {
+            let idx = did.raw() - 1
+            if idx >= 0 && idx < arena.decls.len() {
+                let d = arena.decls[idx]
+                if d.kind.tag() == syntax.DeclKind.DkImport.tag() && ext_is_pub_export(d.vis) {
+                    let path = d.name
+                    if path.ends_with(".*") {
+                        let base = api_slice(path, 0, path.len() - 2)
+                        dst_pkgs.push(pkg)
+                        src_pkgs.push(base)
+                        sym_names.push("*")
+                    } else if path.contains(".{") && path.ends_with("}") {
+                        let brace = sp_find_byte(path, b'{', 0)
+                        if brace > 1 && brace < path.len() - 1 {
+                            let base = api_slice(path, 0, brace - 1)
+                            let inner = api_slice(path, brace + 1, path.len() - 1)
+                            let parts = inner.split(",")
+                            var pi = 0
+                            while pi < parts.len() {
+                                let part = parts[pi].trim()
+                                if !part.is_empty() {
+                                    // Handle `Orig as Alias` -> extract `Orig`
+                                    let sp_idx = sp_find_byte(part, b' ', 0)
+                                    let sym = if sp_idx > 0 && sp_idx < part.len() {
+                                        api_slice(part, 0, sp_idx).trim()
+                                    } else {
+                                        part
+                                    }
+                                    if !sym.is_empty() {
+                                        dst_pkgs.push(pkg)
+                                        src_pkgs.push(base)
+                                        sym_names.push(sym)
+                                    }
+                                }
+                                pi = api_step_inc(pi)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = api_step_inc(i)
+    }
+}
+
 pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
     if !fs.is_dir(std_root) {
         return Err("standard library directory `" ++ std_root ++ "` does not exist")
@@ -466,17 +532,17 @@ pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
     var pkg_paths List[Text] = []
     ext_collect_pkg_dirs(std_root, "", pkg_names, pkg_paths)
 
-    var seen collections.Map[Text, Bool] = collections.Map.new()
-    var collected List[ApiEntry] = []
+    var all_seen collections.Map[Text, Bool] = collections.Map.new()
+    var all_entries List[ApiEntry] = []
+    var rx_dst List[Text] = []
+    var rx_src List[Text] = []
+    var rx_sym List[Text] = []
+
     let pn = pkg_names.len()
     var pi = 0
     while pi < pn {
         let pkg_name = pkg_names[pi]
         let dir = pkg_paths[pi]
-        if !pkg_filter.is_empty() && pkg_name != pkg_filter && !pkg_name.starts_with(pkg_filter ++ ".") {
-            pi = api_step_inc(pi)
-            continue
-        }
         let files = api_sort_texts(fs.read_dir(dir))
         let fn_cnt = files.len()
         var fi = 0
@@ -488,14 +554,15 @@ pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
                     Ok(s) => s
                     Err(e) => { return Err("failed to read `" ++ full ++ "`: " ++ e.message()) }
                 }
+                ext_collect_pub_reexports(pkg_name, raw, rx_dst, rx_src, rx_sym)
                 let fentries = ext_extract_source_entries(pkg_name, raw, full)?
                 let en = fentries.len()
                 var ei = 0
                 while ei < en {
                     let ent = fentries[ei]
-                    if !seen.has(ent.canonical_line) {
-                        seen.set(ent.canonical_line, true)
-                        collected.push(ent)
+                    if !all_seen.has(ent.canonical_line) {
+                        all_seen.set(ent.canonical_line, true)
+                        all_entries.push(ent)
                     }
                     ei = api_step_inc(ei)
                 }
@@ -503,6 +570,42 @@ pub fn api_extract_std(std_root Text, pkg_filter Text) Result[ApiSpec, Text] {
             fi = api_step_inc(fi)
         }
         pi = api_step_inc(pi)
+    }
+
+    // Resolve `pub import` re-exports across `std/` packages (e.g. `std.core` / `std.mem`
+    // re-exporting canonical symbols from `std.prelude`).
+    let rn = rx_dst.len()
+    let base_count = all_entries.len()
+    var ri = 0
+    while ri < rn {
+        let dst = rx_dst[ri]
+        let src = rx_src[ri]
+        let sym = rx_sym[ri]
+        var ei = 0
+        while ei < base_count {
+            let orig = all_entries[ei]
+            if orig.pkg == src && (sym == "*" || orig.name == sym) {
+                var cloned = orig
+                cloned.pkg = dst
+                cloned.finalize()
+                if !all_seen.has(cloned.canonical_line) {
+                    all_seen.set(cloned.canonical_line, true)
+                    all_entries.push(cloned)
+                }
+            }
+            ei = api_step_inc(ei)
+        }
+        ri = api_step_inc(ri)
+    }
+
+    var collected List[ApiEntry] = []
+    var ci = 0
+    while ci < all_entries.len() {
+        let ent = all_entries[ci]
+        if pkg_filter.is_empty() || ent.pkg == pkg_filter || ent.pkg.starts_with(pkg_filter ++ ".") {
+            collected.push(ent)
+        }
+        ci = api_step_inc(ci)
     }
     let sorted = api_sort_entries_by_line(collected)
     Ok(ApiSpec { entries = sorted })

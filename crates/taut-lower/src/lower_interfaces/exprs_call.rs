@@ -1167,6 +1167,28 @@ impl LowerCtx {
                                 } else if field == "eq" && args.len() == 1 {
                                     let arg0 = self.lower_expr(&args[0].value, var_types, ret_ty, None);
                                     return self.lower_elem_eq(lowered_target, arg0, &recv_ty, var_types, sp);
+                                } else if field == "cmp" && args.len() == 1 {
+                                    let arg0 = self.lower_expr(&args[0].value, var_types, ret_ty, None);
+                                    if let Some(cmp_e) = self.build_structural_cmp(
+                                        lowered_target.clone(),
+                                        arg0.clone(),
+                                        &recv_ty,
+                                        sp,
+                                    ) {
+                                        return cmp_e;
+                                    }
+                                    let field_expr = Expr {
+                                        kind: ExprKind::Field {
+                                            target: Box::new(lowered_target),
+                                            field: field.clone(),
+                                        },
+                                        span: callee.span,
+                                        id: Default::default(),
+                                    };
+                                    ExprKind::Call {
+                                        callee: Box::new(field_expr),
+                                        args: vec![CallArg { name: None, value: arg0 }],
+                                    }
                                 } else if field == "into" && args.is_empty() {
                                     let from_fn_opt = expected_ty
                                         .filter(|e| e.display_name() != "Any")

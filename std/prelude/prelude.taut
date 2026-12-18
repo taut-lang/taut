@@ -1,0 +1,596 @@
+// Taut Standard Library — Layer 0: std/prelude/prelude.taut
+// Canonical, minimal, zero-OS / zero-IO prelude single source of truth:
+//   - Core refinement alias (`NonNegative`)
+//   - Core traits (`Display`, `Eq`, `Ord`, `PartialOrd`, `Hash`, `Default`, `Zero`,
+//     `Add`, `Sub`, `Mul`, `Div`, `Rem`, `MatMul`, `Neg`, `Index`, `IndexMut`,
+//     `From`, `TryFrom`, `Drop`, `StateMachine`)
+//   - Zero-RC borrowed contiguous view (`Span[T]`)
+//   - Pure-Taut compile-time `@derive_impl` generators (`Eq`, `Ord`, `Hash`,
+//     `Display`, `Default`, `FromRepr`, `Name`, `EnumName`)
+//
+// Opt out of implicit prelude resolution in bare-metal / custom environments via `@no_prelude`.
+
+pub alias NonNegative = Int where self >= 0
+
+/// Human-readable text formatting trait (powering `@derive(Display)`).
+pub trait Display {
+    pure fn display(self) Text
+}
+
+/// Structural value equality trait (powering `==`, `!=`, and `@derive(Eq)`).
+pub trait Eq {
+    pure fn eq(self, other Self) Bool
+}
+
+/// Total ordering trait: returns `< 0` if `self < other`, `0` if equal, `> 0` if `self > other`
+/// (powering `.cmp(...)`, `<`/`<=`/`>`/`>=`, and `@derive(Ord)`).
+pub trait Ord: Eq {
+    pure fn cmp(self, other Self) Int
+}
+
+/// Partial ordering trait: returns `Some(-1 / 0 / 1)` when comparable, `None` for NaN/incomparable values.
+pub trait PartialOrd {
+    pure fn partial_cmp(self, other Self) Option[Int]
+}
+
+/// Deterministic non-negative hash trait (powering `@derive(Hash)` and hash collections).
+pub trait Hash {
+    pure fn hash(self) NonNegative
+}
+
+/// Additive zero identity trait (ADR-0004 generic refinements).
+pub trait Zero {
+    pure fn zero() Self
+}
+
+/// Default zero/empty value construction trait (powering `@derive(Default)`).
+pub trait Default {
+    pure fn default() Self
+}
+
+/// Arithmetic & indexing operator overloading traits.
+pub trait Add {
+    pure fn add(self, other Self) Self
+}
+
+pub trait Sub {
+    pure fn sub(self, other Self) Self
+}
+
+pub trait Mul {
+    pure fn mul(self, other Self) Self
+}
+
+pub trait Div {
+    pure fn div(self, other Self) Self
+}
+
+pub trait Rem {
+    pure fn rem(self, other Self) Self
+}
+
+pub trait MatMul {
+    pure fn matmul(self, other Self) Self
+}
+
+pub trait Neg {
+    pure fn neg(self) Self
+}
+
+pub trait Index {
+    type Key
+    type Output
+    pure fn index(self, key Self.Key) Self.Output
+}
+
+pub trait IndexMut: Index {
+    fn index_set(inout self, key Self.Key, val Self.Output)
+}
+
+/// Value-to-value infallible conversion trait (also powers automatic `?` error conversion).
+pub trait From[T] {
+    pure fn from(val T) Self
+}
+
+/// Fallible value-to-value conversion trait (always returns `Option[Self]`; powers `x.as?(T)` / `x.as!(T)`).
+pub trait TryFrom[T] {
+    pure fn try_from(val T) Option[Self]
+}
+
+/// Deterministic RAII destructor hook invoked automatically by Perceus RC when reference count drops to zero.
+pub trait Drop {
+    fn drop(inout self)
+}
+
+/// Generic state-machine trait using associated `Event` and `Rejection` types (ADR-0004).
+pub trait StateMachine {
+    type Event
+    type Rejection
+    pure fn step(self, event Self.Event) Result[Self, Self.Rejection]
+}
+
+/// Immutable non-owning contiguous view over `len` elements of type `T`.
+/// Caller is responsible for ensuring the backing storage outlives this `Span[T]`.
+/// Methods (`empty`, `from_raw`, `from_bytes`, `len`, `subspan`, `get_byte`, `get`)
+/// are provided by `std.mem`.
+pub record Span[T] {
+    ptr Ptr[T]
+    len Int
+    where len >= 0
+}
+
+// =========================================================================
+// Pure-Taut Compile-Time `@derive_impl` Generators (ADR-0005)
+// Single source of truth for `Eq`, `Ord`, `Hash`, `Display`, `Default`,
+// `FromRepr`, `Name`, and `EnumName` derivation (zero runtime overhead).
+// =========================================================================
+
+comptime fn _is_prim_eq_ty(bt Text) Bool {
+    bt == "Int" || bt == "Int8" || bt == "Int16" || bt == "Int32" || bt == "Int64" ||
+    bt == "UInt8" || bt == "UInt16" || bt == "UInt32" || bt == "UInt64" ||
+    bt == "ISize" || bt == "USize" || bt == "Byte" ||
+    bt == "Float" || bt == "Float32" || bt == "Float64" ||
+    bt == "Bool" || bt == "Text"
+}
+
+comptime fn _is_int_ord_ty(bt Text) Bool {
+    bt == "Int" || bt == "Int8" || bt == "Int16" || bt == "Int32" || bt == "Int64" ||
+    bt == "UInt8" || bt == "UInt16" || bt == "UInt32" || bt == "UInt64" ||
+    bt == "ISize" || bt == "USize" || bt == "Byte"
+}
+
+comptime fn _derive_impl_header(info TypeInfo, trait_name Text) Text {
+    if len(info.type_params) == 0 {
+        return f"impl {trait_name} for {info.name}"
+    }
+    let bh = buf_new()
+    let th = buf_new()
+    for i in 0..len(info.type_params) {
+        let tp = info.type_params[i]
+        if i > 0 {
+            discard buf_push_str(bh, ", ")
+            discard buf_push_str(th, ", ")
+        }
+        discard buf_push_str(bh, f"{tp} {trait_name}")
+        discard buf_push_str(th, tp)
+    }
+    let bounds = buf_finish(bh)
+    let targs = buf_finish(th)
+    f"impl[{bounds}] {trait_name} for {info.name}[{targs}]"
+}
+
+comptime fn _derive_self_ty(info TypeInfo) Text {
+    if len(info.type_params) == 0 {
+        return info.name
+    }
+    let args = join(info.type_params, ", ")
+    f"{info.name}[{args}]"
+}
+
+comptime fn _eq_cmp_expr(lhs Text, rhs Text, ty Text) Text {
+    let al = type_alias_info(ty)
+    let bt = if al.exists { al.base_ty } else { ty }
+    if _is_prim_eq_ty(bt) || bt == "Bytes" || (len(bt) > 0 && byte_at(bt, 0) == 40) {
+        return f"{lhs} == {rhs}"
+    }
+    let parts = type_generic_parts(bt)
+    if parts.head == "List" || parts.head == "Option" || parts.head == "Result" {
+        return f"{lhs} == {rhs}"
+    }
+    f"{lhs}.eq({rhs})"
+}
+
+comptime fn _ord_cmp_expr(lhs Text, rhs Text, ty Text) Text {
+    let al = type_alias_info(ty)
+    let bt = if al.exists { al.base_ty } else { ty }
+    if _is_int_ord_ty(bt) || bt == "Text" {
+        return f"(if {lhs} < {rhs} {{ -1 }} else if {lhs} > {rhs} {{ 1 }} else {{ 0 }})"
+    }
+    if bt == "Bool" {
+        return f"(if !{lhs} && {rhs} {{ -1 }} else if {lhs} && !{rhs} {{ 1 }} else {{ 0 }})"
+    }
+    if bt == "Float" || bt == "Float64" {
+        return f"{{ let __fa = {lhs}; let __fb = {rhs}; let __an = float_is_nan(__fa); let __bn = float_is_nan(__fb); if __an && __bn {{ 0 }} else if __an {{ 1 }} else if __bn {{ -1 }} else if __fa < __fb {{ -1 }} else if __fa > __fb {{ 1 }} else {{ 0 }} }}"
+    }
+    if bt == "Float32" {
+        return f"{{ let __fa = ({lhs}).as(Float); let __fb = ({rhs}).as(Float); let __an = float_is_nan(__fa); let __bn = float_is_nan(__fb); if __an && __bn {{ 0 }} else if __an {{ 1 }} else if __bn {{ -1 }} else if __fa < __fb {{ -1 }} else if __fa > __fb {{ 1 }} else {{ 0 }} }}"
+    }
+    f"{lhs}.cmp({rhs})"
+}
+
+comptime fn _display_val_expr(val_expr Text, ty Text) Text {
+    let al = type_alias_info(ty)
+    let bt = if al.exists { al.base_ty } else { ty }
+    if bt == "Int" || bt == "Int64" || bt == "ISize" {
+        f"Text.from_int({val_expr})"
+    } else if bt == "Int8" || bt == "Int16" || bt == "Int32" ||
+    bt == "UInt8" || bt == "UInt16" || bt == "UInt32" || bt == "Byte" {
+        f"Text.from_int(({val_expr}).as(Int))"
+    } else if bt == "UInt64" || bt == "USize" {
+        f"Text.from_int(({val_expr}).wrapping_as(Int))"
+    } else if bt == "Float" || bt == "Float64" {
+        f"Text.from_float({val_expr})"
+    } else if bt == "Float32" {
+        f"Text.from_float(({val_expr}).as(Float))"
+    } else if bt == "Bool" {
+        f"(if {val_expr} {{ \"true\" }} else {{ \"false\" }})"
+    } else if bt == "Text" {
+        val_expr
+    } else {
+        f"{val_expr}.display()"
+    }
+}
+
+@derive_impl(Eq)
+pub comptime fn derive_eq_impl(info TypeInfo) Text {
+    let hdr = _derive_impl_header(info, "Eq")
+    let sty = _derive_self_ty(info)
+    if info.kind == "Record" {
+        let h = buf_new()
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        ")
+        if len(info.fields) == 0 {
+            discard buf_push_str(h, "true")
+        } else {
+            for i in 0..len(info.fields) {
+                let f = info.fields[i]
+                if i > 0 { discard buf_push_str(h, " && ") }
+                discard buf_push_str(h, _eq_cmp_expr(f"self.{f.name}", f"other.{f.name}", f.ty))
+            }
+        }
+        discard buf_push_str(h, "\n    }\n}\n")
+        return buf_finish(h)
+    }
+    if info.kind == "Enum" {
+        let h = buf_new()
+        if info.is_unit_enum {
+            // DEF-112: O(N) qualified discriminant match prevents unqualified variant
+            // collisions (`Ok`/`Err`/`Some`/`None`/`NotFound` on `@ffi.repr` unit enums)
+            // and avoids O(N^2) nested matches.
+            discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        let __a = match self {{\n")
+            for vi in 0..len(info.variant_infos) {
+                let v = info.variant_infos[vi]
+                discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
+            }
+            discard buf_push_str(h, "        }\n        let __b = match other {\n")
+            for vi in 0..len(info.variant_infos) {
+                let v = info.variant_infos[vi]
+                discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
+            }
+            discard buf_push_str(h, "        }\n        __a == __b\n    }\n}\n")
+            return buf_finish(h)
+        }
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn eq(self, other {sty}) Bool {{\n        match self {{\n")
+        for vi in 0..len(info.variant_infos) {
+            let v = info.variant_infos[vi]
+            if v.payload_count == 0 {
+                discard buf_push_str(h, f"            {info.name}.{v.name} => match other {{ {info.name}.{v.name} => true _ => false }}\n")
+            } else {
+                let ap = buf_new()
+                let bp = buf_new()
+                let cp = buf_new()
+                for pi in 0..v.payload_count {
+                    let an = f"__a{pi}"
+                    let bn = f"__b{pi}"
+                    if pi > 0 {
+                        discard buf_push_str(ap, ", ")
+                        discard buf_push_str(bp, ", ")
+                        discard buf_push_str(cp, " && ")
+                    }
+                    discard buf_push_str(ap, an)
+                    discard buf_push_str(bp, bn)
+                    discard buf_push_str(cp, _eq_cmp_expr(an, bn, v.payload_types[pi]))
+                }
+                let a_pats = buf_finish(ap)
+                let b_pats = buf_finish(bp)
+                let cmp = buf_finish(cp)
+                discard buf_push_str(h, f"            {info.name}.{v.name}({a_pats}) => match other {{ {info.name}.{v.name}({b_pats}) => {cmp} _ => false }}\n")
+            }
+        }
+        discard buf_push_str(h, "        }\n    }\n}\n")
+        return buf_finish(h)
+    }
+    ""
+}
+
+@derive_impl(Ord)
+pub comptime fn derive_ord_impl(info TypeInfo) Text {
+    let hdr = _derive_impl_header(info, "Ord")
+    let sty = _derive_self_ty(info)
+    if info.kind == "Record" {
+        let h = buf_new()
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn cmp(self, other {sty}) Int {{\n")
+        let n = len(info.fields)
+        if n == 0 {
+            discard buf_push_str(h, "        0\n")
+        } else {
+            for i in 0..n {
+                let f = info.fields[i]
+                let cmp = _ord_cmp_expr(f"self.{f.name}", f"other.{f.name}", f.ty)
+                if i + 1 < n {
+                    discard buf_push_str(h, f"        let __c{i} = {cmp}\n        if __c{i} != 0 {{ return __c{i} }}\n")
+                } else {
+                    discard buf_push_str(h, f"        {cmp}\n")
+                }
+            }
+        }
+        discard buf_push_str(h, "    }\n}\n")
+        return buf_finish(h)
+    }
+    if info.kind == "Enum" {
+        let h = buf_new()
+        if info.is_unit_enum {
+            discard buf_push_str(h, f"{hdr} {{\n    pub pure fn cmp(self, other {sty}) Int {{\n        let __a = match self {{\n")
+            for vi in 0..len(info.variant_infos) {
+                let v = info.variant_infos[vi]
+                discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
+            }
+            discard buf_push_str(h, "        }\n        let __b = match other {\n")
+            for vi in 0..len(info.variant_infos) {
+                let v = info.variant_infos[vi]
+                discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
+            }
+            discard buf_push_str(h, "        }\n        if __a < __b { -1 } else if __a > __b { 1 } else { 0 }\n    }\n}\n")
+            return buf_finish(h)
+        }
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn cmp(self, other {sty}) Int {{\n        let __ta = match self {{\n")
+        for vi in 0..len(info.variant_infos) {
+            let v = info.variant_infos[vi]
+            if v.payload_count == 0 {
+                discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
+            } else {
+                let wp = buf_new()
+                for pi in 0..v.payload_count {
+                    if pi > 0 { discard buf_push_str(wp, ", ") }
+                    discard buf_push_str(wp, "_")
+                }
+                discard buf_push_str(h, f"            {info.name}.{v.name}({buf_finish(wp)}) => {v.index}\n")
+            }
+        }
+        discard buf_push_str(h, "        }\n        let __tb = match other {\n")
+        for vi in 0..len(info.variant_infos) {
+            let v = info.variant_infos[vi]
+            if v.payload_count == 0 {
+                discard buf_push_str(h, f"            {info.name}.{v.name} => {v.index}\n")
+            } else {
+                let wp = buf_new()
+                for pi in 0..v.payload_count {
+                    if pi > 0 { discard buf_push_str(wp, ", ") }
+                    discard buf_push_str(wp, "_")
+                }
+                discard buf_push_str(h, f"            {info.name}.{v.name}({buf_finish(wp)}) => {v.index}\n")
+            }
+        }
+        discard buf_push_str(h, "        }\n        if __ta < __tb { return -1 }\n        if __ta > __tb { return 1 }\n        match self {\n")
+        for vi in 0..len(info.variant_infos) {
+            let v = info.variant_infos[vi]
+            if v.payload_count == 0 {
+                discard buf_push_str(h, f"            {info.name}.{v.name} => 0\n")
+            } else {
+                let ap = buf_new()
+                let bp = buf_new()
+                let body = buf_new()
+                for pi in 0..v.payload_count {
+                    let an = f"__a{pi}"
+                    let bn = f"__b{pi}"
+                    if pi > 0 {
+                        discard buf_push_str(ap, ", ")
+                        discard buf_push_str(bp, ", ")
+                    }
+                    discard buf_push_str(ap, an)
+                    discard buf_push_str(bp, bn)
+                    let cmp = _ord_cmp_expr(an, bn, v.payload_types[pi])
+                    if pi + 1 < v.payload_count {
+                        discard buf_push_str(body, f"let __c{pi} = {cmp}; if __c{pi} != 0 {{ return __c{pi} }}; ")
+                    } else {
+                        discard buf_push_str(body, cmp)
+                    }
+                }
+                let a_pats = buf_finish(ap)
+                let b_pats = buf_finish(bp)
+                let cmp_body = buf_finish(body)
+                discard buf_push_str(h, f"            {info.name}.{v.name}({a_pats}) => match other {{ {info.name}.{v.name}({b_pats}) => {{ {cmp_body} }} _ => 0 }}\n")
+            }
+        }
+        discard buf_push_str(h, "        }\n    }\n}\n")
+        return buf_finish(h)
+    }
+    ""
+}
+
+@derive_impl(Hash)
+pub comptime fn derive_hash_impl(info TypeInfo) Text {
+    let hdr = _derive_impl_header(info, "Hash")
+    if info.kind == "Record" {
+        let h = buf_new()
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative {{\n        var __h = 2166136261\n")
+        for i in 0..len(info.fields) {
+            let f = info.fields[i]
+            discard buf_push_str(h, f"        __h = wrapping_mul(__h ^ self.{f.name}.hash(), 16777619)\n")
+        }
+        discard buf_push_str(h, "        __h & 9223372036854775807\n    }\n}\n")
+        return buf_finish(h)
+    }
+    if info.kind == "Enum" {
+        let h = buf_new()
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn hash(self) NonNegative {{\n        let __raw = match self {{\n")
+        for vi in 0..len(info.variant_infos) {
+            let v = info.variant_infos[vi]
+            if v.payload_count == 0 {
+                discard buf_push_str(h, f"            {info.name}.{v.name} => wrapping_mul(2166136261 ^ {v.index}, 16777619)\n")
+            } else {
+                let pt = buf_new()
+                let mx = buf_new()
+                discard buf_push_str(mx, f"var __h = wrapping_mul(2166136261 ^ {v.index}, 16777619); ")
+                for pi in 0..v.payload_count {
+                    let pn = f"__p{pi}"
+                    if pi > 0 { discard buf_push_str(pt, ", ") }
+                    discard buf_push_str(pt, pn)
+                    discard buf_push_str(mx, f"__h = wrapping_mul(__h ^ {pn}.hash(), 16777619); ")
+                }
+                let pats = buf_finish(pt)
+                let mix = buf_finish(mx)
+                discard buf_push_str(h, f"            {info.name}.{v.name}({pats}) => {{ {mix}__h }}\n")
+            }
+        }
+        discard buf_push_str(h, "        }\n        __raw & 9223372036854775807\n    }\n}\n")
+        return buf_finish(h)
+    }
+    ""
+}
+
+@derive_impl(Display)
+pub comptime fn derive_display_impl(info TypeInfo) Text {
+    let hdr = _derive_impl_header(info, "Display")
+    if info.kind == "Record" {
+        let h = buf_new()
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn display(self) Text {{\n        \"{info.name}(\"")
+        for i in 0..len(info.fields) {
+            let f = info.fields[i]
+            if i > 0 { discard buf_push_str(h, " ++ \", \"") }
+            discard buf_push_str(h, f" ++ \"{f.name}=\"")
+            let val_expr = _display_val_expr(f"self.{f.name}", f.ty)
+            discard buf_push_str(h, f" ++ {val_expr}")
+        }
+        discard buf_push_str(h, " ++ \")\"\n    }\n}\n")
+        return buf_finish(h)
+    }
+    if info.kind == "Enum" {
+        let h = buf_new()
+        discard buf_push_str(h, f"{hdr} {{\n    pub pure fn display(self) Text {{\n        match self {{\n")
+        for vi in 0..len(info.variant_infos) {
+            let v = info.variant_infos[vi]
+            if v.payload_count == 0 {
+                discard buf_push_str(h, f"            {info.name}.{v.name} => \"{v.name}\"\n")
+            } else {
+                let pt = buf_new()
+                let ob = buf_new()
+                discard buf_push_str(ob, f"\"{v.name}(\"")
+                for pi in 0..v.payload_count {
+                    let pn = f"__p{pi}"
+                    if pi > 0 {
+                        discard buf_push_str(pt, ", ")
+                        discard buf_push_str(ob, " ++ \", \"")
+                    }
+                    discard buf_push_str(pt, pn)
+                    let dv = _display_val_expr(pn, v.payload_types[pi])
+                    discard buf_push_str(ob, f" ++ {dv}")
+                }
+                discard buf_push_str(ob, " ++ \")\"")
+                let pats = buf_finish(pt)
+                let out = buf_finish(ob)
+                discard buf_push_str(h, f"            {info.name}.{v.name}({pats}) => {out}\n")
+            }
+        }
+        discard buf_push_str(h, "        }\n    }\n}\n")
+        return buf_finish(h)
+    }
+    ""
+}
+
+comptime fn _default_field_expr(ty Text) Text {
+    let al = type_alias_info(ty)
+    let bt = if al.exists { al.base_ty } else { ty }
+    let parts = type_generic_parts(bt)
+    let head = parts.head
+    if head == "List" { return "[]" }
+    if head == "Option" { return "None" }
+    if head == "Int" || head == "Int64" || head == "ISize" { return "0" }
+    if head == "Int8" { return "0i8" }
+    if head == "Int16" { return "0i16" }
+    if head == "Int32" { return "0i32" }
+    if head == "UInt8" { return "0u8" }
+    if head == "UInt16" { return "0u16" }
+    if head == "UInt32" { return "0u32" }
+    if head == "UInt64" { return "0u64" }
+    if head == "USize" || head == "Byte" {
+        return f"0.as({head})"
+    }
+    if head == "Float" || head == "Float64" { return "0.0" }
+    if head == "Float32" { return "0.0f32" }
+    if head == "Float16" { return "0.0f16" }
+    if head == "BFloat16" { return "0.0bf16" }
+    if head == "Bool" { return "false" }
+    if head == "Text" { return "\"\"" }
+    if head == "Bytes" { return "bytes_new(0)" }
+    f"{ty}.default()"
+}
+
+@derive_impl(Default)
+pub comptime fn derive_default_impl(info TypeInfo) Text {
+    if info.kind != "Record" {
+        return ""
+    }
+    let hdr = _derive_impl_header(info, "Default")
+    let sty = _derive_self_ty(info)
+    let h = buf_new()
+    discard buf_push_str(h, f"{hdr} {{\n    pub pure fn default() {sty} {{\n        {info.name} {{\n")
+    for i in 0..len(info.fields) {
+        let f = info.fields[i]
+        if i > 0 { discard buf_push_str(h, ",\n") }
+        let val = if f.has_default { f.default_src } else { _default_field_expr(f.ty) }
+        discard buf_push_str(h, f"            {f.name} = {val}")
+    }
+    discard buf_push_str(h, "\n        }\n    }\n}\n")
+    buf_finish(h)
+}
+
+@derive_impl(FromRepr)
+pub comptime fn derive_from_repr_impl(info TypeInfo) Text {
+    if info.kind != "Enum" || !info.is_unit_enum || len(info.type_params) > 0 {
+        compile_error_at(
+            info.span,
+            "E0216",
+            f"`@derive(FromRepr)` requires a non-generic unit enum (found `{info.name}`)"
+        )
+        return ""
+    }
+    let h = buf_new()
+    discard buf_push_str(h, f"impl {info.name} {{\n    pub pure fn from_int(v Int) Option[{info.name}] {{\n        match v {{\n")
+    for vi in 0..len(info.variant_infos) {
+        let v = info.variant_infos[vi]
+        discard buf_push_str(h, f"            {v.discriminant} => Some({info.name}.{v.name})\n")
+    }
+    discard buf_push_str(h, "            _ => None\n        }\n    }\n}\n")
+    buf_finish(h)
+}
+
+@derive_impl(Name)
+pub comptime fn derive_name_impl(info TypeInfo) Text {
+    if info.kind != "Enum" {
+        compile_error_at(info.span, "E0216", f"`@derive(Name)` requires an enum (found `{info.name}`)")
+        return ""
+    }
+    let sty = _derive_self_ty(info)
+    let hdr = if len(info.type_params) == 0 {
+        f"impl {info.name}"
+    } else {
+        let tp = buf_new()
+        for i in 0..len(info.type_params) {
+            if i > 0 { discard buf_push_str(tp, ", ") }
+            discard buf_push_str(tp, info.type_params[i])
+        }
+        f"impl[{buf_finish(tp)}] {sty}"
+    }
+    let h = buf_new()
+    discard buf_push_str(h, f"{hdr} {{\n    pub pure fn name(self) Text {{\n        match self {{\n")
+    for vi in 0..len(info.variant_infos) {
+        let v = info.variant_infos[vi]
+        if v.payload_count == 0 {
+            discard buf_push_str(h, f"            {info.name}.{v.name} => \"{v.name}\"\n")
+        } else {
+            let pt = buf_new()
+            for pi in 0..v.payload_count {
+                if pi > 0 { discard buf_push_str(pt, ", ") }
+                discard buf_push_str(pt, "_")
+            }
+            discard buf_push_str(h, f"            {info.name}.{v.name}({buf_finish(pt)}) => \"{v.name}\"\n")
+        }
+    }
+    discard buf_push_str(h, "        }\n    }\n}\n")
+    buf_finish(h)
+}
+
+@derive_impl(EnumName)
+pub comptime fn derive_enum_name_impl(info TypeInfo) Text {
+    derive_name_impl(info)
+}

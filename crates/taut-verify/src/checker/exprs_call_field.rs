@@ -443,7 +443,7 @@ impl CheckerCtx {
                             } else if self.builtin_structural_method_ret(&recv_ty, field, args.len()).is_some()
                                 || (field == "into" && args.is_empty() && self.has_any_from_impl_for_src(&recv_ty))
                             {
-                                if field == "eq"
+                                if matches!(field, "eq" | "cmp")
                                     && args.len() == 1
                                     && self.distinct_type_info(&recv_ty).is_some()
                                 {
@@ -452,8 +452,9 @@ impl CheckerCtx {
                                         self.acc.diagnostics.push(Diagnostic {
                                             code: "E0205".into(),
                                             message: format!(
-                                                "`{}.eq` expects `{}`, found `{}`",
+                                                "`{}.{}` expects `{}`, found `{}`",
                                                 recv_ty.display_name(),
+                                                field,
                                                 recv_ty.display_name(),
                                                 arg_ty.display_name()
                                             ),

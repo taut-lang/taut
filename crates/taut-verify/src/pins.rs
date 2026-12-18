@@ -523,8 +523,9 @@ fn has_runtime_entrypoint_attr(attrs: &[Attr]) -> bool {
                 | "web.put"
                 | "web.delete"
                 | "web.patch"
-                | "web.route"
+                | "web.head"
                 | "web.ws"
+                | "web.sse"
         )
     })
 }

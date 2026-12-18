@@ -523,7 +523,12 @@ impl CheckerCtx {
         fdecl: &taut_syntax::FieldDecl,
         span: Span,
     ) {
-        if !fdecl.is_pub && !self.same_package(self.fn_state.cur_file_id, rec.span.file_id) {
+        let allowed_std_prelude = self.defs.prelude_file_ids.contains(&rec.span.file_id)
+            && self.same_pkg_root(self.fn_state.cur_file_id, rec.span.file_id);
+        if !fdecl.is_pub
+            && !self.same_package(self.fn_state.cur_file_id, rec.span.file_id)
+            && !allowed_std_prelude
+        {
             self.acc.diagnostics.push(Diagnostic {
                 code: "E0235".into(),
                 message: format!(
@@ -707,6 +712,9 @@ impl CheckerCtx {
             .copied()
             .unwrap_or(0);
         if def_pkg == 0 {
+            return true;
+        }
+        if !self.defs.no_prelude && self.defs.prelude_file_ids.contains(&def_file_id) {
             return true;
         }
         // Explicit qualified namespace access (e.g. `types.Positive`, `math.min`):

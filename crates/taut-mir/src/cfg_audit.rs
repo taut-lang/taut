@@ -44,7 +44,7 @@ pub struct CfgAuditSpec {
     pub linear_enums: BTreeSet<String>,
     /// Names of invariant-bearing `record ... where` types.
     pub invariant_records: BTreeSet<String>,
-    /// Function names subject to totality (`ghost` functions, `@verify.total` lemmas).
+    /// Function names subject to totality (`ghost` functions and lemmas).
     pub total_fns: BTreeSet<String>,
     /// Function names known to potentially diverge (unbounded loops or unguarded recursion).
     pub diverging_fns: BTreeSet<String>,
@@ -97,7 +97,7 @@ impl CfgAuditSpec {
                     }
                 }
                 taut_syntax::Item::Fn(f) => {
-                    if f.is_ghost || f.attrs.iter().any(|a| a.name == "verify.total") {
+                    if f.is_ghost {
                         spec.total_fns.insert(f.name.clone());
                     }
                     if f.attrs.iter().any(|a| a.name == "mem.borrow") {
@@ -128,7 +128,7 @@ impl CfgAuditSpec {
                         let full = format!("{}.{}", tname, m.name);
                         let dunder = format!("{}__{}", base_tname, m.name);
                         let colon = format!("{}::{}", base_tname, m.name);
-                        if m.is_ghost || m.attrs.iter().any(|a| a.name == "verify.total") {
+                        if m.is_ghost {
                             spec.total_fns.insert(full.clone());
                         }
                         if m.attrs.iter().any(|a| a.name == "mem.borrow") {

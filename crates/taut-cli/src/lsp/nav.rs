@@ -9,7 +9,7 @@ use super::hints::collect_call_sites_block;
 use super::protocol::{
     collect_workspace_tn_files, extract_text_doc_pos, find_word_occurrences, line_col_to_offset,
     line_prefix_before_cursor, line_start_offset, make_doc_symbol, path_to_uri, span_file_uri,
-    span_to_lsp_range, word_at_position,
+    span_to_lsp_range, uri_to_path, word_at_position,
 };
 use super::resolve::{
     format_enum_variant_hover, format_member_hover_enhanced, format_namespace_hover,
@@ -581,6 +581,15 @@ impl LspServer {
                         }
                     });
                 }
+                // Canonical `std.prelude` declaration hover (`Eq`, `Ord`, `Hash`, `Display`, `Span`, `StateMachine`, ...)
+                if !taut_syntax::prelude::program_has_no_prelude(prog)
+                    && taut_syntax::prelude::prelude_item_by_name(&tok.word).is_some()
+                {
+                    let prelude_prog = taut_syntax::prelude::std_prelude_program();
+                    if let Some(md) = format_item_hover(prelude_prog, &layout, None, &tok.word) {
+                        return json!({ "contents": { "kind": "markdown", "value": md } });
+                    }
+                }
             }
         }
 
@@ -906,6 +915,35 @@ impl LspServer {
             if local_or_item.is_none() {
                 if let Some(ns_loc) = resolve_namespace_location(prog, active_fid, &tok.word) {
                     return ns_loc;
+                }
+                if !taut_syntax::prelude::program_has_no_prelude(prog)
+                    && let Some(pspan) = taut_syntax::prelude::prelude_item_span(&tok.word)
+                {
+                    let start_dir = uri_to_path(&uri)
+                        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+                        .or_else(|| self.workspace_roots.first().cloned())
+                        .or_else(|| std::env::current_dir().ok());
+                    let prelude_path = start_dir
+                        .as_deref()
+                        .and_then(taut_pkg::discover_std_root)
+                        .or_else(|| {
+                            std::env::current_dir()
+                                .ok()
+                                .and_then(|d| taut_pkg::discover_std_root(&d))
+                        })
+                        .map(|sr| sr.join("prelude").join("prelude.taut"))
+                        .filter(|p| p.is_file())
+                        .unwrap_or_else(|| std::path::PathBuf::from("std/prelude/prelude.taut"));
+                    let l0 = pspan.line.saturating_sub(1);
+                    let c0 = pspan.col.saturating_sub(1) as u32;
+                    let len_u16 = tok.word.encode_utf16().count().max(1) as u32;
+                    return json!({
+                        "uri": path_to_uri(&prelude_path),
+                        "range": {
+                            "start": { "line": l0, "character": c0 },
+                            "end": { "line": l0, "character": c0 + len_u16 }
+                        }
+                    });
                 }
             }
             local_or_item

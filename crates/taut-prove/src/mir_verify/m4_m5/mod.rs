@@ -7,7 +7,7 @@
 //! 3. `List[T]` length tracking (`len(xs) >= 0`) and mandatory bounds-safe indexing (`0 <= idx < len(xs)`)
 //! 4. Exact IEEE-754 `Float`/`Float64` (`(_ FloatingPoint 11 53)`) and `Float32` (`(_ FloatingPoint 8 24)`)
 //!    arithmetic with Fail-Closed `is_finite`/`NaN`/`Inf` enforcement
-//! 5. Self-recursive `pure fn` with well-founded `@verify.decreases(measure)` termination + inductive `ensures`
+//! 5. Self-recursive `pure fn` with well-founded `decreases <measure>` termination + inductive `ensures`
 //! 6. `inout` parameters with `old(...)` pre-state snapshots in `ensures`
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};

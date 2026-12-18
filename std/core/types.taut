@@ -2,8 +2,8 @@
 // Zero-OS pure refined primitives, range invariants, and `@mem.no_heap` integer contracts.
 
 import std.mem
+pub import std.prelude.{NonNegative}
 
-pub alias NonNegative = Int where self >= 0
 pub alias Positive    = Int where self >= 1
 pub alias NonZero     = Int where self != 0
 pub alias ByteVal     = Int where 0 <= self && self <= 255

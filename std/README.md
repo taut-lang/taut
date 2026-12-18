@@ -1,6 +1,6 @@
 # Taut Standard Library (`std/`) — Architecture Blueprint & Complete Module Map
 
-The Taut Standard Library (**24 Tier-0 & Tier-1 namespaces · Go-style Directory-as-Package per D-26, slimmed per D-69**) follows a **layered, pure-Taut-first, formally verified** design (see [Formal Verification Best Practices](../docs/formal-verification-best-practices.md)):
+The Taut Standard Library (**25 Tier-0 & Tier-1 namespaces · Go-style Directory-as-Package per D-26, slimmed per D-69**) follows a **layered, pure-Taut-first, formally verified** design (see [Formal Verification Best Practices](../docs/formal-verification-best-practices.md)):
 
 - **Zero-FFI Core & Collections**: Every data structure (`List` methods, `Map`, `Set`, `Deque`, `MinHeap`/`MaxHeap`, `OrderedMap`, `OrderedSet`, `BitVec`, `LruCache`, `Store`, `CyclicGraph`, `Bytes`, `algo`, `math`, `random`, `text`, `unicode`, `path`, `time`, `base64`, `compress`, `serde`, `wire`, `json`, `toml`, `csv`, `url`, `dotenv`, `args`, `log`, `assert`) is implemented in pure Taut on top of minimal runtime primitives and Perceus COW value semantics.
 - **Zero Cyclic RC References**: Tree, cache, and graph containers (`OrderedMap`, `OrderedSet`, `LruCache`, `Store`, `CyclicGraph`) use flat parallel index arenas with `free_list` reuse — guaranteeing deterministic deallocation (`live_objects == 0`) with zero GC pauses and zero per-node heap allocations.
@@ -10,10 +10,11 @@ The Taut Standard Library (**24 Tier-0 & Tier-1 namespaces · Go-style Directory
 
 ---
 
-## Layered Package Map & Maturity Matrix (All 24 Core & Hosted Namespaces)
+## Layered Package Map & Maturity Matrix (All 25 Core & Hosted Namespaces)
 
 | Layer | Namespace / Packages | Primary Types & APIs | Status | Backing Representation |
 |---|---|---|---|---|
+| **L0 · Prelude** | `std/prelude/prelude.taut` | Canonical zero-OS/IO compiler prelude (opt-out via `@no_prelude`): `NonNegative`, `Span[T]`, core traits (`Eq`, `Ord`, `PartialOrd`, `Hash`, `Display`, `Default`, `Zero`, `Add`, `Sub`, `Mul`, `Div`, `Rem`, `MatMul`, `Neg`, `Index`, `IndexMut`, `From`, `TryFrom`, `Drop`, `StateMachine`), and uniform `@derive_impl` generators (`Eq`, `Ord`, `Hash`, `Display`, `Default`, `FromRepr`, `Name`, `EnumName`) across `record`, `enum`, and nominal `type` | **Stable** | Zero-runtime-fn `.taut` single source of truth (process-cached, re-exported by `std/core` & `std/mem`) |
 | **L0 · Core** | `std/core/{types,ops,iter,view,slice}.taut` | `NonNegative`, `Positive`, `NonZero`, `ByteVal`, `HexNibble`, `FiniteFloat`, `NonNegFloat`, `UnitFloat`, `SliceRange`; `Eq`/`Ord`/`PartialOrd`/`Zero`/`Hash`/`Display`/`Add`/`Sub`/`Mul`/`Div`/`Rem`/`Neg`/`Index`/`Drop`/`StateMachine` + structural container `==`/`.hash()`/`.display()`; zero-cost lazy `Iterator` adapters; zero-copy `BytesView` & verified value-semantics `Slice[T]` views | **Stable** | Refined scalars, monomorphized static dispatch, deterministic RAII |
 | **L0 · Freestanding** | `std/freestanding/freestanding.taut` | `@mem.no_heap` freestanding ring buffer / bump arena / CRC-16/CRC-32 / Q16.16 fixed-point arithmetic (zero OS/heap dependencies) | **Stable** | Pure `@mem.no_heap` value types |
 | **L0 · Verification & ABI Attrs** | `std/verify/verify.taut`, `std/proof/{proof,logic,nat,algebra,list,pcm,consensus}.taut`, `std/lock/lock.taut`, `std/mem/mem.taut`, `std/ffi/ffi.taut`, `std/codegen/codegen.taut` | Importable domain attributes & pure-Taut `@comptime.check` verifiers (`@verify.{model_check,lemma,checkfree,strict_match,opaque,trigger,induct,pin}`, `@lock.{lattice,acquires}` `E0953`, `@mem.{no_heap,arena,fip,no_cow}`, `@ffi.*`, `@codegen.musttail`) plus opt-in **Layer-3 Formal Proof Library** (`std/proof/*`: zero-Z3 De Bruijn LCF tactics, Peano/algebra/list theorems, Iris PCMs/atomic invariants/prophecies, Raft/Paxos consensus specs — 0-byte runtime erased) | **Stable** | Compile-time reflection, zero-dep De Bruijn kernel + static contract enforcement |

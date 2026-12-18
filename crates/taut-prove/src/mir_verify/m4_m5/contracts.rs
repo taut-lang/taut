@@ -191,13 +191,12 @@ pub(super) fn resolve_m5_type(
     }
 }
 
-pub(super) fn extract_decreases_attr(f: &FnDecl) -> Option<Expr> {
-    for a in &f.attrs {
-        if (a.name == "verify.decreases" || a.name == "decreases") && a.args.len() == 1 {
-            return Some(a.args[0].value.clone());
-        }
+pub(super) fn extract_decreases_clause(f: &FnDecl) -> Option<Expr> {
+    if f.decreases.len() == 1 {
+        Some(f.decreases[0].clone())
+    } else {
+        None
     }
-    None
 }
 
 pub(super) fn encode_m5_contract(

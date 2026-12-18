@@ -127,7 +127,7 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
         || !ret_list_elem_preds.is_empty()
         || !ret_enum_var_preds.is_empty()
         || !local_list_elem_preds.is_empty();
-    let decreases_expr = extract_decreases_attr(decl);
+    let decreases_expr = extract_decreases_clause(decl);
     if require_post_contract
         && decl.ensures.is_empty()
         && !has_ret_refinement
@@ -1460,13 +1460,13 @@ pub(in crate::mir_verify) fn verify_single_fn_m5(
                             }
                             call_env.insert(p.name.clone(), sv);
                         }
-                        // Self-recursive call: enforce well-founded `@verify.decreases(measure)`!
+                        // Self-recursive call: enforce well-founded `decreases <measure>` clause!
                         if callee == &decl.name {
                             let (Some(dec_e), Some(entry_m)) =
                                 (&decreases_expr, &entry_decreases_term)
                             else {
                                 return MirVerifyOutcome::Unsupported(
-                                    "recursive pure fn requires `@verify.decreases(measure)` in M5".into(),
+                                    "recursive pure fn requires `decreases <measure>` clause in M5".into(),
                                 );
                             };
                             let call_m = match encode_m5_contract(

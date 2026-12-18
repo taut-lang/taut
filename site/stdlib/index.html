@@ -48,7 +48,7 @@
   <main id="main">
     <section class="section" style="padding-bottom:1.5rem;">
       <div class="container">
-        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->24 namespaces &middot; 97 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
+        <p class="eyebrow">Standard Library Reference &middot; <!-- BEGIN AUTO-GENERATED:STDLIB_COUNTS -->25 namespaces &middot; 98 modules<!-- END AUTO-GENERATED:STDLIB_COUNTS --></p>
         <h1>Pure-Taut Standard Library</h1>
         <p class="lead">Zero-GC modules written in Taut and verified with Perceus <code>live_objects = 0</code> (auto-generated from <code>std/</code> via <code>scripts/sync_site.py</code> and guarded in CI). Import any module via <code>import std.&lt;namespace&gt;.&lt;module&gt;</code> (default-qualified <code>module.symbol</code>, or explicit <code>.*</code> / <code>.{Name}</code>) — click any module chip below to open its source.</p>
       </div>
@@ -60,8 +60,8 @@
         <div class="filter-bar">
           <input class="filter-input" type="search" placeholder="Search namespaces, modules, or symbols (e.g. cyclic_graph, llm, map, farkas, http2, gpu)..." aria-label="Search standard library" data-filter-input>
           <div class="filter-chips" role="group" aria-label="Filter by category">
-            <button type="button" class="chip" aria-pressed="true" data-filter-chip="all">All (24)</button>
-            <button type="button" class="chip" aria-pressed="false" data-filter-chip="core">Core &amp; Data (11)</button>
+            <button type="button" class="chip" aria-pressed="true" data-filter-chip="all">All (25)</button>
+            <button type="button" class="chip" aria-pressed="false" data-filter-chip="core">Core &amp; Data (12)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="verify">Formal, Memory &amp; FFI (6)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="ai">GPU, SIMD &amp; AI (0)</button>
             <button type="button" class="chip" aria-pressed="false" data-filter-chip="systems">OS, Net, Sync &amp; DB (7)</button>
@@ -71,7 +71,7 @@
         </div>
 
         <div class="stdlib-grid">
-          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/core core iter AsyncIterator BytesIter EnumerateIter FilterIter Iterator ListIter MapIter RangeIter SkipIter TakeIter ZipIter bytes_iter enumerate_iter filter_iter iter_all iter_any iter_collect iter_count iter_find iter_fold iter_nth list_iter map_iter ops Add ByteReader ByteWriter Default Display Div Drop Eq From Hash Index IndexMut MatMul Mul Neg NonNegativeOf Ord PartialOrd Rem StateMachine Sub TryFrom Writer Zero slice all first from_list from_range get get_opt is_empty last len skip slice_view split_at subrange subslice take to_list types ByteVal FiniteFloat HexNibble MaxBytes NonNegFloat NonNegative NonZero Positive PositiveFloat SliceRange UnitFloat clamp_non_neg div_exact hex_nibble is_alnum_byte is_alpha_byte is_digit_byte is_hex_byte is_lower_byte is_space_byte is_upper_byte parse_hex_digit parse_hex_digit_raw signum_int view BytesView bytes_view view_ends_with view_eq view_eq_text view_fnv1a view_get view_sub view_to_text">
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/core core iter AsyncIterator BytesIter EnumerateIter FilterIter Iterator ListIter MapIter RangeIter SkipIter TakeIter ZipIter bytes_iter enumerate_iter filter_iter iter_all iter_any iter_collect iter_count iter_find iter_fold iter_nth list_iter map_iter ops ByteReader ByteWriter NonNegativeOf Writer abs all and_then any as_full_slice as_slice ceil_as_int clear cmp concat count_by default display each eq err extend filled filter find_by slice first from_list from_range get get_opt index is_empty last len skip slice_view split_at subrange subslice take to_list types ByteVal FiniteFloat HexNibble MaxBytes NonNegFloat NonZero Positive PositiveFloat SliceRange UnitFloat clamp_non_neg div_exact hex_nibble is_alnum_byte is_alpha_byte is_digit_byte is_hex_byte is_lower_byte is_space_byte is_upper_byte parse_hex_digit parse_hex_digit_raw signum_int view BytesView bytes_view view_ends_with view_eq view_eq_text view_fnv1a view_get view_sub view_to_text">
             <div class="stdlib-head">
               <span class="language-token">std/core</span>
               <a href="https://github.com/taut-lang/taut/tree/main/std/core">5 modules &rarr;</a>
@@ -406,6 +406,17 @@
             <p class="stdlib-summary">Zero-allocation leveled structured logging with key-value fields.</p>
             <div class="mod-pills">
               <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/log/log.taut">log</a>
+            </div>
+          </article>
+          <article class="stdlib-card" data-filter-item data-category="core" data-search="std/prelude prelude Add Default Display Div Drop Eq From Hash Index IndexMut MatMul Mul Neg NonNegative Ord PartialOrd Rem Span StateMachine Sub TryFrom Zero derive_default_impl derive_display_impl">
+            <div class="stdlib-head">
+              <span class="language-token">std/prelude</span>
+              <a href="https://github.com/taut-lang/taut/tree/main/std/prelude">1 module &rarr;</a>
+            </div>
+            <h3>Zero-OS Core Prelude &amp; Derives</h3>
+            <p class="stdlib-summary">Single source of truth for core traits (<code>Eq</code>, <code>Ord</code>, <code>PartialOrd</code>, <code>Hash</code>, <code>Display</code>, <code>Default</code>, <code>Zero</code>, <code>From</code>, <code>TryFrom</code>, <code>Drop</code>, <code>StateMachine</code>), <code>Span[T]</code>, <code>NonNegative</code>, and pure-Taut <code>@derive_impl</code>s (opt out with <code>@no_prelude</code>).</p>
+            <div class="mod-pills">
+              <a class="mod-pill" href="https://github.com/taut-lang/taut/blob/main/std/prelude/prelude.taut">prelude</a>
             </div>
           </article>
         </div>

@@ -23,7 +23,6 @@ pub(crate) fn is_builtin_type_name(name: &str) -> bool {
                 | "Text"
                 | "Bytes"
                 | "BytesSlice"
-                | "Span"
                 | "MutSpan"
                 | "Option"
                 | "Result"
@@ -47,11 +46,6 @@ pub(crate) fn is_builtin_type_name(name: &str) -> bool {
                 | "Self"
                 | "Never"
                 | "Any"
-                | "Tensor"
-                | "GpuBuffer"
-                | "DeviceBuffer"
-                | "SharedArray"
-                | "Buffer"
                 | "GhostSeq"
                 | "GhostMap"
                 | "GhostSet"
@@ -107,9 +101,15 @@ impl Resolver {
         let mut fns = BTreeSet::new();
         let mut imported_namespaces: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
 
-        // Standard prelude constructors
+        // Standard prelude constructors & canonical `std/prelude/prelude.taut` type/trait names
         for v in ["Some", "None", "Ok", "Err", "Option.Some", "Option.None", "Result.Ok", "Result.Err"] {
             enum_variants.insert(v.to_string());
+        }
+        if !taut_syntax::prelude::program_has_no_prelude(program) {
+            for tname in taut_syntax::prelude::prelude_type_names() {
+                known_types.insert(tname.clone());
+            }
+            record_like.insert("Span".to_string());
         }
 
         for (fid, vis) in program.file_visibility.iter().enumerate() {
