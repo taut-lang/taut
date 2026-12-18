@@ -95,6 +95,7 @@ impl JitProgram {
                 niche_types: hir.map(|h| h.niche_types.clone()).unwrap_or_default(),
                 unchecked_overflow: !checked_overflow,
                 text_cmp_nodes: text_cmp_nodes.cloned().unwrap_or_default(),
+                drop_impls: prepared.drop_impls.clone(),
                 ..Default::default()
             };
             taut_mir::lower_program_to_ssa_mir(&prepared.program, &hints)
@@ -699,7 +700,7 @@ impl JitProgram {
                     roots.insert(f.name.clone());
                 }
             }
-            for ds in &prepared.drop_impls {
+            for ds in &prepared_ssa_mir.drop_impls {
                 roots.insert(ds.fn_name.clone());
             }
             let vtable_by_sym: BTreeMap<&str, &[String]> = prepared
@@ -900,9 +901,10 @@ impl JitProgram {
         // Build static immortal read-only Cranelift data objects (`rc = -1`, zero heap alloc!)
         // for `None` and every unit enum variant tag that does not have a custom `Drop` impl.
         let mut drop_enum_tags: BTreeSet<i64> = BTreeSet::new();
-        let mut drop_enum_types: BTreeSet<String> = BTreeSet::new();
-        for ds in &prepared.drop_impls {
-            if enum_names.contains(&ds.target_type)
+        let mut drop_enum_types: BTreeSet<String> = prepared_ssa_mir.custom_drop_enum_types();
+        for ds in &prepared_ssa_mir.drop_impls {
+            if ds.is_enum
+                || enum_names.contains(&ds.target_type)
                 || enum_variants.values().any(|vl| vl.enum_name == ds.target_type)
             {
                 drop_enum_types.insert(ds.target_type.clone());
@@ -1200,7 +1202,7 @@ impl JitProgram {
             }
         }
         let mut drop_registrations = Vec::new();
-        for ds in &prepared.drop_impls {
+        for ds in &prepared_ssa_mir.drop_impls {
             let Some(&fn_addr) = func_ptrs.get(&ds.fn_name) else {
                 continue;
             };

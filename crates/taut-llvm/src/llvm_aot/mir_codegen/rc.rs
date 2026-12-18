@@ -59,6 +59,8 @@ struct LlvmRcHooks<'a> {
     opt: &'a MirOptPlan,
     alias_bases: &'a BTreeMap<String, TypeExpr>,
     records: &'a BTreeMap<String, LlvmRecordLayout>,
+    enum_tags: &'a BTreeMap<String, i64>,
+    drop_tags: &'a BTreeSet<i64>,
     drop_enum_types: &'a BTreeSet<String>,
     fn_metas: &'a BTreeMap<String, LlvmFnMeta>,
     pure_scalar_fns: &'a BTreeSet<String>,
@@ -101,6 +103,22 @@ impl MirRcHooks for LlvmRcHooks<'_> {
     }
     fn is_extra_borrowed_load_index(&self, dst: MirVal) -> bool {
         self.opt.fused_pod_loads.contains_key(&dst)
+    }
+    fn is_immortal_unit_enum(&self, enum_name: &str, variant: &str) -> bool {
+        let tag = self
+            .enum_tags
+            .get(&format!("{enum_name}.{variant}"))
+            .or_else(|| self.enum_tags.get(variant))
+            .copied();
+        if let Some(t) = tag
+            && self.drop_tags.contains(&t)
+        {
+            return false;
+        }
+        !taut_mir::rc_analysis::type_has_custom_drop(
+            (!enum_name.is_empty()).then_some(enum_name),
+            self.drop_enum_types,
+        )
     }
     fn is_const_rodata_list(&self, dst: MirVal, elems: &[MirVal]) -> bool {
         self.types.is_const_rodata_list(dst, elems)
@@ -228,21 +246,10 @@ impl MirRcHooks for LlvmRcHooks<'_> {
         self.pure_scalar_fns.contains(callee)
     }
     fn enum_val_has_custom_drop(&self, enum_val: MirVal) -> bool {
-        if self.drop_enum_types.is_empty() {
-            return false;
-        }
-        match self.types.val_kinds.get(&enum_val) {
-            Some(MirValKind::Enum { name }) => {
-                if self.drop_enum_types.contains(name) {
-                    return true;
-                }
-                let base = name.split("__mono__").next().unwrap_or(name);
-                let base = base.split('[').next().unwrap_or(base);
-                self.drop_enum_types.contains(base)
-            }
-            // Fail closed if enum concrete type is unresolved while any enum Drop exists.
-            _ => true,
-        }
+        taut_mir::rc_analysis::enum_val_has_custom_drop_in_kinds(
+            self.types.val_kinds.get(&enum_val),
+            self.drop_enum_types,
+        )
     }
 }
 
@@ -257,6 +264,8 @@ pub(super) fn analyze_llvm_rc_plan(
     records: &BTreeMap<String, LlvmRecordLayout>,
     record_names: &BTreeSet<String>,
     enum_names: &BTreeSet<String>,
+    enum_tags: &BTreeMap<String, i64>,
+    drop_tags: &BTreeSet<i64>,
     drop_enum_types: &BTreeSet<String>,
     fn_metas: &BTreeMap<String, LlvmFnMeta>,
     pure_scalar_fns: &BTreeSet<String>,
@@ -275,6 +284,8 @@ pub(super) fn analyze_llvm_rc_plan(
         opt,
         alias_bases,
         records,
+        enum_tags,
+        drop_tags,
         drop_enum_types,
         fn_metas,
         pure_scalar_fns,

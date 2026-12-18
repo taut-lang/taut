@@ -33,6 +33,7 @@ pub mod moving_enum;
 pub use taut_lower::kova_prep as prep;
 pub mod proof_opts;
 pub mod rc_cleanup;
+pub mod rc_verify;
 pub mod rec_rc;
 pub mod reclaim;
 pub(crate) mod reclaim_builtins;
@@ -78,7 +79,10 @@ pub use ffi_bridge::{
 pub use kbc::encode_kir_text_to_kbc;
 pub use lower::{KirEmitOptions, KirModuleOutput, emit_kir_from_mir};
 pub use types::max_tailcall_args_for_kova_target;
-pub use prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta};
+pub use prep::{
+    KovaProgramMeta, current_target_os_tag, extract_program_meta, extract_program_meta_with_drops,
+};
+pub use rc_verify::verify_emitted_kir_rc_balance;
 pub use split::{
     KirUnit, KovaPkgMap, extract_kova_pkg_map, for_each_split_kir_unit, split_kir_by_package,
 };

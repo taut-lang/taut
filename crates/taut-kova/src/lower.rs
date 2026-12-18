@@ -89,7 +89,7 @@ pub(crate) fn prepare_kova_module<'a>(
     mir: &'a MirProgram,
     opts: &'a KirEmitOptions,
 ) -> Result<PreparedKovaModule<'a>, String> {
-    let funcs = select_reachable_functions(mir, opts.root_fns.as_deref());
+    let funcs = select_reachable_functions(mir, opts.root_fns.as_deref(), opts.meta.as_ref());
     if funcs.is_empty() {
         return Err("Kova backend: no reachable MIR functions to emit".to_string());
     }
@@ -108,7 +108,19 @@ pub(crate) fn prepare_kova_module<'a>(
         validate_c_repr_extern_boundaries(&funcs, meta)?;
     }
 
+    let has_reachable_custom_drop = {
+        let fnames: BTreeSet<&str> = funcs.iter().map(|f| f.name.as_str()).collect();
+        mir.drop_impls
+            .iter()
+            .any(|ds| fnames.contains(ds.fn_name.as_str()))
+            || opts.meta.as_ref().is_some_and(|m| {
+                m.drop_impls
+                    .values()
+                    .any(|ds| fnames.contains(ds.fn_name.as_str()))
+            })
+    };
     let mut uses_taut_rt = detect_uses_taut_rt(&funcs)
+        || has_reachable_custom_drop
         || funcs.iter().any(|f| !f.text_cmp_vals.is_empty())
         || (!opts.no_runtime && !mir.static_globals.is_empty())
         || opts
@@ -308,7 +320,14 @@ pub(crate) fn prepare_kova_module<'a>(
         .map(|f| f.name.clone())
         .collect();
 
-    let mut record_drop_graph = RecordDropGraph::build(opts.meta.as_ref(), &flat_pod_enabled, &layouts, &unboxed_scalar_records);
+    let mut record_drop_graph = RecordDropGraph::build(
+        opts.meta.as_ref(),
+        &mir.drop_impls,
+        &sigs,
+        &flat_pod_enabled,
+        &layouts,
+        &unboxed_scalar_records,
+    );
     super::rc_cleanup::populate_graph_enum_descriptors(&mut record_drop_graph, &inferred_funcs, &sigs, &layouts, &flat_pod_enabled, &unboxed_scalar_records, opts.meta.as_ref());
     let record_drop_graph = record_drop_graph;
     layouts.prewarm_record_layouts(&funcs);
@@ -1639,7 +1658,29 @@ pub(crate) fn lower_fn_subset_to_kir(
                         };
                         emit_call_or_method(&mut cctx, inst)?;
                     }
-                    MirInst::RcMove { .. } | MirInst::DropLocal { .. } => {}
+                    MirInst::RcMove { .. } => {}
+                    MirInst::DropLocal { name } => {
+                        if uses_taut_rt {
+                            super::rec_rc::emit_scoped_custom_drop_local(
+                                f,
+                                bb,
+                                ii,
+                                name,
+                                &perceus_plan,
+                                &slot_regs,
+                                &local_ty_names,
+                                &val_local_origin,
+                                &val_field_origin,
+                                &record_drop_graph,
+                                &layouts,
+                                &unboxed_scalar_records,
+                                opts.meta.as_ref(),
+                                &mut body_out,
+                                &mut next_tmp,
+                                &mut needed_rec_drop_helpers,
+                            );
+                        }
+                    }
                     MirInst::Trap { .. } => {
                         let _ = writeln!(body_out, "    trap 3");
                         emitted_tail = true;
@@ -1857,6 +1898,7 @@ pub(crate) fn finish_monolithic_kir_from_prepared(
         precond_assumes,
     } = lower_fn_subset_to_kir(&prep, &all_indices, Some(inferred), false, false)?;
 
+    let helpers_start = body_out.len();
     prep.record_drop_graph.emit_needed_helpers(
         &needed_rec_drop_helpers,
         &mut extern_decls,
@@ -1872,6 +1914,7 @@ pub(crate) fn finish_monolithic_kir_from_prepared(
         &mut extern_decls,
         &mut body_out,
     );
+    crate::rc_verify::verify_emitted_kir_rc_balance(&body_out[helpers_start..])?;
     // Emit any pure-KIR runtime bridge shims (`@kova_taut_rc_dec`, `@kova_taut_rc_inc`, etc.)
     // newly referenced by the recursive drop/freeze/CoW-clone helpers above!
     super::kir_bridge::emit_needed_kir_bridge_helpers(&mut extern_decls, &mut body_out);

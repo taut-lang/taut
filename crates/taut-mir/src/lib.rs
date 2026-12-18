@@ -264,6 +264,9 @@ pub struct MirProofHints {
     /// Authoritative checker-resolved expression type (`Expr.id -> index into type_pool`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub expr_type_ids: BTreeMap<NodeId, u32>,
+    /// Authoritative concrete `impl ops.Drop` resolutions projected from `VerifiedHir` / `taut-lower`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_impls: Vec<taut_syntax::ResolvedDropImpl>,
     /// Disables runtime overflow/narrowing-cast trap checks (`--unchecked-overflow`).
     #[serde(default)]
     pub unchecked_overflow: bool,
@@ -679,6 +682,81 @@ pub struct MirProgram {
     /// Mutable module-level `@static_global` / `@thread_local` scalar/pointer slots (`DEF-81`).
     #[serde(default)]
     pub static_globals: BTreeMap<String, MirStaticGlobal>,
+    /// Authoritative concrete `impl ops.Drop` table propagated from `VerifiedHir` -> `taut-lower`
+    /// -> `MirProgram` and consumed identically by LLVM AOT, Cranelift JIT, and Kova KIR.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drop_impls: Vec<taut_syntax::ResolvedDropImpl>,
+}
+
+impl MirProgram {
+    /// Returns all canonical, short, and monomorphized-base type names with custom `impl ops.Drop`.
+    pub fn drop_type_names(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for ds in &self.drop_impls {
+            out.insert(ds.target_type.clone());
+            let short = ds
+                .target_type
+                .rsplit('.')
+                .next()
+                .unwrap_or(&ds.target_type);
+            out.insert(short.to_string());
+            if let Some(base) = short.split("__mono__").next() {
+                out.insert(base.to_string());
+            }
+        }
+        out
+    }
+
+    /// Returns all canonical, short, and monomorphized-base enum type names with custom `impl ops.Drop`.
+    pub fn custom_drop_enum_types(&self) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        for ds in &self.drop_impls {
+            if ds.is_enum {
+                out.insert(ds.target_type.clone());
+                let short = ds
+                    .target_type
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(&ds.target_type);
+                out.insert(short.to_string());
+                if let Some(base) = short.split("__mono__").next() {
+                    out.insert(base.to_string());
+                }
+            }
+        }
+        out
+    }
+
+    /// Resolves the authoritative concrete `ResolvedDropImpl` for `ty_name`, preferring exact /
+    /// monomorphized matches over generic base matches.
+    pub fn custom_drop_for_type(&self, ty_name: &str) -> Option<&taut_syntax::ResolvedDropImpl> {
+        if self.drop_impls.is_empty() {
+            return None;
+        }
+        let trimmed = ty_name.trim();
+        let no_gen = trimmed.split('[').next().unwrap_or(trimmed).trim();
+        let short = no_gen.rsplit('.').next().unwrap_or(no_gen);
+        let mono_base = short.split("__mono__").next().unwrap_or(short);
+        self.drop_impls
+            .iter()
+            .find(|d| d.target_type == trimmed || d.target_type == no_gen)
+            .or_else(|| {
+                self.drop_impls.iter().find(|d| {
+                    let ds_short = d.target_type.rsplit('.').next().unwrap_or(&d.target_type);
+                    ds_short == short
+                })
+            })
+            .or_else(|| {
+                if mono_base != short {
+                    self.drop_impls.iter().find(|d| {
+                        let ds_short = d.target_type.rsplit('.').next().unwrap_or(&d.target_type);
+                        ds_short == mono_base
+                    })
+                } else {
+                    None
+                }
+            })
+    }
 }
 
 /// Exact two's-complement integer truncation + sign/zero extension matching Cranelift JIT
@@ -2042,7 +2120,12 @@ fn lower_program_core(
         }
         functions.push(mf);
     }
-    MirProgram { functions, rodata_arrays, static_globals }
+    MirProgram {
+        functions,
+        rodata_arrays,
+        static_globals,
+        drop_impls: hints.drop_impls.clone(),
+    }
 }
 
 /// Backend-agnostic scalar loop-invariant expression decoded from `MirLoopInfo.invariants`,

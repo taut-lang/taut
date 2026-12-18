@@ -39,12 +39,10 @@ pub struct DynInterfaceLayout {
     pub methods: Vec<DynMethodLayout>,
 }
 
-#[derive(Debug, Clone)]
-pub struct DropSpec {
-    pub target_type: String,
-    pub fn_name: String,
-    pub is_inout_self: bool,
-}
+/// Single-source canonical resolved `ops.Drop` metadata (populated by `taut-verify` into
+/// `VerifiedHir::drop_impls`, instantiated for monomorphized generics here, and propagated into
+/// `MirProgram::drop_impls` for all backends).
+pub use taut_syntax::ResolvedDropImpl as DropSpec;
 
 #[derive(Debug, Clone)]
 pub struct PreparedProgram {
@@ -637,10 +635,26 @@ where
             }
         }
     }
+    let has_verified_hir = precomputed_hir.is_some();
     let mut flattened_fns: Vec<FnDecl> = Vec::new();
     let mut vtables: Vec<VtableSpec> = Vec::new();
     let mut drop_impls: Vec<DropSpec> = Vec::new();
-    let mut generic_drop_impls: Vec<(String, Vec<String>, String, bool)> = Vec::new();
+    let mut generic_drop_impls: Vec<(String, Vec<String>, String, bool, bool)> = Vec::new();
+    if has_verified_hir {
+        for ds in ctx.hir.drop_impls.values() {
+            if ds.type_params.is_empty() {
+                drop_impls.push(ds.clone());
+            } else {
+                generic_drop_impls.push((
+                    ds.target_type.clone(),
+                    ds.type_params.clone(),
+                    ds.fn_name.clone(),
+                    ds.is_inout_self,
+                    ds.is_enum,
+                ));
+            }
+        }
+    }
 
     // Pre-collect associated type bindings across all `impl` blocks so supertrait impls
     // (e.g. `impl IndexMut` inheriting `Self.Key`/`Self.Output` from `Index`) resolve in any order.
@@ -722,18 +736,21 @@ where
 
     // Pass 2b: Lower all `impl Trait for Target { ... }` blocks, resolving omitted methods via
     // `VerifiedHir.trait_impl_method_targets` (inherent aggregation, zero duplicate symbols) or default methods.
-    let drop_target_types: BTreeSet<String> = expanded
-        .items
-        .iter()
-        .filter_map(|it| match it {
-            Item::Impl(imp) => imp.interface.as_ref().and_then(|iface_ty| {
-                let iname = type_head_name(iface_ty);
-                (iname == "Drop" || iname.ends_with(".Drop"))
-                    .then(|| type_head_name(&imp.target_ty))
-            }),
-            _ => None,
-        })
-        .collect();
+    let drop_target_types: BTreeSet<String> = if has_verified_hir {
+        ctx.hir.drop_impls.keys().cloned().collect()
+    } else {
+        expanded
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Impl(imp) => imp.interface.as_ref().and_then(|iface_ty| {
+                    let iname = type_head_name(iface_ty);
+                    taut_syntax::is_drop_trait_name(&iname).then(|| type_head_name(&imp.target_ty))
+                }),
+                _ => None,
+            })
+            .collect()
+    };
     for item in &expanded.items {
         if let Item::Impl(imp) = item
             && let Some(iface_ty) = &imp.interface
@@ -830,11 +847,17 @@ where
                     }
                     ctx.fn_sigs.insert(mangled.clone(), f.clone());
                     flattened_fns.push(f);
-                    if iname == "Drop" && m.name == "drop" {
+                    if !has_verified_hir
+                        && taut_syntax::is_drop_trait_name(&iname)
+                        && m.name == "drop"
+                    {
                         drop_impls.push(DropSpec {
                             target_type: tname.clone(),
+                            type_params: Vec::new(),
                             fn_name: mangled.clone(),
                             is_inout_self,
+                            is_enum: ctx.enum_names.contains(&tname),
+                            def_span: m.span,
                         });
                     }
                 } else {
@@ -851,12 +874,16 @@ where
                     }
                     f.type_params = combined_tps;
                     ctx.generic_templates.insert(mangled.clone(), f);
-                    if iname == "Drop" && m.name == "drop" {
+                    if !has_verified_hir
+                        && taut_syntax::is_drop_trait_name(&iname)
+                        && m.name == "drop"
+                    {
                         generic_drop_impls.push((
                             tname.clone(),
                             imp.type_params.clone(),
                             mangled.clone(),
                             is_inout_self,
+                            ctx.enum_names.contains(&tname),
                         ));
                     }
                 }
@@ -910,17 +937,24 @@ where
                                 }
                             }
                         }
-                        if iname == "Drop" && im.name == "drop" {
+                        if !has_verified_hir
+                            && taut_syntax::is_drop_trait_name(&iname)
+                            && im.name == "drop"
+                        {
                             let is_inout_self = ctx
                                 .fn_sigs
                                 .get(&inh_sym)
                                 .or_else(|| ctx.generic_templates.get(&inh_sym))
                                 .is_some_and(|f| f.params.first().is_some_and(|p| p.is_inout));
+                            let is_enum = ctx.enum_names.contains(&tname);
                             if imp.type_params.is_empty() && ctx.fn_sigs.contains_key(&inh_sym) {
                                 drop_impls.push(DropSpec {
                                     target_type: tname.clone(),
+                                    type_params: Vec::new(),
                                     fn_name: inh_sym.clone(),
                                     is_inout_self,
+                                    is_enum,
+                                    def_span: imp.span,
                                 });
                             } else if !imp.type_params.is_empty() {
                                 generic_drop_impls.push((
@@ -928,6 +962,7 @@ where
                                     imp.type_params.clone(),
                                     inh_sym.clone(),
                                     is_inout_self,
+                                    is_enum,
                                 ));
                             }
                         }
@@ -1129,7 +1164,8 @@ where
                 let (base_name, type_args, mono_ty_name) =
                     ctx.mono_type_origins[origin_idx].clone();
                 origin_idx += 1;
-                for (drop_base, drop_tps, tmpl_name, is_inout_self) in &generic_drop_impls {
+                for (drop_base, drop_tps, tmpl_name, is_inout_self, is_enum) in &generic_drop_impls
+                {
                     if *drop_base == base_name && drop_tps.len() == type_args.len() {
                         let mut subst = BTreeMap::new();
                         for (tp, ta) in drop_tps.iter().zip(type_args.iter()) {
@@ -1138,8 +1174,11 @@ where
                         if let Some(mono_fn_name) = ctx.ensure_monomorphized(tmpl_name, &subst) {
                             drop_impls.push(DropSpec {
                                 target_type: mono_ty_name.clone(),
+                                type_params: Vec::new(),
                                 fn_name: mono_fn_name,
                                 is_inout_self: *is_inout_self,
+                                is_enum: *is_enum || ctx.enum_names.contains(&base_name),
+                                def_span: Span::default(),
                             });
                             while let Some(mono_f) = ctx.mono_queue.pop_front() {
                                 let mut lowered = ctx.lower_fn(&mono_f);

@@ -186,6 +186,7 @@ fn emit_llvm_ir_units_inner(
         text_cmp_nodes: effective_mir
             .map(|m| m.hir.text_cmp_nodes.clone())
             .unwrap_or_default(),
+        drop_impls: prepared.drop_impls.clone(),
     };
     #[cfg(not(test))]
     let prepared_ssa_mir = taut_mir::lower_program_to_ssa_mir(&prepared.program, &hints);
@@ -331,7 +332,7 @@ fn emit_llvm_ir_units_inner(
             roots.insert(t.clone());
         }
         if !prune_no_runtime_obj_std {
-            for ds in &prepared.drop_impls {
+            for ds in &prepared_ssa_mir.drop_impls {
                 roots.insert(ds.fn_name.clone());
             }
         }
@@ -549,8 +550,8 @@ fn emit_llvm_ir_units_inner(
 
     let mut drop_registrations: Vec<(i64, String, bool)> = Vec::new();
     let mut drop_tags: BTreeSet<i64> = BTreeSet::new();
-    let mut drop_enum_types: BTreeSet<String> = BTreeSet::new();
-    for ds in &prepared.drop_impls {
+    let mut drop_enum_types: BTreeSet<String> = prepared_ssa_mir.custom_drop_enum_types();
+    for ds in &prepared_ssa_mir.drop_impls {
         if !fn_metas.contains_key(&ds.fn_name) {
             continue;
         }
@@ -560,7 +561,8 @@ fn emit_llvm_ir_units_inner(
                 drop_registrations.push((rl.tag, ds.fn_name.clone(), ds.is_inout_self));
             }
         }
-        if enum_names.contains(&ds.target_type)
+        if ds.is_enum
+            || enum_names.contains(&ds.target_type)
             || enum_variants.values().any(|vl| vl.enum_name == ds.target_type)
         {
             drop_enum_types.insert(ds.target_type.clone());

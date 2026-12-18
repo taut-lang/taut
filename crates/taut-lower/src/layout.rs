@@ -261,7 +261,7 @@ impl LayoutTable {
                             rc_mask_words: bitmap.overflow_words,
                             where_clauses: r.where_clauses.clone(),
                             c_layout,
-                            has_drop: drop_types.contains(&r.name),
+                            has_drop: taut_syntax::type_name_matches_drop_set(&r.name, &drop_types),
                         },
                     );
                     next_rec_tag += 1;

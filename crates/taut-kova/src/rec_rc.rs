@@ -287,16 +287,14 @@ pub(crate) fn compute_rec_rc_plan(
                     }
                 }
                 MirInst::AllocEnum { dst, fields, .. } if is_rc_rec_enum_val(*dst) => {
-                    if fields.is_empty() {
+                    let tn = val_ty_names.get(dst).map(String::as_str);
+                    if fields.is_empty() && !super::moving_enum::ty_has_custom_drop(tn, meta) {
                         // Static `.rodata` singleton (`hdr = 0`): never needs `rec_rc_inc` or drop.
                         static_unit_enums.insert(*dst);
+                    } else if !agg_slots.contains_key(dst) || has_droppable_children(tn) {
+                        raw_owned.insert(*dst, (bb.id, Some(ii)));
                     } else {
-                        let tn = val_ty_names.get(dst).map(String::as_str);
-                        if !agg_slots.contains_key(dst) || has_droppable_children(tn) {
-                            raw_owned.insert(*dst, (bb.id, Some(ii)));
-                        } else {
-                            static_unit_enums.insert(*dst);
-                        }
+                        static_unit_enums.insert(*dst);
                     }
                 }
                 MirInst::AllocTuple { dst, .. } if is_rc_rec_enum_val(*dst) => {
@@ -406,24 +404,12 @@ pub(crate) fn compute_rec_rc_plan(
     }
 
     let compute_strictly_dominated = |def_bb: BlockId| -> BTreeSet<BlockId> {
-        let mut without_def = BTreeSet::new();
-        let entry = f.blocks[0].id;
-        if entry != def_bb {
-            let mut st = vec![entry];
-            while let Some(c) = st.pop() {
-                if c == def_bb || !without_def.insert(c) {
-                    continue;
-                }
-                if let Some(ns) = succs.get(&c) {
-                    st.extend(ns.iter().copied());
-                }
-            }
-        }
-        reachable
-            .iter()
-            .copied()
-            .filter(|b| *b != def_bb && !without_def.contains(b))
-            .collect()
+        taut_mir::rc_analysis::compute_strictly_dominated_by_succs(
+            f.blocks[0].id,
+            def_bb,
+            &reachable,
+            &succs,
+        )
     };
 
     let dead_bparams = taut_mir::perceus::compute_dead_block_params(f);
@@ -1782,23 +1768,7 @@ pub(crate) fn verify_rec_rc_drop_coverage(
     let blk_by_id: BTreeMap<BlockId, &taut_mir::BasicBlock> =
         f.blocks.iter().map(|b| (b.id, b)).collect();
     let compute_dom_region = |def_bb: BlockId| -> BTreeSet<BlockId> {
-        let mut without_def = BTreeSet::new();
-        if entry != def_bb {
-            let mut st = vec![entry];
-            while let Some(c) = st.pop() {
-                if c == def_bb || !without_def.insert(c) {
-                    continue;
-                }
-                if let Some(ns) = succs.get(&c) {
-                    st.extend(ns.iter().copied());
-                }
-            }
-        }
-        reachable
-            .iter()
-            .copied()
-            .filter(|b| *b == def_bb || !without_def.contains(b))
-            .collect()
+        taut_mir::rc_analysis::compute_dom_region_by_succs(entry, def_bb, reachable, &succs)
     };
 
     for (&v, &(def_bb, def_ii_opt)) in to_drop {

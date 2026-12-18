@@ -24,28 +24,7 @@ use super::types::{KirScalar, LayoutTables};
 /// missing while `meta.drop_types` is non-empty). Moving-match payload slot-zeroing and raw
 /// shell-free MUST NEVER zero or discard payloads of custom-`Drop` enums.
 pub(crate) fn ty_has_custom_drop(tn_opt: Option<&str>, meta: Option<&KovaProgramMeta>) -> bool {
-    let Some(m) = meta else {
-        return false;
-    };
-    if m.drop_types.is_empty() {
-        return false;
-    }
-    let Some(tn) = tn_opt else {
-        return true;
-    };
-    if m.drop_types.contains(tn) {
-        return true;
-    }
-    let stripped = super::types::strip_type_generics(tn);
-    if m.drop_types.contains(&stripped) {
-        return true;
-    }
-    let short = stripped.rsplit('.').next().unwrap_or(&stripped);
-    if m.drop_types.contains(short) {
-        return true;
-    }
-    let mono_base = short.split("__mono__").next().unwrap_or(short);
-    m.drop_types.contains(mono_base)
+    meta.is_some_and(|m| taut_mir::rc_analysis::type_has_custom_drop(tn_opt, &m.drop_types))
 }
 
 /// Returns the set of `EnumFieldLoad` `dst` `MirVal`s eligible for slot-zeroing moving extraction.
@@ -149,23 +128,7 @@ pub(crate) fn compute_moving_enum_slot_unwraps(
 
     let entry = f.blocks[0].id;
     let is_loop_hdr = |hdr: BlockId| -> bool {
-        let Some(ps) = preds.get(&hdr) else {
-            return false;
-        };
-        let mut without_hdr = BTreeSet::new();
-        if entry != hdr {
-            let mut st = vec![entry];
-            while let Some(c) = st.pop() {
-                if c == hdr || !without_hdr.insert(c) {
-                    continue;
-                }
-                if let Some(ns) = succs.get(&c) {
-                    st.extend(ns.iter().copied());
-                }
-            }
-        }
-        ps.iter()
-            .any(|p| *p == hdr || (reachable.contains(p) && !without_hdr.contains(p)))
+        taut_mir::rc_analysis::is_loop_header_by_succs(entry, hdr, &reachable, &succs, &preds)
     };
 
     // 2. Collect all owned-origin boxed enum SSA values (and unit enum stores for slot purity).
@@ -439,34 +402,7 @@ pub(crate) fn compute_moving_enum_slot_unwraps(
 
     // Helper: can `from_bb`'s successors reach `target_bb` without visiting `avoid_bb`?
     let can_reach_avoiding = |from_bb: BlockId, target_bb: BlockId, avoid_bb: BlockId| -> bool {
-        if target_bb == avoid_bb {
-            return false;
-        }
-        let mut visited: BTreeSet<BlockId> = BTreeSet::new();
-        let mut stack: Vec<BlockId> = succs
-            .get(&from_bb)
-            .map(|ss| {
-                ss.iter()
-                    .copied()
-                    .filter(|&b| b != avoid_bb)
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        while let Some(cur) = stack.pop() {
-            if cur == target_bb {
-                return true;
-            }
-            if visited.insert(cur)
-                && let Some(ns) = succs.get(&cur)
-            {
-                for &n in ns {
-                    if n != avoid_bb {
-                        stack.push(n);
-                    }
-                }
-            }
-        }
-        false
+        taut_mir::rc_analysis::can_reach_avoiding_by_succs(from_bb, target_bb, avoid_bb, &succs)
     };
 
     // Helper: can a write to `slot` occur on any CFG path from `(def_bb, def_ii + 1)` to any

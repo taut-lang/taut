@@ -21,11 +21,13 @@ pub use borrow_passes::{
     build_borrowed_children_map, collect_effective_uses, promote_borrows_live_across_slot_mutation,
 };
 pub use cfg::{
-    block_always_traps, can_reach_avoiding, compute_can_reach, compute_exact_dominators,
-    compute_exact_dominators_indexed, compute_reachable_bfs_and_preds,
-    compute_reachable_block_ids, compute_reachable_block_ids_trap_pruned, compute_reachable_rpo,
-    compute_single_trap_preds, compute_val_use_counts, compute_val_use_counts_in_blocks,
-    single_trap_chain, visit_inst_uses, visit_term_uses,
+    block_always_traps, can_reach_avoiding, can_reach_avoiding_by_succs, compute_can_reach,
+    compute_dom_region_by_succs, compute_exact_dominators, compute_exact_dominators_indexed,
+    compute_reachable_bfs_and_preds, compute_reachable_block_ids,
+    compute_reachable_block_ids_trap_pruned, compute_reachable_rpo, compute_single_trap_preds,
+    compute_strictly_dominated_by_succs, compute_val_use_counts,
+    compute_val_use_counts_in_blocks, is_loop_header_by_succs, single_trap_chain,
+    visit_inst_uses, visit_term_uses,
 };
 pub use move_and_drop::{
     FreshOwnedSchedule, compute_slot_move_outs_and_frontier_drops,
@@ -54,7 +56,47 @@ pub fn is_consuming_cow_builtin(name: &str) -> bool {
     )
 }
 
-/// Target ABI nuances for RC call ownership queries shared between LLVM AOT and Cranelift JIT.
+/// Builtins that consume their `args[0]` COW container (`List`/`Bytes`) handle and return a
+/// freshly owned (`+1`) handle (shared across LLVM AOT, Cranelift JIT, and Kova KIR).
+pub fn is_consuming_cow_container_call(callee: &str) -> bool {
+    is_consuming_cow_builtin(callee)
+        || matches!(callee, "push" | "list_push" | "list_pop_shrink")
+}
+
+/// Canonical fail-closed custom-`Drop` type predicate shared across LLVM AOT, Cranelift JIT,
+/// and Kova KIR. Returns `false` when `drop_types` is empty; fails closed (`true`) when
+/// `ty_name` is `None` while `drop_types` is non-empty.
+#[inline]
+pub fn type_has_custom_drop(ty_name: Option<&str>, drop_types: &BTreeSet<String>) -> bool {
+    if drop_types.is_empty() {
+        return false;
+    }
+    let Some(tn) = ty_name else {
+        return true;
+    };
+    taut_syntax::type_name_matches_drop_set(tn, drop_types)
+}
+
+/// Canonical fail-closed custom-`Drop` enum value predicate over `MirValKind` shared across
+/// LLVM AOT and Cranelift JIT `MirRcHooks::enum_val_has_custom_drop`.
+#[inline]
+pub fn enum_val_has_custom_drop_in_kinds(
+    val_kind: Option<&MirValKind>,
+    drop_enum_types: &BTreeSet<String>,
+) -> bool {
+    if drop_enum_types.is_empty() {
+        return false;
+    }
+    match val_kind {
+        Some(MirValKind::Enum { name }) => {
+            taut_syntax::type_name_matches_drop_set(name, drop_enum_types)
+        }
+        // Fail closed if enum concrete type is unresolved while any enum Drop exists.
+        _ => true,
+    }
+}
+
+/// Target ABI nuances for RC call ownership queries shared between LLVM AOT, Cranelift JIT, and Kova.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CallRcAbi {
     pub bytes_mut_consumes_and_returns_rc: bool,
@@ -73,12 +115,17 @@ impl CallRcAbi {
         task_spawn_consumes_arg0: false,
         simd_returns_rc_when_simd_val: false,
     };
+    pub const KOVA: Self = Self {
+        bytes_mut_consumes_and_returns_rc: false,
+        task_spawn_consumes_arg0: false,
+        simd_returns_rc_when_simd_val: false,
+    };
 }
 
 /// True if `callee` consumes its `args[0]` by ownership (`+1`) under `abi`.
 pub fn is_consuming_first_arg_call(callee: &str, abi: CallRcAbi) -> bool {
-    is_consuming_cow_builtin(callee)
-        || matches!(callee, "push" | "list_push" | "list_pop_shrink" | "block_on" | "async_task")
+    is_consuming_cow_container_call(callee)
+        || matches!(callee, "block_on" | "async_task")
         || (abi.bytes_mut_consumes_and_returns_rc
             && matches!(callee, "bytes_push_u8" | "bytes_set_u8" | "bytes_write_text" | "bytes_resize"))
         || (abi.task_spawn_consumes_arg0 && callee == "task_spawn")

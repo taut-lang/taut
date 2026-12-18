@@ -81,6 +81,8 @@ pub(super) fn emit_fn_impl(
         env.records,
         env.record_names,
         env.enum_names,
+        env.enum_tags,
+        env.drop_tags,
         env.drop_enum_types,
         env.fn_metas,
         env.pure_scalar_fns,

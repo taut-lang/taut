@@ -970,6 +970,7 @@ fn build_shared_helper_unit_kir(
         &mut extern_decls,
         &mut body_out,
     );
+    crate::rc_verify::verify_emitted_kir_rc_balance(&body_out)?;
     let mut static_global_decls: Vec<String> = Vec::new();
     super::lower_ops::emit_static_global_decls_and_accessors(
         &prep.mir.static_globals,

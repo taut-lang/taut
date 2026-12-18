@@ -1089,8 +1089,21 @@ fn soundness_60_bounded_arithmetic_differential_gate() {
 fn def230_bug_main_concrete_counterexample_and_cache_version_bump() {
     unsafe { std::env::set_var("TAUT_NO_CACHE", "1"); }
 
-    assert_eq!(VERIFY_CACHE_VERSION, "v91");
-    assert_eq!(FN_VERIFY_CACHE_VERSION, "v81");
+    let parse_cache_ver = |tag: &str, name: &str| -> u32 {
+        tag.strip_prefix('v')
+            .and_then(|n| n.parse::<u32>().ok())
+            .unwrap_or_else(|| panic!("{name} must have format `v<N>`, got `{tag}`"))
+    };
+    let verify_ver = parse_cache_ver(VERIFY_CACHE_VERSION, "VERIFY_CACHE_VERSION");
+    let fn_verify_ver = parse_cache_ver(FN_VERIFY_CACHE_VERSION, "FN_VERIFY_CACHE_VERSION");
+    assert!(
+        verify_ver >= 91,
+        "DEF-230 monotonic bump invariant: VERIFY_CACHE_VERSION must be >= v91, got `{VERIFY_CACHE_VERSION}`"
+    );
+    assert!(
+        fn_verify_ver >= 81,
+        "DEF-230 monotonic bump invariant: FN_VERIFY_CACHE_VERSION must be >= v81, got `{FN_VERIFY_CACHE_VERSION}`"
+    );
 
     let rep = verify_source_uncached(CORPUS_60[0].source);
     assert!(

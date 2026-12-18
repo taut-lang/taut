@@ -137,6 +137,7 @@ pub(crate) fn compute_unboxed_scalar_records(
         let clean = strip_type_generics(rname);
         if m.c_repr_records.contains(rname)
             || m.c_repr_records.contains(&clean)
+            || super::moving_enum::ty_has_custom_drop(Some(rname), meta)
             || flat_pod_enabled.contains(rname)
             || flat_pod_enabled.contains(&clean)
             || layouts.int_scalar_types.contains(&clean)
@@ -509,17 +510,24 @@ pub(crate) fn compute_dead_return_fns(
             // `fresh_enum_return_fns` + `emit_drop_discarded_fresh_enum` reclaims BOTH payload
             // and enum shell. Scalar-only enums (e.g. `Option[Int]` from `Map.remove`) still
             // skip allocation cleanly.
-            let (ref val_tys, _, _, _) = inferred_funcs[fi];
-            let has_ptr_enum_payload = f.blocks.iter().any(|bb| {
-                bb.insts.iter().any(|inst| {
-                    if let MirInst::AllocEnum { fields, .. } = inst {
-                        fields.iter().any(|fv| val_tys.get(fv).copied() == Some(KirScalar::Ptr))
-                    } else {
-                        false
-                    }
-                })
-            });
-            if !has_ptr_enum_payload {
+            let (ref val_tys, _, ref val_ty_names, _) = inferred_funcs[fi];
+            let ret_has_custom_drop = !f.ret_ty.is_empty()
+                && super::moving_enum::ty_has_custom_drop(Some(f.ret_ty.as_str()), meta);
+            let has_ptr_or_drop_enum = ret_has_custom_drop
+                || f.blocks.iter().any(|bb| {
+                    bb.insts.iter().any(|inst| {
+                        if let MirInst::AllocEnum { dst, fields, .. } = inst {
+                            fields.iter().any(|fv| val_tys.get(fv).copied() == Some(KirScalar::Ptr))
+                                || super::moving_enum::ty_has_custom_drop(
+                                    val_ty_names.get(dst).map(String::as_str),
+                                    meta,
+                                )
+                        } else {
+                            false
+                        }
+                    })
+                });
+            if !has_ptr_or_drop_enum {
                 candidates.insert(f.name.clone());
             }
         }

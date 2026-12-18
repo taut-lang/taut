@@ -1584,6 +1584,15 @@ pub fn main() Int {
             !rep1.mir.hir.trait_impl_method_targets.is_empty(),
             "def216 fixture must exercise non-empty VerifiedHir::trait_impl_method_targets"
         );
+        let handle_drop = rep1
+            .mir
+            .hir
+            .drop_impls
+            .get("Handle")
+            .expect("Phase 4.2b: VerifiedHir::drop_impls must record aggregated `impl Drop for Handle {}`");
+        assert_eq!(handle_drop.fn_name, "__m__Handle__drop");
+        assert!(handle_drop.is_inout_self);
+        assert!(!handle_drop.is_enum);
         assert_eq!(
             crate::db_disk::cache_serialization_error_count(),
             ser_err_before,
@@ -1599,6 +1608,7 @@ pub fn main() Int {
             hir_rt.trait_impl_method_targets,
             rep1.mir.hir.trait_impl_method_targets
         );
+        assert_eq!(hir_rt.drop_impls, rep1.mir.hir.drop_impls);
 
         let full_dir = cache_dir.join(format!("verify_{}", VERIFY_CACHE_VERSION));
         let full_entries: Vec<_> = std::fs::read_dir(&full_dir)
@@ -1620,6 +1630,11 @@ pub fn main() Int {
             rep2.mir.hir.trait_impl_method_targets,
             rep1.mir.hir.trait_impl_method_targets,
             "DEF-216: warm disk cache hit must preserve trait_impl_method_targets verbatim"
+        );
+        assert_eq!(
+            rep2.mir.hir.drop_impls,
+            rep1.mir.hir.drop_impls,
+            "Phase 4.2b: warm disk cache hit must preserve VerifiedHir::drop_impls verbatim"
         );
 
         let _ = std::fs::remove_dir_all(&cache_dir);

@@ -106,6 +106,13 @@ impl VerifiedMir {
             niche_types: self.hir.niche_types.clone(),
             type_pool: self.hir.type_pool.clone(),
             expr_type_ids: self.hir.expr_type_ids.clone(),
+            drop_impls: self
+                .hir
+                .drop_impls
+                .values()
+                .filter(|d| d.type_params.is_empty())
+                .cloned()
+                .collect(),
             unchecked_overflow: false,
         }
     }

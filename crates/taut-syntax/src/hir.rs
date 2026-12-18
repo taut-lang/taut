@@ -283,6 +283,59 @@ pub struct ResolvedTraitImplMethod {
     pub is_inherent: bool,
 }
 
+/// Authoritative `impl ops.Drop` resolution published once by `taut-verify` in `VerifiedHir`,
+/// instantiated for monomorphized concrete types in `taut-lower`, propagated into `MirProgram`,
+/// and consumed identically by LLVM AOT, Cranelift JIT, and Kova KIR.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedDropImpl {
+    /// Canonical target type head (e.g. `"File"`, `"Handle"`, `"Guard"` before mono,
+    /// or `"Guard__mono__Int"` after monomorphization).
+    pub target_type: String,
+    /// Generic type parameters for `impl[T, ...] Drop for Target[T, ...]` (empty when concrete).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub type_params: Vec<String>,
+    /// Canonical lowered drop function symbol (`__i__Target__Drop__drop`, or `__m__Target__drop`
+    /// when fulfilled via `D-76` cross-file inherent aggregation).
+    pub fn_name: String,
+    /// True if `drop` takes `inout self` (passed by slot pointer), false if by-value `self`.
+    pub is_inout_self: bool,
+    /// True if the target type is an `enum`, false if a `record`/other type.
+    #[serde(default)]
+    pub is_enum: bool,
+    /// Definition span of the resolved `drop` method (remapped on cache re-anchoring).
+    #[serde(default)]
+    pub def_span: Span,
+}
+
+/// Canonical predicate matching `Drop` / `ops.Drop` / `std.core.Drop` trait names.
+#[inline]
+pub fn is_drop_trait_name(name: &str) -> bool {
+    let base = name.split('[').next().unwrap_or(name).trim();
+    base == "Drop" || base.ends_with(".Drop")
+}
+
+/// Canonical helper checking whether `type_name` (exact, generic-stripped, short, or `__mono__`
+/// base) matches any entry in a custom-`Drop` type set.
+pub fn type_name_matches_drop_set(type_name: &str, drop_types: &BTreeSet<String>) -> bool {
+    if drop_types.is_empty() {
+        return false;
+    }
+    let trimmed = type_name.trim();
+    if drop_types.contains(trimmed) {
+        return true;
+    }
+    let no_gen = trimmed.split('[').next().unwrap_or(trimmed).trim();
+    if drop_types.contains(no_gen) {
+        return true;
+    }
+    let short = no_gen.rsplit('.').next().unwrap_or(no_gen);
+    if drop_types.contains(short) {
+        return true;
+    }
+    let mono_base = short.split("__mono__").next().unwrap_or(short);
+    drop_types.contains(mono_base)
+}
+
 /// Compile-time constant value resolved from `T.type.{size, align, name, offset_of(field)}` or
 /// `x.type.{size, align, name, offset_of(field)}` (`D-76`, 0 runtime bytes, 0 RTTI).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -567,6 +620,11 @@ pub struct VerifiedHir {
         with = "serde_trait_impl_targets"
     )]
     pub trait_impl_method_targets: BTreeMap<(String, String, String), ResolvedTraitImplMethod>,
+    /// Authoritative `impl ops.Drop` resolutions (`target_type_head -> ResolvedDropImpl`)
+    /// populated once by `taut-verify` and consumed identically by `taut-lower`, `taut-mir`,
+    /// LLVM AOT, Cranelift JIT, and Kova KIR.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub drop_impls: BTreeMap<String, ResolvedDropImpl>,
     /// `NodeId` -> compile-time evaluated `T.type.{size, align, name, offset_of(field)}` or
     /// `x.type.{...}` constant value (`D-76`, 0 runtime bytes, 0 RTTI).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -655,6 +713,7 @@ impl VerifiedHir {
             && self.dot_variants.is_empty()
             && self.opt_chain_wraps.is_empty()
             && self.trait_impl_method_targets.is_empty()
+            && self.drop_impls.is_empty()
             && self.comptime_type_props.is_empty()
             && self.niche_types.is_empty()
             && self.expr_type_ids.is_empty()
@@ -676,6 +735,7 @@ impl VerifiedHir {
         self.dot_variants.extend(other.dot_variants);
         self.opt_chain_wraps.extend(other.opt_chain_wraps);
         self.trait_impl_method_targets.extend(other.trait_impl_method_targets);
+        self.drop_impls.extend(other.drop_impls);
         self.comptime_type_props.extend(other.comptime_type_props);
         self.niche_types.extend(other.niche_types);
         if !other.expr_type_ids.is_empty() {
@@ -754,6 +814,7 @@ impl VerifiedHir {
     pub fn remap_ids(&self, map: &BTreeMap<NodeId, NodeId>) -> VerifiedHir {
         let mut out = VerifiedHir {
             trait_impl_method_targets: self.trait_impl_method_targets.clone(),
+            drop_impls: self.drop_impls.clone(),
             niche_types: self.niche_types.clone(),
             ghost_plan: self.ghost_plan.clone(),
             ..VerifiedHir::default()
@@ -890,6 +951,9 @@ impl VerifiedHir {
         for tm in self.trait_impl_method_targets.values() {
             out.insert(tm.def_span.file_id);
         }
+        for di in self.drop_impls.values() {
+            out.insert(di.def_span.file_id);
+        }
         for op in self.index_ops.values() {
             out.insert(op.span.file_id);
             if let IndexTargetKind::UserImpl { method_def_span: Some(ds), .. } = &op.kind {
@@ -988,6 +1052,9 @@ impl VerifiedHir {
         for tm in self.trait_impl_method_targets.values_mut() {
             tm.def_span.file_id = map(tm.def_span.file_id)?;
         }
+        for di in self.drop_impls.values_mut() {
+            di.def_span.file_id = map(di.def_span.file_id)?;
+        }
         Some(())
     }
 
@@ -1071,12 +1138,16 @@ impl VerifiedHir {
         for tm in self.trait_impl_method_targets.values_mut() {
             shift_one(&mut tm.def_span)?;
         }
+        for di in self.drop_impls.values_mut() {
+            shift_one(&mut di.def_span)?;
+        }
         Some(())
     }
 
     pub fn reanchor_from_ordinals(&self, live_ids: &[NodeId]) -> Option<VerifiedHir> {
         let mut out = VerifiedHir {
             trait_impl_method_targets: self.trait_impl_method_targets.clone(),
+            drop_impls: self.drop_impls.clone(),
             niche_types: self.niche_types.clone(),
             ghost_plan: self.ghost_plan.clone(),
             ..VerifiedHir::default()

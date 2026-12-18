@@ -25,7 +25,10 @@ use super::ffi_bridge::{
 };
 use super::kbc::encode_kir_text_to_kbc;
 use super::lower::{KirEmitOptions, emit_kir_from_mir};
-use super::prep::{KovaProgramMeta, current_target_os_tag, extract_program_meta, preprocess_program_for_kova};
+use super::prep::{
+    KovaProgramMeta, current_target_os_tag, extract_program_meta_with_drops,
+    preprocess_program_for_kova,
+};
 use super::split::{KovaPkgMap, extract_kova_pkg_map};
 #[cfg(test)]
 use super::split::plan_split_kir_units;
@@ -66,7 +69,8 @@ pub fn prepare_owned_ssa_mir_meta_and_pkgs_for_kova(
     )?;
     drop(gpu_analysis);
     drop(prog);
-    let mir_hints = report.mir.to_mir_hints();
+    let mut mir_hints = report.mir.to_mir_hints();
+    mir_hints.drop_impls = prepared.drop_impls.clone();
     drop(report);
     preprocess_program_for_kova(
         &mut prepared.program,
@@ -75,13 +79,7 @@ pub fn prepare_owned_ssa_mir_meta_and_pkgs_for_kova(
     );
     prepared.vtables = Vec::new();
     prepared.dyn_interfaces = BTreeMap::new();
-    let mut meta = extract_program_meta(&prepared.program, target_os);
-    for ds in &prepared.drop_impls {
-        meta.drop_types.insert(ds.target_type.clone());
-        if let Some(base) = ds.target_type.split("__mono__").next() {
-            meta.drop_types.insert(base.to_string());
-        }
-    }
+    let meta = extract_program_meta_with_drops(&prepared.program, target_os, &prepared.drop_impls);
     let pkg_map = extract_kova_pkg_map(&prepared.program);
     prepared.program.source_files = Vec::new();
     prepared.program.file_packages = Vec::new();
@@ -116,18 +114,11 @@ pub fn prepare_ssa_mir_meta_and_pkgs_for_kova(
     );
     prepared.vtables.clear();
     prepared.dyn_interfaces.clear();
-    let mut meta = extract_program_meta(&prepared.program, target_os);
-    for ds in &prepared.drop_impls {
-        meta.drop_types.insert(ds.target_type.clone());
-        if let Some(base) = ds.target_type.split("__mono__").next() {
-            meta.drop_types.insert(base.to_string());
-        }
-    }
+    let meta = extract_program_meta_with_drops(&prepared.program, target_os, &prepared.drop_impls);
     let pkg_map = extract_kova_pkg_map(&prepared.program);
-    let mir = taut_mir::lower_program_to_ssa_mir(
-        &prepared.program,
-        &report.mir.to_mir_hints(),
-    );
+    let mut mir_hints = report.mir.to_mir_hints();
+    mir_hints.drop_impls = prepared.drop_impls.clone();
+    let mir = taut_mir::lower_program_to_ssa_mir(&prepared.program, &mir_hints);
     drop(prepared);
     Ok((mir, meta, pkg_map))
 }
