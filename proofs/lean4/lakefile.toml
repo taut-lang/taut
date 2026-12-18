@@ -1,9 +1,12 @@
 name = "taut_proofs"
 version = "0.1.0"
-defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness"]
+defaultTargets = ["CoreTautSoundness", "SlabAllocatorSoundness", "RtCoreOptimality"]
 
 [[lean_lib]]
 name = "CoreTautSoundness"
 
 [[lean_lib]]
 name = "SlabAllocatorSoundness"
+
+[[lean_lib]]
+name = "RtCoreOptimality"

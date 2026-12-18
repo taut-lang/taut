@@ -10,6 +10,7 @@
 
 import std.ffi
 import std.mem
+import std.verify
 
 extern "C" fn malloc(n USize) MutPtr[UInt8]
 extern "C" fn calloc(nmemb USize, size USize) MutPtr[UInt8]
@@ -123,33 +124,50 @@ pub pure fn sync_sched_ring_slot(idx Int) Int
     idx & 4095
 }
 
+/// Narrow-domain (`1 <= max_batch <= 32`) proof-guided specialization of
+/// `packages/taut-rt-core/rt_core.taut::taut_rt_core_ring_batch_take` (exact `(16, 32, 8)` policy).
+/// Because `taut_rt_sync_abi` compiles as a standalone embedded runtime unit across LLVM & Kova,
+/// it shares the exact 3-regime `@verify.unique_result` specification and eliminates BOTH the
+/// dead `bounded < 1` branch AND the steal-path `avail < m0` clamp (proved redundant iff `max_batch <= 32`
+/// in `proofs/lean4/RtCoreOptimality.lean#rt_core_ring_batch_take_narrow_equiv`).
 @mem.no_heap
+@verify.checkfree
+@verify.unique_result
 pub pure fn sync_sched_batch_take(avail Int, is_steal Int, max_batch Int, priv_count Int) Int
     requires 1 <= avail && avail <= 65536
     requires 1 <= max_batch && max_batch <= 32
     requires 0 <= priv_count && priv_count <= max_batch
-    ensures 1 <= result && result <= avail && result <= max_batch
-    ensures (result - 1) + priv_count <= max_batch
+    ensures (is_steal != 0 && avail <= 16) => result == 1
+    ensures (is_steal != 0 && avail > 16 && avail < 32) => (
+    result == (if max_batch < 8 {
+            if max_batch <= (max_batch - priv_count + 1) { max_batch } else { max_batch - priv_count + 1 }
+        } else {
+            if 8 <= (max_batch - priv_count + 1) { 8 } else { max_batch - priv_count + 1 }
+    })
+)
+ensures (is_steal == 0 || avail >= 32) => (
+    result == (if avail <= max_batch {
+            if avail <= (max_batch - priv_count + 1) { avail } else { max_batch - priv_count + 1 }
+        } else {
+            if max_batch <= (max_batch - priv_count + 1) { max_batch } else { max_batch - priv_count + 1 }
+    })
+)
 {
-    let raw = if avail == 1 {
-        1
-    } else if is_steal != 0 {
+    let cap = (max_batch - priv_count) + 1
+    let m0 = if cap < max_batch { cap } else { max_batch }
+    if is_steal != 0 {
         if avail >= 32 {
-            max_batch
+            m0
         } else if avail > 16 {
-            if max_batch < 8 { max_batch } else { 8 }
+            if m0 < 8 { m0 } else { 8 }
         } else {
             1
         }
-    } else if avail > max_batch {
-        max_batch
-    } else {
+    } else if avail < m0 {
         avail
+    } else {
+        m0
     }
-    let free_priv = max_batch - priv_count
-    let capped = if raw - 1 > free_priv { free_priv + 1 } else { raw }
-    let bounded = if capped > avail { avail } else { capped }
-    if bounded < 1 { 1 } else { bounded }
 }
 
 @mem.no_heap

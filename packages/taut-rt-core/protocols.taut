@@ -21,9 +21,12 @@ pub pure fn taut_rt_core_weak_bucket(hash_val Int) Int
 /// Safe bounded MPMC channel capacity normalization (`1 <= result <= 1 GiB`).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_chan_bounded_cap(req Int) Int
-    ensures 1 <= result && result <= 1073741824
+    ensures (req < 1) => result == 1
+    ensures (req > 1073741824) => result == 1073741824
+    ensures (1 <= req && req <= 1073741824) => result == req
 {
     if req < 1 {
         1
@@ -37,12 +40,14 @@ pub pure fn taut_rt_core_chan_bounded_cap(req Int) Int
 /// Fair round-robin N-way channel `select` slot index (`(start + k) % n`, zero OOB, zero div-by-zero!).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_chan_select_slot(start Int, k Int, n Int) Int
     requires 1 <= n && n <= 65536
     requires 0 <= start && start < n
     requires 0 <= k && k < n
-    ensures 0 <= result && result < n
+    ensures (start + k >= n) => result == start + k - n
+    ensures (start + k < n) => result == start + k
 {
     let sum = start + k
     if sum >= n { sum - n } else { sum }
@@ -51,12 +56,12 @@ pub pure fn taut_rt_core_chan_select_slot(start Int, k Int, n Int) Int
 /// Authoritative MPMC channel immediate-send predicate (`1` iff open and space available).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_chan_can_send(closed Int, cap Int, len Int) Int
     requires 0 <= cap && 0 <= len
-    ensures result == 0 || result == 1
-    ensures (closed != 0) => result == 0
-    ensures (cap > 0 && len >= cap) => result == 0
+    ensures (closed != 0 || (cap > 0 && len >= cap)) => result == 0
+    ensures (closed == 0 && (cap == 0 || len < cap)) => result == 1
 {
     if closed != 0 {
         0
@@ -68,9 +73,10 @@ pub pure fn taut_rt_core_chan_can_send(closed Int, cap Int, len Int) Int
 }
 
 /// Authoritative Perceus FIP `drop_reuse` eligibility gate (matches `taut_rc_drop_reuse`!).
-/// Proves: returns `1` ONLY if uniquely owned, `cap >= req_len`, and tag/mask permit safe reuse.
+/// Proves: returns `1` iff uniquely owned, `cap >= req_len`, and tag/mask permit safe reuse.
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_fip_can_reuse(
     is_uniq Int,
@@ -80,8 +86,8 @@ pub pure fn taut_rt_core_fip_can_reuse(
     cur_mask Int
 ) Int
     requires 0 <= cap && 0 <= req_len
-    ensures result == 0 || result == 1
-    ensures (result == 1) => (is_uniq != 0 && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_mask != -2)
+    ensures (is_uniq != 0 && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_mask != -2) => result == 1
+    ensures !(is_uniq != 0 && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_mask != -2) => result == 0
 {
     if is_uniq != 0 && cap >= req_len && cur_tag != 11 && cur_tag != 12 && cur_mask != -2 {
         1
@@ -93,9 +99,11 @@ pub pure fn taut_rt_core_fip_can_reuse(
 /// 64-byte SIMD alignment header padding words (`0` or `3`) for flat list tags.
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_flat_pad_words(tag Int) Int
-    ensures result == 0 || result == 3
+    ensures (tag == 17 || tag == 18 || tag == 21) => result == 3
+    ensures (tag != 17 && tag != 18 && tag != 21) => result == 0
 {
     if tag == 17 || tag == 18 || tag == 21 { 3 } else { 0 }
 }
@@ -103,9 +111,13 @@ pub pure fn taut_rt_core_flat_pad_words(tag Int) Int
 /// Canonical flat list tag selection for element byte stride (`2 -> 20, 4 -> 19, 16 -> 17, else -> 18`).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_flat_tag_for_stride(stride Int) Int
-    ensures 17 <= result && result <= 20
+    ensures (stride == 2) => result == 20
+    ensures (stride == 4) => result == 19
+    ensures (stride == 16) => result == 17
+    ensures (stride != 2 && stride != 4 && stride != 16) => result == 18
 {
     if stride == 2 {
         20
@@ -118,33 +130,35 @@ pub pure fn taut_rt_core_flat_tag_for_stride(stride Int) Int
     }
 }
 
-/// Hysteresis shrink capacity for `taut_list_pop_shrink`: shrinks to `old_cap / 2` only when `old_cap > 32 && 4 * old_len < old_cap`.
+/// Hysteresis shrink capacity for `taut_list_pop_shrink`: shrinks to `old_cap >> 1` iff `old_cap > 32 && 4 * old_len < old_cap`
+/// (dead `half < old_len` clamp proved unreachable and `old_cap >> 1 == old_cap / 2 >= old_len` proved in Lean 4).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_list_shrink_cap(old_len Int, old_cap Int) Int
     requires 0 <= old_len && old_len <= 268435456
     requires old_len <= old_cap && old_cap <= 268435456
-    ensures old_len <= result && result <= old_cap
+    ensures result == (if old_cap > 32 && old_len * 4 < old_cap { old_cap >> 1 } else { old_cap })
 {
     if old_cap > 32 && old_len * 4 < old_cap {
-        let half = old_cap / 2
-        if half < old_len { old_len } else { half }
+        old_cap >> 1
     } else {
         old_cap
     }
 }
 
-/// Overflow-safe buffer growth check (`1` if `cur_len + add_len > cur_cap`, else `0`).
+/// Overflow-safe buffer growth check (`1` iff `cur_len + add_len > cur_cap`, else `0`).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_buf_need_grow(cur_len Int, add_len Int, cur_cap Int) Int
     requires 0 <= cur_len && cur_len <= 1073741824
     requires 0 <= add_len && add_len <= 1073741824
     requires 0 <= cur_cap && cur_cap <= 1073741824
-    ensures result == 0 || result == 1
-    ensures (result == 0) => (cur_len + add_len <= cur_cap)
+    ensures (cur_len + add_len > cur_cap) => result == 1
+    ensures (cur_len + add_len <= cur_cap) => result == 0
 {
     if cur_len + add_len > cur_cap { 1 } else { 0 }
 }
@@ -152,10 +166,11 @@ pub pure fn taut_rt_core_buf_need_grow(cur_len Int, add_len Int, cur_cap Int) In
 /// Valid IPv4 decimal octet predicate (`0..=255`).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_ipv4_octet_valid(v Int) Int
-    ensures result == 0 || result == 1
-    ensures (result == 1) => (0 <= v && v <= 255)
+    ensures (0 <= v && v <= 255) => result == 1
+    ensures (v < 0 || v > 255) => result == 0
 {
     if 0 <= v && v <= 255 { 1 } else { 0 }
 }
@@ -163,10 +178,11 @@ pub pure fn taut_rt_core_ipv4_octet_valid(v Int) Int
 /// Valid TCP/UDP port predicate (`0..=65535`).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_port_valid(p Int) Int
-    ensures result == 0 || result == 1
-    ensures (result == 1) => (0 <= p && p <= 65535)
+    ensures (0 <= p && p <= 65535) => result == 1
+    ensures (p < 0 || p > 65535) => result == 0
 {
     if 0 <= p && p <= 65535 { 1 } else { 0 }
 }
@@ -174,12 +190,14 @@ pub pure fn taut_rt_core_port_valid(p Int) Int
 /// Ring wraparound index for `AsyncBlockingPool` 4096-slot queue (`(idx + 1) & 4095`).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_blocking_q_next(idx Int) Int
     requires 0 <= idx && idx <= 4095
-    ensures 0 <= result && result <= 4095
+    ensures (idx == 4095) => result == 0
+    ensures (idx < 4095) => result == idx + 1
 {
-    (idx + 1) & 4095
+    if idx == 4095 { 0 } else { idx + 1 }
 }
 
 // =========================================================================

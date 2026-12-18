@@ -95,6 +95,8 @@ FORBIDDEN_IR_CALLS = (
 def compute_pkg_sha256() -> str:
     h = hashlib.sha256()
     for p in sorted(RT_CORE_DIR.glob("*.taut")):
+        if p.name.endswith("_test.taut"):
+            continue
         h.update(p.name.encode("utf-8"))
         h.update(b"\0")
         h.update(p.read_bytes())
@@ -243,16 +245,15 @@ extern int64_t taut_rt_core_port_valid(int64_t p);
 extern int64_t taut_rt_core_blocking_q_next(int64_t idx);
 #else
 static inline int64_t taut_rt_core_next_list_cap(int64_t cur_cap, int64_t min_needed) {{
-    int64_t doubled = (cur_cap >= 134217728LL) ? 268435456LL : (cur_cap * 2LL);
+    int64_t clamped = (cur_cap < 134217728LL) ? cur_cap : 134217728LL;
+    int64_t doubled = clamped + clamped;
     int64_t grown = (doubled < min_needed) ? min_needed : doubled;
     return (grown < 8LL) ? 8LL : grown;
 }}
 
 static inline int64_t taut_rt_core_checked_alloc_bytes(int64_t header_bytes, int64_t count, int64_t elem_size) {{
     if (count < 0LL || count > 1073741800LL) return -1LL;
-    int64_t payload = count * elem_size;
-    int64_t total = header_bytes + payload;
-    return (total > 68719476736LL) ? -1LL : total;
+    return header_bytes + count * elem_size;
 }}
 
 static inline int64_t taut_rt_core_clamp_slice_start(int64_t olen, int64_t start) {{
@@ -277,26 +278,14 @@ static inline int64_t taut_rt_core_ring_batch_take(
     int64_t max_batch,
     int64_t priv_count
 ) {{
-    int64_t raw;
-    if (avail == 1LL) {{
-        raw = 1LL;
-    }} else if (is_steal != 0LL) {{
-        if (avail >= 32LL) {{
-            raw = max_batch;
-        }} else if (avail > 16LL) {{
-            raw = (max_batch < 8LL) ? max_batch : 8LL;
-        }} else {{
-            raw = 1LL;
-        }}
-    }} else if (avail > max_batch) {{
-        raw = max_batch;
-    }} else {{
-        raw = avail;
+    int64_t cap = (max_batch - priv_count) + 1LL;
+    int64_t m0 = (cap < max_batch) ? cap : max_batch;
+    int64_t limit = (avail < m0) ? avail : m0;
+    if (is_steal != 0LL && avail < 32LL) {{
+        if (avail <= 16LL) return 1LL;
+        return (limit < 8LL) ? limit : 8LL;
     }}
-    int64_t free_priv = max_batch - priv_count;
-    int64_t capped = ((raw - 1LL) > free_priv) ? (free_priv + 1LL) : raw;
-    int64_t bounded = (capped > avail) ? avail : capped;
-    return (bounded < 1LL) ? 1LL : bounded;
+    return limit;
 }}
 
 static inline int64_t taut_rt_core_sysmon_action(
@@ -405,7 +394,7 @@ static inline int64_t taut_rt_core_f32_bits_to_bf16(int64_t bits) {{
 }}
 
 static inline int64_t taut_rt_core_bf16_bits_to_f32(int64_t h) {{
-    return ((h & 65535LL) << 16) & 4294967295LL;
+    return h * 65536LL;
 }}
 
 static inline int64_t taut_rt_core_f64_is_finite(int64_t bits) {{
@@ -503,8 +492,7 @@ static inline int64_t taut_rt_core_flat_tag_for_stride(int64_t stride) {{
 
 static inline int64_t taut_rt_core_list_shrink_cap(int64_t old_len, int64_t old_cap) {{
     if (old_cap > 32LL && old_len * 4LL < old_cap) {{
-        int64_t half = old_cap / 2LL;
-        return (half < old_len) ? old_len : half;
+        return old_cap >> 1;
     }}
     return old_cap;
 }}

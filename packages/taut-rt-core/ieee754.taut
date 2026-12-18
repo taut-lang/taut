@@ -141,33 +141,33 @@ pub pure fn taut_rt_core_f32_bits_to_bf16(bits Int) Int
 /// Exact BFloat16 -> binary32 bit decoder.
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_bf16_bits_to_f32(h Int) Int
     requires 0 <= h && h <= 65535
-    ensures 0 <= result && result <= 4294967295
+    ensures result == h * 65536
 {
-    ((h & 65535) << 16) & 4294967295
+    h * 65536
 }
 
 /// IEEE-754 Float64 finite classifier (`exp != 0x7FF`, zero FP exceptions).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_f64_is_finite(bits Int) Int
-    ensures result == 0 || result == 1
+    ensures result == (if ((bits >> 52) & 2047) != 2047 { 1 } else { 0 })
 {
-    let exp = (bits >> 52) & 2047
-    if exp != 2047 { 1 } else { 0 }
+    if ((bits >> 52) & 2047) != 2047 { 1 } else { 0 }
 }
 
 /// IEEE-754 Float64 NaN classifier (`exp == 0x7FF && frac != 0`, zero FP exceptions).
 @mem.no_heap
 @verify.checkfree
+@verify.unique_result
 @ffi.export
 pub pure fn taut_rt_core_f64_is_nan(bits Int) Int
-    ensures result == 0 || result == 1
+    ensures result == (if ((bits >> 52) & 2047) == 2047 && (bits & 4503599627370495) != 0 { 1 } else { 0 })
 {
-    let exp = (bits >> 52) & 2047
-    let frac = bits & 4503599627370495
-    if exp == 2047 && frac != 0 { 1 } else { 0 }
+    if ((bits >> 52) & 2047) == 2047 && (bits & 4503599627370495) != 0 { 1 } else { 0 }
 }
