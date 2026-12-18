@@ -402,11 +402,15 @@ pub async fn pipeline(a Int) Int {
         .as_u64()
         .expect("max_live_state_bytes");
     assert_eq!(u, c0, "read-only audit must keep U == C0");
-    assert!(l <= u, "must satisfy L <= U ({l} <= {u})");
-    assert!(l < c0, "non-live temporaries (`tmp_before`, `tmp_after`) must yield strict BoundedGap ({l} < {c0})");
-    assert_eq!(pipe["state"]["state"], "bounded_gap");
-    assert_eq!(pipe["state"]["gap_upper_bound"], c0 - l);
-    assert!(max_live < c0);
+    assert_eq!(
+        c0, 40,
+        "Phase 4.1d must eliminate intra-segment temporaries (`tmp_before`, `first`, `tmp_after`) to 40B (32B header + 8B Entry param `a`), got {c0}"
+    );
+    assert_eq!(l, 40, "partitioned lower bound L_part must be 40B, got {l}");
+    assert_eq!(max_live, 8, "only Entry param `a` (8B payload) is live across state 0, got {max_live}");
+    assert_eq!(pipe["state"]["state"], "optimal_within");
+    assert_eq!(pipe["state"]["epsilon_abs"], 0);
+    assert_eq!(pipe["state"]["epsilon_bps"], 0);
     // Machine metrics strictly absent on frontend async audit.
     assert!(pipe["baseline_cost"].get("instructions").is_none());
 
@@ -418,6 +422,78 @@ pub async fn pipeline(a Int) Int {
     assert!(
         ver.status.success(),
         "async optimality receipt failed verify: {}",
+        String::from_utf8_lossy(&ver.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn allocating_unique_result_fn_emits_bounded_gap_and_verifies_receipt() {
+    let taut_bin = env!("CARGO_BIN_EXE_taut");
+    let dir = temp_dir("bounded_gap_alloc");
+    let src_path = dir.join("bounded_gap_alloc.taut");
+    let rec_path = dir.join("bounded_gap_receipt.json");
+
+    // A pinned pure function that allocates a temporary tuple (`heap_alloc_count >= 1`)
+    // yields a genuine read-only `BoundedGap` (`L = 0 < C0 = U`).
+    fs::write(
+        &src_path,
+        r#"
+import std.verify
+
+@verify.unique_result
+pub pure fn pair_sum_alloc(a Int, b Int) Int
+    requires a >= 0 && a <= 1000 && b >= 0 && b <= 1000
+    ensures result == a + b + 3
+{
+    let pair = (a + 1, b + 2)
+    pair.0 + pair.1
+}
+"#,
+    )
+    .unwrap();
+
+    let out = Command::new(taut_bin)
+        .args([
+            "check",
+            "--audit-optimality",
+            "--json",
+            "--receipt-out",
+            rec_path.to_str().unwrap(),
+            src_path.to_str().unwrap(),
+        ])
+        .output()
+        .expect("run --audit-optimality on allocating pinned fn");
+    assert!(
+        out.status.success(),
+        "bounded_gap --audit-optimality failed:\nstdout={}\nstderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(parsed["optimality"]["state_counts"]["bounded_gap"], 1);
+    let obl = parsed["optimality"]["obligations"]
+        .as_array()
+        .expect("obligations array")
+        .iter()
+        .find(|o| o["symbol"] == "pair_sum_alloc")
+        .expect("pair_sum_alloc obligation");
+    let c0 = obl["baseline_c0"].as_u64().expect("baseline_c0");
+    let u = obl["candidate_u"].as_u64().expect("candidate_u");
+    let l = obl["lower_bound_l"].as_u64().expect("lower_bound_l");
+    assert_eq!(u, c0, "read-only audit keeps U == C0");
+    assert!(c0 > 0 && l == 0, "expected strict BoundedGap (0 < {c0})");
+    assert_eq!(obl["state"]["state"], "bounded_gap");
+    assert_eq!(obl["state"]["gap_upper_bound"], c0 - l);
+
+    let ver = Command::new(taut_bin)
+        .args(["receipt", "verify", rec_path.to_str().unwrap()])
+        .output()
+        .expect("verify bounded_gap receipt");
+    assert!(
+        ver.status.success(),
+        "bounded_gap receipt failed verify: {}",
         String::from_utf8_lossy(&ver.stderr)
     );
 
