@@ -1,0 +1,697 @@
+// Taut L1 Per-Thread Size-Class Slab Allocator — Formal Geometry & Concurrency Protocol Proof
+//
+// Proves BOTH static arithmetic/layout invariants (`@verify.checkfree`, zero overflow / zero UB)
+// AND concurrent cross-thread `alloc` / `local_free` / `remote_free` / `drain` / `abandon` / `adopt`
+// reclamation safety (`@verify.model_check`, including 3 negative fault-injection controls!) for
+// `crates/taut-rt-src/c/taut_slab.h`.
+
+import std.verify
+
+pub const SLAB_PAGE_SIZE Int = 65536
+pub const SLAB_HDR_SIZE Int = 128
+pub const SLAB_MAX_SMALL Int = 2048
+pub const SLAB_NUM_CLASSES Int = 20
+
+// =========================================================================
+// Part 1: `@verify.checkfree` Size-Class, Alignment & Zero-Overlap Geometry
+// =========================================================================
+
+@verify.checkfree
+pub pure fn slab_class_bytes(cls Int) Int
+    requires 0 <= cls && cls < SLAB_NUM_CLASSES
+    ensures result >= 16 && result <= SLAB_MAX_SMALL
+    ensures result % 8 == 0
+    ensures cls == 1 || result % 16 == 0
+{
+    if cls == 0 { 16 }
+    else if cls == 1 { 24 }
+    else if cls == 2 { 32 }
+    else if cls == 3 { 48 }
+    else if cls == 4 { 64 }
+    else if cls == 5 { 80 }
+    else if cls == 6 { 96 }
+    else if cls == 7 { 112 }
+    else if cls == 8 { 128 }
+    else if cls == 9 { 160 }
+    else if cls == 10 { 192 }
+    else if cls == 11 { 256 }
+    else if cls == 12 { 320 }
+    else if cls == 13 { 384 }
+    else if cls == 14 { 512 }
+    else if cls == 15 { 640 }
+    else if cls == 16 { 768 }
+    else if cls == 17 { 1024 }
+    else if cls == 18 { 1536 }
+    else { 2048 }
+}
+
+@verify.checkfree
+pub pure fn slab_size_to_class(bytes Int) Int
+    requires 1 <= bytes && bytes <= SLAB_MAX_SMALL
+    ensures 0 <= result && result < SLAB_NUM_CLASSES
+    ensures bytes <= slab_class_bytes(result)
+    ensures result == 0 || slab_class_bytes(result - 1) < bytes
+{
+    if bytes <= 16 { 0 }
+    else if bytes <= 24 { 1 }
+    else if bytes <= 32 { 2 }
+    else if bytes <= 48 { 3 }
+    else if bytes <= 64 { 4 }
+    else if bytes <= 80 { 5 }
+    else if bytes <= 96 { 6 }
+    else if bytes <= 112 { 7 }
+    else if bytes <= 128 { 8 }
+    else if bytes <= 160 { 9 }
+    else if bytes <= 192 { 10 }
+    else if bytes <= 256 { 11 }
+    else if bytes <= 320 { 12 }
+    else if bytes <= 384 { 13 }
+    else if bytes <= 512 { 14 }
+    else if bytes <= 640 { 15 }
+    else if bytes <= 768 { 16 }
+    else if bytes <= 1024 { 17 }
+    else if bytes <= 1536 { 18 }
+    else { 19 }
+}
+
+@verify.checkfree
+pub pure fn prove_class_bytes_strictly_monotone(c1 Int, c2 Int) Bool
+    requires 0 <= c1 && c1 < c2 && c2 < SLAB_NUM_CLASSES
+    ensures result == true
+{
+    slab_class_bytes(c1) < slab_class_bytes(c2)
+}
+
+@verify.checkfree
+pub pure fn prove_size_to_class_monotone(a Int, b Int) Bool
+    requires 1 <= a && a <= b && b <= SLAB_MAX_SMALL
+    ensures result == true
+{
+    slab_size_to_class(a) <= slab_size_to_class(b)
+}
+
+@verify.checkfree
+pub pure fn slab_blocks_per_page(cls Int) Int
+    requires 0 <= cls && cls < SLAB_NUM_CLASSES
+    ensures result >= 31 && result <= 4088
+    ensures SLAB_HDR_SIZE + result * slab_class_bytes(cls) <= SLAB_PAGE_SIZE
+{
+    let bs = slab_class_bytes(cls)
+    (SLAB_PAGE_SIZE - SLAB_HDR_SIZE) / bs
+}
+
+@verify.checkfree
+pub pure fn slab_block_offset(cls Int, idx Int) Int
+    requires 0 <= cls && cls < SLAB_NUM_CLASSES
+    requires 0 <= idx && idx < slab_blocks_per_page(cls)
+    ensures result >= SLAB_HDR_SIZE
+    ensures result + slab_class_bytes(cls) <= SLAB_PAGE_SIZE
+    ensures result % 8 == 0
+    ensures cls == 1 || result % 16 == 0
+{
+    SLAB_HDR_SIZE + idx * slab_class_bytes(cls)
+}
+
+@verify.checkfree
+pub pure fn prove_slab_blocks_zero_overlap(cls Int, i Int, j Int) Bool
+    requires 0 <= cls && cls < SLAB_NUM_CLASSES
+    requires 0 <= i && i < j && j < slab_blocks_per_page(cls)
+    ensures result == true
+{
+    let bs = slab_class_bytes(cls)
+    let oi = slab_block_offset(cls, i)
+    let oj = slab_block_offset(cls, j)
+    oi + bs <= oj
+}
+
+@verify.checkfree
+pub pure fn prove_page_base_recovers_header(page_base Int, cls Int, idx Int) Bool
+    requires page_base >= 0 && page_base <= 1073741824 && page_base % SLAB_PAGE_SIZE == 0
+    requires 0 <= cls && cls < SLAB_NUM_CLASSES
+    requires 0 <= idx && idx < slab_blocks_per_page(cls)
+    ensures result == true
+{
+    let off = slab_block_offset(cls, idx)
+    let ptr = page_base + off
+    (ptr / SLAB_PAGE_SIZE) * SLAB_PAGE_SIZE == page_base
+}
+
+// =========================================================================
+// Part 2: Concurrent `TautSlabPage` Protocol Model (`@verify.model_check`)
+// =========================================================================
+// Models the exact lock-free cross-thread `thread_free` + `TAUT_TF_ABANDONED`
+// + `g_abandoned_mu` protocol in `crates/taut-rt-src/c/taut_slab.h`:
+//
+//   page_state:
+//     0 = OWNER_ALIVE (owned by Thread A or adopting Thread C; ABANDONED bit = 0)
+//     1 = ABANDONED   (owner exited with live blocks; ABANDONED bit = 1; in g_abandoned)
+//     2 = UNMAPPED    (dir bit cleared & returned to OS via munmap/VirtualFree)
+//
+//   Remote thread B holds up to 2 live blocks (`remote_live`) and may enter
+//   remote-free (`remote_pc`):
+//     0 = IDLE
+//     1 = LOADED_OWNER_AND_TF_ALIVE (saw ABANDONED==0, preparing CAS push)
+//     2 = POST_PUSH_BUG_TOUCHING    (ONLY reachable by fault injection: touching `page` after CAS!)
+//     3 = SAW_ABANDONED_WAIT_LOCK   (saw ABANDONED==1 while still holding live block, waiting for abandoned_mu)
+
+pub enum SlabEv {
+    OwnerAllocForSelf
+    OwnerAllocForRemote
+    OwnerLocalFree
+    OwnerDrainThreadFree
+    OwnerTryReclaimEmpty
+    OwnerExitAbandonOrUnmap
+    RemoteBeginFree
+    RemoteCasPushAlive
+    RemoteAcquireLockFreeAbandoned
+    AdopterAdoptAbandoned
+    // Negative fault-injection events (strictly disabled in safe model):
+    FaultRemotePostPushTouchPage
+    FaultOwnerPrematureUnmapNoDrain
+    FaultRemoteDropFreeNoCas
+}
+
+pub enum SlabRej {
+    Disabled
+}
+
+pub record SlabPageState {
+    page_state      Int    // 0=ALIVE, 1=ABANDONED, 2=UNMAPPED
+    owner_live      Int    // live blocks owned locally by current owner thread
+    remote_live     Int    // live blocks currently held by remote thread B
+    in_thread_free  Int    // blocks pushed onto atomic `thread_free` not yet drained
+    local_used      Int    // page->local_used (must equal owner_live + remote_live + in_thread_free)
+    remote_pc       Int    // 0=IDLE, 1=CAS_IN_FLIGHT, 2=POST_PUSH_TOUCH, 3=ABANDONED_LOCK_WAIT
+    unmap_count     Int    // number of times munmap/VirtualFree was called (must stay <= 1)
+    uaf_detected    Bool   // true if any thread read/wrote `page` after UNMAPPED
+    allow_fault     Bool
+}
+
+pub pure fn init_slab_safe() SlabPageState {
+    SlabPageState {
+        page_state = 0,
+        owner_live = 0,
+        remote_live = 0,
+        in_thread_free = 0,
+        local_used = 0,
+        remote_pc = 0,
+        unmap_count = 0,
+        uaf_detected = false,
+        allow_fault = false,
+    }
+}
+
+pub pure fn init_slab_fault() SlabPageState {
+    SlabPageState {
+        page_state = 0,
+        owner_live = 0,
+        remote_live = 0,
+        in_thread_free = 0,
+        local_used = 0,
+        remote_pc = 0,
+        unmap_count = 0,
+        uaf_detected = false,
+        allow_fault = true,
+    }
+}
+
+pub pure fn slab_safe_events(s SlabPageState) List[SlabEv] {
+    [
+        OwnerAllocForSelf,
+        OwnerAllocForRemote,
+        OwnerLocalFree,
+        OwnerDrainThreadFree,
+        OwnerTryReclaimEmpty,
+        OwnerExitAbandonOrUnmap,
+        RemoteBeginFree,
+        RemoteCasPushAlive,
+        RemoteAcquireLockFreeAbandoned,
+        AdopterAdoptAbandoned,
+    ]
+}
+
+pub pure fn slab_fault_uaf_events(s SlabPageState) List[SlabEv] {
+    [
+        OwnerAllocForSelf,
+        OwnerAllocForRemote,
+        OwnerLocalFree,
+        OwnerDrainThreadFree,
+        OwnerTryReclaimEmpty,
+        OwnerExitAbandonOrUnmap,
+        RemoteBeginFree,
+        RemoteCasPushAlive,
+        RemoteAcquireLockFreeAbandoned,
+        AdopterAdoptAbandoned,
+        FaultRemotePostPushTouchPage,
+    ]
+}
+
+pub pure fn slab_fault_premature_unmap_events(s SlabPageState) List[SlabEv] {
+    [
+        OwnerAllocForSelf,
+        OwnerAllocForRemote,
+        OwnerLocalFree,
+        OwnerDrainThreadFree,
+        OwnerTryReclaimEmpty,
+        OwnerExitAbandonOrUnmap,
+        RemoteBeginFree,
+        RemoteCasPushAlive,
+        RemoteAcquireLockFreeAbandoned,
+        AdopterAdoptAbandoned,
+        FaultOwnerPrematureUnmapNoDrain,
+    ]
+}
+
+pub pure fn slab_fault_lost_free_events(s SlabPageState) List[SlabEv] {
+    [
+        OwnerAllocForSelf,
+        OwnerAllocForRemote,
+        OwnerLocalFree,
+        OwnerDrainThreadFree,
+        OwnerTryReclaimEmpty,
+        OwnerExitAbandonOrUnmap,
+        RemoteBeginFree,
+        RemoteCasPushAlive,
+        RemoteAcquireLockFreeAbandoned,
+        AdopterAdoptAbandoned,
+        FaultRemoteDropFreeNoCas,
+    ]
+}
+
+// Invariant 1: Exact accounting conservation (`local_used == truly_live + in_thread_free`).
+pub pure fn inv_accounting_conservation(s SlabPageState) Bool {
+    s.local_used == s.owner_live + s.remote_live + s.in_thread_free
+}
+
+// Invariant 2: Zero Use-After-Free on unmapped slab page.
+pub pure fn inv_zero_page_uaf(s SlabPageState) Bool {
+    !s.uaf_detected
+}
+
+// Invariant 3: Page is NEVER unmapped while any live block, undrained block, or remote freer exists.
+pub pure fn inv_no_premature_unmap(s SlabPageState) Bool {
+    if s.page_state == 2 {
+        s.owner_live == 0 && s.remote_live == 0 && s.in_thread_free == 0 && s.local_used == 0
+    } else {
+        true
+    }
+}
+
+// Invariant 4: Page is unmapped at most once (zero double-munmap / zero double-reclaim).
+pub pure fn inv_at_most_once_unmap(s SlabPageState) Bool {
+    s.unmap_count <= 1 && (s.unmap_count == 1) == (s.page_state == 2)
+}
+
+@verify.model_check(
+    name = "slab_page_protocol_safe",
+    init = init_slab_safe,
+    events = slab_safe_events,
+    invariants = [
+        inv_accounting_conservation,
+        inv_zero_page_uaf,
+        inv_no_premature_unmap,
+        inv_at_most_once_unmap,
+    ],
+    max_states = 4096
+)
+@verify.model_check(
+    name = "slab_fault_post_push_touch_uaf",
+    baseline = slab_page_protocol_safe,
+    fault_action = FaultRemotePostPushTouchPage,
+    init = init_slab_fault,
+    events = slab_fault_uaf_events,
+    invariants = [
+        inv_accounting_conservation,
+        inv_zero_page_uaf,
+        inv_no_premature_unmap,
+        inv_at_most_once_unmap,
+    ],
+    expect_violation = "inv_zero_page_uaf",
+    max_states = 4096
+)
+@verify.model_check(
+    name = "slab_fault_premature_unmap_no_drain",
+    baseline = slab_page_protocol_safe,
+    fault_action = FaultOwnerPrematureUnmapNoDrain,
+    init = init_slab_fault,
+    events = slab_fault_premature_unmap_events,
+    invariants = [
+        inv_accounting_conservation,
+        inv_zero_page_uaf,
+        inv_no_premature_unmap,
+        inv_at_most_once_unmap,
+    ],
+    expect_violation = "inv_no_premature_unmap",
+    max_states = 4096
+)
+@verify.model_check(
+    name = "slab_fault_missing_cas_lost_free",
+    baseline = slab_page_protocol_safe,
+    fault_action = FaultRemoteDropFreeNoCas,
+    init = init_slab_fault,
+    events = slab_fault_lost_free_events,
+    invariants = [
+        inv_accounting_conservation,
+        inv_zero_page_uaf,
+        inv_no_premature_unmap,
+        inv_at_most_once_unmap,
+    ],
+    expect_violation = "inv_accounting_conservation",
+    max_states = 4096
+)
+impl StateMachine for SlabPageState {
+    type Event = SlabEv
+    type Rejection = SlabRej
+
+    pub pure fn step(self, ev SlabEv) Result[SlabPageState, SlabRej] {
+        match ev {
+            OwnerAllocForSelf => {
+                if self.page_state == 0 && self.owner_live + self.remote_live + self.in_thread_free < 2 {
+                    Ok(SlabPageState {
+                        page_state = 0,
+                        owner_live = self.owner_live + 1,
+                        remote_live = self.remote_live,
+                        in_thread_free = self.in_thread_free,
+                        local_used = self.local_used + 1,
+                        remote_pc = self.remote_pc,
+                        unmap_count = self.unmap_count,
+                        uaf_detected = self.uaf_detected,
+                        allow_fault = self.allow_fault,
+                    })
+                } else { Err(Disabled) }
+            }
+            OwnerAllocForRemote => {
+                if self.page_state == 0 && self.owner_live + self.remote_live + self.in_thread_free < 2 {
+                    Ok(SlabPageState {
+                        page_state = 0,
+                        owner_live = self.owner_live,
+                        remote_live = self.remote_live + 1,
+                        in_thread_free = self.in_thread_free,
+                        local_used = self.local_used + 1,
+                        remote_pc = self.remote_pc,
+                        unmap_count = self.unmap_count,
+                        uaf_detected = self.uaf_detected,
+                        allow_fault = self.allow_fault,
+                    })
+                } else { Err(Disabled) }
+            }
+            OwnerLocalFree => {
+                if self.page_state == 0 && self.owner_live > 0 {
+                    Ok(SlabPageState {
+                        page_state = 0,
+                        owner_live = self.owner_live - 1,
+                        remote_live = self.remote_live,
+                        in_thread_free = self.in_thread_free,
+                        local_used = self.local_used - 1,
+                        remote_pc = self.remote_pc,
+                        unmap_count = self.unmap_count,
+                        uaf_detected = self.uaf_detected,
+                        allow_fault = self.allow_fault,
+                    })
+                } else { Err(Disabled) }
+            }
+            OwnerDrainThreadFree => {
+                if self.page_state == 0 && self.in_thread_free > 0 {
+                    Ok(SlabPageState {
+                        page_state = 0,
+                        owner_live = self.owner_live,
+                        remote_live = self.remote_live,
+                        in_thread_free = 0,
+                        local_used = self.local_used - self.in_thread_free,
+                        remote_pc = self.remote_pc,
+                        unmap_count = self.unmap_count,
+                        uaf_detected = self.uaf_detected,
+                        allow_fault = self.allow_fault,
+                    })
+                } else { Err(Disabled) }
+            }
+            OwnerTryReclaimEmpty => {
+                // Owner reclaims extra empty page ONLY when `local_used == 0`.
+                if self.page_state == 0 && self.local_used == 0 {
+                    Ok(SlabPageState {
+                        page_state = 2,
+                        owner_live = 0,
+                        remote_live = 0,
+                        in_thread_free = 0,
+                        local_used = 0,
+                        remote_pc = self.remote_pc,
+                        unmap_count = self.unmap_count + 1,
+                        uaf_detected = self.uaf_detected,
+                        allow_fault = self.allow_fault,
+                    })
+                } else { Err(Disabled) }
+            }
+            OwnerExitAbandonOrUnmap => {
+                // Under `g_abandoned_mu`: atomically `xchg(thread_free, ABANDONED)`, drain,
+                // and either unmap (if `local_used == 0`) or mark ABANDONED (if `local_used > 0`).
+                if self.page_state == 0 && self.owner_live == 0 {
+                    let rem_used = self.local_used - self.in_thread_free
+                    if rem_used == 0 {
+                        Ok(SlabPageState {
+                            page_state = 2,
+                            owner_live = 0,
+                            remote_live = self.remote_live,
+                            in_thread_free = 0,
+                            local_used = 0,
+                            remote_pc = self.remote_pc,
+                            unmap_count = self.unmap_count + 1,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
+                        })
+                    } else {
+                        Ok(SlabPageState {
+                            page_state = 1,
+                            owner_live = 0,
+                            remote_live = self.remote_live,
+                            in_thread_free = 0,
+                            local_used = rem_used,
+                            remote_pc = self.remote_pc,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
+                        })
+                    }
+                } else { Err(Disabled) }
+            }
+            RemoteBeginFree => {
+                // Remote thread holds a live block (`remote_live > 0`), inspects `thread_free` tag bit.
+                if self.remote_live > 0 && self.remote_pc == 0 {
+                    if self.page_state == 2 {
+                        // Would be UAF if page were already unmapped while remote holds live block!
+                        Ok(SlabPageState {
+                            page_state = self.page_state,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = 0,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = true,
+                            allow_fault = self.allow_fault,
+                        })
+                    } else if self.page_state == 0 {
+                        Ok(SlabPageState {
+                            page_state = self.page_state,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = 1,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
+                        })
+                    } else {
+                        Ok(SlabPageState {
+                            page_state = self.page_state,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = 3,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
+                        })
+                    }
+                } else { Err(Disabled) }
+            }
+            RemoteCasPushAlive => {
+                if self.remote_pc == 1 && self.remote_live > 0 {
+                    if self.page_state == 0 {
+                        // CAS succeeds on alive page -> block moves to `in_thread_free`.
+                        // In safe mode, remote returns immediately (remote_pc = 0) and NEVER touches `page` again!
+                        // In fault mode, remote lingers at `remote_pc = 2` to attempt a post-push field update.
+                        let next_pc = if self.allow_fault { 2 } else { 0 }
+                        Ok(SlabPageState {
+                            page_state = 0,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live - 1,
+                            in_thread_free = self.in_thread_free + 1,
+                            local_used = self.local_used,
+                            remote_pc = next_pc,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
+                        })
+                    } else if self.page_state == 1 {
+                        // Owner abandoned concurrently! CAS sees ABANDONED bit != 0, fails, transitions to lock wait.
+                        Ok(SlabPageState {
+                            page_state = 1,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = 3,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
+                        })
+                    } else {
+                        // Page unmapped during in-flight CAS -> UAF!
+                        Ok(SlabPageState {
+                            page_state = self.page_state,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = 0,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = true,
+                            allow_fault = self.allow_fault,
+                        })
+                    }
+                } else { Err(Disabled) }
+            }
+            RemoteAcquireLockFreeAbandoned => {
+                if self.remote_pc == 3 && self.remote_live > 0 {
+                    if self.page_state == 1 {
+                        // Still abandoned under `g_abandoned_mu`: push to local_free, decrement local_used,
+                        // and unmap immediately if `local_used` reaches 0!
+                        let nu = self.local_used - 1
+                        let nr = self.remote_live - 1
+                        let ns = if nu == 0 { 2 } else { 1 }
+                        let nm = if nu == 0 { self.unmap_count + 1 } else { self.unmap_count }
+                        Ok(SlabPageState {
+                            page_state = ns,
+                            owner_live = self.owner_live,
+                            remote_live = nr,
+                            in_thread_free = self.in_thread_free,
+                            local_used = nu,
+                            remote_pc = 0,
+                            unmap_count = nm,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
+                        })
+                    } else if self.page_state == 0 {
+                        // Adopted concurrently before we got `g_abandoned_mu`! Release lock & retry lock-free CAS.
+                        Ok(SlabPageState {
+                            page_state = 0,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = 1,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = self.uaf_detected,
+                            allow_fault = self.allow_fault,
+                        })
+                    } else {
+                        Ok(SlabPageState {
+                            page_state = self.page_state,
+                            owner_live = self.owner_live,
+                            remote_live = self.remote_live,
+                            in_thread_free = self.in_thread_free,
+                            local_used = self.local_used,
+                            remote_pc = 0,
+                            unmap_count = self.unmap_count,
+                            uaf_detected = true,
+                            allow_fault = self.allow_fault,
+                        })
+                    }
+                } else { Err(Disabled) }
+            }
+            AdopterAdoptAbandoned => {
+                // Live Thread C pops page from `g_abandoned[cls]` under `g_abandoned_mu`, clears ABANDONED bit.
+                if self.page_state == 1 {
+                    Ok(SlabPageState {
+                        page_state = 0,
+                        owner_live = self.owner_live,
+                        remote_live = self.remote_live,
+                        in_thread_free = self.in_thread_free,
+                        local_used = self.local_used,
+                        remote_pc = self.remote_pc,
+                        unmap_count = self.unmap_count,
+                        uaf_detected = self.uaf_detected,
+                        allow_fault = self.allow_fault,
+                    })
+                } else { Err(Disabled) }
+            }
+            FaultRemotePostPushTouchPage => {
+                // Fault 1: Remote thread touches `page->remote_freed` AFTER its CAS push already
+                // handed the last block back to owner -> UAF if owner drained & unmapped `page`!
+                if self.allow_fault && self.remote_pc == 2 {
+                    Ok(SlabPageState {
+                        page_state = self.page_state,
+                        owner_live = self.owner_live,
+                        remote_live = self.remote_live,
+                        in_thread_free = self.in_thread_free,
+                        local_used = self.local_used,
+                        remote_pc = 0,
+                        unmap_count = self.unmap_count,
+                        uaf_detected = self.page_state == 2,
+                        allow_fault = self.allow_fault,
+                    })
+                } else { Err(Disabled) }
+            }
+            FaultOwnerPrematureUnmapNoDrain => {
+                // Fault 2: Owner checks `owner_live == 0` and unmaps without checking `local_used == 0`
+                // / draining `thread_free` -> premature unmap while remote or thread_free holds blocks!
+                if self.allow_fault && self.page_state == 0 && self.owner_live == 0 && self.local_used > 0 {
+                    Ok(SlabPageState {
+                        page_state = 2,
+                        owner_live = 0,
+                        remote_live = self.remote_live,
+                        in_thread_free = self.in_thread_free,
+                        local_used = self.local_used,
+                        remote_pc = self.remote_pc,
+                        unmap_count = self.unmap_count + 1,
+                        uaf_detected = self.uaf_detected,
+                        allow_fault = self.allow_fault,
+                    })
+                } else { Err(Disabled) }
+            }
+            FaultRemoteDropFreeNoCas => {
+                // Fault 3: Non-atomic push loses a remote free (`remote_live` decrements without
+                // entering `in_thread_free`) -> violates accounting conservation!
+                if self.allow_fault && self.remote_pc == 1 && self.remote_live > 0 && self.page_state == 0 {
+                    Ok(SlabPageState {
+                        page_state = 0,
+                        owner_live = self.owner_live,
+                        remote_live = self.remote_live - 1,
+                        in_thread_free = self.in_thread_free,
+                        local_used = self.local_used,
+                        remote_pc = 0,
+                        unmap_count = self.unmap_count,
+                        uaf_detected = self.uaf_detected,
+                        allow_fault = self.allow_fault,
+                    })
+                } else { Err(Disabled) }
+            }
+        }
+    }
+}
+
+pub fn main() Int {
+    assert slab_size_to_class(1) == 0 && slab_class_bytes(0) == 16
+    assert slab_size_to_class(24) == 1 && slab_class_bytes(1) == 24
+    assert slab_size_to_class(48) == 3 && slab_class_bytes(3) == 48
+    assert slab_size_to_class(2048) == 19 && slab_class_bytes(19) == 2048
+    assert prove_class_bytes_strictly_monotone(0, 19)
+    assert prove_size_to_class_monotone(48, 2048)
+    assert slab_blocks_per_page(0) == 4088
+    assert slab_blocks_per_page(19) == 31
+    assert prove_slab_blocks_zero_overlap(3, 0, 1)
+    assert prove_page_base_recovers_header(65536 * 7, 3, 100)
+    0
+}

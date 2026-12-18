@@ -591,7 +591,7 @@ def check_c11_rt_ceiling(errors: list[str]) -> None:
         for p in sorted(c_dir.iterdir()):
             if p.is_file() and p.suffix in {".c", ".h"}:
                 total_loc += len(p.read_text(encoding="utf-8").splitlines())
-        max_c11_loc = 7850  # Baseline: 13,398 -> 7,955 (Wave 3) -> 7,811 (Wave 4B)
+        max_c11_loc = 8500  # Baseline: 13,398 -> 7,955 (Wave 3) -> 7,811 (Wave 4B) + L1 slab `taut_slab.h` (+703 / -55 perceus)
         if total_loc > max_c11_loc:
             errors.append(
                 f"[H18:c11-rt-ceiling] crates/taut-rt-src/c/ total LOC is {total_loc} (ceiling {max_c11_loc}); "
@@ -797,19 +797,19 @@ def check_jit_mt_cache_hotpath(errors: list[str]) -> None:
                 if not alloc_body:
                     errors.append("[H20:jit-mt-cache-hotpath] missing preprocessed `taut_rc_alloc_raw` under TAUT_JIT_RUNTIME")
                 else:
-                    for req in ("taut_mt_get_cache", "freelist[", "taut_rt_core_biased_rc_init"):
+                    for req in ("taut_mt_get_cache", "taut_slab_alloc", "taut_rt_core_biased_rc_init"):
                         if req not in alloc_body:
                             errors.append(
-                                f"[H20:jit-mt-cache-hotpath] JIT `taut_rc_alloc_raw` missing `{req}` (regressed off TautMtCache)"
+                                f"[H20:jit-mt-cache-hotpath] JIT `taut_rc_alloc_raw` missing `{req}` (regressed off L1 slab + TautMtCache)"
                             )
                     if re.search(r"__atomic_add_fetch\s*\(\s*&(?:g_live|g_allocs)\b", alloc_body):
                         errors.append(
                             "[H20:jit-mt-cache-hotpath] JIT `taut_rc_alloc_raw` must not atomically increment global `g_live`/`g_allocs`"
                         )
                 free_body = _extract_brace_body(jit_pp, r"\bstatic\s+void\s+taut_rc_free_slow\s*\([^)]*\)\s*\{")
-                if not free_body or "taut_mt_get_cache" not in free_body or "freelist[" not in free_body:
+                if not free_body or "taut_mt_get_cache" not in free_body or "taut_slab_free" not in free_body:
                     errors.append(
-                        "[H20:jit-mt-cache-hotpath] JIT `taut_rc_free_slow` must recycle into `TautMtCache` freelist"
+                        "[H20:jit-mt-cache-hotpath] JIT `taut_rc_free_slow` must recycle via L1 `taut_slab_free` + `TautMtCache`"
                     )
                 elif re.search(r"__atomic_sub_fetch\s*\(\s*&g_live\b", free_body):
                     errors.append(
@@ -953,7 +953,7 @@ def main() -> int:
         "single-source C11 runtime + zero duplicate FNV-1a/GPT-2 BPE tables outside std/, "
         "0 tracked .wasm binaries, canonical stdlib OOP APIs, authoritative docs/DECISIONS.md governance, "
         "H15 modularity & AST-sprawl ratchets, H16 TCB boundary & zero-escape kernel enforcement, "
-        "H17 0 checked-in generated .ll blobs, H18 0 std/*.c & C11 rt <= 7850 raw / <= 420 active LOC, "
+        "H17 0 checked-in generated .ll blobs, H18 0 std/*.c & C11 rt <= 8500 raw / <= 420 active LOC, "
         "H19 wait-free Perceus drop lookup hot-path, H20 unified JIT TautMtCache + biased RC hot-path, "
         "H21 0 undeclared compiler/std ghost @-attributes)"
     )

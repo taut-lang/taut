@@ -1160,7 +1160,9 @@ pub(crate) fn try_compile_incremental_mir_units<'a>(
     // Compute MIR-level whole-build fastbin path (`fastbin_v2_kova_*`).
     let fastbin_cache_path = {
         let mut fh = Sha256::new();
-        fh.update(b"kova-fastbin-v2-mir-units-m53e-r2\0");
+        fh.update(b"kova-fastbin-v3-mir-units-l1-slab\0");
+        fh.update(crate::driver_bridge::kova_rt_sources_digest().as_bytes());
+        fh.update(b"\0");
         fh.update(&global_digest);
         fh.update(fastbin_link_salt);
         for u in &planned_units {
