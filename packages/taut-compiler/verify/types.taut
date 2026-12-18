@@ -393,10 +393,13 @@ pub record RecordInfo {
 }
 
 pub record EnumInfo {
-    pub name      Text
-    pub ty_id     TypeId
-    pub variants  List[Text]
-    pub is_repr   Bool
+    pub name             Text
+    pub ty_id            TypeId
+    pub variants         List[Text]
+    pub is_repr          Bool
+    pub has_discr_bounds Bool
+    pub discr_lo         Int
+    pub discr_hi         Int
 }
 
 pub record DistinctInfo {

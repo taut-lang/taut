@@ -81,16 +81,49 @@ impl Resolver {
                             self.types.ty_unknown()
                         )
                         var vs List[Text] = []
+                        var all_unit = true
+                        var next_d = 0
+                        var next_d_ok = true
+                        var d_lo = VERIFY_I64_MAX
+                        var d_hi = VERIFY_I64_MIN
                         var vi = 0
                         while vi < len(d.variants) {
-                            vs.push(d.variants[vi].name)
+                            let vn = d.variants[vi]
+                            vs.push(vn.name)
+                            if len(vn.payload) > 0 || len(vn.fields) > 0 {
+                                all_unit = false
+                            } else if all_unit {
+                                var dv = next_d
+                                if vn.discr.is_some() {
+                                    match eval_const_int_expr(arena, vn.discr, 0) {
+                                        Some(c) => { dv = c }
+                                        None => { all_unit = false }
+                                    }
+                                } else if !next_d_ok {
+                                    all_unit = false
+                                }
+                                if all_unit {
+                                    if dv < d_lo { d_lo = dv }
+                                    if dv > d_hi { d_hi = dv }
+                                    if dv < VERIFY_I64_MAX {
+                                        next_d = wrapping { dv + 1 }
+                                        next_d_ok = true
+                                    } else {
+                                        next_d_ok = false
+                                    }
+                                }
+                            }
                             vi = v_inc(vi)
                         }
+                        let has_db = all_unit && len(d.variants) > 0 && d_lo <= d_hi
                         self.types.enums.push(EnumInfo {
                                 name = d.name
                                 ty_id = tid
                                 variants = vs
                                 is_repr = attrs_has(d.attrs, "ffi.repr")
+                                has_discr_bounds = has_db
+                                discr_lo = if has_db { d_lo } else { 0 }
+                                discr_hi = if has_db { d_hi } else { 0 }
                         })
                     } else if d.kind.tag() == syntax.DeclKind.DkTypeAlias.tag() {
                         let is_dist = d.is_distinct

@@ -412,6 +412,14 @@ impl L0Verifier {
             return AtomicCheckRes.refuted("pure structural equivalence contradicts strict inequality/disequality")
         }
 
+        // 1b. `D-27` `pack_bits[T]` mutual-inverse bitfield extraction proof (pairwise-disjoint + range-checked)
+        if allow_result && ret_eid.is_some() && op_tag == syntax.BinOpKind.BinEq.tag() {
+            match self.verify_pack_bits_mutual_inverse(arena, ret_eid, en.lhs, en.rhs, env, types) {
+                Some(pb_res) => { return pb_res }
+                None => {}
+            }
+        }
+
         // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
         if lhs_is_res {
             match eval_const_int_expr(arena, en.rhs, 0) {
@@ -941,7 +949,164 @@ impl L0Verifier {
         self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Unsupported, msg, sp)
     }
 
-    /// Verifies a static `assert` statement inside a non-`@test` function fail-closed.
+    /// Sound `D-27` `pack_bits[T]` mutual-inverse proof:
+    /// proves `((result[.as(Int)] >> lo) & mask) == (val & mask)` unconditionally for valid
+    /// pairwise-disjoint `pack_bits`, and proves unmasked `== val` strictly when `val in [0, mask]`.
+    pure fn verify_pack_bits_mutual_inverse(
+        inout self,
+        arena syntax.AstArena,
+        pack_eid syntax.ExprId,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Option[AtomicCheckRes] {
+        let fields = match extract_valid_pack_fields(arena, pack_eid) {
+            Some(fs) => fs
+            None => { return None }
+        }
+        var slice = ResultBitSlice { shift = -1, mask = 0 }
+        var other_eid = syntax.ExprId.none()
+        match extract_result_bitfield_slice(arena, lhs_eid) {
+            Some(sl) => {
+                slice = sl
+                other_eid = rhs_eid
+            }
+            None => {
+                match extract_result_bitfield_slice(arena, rhs_eid) {
+                    Some(sl) => {
+                        slice = sl
+                        other_eid = lhs_eid
+                    }
+                    None => { return None }
+                }
+            }
+        }
+        // Locate exact matching disjoint field `(mask > 0 && lo == shift && mask == mask)`
+        var matched_val = syntax.ExprId.none()
+        var fi = 0
+        while fi < len(fields) {
+            if fields[fi].mask > 0 && fields[fi].lo == slice.shift && fields[fi].mask == slice.mask {
+                matched_val = fields[fi].val_eid
+                break
+            }
+            fi = v_inc(fi)
+        }
+        if !matched_val.is_some() {
+            return None
+        }
+        let val_base = unwrap_int_cast_or_raw(arena, matched_val, 0)
+        // Case A: Masked RHS `val & mask` (or `mask & val`) — sound for any signed/unsigned `val`
+        match arena_get_expr(arena, other_eid) {
+            Some(on) => {
+                if on.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && on.bin_op.tag() == syntax.BinOpKind.BinBitAnd.tag() {
+                    var rhs_val = syntax.ExprId.none()
+                    match eval_const_int_expr(arena, on.rhs, 0) {
+                        Some(m) => { if m == slice.mask { rhs_val = on.lhs } }
+                        None => {
+                            match eval_const_int_expr(arena, on.lhs, 0) {
+                                Some(m) => { if m == slice.mask { rhs_val = on.rhs } }
+                                None => {}
+                            }
+                        }
+                    }
+                    if rhs_val.is_some() {
+                        let rhs_base = unwrap_int_cast_or_raw(arena, rhs_val, 0)
+                        if expr_struct_eq_pure(arena, rhs_base, val_base, env, 0) {
+                            let bv_ok = KernelProofBridge.certify_bv_no_overflow(tk.BvOpTag.Add, 0, slice.mask, 0, 0)
+                            let tier = if bv_ok { ProofTier.TierKernelBvBounds } else { ProofTier.TierL0Interval }
+                            return Some(AtomicCheckRes.proved(tier, "pack_bits masked mutual-inverse proved", false))
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+        // Case B: Unmasked RHS `val` (or `val.as(Int)`) — ONLY sound when `0 <= val <= mask` is statically proved!
+        let other_base = unwrap_int_cast_or_raw(arena, other_eid, 0)
+        if expr_struct_eq_pure(arena, other_base, val_base, env, 0) {
+            let val_iv = self.eval_expr_silent(arena, matched_val, env, types)
+            if !val_iv.empty && iv_subset(val_iv.lo, val_iv.hi, 0, slice.mask) {
+                let fk = KernelProofBridge.certify_range_farkas("pack_field", val_iv.lo, val_iv.hi, 0, slice.mask)
+                let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+                return Some(AtomicCheckRes.proved(tier, "pack_bits unmasked mutual-inverse proved", fk))
+            }
+        }
+        None
+    }
+
+    /// Checks whether a plain runtime `assert cond` is statically proved (silent: never emits diags).
+    /// Used so runtime asserts never poison `env` with unproved assumptions while staying sound.
+    pub pure fn try_prove_runtime_assert(
+        inout self,
+        arena syntax.AstArena,
+        expr_id syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Bool {
+        let res = self.verify_pred_expr(
+            arena,
+            expr_id,
+            true,
+            env,
+            syntax.ExprId.none(),
+            Interval.top(),
+            false,
+            types,
+            0
+        )
+        res.status.tag() == ClauseStatus.Proved.tag()
+    }
+
+    /// Verifies a 0-byte erased scoped proof block `assert { stmt*; P }` fail-closed.
+    pub pure fn check_assert_block(
+        inout self,
+        arena syntax.AstArena,
+        body List[syntax.StmtId],
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) Bool {
+        if self.suppress_diags {
+            return true
+        }
+        let n = len(body)
+        if n == 0 {
+            return true
+        }
+        var b_env = env.clone_env()
+        let prev_ghost = self.in_ghost
+        self.in_ghost = true
+        let last_idx = v_dec(n)
+        if last_idx > 0 {
+            var prefix List[syntax.StmtId] = []
+            var i = 0
+            while i < last_idx {
+                prefix.push(body[i])
+                i = v_inc(i)
+            }
+            discard self.eval_stmt_list(arena, prefix, b_env, types, 0)
+        }
+        var ok = false
+        match arena_get_stmt(arena, body[last_idx]) {
+            Some(last_st) => {
+                if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                    ok = self.check_assert_clause(arena, last_st.expr, b_env, types, sp)
+                } else {
+                    let fn_nm = self.active_fn_name
+                    let msg = "scoped `assert { ... }` in `" ++ fn_nm ++ "` missing trailing predicate"
+                    self.add_diag(DiagCode.E0411, msg, "end `assert { ... }` with a boolean predicate", sp)
+                    self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, msg, sp)
+                }
+            }
+            None => {}
+        }
+        self.in_ghost = prev_ghost
+        ok
+    }
+
+    /// Verifies a static `assert` statement inside a ghost / proof context fail-closed.
     /// Returns true ONLY when statically proved (callers MUST NOT refine `env` from unproved asserts!).
     pub pure fn check_assert_clause(
         inout self,

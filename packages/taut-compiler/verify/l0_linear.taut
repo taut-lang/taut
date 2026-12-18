@@ -762,6 +762,346 @@ pub pure fn expr_struct_eq_pure(
     false
 }
 
+/// Returns true iff `stmts` contains any `break` statement (conservative: prevents falsely
+/// assuming `!while_cond` after a loop that may exit via `break`, e.g. `'find: while true`).
+pub pure fn stmt_list_has_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    if depth > 16 {
+        return true
+    }
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                if st.kind.tag() == syntax.StmtKind.StBreak.tag() {
+                    return true
+                }
+                if len(st.body) > 0 && stmt_list_has_break(arena, st.body, v_inc(depth)) {
+                    return true
+                }
+                if len(st.else_body) > 0 && stmt_list_has_break(arena, st.else_body, v_inc(depth)) {
+                    return true
+                }
+                if st.expr.is_some() && expr_has_break(arena, st.expr, v_inc(depth)) {
+                    return true
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn expr_has_break(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if depth > 16 {
+        return true
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if len(en.stmts) > 0 && stmt_list_has_break(arena, en.stmts, v_inc(depth)) {
+                return true
+            }
+            if en.rhs.is_some() && expr_has_break(arena, en.rhs, v_inc(depth)) {
+                return true
+            }
+            var ai = 0
+            while ai < len(en.arms) {
+                if expr_has_break(arena, en.arms[ai].body, v_inc(depth)) {
+                    return true
+                }
+                ai = v_inc(ai)
+            }
+            false
+        }
+        None => false
+    }
+}
+
+/// Collects variable names declared or mutated inside `stmts` (returns `["*"]` on conservative fallback).
+/// Used so scoped `assert { let x = 0; x == 0 }` can NEVER export shadowed bindings into the outer `L0Env`.
+pub pure fn stmt_list_bound_names(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) List[Text] {
+    if depth > 16 {
+        return ["*"]
+    }
+    var out List[Text] = []
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                let k = st.kind.tag()
+                if k == syntax.StmtKind.StLet.tag() || k == syntax.StmtKind.StVar.tag() {
+                    if len(st.name) > 0 && !list_has_text(out, st.name) {
+                        out.push(st.name)
+                    }
+                } else if k == syntax.StmtKind.StAssign.tag() {
+                    match arena_get_expr(arena, st.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                if !list_has_text(out, ln.text) {
+                                    out.push(ln.text)
+                                }
+                            } else {
+                                return ["*"]
+                            }
+                        }
+                        None => { return ["*"] }
+                    }
+                }
+                if len(st.body) > 0 {
+                    let sub = stmt_list_bound_names(arena, st.body, v_inc(depth))
+                    if list_has_text(sub, "*") {
+                        return ["*"]
+                    }
+                    out = merge_mutated_vars(out, sub)
+                }
+                if len(st.else_body) > 0 {
+                    let sub = stmt_list_bound_names(arena, st.else_body, v_inc(depth))
+                    if list_has_text(sub, "*") {
+                        return ["*"]
+                    }
+                    out = merge_mutated_vars(out, sub)
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Conservative check: returns true if `eid` references any identifier in `names` (or if `names` has `"*"`).
+pub pure fn expr_mentions_any_name(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    names List[Text],
+    depth Int
+) Bool {
+    if len(names) == 0 {
+        return false
+    }
+    if depth > 16 || list_has_text(names, "*") {
+        return true
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                return list_has_text(names, en.text)
+            }
+            if en.lhs.is_some() && expr_mentions_any_name(arena, en.lhs, names, v_inc(depth)) {
+                return true
+            }
+            if en.rhs.is_some() && expr_mentions_any_name(arena, en.rhs, names, v_inc(depth)) {
+                return true
+            }
+            var ai = 0
+            while ai < len(en.args) {
+                if expr_mentions_any_name(arena, en.args[ai], names, v_inc(depth)) {
+                    return true
+                }
+                ai = v_inc(ai)
+            }
+            if len(en.stmts) > 0 || len(en.arms) > 0 {
+                return true
+            }
+            false
+        }
+        None => false
+    }
+}
+
+/// Parsed & validated non-overlapping `pack_bits[T]` field specification (`D-27`).
+pub record PackField {
+    pub lo      Int
+    pub hi      Int
+    pub mask    Int
+    pub val_eid syntax.ExprId
+}
+
+pub record ResultBitSlice {
+    pub shift Int
+    pub mask  Int
+}
+
+pure fn pack_target_bit_width(arena syntax.AstArena, tid syntax.TypeId) Int {
+    if !tid.is_some() {
+        return 0
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return 0
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
+        return 0
+    }
+    if tn.name == "UInt8" || tn.name == "Int8" { return 8 }
+    if tn.name == "UInt16" || tn.name == "Int16" { return 16 }
+    if tn.name == "UInt32" || tn.name == "Int32" { return 32 }
+    if tn.name == "UInt64" || tn.name == "Int64" || tn.name == "Int" { return 64 }
+    0
+}
+
+/// Validates and extracts all `(lo, hi, mask, val_eid)` fields from `ExPackBits`,
+/// enforcing `0 <= lo <= hi < target_bits` and strict pairwise disjointness (fail-closed `None`).
+pub pure fn extract_valid_pack_fields(arena syntax.AstArena, pack_eid syntax.ExprId) Option[List[PackField]] {
+    let pn = match arena_get_expr(arena, pack_eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if pn.kind.tag() != syntax.ExprKind.ExPackBits.tag() {
+        return None
+    }
+    let target_bits = pack_target_bit_width(arena, pn.ty)
+    if target_bits <= 0 {
+        return None
+    }
+    let nargs = len(pn.args)
+    if nargs < 2 || nargs % 2 != 0 {
+        return None
+    }
+    var fields List[PackField] = []
+    var i = 0
+    while i + 1 < nargs {
+        let range_eid = pn.args[i]
+        let val_eid = pn.args[v_inc(i)]
+        var hi = -1
+        var lo = -1
+        match arena_get_expr(arena, range_eid) {
+            Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExRange.tag() {
+                    match eval_const_int_expr(arena, rn.lhs, 0) {
+                        Some(h) => { hi = h }
+                        None => { return None }
+                    }
+                    match eval_const_int_expr(arena, rn.rhs, 0) {
+                        Some(l) => { lo = l }
+                        None => { return None }
+                    }
+                } else {
+                    match eval_const_int_expr(arena, range_eid, 0) {
+                        Some(b) => {
+                            hi = b
+                            lo = b
+                        }
+                        None => { return None }
+                    }
+                }
+            }
+            None => { return None }
+        }
+        if lo < 0 || hi < lo || hi >= target_bits {
+            return None
+        }
+        let w = (hi - lo) + 1
+        if w < 1 || w > 64 {
+            return None
+        }
+        let mask = if w <= 62 { wrapping { (1 << w) - 1 } } else { 0 }
+        // Pairwise disjointness check against all previously accepted fields
+        var k = 0
+        while k < len(fields) {
+            let prev = fields[k]
+            if !(hi < prev.lo || prev.hi < lo) {
+                return None
+            }
+            k = v_inc(k)
+        }
+        fields.push(PackField { lo = lo, hi = hi, mask = mask, val_eid = val_eid })
+        i = v_inc(v_inc(i))
+    }
+    Some(fields)
+}
+
+/// Strips lossless integer/raw wrappers (`x.as(Int)`, `x.as(Int64)`, `x.raw()`) for bitwise matching.
+pub pure fn unwrap_int_cast_or_raw(arena syntax.AstArena, eid syntax.ExprId, depth Int) syntax.ExprId {
+    if depth > 8 {
+        return eid
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
+                return unwrap_int_cast_or_raw(arena, en.lhs, v_inc(depth))
+            }
+            if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
+                if en.ty.is_some() {
+                    let tidx = en.ty.raw() - 1
+                    if tidx >= 0 && tidx < len(arena.types) {
+                        let nm = arena.types[tidx].name
+                        if nm == "Int" || nm == "Int64" {
+                            return unwrap_int_cast_or_raw(arena, en.lhs, v_inc(depth))
+                        }
+                    }
+                }
+            }
+            eid
+        }
+        None => eid
+    }
+}
+
+pure fn is_result_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    let base = unwrap_int_cast_or_raw(arena, eid, 0)
+    match arena_get_expr(arena, base) {
+        Some(en) => en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "result"
+        None => false
+    }
+}
+
+/// Recognizes `((result[.as(Int)] >> shift) & mask)` or `(result[.as(Int)] & mask)` (`shift = 0`).
+pub pure fn extract_result_bitfield_slice(arena syntax.AstArena, eid syntax.ExprId) Option[ResultBitSlice] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinBitAnd.tag() {
+        return None
+    }
+    var mask = 0
+    var target = syntax.ExprId.none()
+    match eval_const_int_expr(arena, en.rhs, 0) {
+        Some(m) => {
+            if m > 0 {
+                mask = m
+                target = en.lhs
+            }
+        }
+        None => {
+            match eval_const_int_expr(arena, en.lhs, 0) {
+                Some(m) => {
+                    if m > 0 {
+                        mask = m
+                        target = en.rhs
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    if mask <= 0 || !target.is_some() {
+        return None
+    }
+    if is_result_expr(arena, target) {
+        return Some(ResultBitSlice { shift = 0, mask = mask })
+    }
+    match arena_get_expr(arena, target) {
+        Some(sn) => {
+            if sn.kind.tag() == syntax.ExprKind.ExBinary.tag() && sn.bin_op.tag() == syntax.BinOpKind.BinShr.tag()
+                && is_result_expr(arena, sn.lhs) {
+                match eval_const_int_expr(arena, sn.rhs, 0) {
+                    Some(sh) => {
+                        if sh >= 0 && sh < 64 {
+                            return Some(ResultBitSlice { shift = sh, mask = mask })
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    None
+}
+
 /// Returns true iff every execution path through `stmts` terminates via `return`.
 pub pure fn stmt_list_returns_all_paths(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
     if depth > 16 || len(stmts) == 0 {
