@@ -27,6 +27,7 @@ pub mod lower_aggr;
 pub mod lower_ops;
 mod lower_par;
 pub mod microkernel;
+pub mod moving_enum;
 pub use taut_lower::kova_prep as prep;
 pub mod proof_opts;
 pub mod rc_cleanup;
@@ -49,6 +50,7 @@ pub(crate) mod unit_cache;
 pub(crate) mod val_map;
 pub mod validate;
 pub mod validate_module;
+pub mod validate_nocow;
 
 pub use driver::{
     KovaBuildArtifact, KovaBuildOptions, KovaOutputKind, KovaRunResult, KovaTarget,

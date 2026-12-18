@@ -577,9 +577,27 @@ pub fn analyze_mir_rc_plan(
         &id_to_bb,
         hooks,
         &slot_ownership,
+        &addr_taken_slots,
         &mut val_ownership,
         &val_def_pos,
         &all_uses,
+    );
+
+    // 4c. Moving `Match` scrutinee `EnumFieldLoad` extraction (`DEF-213`): promote path-exclusive
+    // RC `EnumFieldLoad`s out of non-escaping dying `FreshOwned` (including `ZeroOnlyTransfer`
+    // from `mem.take(...)`) or dead `OwnedRc` local enum scrutinees to `FreshOwned` via
+    // runtime-uniqueness-checked `taut_rc_take_slot(target, index, 1)`.
+    let moving_enum_loads = compute_moving_enum_loads(
+        mfn,
+        reachable,
+        &id_to_bb,
+        hooks,
+        &slot_ownership,
+        &addr_taken_slots,
+        &val_def_pos,
+        &all_uses,
+        &stack_promoted_vals,
+        &mut val_ownership,
     );
 
     // 5. Build transitive `borrowed_children` AFTER Steps 4a & 4b (`DEF-134`) and schedule
@@ -636,6 +654,7 @@ pub fn analyze_mir_rc_plan(
         spilled_frontier_drops,
         rmw_move_out_loads: config.rmw_move_out_loads,
         moving_tuple_loads,
+        moving_enum_loads,
         retain_on_def,
         zero_only_transfer_vals: drop_audit.zero_only_transfer_vals,
     };
@@ -726,6 +745,307 @@ fn compute_moving_tuple_loads(
                     && !hooks.is_val_fixed_array(dst)
                     && moving.insert(dst)
                 {
+                    val_ownership.insert(dst, ValOwnership::FreshOwned);
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    moving
+}
+
+/// Identifies path-exclusive RC `MirInst::EnumFieldLoad` instructions unpacking a non-escaping
+/// dying `FreshOwned` enum (including `AllocEnum`, call returns, `BlockParam`s, and cross-block
+/// `ZeroOnlyTransfer` temporaries from `mem.take(...)`) OR a dead non-address-taken `OwnedRc`
+/// local enum slot. Runs to fixpoint for nested enum pattern extraction (`Some(Some(x))`).
+///
+/// Soundness invariants:
+/// 1. Every reachable use of `target` is strictly `EnumTagEq` or `EnumFieldLoad` (zero escapes).
+/// 2. If `target` is a `Borrowed` `LoadLocal(slot)`, `slot` is an `OwnedRc` local (never a
+///    borrowed/inout param or address-taken slot) that is strictly dead after `target`'s load
+///    (zero reachable reads before overwrite/drop, zero intervening writes/drops before any
+///    `EnumFieldLoad`, and no other live `LoadLocal(slot)` across any `EnumFieldLoad`).
+/// 3. Path-exclusivity: NO other `EnumFieldLoad` on `(target, index)` is reachable after
+///    `(bb, ii)` without passing through `target`'s defining block (rejecting match-guard
+///    fallthrough, nested-pattern fallback fallthrough, and loop re-reads!).
+#[allow(clippy::too_many_arguments)]
+fn compute_moving_enum_loads(
+    mfn: &MirFunction,
+    reachable: &[usize],
+    id_to_bb: &BTreeMap<u32, usize>,
+    hooks: &dyn MirRcHooks,
+    slot_ownership: &BTreeMap<String, SlotOwnership>,
+    addr_taken_slots: &BTreeSet<String>,
+    val_def_pos: &BTreeMap<MirVal, (u32, Option<usize>)>,
+    all_uses: &BTreeMap<MirVal, Vec<(u32, Option<usize>)>>,
+    stack_promoted_vals: &BTreeSet<MirVal>,
+    val_ownership: &mut BTreeMap<MirVal, ValOwnership>,
+) -> BTreeSet<MirVal> {
+    let mut non_match_uses: BTreeSet<MirVal> = BTreeSet::new();
+    // target -> Vec<(bb_id, inst_idx, dst, field_index)>
+    let mut enum_loads_by_target: BTreeMap<MirVal, Vec<(u32, usize, MirVal, usize)>> =
+        BTreeMap::new();
+
+    for ancs in mfn.inout_move_out_loads.values() {
+        for &a in ancs {
+            non_match_uses.insert(a);
+        }
+    }
+    for &bi in reachable {
+        let bb = &mfn.blocks[bi];
+        let bid = bb.id.0;
+        for (ii, inst) in bb.insts.iter().enumerate() {
+            match inst {
+                MirInst::EnumTagEq { .. } => {}
+                MirInst::EnumFieldLoad {
+                    dst, target, index, ..
+                } => {
+                    enum_loads_by_target
+                        .entry(*target)
+                        .or_default()
+                        .push((bid, ii, *dst, *index));
+                }
+                _ => {
+                    visit_inst_uses(inst, |u| {
+                        non_match_uses.insert(u);
+                    });
+                }
+            }
+        }
+        super::cfg::visit_term_uses(&bb.term, |u| {
+            non_match_uses.insert(u);
+        });
+    }
+    if enum_loads_by_target.is_empty() {
+        return BTreeSet::new();
+    }
+
+    // Precompute per-block slot read-before-kill / kill-before-read for dead local scrutinees.
+    let mut slot_use_before_kill: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    let mut slot_kill_before_use: BTreeMap<String, BTreeSet<u32>> = BTreeMap::new();
+    let mut loads_by_slot: BTreeMap<String, Vec<MirVal>> = BTreeMap::new();
+    for (&v, sname) in hooks.load_local_names() {
+        loads_by_slot.entry(sname.clone()).or_default().push(v);
+    }
+    let inst_reads_slot = |inst: &MirInst, sname: &str| -> bool {
+        match inst {
+            MirInst::LoadLocal { name, .. }
+            | MirInst::AddrOfLocal { name, .. }
+            | MirInst::StoreIndex { target: name, .. } => name == sname,
+            MirInst::Call { dst, .. } => mfn
+                .call_inout_writebacks
+                .get(dst)
+                .is_some_and(|wbs| wbs.iter().any(|(_, s)| s == sname)),
+            MirInst::MethodCall {
+                dst,
+                inout_slot,
+                inout_field,
+                ..
+            } => {
+                inout_slot.as_deref() == Some(sname)
+                    || inout_field.as_ref().is_some_and(|(s, _)| s == sname)
+                    || mfn
+                        .call_inout_writebacks
+                        .get(dst)
+                        .is_some_and(|wbs| wbs.iter().any(|(_, s)| s == sname))
+            }
+            _ => false,
+        }
+    };
+    let inst_kills_slot = |inst: &MirInst, sname: &str| -> bool {
+        matches!(
+            inst,
+            MirInst::StoreLocal { name, .. } | MirInst::DropLocal { name } if name == sname
+        )
+    };
+    for &bi in reachable {
+        let bb = &mfn.blocks[bi];
+        let bid = bb.id.0;
+        let mut decided: BTreeSet<String> = BTreeSet::new();
+        let mut mark = |s: &str, is_kill: bool| {
+            if decided.insert(s.to_string()) {
+                let map = if is_kill {
+                    &mut slot_kill_before_use
+                } else {
+                    &mut slot_use_before_kill
+                };
+                map.entry(s.to_string()).or_default().insert(bid);
+            }
+        };
+        for inst in &bb.insts {
+            match inst {
+                MirInst::StoreLocal { name, .. } | MirInst::DropLocal { name } => {
+                    mark(name, true);
+                }
+                MirInst::LoadLocal { name, .. }
+                | MirInst::AddrOfLocal { name, .. }
+                | MirInst::StoreIndex { target: name, .. } => {
+                    mark(name, false);
+                }
+                MirInst::Call { dst, .. } => {
+                    if let Some(wbs) = mfn.call_inout_writebacks.get(dst) {
+                        for (_, s) in wbs {
+                            mark(s, false);
+                        }
+                    }
+                }
+                MirInst::MethodCall {
+                    dst,
+                    inout_slot,
+                    inout_field,
+                    ..
+                } => {
+                    if let Some(s) = inout_slot {
+                        mark(s, false);
+                    }
+                    if let Some((s, _)) = inout_field {
+                        mark(s, false);
+                    }
+                    if let Some(wbs) = mfn.call_inout_writebacks.get(dst) {
+                        for (_, s) in wbs {
+                            mark(s, false);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let slot_live_after_bb = |slot_name: &str, start_bid: u32| -> bool {
+        let Some(use_bbs) = slot_use_before_kill.get(slot_name) else {
+            return false;
+        };
+        if use_bbs.is_empty() {
+            return false;
+        }
+        let kill_bbs = slot_kill_before_use.get(slot_name);
+        let mut visited: BTreeSet<u32> = BTreeSet::new();
+        let mut stack: Vec<u32> = Vec::new();
+        if let Some(&sbi) = id_to_bb.get(&start_bid) {
+            for (tgt, _) in crate::verify::terminator_edges(&mfn.blocks[sbi].term) {
+                stack.push(tgt.0);
+            }
+        }
+        while let Some(cur) = stack.pop() {
+            if !visited.insert(cur) {
+                continue;
+            }
+            if use_bbs.contains(&cur) {
+                return true;
+            }
+            if kill_bbs.is_some_and(|ks| ks.contains(&cur)) {
+                continue;
+            }
+            if let Some(&cbi) = id_to_bb.get(&cur) {
+                for (tgt, _) in crate::verify::terminator_edges(&mfn.blocks[cbi].term) {
+                    stack.push(tgt.0);
+                }
+            }
+        }
+        false
+    };
+
+    let dead_owned_slot_target = |target: MirVal, def_bb: u32, def_ii_opt: Option<usize>| -> bool {
+        let Some(def_ii) = def_ii_opt else {
+            return false;
+        };
+        let Some(slot_name) = hooks.load_local_name(target) else {
+            return false;
+        };
+        if addr_taken_slots.contains(slot_name)
+            || !matches!(
+                slot_ownership.get(slot_name),
+                Some(SlotOwnership::OwnedRc { .. })
+            )
+        {
+            return false;
+        }
+        let Some(&dbi) = id_to_bb.get(&def_bb) else {
+            return false;
+        };
+        let dbb = &mfn.blocks[dbi];
+        // Check remainder of defining block: must not read `slot_name` before overwrite/drop.
+        let mut killed_in_def_bb = false;
+        for later in &dbb.insts[def_ii + 1..] {
+            if inst_kills_slot(later, slot_name) {
+                killed_in_def_bb = true;
+                break;
+            }
+            if inst_reads_slot(later, slot_name) {
+                return false;
+            }
+        }
+        if !killed_in_def_bb && slot_live_after_bb(slot_name, def_bb) {
+            return false;
+        }
+        // Reject if any other `LoadLocal(slot_name)` could be live at or after `target`'s load.
+        if let Some(lvs) = loads_by_slot.get(slot_name) {
+            for &ov in lvs {
+                if ov == target {
+                    continue;
+                }
+                let Some(ouses) = all_uses.get(&ov) else {
+                    continue;
+                };
+                for &(ubb, uii) in ouses {
+                    if ubb == def_bb {
+                        if uii.is_none_or(|k| k >= def_ii) {
+                            return false;
+                        }
+                    } else if super::cfg::can_reach_avoiding(def_bb, ubb, def_bb, mfn, id_to_bb) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    };
+
+    let mut moving: BTreeSet<MirVal> = BTreeSet::new();
+    loop {
+        let mut changed = false;
+        for (&target, loads) in &enum_loads_by_target {
+            if non_match_uses.contains(&target) || stack_promoted_vals.contains(&target) {
+                continue;
+            }
+            let Some(&(def_bb, def_ii_opt)) = val_def_pos.get(&target) else {
+                continue;
+            };
+            let target_ok = match val_ownership.get(&target).copied() {
+                Some(ValOwnership::FreshOwned) => true,
+                Some(ValOwnership::Borrowed) => dead_owned_slot_target(target, def_bb, def_ii_opt),
+                _ => false,
+            };
+            if !target_ok {
+                continue;
+            }
+            for &(lbb, lii, dst, idx) in loads {
+                if idx >= 64
+                    || val_ownership.get(&dst) != Some(&ValOwnership::Borrowed)
+                    || !hooks.is_val_rc(dst)
+                    || hooks.is_val_fixed_array(dst)
+                    || moving.contains(&dst)
+                {
+                    continue;
+                }
+                // Path-exclusivity: NO other `EnumFieldLoad` on `(target, idx)` may be reachable
+                // after `(lbb, lii)` without redefining `target` at `def_bb`.
+                let re_read_reachable = loads.iter().any(|&(obb, oii, _, oidx)| {
+                    if oidx != idx {
+                        return false;
+                    }
+                    if obb == lbb && oii > lii {
+                        return true;
+                    }
+                    super::cfg::can_reach_avoiding(lbb, obb, def_bb, mfn, id_to_bb)
+                });
+                if re_read_reachable {
+                    continue;
+                }
+                if moving.insert(dst) {
                     val_ownership.insert(dst, ValOwnership::FreshOwned);
                     changed = true;
                 }

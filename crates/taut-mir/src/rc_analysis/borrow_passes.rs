@@ -380,6 +380,7 @@ pub fn audit_drop_locals(
     id_to_bb: &BTreeMap<u32, usize>,
     hooks: &dyn MirRcHooks,
     slot_ownership: &BTreeMap<String, SlotOwnership>,
+    addr_taken_slots: &BTreeSet<String>,
     val_ownership: &mut BTreeMap<MirVal, ValOwnership>,
     val_def_pos: &BTreeMap<MirVal, (u32, Option<usize>)>,
     all_uses: &BTreeMap<MirVal, Vec<(u32, Option<usize>)>>,
@@ -469,14 +470,33 @@ pub fn audit_drop_locals(
                 continue;
             }
             // Case 1: Single direct same-block `LoadLocal(name)` -> zero-cost ownership transfer!
+            // Also fires when `v` crosses blocks (e.g. `match mem.take(reg[0].inst, None) { ... }`
+            // where `taut-lower` emits `__io_res_N` + `DropLocal` right before `EnumTagEq`/`Branch`),
+            // provided `v` has ZERO uses at or before `DropLocal` and `name` is non-address-taken
+            // with no later reads in `bb` — transferring `+1` cleanly into `v` (spilled at `DropLocal`
+            // and released on the first-dead frontier block instead of keeping `name` alive to exit!).
             if live_after.len() == 1 {
                 let v = live_after[0];
+                let cross_bb_transfer_ok = !used_in_other_bb
+                    || (!addr_taken_slots.contains(name)
+                        && all_uses.get(&v).is_none_or(|us| {
+                            us.iter().all(|&(ubb, uii)| ubb != bid || uii.is_none_or(|k| k > ii))
+                        })
+                        && !bb.insts[ii + 1..].iter().any(|mid| {
+                            matches!(
+                                mid,
+                                MirInst::LoadLocal { name: sn, .. }
+                                    | MirInst::AddrOfLocal { name: sn, .. }
+                                    | MirInst::StoreIndex { target: sn, .. }
+                                    if sn == name
+                            )
+                        }));
                 if val_ownership.get(&v) == Some(&ValOwnership::Borrowed)
                     && hooks.load_local_name(v) == Some(name.as_str())
                     && let Some(&(def_bb, Some(def_ii))) = val_def_pos.get(&v)
                     && def_bb == bid
                     && def_ii < ii
-                    && !used_in_other_bb
+                    && cross_bb_transfer_ok
                     && !bb.insts[def_ii + 1..ii]
                         .iter()
                         .any(|mid| matches!(mid, MirInst::DropLocal { name: sn } if sn == name))

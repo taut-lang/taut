@@ -858,10 +858,10 @@ impl<'a> Evaluator<'a> {
                     self.ctx.build_config.get(&k).cloned().unwrap_or_default(),
                 )));
             }
-            "target_os" => return Ok(Some(CtVal::Text(std::env::consts::OS.to_string()))),
-            "target_arch" => return Ok(Some(CtVal::Text(std::env::consts::ARCH.to_string()))),
+            "target_os" => return Ok(Some(CtVal::Text(crate::active_target_cfg().os))),
+            "target_arch" => return Ok(Some(CtVal::Text(crate::active_target_cfg().arch))),
             "target_pointer_width" => {
-                return Ok(Some(CtVal::Int((std::mem::size_of::<usize>() * 8) as i64)));
+                return Ok(Some(CtVal::Int(crate::active_target_cfg().pointer_width as i64)));
             }
             "len" if vals.len() == 1 => match &vals[0] {
                 CtVal::Text(s) => return Ok(Some(CtVal::Int(s.len() as i64))),

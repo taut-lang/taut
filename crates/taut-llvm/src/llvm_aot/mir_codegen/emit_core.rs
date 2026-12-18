@@ -832,8 +832,11 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                 }
                 MirInst::DropLocal { name } => {
                     match self.rc.drop_local_actions.get(&(bid, ii)).copied() {
-                        Some(DropLocalAction::ZeroOnlyTransfer(_)) => {
+                        Some(DropLocalAction::ZeroOnlyTransfer(tv)) => {
                             self.emit_zero_slot_cell(name);
+                            if self.spilled_slots.contains_key(&tv) {
+                                self.maybe_spill_fresh_owned(tv);
+                            }
                         }
                         Some(DropLocalAction::Skip) => {}
                         None => {
@@ -985,6 +988,12 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                             "  %mv_{} = add i64 {}, 0\n",
                             dst.0, pay_reg
                         ));
+                    } else if self.rc.moving_enum_loads.contains(dst) {
+                        let tr = self.val_reg(*target);
+                        self.code.push_str(&format!(
+                            "  %mv_{} = call i64 @taut_rc_take_slot(i64 {}, i64 {}, i64 1)\n",
+                            dst.0, tr, index
+                        ));
                     } else {
                         let tr = self.val_reg(*target);
                         self.code.push_str(&format!(
@@ -1049,7 +1058,9 @@ impl<'a, 'b, 'e> MirFnEmitter<'a, 'b, 'e> {
                     self.code
                         .push_str(&format!("  {} = call i64 @__tn_rc_inc(i64 {})\n", inc, dr));
                 }
-                if self.spilled_slots.contains_key(&dst) {
+                if !self.rc.zero_only_transfer_vals.contains(&dst)
+                    && self.spilled_slots.contains_key(&dst)
+                {
                     self.maybe_spill_fresh_owned(dst);
                 }
             }

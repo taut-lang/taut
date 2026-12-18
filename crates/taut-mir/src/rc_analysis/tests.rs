@@ -657,3 +657,157 @@ fn loop_live_no_move(n Int) Int {
     );
     assert!(verify_mir_rc_plan(mfn_live, &reach_live, &plan_live).is_ok());
 }
+
+#[test]
+fn def213_moving_enum_loads_positive_and_negative_controls_plus_invariant9() {
+    let src = r#"
+enum Maybe {
+    Some(List[Int])
+    None
+}
+
+enum Pair {
+    Two(List[Int], List[Int])
+    Empty
+}
+
+fn fresh_enum_match() List[Int] {
+    match Maybe.Some([1, 2]) {
+        Maybe.Some(xs) => xs,
+        Maybe.None => [],
+    }
+}
+
+fn dead_local_match() List[Int] {
+    let opt = Maybe.Some([3, 4])
+    match opt {
+        Maybe.Some(xs) => xs,
+        Maybe.None => [],
+    }
+}
+
+fn live_local_no_move() Int {
+    let opt = Maybe.Some([5, 6])
+    let xs = match opt {
+        Maybe.Some(v) => v,
+        Maybe.None => [],
+    }
+    let ys = match opt {
+        Maybe.Some(v) => v,
+        Maybe.None => [],
+    }
+    len(xs) + len(ys)
+}
+
+fn guarded_match_no_first_arm_move() List[Int] {
+    match Maybe.Some([7, 8]) {
+        Maybe.Some(xs) if len(xs) > 100 => xs,
+        Maybe.Some(ys) => ys,
+        Maybe.None => [],
+    }
+}
+
+fn multi_payload_match() Int {
+    match Pair.Two([1], [2, 3]) {
+        Pair.Two(a, b) => len(a) + len(b),
+        Pair.Empty => 0,
+    }
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse");
+    let mir = lower_program_to_mir(&prog);
+
+    let run_plan = |fn_name: &str, fn_ret_rc: bool| {
+        let mfn = mir
+            .functions
+            .iter()
+            .find(|f| f.name == fn_name)
+            .unwrap_or_else(|| panic!("missing fn `{fn_name}`"));
+        let reach = compute_reachable_rpo(mfn);
+        let rc_slots: Vec<&str> = mfn
+            .local_types
+            .iter()
+            .filter(|(_, ty)| matches!(ty, MirType::Any | MirType::Text))
+            .map(|(n, _)| n.as_str())
+            .collect();
+        let hooks = SimpleTestHooks::from_mir(mfn, &reach, &rc_slots, fn_ret_rc);
+        let plan = analyze_mir_rc_plan(mfn, &reach, &hooks, MirRcConfig::default());
+        verify_mir_rc_plan(mfn, &reach, &plan)
+            .unwrap_or_else(|e| panic!("plan verify failed for `{fn_name}`: {e:?}"));
+        (mfn, reach, plan)
+    };
+
+    // 1. Fresh temporary `AllocEnum` -> promoted to `moving_enum_loads`.
+    let (_, _, plan_fresh) = run_plan("fresh_enum_match", true);
+    assert!(
+        !plan_fresh.moving_enum_loads.is_empty(),
+        "fresh_enum_match must promote EnumFieldLoad into moving_enum_loads"
+    );
+
+    // 2. Dead owned local `opt` -> promoted to `moving_enum_loads`.
+    let (_, _, plan_dead) = run_plan("dead_local_match", true);
+    assert!(
+        !plan_dead.moving_enum_loads.is_empty(),
+        "dead_local_match must promote EnumFieldLoad into moving_enum_loads"
+    );
+
+    // 3. Multi-payload `Pair.Two(a, b)` -> BOTH index 0 and index 1 promoted!
+    let (_, _, plan_pair) = run_plan("multi_payload_match", false);
+    assert_eq!(
+        plan_pair.moving_enum_loads.len(),
+        2,
+        "multi_payload_match must promote both payload fields, got {:?}",
+        plan_pair.moving_enum_loads
+    );
+
+    // 4. Negative control: live local `opt` matched twice -> first match MUST NOT move!
+    let (mfn_live, _, plan_live) = run_plan("live_local_no_move", false);
+    let enum_loads_live: Vec<MirVal> = mfn_live
+        .blocks
+        .iter()
+        .flat_map(|b| b.insts.iter())
+        .filter_map(|i| match i {
+            MirInst::EnumFieldLoad { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        enum_loads_live.len() >= 2,
+        "expected >= 2 EnumFieldLoads in live_local_no_move"
+    );
+    assert!(
+        !plan_live.moving_enum_loads.contains(&enum_loads_live[0]),
+        "first match on live local `opt` must NOT be in moving_enum_loads, got {:?}",
+        plan_live.moving_enum_loads
+    );
+
+    // 5. Negative control: match guard fallthrough -> arm 1 MUST NOT move, arm 2 CAN move,
+    //    AND injecting arm 1 into `moving_enum_loads` MUST fail Invariant 9!
+    let (mfn_guard, reach_guard, mut plan_guard) = run_plan("guarded_match_no_first_arm_move", true);
+    let guard_loads: Vec<MirVal> = reach_guard
+        .iter()
+        .flat_map(|&bi| mfn_guard.blocks[bi].insts.iter())
+        .filter_map(|i| match i {
+            MirInst::EnumFieldLoad { dst, .. } => Some(*dst),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(guard_loads.len(), 2, "expected 2 EnumFieldLoads in guarded match");
+    assert!(
+        !plan_guard.moving_enum_loads.contains(&guard_loads[0]),
+        "guarded arm 1 with fallback arm 2 reading same index must NOT be in moving_enum_loads"
+    );
+    assert!(
+        plan_guard.moving_enum_loads.contains(&guard_loads[1]),
+        "final fallback arm 2 with no subsequent re-read should be in moving_enum_loads"
+    );
+    // Fault-injection for Invariant 9: force arm 1 into moving_enum_loads -> MUST fail!
+    plan_guard.moving_enum_loads.insert(guard_loads[0]);
+    let errs = verify_mir_rc_plan(mfn_guard, &reach_guard, &plan_guard)
+        .expect_err("Invariant 9 must reject guarded arm 1 re-read in moving_enum_loads");
+    assert!(
+        errs.iter()
+            .any(|e| e.message.contains("has reachable re-read") || e.message.contains("not FreshOwned")),
+        "unexpected Invariant 9 errors: {errs:?}"
+    );
+}

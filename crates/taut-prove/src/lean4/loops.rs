@@ -51,6 +51,9 @@ pub(super) fn try_emit_loop_invariant_theorems(
     pure_callees: &BTreeMap<String, super::synth::PureCalleeInfo<'_>>,
     extra_loop_invariants: &BTreeMap<NodeId, Vec<Expr>>,
     render_ctx: &LeanRenderCtx<'_>,
+    loop_dctx: &super::deps::CallDepCtx<'_>,
+    fn_index: &BTreeMap<String, usize>,
+    can_emit_def: &[bool],
     lean: &mut String,
     obligations: &mut Vec<Lean4ObligationEntry>,
 ) -> bool {
@@ -89,7 +92,18 @@ pub(super) fn try_emit_loop_invariant_theorems(
         return false;
     }
 
-    // Bail out cleanly on unsupported invariant or body features (quantifiers, nested loops, floats).
+    let skip_with_comment = |lean: &mut String, reason: &str| -> bool {
+        if !explicit_invariants.is_empty() {
+            lean.push_str(&format!(
+                "-- Loop-invariant VC for `{}` skipped fail-closed ({}; verified by Taut L0/L1)\n\n",
+                f.name, reason
+            ));
+        }
+        false
+    };
+
+    // Bail out cleanly on unsupported invariant or body features (quantifiers, nested loops,
+    // floats, `unsafe`, raw-pointer/FFI ops such as `MutPtr.of`, or `extern "C"` calls — DEF-223).
     if explicit_invariants
         .iter()
         .any(expr_has_unsupported_loop_feature)
@@ -101,7 +115,10 @@ pub(super) fn try_emit_loop_invariant_theorems(
         || f.ensures.iter().any(expr_has_unsupported_loop_feature)
         || !block_is_supported_loop_body(body)
     {
-        return false;
+        return skip_with_comment(
+            lean,
+            "loop body/contracts reference unmodeled FFI/raw-pointer/unsafe/imperative operation",
+        );
     }
 
     // Collect pre-loop bindings (must all be simple `let`/`var` bindings).
@@ -116,7 +133,10 @@ pub(super) fn try_emit_loop_invariant_theorems(
                 ..
             } => {
                 if expr_has_unsupported_loop_feature(value) {
-                    return false;
+                    return skip_with_comment(
+                        lean,
+                        "pre-loop binding references unmodeled FFI/raw-pointer/unsafe operation",
+                    );
                 }
                 let lty = ty
                     .as_ref()
@@ -135,9 +155,21 @@ pub(super) fn try_emit_loop_invariant_theorems(
     for st in &f.body.stmts[w_idx + 1..] {
         match st {
             Stmt::Let { name, value, .. } => {
+                if expr_has_unsupported_loop_feature(value) {
+                    return skip_with_comment(
+                        lean,
+                        "post-loop binding references unmodeled FFI/raw-pointer/unsafe operation",
+                    );
+                }
                 post_env.insert(name.clone(), subst_expr_map(value, &post_env));
             }
             Stmt::Return { value: Some(v), .. } => {
+                if expr_has_unsupported_loop_feature(v) {
+                    return skip_with_comment(
+                        lean,
+                        "post-loop return references unmodeled FFI/raw-pointer/unsafe operation",
+                    );
+                }
                 tail_expr = Some(subst_expr_map(v, &post_env));
                 break;
             }
@@ -148,6 +180,12 @@ pub(super) fn try_emit_loop_invariant_theorems(
     if tail_expr.is_none()
         && let Some(t) = &f.body.tail
     {
+        if expr_has_unsupported_loop_feature(t) {
+            return skip_with_comment(
+                lean,
+                "post-loop tail references unmodeled FFI/raw-pointer/unsafe operation",
+            );
+        }
         tail_expr = Some(subst_expr_map(t, &post_env));
     }
 
@@ -211,6 +249,71 @@ pub(super) fn try_emit_loop_invariant_theorems(
             || f.ensures.iter().any(|e| expr_indexes_ident(e, arr))
         {
             return false;
+        }
+    }
+
+    // Fail-closed identifier/dependency closure check (DEF-223): every expression that will be
+    // rendered into `loop0_init`, `loop0_pres`, or `ensures_*` MUST reference ONLY declared
+    // params, loop locals, emitted scalar constants/globals, or emitted Lean 4 `def`s — never
+    // undeclared `extern "C"` functions, `MutPtr.of`, `static var`s, or skipped helpers!
+    {
+        let param_locals: BTreeSet<String> = f.params.iter().map(|p| p.name.clone()).collect();
+        let mut loop_locals = param_locals.clone();
+        for (name, _, _, _) in &pre_bindings {
+            loop_locals.insert(name.clone());
+        }
+        let mut ens_locals = loop_locals.clone();
+        ens_locals.insert("result".to_string());
+        let mut deps = BTreeSet::new();
+        let check_expr = |e: &Expr, locs: &BTreeSet<String>, deps: &mut BTreeSet<String>| -> bool {
+            super::deps::collect_expr_call_deps(e, loop_dctx, locs, deps)
+        };
+        let mut closed = f.requires.iter().all(|r| check_expr(r, &param_locals, &mut deps))
+            && check_expr(cond, &loop_locals, &mut deps)
+            && invariants.iter().all(|inv| check_expr(inv, &loop_locals, &mut deps))
+            && decreases.is_none_or(|d| check_expr(d, &loop_locals, &mut deps))
+            && tail_expr.as_ref().is_none_or(|t| check_expr(t, &loop_locals, &mut deps))
+            && f.ensures.iter().all(|e| check_expr(e, &ens_locals, &mut deps));
+        if closed {
+            let mut pre_locs = param_locals.clone();
+            for (name, val, _, _) in &pre_bindings {
+                if !check_expr(val, &pre_locs, &mut deps) {
+                    closed = false;
+                    break;
+                }
+                pre_locs.insert(name.clone());
+            }
+        }
+        if closed {
+            'path_chk: for path in &paths {
+                for pc in &path.conds {
+                    if !check_expr(pc, &loop_locals, &mut deps) {
+                        closed = false;
+                        break 'path_chk;
+                    }
+                }
+                for ev in path.env.values() {
+                    if !check_expr(ev, &loop_locals, &mut deps) {
+                        closed = false;
+                        break 'path_chk;
+                    }
+                }
+                if let Some(er) = &path.early_ret
+                    && !check_expr(er, &loop_locals, &mut deps)
+                {
+                    closed = false;
+                    break 'path_chk;
+                }
+            }
+        }
+        let callees_emitted = deps
+            .iter()
+            .all(|dep| fn_index.get(dep).is_some_and(|&di| can_emit_def[di]));
+        if !closed || !callees_emitted {
+            return skip_with_comment(
+                lean,
+                "loop VC references unexported callee, extern fn, or raw-pointer helper",
+            );
         }
     }
 
@@ -1030,8 +1133,16 @@ fn block_is_supported_loop_body(block: &Block) -> bool {
                 {
                     return false;
                 }
-                if !matches!(target.kind, ExprKind::Ident(_) | ExprKind::Index { .. }) {
-                    return false;
+                match &target.kind {
+                    ExprKind::Ident(_) => {}
+                    ExprKind::Index { target: arr, index } => {
+                        if expr_has_unsupported_loop_feature(arr)
+                            || expr_has_unsupported_loop_feature(index)
+                        {
+                            return false;
+                        }
+                    }
+                    _ => return false,
                 }
             }
             Stmt::Return { value: Some(v), .. } => {
@@ -1125,10 +1236,17 @@ fn expr_has_unsupported_loop_feature(expr: &Expr) -> bool {
     impl<'ast> AstVisitor<'ast> for UnsupportedFinder {
         fn visit_type_expr(&mut self, _: &'ast TypeExpr) {}
         fn visit_block(&mut self, block: &'ast Block) {
-            if !self.0
-                && let Some(t) = &block.tail
-            {
+            if self.0 {
+                return;
+            }
+            if !block.stmts.is_empty() {
+                self.0 = true;
+                return;
+            }
+            if let Some(t) = &block.tail {
                 self.visit_expr(t);
+            } else {
+                self.0 = true;
             }
         }
         fn visit_expr(&mut self, expr: &'ast Expr) {
@@ -1142,7 +1260,20 @@ fn expr_has_unsupported_loop_feature(expr: &Expr) -> bool {
                 | ExprKind::Match { .. }
                 | ExprKind::Old(_)
                 | ExprKind::Await(_)
-                | ExprKind::Try(_) => self.0 = true,
+                | ExprKind::Try(_)
+                | ExprKind::Unsafe(_)
+                | ExprKind::Comptime(_)
+                | ExprKind::ComptimeIf { .. }
+                | ExprKind::ComptimeFor { .. }
+                | ExprKind::MacroCall { .. }
+                | ExprKind::QuoteExpr(_)
+                | ExprKind::QuoteItems(_)
+                | ExprKind::QuoteMatchArms(_)
+                | ExprKind::TryCast { .. }
+                | ExprKind::UnitValue { .. } => self.0 = true,
+                ExprKind::Block(b) | ExprKind::Wrapping(b) => {
+                    self.visit_block(b);
+                }
                 ExprKind::Call { callee, args } => {
                     // Allow `len(x)` and zero-cost nominal `.raw()` unwrapping inside loop VCs.
                     if args.is_empty()
@@ -1158,16 +1289,28 @@ fn expr_has_unsupported_loop_feature(expr: &Expr) -> bool {
                         self.0 = true;
                     }
                 }
-                ExprKind::Block(_)
-                | ExprKind::Unsafe(_)
-                | ExprKind::Wrapping(_)
-                | ExprKind::Comptime(_)
-                | ExprKind::ComptimeIf { .. }
-                | ExprKind::ComptimeFor { .. }
-                | ExprKind::MacroCall { .. }
-                | ExprKind::QuoteExpr(_)
-                | ExprKind::QuoteItems(_)
-                | ExprKind::QuoteMatchArms(_) => {}
+                ExprKind::Field { target, .. } => {
+                    if matches!(
+                        &target.kind,
+                        ExprKind::Ident(t)
+                            if matches!(
+                                t.as_str(),
+                                "Ptr"
+                                    | "MutPtr"
+                                    | "CStr"
+                                    | "Float"
+                                    | "Float32"
+                                    | "Float64"
+                                    | "Int"
+                                    | "Bytes"
+                                    | "Text"
+                            )
+                    ) {
+                        self.0 = true;
+                        return;
+                    }
+                    walk_expr(self, expr);
+                }
                 _ => walk_expr(self, expr),
             }
         }

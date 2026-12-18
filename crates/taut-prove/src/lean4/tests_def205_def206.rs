@@ -360,3 +360,125 @@ pub pure fn bool_cast_roundtrip(flag Bool) Int
     }
     let _ = fs::remove_dir_all(&tmp);
 }
+
+#[test]
+fn def223_loop_vc_exporter_skips_extern_and_mutptr_fail_closed_with_live_lean4() {
+    let src = r#"
+extern "C" fn raw_ecall(op UInt64, addr UInt64, len UInt64) UInt64
+
+// 1. Imperative `while` loop calling `extern "C"` inside `unsafe { ... }` (Keel `ksh.taut` shape).
+pub fn write_chunks_extern(addr UInt64, total UInt64) UInt64 {
+    var rem UInt64 = total
+    var steps Int = 0
+    while rem > 0u64 && steps < 16
+        invariant steps >= 0 && steps <= 16
+        decreases 16 - steps
+    {
+        steps = steps + 1
+        let rc = unsafe { raw_ecall(1u64, addr, rem) }
+        if rc == 0u64 {
+            rem = 0u64
+        } else {
+            return rc
+        }
+    }
+    rem
+}
+
+// 2. Imperative `while` loop branching on `unsafe { MutPtr.of(...) }` in pre-loop & body.
+pub fn poll_mutptr_in_loop(limit Int) Int
+    requires limit >= 0
+{
+    var buf [UInt8; 8] = [0u8; 8]
+    let base_addr = unsafe { MutPtr.of(buf).as(UInt64) }
+    var i Int = 0
+    while i < limit
+        invariant i >= 0 && i <= limit
+        decreases limit - i
+    {
+        let p_addr = unsafe { MutPtr.of(buf).as(UInt64) }
+        if p_addr == base_addr {
+            i = i + 1
+        } else {
+            return -1
+        }
+    }
+    i
+}
+
+// 3. Imperative `while` loop with `MutPtr.of` in post-loop return.
+pub fn post_loop_mutptr_tail(n Int) UInt64
+    requires n >= 0
+{
+    var buf [UInt8; 8] = [0u8; 8]
+    var i Int = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        i = i + 1
+    }
+    unsafe { MutPtr.of(buf).as(UInt64) }
+}
+
+// 4. Positive control: pure verified `while` loop in the same module MUST still emit & pass 0-sorry!
+pub fn pure_count_loop(n Int) Int
+    requires n >= 0
+    ensures result == n
+{
+    var i Int = 0
+    while i < n
+        invariant i >= 0 && i <= n
+        decreases n - i
+    {
+        i = i + 1
+    }
+    i
+}
+"#;
+
+    let prog = taut_syntax::parse(src).expect("parse DEF-223 regression");
+    let tmp = std::env::temp_dir().join(format!(
+        "taut_lean4_def223_loop_ffi_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&tmp);
+    let manifest = write_lean4_export_dir(&tmp, &prog, "Def223LoopFfiSpec").expect("export");
+    let spec = fs::read_to_string(tmp.join(&manifest.spec_file)).unwrap();
+
+    // Never emit undeclared `MutPtr.of` or `raw_ecall` in any Lean theorem!
+    assert!(
+        !spec.contains("MutPtr.of") && !spec.contains("raw_ecall"),
+        "DEF-223: exported Lean 4 spec MUST NOT reference undeclared `MutPtr.of` or `raw_ecall`:\n{}",
+        spec
+    );
+    assert!(
+        spec.contains("skipped fail-closed"),
+        "DEF-223: skipped imperative loops should document fail-closed skip comment:\n{}",
+        spec
+    );
+    // Pure positive control MUST still export all 3 Hoare VCs (init, pres, exit ensures).
+    assert!(
+        spec.contains("taut_obl_pure_count_loop_loop0_init")
+            && spec.contains("taut_obl_pure_count_loop_loop0_pres")
+            && spec.contains("taut_obl_pure_count_loop_ensures_0"),
+        "DEF-223: pure loop positive control must still export all 3 VCs:\n{}",
+        spec
+    );
+    assert!(
+        contains_unsound_lean_token(&spec).is_none(),
+        "DEF-223: expected 0 sorry/admit/axiom in exported spec:\n{}",
+        spec
+    );
+
+    // Live Lean 4 kernel check (0 errors, 0 sorry)!
+    let rep = verify_lean4_certificates_dir(&tmp).expect("verify lean4 DEF-223");
+    assert!(
+        rep.ok && rep.verified == manifest.obligations.len() && rep.verified >= 3,
+        "DEF-223: live Lean 4 kernel verification failed (verified={}/{}): {:?}",
+        rep.verified,
+        manifest.obligations.len(),
+        rep.failed
+    );
+    let _ = fs::remove_dir_all(&tmp);
+}

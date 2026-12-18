@@ -45,6 +45,9 @@ pub(crate) struct MvsCowInfo {
     pub(crate) fn_has_mutation: bool,
     /// `EnumFieldLoad` `dst` values performing a moving unwrap out of a single-use fresh enum.
     pub(crate) moving_enum_unwraps: BTreeSet<MirVal>,
+    /// Subset of `moving_enum_unwraps` lowered with runtime-uniqueness-checked slot-zeroing
+    /// (`emo_uniq_*` / `emo_sh_*`) rather than `freeable_enum_plan`'s zero-branch shell-free.
+    pub(crate) moving_enum_slot_unwraps: BTreeSet<MirVal>,
     /// `TupleLoad` `dst` values performing a moving single-slot unpack out of a dying fresh tuple.
     pub(crate) moving_tuple_unwraps: BTreeSet<MirVal>,
     /// Borrowed COW `FieldLoad` values promoted to owned `+1` temps (retained at `FieldLoad`,
@@ -488,6 +491,7 @@ pub(crate) fn compute_mvs_cow_info(
     unique_local_records: &BTreeSet<String>,
     freeable_enum_load_sites: &BTreeSet<(BlockId, usize)>,
     moving_tuple_unwraps: BTreeSet<MirVal>,
+    moving_enum_slot_unwraps: BTreeSet<MirVal>,
     flat_pod_enabled: &BTreeSet<String>,
     flat_enums: &super::flat_enum::FlatEnumRegistry,
     layouts: &LayoutTables,
@@ -657,6 +661,13 @@ pub(crate) fn compute_mvs_cow_info(
             && enum_has_at_most_one_field(val_ty_names.get(&target).map(String::as_str))
         {
             info.moving_enum_unwraps.insert(dst);
+        }
+    }
+    for dst in moving_enum_slot_unwraps {
+        // Preserve `freeable_enum_plan`'s zero-branch shell-free fast path where it already fired;
+        // every remaining eligible `EnumFieldLoad` uses runtime-uniqueness slot-zeroing (`emo_uniq`).
+        if info.moving_enum_unwraps.insert(dst) {
+            info.moving_enum_slot_unwraps.insert(dst);
         }
     }
     for (slot, p_opt) in rmw_slot_parent {
@@ -1866,6 +1877,9 @@ pub(crate) fn validate_fn_kir_soundness(
         &mark_slot_owned_calls,
         &inline_pod_allocs,
     );
+
+    // ── Check 7: Static KIR Invariant for `@mem.no_cow` Sole-Owned `inout` Roots (`DEF-215`) ──
+    super::validate_nocow::validate_no_cow_inout_kir(fn_kir, f, mvs_cow, uses_taut_rt)?;
 
     // ── Check 1: MVS CoW `rc_inc` conservation across all reachable MIR sinks ────────────────
     if !uses_taut_rt {

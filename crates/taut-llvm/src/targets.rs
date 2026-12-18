@@ -355,12 +355,18 @@ fn infer_os(triple: &str) -> String {
 
 fn infer_arch(triple: &str) -> String {
     let first = triple.split('-').next().unwrap_or(triple);
-    if first.starts_with("thumb") || first.starts_with("arm") && !first.starts_with("arm64") { "arm".into() }
+    if first.starts_with("thumb")
+        || (first.starts_with("arm") && !first.starts_with("arm64"))
+        || triple.contains("cortex-m")
+    {
+        "arm".into()
+    }
     else if first == "aarch64" || first == "arm64" { "arm64".into() }
     else if first == "x86_64" || first == "amd64" { "x86_64".into() }
     else if matches!(first, "i386" | "i486" | "i586" | "i686" | "x86") { "x86".into() }
     else if first.starts_with("riscv32") { "riscv32".into() }
     else if first.starts_with("riscv64") { "riscv64".into() }
+    else if first.starts_with("xtensa") { "xtensa".into() }
     else if first.starts_with("wasm32") { "wasm32".into() }
     else if first.starts_with("wasm64") { "wasm64".into() }
     else if first.starts_with("avr") { "avr".into() }
@@ -369,7 +375,7 @@ fn infer_arch(triple: &str) -> String {
 
 fn infer_ptr_bits(arch: &str) -> u32 {
     match arch {
-        "arm" | "riscv32" | "wasm32" | "x86" => 32,
+        "arm" | "riscv32" | "wasm32" | "x86" | "xtensa" => 32,
         "avr" => 16,
         _ => 64,
     }

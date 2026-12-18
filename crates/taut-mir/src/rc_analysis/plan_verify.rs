@@ -17,7 +17,7 @@
 //! 7. **Exit-drop slot uniqueness & ownership**: `exit_drop_slots` contains no duplicates, and
 //!    every non-spilled slot in `exit_drop_slots` is `SlotOwnership::OwnedRc`.
 
-use super::{ConsumeSite, DropLocalAction, MirRcPlan, ValOwnership};
+use super::{ConsumeSite, DropLocalAction, MirRcPlan, SlotOwnership, ValOwnership};
 use crate::verify::MirVerifyError;
 use crate::{BlockId, MirFunction, MirInst, MirVal};
 use std::collections::{BTreeMap, BTreeSet};
@@ -377,6 +377,103 @@ pub fn verify_mir_rc_plan(
                         target.0, idx
                     ),
                 });
+            }
+        }
+    }
+
+    // 9. `moving_enum_loads` soundness: every entry MUST be a reachable `EnumFieldLoad` whose
+    //    `dst` is `FreshOwned`, whose `target` is `FreshOwned` or a `Borrowed` `LoadLocal` of an
+    //    `OwnedRc` slot, and where NO `EnumFieldLoad` on `(target, index)` is reachable after
+    //    `(bb, ii)` without passing through `target`'s defining block.
+    if !plan.moving_enum_loads.is_empty() {
+        let mut enum_load_info: BTreeMap<MirVal, (BlockId, usize, MirVal, usize)> = BTreeMap::new();
+        let mut loads_by_target: BTreeMap<MirVal, Vec<(u32, usize, usize)>> = BTreeMap::new();
+        let mut load_local_slot: BTreeMap<MirVal, &str> = BTreeMap::new();
+        for &bi in reachable {
+            let bb = &mfn.blocks[bi];
+            for (ii, inst) in bb.insts.iter().enumerate() {
+                match inst {
+                    MirInst::EnumFieldLoad {
+                        dst, target, index, ..
+                    } => {
+                        enum_load_info.insert(*dst, (bb.id, ii, *target, *index));
+                        loads_by_target
+                            .entry(*target)
+                            .or_default()
+                            .push((bb.id.0, ii, *index));
+                    }
+                    MirInst::LoadLocal { dst, name, .. } => {
+                        load_local_slot.insert(*dst, name.as_str());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for &v in &plan.moving_enum_loads {
+            let Some(&(bb, ii, target, idx)) = enum_load_info.get(&v) else {
+                errs.push(MirVerifyError {
+                    fn_name: mfn.name.clone(),
+                    block: val_def_bb.get(&v).copied().unwrap_or(entry_block),
+                    message: format!(
+                        "RC plan error: moving_enum_loads entry %{} is not a reachable EnumFieldLoad",
+                        v.0
+                    ),
+                });
+                continue;
+            };
+            if plan.val_ownership.get(&v) != Some(&ValOwnership::FreshOwned) {
+                errs.push(MirVerifyError {
+                    fn_name: mfn.name.clone(),
+                    block: bb,
+                    message: format!(
+                        "RC plan error: moving_enum_loads dst %{} is not FreshOwned ({:?})",
+                        v.0,
+                        plan.val_ownership.get(&v)
+                    ),
+                });
+            }
+            let target_ok = match plan.val_ownership.get(&target).copied() {
+                Some(ValOwnership::FreshOwned) => true,
+                Some(ValOwnership::Borrowed) => load_local_slot.get(&target).is_some_and(|sn| {
+                    matches!(
+                        plan.slot_ownership.get(*sn),
+                        Some(SlotOwnership::OwnedRc { .. })
+                    )
+                }),
+                _ => false,
+            };
+            if !target_ok {
+                errs.push(MirVerifyError {
+                    fn_name: mfn.name.clone(),
+                    block: bb,
+                    message: format!(
+                        "RC plan error: moving_enum_loads target %{} is neither FreshOwned nor OwnedRc LoadLocal ({:?})",
+                        target.0,
+                        plan.val_ownership.get(&target)
+                    ),
+                });
+            }
+            let def_bb_id = val_def_bb.get(&target).copied().unwrap_or(entry_block).0;
+            if let Some(tloads) = loads_by_target.get(&target) {
+                let has_reread = tloads.iter().any(|&(obb, oii, oidx)| {
+                    if oidx != idx {
+                        return false;
+                    }
+                    if obb == bb.0 && oii > ii {
+                        return true;
+                    }
+                    super::cfg::can_reach_avoiding(bb.0, obb, def_bb_id, mfn, &id_to_bb)
+                });
+                if has_reread {
+                    errs.push(MirVerifyError {
+                        fn_name: mfn.name.clone(),
+                        block: bb,
+                        message: format!(
+                            "RC plan error: moving_enum_loads %{} on enum %{} index {} has reachable re-read",
+                            v.0, target.0, idx
+                        ),
+                    });
+                }
             }
         }
     }

@@ -186,16 +186,45 @@ impl TargetCfg {
 
     pub fn from_target_str(spec: &str) -> Self {
         let s = spec.trim().to_ascii_lowercase();
+        let is_arm32 = !s.contains("aarch64")
+            && !s.contains("arm64")
+            && (s.contains("thumb")
+                || s.contains("cortex-m")
+                || s.starts_with("armv")
+                || s.starts_with("armeb")
+                || s.contains("armv7")
+                || s.contains("armv6")
+                || s.contains("arm32")
+                || s == "arm"
+                || s.starts_with("arm-")
+                || s.ends_with("-arm")
+                || s.contains("-arm-")
+                || s.contains("stm32")
+                || s.contains("rp2040"));
+        let is_xtensa = s.contains("xtensa");
         let os = if s.contains("darwin") || s.contains("macos") || s.contains("apple") {
             "macos"
         } else if s.contains("windows") || s.contains("win32") || s.contains("msvc") || s.contains("mingw") {
             "windows"
         } else if s.contains("wasm") {
             "wasm32"
-        } else if s.contains("freestanding") || s.contains("none") || s.contains("bare") {
+        } else if s.contains("freestanding")
+            || s.contains("none")
+            || s.contains("bare")
+            || s.contains("cortex-m")
+            || s.contains("stm32")
+            || s.contains("rp2040")
+            || s.contains("esp32")
+        {
             "freestanding"
         } else if s.contains("linux") {
             "linux"
+        } else if s.starts_with("thumb")
+            || s.starts_with("armv7em")
+            || s.starts_with("armv7m")
+            || s.starts_with("armv6m")
+        {
+            "freestanding"
         } else {
             std::env::consts::OS
         };
@@ -205,11 +234,17 @@ impl TargetCfg {
             "x86_64"
         } else if s.contains("wasm32") || s == "wasm" {
             "wasm32"
+        } else if s.contains("wasm64") {
+            "wasm64"
         } else if s.contains("riscv64") {
             "riscv64"
-        } else if s.contains("riscv32") {
+        } else if s.contains("riscv32") || s.contains("esp32c3") || s.contains("esp32c6") {
             "riscv32"
-        } else if s.contains("i686") || s.contains("x86") {
+        } else if is_arm32 {
+            "arm"
+        } else if is_xtensa {
+            "xtensa"
+        } else if s.contains("i686") || s.contains("i386") || s.contains("x86") {
             "x86"
         } else {
             std::env::consts::ARCH
@@ -221,7 +256,7 @@ impl TargetCfg {
             _ => "unix",
         };
         let pointer_width = match arch {
-            "wasm32" | "riscv32" | "x86" => 32,
+            "wasm32" | "riscv32" | "x86" | "arm" | "xtensa" => 32,
             _ => 64,
         };
         Self {
@@ -284,9 +319,9 @@ pub fn validate_cfg_or_target_attr(attr: &Attr) -> Result<(), String> {
                         ExprKind::Str(s) | ExprKind::Ident(s) => s.as_str(),
                         _ => return Err(format!("`@{}` key `{}` expects a string architecture name", attr.name, k)),
                     };
-                    if !matches!(v, "aarch64" | "arm64" | "x86_64" | "amd64" | "wasm32" | "riscv64" | "riscv32" | "x86") {
+                    if !matches!(v, "aarch64" | "arm64" | "arm" | "x86_64" | "amd64" | "wasm32" | "wasm64" | "riscv64" | "riscv32" | "xtensa" | "x86") {
                         return Err(format!(
-                            "unknown arch `{}` in `@{}`; expected one of `aarch64`, `x86_64`, `wasm32`, `riscv64`, `riscv32`, `x86`",
+                            "unknown arch `{}` in `@{}`; expected one of `aarch64`, `arm`, `x86_64`, `wasm32`, `wasm64`, `riscv64`, `riscv32`, `xtensa`, `x86`",
                             v, attr.name
                         ));
                     }
@@ -1472,5 +1507,96 @@ pub fn check_distinct() (Bool, Bool, Bool, Bool, Bool) {
             panic!("expected GenericInst callee, got {:?}", callee.kind);
         };
         assert_eq!(type_args, &[order_v1]);
+    }
+
+    #[test]
+    fn def222_target_cfg_from_target_str_arm32_and_keel_matrix() {
+        let cases = [
+            // 32-bit ARM / Cortex-M embedded targets (DEF-222)
+            ("thumbv7em-none-eabi", "freestanding", "arm", "none", 32),
+            ("thumbv7m-none-eabi", "freestanding", "arm", "none", 32),
+            ("thumbv6m-none-eabi", "freestanding", "arm", "none", 32),
+            ("cortex-m4", "freestanding", "arm", "none", 32),
+            ("cortex-m0", "freestanding", "arm", "none", 32),
+            ("cortex-m7", "freestanding", "arm", "none", 32),
+            ("armv7em", "freestanding", "arm", "none", 32),
+            ("armv7em-none-eabihf", "freestanding", "arm", "none", 32),
+            ("arm-none-eabi", "freestanding", "arm", "none", 32),
+            ("stm32f4", "freestanding", "arm", "none", 32),
+            ("rp2040", "freestanding", "arm", "none", 32),
+            // 32-bit ARM Linux targets
+            ("arm-unknown-linux-gnueabihf", "linux", "arm", "unix", 32),
+            ("armv7-unknown-linux-gnueabihf", "linux", "arm", "unix", 32),
+            ("linux-arm", "linux", "arm", "unix", 32),
+            // Other Keel / embedded / hosted targets
+            ("riscv32-unknown-none-elf", "freestanding", "riscv32", "none", 32),
+            ("esp32c3", "freestanding", "riscv32", "none", 32),
+            ("riscv64-freestanding", "freestanding", "riscv64", "none", 64),
+            ("aarch64-freestanding", "freestanding", "aarch64", "none", 64),
+            ("x86_64-linux", "linux", "x86_64", "unix", 64),
+            ("aarch64-macos", "macos", "aarch64", "unix", 64),
+            ("arm64-apple-darwin", "macos", "aarch64", "unix", 64),
+            ("linux-arm64", "linux", "aarch64", "unix", 64),
+            ("x86_64-windows", "windows", "x86_64", "windows", 64),
+            ("wasm32", "wasm32", "wasm32", "wasm", 32),
+        ];
+        for (spec, exp_os, exp_arch, exp_family, exp_pw) in cases {
+            let cfg = TargetCfg::from_target_str(spec);
+            assert_eq!(
+                (cfg.os.as_str(), cfg.arch.as_str(), cfg.family.as_str(), cfg.pointer_width),
+                (exp_os, exp_arch, exp_family, exp_pw),
+                "DEF-222 mismatch for target `{spec}`: got {cfg:?}"
+            );
+        }
+
+        // Verify LayoutEngine computes `USize.type.size == 4` for thumbv7em-none-eabi & cortex-m4
+        // and `8` for aarch64-freestanding & arm64-apple-darwin.
+        let prog = parse("pub const X Int = USize.type.size").expect("parse");
+        for (spec, exp_usize_bytes) in [
+            ("thumbv7em-none-eabi", 4usize),
+            ("cortex-m4", 4usize),
+            ("arm-unknown-linux-gnueabihf", 4usize),
+            ("riscv32-unknown-none-elf", 4usize),
+            ("aarch64-freestanding", 8usize),
+            ("arm64-apple-darwin", 8usize),
+        ] {
+            let mut p = prog.clone();
+            p.target_cfg = TargetCfg::from_target_str(spec);
+            let eng = LayoutEngine::from_program(&p);
+            let (usize_bytes, usize_align) = eng.size_and_align(&TypeExpr::Named {
+                name: "USize".into(),
+                version: None,
+                args: vec![],
+                span: Span::new(0, 0, 0, 0),
+            });
+            assert_eq!(
+                (usize_bytes, usize_align),
+                (exp_usize_bytes, exp_usize_bytes),
+                "DEF-222: expected USize.type.size/align == {exp_usize_bytes} for `{spec}`, got ({usize_bytes}, {usize_align})"
+            );
+        }
+
+        // Verify `@target(arch = "arm")` and `@target(target_pointer_width = 32)` validate & filter cleanly.
+        let arm_src = r#"
+@target(os = "freestanding", arch = "arm", target_pointer_width = 32)
+pub fn only_arm32() Int { 1 }
+
+@target(target_pointer_width = 64)
+pub fn only_64() Int { 2 }
+"#;
+        set_active_target_cfg(Some(TargetCfg::from_target_str("thumbv7em-none-eabi")));
+        let mut p_arm = parse(arm_src).expect("parse arm32 target cfg");
+        let check_res = eval_cfg_attrs_checked(&mut p_arm);
+        set_active_target_cfg(None);
+        check_res.expect("arm32 @target must validate");
+        let kept: Vec<&str> = p_arm
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Fn(f) => Some(f.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kept, vec!["only_arm32"]);
     }
 }

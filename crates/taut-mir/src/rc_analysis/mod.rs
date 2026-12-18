@@ -354,6 +354,11 @@ pub struct MirRcPlan {
     /// `taut_rc_take_slot(target, index, 1)` (zeroing moved slots so the tuple drop skips them
     /// while dropping any unmoved `_` slots immediately, and falling back to `rc_inc` if shared).
     pub moving_tuple_loads: BTreeSet<MirVal>,
+    /// Zero-CoW moving `EnumFieldLoad` `dst`s unpacking a non-escaping dying `FreshOwned` or
+    /// dead-local enum scrutinee via `taut_rc_take_slot(target, index, 1)` (zeroing the moved
+    /// payload slot when `RC == 1` so unextracted sibling fields still drop cleanly while
+    /// preserving `RC == 1` on the extracted payload, and falling back to `rc_inc` if shared).
+    pub moving_enum_loads: BTreeSet<MirVal>,
     /// `Borrowed` SSA values live across a mutation of their owning slot (retained at def -> `FreshOwned`).
     pub retain_on_def: BTreeSet<MirVal>,
     /// `LoadLocal` SSA values whose `+1` ownership transfers at a later `DropLocal` (`ZeroOnlyTransfer`).
