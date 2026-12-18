@@ -31,6 +31,18 @@ pub pure fn verify_gate_fail_closed(verify_ok Bool) Bool
     verify_ok
 }
 
+/// Strict fail-closed clause gate (`DEF-228`): emitting `.kbc` requires BOTH overall
+/// verification success AND zero refuted / zero unsupported contract clauses.
+pub pure fn verify_gate_all_clauses_proved(
+    verify_ok Bool,
+    refuted_count Int,
+    unsupported_count Int
+) Bool
+    ensures result == (verify_ok && refuted_count == 0 && unsupported_count == 0)
+{
+    verify_ok && refuted_count == 0 && unsupported_count == 0
+}
+
 /// Pinned kernel: Stage-1 Diverse Double-Compiling (DDC) artifact equivalence —
 /// both independent Stage-1 builds (`S1_kova` and `S1_llvm`) succeeded with valid
 /// 64-char SHA-256 digests and produced bit-identical outputs.

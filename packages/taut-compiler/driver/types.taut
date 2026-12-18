@@ -117,15 +117,18 @@ impl CompileOptions {
 }
 
 pub record CheckSummary {
-    pub ok               Bool
-    pub files_checked    Int
-    pub modules_loaded   Int
-    pub l0_proofs        ProofTotal
-    pub farkas_certified ProofTotal
-    pub bv_certified     ProofTotal
-    pub diag_count       DiagTotal
-    pub messages         List[Text]
-    pub json_body        Text
+    pub ok                  Bool
+    pub files_checked       Int
+    pub modules_loaded      Int
+    pub l0_proofs           ProofTotal
+    pub farkas_certified    ProofTotal
+    pub bv_certified        ProofTotal
+    pub clauses_proved      ProofTotal
+    pub clauses_refuted     DiagTotal
+    pub clauses_unsupported DiagTotal
+    pub diag_count          DiagTotal
+    pub messages            List[Text]
+    pub json_body           Text
 }
 
 impl CheckSummary {
@@ -137,10 +140,17 @@ impl CheckSummary {
             l0_proofs = ProofTotal.from(0)
             farkas_certified = ProofTotal.from(0)
             bv_certified = ProofTotal.from(0)
+            clauses_proved = ProofTotal.from(0)
+            clauses_refuted = DiagTotal.from(0)
+            clauses_unsupported = DiagTotal.from(0)
             diag_count = DiagTotal.from(0)
             messages = []
             json_body = "{\"ok\":true}"
         }
+    }
+
+    pub pure fn all_clauses_proved(self) Bool {
+        self.clauses_refuted.raw() == 0 && self.clauses_unsupported.raw() == 0
     }
 
     pub pure fn format_human(self) Text {
@@ -156,10 +166,18 @@ impl CheckSummary {
             b.push_int(self.farkas_certified.raw())
             b.push(", bv=")
             b.push_int(self.bv_certified.raw())
+            b.push(", clauses_proved=")
+            b.push_int(self.clauses_proved.raw())
             b.push(")")
         } else {
             b.push("FAIL (diagnostics=")
             b.push_int(self.diag_count.raw())
+            if self.clauses_refuted.raw() > 0 || self.clauses_unsupported.raw() > 0 {
+                b.push(", clauses_refuted=")
+                b.push_int(self.clauses_refuted.raw())
+                b.push(", clauses_unsupported=")
+                b.push_int(self.clauses_unsupported.raw())
+            }
             b.push(")")
             var i = 0
             while i < len(self.messages) {

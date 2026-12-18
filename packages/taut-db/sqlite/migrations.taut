@@ -1,0 +1,182 @@
+// packages/taut-db/sqlite/migrations.taut — Transaction-Safe SQLite Schema Migration Runner
+// Owns `@linear SqliteTx` (compile-time E0821 leak prevention) and atomic idempotent migrations
+// in `_taut_migrations`, guaranteeing unconditional `ROLLBACK` on DDL, history insert, or `COMMIT` failure.
+
+import std.core as types
+import std.text
+import std.text as builder
+
+/// Single ordered SQLite schema migration step.
+pub record MigrationStep {
+    pub version types.Positive
+    pub name    Text
+    pub up_sql  Text
+}
+
+impl MigrationStep {
+    pub pure fn new(version types.Positive, name Text, up_sql Text) MigrationStep {
+        MigrationStep { version, name, up_sql }
+    }
+}
+
+/// Compile-time must-consume (`@linear`, `E0821`) SQLite transaction handle.
+/// Dropping `SqliteTx` without calling `.commit(db)` or `.rollback(db)` (including via early `?`)
+/// is a compile-time error, preventing connections from leaking open transactions.
+/// Stores the connection pointer address (not a `Drop`-owning `SqliteDb` copy) so consuming
+/// `SqliteTx` never closes the caller's database handle and detects cross-handle misuse fail-closed.
+@linear
+pub record SqliteTx {
+    conn_addr Int
+}
+
+impl SqliteTx {
+    fn check_conn(inout self, db SqliteDb) Result[Bool, Text] {
+        if !db.is_open() {
+            return Err("sqlite3 database is closed")
+        }
+        let addr = unsafe { db.raw.as(Int) }
+        if self.conn_addr == 0 || self.conn_addr != addr {
+            return Err("SqliteTx does not match target SqliteDb connection")
+        }
+        Ok(true)
+    }
+
+    /// Executes a SQL statement inside this active transaction (`inout self` keeps `SqliteTx` live).
+    pub fn exec(inout self, db SqliteDb, sql Text) Result[Int, Text] {
+        discard self.check_conn(db)?
+        db.exec(sql)
+    }
+
+    /// Executes an integer scalar query inside this active transaction.
+    pub fn query_int(inout self, db SqliteDb, sql Text) Result[Int, Text] {
+        discard self.check_conn(db)?
+        db.query_int(sql)
+    }
+
+    /// Executes a text scalar query inside this active transaction.
+    pub fn query_text(inout self, db SqliteDb, sql Text) Result[Text, Text] {
+        discard self.check_conn(db)?
+        db.query_text(sql)
+    }
+
+    /// Commits this transaction and consumes `self` (`@linear` E0821).
+    /// If `COMMIT` fails (e.g., deferred constraint violation or lock error), unconditionally
+    /// issues `ROLLBACK` so the connection is never left stuck inside an active transaction.
+    pub fn commit(self, db SqliteDb) Result[Int, Text] {
+        if !db.is_open() {
+            return Err("sqlite3 database is closed")
+        }
+        let addr = unsafe { db.raw.as(Int) }
+        if self.conn_addr == 0 || self.conn_addr != addr {
+            return Err("SqliteTx.commit called with mismatched SqliteDb connection")
+        }
+        match db.exec("COMMIT") {
+            Ok(n) => Ok(n)
+            Err(e) => {
+                discard db.exec("ROLLBACK")
+                Err("sqlite transaction commit failed (rolled back): " ++ e)
+            }
+        }
+    }
+
+    /// Rolls back this transaction and consumes `self` (`@linear` E0821).
+    pub fn rollback(self, db SqliteDb) Result[Int, Text] {
+        if !db.is_open() {
+            return Err("sqlite3 database is closed")
+        }
+        let addr = unsafe { db.raw.as(Int) }
+        if self.conn_addr == 0 || self.conn_addr != addr {
+            return Err("SqliteTx.rollback called with mismatched SqliteDb connection")
+        }
+        db.exec("ROLLBACK")
+    }
+}
+
+pure fn _sql_escape_single_quotes(s Text) Text {
+    var b = builder.TextBuilder.new()
+    var i = 0
+    let n = len(s)
+    while i < n {
+        if s.byte_at(i) == 39 {
+            b.push("''")
+        } else {
+            b.push(s[i..i + 1])
+        }
+        i += 1
+    }
+    b.finish()
+}
+
+impl SqliteDb {
+    /// Starts an explicit `BEGIN IMMEDIATE` transaction returning a must-consume `@linear SqliteTx`.
+    pub fn begin_immediate(self) Result[SqliteTx, Text] {
+        discard self.exec("BEGIN IMMEDIATE")?
+        let addr = unsafe { self.raw.as(Int) }
+        Ok(SqliteTx { conn_addr = addr })
+    }
+
+    fn apply_migration_step(
+        self,
+        version types.Positive,
+        name Text,
+        up_sql Text
+    ) Result[Bool, Text] {
+        let check_sql = "SELECT COUNT(*) FROM _taut_migrations WHERE version = " ++ text.from_int(version)
+        let cnt = self.query_int(check_sql)?
+        if cnt != 0 {
+            return Ok(false)
+        }
+        var tx = self.begin_immediate()?
+        match tx.exec(self, up_sql) {
+            Ok(_) => {
+                let safe_name = _sql_escape_single_quotes(name)
+                let hist_sql = "INSERT INTO _taut_migrations (version, name) VALUES ("
+                    ++ text.from_int(version) ++ ", '" ++ safe_name ++ "')"
+                match tx.exec(self, hist_sql) {
+                    Ok(_) => {
+                        match tx.commit(self) {
+                            Ok(_) => Ok(true)
+                            Err(e) => Err(
+                                "migration v" ++ text.from_int(version) ++ " (" ++ name ++ ") commit failed: " ++ e
+                            )
+                        }
+                    }
+                    Err(e) => {
+                        discard tx.rollback(self)
+                        Err(
+                            "migration v" ++ text.from_int(version) ++ " (" ++ name ++ ") history insert failed: " ++ e
+                        )
+                    }
+                }
+            }
+            Err(e) => {
+                discard tx.rollback(self)
+                Err(
+                    "migration v" ++ text.from_int(version) ++ " (" ++ name ++ ") failed: " ++ e
+                )
+            }
+        }
+    }
+
+    /// Atomically applies unapplied `MigrationStep`s in order and records them in `_taut_migrations`.
+    /// Each step executes inside a `@linear SqliteTx`: any failure in `st.up_sql`, the
+    /// `_taut_migrations` history `INSERT`, or `COMMIT` unconditionally rolls back the entire step
+    /// and leaves the connection outside any active transaction.
+    pub fn run_migrations(self, steps List[MigrationStep]) Result[Int, Text] {
+        discard self.exec(
+            "CREATE TABLE IF NOT EXISTS _taut_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+        )?
+        var applied = 0
+        var i = 0
+        while i < len(steps) {
+            let ver = steps[i].version
+            let nm = steps[i].name
+            let sql = steps[i].up_sql
+            if self.apply_migration_step(ver, nm, sql)? {
+                applied += 1
+            }
+            i += 1
+        }
+        Ok(applied)
+    }
+}

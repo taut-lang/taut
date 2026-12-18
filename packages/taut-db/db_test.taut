@@ -1189,3 +1189,165 @@ fn test_conn_pool_and_refinement_sql_ddl() {
     )
     assert ddl == "CREATE TABLE IF NOT EXISTS trades (id INTEGER PRIMARY KEY, qty INTEGER NOT NULL, price INTEGER NOT NULL, CHECK(qty > 0), CHECK(price >= 1));"
 }
+
+// =========================================================================
+// 5. DEF-229: SQLite Transaction-Safe Migrations & Rollback Atomicity
+// =========================================================================
+
+@test
+fn test_def229_sqlite_migration_history_insert_failure_rolls_back_ddl_and_tx() {
+    match sqlite_open(":memory:") {
+        Err(_) => { assert false }
+        Ok(db) => {
+            // Pre-create `_taut_migrations` with a BEFORE INSERT trigger that aborts history insert
+            // AFTER `st.up_sql` (`CREATE TABLE foo (id INTEGER)`) has already succeeded!
+            assert match db.exec(
+                "CREATE TABLE _taut_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL)"
+            ) {
+                Ok(_) => true
+                Err(_) => false
+            }
+            assert match db.exec(
+                "CREATE TRIGGER fail_hist_insert BEFORE INSERT ON _taut_migrations BEGIN SELECT RAISE(ABORT, 'boom'); END;"
+            ) {
+                Ok(_) => true
+                Err(_) => false
+            }
+
+            let steps = [
+                MigrationStep.new(1, "create_foo", "CREATE TABLE foo (id INTEGER PRIMARY KEY)")
+            ]
+            // 1. Migration MUST fail closed with Err(...)
+            let got_err = match db.run_migrations(steps) {
+                Ok(_) => false
+                Err(msg) => msg.contains("history insert failed")
+            }
+            assert got_err
+
+            // 2. DDL table `foo` MUST be rolled back (does NOT exist in sqlite_master on same connection!)
+            match db.query_int("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'foo'") {
+                Ok(cnt) => { assert cnt == 0 }
+                Err(_) => { assert false }
+            }
+
+            // 3. Connection MUST NOT be stuck inside an open transaction:
+            //    a fresh `BEGIN IMMEDIATE` + `ROLLBACK` MUST succeed cleanly!
+            assert match db.exec("BEGIN IMMEDIATE") {
+                Ok(_) => true
+                Err(_) => false
+            }
+            assert match db.exec("ROLLBACK") {
+                Ok(_) => true
+                Err(_) => false
+            }
+            db.close()
+        }
+    }
+}
+
+@test
+fn test_def229_sqlite_migration_commit_failure_idempotent_and_ddl_rollback() {
+    match sqlite_open(":memory:") {
+        Err(_) => { assert false }
+        Ok(db) => {
+            // 1. Multi-step idempotent migrations (including single-quote escaping in migration name)
+            let steps = [
+                MigrationStep.new(
+                    1,
+                    "init_users_v1's",
+                    "CREATE TABLE users (id INTEGER PRIMARY KEY, email TEXT NOT NULL)"
+                ),
+                MigrationStep.new(
+                    2,
+                    "init_orders_v2",
+                    "CREATE TABLE orders (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL)"
+                ),
+            ]
+            match db.run_migrations(steps) {
+                Ok(n1) => { assert n1 == 2 }
+                Err(_) => { assert false }
+            }
+            // Re-running is idempotent (0 new migrations applied)
+            match db.run_migrations(steps) {
+                Ok(n2) => { assert n2 == 0 }
+                Err(_) => { assert false }
+            }
+            match db.query_int("SELECT COUNT(*) FROM _taut_migrations") {
+                Ok(cnt) => { assert cnt == 2 }
+                Err(_) => { assert false }
+            }
+            match db.query_text("SELECT name FROM _taut_migrations WHERE version = 1") {
+                Ok(nm) => { assert nm == "init_users_v1's" }
+                Err(_) => { assert false }
+            }
+
+            // 2. DDL syntax error partway through step 3 rolls back partial DDL and clears tx state!
+            let bad_ddl_steps = [
+                MigrationStep.new(
+                    3,
+                    "partial_bad_ddl",
+                    "CREATE TABLE ghost_tbl (id INTEGER); NOT VALID SQL SYNTAX;"
+                )
+            ]
+            assert match db.run_migrations(bad_ddl_steps) {
+                Ok(_) => false
+                Err(msg) => msg.contains("migration v3")
+            }
+            match db.query_int("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ghost_tbl'") {
+                Ok(cnt) => { assert cnt == 0 }
+                Err(_) => { assert false }
+            }
+            // Connection MUST be outside any open transaction
+            assert match db.exec("BEGIN IMMEDIATE") { Ok(_) => true Err(_) => false }
+            assert match db.exec("ROLLBACK") { Ok(_) => true Err(_) => false }
+
+            // 3. Deferred foreign-key violation failing specifically at COMMIT MUST roll back cleanly!
+            assert match db.exec("PRAGMA foreign_keys = ON;") { Ok(_) => true Err(_) => false }
+            assert match db.exec("CREATE TABLE parent_fk (id INTEGER PRIMARY KEY);") { Ok(_) => true Err(_) => false }
+            assert match db.exec(
+                "CREATE TABLE child_fk (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent_fk(id) DEFERRABLE INITIALLY DEFERRED);"
+            ) {
+                Ok(_) => true
+                Err(_) => false
+            }
+            let commit_fail_steps = [
+                MigrationStep.new(
+                    4,
+                    "deferred_fk_fail",
+                    "CREATE TABLE ephemeral_fk (id INTEGER); INSERT INTO child_fk (id, pid) VALUES (1, 999);"
+                )
+            ]
+            assert match db.run_migrations(commit_fail_steps) {
+                Ok(_) => false
+                Err(msg) => msg.contains("commit failed")
+            }
+            // Both `ephemeral_fk` and `_taut_migrations` v4 MUST be rolled back!
+            match db.query_int("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'ephemeral_fk'") {
+                Ok(cnt) => { assert cnt == 0 }
+                Err(_) => { assert false }
+            }
+            match db.query_int("SELECT COUNT(*) FROM _taut_migrations WHERE version = 4") {
+                Ok(cnt) => { assert cnt == 0 }
+                Err(_) => { assert false }
+            }
+            // Connection MUST NOT be stuck in an open transaction after failed COMMIT!
+            assert match db.exec("BEGIN IMMEDIATE") { Ok(_) => true Err(_) => false }
+            assert match db.exec("ROLLBACK") { Ok(_) => true Err(_) => false }
+
+            // 4. Direct `@linear SqliteTx` commit & rollback lifecycle
+            match db.begin_immediate() {
+                Err(_) => { assert false }
+                Ok(tx_in) => {
+                    var tx = tx_in
+                    assert match tx.exec(db, "INSERT INTO parent_fk (id) VALUES (42)") { Ok(_) => true Err(_) => false }
+                    assert match tx.commit(db) { Ok(_) => true Err(_) => false }
+                }
+            }
+            match db.query_int("SELECT COUNT(*) FROM parent_fk WHERE id = 42") {
+                Ok(cnt) => { assert cnt == 1 }
+                Err(_) => { assert false }
+            }
+            db.close()
+        }
+    }
+}

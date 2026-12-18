@@ -1,0 +1,1158 @@
+// packages/taut-compiler/verify/l0_contracts.taut
+// Fail-Closed Stage-3 Contract Clause Verifier (`DEF-228`):
+//   - Recursive logical clause decomposition (`&&`, `||`, `!`) with ZERO silent clause drops
+//   - Path-sensitive branch splitting over `if`/`else` & block return expressions
+//   - Explicit `ClauseStatus` (`Proved`, `Refuted`, `Unsupported`) accounting on `L0Verifier`
+
+import taut_kernel as tk
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 5. Fail-Closed Contract Clause Verification on `L0Verifier`
+// ============================================================================
+
+pure fn combine_conj_status(a AtomicCheckRes, b AtomicCheckRes) AtomicCheckRes {
+    if a.status.tag() == ClauseStatus.Proved.tag() && b.status.tag() == ClauseStatus.Proved.tag() {
+        let use_f = a.used_farkas || b.used_farkas
+        let tier = if use_f { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+        return AtomicCheckRes.proved(tier, a.detail, use_f)
+    }
+    if a.status.tag() == ClauseStatus.Refuted.tag() {
+        return a
+    }
+    if b.status.tag() == ClauseStatus.Refuted.tag() {
+        return b
+    }
+    if a.status.tag() == ClauseStatus.Unsupported.tag() {
+        return a
+    }
+    b
+}
+
+pure fn combine_disj_status(a AtomicCheckRes, b AtomicCheckRes) AtomicCheckRes {
+    if a.status.tag() == ClauseStatus.Proved.tag() {
+        return a
+    }
+    if b.status.tag() == ClauseStatus.Proved.tag() {
+        return b
+    }
+    if a.status.tag() == ClauseStatus.Refuted.tag() && b.status.tag() == ClauseStatus.Refuted.tag() {
+        return AtomicCheckRes.refuted(a.detail)
+    }
+    AtomicCheckRes.unsupported("disjunction unproved by L0 domain")
+}
+
+pure fn flip_cmp_op(op_tag UInt8) UInt8 {
+    if op_tag == syntax.BinOpKind.BinLt.tag() { syntax.BinOpKind.BinGe.tag() }
+    else if op_tag == syntax.BinOpKind.BinLe.tag() { syntax.BinOpKind.BinGt.tag() }
+    else if op_tag == syntax.BinOpKind.BinGt.tag() { syntax.BinOpKind.BinLe.tag() }
+    else if op_tag == syntax.BinOpKind.BinGe.tag() { syntax.BinOpKind.BinLt.tag() }
+    else if op_tag == syntax.BinOpKind.BinEq.tag() { syntax.BinOpKind.BinNe.tag() }
+    else if op_tag == syntax.BinOpKind.BinNe.tag() { syntax.BinOpKind.BinEq.tag() }
+    else { syntax.BinOpKind.BinNone.tag() }
+}
+
+pure fn check_scalar_result_bound(
+    actual Interval,
+    op_tag UInt8,
+    c Int
+) AtomicCheckRes {
+    if actual.empty {
+        return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
+    }
+    if op_tag == syntax.BinOpKind.BinNe.tag() {
+        if !actual.contains(c) {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "interval excludes forbidden constant", false)
+        }
+        if actual.is_point() && actual.lo == c {
+            return AtomicCheckRes.refuted("actual value " ++ actual.format() ++ " equals forbidden " ++ text.from_int(c))
+        }
+        return AtomicCheckRes.unsupported("inferred " ++ actual.format() ++ " may equal " ++ text.from_int(c))
+    }
+    var req_lo = VERIFY_I64_MIN
+    var req_hi = VERIFY_I64_MAX
+    if op_tag == syntax.BinOpKind.BinGe.tag() {
+        req_lo = c
+    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+        if c == VERIFY_I64_MAX {
+            return AtomicCheckRes.refuted("no 64-bit integer exceeds I64_MAX")
+        }
+        req_lo = wrapping { c + 1 }
+    } else if op_tag == syntax.BinOpKind.BinLe.tag() {
+        req_hi = c
+    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+        if c == VERIFY_I64_MIN {
+            return AtomicCheckRes.refuted("no 64-bit integer is below I64_MIN")
+        }
+        req_hi = wrapping { c - 1 }
+    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+        req_lo = c
+        req_hi = c
+    } else {
+        return AtomicCheckRes.unsupported("unsupported scalar comparison operator")
+    }
+    if iv_subset(actual.lo, actual.hi, req_lo, req_hi) {
+        if KernelProofBridge.certify_range_farkas("result", actual.lo, actual.hi, req_lo, req_hi) {
+            return AtomicCheckRes.proved(ProofTier.TierKernelFarkas, "certified via taut-kernel Farkas", true)
+        }
+        return AtomicCheckRes.proved(ProofTier.TierL0Interval, "proved via L0 interval", false)
+    }
+    if actual.hi < req_lo || actual.lo > req_hi {
+        return AtomicCheckRes.refuted(
+            "inferred " ++ actual.format() ++ " is disjoint from [" ++ text.from_int(req_lo) ++ ", " ++ text.from_int(req_hi) ++ "]"
+        )
+    }
+    AtomicCheckRes.unsupported(
+        "inferred " ++ actual.format() ++ " not within [" ++ text.from_int(req_lo) ++ ", " ++ text.from_int(req_hi) ++ "]"
+    )
+}
+
+pure fn eval_diff_against_zero(d_iv Interval, op_tag UInt8) AtomicCheckRes {
+    if d_iv.empty {
+        return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
+    }
+    if op_tag == syntax.BinOpKind.BinLe.tag() {
+        if d_iv.hi <= 0 { return AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear difference <= 0", false) }
+        if d_iv.lo > 0 { return AtomicCheckRes.refuted("linear difference " ++ d_iv.format() ++ " > 0") }
+    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+        if d_iv.hi < 0 { return AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear difference < 0", false) }
+        if d_iv.lo >= 0 { return AtomicCheckRes.refuted("linear difference " ++ d_iv.format() ++ " >= 0") }
+    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+        if d_iv.lo >= 0 { return AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear difference >= 0", false) }
+        if d_iv.hi < 0 { return AtomicCheckRes.refuted("linear difference " ++ d_iv.format() ++ " < 0") }
+    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+        if d_iv.lo > 0 { return AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear difference > 0", false) }
+        if d_iv.hi <= 0 { return AtomicCheckRes.refuted("linear difference " ++ d_iv.format() ++ " <= 0") }
+    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+        if d_iv.lo == 0 && d_iv.hi == 0 {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear difference == 0", false)
+        }
+        if d_iv.hi < 0 || d_iv.lo > 0 {
+            return AtomicCheckRes.refuted("linear difference " ++ d_iv.format() ++ " != 0")
+        }
+    } else if op_tag == syntax.BinOpKind.BinNe.tag() {
+        if d_iv.hi < 0 || d_iv.lo > 0 {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "linear difference != 0", false)
+        }
+        if d_iv.lo == 0 && d_iv.hi == 0 { return AtomicCheckRes.refuted("linear difference is identically 0") }
+    }
+    AtomicCheckRes.unsupported("linear difference " ++ d_iv.format() ++ " does not discharge relation")
+}
+
+pure fn check_rel_diff_pair(env L0Env, dp DiffPair, op_tag UInt8) Option[AtomicCheckRes] {
+    // Checking `dp.lhs - dp.rhs + dp.offset <op> 0`
+    if op_tag == syntax.BinOpKind.BinLe.tag() {
+        match tk.I64Math.checked_sub(0, dp.offset) {
+            Some(req) => {
+                match env.best_diff_le(dp.lhs, dp.rhs) {
+                    Some(act) => {
+                        if act <= req {
+                            let fk = KernelProofBridge.certify_diff_farkas(dp.lhs, dp.rhs, act, req)
+                            let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+                            return Some(AtomicCheckRes.proved(tier, "relational difference proved via Farkas/L0", fk))
+                        }
+                    }
+                    None => {}
+                }
+                match tk.I64Math.checked_sub(dp.offset, 1) {
+                    Some(contra_lim) => {
+                        match env.best_diff_le(dp.rhs, dp.lhs) {
+                            Some(rev) => {
+                                if rev <= contra_lim {
+                                    return Some(AtomicCheckRes.refuted("relational invariant contradicts <= bound"))
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+        match tk.I64Math.checked_sub(-1, dp.offset) {
+            Some(req) => {
+                match env.best_diff_le(dp.lhs, dp.rhs) {
+                    Some(act) => {
+                        if act <= req {
+                            let fk = KernelProofBridge.certify_diff_farkas(dp.lhs, dp.rhs, act, req)
+                            let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+                            return Some(AtomicCheckRes.proved(tier, "strict relational difference proved via Farkas/L0", fk))
+                        }
+                    }
+                    None => {}
+                }
+                match env.best_diff_le(dp.rhs, dp.lhs) {
+                    Some(rev) => {
+                        if rev <= dp.offset {
+                            return Some(AtomicCheckRes.refuted("relational invariant contradicts < bound"))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+        // `dp.lhs - dp.rhs + dp.offset >= 0` <=> `dp.rhs - dp.lhs <= dp.offset`
+        match env.best_diff_le(dp.rhs, dp.lhs) {
+            Some(act) => {
+                if act <= dp.offset {
+                    let fk = KernelProofBridge.certify_diff_farkas(dp.rhs, dp.lhs, act, dp.offset)
+                    let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+                    return Some(AtomicCheckRes.proved(tier, "relational >= proved via Farkas/L0", fk))
+                }
+            }
+            None => {}
+        }
+        match tk.I64Math.checked_sub(-1, dp.offset) {
+            Some(contra_lim) => {
+                match env.best_diff_le(dp.lhs, dp.rhs) {
+                    Some(fwd) => {
+                        if fwd <= contra_lim {
+                            return Some(AtomicCheckRes.refuted("relational invariant contradicts >= bound"))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+        // `dp.lhs - dp.rhs + dp.offset > 0` <=> `dp.rhs - dp.lhs <= dp.offset - 1`
+        match tk.I64Math.checked_sub(dp.offset, 1) {
+            Some(req) => {
+                match env.best_diff_le(dp.rhs, dp.lhs) {
+                    Some(act) => {
+                        if act <= req {
+                            let fk = KernelProofBridge.certify_diff_farkas(dp.rhs, dp.lhs, act, req)
+                            let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+                            return Some(AtomicCheckRes.proved(tier, "strict relational > proved via Farkas/L0", fk))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+        match tk.I64Math.checked_sub(0, dp.offset) {
+            Some(contra_lim) => {
+                match env.best_diff_le(dp.lhs, dp.rhs) {
+                    Some(fwd) => {
+                        if fwd <= contra_lim {
+                            return Some(AtomicCheckRes.refuted("relational invariant contradicts > bound"))
+                        }
+                    }
+                    None => {}
+                }
+            }
+            None => {}
+        }
+    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+        match tk.I64Math.checked_sub(0, dp.offset) {
+            Some(req_fwd) => {
+                let fwd_ok = match env.best_diff_le(dp.lhs, dp.rhs) {
+                    Some(a) => a <= req_fwd
+                    None => false
+                }
+                let rev_ok = match env.best_diff_le(dp.rhs, dp.lhs) {
+                    Some(b) => b <= dp.offset
+                    None => false
+                }
+                if fwd_ok && rev_ok {
+                    return Some(AtomicCheckRes.proved(ProofTier.TierL0Interval, "relational equality proved from tight bounds", false))
+                }
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+impl L0Verifier {
+    pub pure fn record_clause_outcome(
+        inout self,
+        fn_name Text,
+        kind ClauseKind,
+        status ClauseStatus,
+        detail Text,
+        sp syntax.Span
+    ) {
+        if self.suppress_diags {
+            return
+        }
+        self.clause_outcomes.push(ClauseOutcome {
+                fn_name = fn_name
+                kind = kind
+                status = status
+                detail = detail
+                line = sp.line
+        })
+        if status.tag() == ClauseStatus.Proved.tag() {
+            self.clauses_proved = v_inc(self.clauses_proved)
+        } else if status.tag() == ClauseStatus.Refuted.tag() {
+            self.clauses_refuted = v_inc(self.clauses_refuted)
+        } else {
+            self.clauses_unsupported = v_inc(self.clauses_unsupported)
+        }
+    }
+
+    /// Strict fail-closed clause gate: returns true iff ZERO clauses were refuted or unsupported.
+    pub pure fn all_clauses_proved(self) Bool {
+        if self.clauses_refuted > 0 || self.clauses_unsupported > 0 {
+            return false
+        }
+        var i = 0
+        while i < len(self.clause_outcomes) {
+            if self.clause_outcomes[i].status.tag() != ClauseStatus.Proved.tag() {
+                return false
+            }
+            i = v_inc(i)
+        }
+        true
+    }
+
+    pure fn is_active_param(self, name Text) Bool {
+        list_has_text(self.active_params, name)
+    }
+
+    pure fn eval_expr_silent(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Interval {
+        let prev = self.suppress_diags
+        self.suppress_diags = true
+        let iv = self.eval_expr(arena, eid, env, types, 0)
+        self.suppress_diags = prev
+        iv
+    }
+
+    pure fn verify_atomic_pred(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        polarity Bool,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        allow_result Bool,
+        types TypeTable
+    ) AtomicCheckRes {
+        if env.is_unreachable() {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return AtomicCheckRes.unsupported("missing contract predicate AST node") }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+            let bv = en.text == "true"
+            let eff = if polarity { bv } else { !bv }
+            if eff {
+                return AtomicCheckRes.proved(ProofTier.TierL0Interval, "tautological boolean literal", false)
+            }
+            return AtomicCheckRes.refuted("contract predicate evaluates to false")
+        }
+        if allow_result && en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "result" && ret_eid.is_some() {
+            match arena_get_expr(arena, ret_eid) {
+                Some(re) => {
+                    if re.kind.tag() == syntax.ExprKind.ExBool.tag() {
+                        let rv = re.text == "true"
+                        let eff = if polarity { rv } else { !rv }
+                        if eff {
+                            return AtomicCheckRes.proved(
+                                ProofTier.TierL0Interval,
+                                "boolean return satisfies contract",
+                                false
+                            )
+                        }
+                        return AtomicCheckRes.refuted("boolean return contradicts contract")
+                    }
+                }
+                None => {}
+            }
+            return AtomicCheckRes.unsupported("non-constant boolean `result` predicate unproved by L0")
+        }
+        if en.kind.tag() != syntax.ExprKind.ExBinary.tag() {
+            return AtomicCheckRes.unsupported("non-comparison predicate unsupported by L0 (fail-closed)")
+        }
+        let op_tag = if polarity { en.bin_op.tag() } else { flip_cmp_op(en.bin_op.tag()) }
+        if op_tag == syntax.BinOpKind.BinNone.tag() {
+            return AtomicCheckRes.unsupported("non-relational operator in contract predicate (fail-closed)")
+        }
+
+        // 1. Pure structural AST equivalence (discharges `result == (lo <= hi)`, `result == x * x`, `x == x`, etc.)
+        let lhs_is_res = allow_result && match extract_ident_or_raw(arena, en.lhs) {
+            Some(nm) => nm == "result"
+            None => false
+        }
+        let rhs_is_res = allow_result && match extract_ident_or_raw(arena, en.rhs) {
+            Some(nm) => nm == "result"
+            None => false
+        }
+        let eq_struct = if lhs_is_res && ret_eid.is_some() {
+            expr_struct_eq_pure(arena, ret_eid, en.rhs, env, 0)
+        } else if rhs_is_res && ret_eid.is_some() {
+            expr_struct_eq_pure(arena, en.lhs, ret_eid, env, 0)
+        } else if !lhs_is_res && !rhs_is_res {
+            expr_struct_eq_pure(arena, en.lhs, en.rhs, env, 0)
+        } else {
+            false
+        }
+        if eq_struct {
+            if op_tag == syntax.BinOpKind.BinEq.tag() || op_tag == syntax.BinOpKind.BinLe.tag()
+                || op_tag == syntax.BinOpKind.BinGe.tag() {
+                return AtomicCheckRes.proved(ProofTier.TierL0Interval, "pure structural equivalence", false)
+            }
+            return AtomicCheckRes.refuted("pure structural equivalence contradicts strict inequality/disequality")
+        }
+
+        // 1b. `D-27` `pack_bits[T]` mutual-inverse bitfield extraction proof (pairwise-disjoint + range-checked)
+        if allow_result && ret_eid.is_some() && op_tag == syntax.BinOpKind.BinEq.tag() {
+            match self.verify_pack_bits_mutual_inverse(arena, ret_eid, en.lhs, en.rhs, env, types) {
+                Some(pb_res) => { return pb_res }
+                None => {}
+            }
+        }
+
+        // 2. Scalar `result op const` / `const op result` Farkas-certified fast path
+        if lhs_is_res {
+            match eval_const_int_expr(arena, en.rhs, 0) {
+                Some(c) => {
+                    return check_scalar_result_bound(ret_iv, op_tag, c)
+                }
+                None => {}
+            }
+        }
+        if rhs_is_res {
+            match eval_const_int_expr(arena, en.lhs, 0) {
+                Some(c) => {
+                    let swapped = if op_tag == syntax.BinOpKind.BinLt.tag() { syntax.BinOpKind.BinGt.tag() }
+                    else if op_tag == syntax.BinOpKind.BinLe.tag() { syntax.BinOpKind.BinGe.tag() }
+                    else if op_tag == syntax.BinOpKind.BinGt.tag() { syntax.BinOpKind.BinLt.tag() }
+                    else if op_tag == syntax.BinOpKind.BinGe.tag() { syntax.BinOpKind.BinLe.tag() }
+                    else { op_tag }
+                    return check_scalar_result_bound(ret_iv, swapped, c)
+                }
+                None => {}
+            }
+        }
+
+        // 3. Exact affine linear expression difference (`LinExpr`: constant, relational `rel_le`, interval)
+        let ret_lin_opt = if allow_result && ret_eid.is_some() {
+            expr_to_lin(arena, ret_eid, env, None, false, 0)
+        } else {
+            None
+        }
+        let l_lin_opt = expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, 0)
+        let r_lin_opt = expr_to_lin(arena, en.rhs, env, ret_lin_opt, allow_result, 0)
+        match l_lin_opt {
+            Some(ll) => match r_lin_opt {
+                Some(rl) => match ll.sub(rl) {
+                    Some(diff) => {
+                        if diff.is_const() {
+                            return eval_diff_against_zero(Interval.point(diff.const_val), op_tag)
+                        }
+                        match diff.as_diff_pair() {
+                            Some(dp) => {
+                                match check_rel_diff_pair(env, dp, op_tag) {
+                                    Some(res) => { return res }
+                                    None => {}
+                                }
+                            }
+                            None => {}
+                        }
+                        var env_with_res = env.clone_env()
+                        if allow_result {
+                            env_with_res.set("result", ret_iv)
+                        }
+                        let d_iv = diff.eval_interval(env_with_res)
+                        let iv_res = eval_diff_against_zero(d_iv, op_tag)
+                        if iv_res.status.tag() != ClauseStatus.Unsupported.tag() {
+                            return iv_res
+                        }
+                    }
+                    None => {}
+                }
+                None => {}
+            }
+            None => {}
+        }
+
+        // 4. Symbolic length comparison (`idx < len(arr)` / `idx <= len(arr)`)
+        match extract_ident_or_raw(arena, en.lhs) {
+            Some(lname) => match extract_len_target_name(arena, en.rhs) {
+                Some(aname) => {
+                    if op_tag == syntax.BinOpKind.BinLt.tag() && env.proves_lt_len(lname, aname) {
+                        let fk = KernelProofBridge.certify_relational_lt_farkas(lname, aname ++ "_len")
+                        let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+                        return AtomicCheckRes.proved(tier, "relational < len proved", fk)
+                    }
+                    if op_tag == syntax.BinOpKind.BinLe.tag() && env.proves_le_len(lname, aname) {
+                        return AtomicCheckRes.proved(ProofTier.TierL0Interval, "relational <= len proved", false)
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+
+        // 5. General read-only interval evaluation fallback (for non-linear expressions with sound bounds)
+        var eval_env = env.clone_env()
+        if allow_result {
+            eval_env.set("result", ret_iv)
+            // Restore entry intervals for any shadowed/mutated parameters so `ensures` always refers
+            // to parameter entry domains rather than shadowed local bindings (`DEF-228`).
+            var pi = 0
+            while pi < len(self.active_params) {
+                let pname = self.active_params[pi]
+                if env.is_mutated(pname) {
+                    eval_env.set(pname, self.active_entry_env.get(pname))
+                }
+                pi = v_inc(pi)
+            }
+        }
+        let liv = self.eval_expr_silent(arena, en.lhs, eval_env, types)
+        let riv = self.eval_expr_silent(arena, en.rhs, eval_env, types)
+        if !liv.empty && !riv.empty {
+            if op_tag == syntax.BinOpKind.BinLe.tag() {
+                if liv.hi <= riv.lo {
+                    return AtomicCheckRes.proved(ProofTier.TierL0Interval, "interval <= proved", false)
+                }
+                if liv.lo > riv.hi { return AtomicCheckRes.refuted("intervals contradict <= bound") }
+            } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+                if liv.hi < riv.lo {
+                    return AtomicCheckRes.proved(ProofTier.TierL0Interval, "interval < proved", false)
+                }
+                if liv.lo >= riv.hi { return AtomicCheckRes.refuted("intervals contradict < bound") }
+            } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+                if liv.lo >= riv.hi {
+                    return AtomicCheckRes.proved(ProofTier.TierL0Interval, "interval >= proved", false)
+                }
+                if liv.hi < riv.lo { return AtomicCheckRes.refuted("intervals contradict >= bound") }
+            } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+                if liv.lo > riv.hi {
+                    return AtomicCheckRes.proved(ProofTier.TierL0Interval, "interval > proved", false)
+                }
+                if liv.hi <= riv.lo { return AtomicCheckRes.refuted("intervals contradict > bound") }
+            } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+                if liv.is_point() && riv.is_point() && liv.lo == riv.lo {
+                    return AtomicCheckRes.proved(ProofTier.TierL0Interval, "point intervals equal", false)
+                }
+                if liv.hi < riv.lo || liv.lo > riv.hi {
+                    return AtomicCheckRes.refuted("intervals are disjoint for ==")
+                }
+            } else if op_tag == syntax.BinOpKind.BinNe.tag() {
+                if liv.hi < riv.lo || liv.lo > riv.hi {
+                    return AtomicCheckRes.proved(ProofTier.TierL0Interval, "disjoint intervals prove !=", false)
+                }
+                if liv.is_point() && riv.is_point() && liv.lo == riv.lo {
+                    return AtomicCheckRes.refuted("identical point intervals contradict !=")
+                }
+            }
+        }
+        AtomicCheckRes.unsupported("relational/compound contract clause unproved by Stage-3 L0 verifier (fail-closed)")
+    }
+
+    /// Recursively verifies logical combinations (`!`, `&&`, `||`) — NEVER silently drops any conjunct!
+    pure fn verify_pred_expr(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        polarity Bool,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        allow_result Bool,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        if depth > 24 {
+            return AtomicCheckRes.unsupported("contract predicate exceeded verification depth limit")
+        }
+        let en = match arena_get_expr(arena, eid) {
+            Some(n) => n
+            None => { return AtomicCheckRes.unsupported("missing contract predicate AST node") }
+        }
+        if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+            return self.verify_pred_expr(
+                arena,
+                en.lhs,
+                !polarity,
+                env,
+                ret_eid,
+                ret_iv,
+                allow_result,
+                types,
+                v_inc(depth)
+            )
+        }
+        if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+            if polarity && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                let a = self.verify_pred_expr(
+                    arena,
+                    en.lhs,
+                    true,
+                    env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                let b = self.verify_pred_expr(
+                    arena,
+                    en.rhs,
+                    true,
+                    env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                return combine_conj_status(a, b)
+            }
+            if !polarity && en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+                let a = self.verify_pred_expr(
+                    arena,
+                    en.lhs,
+                    false,
+                    env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                let b = self.verify_pred_expr(
+                    arena,
+                    en.rhs,
+                    false,
+                    env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                return combine_conj_status(a, b)
+            }
+            if polarity && en.bin_op.tag() == syntax.BinOpKind.BinOr.tag() {
+                let a = self.verify_pred_expr(
+                    arena,
+                    en.lhs,
+                    true,
+                    env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                let b = self.verify_pred_expr(
+                    arena,
+                    en.rhs,
+                    true,
+                    env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                return combine_disj_status(a, b)
+            }
+            if !polarity && en.bin_op.tag() == syntax.BinOpKind.BinAnd.tag() {
+                let a = self.verify_pred_expr(
+                    arena,
+                    en.lhs,
+                    false,
+                    env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                let b = self.verify_pred_expr(
+                    arena,
+                    en.rhs,
+                    false,
+                    env,
+                    ret_eid,
+                    ret_iv,
+                    allow_result,
+                    types,
+                    v_inc(depth)
+                )
+                return combine_disj_status(a, b)
+            }
+        }
+        self.verify_atomic_pred(arena, eid, polarity, env, ret_eid, ret_iv, allow_result, types)
+    }
+
+    /// Path-sensitively verifies an `ensures` clause over `ret_eid` (splitting `if`/`else` & unwrapping blocks).
+    pure fn verify_ensures_on_expr(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        if env.is_unreachable() {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable path", false)
+        }
+        if depth < 12 && ret_eid.is_some() {
+            match arena_get_expr(arena, ret_eid) {
+                Some(re) => {
+                    if re.kind.tag() == syntax.ExprKind.ExIf.tag() && re.rhs.is_some() {
+                        var then_env = env.clone_env()
+                        refine_env_from_cond(arena, re.cond, true, then_env, 0)
+                        let s_then = self.verify_ensures_on_branch_stmts(
+                            arena,
+                            ecid,
+                            re.stmts,
+                            then_env,
+                            types,
+                            v_inc(depth)
+                        )
+                        var else_env = env.clone_env()
+                        refine_env_from_cond(arena, re.cond, false, else_env, 0)
+                        let else_iv = self.eval_expr_silent(arena, re.rhs, else_env, types)
+                        let s_else = self.verify_ensures_on_expr(
+                            arena,
+                            ecid,
+                            else_env,
+                            re.rhs,
+                            else_iv,
+                            types,
+                            v_inc(depth)
+                        )
+                        return combine_conj_status(s_then, s_else)
+                    }
+                    if re.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                        var b_env = env.clone_env()
+                        return self.verify_ensures_on_branch_stmts(arena, ecid, re.stmts, b_env, types, v_inc(depth))
+                    }
+                }
+                None => {}
+            }
+        }
+        self.verify_pred_expr(arena, ecid, true, env, ret_eid, ret_iv, true, types, 0)
+    }
+
+    pure fn verify_ensures_on_branch_stmts(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        stmts List[syntax.StmtId],
+        inout b_env L0Env,
+        types TypeTable,
+        depth Int
+    ) AtomicCheckRes {
+        if b_env.is_unreachable() {
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "unreachable branch", false)
+        }
+        let n = len(stmts)
+        if n == 0 {
+            return self.verify_pred_expr(arena, ecid, true, b_env, syntax.ExprId.none(), Interval.top(), true, types, 0)
+        }
+        if stmt_list_returns_all_paths(arena, stmts, 0) {
+            // Every path in this branch already exited via `StReturn` and was verified at that `StReturn`.
+            return AtomicCheckRes.proved(ProofTier.TierL0Interval, "branch verified at explicit return", false)
+        }
+        let last_idx = v_dec(n)
+        if last_idx > 0 {
+            var prefix List[syntax.StmtId] = []
+            var i = 0
+            while i < last_idx {
+                prefix.push(stmts[i])
+                i = v_inc(i)
+            }
+            let prev = self.suppress_diags
+            self.suppress_diags = true
+            discard self.eval_stmt_list(arena, prefix, b_env, types, 0)
+            self.suppress_diags = prev
+        }
+        match arena_get_stmt(arena, stmts[last_idx]) {
+            Some(last_st) => {
+                if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                    let tail_iv = self.eval_expr_silent(arena, last_st.expr, b_env, types)
+                    return self.verify_ensures_on_expr(arena, ecid, b_env, last_st.expr, tail_iv, types, v_inc(depth))
+                }
+            }
+            None => {}
+        }
+        self.verify_pred_expr(arena, ecid, true, b_env, syntax.ExprId.none(), Interval.top(), true, types, 0)
+    }
+
+    /// Verifies one `ensures` clause fail-closed and ALWAYS records its explicit `ClauseOutcome`.
+    pub pure fn check_ensures_clause(
+        inout self,
+        arena syntax.AstArena,
+        ecid syntax.ExprId,
+        fn_name Text,
+        body List[syntax.StmtId],
+        env L0Env,
+        ret_eid syntax.ExprId,
+        ret_iv Interval,
+        types TypeTable,
+        sp syntax.Span
+    ) {
+        if self.suppress_diags {
+            return
+        }
+        var res = self.verify_ensures_on_expr(arena, ecid, env, ret_eid, ret_iv, types, 0)
+        if res.status.tag() == ClauseStatus.Proved.tag() {
+            self.add_proof(res.tier, "`ensures` postcondition on `" ++ fn_name ++ "` (" ++ res.detail ++ ")", sp)
+            self.record_clause_outcome(fn_name, ClauseKind.ClauseEnsures, ClauseStatus.Proved, res.detail, sp)
+            return
+        }
+        // Try sound multi-parameter concrete counterexample probe (`E0414`)
+        match probe_contract_counterexample(
+            arena,
+            body,
+            ecid,
+            self.active_requires,
+            self.active_params,
+            self.active_entry_env
+        ) {
+            Some(cex) => {
+                self.add_diag(
+                    DiagCode.E0414,
+                    "concrete counterexample disproves `ensures` postcondition on `" ++ fn_name ++ "`: " ++ cex,
+                    "fix implementation or strengthen parameter `requires`",
+                    sp
+                )
+                self.record_clause_outcome(fn_name, ClauseKind.ClauseEnsures, ClauseStatus.Refuted, cex, sp)
+                return
+            }
+            None => {}
+        }
+        if res.status.tag() == ClauseStatus.Refuted.tag() {
+            self.add_diag(
+                DiagCode.E0414,
+                "`ensures` postcondition on `" ++ fn_name ++ "` refuted: " ++ res.detail,
+                "fix implementation to satisfy postcondition",
+                sp
+            )
+            self.record_clause_outcome(fn_name, ClauseKind.ClauseEnsures, ClauseStatus.Refuted, res.detail, sp)
+            return
+        }
+        self.add_diag(
+            DiagCode.E0411,
+            "`ensures` postcondition on `" ++ fn_name ++ "` unproved/unsupported by Stage-3 L0 verifier (fail-closed): " ++ res.detail,
+            "simplify postcondition to linear/interval bounds or verify with full Stage-0 SMT",
+            sp
+        )
+        self.record_clause_outcome(fn_name, ClauseKind.ClauseEnsures, ClauseStatus.Unsupported, res.detail, sp)
+    }
+
+    /// Verifies a return-type `where` refinement fail-closed and ALWAYS records its `ClauseOutcome`.
+    pub pure fn check_return_refinement(
+        inout self,
+        arena syntax.AstArena,
+        fn_name Text,
+        ret_ty_name Text,
+        ret_bounds Interval,
+        actual Interval,
+        tail_eid syntax.ExprId,
+        env L0Env,
+        sp syntax.Span
+    ) {
+        if self.suppress_diags {
+            return
+        }
+        if ret_bounds.is_top() {
+            return
+        }
+        if env.is_unreachable() || actual.empty {
+            self.add_proof(ProofTier.TierL0Interval, "return refinement `" ++ ret_ty_name ++ "` (unreachable path)", sp)
+            self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Proved, "unreachable path", sp)
+            return
+        }
+        if ret_bounds.empty {
+            self.add_diag(
+                DiagCode.E0414,
+                "unsatisfiable return type `" ++ ret_ty_name ++ "` refinement on `" ++ fn_name ++ "`",
+                "check contradictory `where` bounds",
+                sp
+            )
+            self.record_clause_outcome(
+                fn_name,
+                ClauseKind.ClauseReturnRef,
+                ClauseStatus.Refuted,
+                "unsatisfiable refinement",
+                sp
+            )
+            return
+        }
+        if iv_subset(actual.lo, actual.hi, ret_bounds.lo, ret_bounds.hi) {
+            let farkas_ok = KernelProofBridge.certify_range_farkas(
+                "result",
+                actual.lo,
+                actual.hi,
+                ret_bounds.lo,
+                ret_bounds.hi
+            )
+            if farkas_ok {
+                self.add_proof(
+                    ProofTier.TierKernelFarkas,
+                    "return type `" ++ ret_ty_name ++ "` refinement certified via taut-kernel Farkas",
+                    sp
+                )
+            } else {
+                self.add_proof(
+                    ProofTier.TierL0Interval,
+                    "return type `" ++ ret_ty_name ++ "` refinement proved via L0 interval",
+                    sp
+                )
+            }
+            self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Proved, ret_ty_name, sp)
+            return
+        }
+        if tail_eid.is_some() && len(self.active_params) >= 1 {
+            let p0 = self.active_params[0]
+            match probe_concrete_counterexample(
+                arena,
+                tail_eid,
+                p0,
+                self.active_entry_env.get(p0),
+                ret_bounds.lo,
+                ret_bounds.hi
+            ) {
+                Some(cex) => {
+                    self.add_diag(
+                        DiagCode.E0414,
+                        "concrete counterexample disproves return type `" ++ ret_ty_name ++ "` refinement: " ++ cex,
+                        "tighten parameter `requires` / refinement bounds",
+                        sp
+                    )
+                    self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Refuted, cex, sp)
+                    return
+                }
+                None => {}
+            }
+        }
+        let msg = "return type `" ++ ret_ty_name ++ "` refinement unproved: inferred " ++ actual.format()
+            ++ " not within " ++ ret_bounds.format()
+        self.add_diag(DiagCode.E0411, msg, "add `requires` or clamp value within refinement bounds", sp)
+        self.record_clause_outcome(fn_name, ClauseKind.ClauseReturnRef, ClauseStatus.Unsupported, msg, sp)
+    }
+
+    /// Sound `D-27` `pack_bits[T]` mutual-inverse proof:
+    /// proves `((result[.as(Int)] >> lo) & mask) == (val & mask)` unconditionally for valid
+    /// pairwise-disjoint `pack_bits`, and proves unmasked `== val` strictly when `val in [0, mask]`.
+    pure fn verify_pack_bits_mutual_inverse(
+        inout self,
+        arena syntax.AstArena,
+        pack_eid syntax.ExprId,
+        lhs_eid syntax.ExprId,
+        rhs_eid syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Option[AtomicCheckRes] {
+        let fields = match extract_valid_pack_fields(arena, pack_eid) {
+            Some(fs) => fs
+            None => { return None }
+        }
+        var slice = ResultBitSlice { shift = -1, mask = 0 }
+        var other_eid = syntax.ExprId.none()
+        match extract_result_bitfield_slice(arena, lhs_eid) {
+            Some(sl) => {
+                slice = sl
+                other_eid = rhs_eid
+            }
+            None => {
+                match extract_result_bitfield_slice(arena, rhs_eid) {
+                    Some(sl) => {
+                        slice = sl
+                        other_eid = lhs_eid
+                    }
+                    None => { return None }
+                }
+            }
+        }
+        // Locate exact matching disjoint field `(mask > 0 && lo == shift && mask == mask)`
+        var matched_val = syntax.ExprId.none()
+        var fi = 0
+        while fi < len(fields) {
+            if fields[fi].mask > 0 && fields[fi].lo == slice.shift && fields[fi].mask == slice.mask {
+                matched_val = fields[fi].val_eid
+                break
+            }
+            fi = v_inc(fi)
+        }
+        if !matched_val.is_some() {
+            return None
+        }
+        let val_base = unwrap_int_cast_or_raw(arena, matched_val, 0)
+        // Case A: Masked RHS `val & mask` (or `mask & val`) — sound for any signed/unsigned `val`
+        match arena_get_expr(arena, other_eid) {
+            Some(on) => {
+                if on.kind.tag() == syntax.ExprKind.ExBinary.tag()
+                    && on.bin_op.tag() == syntax.BinOpKind.BinBitAnd.tag() {
+                    var rhs_val = syntax.ExprId.none()
+                    match eval_const_int_expr(arena, on.rhs, 0) {
+                        Some(m) => { if m == slice.mask { rhs_val = on.lhs } }
+                        None => {
+                            match eval_const_int_expr(arena, on.lhs, 0) {
+                                Some(m) => { if m == slice.mask { rhs_val = on.rhs } }
+                                None => {}
+                            }
+                        }
+                    }
+                    if rhs_val.is_some() {
+                        let rhs_base = unwrap_int_cast_or_raw(arena, rhs_val, 0)
+                        if expr_struct_eq_pure(arena, rhs_base, val_base, env, 0) {
+                            let bv_ok = KernelProofBridge.certify_bv_no_overflow(tk.BvOpTag.Add, 0, slice.mask, 0, 0)
+                            let tier = if bv_ok { ProofTier.TierKernelBvBounds } else { ProofTier.TierL0Interval }
+                            return Some(AtomicCheckRes.proved(tier, "pack_bits masked mutual-inverse proved", false))
+                        }
+                    }
+                }
+            }
+            None => {}
+        }
+        // Case B: Unmasked RHS `val` (or `val.as(Int)`) — ONLY sound when `0 <= val <= mask` is statically proved!
+        let other_base = unwrap_int_cast_or_raw(arena, other_eid, 0)
+        if expr_struct_eq_pure(arena, other_base, val_base, env, 0) {
+            let val_iv = self.eval_expr_silent(arena, matched_val, env, types)
+            if !val_iv.empty && iv_subset(val_iv.lo, val_iv.hi, 0, slice.mask) {
+                let fk = KernelProofBridge.certify_range_farkas("pack_field", val_iv.lo, val_iv.hi, 0, slice.mask)
+                let tier = if fk { ProofTier.TierKernelFarkas } else { ProofTier.TierL0Interval }
+                return Some(AtomicCheckRes.proved(tier, "pack_bits unmasked mutual-inverse proved", fk))
+            }
+        }
+        None
+    }
+
+    /// Checks whether a plain runtime `assert cond` is statically proved (silent: never emits diags).
+    /// Used so runtime asserts never poison `env` with unproved assumptions while staying sound.
+    pub pure fn try_prove_runtime_assert(
+        inout self,
+        arena syntax.AstArena,
+        expr_id syntax.ExprId,
+        env L0Env,
+        types TypeTable
+    ) Bool {
+        let res = self.verify_pred_expr(
+            arena,
+            expr_id,
+            true,
+            env,
+            syntax.ExprId.none(),
+            Interval.top(),
+            false,
+            types,
+            0
+        )
+        res.status.tag() == ClauseStatus.Proved.tag()
+    }
+
+    /// Verifies a 0-byte erased scoped proof block `assert { stmt*; P }` fail-closed.
+    pub pure fn check_assert_block(
+        inout self,
+        arena syntax.AstArena,
+        body List[syntax.StmtId],
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) Bool {
+        if self.suppress_diags {
+            return true
+        }
+        let n = len(body)
+        if n == 0 {
+            return true
+        }
+        var b_env = env.clone_env()
+        let prev_ghost = self.in_ghost
+        self.in_ghost = true
+        let last_idx = v_dec(n)
+        if last_idx > 0 {
+            var prefix List[syntax.StmtId] = []
+            var i = 0
+            while i < last_idx {
+                prefix.push(body[i])
+                i = v_inc(i)
+            }
+            discard self.eval_stmt_list(arena, prefix, b_env, types, 0)
+        }
+        var ok = false
+        match arena_get_stmt(arena, body[last_idx]) {
+            Some(last_st) => {
+                if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                    ok = self.check_assert_clause(arena, last_st.expr, b_env, types, sp)
+                } else {
+                    let fn_nm = self.active_fn_name
+                    let msg = "scoped `assert { ... }` in `" ++ fn_nm ++ "` missing trailing predicate"
+                    self.add_diag(DiagCode.E0411, msg, "end `assert { ... }` with a boolean predicate", sp)
+                    self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, msg, sp)
+                }
+            }
+            None => {}
+        }
+        self.in_ghost = prev_ghost
+        ok
+    }
+
+    /// Verifies a static `assert` statement inside a ghost / proof context fail-closed.
+    /// Returns true ONLY when statically proved (callers MUST NOT refine `env` from unproved asserts!).
+    pub pure fn check_assert_clause(
+        inout self,
+        arena syntax.AstArena,
+        expr_id syntax.ExprId,
+        env L0Env,
+        types TypeTable,
+        sp syntax.Span
+    ) Bool {
+        if self.suppress_diags {
+            return true
+        }
+        let fn_nm = self.active_fn_name
+        let res = self.verify_pred_expr(
+            arena,
+            expr_id,
+            true,
+            env,
+            syntax.ExprId.none(),
+            Interval.top(),
+            false,
+            types,
+            0
+        )
+        if res.status.tag() == ClauseStatus.Proved.tag() {
+            self.add_proof(res.tier, "`assert` in `" ++ fn_nm ++ "` (" ++ res.detail ++ ")", sp)
+            self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Proved, res.detail, sp)
+            return true
+        }
+        if res.status.tag() == ClauseStatus.Refuted.tag() {
+            self.add_diag(
+                DiagCode.E0414,
+                "`assert` in `" ++ fn_nm ++ "` refuted: " ++ res.detail,
+                "assertion is statically violated",
+                sp
+            )
+            self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Refuted, res.detail, sp)
+            return false
+        }
+        self.add_diag(
+            DiagCode.E0411,
+            "`assert` in `" ++ fn_nm ++ "` unproved/unsupported by Stage-3 L0 verifier (fail-closed): " ++ res.detail,
+            "establish assertion facts before `assert`",
+            sp
+        )
+        self.record_clause_outcome(fn_nm, ClauseKind.ClauseAssert, ClauseStatus.Unsupported, res.detail, sp)
+        false
+    }
+}

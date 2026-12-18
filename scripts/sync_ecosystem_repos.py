@@ -45,10 +45,10 @@ PACKAGES = {
     "taut-web": {
         "pkg_name": "taut_web",
         "title": "taut-web",
-        "description": "Formally verified web service contracts, rate limiters, SQLite schema migrations, and pure-Taut Redis RESP2/RESP3 codec.",
+        "description": "Formally verified web service contracts, radix router, rate limiters, and pure-Taut Redis RESP2/RESP3 codec.",
         "highlights": [
             "Verified HTTP/service contracts, token-bucket rate limiter, and SQL-injection safety (`service.taut`)",
-            "Idempotent transactional schema migration runner bridging `@derive(SqlDdl)` + SQLite (`migrations.taut`)",
+            "Typed HTTP/SSE/WebSocket route attributes and zero-overhead radix router (`app.taut`, `router.taut`, `middleware.taut`)",
             "Zero-dependency pure-Taut Redis RESP2/RESP3 wire codec (`redis.taut`) with Perceus RC (`live=0`)",
         ],
     },

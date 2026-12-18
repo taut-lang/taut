@@ -9,29 +9,63 @@ import std.text
 import taut_compiler.syntax
 
 pub record L0Verifier {
-    pub strict_overflow  Bool
-    pub in_wrapping      Bool
-    pub suppress_diags   Bool
-    pub const_inits      List[ConstInitEntry]
-    pub diagnostics      List[Diag]
-    pub proofs           List[ProofEntry]
-    pub l0_proofs        Int
-    pub farkas_certified Int
-    pub bv_certified     Int
+    pub strict_overflow     Bool
+    pub in_wrapping         Bool
+    pub in_ghost            Bool
+    pub suppress_diags      Bool
+    pub source              Text
+    pub const_inits         List[ConstInitEntry]
+    pub diagnostics         List[Diag]
+    pub proofs              List[ProofEntry]
+    pub clause_outcomes     List[ClauseOutcome]
+    pub l0_proofs           Int
+    pub farkas_certified    Int
+    pub bv_certified        Int
+    pub clauses_proved      Int
+    pub clauses_refuted     Int
+    pub clauses_unsupported Int
+    pub active_fn_name      Text
+    pub active_in_test      Bool
+    pub active_body         List[syntax.StmtId]
+    pub active_ensures      List[syntax.ExprId]
+    pub active_requires     List[syntax.ExprId]
+    pub active_params       List[Text]
+    pub active_ret_bounds   Interval
+    pub active_ret_ty_name  Text
+    pub active_entry_env    L0Env
 }
 
 impl L0Verifier {
     pub pure fn new(strict_overflow Bool) L0Verifier {
+        L0Verifier.with_source(strict_overflow, "")
+    }
+
+    pub pure fn with_source(strict_overflow Bool, source Text) L0Verifier {
         L0Verifier {
             strict_overflow = strict_overflow
             in_wrapping = false
+            in_ghost = false
             suppress_diags = false
+            source = source
             const_inits = []
             diagnostics = []
             proofs = []
+            clause_outcomes = []
             l0_proofs = 0
             farkas_certified = 0
             bv_certified = 0
+            clauses_proved = 0
+            clauses_refuted = 0
+            clauses_unsupported = 0
+            active_fn_name = ""
+            active_in_test = false
+            active_body = []
+            active_ensures = []
+            active_requires = []
+            active_params = []
+            active_ret_bounds = Interval.top()
+            active_ret_ty_name = ""
+            active_entry_env = L0Env.new()
         }
     }
 
@@ -108,7 +142,7 @@ impl L0Verifier {
         }
         var env = L0Env.new()
         self.seed_const_lengths(arena, env)
-        var first_int_param = ""
+        var int_params List[Text] = []
         // 1. Seed parameter intervals from refined/scalar types
         var pi = 0
         while pi < len(d.params) {
@@ -120,86 +154,103 @@ impl L0Verifier {
             if pty.kind.tag() == TyKind.TyList.tag() || pty.kind.tag() == TyKind.TyBytes.tag() {
                 env.set_len(p.name, Interval.non_neg())
             }
-            if first_int_param.is_empty() && (pty.is_int_scalar() || pty.is_distinct()) {
-                first_int_param = p.name
+            if pty.is_int_scalar() || pty.is_distinct() {
+                int_params.push(p.name)
             }
             pi = v_inc(pi)
         }
 
-        // 2. Refine environment from `requires` clauses (clauses not mentioning `result`)
+        // 2. Classify contract clauses accurately via source keyword (`requires` vs `ensures` vs `decreases`)
+        var req_clauses List[syntax.ExprId] = []
         var ens_clauses List[syntax.ExprId] = []
         var ci = 0
         while ci < len(d.clauses) {
             let cid = d.clauses[ci]
-            if expr_mentions_ident(arena, cid, "result", 0) {
+            let ckind = classify_fn_clause(self.source, arena, cid)
+            if ckind.tag() == FnClauseKind.FnEnsures.tag() {
                 ens_clauses.push(cid)
-            } else {
+            } else if ckind.tag() == FnClauseKind.FnRequires.tag() {
+                req_clauses.push(cid)
                 refine_env_from_cond(arena, cid, true, env, 0)
             }
             ci = v_inc(ci)
         }
 
-        // 3. Evaluate body statements and capture return interval & tail expr
+        // 3. Configure active function verification context (for early `return` & static `assert` checks)
         let ret_ty_id = self.resolve_param_ty(arena, d.ret_ty, types)
         let ret_ty = types.get(ret_ty_id)
+        let ret_bounds = self.refinement_bounds_for_ty(ret_ty, types)
+        self.active_fn_name = d.name
+        self.active_in_test = attrs_has(d.attrs, "test")
+        self.in_ghost = d.is_ghost
+        self.active_body = d.body
+        self.active_ensures = ens_clauses
+        self.active_requires = req_clauses
+        self.active_params = int_params
+        self.active_ret_bounds = ret_bounds
+        self.active_ret_ty_name = ret_ty.display_name()
+        self.active_entry_env = env.clone_env()
+
+        // 4. Evaluate body statements (verifying every early `return` & non-`@test` `assert` inline)
         let res_iv = self.eval_stmt_list(arena, d.body, env, types, 0)
 
-        // Find tail expression for E0414 concrete counterexample probe
-        var tail_eid = syntax.ExprId.none()
-        let blen = len(d.body)
-        if blen > 0 {
-            match arena_get_stmt(arena, d.body[v_dec(blen)]) {
-                Some(last_st) => {
-                    if last_st.kind.tag() == syntax.StmtKind.StExpr.tag()
-                        || last_st.kind.tag() == syntax.StmtKind.StReturn.tag() {
-                        tail_eid = last_st.expr
+        // 5. Verify fallthrough return value against return refinement & EVERY `ensures` clause fail-closed
+        if !stmt_list_returns_all_paths(arena, d.body, 0) {
+            var tail_eid = syntax.ExprId.none()
+            let blen = len(d.body)
+            if blen > 0 {
+                match arena_get_stmt(arena, d.body[v_dec(blen)]) {
+                    Some(last_st) => {
+                        if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                            tail_eid = last_st.expr
+                        }
                     }
+                    None => {}
                 }
-                None => {}
             }
-        }
 
-        // 4. Verify refined return type (`where` bounds on return type alias)
-        let ret_bounds = self.refinement_bounds_for_ty(ret_ty, types)
-        if !ret_bounds.is_top() && !ret_bounds.empty {
-            self.check_interval_contract(
-                arena,
-                "result",
-                res_iv,
-                ret_bounds.lo,
-                ret_bounds.hi,
-                tail_eid,
-                first_int_param,
-                if !first_int_param.is_empty() { env.get(first_int_param) } else { Interval.top() },
-                "return type `" ++ ret_ty.display_name() ++ "` refinement",
-                d.span
-            )
-        }
-
-        // 5. Verify `ensures` clauses on `result`
-        var ei = 0
-        while ei < len(ens_clauses) {
-            let ecid = ens_clauses[ei]
-            var req_env = L0Env.new()
-            req_env.set("result", Interval.top())
-            refine_env_from_cond(arena, ecid, true, req_env, 0)
-            let req_iv = req_env.get("result")
-            if !req_iv.is_top() && !req_iv.empty {
-                self.check_interval_contract(
+            if !ret_bounds.is_top() {
+                self.check_return_refinement(
                     arena,
-                    "result",
+                    d.name,
+                    ret_ty.display_name(),
+                    ret_bounds,
                     res_iv,
-                    req_iv.lo,
-                    req_iv.hi,
                     tail_eid,
-                    first_int_param,
-                    if !first_int_param.is_empty() { env.get(first_int_param) } else { Interval.top() },
-                    "`ensures` postcondition on `" ++ d.name ++ "`",
+                    env,
                     d.span
                 )
             }
-            ei = v_inc(ei)
+
+            var ei = 0
+            while ei < len(ens_clauses) {
+                let ecid = ens_clauses[ei]
+                self.check_ensures_clause(
+                    arena,
+                    ecid,
+                    d.name,
+                    d.body,
+                    env,
+                    tail_eid,
+                    res_iv,
+                    types,
+                    d.span
+                )
+                ei = v_inc(ei)
+            }
         }
+
+        // Clear active function context
+        self.active_fn_name = ""
+        self.active_in_test = false
+        self.in_ghost = false
+        self.active_body = []
+        self.active_ensures = []
+        self.active_requires = []
+        self.active_params = []
+        self.active_ret_bounds = Interval.top()
+        self.active_ret_ty_name = ""
+        self.active_entry_env = L0Env.new()
     }
 
     pure fn check_interval_contract(
@@ -289,6 +340,7 @@ impl L0Verifier {
             return rb
         }
         match t.kind {
+            TyBool => Interval.range(0, 1)
             TyInt8 => Interval.range(-128, 127)
             TyInt16 => Interval.range(-32768, 32767)
             TyInt32 => Interval.range(-2147483648, 2147483647)
@@ -296,6 +348,17 @@ impl L0Verifier {
             TyUInt16 => Interval.range(0, 65535)
             TyUInt32 => Interval.range(0, 4294967295)
             TyUInt64 => Interval.non_neg()
+            TyEnum => {
+                match types.find_enum(t.name) {
+                    Some(ei) => {
+                        if ei.is_repr && ei.has_discr_bounds {
+                            return Interval.range(ei.discr_lo, ei.discr_hi)
+                        }
+                    }
+                    None => {}
+                }
+                Interval.top()
+            }
             _ => Interval.top()
         }
     }
@@ -320,6 +383,24 @@ impl L0Verifier {
                     if st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag() {
                         let iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
                         if !st.name.is_empty() {
+                            let init_lin = if !self.in_wrapping {
+                                expr_to_lin(arena, st.expr, env, None, false, 0)
+                            } else {
+                                None
+                            }
+                            if self.is_active_param(st.name) {
+                                env.mark_mutated(st.name)
+                            } else {
+                                if env.is_mutated(st.name) {
+                                    env.mark_mutated(st.name)
+                                } else {
+                                    env.clear_sym_lin(st.name)
+                                }
+                                match init_lin {
+                                    Some(sl) => { env.set_sym_lin(st.name, sl) }
+                                    None => {}
+                                }
+                            }
                             env.set(st.name, iv)
                             self.seed_binding_lengths(arena, st.name, st.expr, env)
                             // Check explicit refined type annotation on let/var
@@ -352,6 +433,35 @@ impl L0Verifier {
                                 if ln.kind.tag() == syntax.ExprKind.ExIndex.tag() {
                                     discard self.eval_expr(arena, st.lhs, env, types, v_inc(depth))
                                 } else if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                    var next_sym_lin Option[LinExpr] = None
+                                    if !self.in_wrapping {
+                                        if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
+                                            next_sym_lin = expr_to_lin(arena, st.expr, env, None, false, 0)
+                                        } else if st.assign_op.tag() == syntax.AssignOpKind.AssignAdd.tag() {
+                                            match expr_to_lin(arena, st.lhs, env, None, false, 0) {
+                                                Some(cl) => match expr_to_lin(arena, st.expr, env, None, false, 0) {
+                                                    Some(rl) => { next_sym_lin = cl.add(rl) }
+                                                    None => {}
+                                                }
+                                                None => {}
+                                            }
+                                        } else if st.assign_op.tag() == syntax.AssignOpKind.AssignSub.tag() {
+                                            match expr_to_lin(arena, st.lhs, env, None, false, 0) {
+                                                Some(cl) => match expr_to_lin(arena, st.expr, env, None, false, 0) {
+                                                    Some(rl) => { next_sym_lin = cl.sub(rl) }
+                                                    None => {}
+                                                }
+                                                None => {}
+                                            }
+                                        }
+                                    }
+                                    env.mark_mutated(ln.text)
+                                    if !self.is_active_param(ln.text) {
+                                        match next_sym_lin {
+                                            Some(nl) => { env.set_sym_lin(ln.text, nl) }
+                                            None => {}
+                                        }
+                                    }
                                     if st.assign_op.tag() == syntax.AssignOpKind.AssignEq.tag() {
                                         env.clear_var_len_bounds(ln.text)
                                         env.set(ln.text, rhs_iv)
@@ -427,6 +537,41 @@ impl L0Verifier {
                             let r_iv = self.eval_expr(arena, st.expr, env, types, v_inc(depth))
                             ret_join = ret_join.join(r_iv)
                             last_iv = r_iv
+                            if !self.suppress_diags && !self.active_fn_name.is_empty() {
+                                let act_fn = self.active_fn_name
+                                let act_ret_ty = self.active_ret_ty_name
+                                let act_ret_b = self.active_ret_bounds
+                                let act_body = self.active_body
+                                let act_ens = self.active_ensures
+                                if !act_ret_b.is_top() {
+                                    self.check_return_refinement(
+                                        arena,
+                                        act_fn,
+                                        act_ret_ty,
+                                        act_ret_b,
+                                        r_iv,
+                                        st.expr,
+                                        env,
+                                        st.span
+                                    )
+                                }
+                                var ei = 0
+                                while ei < len(act_ens) {
+                                    let ecid = act_ens[ei]
+                                    self.check_ensures_clause(
+                                        arena,
+                                        ecid,
+                                        act_fn,
+                                        act_body,
+                                        env,
+                                        st.expr,
+                                        r_iv,
+                                        types,
+                                        st.span
+                                    )
+                                    ei = v_inc(ei)
+                                }
+                            }
                         }
                     } else if st.kind.tag() == syntax.StmtKind.StWhile.tag() {
                         // Fixed-point loop analysis: dry widening (2 iterations) then verified body pass
@@ -449,13 +594,64 @@ impl L0Verifier {
                         self.apply_mutating_method_len(arena, st.expr, verify_env)
                         discard self.eval_stmt_list(arena, st.body, verify_env, types, v_inc(depth))
                         var post_env = loop_env.clone_env()
-                        refine_env_from_cond(arena, st.expr, false, post_env, 0)
+                        if !stmt_list_has_break(arena, st.body, 0) {
+                            refine_env_from_cond(arena, st.expr, false, post_env, 0)
+                        }
                         env = post_env
                     } else if st.kind.tag() == syntax.StmtKind.StFor.tag() {
                         self.eval_for_stmt(arena, st, env, types, v_inc(depth))
+                    } else if st.kind.tag() == syntax.StmtKind.StGhost.tag() {
+                        let prev_ghost = self.in_ghost
+                        self.in_ghost = true
+                        var g_env = env.clone_env()
+                        discard self.eval_stmt_list(arena, st.body, g_env, types, v_inc(depth))
+                        self.in_ghost = prev_ghost
                     } else if st.kind.tag() == syntax.StmtKind.StAssert.tag() {
-                        discard self.eval_expr(arena, st.expr, env, types, v_inc(depth))
-                        refine_env_from_cond(arena, st.expr, true, env, 0)
+                        if st.name == "assert_block" {
+                            // 0-byte erased scoped forward proof block `assert { stmt*; P }`: MUST prove fail-closed
+                            if !self.active_in_test && !self.suppress_diags {
+                                let bn = len(st.body)
+                                if self.check_assert_block(arena, st.body, env, types, st.span) && bn > 0 {
+                                    let last_idx = v_dec(bn)
+                                    var prefix_bound List[Text] = []
+                                    if last_idx > 0 {
+                                        var prefix List[syntax.StmtId] = []
+                                        var pi = 0
+                                        while pi < last_idx {
+                                            prefix.push(st.body[pi])
+                                            pi = v_inc(pi)
+                                        }
+                                        prefix_bound = stmt_list_bound_names(arena, prefix, 0)
+                                    }
+                                    match arena_get_stmt(arena, st.body[last_idx]) {
+                                        Some(last_st) => {
+                                            if last_st.kind.tag() == syntax.StmtKind.StExpr.tag()
+                                                && !expr_mentions_any_name(arena, last_st.expr, prefix_bound, 0) {
+                                                refine_env_from_cond(arena, last_st.expr, true, env, 0)
+                                            }
+                                        }
+                                        None => {}
+                                    }
+                                }
+                            }
+                        } else {
+                            discard self.eval_expr(arena, st.expr, env, types, v_inc(depth))
+                            if self.in_ghost || len(st.body) > 0 {
+                                // 0-byte erased `ghost { assert P }` / `assert P by { ... }`: MUST prove fail-closed
+                                if !self.active_in_test && !self.suppress_diags {
+                                    if self.check_assert_clause(arena, st.expr, env, types, st.span) {
+                                        refine_env_from_cond(arena, st.expr, true, env, 0)
+                                    }
+                                }
+                            } else if !self.active_in_test {
+                                // Runtime `assert P`: traps at runtime if false (Rust parity). Never emit spurious E0411
+                                // on runtime assertions (e.g. `main()`), and ONLY refine `env` when statically proved
+                                // so unproved runtime `assert`s can NEVER poison `env` to bypass `ensures`!
+                                if self.try_prove_runtime_assert(arena, st.expr, env, types) {
+                                    refine_env_from_cond(arena, st.expr, true, env, 0)
+                                }
+                            }
+                        }
                     }
                 }
                 None => {}
@@ -625,6 +821,26 @@ impl L0Verifier {
         }
         if en.kind.tag() == syntax.ExprKind.ExUnquote.tag() && len(en.args) == 1 {
             return self.eval_expr(arena, en.args[0], env, types, v_inc(depth))
+        }
+        if en.kind.tag() == syntax.ExprKind.ExPackBits.tag() {
+            var ai = 1
+            while ai < len(en.args) {
+                discard self.eval_expr(arena, en.args[ai], env, types, v_inc(depth))
+                ai = v_inc(v_inc(ai))
+            }
+            match extract_valid_pack_fields(arena, eid) {
+                Some(_) => {}
+                None => {
+                    self.add_diag(
+                        DiagCode.E0411,
+                        "invalid or overlapping bitfield range in `pack_bits` (fail-closed)",
+                        "ensure every `hi..lo` range is non-overlapping and fits in the target width",
+                        en.span
+                    )
+                }
+            }
+            let tty = types.get(self.resolve_param_ty(arena, en.ty, types))
+            return self.initial_interval_for_ty(tty, types)
         }
         if en.kind.tag() == syntax.ExprKind.ExMatch.tag() {
             return self.eval_match_expr(arena, en, env, types, v_inc(depth))

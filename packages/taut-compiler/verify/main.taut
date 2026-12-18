@@ -29,9 +29,13 @@ impl PureVerifier {
                     ok = false
                     diagnostics = [d]
                     proofs = []
+                    clause_outcomes = []
                     l0_proofs = 0
                     farkas_certified = 0
                     bv_certified = 0
+                    clauses_proved = 0
+                    clauses_refuted = 0
+                    clauses_unsupported = 0
                     hir = VerifiedHir.new(TypeTable.new())
                 }
             }
@@ -59,8 +63,8 @@ impl PureVerifier {
                     ri = v_inc(ri)
                 }
 
-                // Pass 3: L0 Interval Abstract Interpretation + `taut_kernel` Farkas/BV certificates
-                var l0 = L0Verifier.new(strict_overflow)
+                // Pass 3: L0 Interval Abstract Interpretation + Fail-Closed Contract Verification + `taut_kernel` Farkas/BV
+                var l0 = L0Verifier.with_source(strict_overflow, src)
                 l0.verify_program(parsed.arena, parsed.program, hir.types)
                 var li = 0
                 while li < len(l0.diagnostics) {
@@ -77,13 +81,18 @@ impl PureVerifier {
                     si = v_inc(si)
                 }
 
+                let all_clauses_ok = l0.all_clauses_proved()
                 VerifyReport {
-                    ok = len(diags) == 0
+                    ok = len(diags) == 0 && all_clauses_ok
                     diagnostics = diags
                     proofs = l0.proofs
+                    clause_outcomes = l0.clause_outcomes
                     l0_proofs = l0.l0_proofs
                     farkas_certified = l0.farkas_certified
                     bv_certified = l0.bv_certified
+                    clauses_proved = l0.clauses_proved
+                    clauses_refuted = l0.clauses_refuted
+                    clauses_unsupported = l0.clauses_unsupported
                     hir = hir
                 }
             }
@@ -101,6 +110,12 @@ impl PureVerifier {
         b.push_int(report.farkas_certified)
         b.push(",\"bv_certified\":")
         b.push_int(report.bv_certified)
+        b.push(",\"clauses_proved\":")
+        b.push_int(report.clauses_proved)
+        b.push(",\"clauses_refuted\":")
+        b.push_int(report.clauses_refuted)
+        b.push(",\"clauses_unsupported\":")
+        b.push_int(report.clauses_unsupported)
         b.push(",\"diagnostics\":[")
         var i = 0
         while i < len(report.diagnostics) {
@@ -131,8 +146,13 @@ impl PureVerifier {
             b.push_int(report.farkas_certified)
             b.push(", bv=")
             b.push_int(report.bv_certified)
+            b.push(", clauses_proved=")
+            b.push_int(report.clauses_proved)
             b.push(")")
         } else {
+            if len(report.diagnostics) == 0 {
+                b.push("error[E0411]: fail-closed verification rejected unproved/refuted contract clauses")
+            }
             var i = 0
             while i < len(report.diagnostics) {
                 if i > 0 { b.push("\n") }

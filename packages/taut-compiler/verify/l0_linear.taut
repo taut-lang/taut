@@ -1,0 +1,1484 @@
+// packages/taut-compiler/verify/l0_linear.taut
+// Overflow-checked affine linear expressions (`LinExpr`), relational difference bounds (`RelDiffBound`),
+// source-keyword clause classifier (`requires`/`ensures`/`decreases`/`where`), pure structural
+// equivalence, and sound multi-parameter concrete counterexample probe (`E0414`) for `DEF-228`.
+
+import taut_kernel as tk
+import std.text
+import taut_compiler.syntax
+
+// ============================================================================
+// 1. Exact Overflow-Checked Affine Linear Expressions & Relational Bounds
+// ============================================================================
+
+pub record LinTerm {
+    pub name  Text
+    pub coeff Int
+}
+
+pub record LinExpr {
+    pub const_val Int
+    pub terms     List[LinTerm]
+}
+
+pub record SymLinBinding {
+    pub name Text
+    pub lin  LinExpr
+}
+
+/// Sound relational difference invariant: `lhs - rhs <= max_diff`.
+pub record RelDiffBound {
+    pub lhs      Text
+    pub rhs      Text
+    pub max_diff Int
+}
+
+pub record DiffPair {
+    pub lhs    Text
+    pub rhs    Text
+    pub offset Int
+}
+
+pub record AtomicCheckRes {
+    pub status      ClauseStatus
+    pub tier        ProofTier
+    pub detail      Text
+    pub used_farkas Bool
+}
+
+impl AtomicCheckRes {
+    pub pure fn proved(tier ProofTier, detail Text, used_farkas Bool) AtomicCheckRes {
+        AtomicCheckRes { status = ClauseStatus.Proved, tier, detail, used_farkas }
+    }
+
+    pub pure fn refuted(detail Text) AtomicCheckRes {
+        AtomicCheckRes {
+            status = ClauseStatus.Refuted
+            tier = ProofTier.TierL0Interval
+            detail = detail
+            used_farkas = false
+        }
+    }
+
+    pub pure fn unsupported(detail Text) AtomicCheckRes {
+        AtomicCheckRes {
+            status = ClauseStatus.Unsupported
+            tier = ProofTier.TierL0Interval
+            detail = detail
+            used_farkas = false
+        }
+    }
+}
+
+impl LinExpr {
+    pub pure fn constant(c Int) LinExpr {
+        LinExpr { const_val = c, terms = [] }
+    }
+
+    pub pure fn var_term(name Text) LinExpr {
+        LinExpr { const_val = 0, terms = [LinTerm { name = name, coeff = 1 }] }
+    }
+
+    pub pure fn is_const(self) Bool {
+        len(self.terms) == 0
+    }
+
+    pub pure fn mentions(self, target Text) Bool {
+        var i = 0
+        while i < len(self.terms) {
+            if self.terms[i].name == target {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn mentions_any(self, names List[Text]) Bool {
+        var i = 0
+        while i < len(names) {
+            if self.mentions(names[i]) {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    pub pure fn neg(self) Option[LinExpr] {
+        let nc = match tk.I64Math.checked_sub(0, self.const_val) {
+            Some(v) => v
+            None => { return None }
+        }
+        var ts List[LinTerm] = []
+        var i = 0
+        while i < len(self.terms) {
+            let t = self.terms[i]
+            let ncoeff = match tk.I64Math.checked_sub(0, t.coeff) {
+                Some(v) => v
+                None => { return None }
+            }
+            if ncoeff != 0 {
+                ts.push(LinTerm { name = t.name, coeff = ncoeff })
+            }
+            i = v_inc(i)
+        }
+        Some(LinExpr { const_val = nc, terms = ts })
+    }
+
+    pub pure fn scale(self, factor Int) Option[LinExpr] {
+        if factor == 0 {
+            return Some(LinExpr.constant(0))
+        }
+        let nc = match tk.I64Math.checked_mul(self.const_val, factor) {
+            Some(v) => v
+            None => { return None }
+        }
+        var ts List[LinTerm] = []
+        var i = 0
+        while i < len(self.terms) {
+            let t = self.terms[i]
+            let ncoeff = match tk.I64Math.checked_mul(t.coeff, factor) {
+                Some(v) => v
+                None => { return None }
+            }
+            if ncoeff != 0 {
+                ts.push(LinTerm { name = t.name, coeff = ncoeff })
+            }
+            i = v_inc(i)
+        }
+        Some(LinExpr { const_val = nc, terms = ts })
+    }
+
+    pub pure fn add(self, other LinExpr) Option[LinExpr] {
+        let nc = match tk.I64Math.checked_add(self.const_val, other.const_val) {
+            Some(v) => v
+            None => { return None }
+        }
+        var acc List[LinTerm] = []
+        var i = 0
+        while i < len(self.terms) {
+            acc.push(self.terms[i])
+            i = v_inc(i)
+        }
+        var j = 0
+        while j < len(other.terms) {
+            let ot = other.terms[j]
+            var found = false
+            var k = 0
+            while k < len(acc) {
+                if acc[k].name == ot.name {
+                    let sum_c = match tk.I64Math.checked_add(acc[k].coeff, ot.coeff) {
+                        Some(v) => v
+                        None => { return None }
+                    }
+                    acc[k] = LinTerm { name = ot.name, coeff = sum_c }
+                    found = true
+                    break
+                }
+                k = v_inc(k)
+            }
+            if !found {
+                acc.push(ot)
+            }
+            j = v_inc(j)
+        }
+        var clean List[LinTerm] = []
+        var m = 0
+        while m < len(acc) {
+            if acc[m].coeff != 0 {
+                clean.push(acc[m])
+            }
+            m = v_inc(m)
+        }
+        Some(LinExpr { const_val = nc, terms = clean })
+    }
+
+    pub pure fn sub(self, other LinExpr) Option[LinExpr] {
+        match other.neg() {
+            Some(neg_o) => self.add(neg_o)
+            None => None
+        }
+    }
+
+    pub pure fn equals(self, other LinExpr) Bool {
+        match self.sub(other) {
+            Some(d) => d.const_val == 0 && len(d.terms) == 0
+            None => false
+        }
+    }
+
+    /// Recognizes `1*lhs + (-1)*rhs + offset` (in either term order).
+    pub pure fn as_diff_pair(self) Option[DiffPair] {
+        if len(self.terms) != 2 {
+            return None
+        }
+        let t0 = self.terms[0]
+        let t1 = self.terms[1]
+        if t0.coeff == 1 && t1.coeff == -1 {
+            return Some(DiffPair { lhs = t0.name, rhs = t1.name, offset = self.const_val })
+        }
+        if t0.coeff == -1 && t1.coeff == 1 {
+            return Some(DiffPair { lhs = t1.name, rhs = t0.name, offset = self.const_val })
+        }
+        None
+    }
+
+    /// Soundly over-approximates this affine expression's interval under `env` (fail-closed to Top on overflow).
+    pub pure fn eval_interval(self, env L0Env) Interval {
+        var acc = Interval.point(self.const_val)
+        var i = 0
+        while i < len(self.terms) {
+            let t = self.terms[i]
+            let v_iv = env.get(t.name)
+            let m = v_iv.mul(Interval.point(t.coeff))
+            if !m.overflow_ok {
+                return Interval.top()
+            }
+            let s = acc.add(m.iv)
+            if !s.overflow_ok {
+                return Interval.top()
+            }
+            acc = s.iv
+            i = v_inc(i)
+        }
+        acc
+    }
+}
+
+// ============================================================================
+// 2. `L0Env` Symbolic Linear, Relational Difference & Unreachability Helpers
+// ============================================================================
+
+pub pure fn merge_mutated_vars(a List[Text], b List[Text]) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < len(a) {
+        if !list_has_text(out, a[i]) {
+            out.push(a[i])
+        }
+        i = v_inc(i)
+    }
+    var j = 0
+    while j < len(b) {
+        if !list_has_text(out, b[j]) {
+            out.push(b[j])
+        }
+        j = v_inc(j)
+    }
+    out
+}
+
+pub pure fn merge_sym_lins(
+    a List[SymLinBinding],
+    b List[SymLinBinding],
+    mutated List[Text]
+) List[SymLinBinding] {
+    var out List[SymLinBinding] = []
+    var i = 0
+    while i < len(a) {
+        let ba = a[i]
+        if !ba.lin.mentions_any(mutated) {
+            var j = 0
+            while j < len(b) {
+                if b[j].name == ba.name && ba.lin.equals(b[j].lin) {
+                    out.push(ba)
+                    break
+                }
+                j = v_inc(j)
+            }
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+pub pure fn merge_rel_bounds(a L0Env, b L0Env, mutated List[Text]) List[RelDiffBound] {
+    var out List[RelDiffBound] = []
+    var i = 0
+    while i < len(a.rel_le) {
+        let ra = a.rel_le[i]
+        if !list_has_text(mutated, ra.lhs) && !list_has_text(mutated, ra.rhs) {
+            match b.best_diff_le(ra.lhs, ra.rhs) {
+                Some(cb) => {
+                    let lim = if ra.max_diff >= cb { ra.max_diff } else { cb }
+                    out.push(RelDiffBound { lhs = ra.lhs, rhs = ra.rhs, max_diff = lim })
+                }
+                None => {}
+            }
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+impl L0Env {
+    pub pure fn is_mutated(self, name Text) Bool {
+        list_has_text(self.mutated_vars, name)
+    }
+
+    pub pure fn mark_mutated(inout self, name Text) {
+        if !self.is_mutated(name) {
+            self.mutated_vars.push(name)
+        }
+        var kept_sym List[SymLinBinding] = []
+        var i = 0
+        while i < len(self.sym_lin) {
+            let b = self.sym_lin[i]
+            if b.name != name && !b.lin.mentions(name) {
+                kept_sym.push(b)
+            }
+            i = v_inc(i)
+        }
+        self.sym_lin = kept_sym
+        var kept_rel List[RelDiffBound] = []
+        var j = 0
+        while j < len(self.rel_le) {
+            let r = self.rel_le[j]
+            if r.lhs != name && r.rhs != name {
+                kept_rel.push(r)
+            }
+            j = v_inc(j)
+        }
+        self.rel_le = kept_rel
+    }
+
+    pub pure fn set_sym_lin(inout self, name Text, lin LinExpr) {
+        if lin.mentions(name) || lin.mentions_any(self.mutated_vars) {
+            return
+        }
+        var i = 0
+        while i < len(self.sym_lin) {
+            if self.sym_lin[i].name == name {
+                self.sym_lin[i] = SymLinBinding { name = name, lin = lin }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.sym_lin.push(SymLinBinding { name = name, lin = lin })
+    }
+
+    pub pure fn clear_sym_lin(inout self, name Text) {
+        var kept List[SymLinBinding] = []
+        var i = 0
+        while i < len(self.sym_lin) {
+            if self.sym_lin[i].name != name {
+                kept.push(self.sym_lin[i])
+            }
+            i = v_inc(i)
+        }
+        self.sym_lin = kept
+    }
+
+    pub pure fn get_sym_lin(self, name Text) Option[LinExpr] {
+        var i = len(self.sym_lin)
+        while i > 0 {
+            let idx = v_dec(i)
+            if self.sym_lin[idx].name == name {
+                return Some(self.sym_lin[idx].lin)
+            }
+            i = idx
+        }
+        None
+    }
+
+    pub pure fn add_rel_le(inout self, lhs Text, rhs Text, max_diff Int) {
+        if lhs == rhs {
+            if max_diff < 0 {
+                self.unreachable = true
+            }
+            return
+        }
+        if self.is_mutated(lhs) || self.is_mutated(rhs) {
+            return
+        }
+        var i = 0
+        while i < len(self.rel_le) {
+            if self.rel_le[i].lhs == lhs && self.rel_le[i].rhs == rhs {
+                let tighter = if max_diff < self.rel_le[i].max_diff { max_diff } else { self.rel_le[i].max_diff }
+                self.rel_le[i] = RelDiffBound { lhs = lhs, rhs = rhs, max_diff = tighter }
+                return
+            }
+            i = v_inc(i)
+        }
+        self.rel_le.push(RelDiffBound { lhs = lhs, rhs = rhs, max_diff = max_diff })
+    }
+
+    /// Returns tightest known upper bound `c` for `lhs - rhs <= c` (direct, reflexive, 1-hop, or interval).
+    pub pure fn best_diff_le(self, lhs Text, rhs Text) Option[Int] {
+        if lhs == rhs {
+            return Some(0)
+        }
+        var best_has = false
+        var best_val = 0
+        var i = 0
+        while i < len(self.rel_le) {
+            let r = self.rel_le[i]
+            if r.lhs == lhs && r.rhs == rhs {
+                if !best_has || r.max_diff < best_val {
+                    best_has = true
+                    best_val = r.max_diff
+                }
+            }
+            i = v_inc(i)
+        }
+        // 1-hop transitive closure: `lhs - mid <= c1 /\ mid - rhs <= c2 => lhs - rhs <= c1 + c2`
+        var a = 0
+        while a < len(self.rel_le) {
+            let ra = self.rel_le[a]
+            if ra.lhs == lhs {
+                var b = 0
+                while b < len(self.rel_le) {
+                    let rb = self.rel_le[b]
+                    if rb.lhs == ra.rhs && rb.rhs == rhs {
+                        match tk.I64Math.checked_add(ra.max_diff, rb.max_diff) {
+                            Some(s) => {
+                                if !best_has || s < best_val {
+                                    best_has = true
+                                    best_val = s
+                                }
+                            }
+                            None => {}
+                        }
+                    }
+                    b = v_inc(b)
+                }
+            }
+            a = v_inc(a)
+        }
+        // Interval fallback: `lhs <= iv_l.hi /\ -rhs <= -iv_r.lo => lhs - rhs <= iv_l.hi - iv_r.lo`
+        let iv_l = self.get(lhs)
+        let iv_r = self.get(rhs)
+        if !iv_l.empty && !iv_r.empty {
+            match tk.I64Math.checked_sub(iv_l.hi, iv_r.lo) {
+                Some(d) => {
+                    if !best_has || d < best_val {
+                        best_has = true
+                        best_val = d
+                    }
+                }
+                None => {}
+            }
+        }
+        if best_has { Some(best_val) } else { None }
+    }
+
+    /// True iff `env` proves an empty variable domain or contradictory difference pair `a - b <= c1 /\ b - a <= c2` (`c1 + c2 < 0`).
+    pub pure fn is_unreachable(self) Bool {
+        if self.unreachable {
+            return true
+        }
+        var i = 0
+        while i < len(self.bindings) {
+            if self.bindings[i].iv.empty {
+                return true
+            }
+            i = v_inc(i)
+        }
+        var a = 0
+        while a < len(self.rel_le) {
+            let ra = self.rel_le[a]
+            var b = 0
+            while b < len(self.rel_le) {
+                let rb = self.rel_le[b]
+                if ra.lhs == rb.rhs && ra.rhs == rb.lhs {
+                    match tk.I64Math.checked_add(ra.max_diff, rb.max_diff) {
+                        Some(s) => {
+                            if s < 0 {
+                                return true
+                            }
+                        }
+                        None => {}
+                    }
+                }
+                b = v_inc(b)
+            }
+            a = v_inc(a)
+        }
+        false
+    }
+}
+
+/// Extracts relational difference bounds (`lhs - rhs <= k`) from comparison predicates into `env`.
+pub pure fn refine_rel_from_cmp(
+    arena syntax.AstArena,
+    lhs_eid syntax.ExprId,
+    rhs_eid syntax.ExprId,
+    op_tag UInt8,
+    inout env L0Env
+) {
+    let l_opt = expr_to_lin(arena, lhs_eid, env, None, false, 0)
+    let r_opt = expr_to_lin(arena, rhs_eid, env, None, false, 0)
+    let l_lin = match l_opt {
+        Some(v) => v
+        None => { return }
+    }
+    let r_lin = match r_opt {
+        Some(v) => v
+        None => { return }
+    }
+    let diff = match l_lin.sub(r_lin) {
+        Some(d) => d
+        None => { return }
+    }
+    // Constant comparison contradiction check (e.g. `1 == 2`, `5 < 3`)
+    if diff.is_const() {
+        let c = diff.const_val
+        let ok = if op_tag == syntax.BinOpKind.BinLe.tag() { c <= 0 }
+        else if op_tag == syntax.BinOpKind.BinLt.tag() { c < 0 }
+        else if op_tag == syntax.BinOpKind.BinGe.tag() { c >= 0 }
+        else if op_tag == syntax.BinOpKind.BinGt.tag() { c > 0 }
+        else if op_tag == syntax.BinOpKind.BinEq.tag() { c == 0 }
+        else if op_tag == syntax.BinOpKind.BinNe.tag() { c != 0 }
+        else { true }
+        if !ok {
+            env.unreachable = true
+        }
+        return
+    }
+    let dp = match diff.as_diff_pair() {
+        Some(p) => p
+        None => { return }
+    }
+    // `diff` is `dp.lhs - dp.rhs + dp.offset`
+    if op_tag == syntax.BinOpKind.BinLe.tag() {
+        match tk.I64Math.checked_sub(0, dp.offset) {
+            Some(lim) => { env.add_rel_le(dp.lhs, dp.rhs, lim) }
+            None => {}
+        }
+    } else if op_tag == syntax.BinOpKind.BinLt.tag() {
+        match tk.I64Math.checked_sub(-1, dp.offset) {
+            Some(lim) => { env.add_rel_le(dp.lhs, dp.rhs, lim) }
+            None => {}
+        }
+    } else if op_tag == syntax.BinOpKind.BinGe.tag() {
+        env.add_rel_le(dp.rhs, dp.lhs, dp.offset)
+    } else if op_tag == syntax.BinOpKind.BinGt.tag() {
+        match tk.I64Math.checked_sub(dp.offset, 1) {
+            Some(lim) => { env.add_rel_le(dp.rhs, dp.lhs, lim) }
+            None => {}
+        }
+    } else if op_tag == syntax.BinOpKind.BinEq.tag() {
+        match tk.I64Math.checked_sub(0, dp.offset) {
+            Some(lim) => { env.add_rel_le(dp.lhs, dp.rhs, lim) }
+            None => {}
+        }
+        env.add_rel_le(dp.rhs, dp.lhs, dp.offset)
+    }
+}
+
+// ============================================================================
+// 3. Clause Keyword Classifier & Pure Expression Normalization
+// ============================================================================
+
+pure fn is_ascii_ident_byte(b Int) Bool {
+    (b >= (b'a'.as(Int)) && b <= (b'z'.as(Int)))
+        || (b >= (b'A'.as(Int)) && b <= (b'Z'.as(Int)))
+        || b == (b'_'.as(Int))
+}
+
+/// Classifies a function contract clause as `requires`, `ensures`, `decreases`, or `where`
+/// directly from its preceding keyword in `src` (falling back to `result` mention only when
+/// source text is unavailable). Guarantees `ensures false` / `ensures x > 0` are NEVER misread as `requires`!
+pub pure fn classify_fn_clause(src Text, arena syntax.AstArena, cid syntax.ExprId) FnClauseKind {
+    match arena_get_expr(arena, cid) {
+        Some(en) => {
+            let slen = src.len()
+            let st = en.span.start.raw()
+            if slen > 0 && st > 0 && st <= slen {
+                var p = st
+                while p > 0 {
+                    let prev = v_dec(p)
+                    let ch = src.byte_at(prev)
+                    if ch == b' ' || ch == b'\t' || ch == b'\n' || ch == b'\r' || ch == b'(' {
+                        p = prev
+                    } else {
+                        break
+                    }
+                }
+                let word_end = p
+                while p > 0 {
+                    let prev = v_dec(p)
+                    if is_ascii_ident_byte(src.byte_at(prev)) {
+                        p = prev
+                    } else {
+                        break
+                    }
+                }
+                if p >= 0 && word_end >= 0 && p < word_end && word_end <= slen {
+                    let kw = src.slice(p, word_end)
+                    if kw == "ensures" {
+                        return FnClauseKind.FnEnsures
+                    }
+                    if kw == "requires" {
+                        return FnClauseKind.FnRequires
+                    }
+                    if kw == "decreases" {
+                        return FnClauseKind.FnDecreases
+                    }
+                    if kw == "where" {
+                        return FnClauseKind.FnWhere
+                    }
+                }
+            }
+        }
+        None => {}
+    }
+    if expr_mentions_ident(arena, cid, "result", 0) {
+        FnClauseKind.FnEnsures
+    } else {
+        FnClauseKind.FnRequires
+    }
+}
+
+/// Converts a pure affine integer expression into `LinExpr` under `env`.
+/// Strictly fails closed (`None`) on `wrapping { ... }`, calls, indexing, nonlinear ops, or mutated opaques.
+pub pure fn expr_to_lin(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    env L0Env,
+    ret_lin_opt Option[LinExpr],
+    allow_result Bool,
+    depth Int
+) Option[LinExpr] {
+    if depth > 24 {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return match parse_int_lit(en.text) {
+            Some(v) => Some(LinExpr.constant(v))
+            None => None
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        if en.text == "result" {
+            if !allow_result {
+                return None
+            }
+            return match ret_lin_opt {
+                Some(rl) => Some(rl)
+                None => Some(LinExpr.var_term("result"))
+            }
+        }
+        match env.get_sym_lin(en.text) {
+            Some(sl) => { return Some(sl) }
+            None => {}
+        }
+        if env.is_mutated(en.text) {
+            return None
+        }
+        return Some(LinExpr.var_term(en.text))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
+        return expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        return match expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth)) {
+            Some(inner) => inner.neg()
+            None => None
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let la = expr_to_lin(arena, en.lhs, env, ret_lin_opt, allow_result, v_inc(depth))
+        let rb = expr_to_lin(arena, en.rhs, env, ret_lin_opt, allow_result, v_inc(depth))
+        match la {
+            Some(a) => match rb {
+                Some(b) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() {
+                        return a.add(b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() {
+                        return a.sub(b)
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() {
+                        if a.is_const() {
+                            return b.scale(a.const_val)
+                        }
+                        if b.is_const() {
+                            return a.scale(b.const_val)
+                        }
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+/// Sound pure structural AST equality over unmutated identifiers, literals, unary, and binary expressions.
+/// Rejects calls, method calls (except `.raw()`), indexing, and `wrapping` fail-closed.
+pub pure fn expr_struct_eq_pure(
+    arena syntax.AstArena,
+    a_id syntax.ExprId,
+    b_id syntax.ExprId,
+    env L0Env,
+    depth Int
+) Bool {
+    if depth > 24 {
+        return false
+    }
+    let a = match arena_get_expr(arena, a_id) {
+        Some(n) => n
+        None => { return false }
+    }
+    let b = match arena_get_expr(arena, b_id) {
+        Some(n) => n
+        None => { return false }
+    }
+    if a.kind.tag() != b.kind.tag() {
+        return false
+    }
+    if a.kind.tag() == syntax.ExprKind.ExInt.tag() || a.kind.tag() == syntax.ExprKind.ExBool.tag()
+        || a.kind.tag() == syntax.ExprKind.ExStr.tag() {
+        return a.text == b.text
+    }
+    if a.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        if a.text != b.text || env.is_mutated(a.text) {
+            return false
+        }
+        return true
+    }
+    if a.kind.tag() == syntax.ExprKind.ExUnary.tag() {
+        return a.un_op.tag() == b.un_op.tag()
+            && expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
+    }
+    if a.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        if a.bin_op.tag() != b.bin_op.tag() {
+            return false
+        }
+        return expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
+            && expr_struct_eq_pure(arena, a.rhs, b.rhs, env, v_inc(depth))
+    }
+    if a.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && a.text == "raw" && b.text == "raw"
+        && len(a.args) == 0 && len(b.args) == 0 {
+        return expr_struct_eq_pure(arena, a.lhs, b.lhs, env, v_inc(depth))
+    }
+    false
+}
+
+/// Returns true iff `stmts` contains any `break` statement (conservative: prevents falsely
+/// assuming `!while_cond` after a loop that may exit via `break`, e.g. `'find: while true`).
+pub pure fn stmt_list_has_break(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    if depth > 16 {
+        return true
+    }
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                if st.kind.tag() == syntax.StmtKind.StBreak.tag() {
+                    return true
+                }
+                if len(st.body) > 0 && stmt_list_has_break(arena, st.body, v_inc(depth)) {
+                    return true
+                }
+                if len(st.else_body) > 0 && stmt_list_has_break(arena, st.else_body, v_inc(depth)) {
+                    return true
+                }
+                if st.expr.is_some() && expr_has_break(arena, st.expr, v_inc(depth)) {
+                    return true
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+pure fn expr_has_break(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if depth > 16 {
+        return true
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if len(en.stmts) > 0 && stmt_list_has_break(arena, en.stmts, v_inc(depth)) {
+                return true
+            }
+            if en.rhs.is_some() && expr_has_break(arena, en.rhs, v_inc(depth)) {
+                return true
+            }
+            var ai = 0
+            while ai < len(en.arms) {
+                if expr_has_break(arena, en.arms[ai].body, v_inc(depth)) {
+                    return true
+                }
+                ai = v_inc(ai)
+            }
+            false
+        }
+        None => false
+    }
+}
+
+/// Collects variable names declared or mutated inside `stmts` (returns `["*"]` on conservative fallback).
+/// Used so scoped `assert { let x = 0; x == 0 }` can NEVER export shadowed bindings into the outer `L0Env`.
+pub pure fn stmt_list_bound_names(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) List[Text] {
+    if depth > 16 {
+        return ["*"]
+    }
+    var out List[Text] = []
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                let k = st.kind.tag()
+                if k == syntax.StmtKind.StLet.tag() || k == syntax.StmtKind.StVar.tag() {
+                    if len(st.name) > 0 && !list_has_text(out, st.name) {
+                        out.push(st.name)
+                    }
+                } else if k == syntax.StmtKind.StAssign.tag() {
+                    match arena_get_expr(arena, st.lhs) {
+                        Some(ln) => {
+                            if ln.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                                if !list_has_text(out, ln.text) {
+                                    out.push(ln.text)
+                                }
+                            } else {
+                                return ["*"]
+                            }
+                        }
+                        None => { return ["*"] }
+                    }
+                }
+                if len(st.body) > 0 {
+                    let sub = stmt_list_bound_names(arena, st.body, v_inc(depth))
+                    if list_has_text(sub, "*") {
+                        return ["*"]
+                    }
+                    out = merge_mutated_vars(out, sub)
+                }
+                if len(st.else_body) > 0 {
+                    let sub = stmt_list_bound_names(arena, st.else_body, v_inc(depth))
+                    if list_has_text(sub, "*") {
+                        return ["*"]
+                    }
+                    out = merge_mutated_vars(out, sub)
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Conservative check: returns true if `eid` references any identifier in `names` (or if `names` has `"*"`).
+pub pure fn expr_mentions_any_name(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    names List[Text],
+    depth Int
+) Bool {
+    if len(names) == 0 {
+        return false
+    }
+    if depth > 16 || list_has_text(names, "*") {
+        return true
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                return list_has_text(names, en.text)
+            }
+            if en.lhs.is_some() && expr_mentions_any_name(arena, en.lhs, names, v_inc(depth)) {
+                return true
+            }
+            if en.rhs.is_some() && expr_mentions_any_name(arena, en.rhs, names, v_inc(depth)) {
+                return true
+            }
+            var ai = 0
+            while ai < len(en.args) {
+                if expr_mentions_any_name(arena, en.args[ai], names, v_inc(depth)) {
+                    return true
+                }
+                ai = v_inc(ai)
+            }
+            if len(en.stmts) > 0 || len(en.arms) > 0 {
+                return true
+            }
+            false
+        }
+        None => false
+    }
+}
+
+/// Parsed & validated non-overlapping `pack_bits[T]` field specification (`D-27`).
+pub record PackField {
+    pub lo      Int
+    pub hi      Int
+    pub mask    Int
+    pub val_eid syntax.ExprId
+}
+
+pub record ResultBitSlice {
+    pub shift Int
+    pub mask  Int
+}
+
+pure fn pack_target_bit_width(arena syntax.AstArena, tid syntax.TypeId) Int {
+    if !tid.is_some() {
+        return 0
+    }
+    let idx = tid.raw() - 1
+    if idx < 0 || idx >= len(arena.types) {
+        return 0
+    }
+    let tn = arena.types[idx]
+    if tn.kind.tag() != syntax.TypeKind.TyNamed.tag() {
+        return 0
+    }
+    if tn.name == "UInt8" || tn.name == "Int8" { return 8 }
+    if tn.name == "UInt16" || tn.name == "Int16" { return 16 }
+    if tn.name == "UInt32" || tn.name == "Int32" { return 32 }
+    if tn.name == "UInt64" || tn.name == "Int64" || tn.name == "Int" { return 64 }
+    0
+}
+
+/// Validates and extracts all `(lo, hi, mask, val_eid)` fields from `ExPackBits`,
+/// enforcing `0 <= lo <= hi < target_bits` and strict pairwise disjointness (fail-closed `None`).
+pub pure fn extract_valid_pack_fields(arena syntax.AstArena, pack_eid syntax.ExprId) Option[List[PackField]] {
+    let pn = match arena_get_expr(arena, pack_eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if pn.kind.tag() != syntax.ExprKind.ExPackBits.tag() {
+        return None
+    }
+    let target_bits = pack_target_bit_width(arena, pn.ty)
+    if target_bits <= 0 {
+        return None
+    }
+    let nargs = len(pn.args)
+    if nargs < 2 || nargs % 2 != 0 {
+        return None
+    }
+    var fields List[PackField] = []
+    var i = 0
+    while i + 1 < nargs {
+        let range_eid = pn.args[i]
+        let val_eid = pn.args[v_inc(i)]
+        var hi = -1
+        var lo = -1
+        match arena_get_expr(arena, range_eid) {
+            Some(rn) => {
+                if rn.kind.tag() == syntax.ExprKind.ExRange.tag() {
+                    match eval_const_int_expr(arena, rn.lhs, 0) {
+                        Some(h) => { hi = h }
+                        None => { return None }
+                    }
+                    match eval_const_int_expr(arena, rn.rhs, 0) {
+                        Some(l) => { lo = l }
+                        None => { return None }
+                    }
+                } else {
+                    match eval_const_int_expr(arena, range_eid, 0) {
+                        Some(b) => {
+                            hi = b
+                            lo = b
+                        }
+                        None => { return None }
+                    }
+                }
+            }
+            None => { return None }
+        }
+        if lo < 0 || hi < lo || hi >= target_bits {
+            return None
+        }
+        let w = (hi - lo) + 1
+        if w < 1 || w > 64 {
+            return None
+        }
+        let mask = if w <= 62 { wrapping { (1 << w) - 1 } } else { 0 }
+        // Pairwise disjointness check against all previously accepted fields
+        var k = 0
+        while k < len(fields) {
+            let prev = fields[k]
+            if !(hi < prev.lo || prev.hi < lo) {
+                return None
+            }
+            k = v_inc(k)
+        }
+        fields.push(PackField { lo = lo, hi = hi, mask = mask, val_eid = val_eid })
+        i = v_inc(v_inc(i))
+    }
+    Some(fields)
+}
+
+/// Strips lossless integer/raw wrappers (`x.as(Int)`, `x.as(Int64)`, `x.raw()`) for bitwise matching.
+pub pure fn unwrap_int_cast_or_raw(arena syntax.AstArena, eid syntax.ExprId, depth Int) syntax.ExprId {
+    if depth > 8 {
+        return eid
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
+                return unwrap_int_cast_or_raw(arena, en.lhs, v_inc(depth))
+            }
+            if en.kind.tag() == syntax.ExprKind.ExCast.tag() {
+                if en.ty.is_some() {
+                    let tidx = en.ty.raw() - 1
+                    if tidx >= 0 && tidx < len(arena.types) {
+                        let nm = arena.types[tidx].name
+                        if nm == "Int" || nm == "Int64" {
+                            return unwrap_int_cast_or_raw(arena, en.lhs, v_inc(depth))
+                        }
+                    }
+                }
+            }
+            eid
+        }
+        None => eid
+    }
+}
+
+pure fn is_result_expr(arena syntax.AstArena, eid syntax.ExprId) Bool {
+    let base = unwrap_int_cast_or_raw(arena, eid, 0)
+    match arena_get_expr(arena, base) {
+        Some(en) => en.kind.tag() == syntax.ExprKind.ExIdent.tag() && en.text == "result"
+        None => false
+    }
+}
+
+/// Recognizes `((result[.as(Int)] >> shift) & mask)` or `(result[.as(Int)] & mask)` (`shift = 0`).
+pub pure fn extract_result_bitfield_slice(arena syntax.AstArena, eid syntax.ExprId) Option[ResultBitSlice] {
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() != syntax.ExprKind.ExBinary.tag() || en.bin_op.tag() != syntax.BinOpKind.BinBitAnd.tag() {
+        return None
+    }
+    var mask = 0
+    var target = syntax.ExprId.none()
+    match eval_const_int_expr(arena, en.rhs, 0) {
+        Some(m) => {
+            if m > 0 {
+                mask = m
+                target = en.lhs
+            }
+        }
+        None => {
+            match eval_const_int_expr(arena, en.lhs, 0) {
+                Some(m) => {
+                    if m > 0 {
+                        mask = m
+                        target = en.rhs
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+    if mask <= 0 || !target.is_some() {
+        return None
+    }
+    if is_result_expr(arena, target) {
+        return Some(ResultBitSlice { shift = 0, mask = mask })
+    }
+    match arena_get_expr(arena, target) {
+        Some(sn) => {
+            if sn.kind.tag() == syntax.ExprKind.ExBinary.tag() && sn.bin_op.tag() == syntax.BinOpKind.BinShr.tag()
+                && is_result_expr(arena, sn.lhs) {
+                match eval_const_int_expr(arena, sn.rhs, 0) {
+                    Some(sh) => {
+                        if sh >= 0 && sh < 64 {
+                            return Some(ResultBitSlice { shift = sh, mask = mask })
+                        }
+                    }
+                    None => {}
+                }
+            }
+        }
+        None => {}
+    }
+    None
+}
+
+/// Returns true iff every execution path through `stmts` terminates via `return`.
+pub pure fn stmt_list_returns_all_paths(arena syntax.AstArena, stmts List[syntax.StmtId], depth Int) Bool {
+    if depth > 16 || len(stmts) == 0 {
+        return false
+    }
+    match arena_get_stmt(arena, stmts[v_dec(len(stmts))]) {
+        Some(last_st) => {
+            if last_st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+                return true
+            }
+            if last_st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+                return expr_returns_all_paths(arena, last_st.expr, v_inc(depth))
+            }
+            false
+        }
+        None => false
+    }
+}
+
+pure fn expr_returns_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if depth > 16 {
+        return false
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+                return stmt_list_returns_all_paths(arena, en.stmts, v_inc(depth))
+            }
+            if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.rhs.is_some() {
+                return stmt_list_returns_all_paths(arena, en.stmts, v_inc(depth))
+                    && expr_returns_all_paths(arena, en.rhs, v_inc(depth))
+            }
+            false
+        }
+        None => false
+    }
+}
+
+// ============================================================================
+// 4. Sound Multi-Parameter Concrete Counterexample Evaluator (`E0414`)
+// ============================================================================
+
+pub record ConcBinding {
+    pub name Text
+    pub val  Int
+}
+
+pure fn conc_lookup(vals List[ConcBinding], name Text) Option[Int] {
+    var i = len(vals)
+    while i > 0 {
+        let idx = v_dec(i)
+        if vals[idx].name == name {
+            return Some(vals[idx].val)
+        }
+        i = idx
+    }
+    None
+}
+
+pure fn eval_conc_int(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    vals List[ConcBinding],
+    depth Int
+) Option[Int] {
+    if depth > 24 {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExInt.tag() {
+        return parse_int_lit(en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+        return conc_lookup(vals, en.text)
+    }
+    if en.kind.tag() == syntax.ExprKind.ExMethodCall.tag() && en.text == "raw" && len(en.args) == 0 {
+        return eval_conc_int(arena, en.lhs, vals, v_inc(depth))
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNeg.tag() {
+        return match eval_conc_int(arena, en.lhs, vals, v_inc(depth)) {
+            Some(v) => tk.I64Math.checked_sub(0, v)
+            None => None
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let la = eval_conc_int(arena, en.lhs, vals, v_inc(depth))
+        let rb = eval_conc_int(arena, en.rhs, vals, v_inc(depth))
+        match la {
+            Some(a) => match rb {
+                Some(b) => {
+                    if en.bin_op.tag() == syntax.BinOpKind.BinAdd.tag() { return tk.I64Math.checked_add(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinSub.tag() { return tk.I64Math.checked_sub(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinMul.tag() { return tk.I64Math.checked_mul(a, b) }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinDiv.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_div(a, b))
+                    }
+                    if en.bin_op.tag() == syntax.BinOpKind.BinRem.tag() && b != 0 {
+                        if a == VERIFY_I64_MIN && b == -1 { return None }
+                        return Some(safe_i64_rem(a, b))
+                    }
+                }
+                None => {}
+            }
+            None => {}
+        }
+        return None
+    }
+    if en.kind.tag() == syntax.ExprKind.ExIf.tag() && en.rhs.is_some() {
+        match eval_conc_bool(arena, en.cond, vals, v_inc(depth)) {
+            Some(c) => {
+                if c {
+                    return eval_conc_stmts(arena, en.stmts, vals, v_inc(depth))
+                }
+                return eval_conc_int(arena, en.rhs, vals, v_inc(depth))
+            }
+            None => { return None }
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBlock.tag() {
+        return eval_conc_stmts(arena, en.stmts, vals, v_inc(depth))
+    }
+    None
+}
+
+pure fn eval_conc_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    init_vals List[ConcBinding],
+    depth Int
+) Option[Int] {
+    if depth > 24 || len(stmts) == 0 {
+        return None
+    }
+    var cur List[ConcBinding] = []
+    var ci = 0
+    while ci < len(init_vals) {
+        cur.push(init_vals[ci])
+        ci = v_inc(ci)
+    }
+    var i = 0
+    while i < len(stmts) {
+        let st = match arena_get_stmt(arena, stmts[i]) {
+            Some(s) => s
+            None => { return None }
+        }
+        let is_last = v_inc(i) == len(stmts)
+        if st.kind.tag() == syntax.StmtKind.StLet.tag() || st.kind.tag() == syntax.StmtKind.StVar.tag() {
+            if st.name.is_empty() || len(st.else_body) > 0 {
+                return None
+            }
+            match eval_conc_int(arena, st.expr, cur, v_inc(depth)) {
+                Some(v) => { cur.push(ConcBinding { name = st.name, val = v }) }
+                None => { return None }
+            }
+        } else if st.kind.tag() == syntax.StmtKind.StReturn.tag() {
+            return eval_conc_int(arena, st.expr, cur, v_inc(depth))
+        } else if st.kind.tag() == syntax.StmtKind.StExpr.tag() {
+            if is_last {
+                return eval_conc_int(arena, st.expr, cur, v_inc(depth))
+            }
+            // Handle early-return `if cond { return e }`
+            match arena_get_expr(arena, st.expr) {
+                Some(exn) => {
+                    if exn.kind.tag() == syntax.ExprKind.ExIf.tag() && !exn.rhs.is_some()
+                        && stmt_list_returns_all_paths(arena, exn.stmts, 0) {
+                        match eval_conc_bool(arena, exn.cond, cur, v_inc(depth)) {
+                            Some(taken) => {
+                                if taken {
+                                    return eval_conc_stmts(arena, exn.stmts, cur, v_inc(depth))
+                                }
+                            }
+                            None => { return None }
+                        }
+                    } else {
+                        return None
+                    }
+                }
+                None => { return None }
+            }
+        } else {
+            return None
+        }
+        i = v_inc(i)
+    }
+    None
+}
+
+pure fn eval_conc_bool(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    vals List[ConcBinding],
+    depth Int
+) Option[Bool] {
+    if depth > 24 {
+        return None
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return None }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBool.tag() {
+        return Some(en.text == "true")
+    }
+    if en.kind.tag() == syntax.ExprKind.ExUnary.tag() && en.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
+        return match eval_conc_bool(arena, en.lhs, vals, v_inc(depth)) {
+            Some(b) => Some(!b)
+            None => None
+        }
+    }
+    if en.kind.tag() == syntax.ExprKind.ExBinary.tag() {
+        let op = en.bin_op.tag()
+        if op == syntax.BinOpKind.BinAnd.tag() {
+            let a = eval_conc_bool(arena, en.lhs, vals, v_inc(depth))
+            let b = eval_conc_bool(arena, en.rhs, vals, v_inc(depth))
+            return match a {
+                Some(va) => match b {
+                    Some(vb) => Some(va && vb)
+                    None => if !va { Some(false) } else { None }
+                }
+                None => None
+            }
+        }
+        if op == syntax.BinOpKind.BinOr.tag() {
+            let a = eval_conc_bool(arena, en.lhs, vals, v_inc(depth))
+            let b = eval_conc_bool(arena, en.rhs, vals, v_inc(depth))
+            return match a {
+                Some(va) => match b {
+                    Some(vb) => Some(va || vb)
+                    None => if va { Some(true) } else { None }
+                }
+                None => None
+            }
+        }
+        let la = eval_conc_int(arena, en.lhs, vals, v_inc(depth))
+        let rb = eval_conc_int(arena, en.rhs, vals, v_inc(depth))
+        match la {
+            Some(a) => match rb {
+                Some(b) => {
+                    if op == syntax.BinOpKind.BinEq.tag() { return Some(a == b) }
+                    if op == syntax.BinOpKind.BinNe.tag() { return Some(a != b) }
+                    if op == syntax.BinOpKind.BinLt.tag() { return Some(a < b) }
+                    if op == syntax.BinOpKind.BinLe.tag() { return Some(a <= b) }
+                    if op == syntax.BinOpKind.BinGt.tag() { return Some(a > b) }
+                    if op == syntax.BinOpKind.BinGe.tag() { return Some(a >= b) }
+                }
+                None => {}
+            }
+            None => {}
+        }
+    }
+    None
+}
+
+pure fn build_param_candidates(iv Interval) List[Int] {
+    var raw List[Int] = [0, 1, -1, 2, 10, 100, 110, iv.lo, iv.hi]
+    if iv.lo < VERIFY_I64_MAX { raw.push(wrapping { iv.lo + 1 }) }
+    if iv.hi > VERIFY_I64_MIN { raw.push(wrapping { iv.hi - 1 }) }
+    var out List[Int] = []
+    var i = 0
+    while i < len(raw) {
+        let v = raw[i]
+        if iv.contains(v) {
+            var dup = false
+            var j = 0
+            while j < len(out) {
+                if out[j] == v { dup = true }
+                j = v_inc(j)
+            }
+            if !dup && len(out) < 8 {
+                out.push(v)
+            }
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+pure fn check_all_requires_conc(
+    arena syntax.AstArena,
+    req_clauses List[syntax.ExprId],
+    vals List[ConcBinding]
+) Bool {
+    var i = 0
+    while i < len(req_clauses) {
+        match eval_conc_bool(arena, req_clauses[i], vals, 0) {
+            Some(true) => {}
+            _ => { return false }
+        }
+        i = v_inc(i)
+    }
+    true
+}
+
+/// Sound concrete counterexample search for 1- or 2-parameter integer functions.
+/// ONLY reports a witness when EVERY `requires` clause evaluates concretely to `true`,
+/// the body evaluates cleanly to `res`, and the `ensures` clause evaluates concretely to `false`!
+pub pure fn probe_contract_counterexample(
+    arena syntax.AstArena,
+    body List[syntax.StmtId],
+    ens_eid syntax.ExprId,
+    req_clauses List[syntax.ExprId],
+    params List[Text],
+    entry_env L0Env
+) Option[Text] {
+    if len(params) == 0 || len(params) > 2 || len(body) == 0 {
+        return None
+    }
+    let p0 = params[0]
+    let c0 = build_param_candidates(entry_env.get(p0))
+    if len(params) == 1 {
+        var i = 0
+        while i < len(c0) {
+            let v0 = c0[i]
+            let base = [ConcBinding { name = p0, val = v0 }]
+            if check_all_requires_conc(arena, req_clauses, base) {
+                match eval_conc_stmts(arena, body, base, 0) {
+                    Some(res) => {
+                        let with_res = [
+                            ConcBinding { name = p0, val = v0 },
+                            ConcBinding { name = "result", val = res }
+                        ]
+                        match eval_conc_bool(arena, ens_eid, with_res, 0) {
+                            Some(false) => {
+                                return Some(
+                                    p0 ++ " = " ++ text.from_int(v0) ++ " => result = " ++ text.from_int(res) ++ " violates `ensures`"
+                                )
+                            }
+                            _ => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            i = v_inc(i)
+        }
+        return None
+    }
+    let p1 = params[1]
+    let c1 = build_param_candidates(entry_env.get(p1))
+    var i = 0
+    while i < len(c0) {
+        let v0 = c0[i]
+        var j = 0
+        while j < len(c1) {
+            let v1 = c1[j]
+            let base = [
+                ConcBinding { name = p0, val = v0 },
+                ConcBinding { name = p1, val = v1 }
+            ]
+            if check_all_requires_conc(arena, req_clauses, base) {
+                match eval_conc_stmts(arena, body, base, 0) {
+                    Some(res) => {
+                        let with_res = [
+                            ConcBinding { name = p0, val = v0 },
+                            ConcBinding { name = p1, val = v1 },
+                            ConcBinding { name = "result", val = res }
+                        ]
+                        match eval_conc_bool(arena, ens_eid, with_res, 0) {
+                            Some(false) => {
+                                return Some(
+                                    p0 ++ " = " ++ text.from_int(v0) ++ ", " ++ p1 ++ " = " ++ text.from_int(v1)
+                                    ++ " => result = " ++ text.from_int(res) ++ " violates `ensures`"
+                                )
+                            }
+                            _ => {}
+                        }
+                    }
+                    None => {}
+                }
+            }
+            j = v_inc(j)
+        }
+        i = v_inc(i)
+    }
+    None
+}

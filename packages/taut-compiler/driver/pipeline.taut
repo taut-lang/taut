@@ -101,13 +101,20 @@ impl CompilerPipeline {
         let l0p = if rep.l0_proofs < 0 { 0 } else { rep.l0_proofs }
         let fp = if rep.farkas_certified < 0 { 0 } else { rep.farkas_certified }
         let bvp = if rep.bv_certified < 0 { 0 } else { rep.bv_certified }
+        let cp = if rep.clauses_proved < 0 { 0 } else { rep.clauses_proved }
+        let cr = if rep.clauses_refuted < 0 { 0 } else { rep.clauses_refuted }
+        let cu = if rep.clauses_unsupported < 0 { 0 } else { rep.clauses_unsupported }
+        let strict_ok = rep.ok && rep.all_clauses_proved() && len(msgs) == 0
         CheckSummary {
-            ok = rep.ok
+            ok = strict_ok
             files_checked = 1
             modules_loaded = 1
             l0_proofs = ProofTotal.from(l0p)
             farkas_certified = ProofTotal.from(fp)
             bv_certified = ProofTotal.from(bvp)
+            clauses_proved = ProofTotal.from(cp)
+            clauses_refuted = DiagTotal.from(cr)
+            clauses_unsupported = DiagTotal.from(cu)
             diag_count = DiagTotal.from(len(msgs))
             messages = msgs
             json_body = taut_verify_pure.PureVerifier.format_json(rep)
@@ -127,6 +134,10 @@ impl CompilerPipeline {
             var total_l0 = 0
             var total_farkas = 0
             var total_bv = 0
+            var total_cp = 0
+            var total_cr = 0
+            var total_cu = 0
+            var all_reps_ok = true
             var files_ok = 0
             var mi = 0
             while mi < len(proj.modules) {
@@ -141,6 +152,12 @@ impl CompilerPipeline {
                             total_l0 = d_add(total_l0, rep.l0_proofs)
                             total_farkas = d_add(total_farkas, rep.farkas_certified)
                             total_bv = d_add(total_bv, rep.bv_certified)
+                            total_cp = d_add(total_cp, rep.clauses_proved)
+                            total_cr = d_add(total_cr, rep.clauses_refuted)
+                            total_cu = d_add(total_cu, rep.clauses_unsupported)
+                            if !rep.ok || !rep.all_clauses_proved() {
+                                all_reps_ok = false
+                            }
                             var di = 0
                             while di < len(rep.diagnostics) {
                                 msgs.push(lf.path ++ ": " ++ rep.diagnostics[di].format())
@@ -152,7 +169,7 @@ impl CompilerPipeline {
                 }
                 mi = d_inc(mi)
             }
-            let ok = proj.is_ok() && len(msgs) == 0
+            let ok = proj.is_ok() && all_reps_ok && len(msgs) == 0 && total_cr == 0 && total_cu == 0
             let jb = text.TextBuilder.new()
             jb.push("{\"ok\":")
             jb.push(if ok { "true" } else { "false" })
@@ -166,12 +183,21 @@ impl CompilerPipeline {
             jb.push_int(total_farkas)
             jb.push(",\"bv_certified\":")
             jb.push_int(total_bv)
+            jb.push(",\"clauses_proved\":")
+            jb.push_int(total_cp)
+            jb.push(",\"clauses_refuted\":")
+            jb.push_int(total_cr)
+            jb.push(",\"clauses_unsupported\":")
+            jb.push_int(total_cu)
             jb.push(",\"diagnostics\":")
             jb.push_int(len(msgs))
             jb.push("}")
             let c_l0 = if total_l0 < 0 { 0 } else { total_l0 }
             let c_fk = if total_farkas < 0 { 0 } else { total_farkas }
             let c_bv = if total_bv < 0 { 0 } else { total_bv }
+            let c_cp = if total_cp < 0 { 0 } else { total_cp }
+            let c_cr = if total_cr < 0 { 0 } else { total_cr }
+            let c_cu = if total_cu < 0 { 0 } else { total_cu }
             return CheckSummary {
                 ok = ok
                 files_checked = files_ok
@@ -179,6 +205,9 @@ impl CompilerPipeline {
                 l0_proofs = ProofTotal.from(c_l0)
                 farkas_certified = ProofTotal.from(c_fk)
                 bv_certified = ProofTotal.from(c_bv)
+                clauses_proved = ProofTotal.from(c_cp)
+                clauses_refuted = DiagTotal.from(c_cr)
+                clauses_unsupported = DiagTotal.from(c_cu)
                 diag_count = DiagTotal.from(len(msgs))
                 messages = msgs
                 json_body = jb.finish()
@@ -194,6 +223,9 @@ impl CompilerPipeline {
                     l0_proofs = ProofTotal.from(0)
                     farkas_certified = ProofTotal.from(0)
                     bv_certified = ProofTotal.from(0)
+                    clauses_proved = ProofTotal.from(0)
+                    clauses_refuted = DiagTotal.from(0)
+                    clauses_unsupported = DiagTotal.from(0)
                     diag_count = DiagTotal.from(1)
                     messages = [msg]
                     json_body = "{\"ok\":false,\"diagnostics\":[{\"code\":\"E0101\"}]}"
@@ -297,8 +329,15 @@ impl CompilerPipeline {
         var gate = spec.GateVerdict.GateSkipped
         if !skip_verify {
             summary = CompilerPipeline.check_source(src, strict_overflow)
-            if !spec.verify_gate_fail_closed(summary.ok)
-                || !spec.verify_gate_allows_emit(summary.ok, false) {
+            let clauses_ok = spec.verify_gate_all_clauses_proved(
+                summary.ok,
+                summary.clauses_refuted.raw(),
+                summary.clauses_unsupported.raw()
+            )
+            if !clauses_ok
+                || !summary.all_clauses_proved()
+                || !spec.verify_gate_fail_closed(summary.ok)
+                || !spec.verify_gate_allows_emit(clauses_ok, false) {
                 return Err("FAIL-CLOSED verification gate rejected `" ++ mod_name ++ "`:\n" ++ summary.format_human())
             }
             gate = spec.GateVerdict.GatePassed

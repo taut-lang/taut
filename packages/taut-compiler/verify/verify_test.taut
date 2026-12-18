@@ -371,3 +371,137 @@ pub fn test_preset_refinements_call_propagation_and_match_join() {
     let r_m = PureVerifier.check_source(bad_m, false)
     testing.assert_true(!r_m.ok && r_m.has_code(DiagCode.E0411), "out-of-range match arm must fail with E0411")
 }
+
+@test
+pub fn test_def228_positive_relational_and_bounded_contracts() {
+    // 1. Exact identity relational ensures: `result == x`
+    let ok_id = "pub pure fn id_bounded(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    x\n}\n"
+    let r_id = PureVerifier.check_source(ok_id, true)
+    testing.assert_true(r_id.ok && r_id.all_clauses_proved() && r_id.clauses_proved == 1, "valid result == x must be Proved")
+
+    // 2. Bounded addition with commutative relational equality + scalar bounds
+    let ok_add = "pub pure fn add_exact(a Int, b Int) Int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == b + a && result >= 0 && result <= 100\n{\n    a + b\n}\n"
+    let r_add = PureVerifier.check_source(ok_add, true)
+    testing.assert_true(r_add.ok && r_add.all_clauses_proved() && r_add.clauses_proved == 1, "valid commutative a + b contract must be Proved")
+
+    // 3. Symbolic relational clamp with branch splitting (`requires lo <= hi`)
+    let ok_clamp = "pub pure fn clamp_rel(x Int, lo Int, hi Int) Int\n    requires lo <= hi\n    ensures result >= lo && result <= hi\n{\n    if x < lo {\n        lo\n    } else if x > hi {\n        hi\n    } else {\n        x\n    }\n}\n"
+    let r_clamp = PureVerifier.check_source(ok_clamp, false)
+    testing.assert_true(r_clamp.ok && r_clamp.all_clauses_proved() && r_clamp.clauses_proved == 1, "symbolic clamp must be Proved")
+
+    // 4. Boolean structural equivalence (`ensures result == (lo <= hi)`), static `ghost`/`assert { ... }`, and runtime `assert` in `main`
+    let ok_bool_assert = "pub pure fn ordered(lo Int, hi Int) Bool\n    ensures result == (lo <= hi)\n{\n    lo <= hi\n}\npub pure fn checked_assert(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    ghost { assert x >= 0 && x <= 10 }\n    assert { x >= 0 }\n    x + 1\n}\npub fn main() Int {\n    let a = checked_assert(4)\n    assert a == 5\n    a\n}\n"
+    let r_ba = PureVerifier.check_source(ok_bool_assert, true)
+    testing.assert_true(r_ba.ok && r_ba.all_clauses_proved() && r_ba.clauses_proved == 4, "structural bool ensures, ghost/scoped assert, and runtime main assert must pass")
+
+    // 5. `D-27` `pack_bits[UInt32]` mutual-inverse proofs (`Imm12`, `Reg5`, `Bool`, `@ffi.repr` enum)
+    let ok_pb = "@ffi.repr(UInt8)\npub enum RvOp { Load = 3 OpImm = 19 Op = 51 }\npub alias Reg5 = Int where 0 <= self && self <= 31\npub alias Imm12 = Int where -2048 <= self && self <= 2047\npub pure fn encode_rv_i(imm Imm12, rs1 Reg5, rd Reg5, flag Bool, op RvOp) UInt32\n    ensures ((result.as(Int) >> 20) & 4095) == (imm & 4095)\n    ensures ((result.as(Int) >> 15) & 31) == rs1\n    ensures ((result.as(Int) >> 12) & 1) == flag.as(Int)\n    ensures ((result.as(Int) >> 7) & 31) == rd\n    ensures (result.as(Int) & 127) == op.as(Int)\n{\n    pack_bits[UInt32](\n        31..20: imm,\n        19..15: rs1,\n        12: flag,\n        11..7: rd,\n        6..0: op,\n    )\n}\n"
+    let r_pb = PureVerifier.check_source(ok_pb, false)
+    testing.assert_true(r_pb.ok && r_pb.all_clauses_proved() && r_pb.clauses_proved == 5, "valid pack_bits[UInt32] mutual-inverse ensures must be Proved")
+}
+
+@test
+pub fn test_def228_negative_fail_closed_bounded_and_relational_contracts() {
+    // 1. DEF-228 minimal reproducer: `ensures result == x` with body `0` -> Refuted (E0414)
+    let bug1 = "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    0\n}\n"
+    let r1 = PureVerifier.check_source(bug1, false)
+    testing.assert_true(
+        !r1.ok && !r1.all_clauses_proved() && r1.clauses_refuted >= 1 && r1.has_code(DiagCode.E0414),
+        "DEF-228 bug 1: ensures result == x with body 0 must be Refuted (E0414)"
+    )
+
+    // 2. Wrong constant: `ensures result == x + 1` with body `x + 2` -> Refuted (E0414)
+    let bug2 = "pub pure fn bad_const(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    x + 2\n}\n"
+    let r2 = PureVerifier.check_source(bug2, false)
+    testing.assert_true(
+        !r2.ok && !r2.all_clauses_proved() && r2.clauses_refuted >= 1 && r2.has_code(DiagCode.E0414),
+        "DEF-228 bug 2: wrong constant x + 2 vs x + 1 must be Refuted (E0414)"
+    )
+
+    // 3. Wrong sign/operator: `ensures result == a + b` with body `a - b` -> Refuted (E0414)
+    let bug3 = "pub pure fn bad_op(a Int, b Int) Int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == a + b\n{\n    a - b\n}\n"
+    let r3 = PureVerifier.check_source(bug3, false)
+    testing.assert_true(
+        !r3.ok && !r3.all_clauses_proved() && r3.clauses_refuted >= 1 && r3.has_code(DiagCode.E0414),
+        "DEF-228 bug 3: wrong operator a - b vs a + b must be Refuted (E0414)"
+    )
+
+    // 4. Off-by-one violating upper bound: `ensures result >= 0 && result <= 10` with body `x + 1` -> Refuted (E0414)
+    let bug4 = "pub pure fn bad_upper(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result >= 0 && result <= 10\n{\n    x + 1\n}\n"
+    let r4 = PureVerifier.check_source(bug4, false)
+    testing.assert_true(
+        !r4.ok && !r4.all_clauses_proved() && r4.clauses_refuted >= 1 && r4.has_code(DiagCode.E0414),
+        "DEF-228 bug 4: off-by-one upper bound violation must be Refuted (E0414)"
+    )
+
+    // 5. Unsupported / complex relational ensures that L0 cannot prove -> Unsupported (E0411, fail-closed!)
+    let bug5 = "pub pure fn unproved_mod(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures (result + x) % 2 == 0\n{\n    x\n}\n"
+    let r5 = PureVerifier.check_source(bug5, false)
+    testing.assert_true(
+        !r5.ok && !r5.all_clauses_proved() && r5.clauses_unsupported >= 1 && r5.has_code(DiagCode.E0411),
+        "DEF-228 bug 5: unsupported modular relational ensures must fail closed as Unsupported (E0411)"
+    )
+
+    // 6. Mixed conjunction: scalar bound holds (`result >= 0`), relational conjunct fails (`result == x`) -> Refuted!
+    let bug6 = "pub pure fn sneaky_conj(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result >= 0 && result == x\n{\n    0\n}\n"
+    let r6 = PureVerifier.check_source(bug6, false)
+    testing.assert_true(
+        !r6.ok && !r6.all_clauses_proved() && r6.clauses_refuted >= 1 && r6.has_code(DiagCode.E0414),
+        "DEF-228 bug 6: mixed conjunction with failing relational conjunct must NOT be silently dropped"
+    )
+
+    // 7. Early-return bug: tail returns `x`, but early branch returns `0` -> Refuted!
+    let bug7 = "pub pure fn early_bug(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    if x == 5 {\n        return 0\n    }\n    x\n}\n"
+    let r7 = PureVerifier.check_source(bug7, false)
+    testing.assert_true(
+        !r7.ok && !r7.all_clauses_proved() && r7.clauses_refuted >= 1 && r7.has_code(DiagCode.E0414),
+        "DEF-228 bug 7: early return violating relational ensures must be Refuted"
+    )
+
+    // 8. Parameter shadowing bypass & unproved assert poisoning & `ensures false` -> ALL fail closed!
+    let bug8 = "pub pure fn shadow_bug(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    let x = 0\n    x\n}\n"
+    let r8 = PureVerifier.check_source(bug8, false)
+    testing.assert_true(!r8.ok && !r8.all_clauses_proved(), "DEF-228 bug 8: parameter shadowing must fail closed")
+
+    let bug9 = "pub pure fn assert_poison(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    assert x == 0\n    0\n}\n"
+    let r9 = PureVerifier.check_source(bug9, false)
+    testing.assert_true(!r9.ok && !r9.all_clauses_proved(), "DEF-228 bug 9: unproved assert must NOT poison env")
+
+    let bug10 = "pub pure fn bad_contra(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures false\n{\n    x\n}\n"
+    let r10 = PureVerifier.check_source(bug10, false)
+    testing.assert_true(
+        !r10.ok && !r10.all_clauses_proved() && r10.clauses_refuted >= 1 && r10.has_code(DiagCode.E0414),
+        "DEF-228 bug 10: ensures false (no result mention) must be Refuted (E0414)"
+    )
+
+    // 11. `while true { break }; 0` must NEVER mark post-loop unreachable to bypass `ensures result == x`!
+    let bug11 = "pub pure fn break_loop_bypass(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    while true {\n        break\n    }\n    0\n}\n"
+    let r11 = PureVerifier.check_source(bug11, false)
+    testing.assert_true(!r11.ok && !r11.all_clauses_proved(), "DEF-228 bug 11: while true { break } must NOT mark post-loop unreachable")
+
+    // 12. 0-byte erased `ghost { assert x == 0 }` and `assert { x == 0 }` must fail closed
+    let bug12a = "pub pure fn bad_ghost_assert(x Int) Int\n    requires x >= 0 && x <= 10\n{\n    ghost { assert x == 0 }\n    x\n}\n"
+    let r12a = PureVerifier.check_source(bug12a, false)
+    testing.assert_true(!r12a.ok && !r12a.all_clauses_proved(), "DEF-228 bug 12a: unproved ghost assert must fail closed")
+
+    let bug12b = "pub pure fn bad_scoped_assert(x Int) Int\n    requires x >= 0 && x <= 10\n{\n    assert { x == 0 }\n    x\n}\n"
+    let r12b = PureVerifier.check_source(bug12b, false)
+    testing.assert_true(!r12b.ok && !r12b.all_clauses_proved(), "DEF-228 bug 12b: unproved scoped assert { ... } must fail closed")
+
+    let bug12c = "pub pure fn scoped_assert_shadow_bypass(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    assert {\n        let x = 0\n        x == 0\n    }\n    0\n}\n"
+    let r12c = PureVerifier.check_source(bug12c, false)
+    testing.assert_true(!r12c.ok && !r12c.all_clauses_proved(), "DEF-228 bug 12c: assert { let x = 0; x == 0 } must NOT poison outer x")
+
+    // 13. `pack_bits` negative controls: swapped field, unmasked signed Imm12, overlapping ranges -> ALL fail closed!
+    let bug13a = "pub alias Reg5 = Int where 0 <= self && self <= 31\npub pure fn bad_pb_swap(rs1 Reg5, rd Reg5) UInt32\n    ensures ((result.as(Int) >> 15) & 31) == rd\n{\n    pack_bits[UInt32](19..15: rs1, 11..7: rd)\n}\n"
+    let r13a = PureVerifier.check_source(bug13a, false)
+    testing.assert_true(!r13a.ok && !r13a.all_clauses_proved(), "DEF-228 bug 13a: swapped pack_bits field must fail closed")
+
+    let bug13b = "pub alias Imm12 = Int where -2048 <= self && self <= 2047\npub pure fn bad_pb_signed(imm Imm12) UInt32\n    ensures ((result.as(Int) >> 20) & 4095) == imm\n{\n    pack_bits[UInt32](31..20: imm)\n}\n"
+    let r13b = PureVerifier.check_source(bug13b, false)
+    testing.assert_true(!r13b.ok && !r13b.all_clauses_proved(), "DEF-228 bug 13b: unmasked signed Imm12 pack_bits ensures must fail closed")
+
+    let bug13c = "pub alias Reg5 = Int where 0 <= self && self <= 31\npub pure fn bad_pb_overlap(rs1 Reg5, rd Reg5) UInt32\n    ensures ((result.as(Int) >> 7) & 31) == rd\n{\n    pack_bits[UInt32](12..10: rs1, 11..7: rd)\n}\n"
+    let r13c = PureVerifier.check_source(bug13c, false)
+    testing.assert_true(!r13c.ok && r13c.has_code(DiagCode.E0411), "DEF-228 bug 13c: overlapping pack_bits ranges must fail closed")
+}

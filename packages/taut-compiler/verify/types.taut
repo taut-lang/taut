@@ -250,6 +250,51 @@ pub enum GatePolarity {
     GateNegative = 2
 }
 
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ClauseKind {
+    ClauseEnsures   = 0
+    ClauseAssert    = 1
+    ClauseReturnRef = 2
+}
+
+impl ClauseKind {
+    pub pure fn kind_str(self) Text {
+        match self {
+            ClauseEnsures => "ensures"
+            ClauseAssert => "assert"
+            ClauseReturnRef => "return_refinement"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum ClauseStatus {
+    Proved      = 0
+    Refuted     = 1
+    Unsupported = 2
+}
+
+impl ClauseStatus {
+    pub pure fn status_str(self) Text {
+        match self {
+            Proved => "Proved"
+            Refuted => "Refuted"
+            Unsupported => "Unsupported"
+        }
+    }
+}
+
+@ffi.repr(UInt8)
+@derive(Eq)
+pub enum FnClauseKind {
+    FnRequires  = 0
+    FnEnsures   = 1
+    FnDecreases = 2
+    FnWhere     = 3
+}
+
 // ============================================================================
 // 3. Semantic Type, Symbol, Diagnostic, Proof & VerifiedHir Records
 // ============================================================================
@@ -348,10 +393,13 @@ pub record RecordInfo {
 }
 
 pub record EnumInfo {
-    pub name      Text
-    pub ty_id     TypeId
-    pub variants  List[Text]
-    pub is_repr   Bool
+    pub name             Text
+    pub ty_id            TypeId
+    pub variants         List[Text]
+    pub is_repr          Bool
+    pub has_discr_bounds Bool
+    pub discr_lo         Int
+    pub discr_hi         Int
 }
 
 pub record DistinctInfo {
@@ -768,6 +816,14 @@ pub record ProofEntry {
     pub line    Int
 }
 
+pub record ClauseOutcome {
+    pub fn_name Text
+    pub kind    ClauseKind
+    pub status  ClauseStatus
+    pub detail  Text
+    pub line    Int
+}
+
 pub record ExprTypeEntry {
     pub expr_id syntax.ExprId
     pub ty_id   TypeId
@@ -801,13 +857,17 @@ impl VerifiedHir {
 }
 
 pub record VerifyReport {
-    pub ok               Bool
-    pub diagnostics      List[Diag]
-    pub proofs           List[ProofEntry]
-    pub l0_proofs        Int
-    pub farkas_certified Int
-    pub bv_certified     Int
-    pub hir              VerifiedHir
+    pub ok                  Bool
+    pub diagnostics         List[Diag]
+    pub proofs              List[ProofEntry]
+    pub clause_outcomes     List[ClauseOutcome]
+    pub l0_proofs           Int
+    pub farkas_certified    Int
+    pub bv_certified        Int
+    pub clauses_proved      Int
+    pub clauses_refuted     Int
+    pub clauses_unsupported Int
+    pub hir                 VerifiedHir
 }
 
 impl VerifyReport {
@@ -824,6 +884,22 @@ impl VerifyReport {
 
     pub pure fn total_proofs(self) Int {
         len(self.proofs)
+    }
+
+    /// Strict fail-closed clause invariant: EVERY required contract clause MUST be `Proved`
+    /// (zero refuted clauses AND zero unsupported/unproved clauses).
+    pub pure fn all_clauses_proved(self) Bool {
+        if self.clauses_refuted > 0 || self.clauses_unsupported > 0 {
+            return false
+        }
+        var i = 0
+        while i < len(self.clause_outcomes) {
+            if self.clause_outcomes[i].status.tag() != ClauseStatus.Proved.tag() {
+                return false
+            }
+            i = v_inc(i)
+        }
+        true
     }
 }
 

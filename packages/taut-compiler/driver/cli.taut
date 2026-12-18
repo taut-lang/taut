@@ -60,6 +60,12 @@ impl TautcDriver {
         if !spec.verify_gate_fail_closed(true) || spec.verify_gate_fail_closed(false) {
             return Err("verify_gate_fail_closed invariant failed")
         }
+        if !spec.verify_gate_all_clauses_proved(true, 0, 0)
+            || spec.verify_gate_all_clauses_proved(true, 1, 0)
+            || spec.verify_gate_all_clauses_proved(true, 0, 1)
+            || spec.verify_gate_all_clauses_proved(false, 0, 0) {
+            return Err("verify_gate_all_clauses_proved invariant failed")
+        }
         if !spec.ddc_hashes_match(true, true, true)
             || spec.ddc_hashes_match(true, false, true)
             || spec.ddc_hashes_match(true, true, false) {
@@ -99,10 +105,16 @@ impl TautcDriver {
             return Err("KBC determinism check failed")
         }
 
-        // 3. Fail-closed negative controls: refinement violation, overflow, @linear double-consume, @verify.gate bypass
+        // 3. Fail-closed negative controls: refinement violation, relational postcondition (`DEF-228`),
+        //    @linear double-consume, @verify.gate bypass
         let bad_ref = "pub pure fn remaining(x Int) Int\n    requires x >= 0 && x <= 110\n    ensures result >= 0\n{\n    100 - x\n}\n"
         match CompilerPipeline.compile_source_to_kbc("bad_ref", bad_ref, false, false) {
             Ok(_) => { return Err("fail-closed gate allowed refinement violation!") }
+            Err(_) => {}
+        }
+        let bad_rel = "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    0\n}\n"
+        match CompilerPipeline.compile_source_to_kbc("bad_rel", bad_rel, false, false) {
+            Ok(_) => { return Err("fail-closed gate allowed DEF-228 relational ensures violation!") }
             Err(_) => {}
         }
         let bad_lin = "@linear\npub record Tok { pub v Int }\n@mem.consume\npub fn drop_tok(t Tok) Int { t.v }\npub fn bad(t Tok) Int { let a = drop_tok(t); let b = drop_tok(t); a + b }\n"
