@@ -772,6 +772,19 @@ impl CheckerCtx {
         }
         collect_houdini_block_hints(body, &mut consts, &mut thresholds);
         collect_houdini_consts_and_guards(cond, &mut consts, &mut thresholds);
+        // Filter out any threshold whose RHS references loop-body-local or fresh symbolic
+        // `__h_sym_*` variables not in scope at loop entry (prevents undeclared SMT symbols).
+        thresholds.retain(|(xv, t_expr)| {
+            if !mutated.contains(xv) {
+                return false;
+            }
+            let mut t_idents = BTreeSet::new();
+            collect_all_idents_expr(t_expr, &mut t_idents);
+            t_idents.iter().all(|id| {
+                !id.starts_with("__h_sym_")
+                    && (pre_smt_vars.contains(id) || self.smt.smt_const_ints.contains_key(id))
+            })
+        });
         let const_list: Vec<i128> = consts.into_iter().take(6).collect();
 
         // 2. Generate bounded, deduplicated candidate templates.

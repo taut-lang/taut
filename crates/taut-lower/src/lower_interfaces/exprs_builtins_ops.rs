@@ -873,6 +873,7 @@ impl LowerCtx {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_builtin_assoc_method(
         &mut self,
+        expr_id: NodeId,
         tname: &str,
         field: &str,
         type_args: &[TypeExpr],
@@ -1005,16 +1006,47 @@ impl LowerCtx {
             }
             ("Mutex", "new", 1) => {
                 let exp_inner = type_args.first().filter(|t| t.display_name() != "Any");
+                let pre_vty = self.infer_pre_lower_ty(&args[0].value, exp_inner, var_types);
                 let lv = self.lower_expr(&args[0].value, var_types, ret_ty, exp_inner);
-                let vty = exp_inner.cloned().unwrap_or_else(|| self.infer_expr_ty(&lv, var_types));
+                let hir_elem = expr_id
+                    .is_valid()
+                    .then(|| self.hir.expr_type(expr_id).map(|t| self.instantiate_hir_ty(t)))
+                    .flatten()
+                    .and_then(|t| match self.resolve_alias(&t) {
+                        TypeExpr::Named { name, args: ma, .. }
+                            if name == "Mutex" && !ma.is_empty() =>
+                        {
+                            Some(ma[0].clone())
+                        }
+                        _ => None,
+                    });
+                let vty = exp_inner
+                    .cloned()
+                    .or(hir_elem)
+                    .unwrap_or_else(|| {
+                        self.choose_more_specific_ty(pre_vty, self.infer_expr_ty(&lv, var_types))
+                    });
                 let is_rc = if self.type_is_rc(&vty) { 1 } else { 0 };
                 Some(mk_call("mutex_new", vec![lv, Expr { kind: ExprKind::Int(is_rc), span: sp , id: Default::default() }]))
             }
             ("Channel", "new", 0) => {
+                let hir_elem = expr_id
+                    .is_valid()
+                    .then(|| self.hir.expr_type(expr_id).map(|t| self.instantiate_hir_ty(t)))
+                    .flatten()
+                    .and_then(|t| match self.resolve_alias(&t) {
+                        TypeExpr::Named { name, args: ca, .. }
+                            if name == "Channel" && !ca.is_empty() =>
+                        {
+                            Some(ca[0].clone())
+                        }
+                        _ => None,
+                    });
                 let elem_ty = type_args
                     .first()
                     .filter(|t| t.display_name() != "Any")
                     .cloned()
+                    .or(hir_elem)
                     .or_else(|| {
                         expected_ty.and_then(|t| match self.resolve_alias(t) {
                             TypeExpr::Named { name, args: ca, .. }
@@ -1029,10 +1061,23 @@ impl LowerCtx {
                 Some(mk_call("chan_new", vec![Expr { kind: ExprKind::Int(is_rc), span: sp , id: Default::default() }]))
             }
             ("Channel", "bounded", 1) => {
+                let hir_elem = expr_id
+                    .is_valid()
+                    .then(|| self.hir.expr_type(expr_id).map(|t| self.instantiate_hir_ty(t)))
+                    .flatten()
+                    .and_then(|t| match self.resolve_alias(&t) {
+                        TypeExpr::Named { name, args: ca, .. }
+                            if name == "Channel" && !ca.is_empty() =>
+                        {
+                            Some(ca[0].clone())
+                        }
+                        _ => None,
+                    });
                 let elem_ty = type_args
                     .first()
                     .filter(|t| t.display_name() != "Any")
                     .cloned()
+                    .or(hir_elem)
                     .or_else(|| {
                         expected_ty.and_then(|t| match self.resolve_alias(t) {
                             TypeExpr::Named { name, args: ca, .. }

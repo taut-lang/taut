@@ -243,16 +243,33 @@ fn has_unsupported_array_sort(s: &str) -> bool {
     false
 }
 
-/// Cheap O(n) substring pre-filter rejecting SMT-LIB2 theories/commands outside `taut-lean`'s
-/// certified `QF_LIA`/`QF_BV`/`QF_UFLIA`/`QF_AUFLIA` fragment so unsupported queries skip IPC immediately.
-fn has_unsupported_smt2_markers(s: &str) -> bool {
-    s.contains("(forall ")
-        || s.contains("(forall(")
-        || s.contains("(forall\n")
-        || s.contains("(exists ")
-        || s.contains("(exists(")
-        || s.contains("(exists\n")
-        || s.contains("(declare-datatypes")
+fn has_forall_marker(s: &str) -> bool {
+    s.contains("(forall ") || s.contains("(forall(") || s.contains("(forall\n")
+}
+
+fn has_exists_marker(s: &str) -> bool {
+    s.contains("(exists ") || s.contains("(exists(") || s.contains("(exists\n")
+}
+
+fn has_bv_int_conv_marker(s: &str) -> bool {
+    s.contains("int2bv") || s.contains("bv2int") || s.contains("bv2nat")
+}
+
+/// Sentinel message for an `SmtOutcome::Unknown` returned ONLY when Stage-1 `auto_opaque`
+/// (`skip_z3_on_weakened_sat == true`, whose Stage-2 exact body unfolding is strictly stronger
+/// and guaranteed to run next) returned `Sat` on a soundly weakened `taut-lean` script.
+/// Never cached as a deterministic Z3 unknown, never returned as a `Counterexample`.
+const STAGE1_WEAKENED_SAT_SENTINEL: &str =
+    "taut-lean stage-1 weakened summary sat (advancing to exact stage-2)";
+
+pub(super) fn is_stage1_weakened_sat_outcome(out: &SmtOutcome) -> bool {
+    matches!(out, SmtOutcome::Unknown(msg) if msg == STAGE1_WEAKENED_SAT_SENTINEL)
+}
+
+/// Cheap O(n) substring pre-filter rejecting non-quantifier/non-bvconv SMT-LIB2 theories/commands
+/// outside `taut-lean`'s certified `QF_LIA`/`QF_BV`/`QF_UFLIA`/`QF_AUFLIA` fragment.
+fn has_unsupported_non_quant_markers(s: &str) -> bool {
+    s.contains("(declare-datatypes")
         || s.contains("(declare-datatype ")
         || s.contains("FloatingPoint")
         || s.contains(" Float64")
@@ -267,9 +284,6 @@ fn has_unsupported_smt2_markers(s: &str) -> bool {
         || s.contains(" String)")
         || s.contains("(str.")
         || s.contains("(seq.")
-        || s.contains("int2bv")
-        || s.contains("bv2int")
-        || s.contains("bv2nat")
         || s.contains("(bvsdiv ")
         || s.contains("(bvsrem ")
         || s.contains("(bvsmod ")
@@ -282,31 +296,41 @@ fn has_unsupported_smt2_markers(s: &str) -> bool {
 }
 
 /// Returns `true` if a shared SMT-LIB2 preamble (without `(check-sat)`) is eligible for
-/// `taut-lean`'s certified LIA/BV/UFLIA fast-path.
+/// `taut-lean`'s certified LIA/BV/UFLIA/AUFLIA fast-path (including sound `:pattern`-guarded
+/// top-level `forall` contract axioms and `int2bv` `define-fun` uninterpreted abstraction).
 pub(super) fn is_preamble_eligible_for_taut_lean(preamble: &str) -> bool {
     !extract_set_logic(preamble).is_some_and(is_unsupported_logic)
-        && !has_unsupported_smt2_markers(preamble)
+        && !has_unsupported_non_quant_markers(preamble)
+        && !has_exists_marker(preamble)
+        && ((!has_forall_marker(preamble) && !has_bv_int_conv_marker(preamble))
+            || taut_lean_ground::preamble_supports_sound_weakening(preamble))
 }
 
 /// Returns `true` if a single SMT-LIB2 goal formula is eligible for `taut-lean`.
+/// Goals are negated in `(assert (not <goal>))`, so goals MUST remain strictly quantifier-free
+/// and free of `int2bv`/`bv2int`/`bv2nat`.
 pub(super) fn is_goal_eligible_for_taut_lean(goal: &str) -> bool {
-    !has_unsupported_smt2_markers(goal)
+    !has_unsupported_non_quant_markers(goal)
+        && !has_bv_int_conv_marker(goal)
+        && !has_exists_marker(goal)
+        && !has_forall_marker(goal)
 }
 
-/// Upper bound for automatic fast-path routing under `TAUT_SMT_ENGINE=auto`: keeps `taut-lean`
-/// in its sub-millisecond sweet spot (widened in `M5.3e` for `taut-lean` M6 certified arrays +
-/// CDCL(T) improvements) and routes giant multi-hundred-assertion / wide-BV / heavy disjunctive
-/// scripts directly to Z3 (never applied in strict `TAUT_SMT_ENGINE=taut-lean` or dual-oracle `both` mode!).
-const AUTO_FASTPATH_MAX_SCRIPT_BYTES: usize = 16_384;
-const AUTO_FASTPATH_MAX_DECLS: usize = 96;
-const AUTO_FASTPATH_MAX_BV_DECLS: usize = 16;
-const AUTO_FASTPATH_MAX_ASSERTS: usize = 96;
-const AUTO_FASTPATH_MAX_BRANCHES: usize = 24;
+/// Upper bound for automatic fast-path routing under `TAUT_SMT_ENGINE=auto`: calibrated for
+/// `taut-lean` M6.5 (`012fc21`) SSA definitional substitution (`smt2_preprocess`) and BV
+/// minimization, unlocking large `QF_BV`/`QF_LIA`/`QF_UFLIA`/`QF_AUFLIA` kernels (e.g. `keel`,
+/// `wasmvm`) while still routing pathological scripts directly to Z3 (never applied in strict
+/// `TAUT_SMT_ENGINE=taut-lean` or dual-oracle `both` mode!).
+const AUTO_FASTPATH_MAX_SCRIPT_BYTES: usize = 65_536;
+const AUTO_FASTPATH_MAX_DECLS: usize = 384;
+const AUTO_FASTPATH_MAX_BV_DECLS: usize = 256;
+const AUTO_FASTPATH_MAX_ASSERTS: usize = 1_024;
+const AUTO_FASTPATH_MAX_BRANCHES: usize = 96;
 
-/// Fuel caps under `TAUT_SMT_ENGINE=auto` (`T4` / `M5.3e`), preventing fallback-heavy scripts
-/// from burning full `10_000` solver fuel before falling back to Z3 while preserving `taut-lean`'s
-/// sub-millisecond fast-path wins (>80% Z3 elimination on `std`, `taut-lean`, `wasmvm`) and leaving
-/// strict `TautLean`, dual-oracle `Both`, and explicit `TAUT_LEAN_SMT_FUEL` overrides uncapped.
+/// Fuel caps under `TAUT_SMT_ENGINE=auto` (`T4` / `M5.3e` / `M6.5`), preventing fallback-heavy
+/// scripts from burning full `10_000` solver fuel before falling back to Z3 while preserving
+/// `taut-lean`'s sub-millisecond fast-path wins and leaving strict `TautLean`, dual-oracle `Both`,
+/// and explicit `TAUT_LEAN_SMT_FUEL` overrides uncapped.
 #[cfg(any(not(target_arch = "wasm32"), test))]
 const AUTO_SPECULATIVE_TAUT_LEAN_FUEL: u32 = 2_000;
 #[cfg(any(not(target_arch = "wasm32"), test))]
@@ -346,26 +370,52 @@ fn within_auto_fastpath_budget(script: &str, _speculative: bool) -> bool {
     branches <= AUTO_FASTPATH_MAX_BRANCHES
 }
 
+/// Prepares `script` for `taut-lean` under `mode`, performing sound `:pattern`-guarded `forall`
+/// ground instantiation when applicable and applying the `Auto` fast-path complexity budget.
+fn prepare_script_for_mode<'a>(
+    script: &'a str,
+    mode: SmtEngineMode,
+    speculative: bool,
+) -> Option<taut_lean_ground::PreparedTautLeanScript<'a>> {
+    if script.matches("(check-sat)").count() != 1 {
+        return None;
+    }
+    if extract_set_logic(script).is_some_and(is_unsupported_logic)
+        || has_unsupported_non_quant_markers(script)
+        || has_exists_marker(script)
+    {
+        return None;
+    }
+    let prepared = taut_lean_ground::prepare_script_for_taut_lean(script)?;
+    if mode == SmtEngineMode::Auto {
+        let eff = match &prepared {
+            taut_lean_ground::PreparedTautLeanScript::Exact(s) => *s,
+            taut_lean_ground::PreparedTautLeanScript::WeakenedUnsatOnly(s) => s.as_str(),
+        };
+        if !within_auto_fastpath_budget(eff, speculative) {
+            return None;
+        }
+    }
+    Some(prepared)
+}
+
 /// Returns `true` if a complete standalone SMT-LIB2 script is a single-`check-sat` query inside
-/// `taut-lean`'s certified `QF_LIA`/`QF_BV`/`QF_UFLIA` fragment.
+/// `taut-lean`'s certified `QF_LIA`/`QF_BV`/`QF_UFLIA`/`QF_AUFLIA` (or `:pattern`-guarded `forall`)
+/// fragment.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn is_script_eligible_for_taut_lean(script: &str) -> bool {
-    is_preamble_eligible_for_taut_lean(script) && script.matches("(check-sat)").count() == 1
+    prepare_script_for_mode(script, SmtEngineMode::TautLean, false).is_some()
 }
 
 /// Returns `true` if a script is eligible for `taut-lean` under the given `mode` (applying
 /// fast-path complexity bounds only in `Auto` mode so `TautLean` and `Both` never skip eligible queries).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn is_script_eligible_for_mode(
     script: &str,
     mode: SmtEngineMode,
     speculative: bool,
 ) -> bool {
-    if !is_script_eligible_for_taut_lean(script) {
-        return false;
-    }
-    if mode == SmtEngineMode::Auto && !within_auto_fastpath_budget(script, speculative) {
-        return false;
-    }
-    true
+    prepare_script_for_mode(script, mode, speculative).is_some()
 }
 
 /// Applies mode-specific VC cache segregation:
@@ -637,22 +687,41 @@ fn shrink_taut_lean_sat_model(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+fn assert_no_dual_oracle_contradiction_ex(
+    tl: &TautLeanSmtOutcome,
+    z3: &SmtOutcome,
+    script: &str,
+    unsat_only: bool,
+) {
+    let contradiction = if unsat_only {
+        // Weakened ground-instantiated script: `Unsat(ground) => Unsat(orig)`, while `Sat(ground)`
+        // is expected whenever finite instances did not suffice (never a soundness contradiction).
+        matches!(
+            (tl, z3),
+            (TautLeanSmtOutcome::Unsat { .. }, SmtOutcome::Counterexample(_))
+        )
+    } else {
+        matches!(
+            (tl, z3),
+            (TautLeanSmtOutcome::Unsat { .. }, SmtOutcome::Counterexample(_))
+                | (TautLeanSmtOutcome::Sat { .. }, SmtOutcome::Proved)
+        )
+    };
+    if contradiction {
+        panic!(
+            "TAUT_SMT_ENGINE=both SOUNDNESS CONTRADICTION (FAIL-CLOSED): taut-lean returned `{:?}` while Z3 returned `{:?}` (unsat_only={})!\n--- SMT-LIB2 ---\n{}",
+            tl, z3, unsat_only, script
+        );
+    }
+}
+
+#[cfg(all(not(target_arch = "wasm32"), test))]
 fn assert_no_dual_oracle_contradiction(
     tl: &TautLeanSmtOutcome,
     z3: &SmtOutcome,
     script: &str,
 ) {
-    let contradiction = matches!(
-        (tl, z3),
-        (TautLeanSmtOutcome::Unsat { .. }, SmtOutcome::Counterexample(_))
-            | (TautLeanSmtOutcome::Sat { .. }, SmtOutcome::Proved)
-    );
-    if contradiction {
-        panic!(
-            "TAUT_SMT_ENGINE=both SOUNDNESS CONTRADICTION (FAIL-CLOSED): taut-lean returned `{:?}` while Z3 returned `{:?}`!\n--- SMT-LIB2 ---\n{}",
-            tl, z3, script
-        );
-    }
+    assert_no_dual_oracle_contradiction_ex(tl, z3, script, false);
 }
 
 /// Attempts to discharge/refute a single SMT-LIB2 script via `taut-lean` alone (used by `batch.rs`
@@ -669,11 +738,27 @@ pub(super) fn try_solve_script_with_taut_lean_only(
     shrink: bool,
     speculative: bool,
 ) -> Option<SmtOutcome> {
+    try_solve_script_with_taut_lean_only_ex(script, vars, fetch_model, shrink, speculative, false)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn try_solve_script_with_taut_lean_only_ex(
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    fetch_model: bool,
+    shrink: bool,
+    speculative: bool,
+    skip_z3_on_weakened_sat: bool,
+) -> Option<SmtOutcome> {
     let mode = active_smt_engine();
-    if !is_script_eligible_for_mode(script, mode, speculative) {
+    let Some(prepared) = prepare_script_for_mode(script, mode, speculative) else {
         TL_SMT_PREFILTER_SKIPPED.fetch_add(1, Ordering::Relaxed);
         return None;
-    }
+    };
+    let (eff_script, unsat_only) = match &prepared {
+        taut_lean_ground::PreparedTautLeanScript::Exact(s) => (*s, false),
+        taut_lean_ground::PreparedTautLeanScript::WeakenedUnsatOnly(s) => (s.as_str(), true),
+    };
     let Some(bin) = discover_taut_lean_smt_bin() else {
         TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
         return None;
@@ -683,19 +768,32 @@ pub(super) fn try_solve_script_with_taut_lean_only(
         speculative,
         std::env::var_os("TAUT_LEAN_SMT_FUEL").is_some(),
     );
-    match crate::lean4::run_taut_lean_solve_smt2(&bin, script, fuel) {
+    match crate::lean4::run_taut_lean_solve_smt2(&bin, eff_script, fuel) {
         TautLeanSmtOutcome::Unsat { .. } => {
             TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
             Some(SmtOutcome::Proved)
         }
         TautLeanSmtOutcome::Sat { model, .. } => {
+            if unsat_only {
+                // Soundness fail-closed: `Sat` on a weakened script NEVER implies `Sat` of the
+                // original query! When Stage-1 `auto_opaque` has an exact strictly-stronger Stage-2
+                // body unfolding queued next (`skip_z3_on_weakened_sat`), advance straight to Stage-2
+                // without wasting a redundant Z3 call; otherwise fall back cleanly to Z3.
+                if skip_z3_on_weakened_sat {
+                    return Some(SmtOutcome::Unknown(
+                        STAGE1_WEAKENED_SAT_SENTINEL.to_string(),
+                    ));
+                }
+                TL_SMT_UNKNOWN_FALLBACK.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
             TL_SMT_SAT.fetch_add(1, Ordering::Relaxed);
             if !fetch_model {
                 Some(SmtOutcome::Counterexample(BTreeMap::new()))
             } else {
                 let mut formatted = format_taut_lean_model(&model, vars);
                 if shrink && !formatted.is_empty() {
-                    formatted = shrink_taut_lean_sat_model(&bin, script, vars, formatted);
+                    formatted = shrink_taut_lean_sat_model(&bin, eff_script, vars, formatted);
                 }
                 Some(SmtOutcome::Counterexample(formatted))
             }
@@ -726,16 +824,20 @@ pub(super) fn try_solve_script_with_taut_lean_only(
 /// (used by `Z3BatchSession::check_goal` under `TAUT_SMT_ENGINE=both`).
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn cross_check_script_with_taut_lean_both(script: &str, z3_outcome: &SmtOutcome) {
-    if !is_script_eligible_for_taut_lean(script) {
+    let Some(prepared) = prepare_script_for_mode(script, SmtEngineMode::Both, false) else {
         TL_SMT_PREFILTER_SKIPPED.fetch_add(1, Ordering::Relaxed);
         return;
-    }
+    };
+    let (eff_script, unsat_only) = match &prepared {
+        taut_lean_ground::PreparedTautLeanScript::Exact(s) => (*s, false),
+        taut_lean_ground::PreparedTautLeanScript::WeakenedUnsatOnly(s) => (s.as_str(), true),
+    };
     let Some(bin) = discover_taut_lean_smt_bin() else {
         TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
         return;
     };
-    let tl = crate::lean4::run_taut_lean_solve_smt2(&bin, script, None);
-    assert_no_dual_oracle_contradiction(&tl, z3_outcome, script);
+    let tl = crate::lean4::run_taut_lean_solve_smt2(&bin, eff_script, None);
+    assert_no_dual_oracle_contradiction_ex(&tl, z3_outcome, eff_script, unsat_only);
     match &tl {
         TautLeanSmtOutcome::Unsat { .. } => {
             TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
@@ -743,6 +845,9 @@ pub(super) fn cross_check_script_with_taut_lean_both(script: &str, z3_outcome: &
             if *z3_outcome == SmtOutcome::Proved {
                 DUAL_ORACLE_AGREEMENTS.fetch_add(1, Ordering::Relaxed);
             }
+        }
+        TautLeanSmtOutcome::Sat { .. } if unsat_only => {
+            TL_SMT_UNKNOWN_FALLBACK.fetch_add(1, Ordering::Relaxed);
         }
         TautLeanSmtOutcome::Sat { .. } => {
             TL_SMT_SAT.fetch_add(1, Ordering::Relaxed);
@@ -769,9 +874,20 @@ pub(super) fn solve_smt_script(
     shrink: bool,
     speculative: bool,
 ) -> SmtOutcome {
+    solve_smt_script_with_opts(script, vars, fetch_model, shrink, speculative, false)
+}
+
+pub(super) fn solve_smt_script_with_opts(
+    script: &str,
+    vars: &BTreeMap<String, SmtSort>,
+    fetch_model: bool,
+    shrink: bool,
+    speculative: bool,
+    skip_z3_on_weakened_sat: bool,
+) -> SmtOutcome {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = speculative;
+        let _ = (speculative, skip_z3_on_weakened_sat);
         record_z3_call();
         run_z3_with_options(script, vars, fetch_model, shrink)
     }
@@ -783,12 +899,13 @@ pub(super) fn solve_smt_script(
                 run_z3_with_options(script, vars, fetch_model, shrink)
             }
             SmtEngineMode::Auto => {
-                if let Some(out) = try_solve_script_with_taut_lean_only(
+                if let Some(out) = try_solve_script_with_taut_lean_only_ex(
                     script,
                     vars,
                     fetch_model,
                     shrink,
                     speculative,
+                    skip_z3_on_weakened_sat,
                 ) {
                     return out;
                 }
@@ -796,13 +913,21 @@ pub(super) fn solve_smt_script(
                 run_z3_with_options(script, vars, fetch_model, shrink)
             }
             SmtEngineMode::TautLean => {
-                if !is_script_eligible_for_taut_lean(script) {
+                let Some(prepared) =
+                    prepare_script_for_mode(script, SmtEngineMode::TautLean, false)
+                else {
                     TL_SMT_PREFILTER_SKIPPED.fetch_add(1, Ordering::Relaxed);
                     return SmtOutcome::Unknown(
                         "query uses theory/feature unsupported by `taut-lean` (`TAUT_SMT_ENGINE=taut-lean`, no Z3 fallback)"
                             .to_string(),
                     );
-                }
+                };
+                let (eff_script, unsat_only) = match &prepared {
+                    taut_lean_ground::PreparedTautLeanScript::Exact(s) => (*s, false),
+                    taut_lean_ground::PreparedTautLeanScript::WeakenedUnsatOnly(s) => {
+                        (s.as_str(), true)
+                    }
+                };
                 let Some(bin) = discover_taut_lean_smt_bin() else {
                     TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
                     return SmtOutcome::Unknown(
@@ -810,10 +935,22 @@ pub(super) fn solve_smt_script(
                             .to_string(),
                     );
                 };
-                match crate::lean4::run_taut_lean_solve_smt2(&bin, script, None) {
+                match crate::lean4::run_taut_lean_solve_smt2(&bin, eff_script, None) {
                     TautLeanSmtOutcome::Unsat { .. } => {
                         TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
                         SmtOutcome::Proved
+                    }
+                    TautLeanSmtOutcome::Sat { .. } if unsat_only => {
+                        if skip_z3_on_weakened_sat {
+                            return SmtOutcome::Unknown(
+                                STAGE1_WEAKENED_SAT_SENTINEL.to_string(),
+                            );
+                        }
+                        TL_SMT_UNKNOWN_FALLBACK.fetch_add(1, Ordering::Relaxed);
+                        SmtOutcome::Unknown(
+                            "`taut-lean` returned `sat` on weakened ground-instantiated `forall` (fail-closed, no Z3 fallback)"
+                                .to_string(),
+                        )
                     }
                     TautLeanSmtOutcome::Sat { model, .. } => {
                         TL_SMT_SAT.fetch_add(1, Ordering::Relaxed);
@@ -823,7 +960,7 @@ pub(super) fn solve_smt_script(
                             let mut formatted = format_taut_lean_model(&model, vars);
                             if shrink && !formatted.is_empty() {
                                 formatted =
-                                    shrink_taut_lean_sat_model(&bin, script, vars, formatted);
+                                    shrink_taut_lean_sat_model(&bin, eff_script, vars, formatted);
                             }
                             SmtOutcome::Counterexample(formatted)
                         }
@@ -847,16 +984,23 @@ pub(super) fn solve_smt_script(
             SmtEngineMode::Both => {
                 record_z3_call();
                 let z3_out = run_z3_with_options(script, vars, fetch_model, shrink);
-                if !is_script_eligible_for_taut_lean(script) {
+                let Some(prepared) = prepare_script_for_mode(script, SmtEngineMode::Both, false)
+                else {
                     TL_SMT_PREFILTER_SKIPPED.fetch_add(1, Ordering::Relaxed);
                     return z3_out;
-                }
+                };
+                let (eff_script, unsat_only) = match &prepared {
+                    taut_lean_ground::PreparedTautLeanScript::Exact(s) => (*s, false),
+                    taut_lean_ground::PreparedTautLeanScript::WeakenedUnsatOnly(s) => {
+                        (s.as_str(), true)
+                    }
+                };
                 let Some(bin) = discover_taut_lean_smt_bin() else {
                     TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
                     return z3_out;
                 };
-                let tl_out = crate::lean4::run_taut_lean_solve_smt2(&bin, script, None);
-                assert_no_dual_oracle_contradiction(&tl_out, &z3_out, script);
+                let tl_out = crate::lean4::run_taut_lean_solve_smt2(&bin, eff_script, None);
+                assert_no_dual_oracle_contradiction_ex(&tl_out, &z3_out, eff_script, unsat_only);
                 match tl_out {
                     TautLeanSmtOutcome::Unsat { .. } => {
                         TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
@@ -865,6 +1009,10 @@ pub(super) fn solve_smt_script(
                             DUAL_ORACLE_AGREEMENTS.fetch_add(1, Ordering::Relaxed);
                         }
                         SmtOutcome::Proved
+                    }
+                    TautLeanSmtOutcome::Sat { .. } if unsat_only => {
+                        TL_SMT_UNKNOWN_FALLBACK.fetch_add(1, Ordering::Relaxed);
+                        z3_out
                     }
                     TautLeanSmtOutcome::Sat { model, .. } => {
                         TL_SMT_SAT.fetch_add(1, Ordering::Relaxed);
@@ -879,7 +1027,7 @@ pub(super) fn solve_smt_script(
                             let mut formatted = format_taut_lean_model(&model, vars);
                             if shrink && !formatted.is_empty() {
                                 formatted =
-                                    shrink_taut_lean_sat_model(&bin, script, vars, formatted);
+                                    shrink_taut_lean_sat_model(&bin, eff_script, vars, formatted);
                             }
                             SmtOutcome::Counterexample(formatted)
                         }
@@ -1088,5 +1236,74 @@ mod tests {
         };
         let z3 = SmtOutcome::Proved;
         assert_no_dual_oracle_contradiction(&tl, &z3, "(check-sat)");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    #[should_panic(expected = "TAUT_SMT_ENGINE=both SOUNDNESS CONTRADICTION")]
+    fn dual_oracle_weakened_ground_still_panics_on_unsat_vs_sat() {
+        let tl = TautLeanSmtOutcome::Unsat {
+            cert_kind: "smt".to_string(),
+            elapsed_ms: Some(0),
+        };
+        let z3 = SmtOutcome::Counterexample(BTreeMap::from([("x".to_string(), "0".to_string())]));
+        assert_no_dual_oracle_contradiction_ex(&tl, &z3, "(check-sat)", true);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn dual_oracle_weakened_ground_allows_sat_vs_proved_without_false_contradiction() {
+        let tl = TautLeanSmtOutcome::Sat {
+            model: BTreeMap::from([("x".to_string(), "0".to_string())]),
+            elapsed_ms: Some(0),
+        };
+        let z3 = SmtOutcome::Proved;
+        // Finite ground instantiation is a sound logical weakening: `Sat(ground)` while
+        // `Unsat(forall)` is expected and MUST NOT panic or be accepted as a counterexample.
+        assert_no_dual_oracle_contradiction_ex(&tl, &z3, "(check-sat)", true);
+    }
+
+    #[test]
+    fn pattern_forall_routing_accepts_summary_axioms_and_keeps_auto_bv_widened() {
+        let pat_script = "(set-logic ALL)\n\
+            (declare-fun clamp (Int) Int)\n\
+            (declare-const x Int)\n\
+            (assert (forall ((n Int)) (! (>= (clamp n) 0) :pattern ((clamp n)))))\n\
+            (assert (not (>= (clamp x) 0)))\n\
+            (check-sat)\n";
+        assert!(is_script_eligible_for_taut_lean(pat_script));
+        assert!(is_script_eligible_for_mode(
+            pat_script,
+            SmtEngineMode::Auto,
+            false
+        ));
+        assert!(matches!(
+            prepare_script_for_mode(pat_script, SmtEngineMode::Auto, false),
+            Some(taut_lean_ground::PreparedTautLeanScript::WeakenedUnsatOnly(_))
+        ));
+
+        // Goal containing `forall` is negated and MUST remain ineligible in batch prefilter.
+        assert!(!is_goal_eligible_for_taut_lean(
+            "(forall ((n Int)) (! (>= (clamp n) 0) :pattern ((clamp n))))"
+        ));
+
+        // M6.5 SSA-substituted QF_BV scale (e.g. 200 BV decls, 200 asserts) is now eligible in Auto.
+        let mut bv_ssa = String::from("(set-logic QF_BV)\n");
+        for i in 0..200 {
+            bv_ssa.push_str(&format!("(declare-const v{} (_ BitVec 64))\n", i));
+        }
+        for i in 1..200 {
+            bv_ssa.push_str(&format!(
+                "(assert (= v{} (bvadd v{} #x0000000000000001)))\n",
+                i,
+                i - 1
+            ));
+        }
+        bv_ssa.push_str("(check-sat)\n");
+        assert!(is_script_eligible_for_mode(
+            &bv_ssa,
+            SmtEngineMode::Auto,
+            false
+        ));
     }
 }

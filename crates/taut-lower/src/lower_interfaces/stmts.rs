@@ -87,12 +87,14 @@ impl LowerCtx {
                             None
                         }
                     });
+                    let pre_ty = pre_ty.or_else(|| self.infer_pre_lower_ty(value, ty.as_ref(), var_types));
                     let is_bf_pre = matches!(
                         &pre_ty,
                         Some(TypeExpr::Named { name: bn, .. }) if self.bitfields.contains_key(bn)
                     );
                     let mut lv = self.lower_expr(value, var_types, ret_ty, ty.as_ref());
-                    let inferred = pre_ty.unwrap_or_else(|| self.infer_expr_ty(&lv, var_types));
+                    let post_ty = self.infer_expr_ty(&lv, var_types);
+                    let inferred = self.choose_more_specific_ty(pre_ty, post_ty.clone());
                     let eff_ty = if let Some(t) = ty {
                         lv = self.maybe_box_dyn(lv, t, &inferred);
                         t.clone()
@@ -132,7 +134,14 @@ impl LowerCtx {
                         let preserve_niche_ty = !self.layout.niches.is_empty()
                             && (self.layout.niche_option_spec(&eff_ty).is_some()
                                 || matches!(&eff_ty, TypeExpr::Named { name, args, .. } if name == "Option" && args.len() == 1 && self.layout.niche_option_spec(&args[0]).is_some()));
-                        let emitted_ty = if ty.is_none() && (is_bf_pre || preserve_niche_ty) {
+                        let preserve_generic_ty = ty.is_none()
+                            && self.ty_has_generic_args(&eff_ty)
+                            && !self.ty_is_incomplete(&eff_ty)
+                            && self.ty_is_hir_usable(&eff_ty)
+                            && self.ty_is_incomplete(&post_ty);
+                        let emitted_ty = if ty.is_none()
+                            && (is_bf_pre || preserve_niche_ty || preserve_generic_ty)
+                        {
                             Some(eff_ty.clone())
                         } else {
                             ty.clone()
@@ -256,9 +265,11 @@ impl LowerCtx {
                         self.infer_distinct_let_pre_ty(value, var_types)
                     } else {
                         None
-                    };
+                    }
+                    .or_else(|| self.infer_pre_lower_ty(value, ty.as_ref(), var_types));
                     let lv = self.lower_expr(value, var_types, ret_ty, ty.as_ref());
-                    let inferred = pre_ty.unwrap_or_else(|| self.infer_expr_ty(&lv, var_types));
+                    let post_ty = self.infer_expr_ty(&lv, var_types);
+                    let inferred = self.choose_more_specific_ty(pre_ty, post_ty);
                     let eff_ty = ty.clone().unwrap_or(inferred);
                     let resolved_eff_ty = self.resolve_alias(&eff_ty);
                     let elems = match &resolved_eff_ty {
@@ -907,6 +918,7 @@ impl LowerCtx {
             var_types,
         )?;
         Some(self.lower_resolved_method_call(
+            expr_id,
             mname,
             rargs,
             Some(&recv_base),
@@ -934,6 +946,12 @@ impl LowerCtx {
         // Pass 1: lower non-lambda arguments and unify generic type parameters
         for (i, a) in args.iter().enumerate() {
             if !matches!(a.value.kind, ExprKind::Lambda { .. }) {
+                if !type_params.is_empty()
+                    && let Some(pt) = param_tys.get(i)
+                {
+                    let pre_aty = self.infer_expr_ty(&a.value, var_types);
+                    self.unify_type_params(pt, &pre_aty, type_params, subst);
+                }
                 let exp = param_tys.get(i).map(|pt| subst_type(pt, subst));
                 let lv = self.lower_expr(&a.value, var_types, ret_ty, exp.as_ref());
                 if !type_params.is_empty() {

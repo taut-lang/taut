@@ -120,6 +120,7 @@ impl LowerCtx {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn lower_resolved_method_call(
         &mut self,
+        expr_id: NodeId,
         mname: String,
         recv_ty_args: &[TypeExpr],
         recv_base: Option<&TypeExpr>,
@@ -137,7 +138,7 @@ impl LowerCtx {
             if let Some(tmpl) = self.generic_templates.get(&mname).cloned() {
                 let mut subst = BTreeMap::new();
                 for (tp, ra) in tmpl.type_params.iter().zip(recv_ty_args.iter()) {
-                    if ra.display_name() != "Any" {
+                    if ra.display_name() != "Any" && !self.ty_is_incomplete(ra) {
                         subst.insert(tp.clone(), ra.clone());
                     }
                 }
@@ -176,6 +177,71 @@ impl LowerCtx {
                 );
                 if let (Some(rt), Some(exp)) = (&tmpl.ret_ty, expected_ty) {
                     self.unify_type_params(rt, exp, &tmpl.type_params, &mut subst);
+                }
+                // Authoritative `VerifiedHir` fallback for any still-unbound generic type parameters
+                // (`AGENTS.md §2.2`): preserves refined `alias ... where` names by substituting only
+                // `active_type_subst` (not stripping refinement predicates via `resolve_transparent_alias`).
+                if expr_id.is_valid()
+                    && tmpl.type_params.iter().any(|tp| !subst.contains_key(tp))
+                {
+                    let sub_active = |ty: &TypeExpr| -> TypeExpr {
+                        if self.active_type_subst.is_empty() {
+                            ty.clone()
+                        } else {
+                            subst_type(ty, &self.active_type_subst)
+                        }
+                    };
+                    if let Some(mc) = self.hir.method_calls.get(&expr_id).cloned() {
+                        if has_self
+                            && let Some(self_p) = tmpl.params.first()
+                        {
+                            let inst_recv = sub_active(&mc.receiver_ty);
+                            self.unify_type_params(&self_p.ty, &inst_recv, &tmpl.type_params, &mut subst);
+                            let inst_recv_base = self.resolve_alias(&inst_recv);
+                            self.unify_type_params(&self_p.ty, &inst_recv_base, &tmpl.type_params, &mut subst);
+                        }
+                        if !mc.type_args.is_empty() {
+                            let unbound_tps: Vec<String> = tmpl
+                                .type_params
+                                .iter()
+                                .filter(|tp| !subst.contains_key(*tp))
+                                .cloned()
+                                .collect();
+                            for (tp, ta) in unbound_tps.iter().zip(mc.type_args.iter()) {
+                                let inst_ta = sub_active(ta);
+                                if self.ty_is_hir_usable(&inst_ta) && !self.ty_is_incomplete(&inst_ta) {
+                                    subst.entry(tp.clone()).or_insert(inst_ta);
+                                }
+                            }
+                        }
+                        if let Some(rt) = &tmpl.ret_ty {
+                            let inst_ret = sub_active(&mc.ret_ty);
+                            if !Self::ty_contains_any(&inst_ret) {
+                                self.unify_type_params(rt, &inst_ret, &tmpl.type_params, &mut subst);
+                            }
+                        }
+                    } else if let Some(gc) = self.hir.generic_calls.get(&expr_id).cloned() {
+                        if !gc.type_args.is_empty() {
+                            for (tp, ta) in tmpl.type_params.iter().zip(gc.type_args.iter()) {
+                                let inst_ta = sub_active(ta);
+                                if self.ty_is_hir_usable(&inst_ta) && !self.ty_is_incomplete(&inst_ta) {
+                                    subst.entry(tp.clone()).or_insert(inst_ta);
+                                }
+                            }
+                        }
+                        if let Some(rt) = &tmpl.ret_ty {
+                            let inst_ret = sub_active(&gc.ret_ty);
+                            if !Self::ty_contains_any(&inst_ret) {
+                                self.unify_type_params(rt, &inst_ret, &tmpl.type_params, &mut subst);
+                            }
+                        }
+                    }
+                    if let Some(rt) = &tmpl.ret_ty
+                        && let Some(hir_ty) = self.hir.expr_type(expr_id).map(sub_active)
+                        && !Self::ty_contains_any(&hir_ty)
+                    {
+                        self.unify_type_params(rt, &hir_ty, &tmpl.type_params, &mut subst);
+                    }
                 }
                 (
                     self.ensure_monomorphized(&mname, &subst).unwrap_or(mname),
@@ -868,12 +934,104 @@ impl LowerCtx {
         }
     }
 
+    fn fn_decl_uses_type_param(tmpl: &FnDecl, tp: &str) -> bool {
+        let mut tset = BTreeSet::new();
+        tset.insert(tp);
+        if tmpl
+            .params
+            .iter()
+            .any(|p| Self::type_contains_tparam(&p.ty, &tset))
+        {
+            return true;
+        }
+        if tmpl
+            .ret_ty
+            .as_ref()
+            .is_some_and(|rt| Self::type_contains_tparam(rt, &tset))
+        {
+            return true;
+        }
+        struct TpFinder<'a> {
+            tp: &'a str,
+            found: bool,
+        }
+        impl<'ast> AstVisitor<'ast> for TpFinder<'_> {
+            fn visit_type_expr(&mut self, ty: &'ast TypeExpr) {
+                if self.found {
+                    return;
+                }
+                if let TypeExpr::Named { name, .. } = ty
+                    && name == self.tp
+                {
+                    self.found = true;
+                    return;
+                }
+                walk_type_expr(self, ty);
+            }
+            fn visit_expr(&mut self, expr: &'ast Expr) {
+                if self.found {
+                    return;
+                }
+                match &expr.kind {
+                    ExprKind::RecordLit { name, .. } | ExprKind::RecordUpdate { name, .. }
+                        if name == self.tp =>
+                    {
+                        self.found = true;
+                        return;
+                    }
+                    ExprKind::Ident(s) if s == self.tp => {
+                        self.found = true;
+                        return;
+                    }
+                    _ => {}
+                }
+                walk_expr(self, expr);
+            }
+        }
+        let mut finder = TpFinder { tp, found: false };
+        finder.visit_block(&tmpl.body);
+        finder.found
+    }
+
     pub(super) fn ensure_monomorphized(
         &mut self,
         tmpl_name: &str,
         subst: &BTreeMap<String, TypeExpr>,
     ) -> Option<String> {
         let tmpl = self.generic_templates.get(tmpl_name)?.clone();
+        let own_tps: BTreeSet<&str> = tmpl.type_params.iter().map(String::as_str).collect();
+        for tp in &tmpl.type_params {
+            let bound = subst.get(tp);
+            let missing_or_unresolved = match bound {
+                None => true,
+                Some(ty) => Self::ty_contains_any(ty) || Self::type_contains_tparam(ty, &own_tps),
+            };
+            if missing_or_unresolved && Self::fn_decl_uses_type_param(&tmpl, tp) {
+                // DEF-227 fail-closed guard: never silently default an active generic type
+                // parameter to `Int` when monomorphizing (which leaves `T` unsubstituted in
+                // signatures/bodies and causes RC/opt_unboxed UAF).
+                // The only benign case is an unconstrained empty/nullary literal receiver
+                // (`None.is_none()`, `[].is_empty()`) where `tp` appears ONLY inside `self`
+                // and NEVER in `ret_ty`, non-`self` params, or body type positions.
+                let tp_in_ret_or_other_params = tmpl
+                    .ret_ty
+                    .as_ref()
+                    .is_some_and(|rt| Self::type_contains_tparam(rt, &BTreeSet::from([tp.as_str()])))
+                    || tmpl
+                        .params
+                        .iter()
+                        .filter(|p| p.name != "self")
+                        .any(|p| Self::type_contains_tparam(&p.ty, &BTreeSet::from([tp.as_str()])));
+                let is_benign_empty_self =
+                    !tp_in_ret_or_other_params && tmpl.params.first().is_some_and(|p| p.name == "self");
+                if !is_benign_empty_self {
+                    self.lowering_errors.push(format!(
+                        "internal compiler error (DEF-227 fail-closed): cannot monomorphize `{}` — generic type parameter `{}` is unresolved (refusing to silently default to `Int`)",
+                        tmpl_name, tp
+                    ));
+                }
+            }
+        }
         let mono_name = taut_syntax::mangle_mono_fn_name(tmpl_name, &tmpl.type_params, subst);
         if self.mono_emitted.insert(mono_name.clone()) {
             let mut eff_subst = subst.clone();

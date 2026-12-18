@@ -23,6 +23,31 @@ pub(super) fn llvm_opt_unboxed_symbol(fname: &str) -> String {
     format!("taut_fn.{}.opt_unboxed", sanitize(fname))
 }
 
+/// Fail-closed predicate for `Option[T]` unboxed `{ i1, i64 }` ABI eligibility (`DEF-227`):
+/// only known non-RC primitive scalars and raw pointers qualify — unknown/unresolved type
+/// parameter names (`T`, `Any`) MUST fail closed so an RC payload is never misclassified as scalar.
+fn is_known_unboxed_option_payload(
+    ty: &TypeExpr,
+    alias_bases: &BTreeMap<String, TypeExpr>,
+    record_names: &BTreeSet<String>,
+    enum_names: &BTreeSet<String>,
+) -> bool {
+    if is_rc_type_expr(ty, alias_bases, record_names, enum_names) {
+        return false;
+    }
+    match resolve_alias_ty(ty, alias_bases) {
+        TypeExpr::Named { name, args, .. } => {
+            if args.is_empty() {
+                ScalarKind::from_name(&name).is_some()
+                    || matches!(name.as_str(), "Bool" | "Unit" | "CStr" | "CVoid")
+            } else {
+                matches!(name.as_str(), "Ptr" | "MutPtr")
+            }
+        }
+        _ => false,
+    }
+}
+
 /// Identifies POD record-returning functions eligible for `__sret` and `Option[Scalar]`-returning
 /// functions eligible for `__opt_unboxed`, purely from `FnDecl` signatures & `LayoutTable`.
 pub(in super::super) fn collect_specialized_abi_fns(
@@ -59,7 +84,7 @@ pub(in super::super) fn collect_specialized_abi_fns(
                 sret_pod_fns.insert(f.name.clone(), lay.clone());
             } else if name == "Option"
                 && args.len() == 1
-                && !is_rc_type_expr(&args[0], alias_bases, record_names, enum_names)
+                && is_known_unboxed_option_payload(&args[0], alias_bases, record_names, enum_names)
             {
                 opt_unboxed_fns.insert(f.name.clone());
             }

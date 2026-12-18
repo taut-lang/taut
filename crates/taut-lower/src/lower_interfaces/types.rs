@@ -426,8 +426,113 @@ impl LowerCtx {
             )
     }
 
+    /// Returns true iff `ty` contains `Any`/`Self` OR is a generic container / record / enum
+    /// missing required type arguments (e.g. bare `Channel` from `chan_bounded` syscall spec,
+    /// `List` without `[T]`, `Option[Any]`, or `Mutex[Channel]` with bare inner `Channel`).
+    pub(super) fn ty_is_incomplete(&self, ty: &TypeExpr) -> bool {
+        match ty {
+            TypeExpr::Named { name, args, .. } => {
+                if name == "Any" || name == "Self" {
+                    return true;
+                }
+                let expected_arity = match name.as_str() {
+                    "Channel"
+                    | "Mutex"
+                    | "Weak"
+                    | "List"
+                    | "Option"
+                    | "Ptr"
+                    | "MutPtr"
+                    | "Future"
+                    | "Cell"
+                    | "Span"
+                    | "MutSpan"
+                    | "Range" => 1,
+                    "Result" => 2,
+                    _ => self
+                        .generic_records
+                        .get(name)
+                        .map(|r| r.type_params.len())
+                        .or_else(|| self.generic_enums.get(name).map(|e| e.type_params.len()))
+                        .unwrap_or(0),
+                };
+                if expected_arity > 0 && args.len() < expected_arity {
+                    return true;
+                }
+                args.iter().any(|a| self.ty_is_incomplete(a))
+            }
+            TypeExpr::Dyn { args, .. } => args.iter().any(|a| self.ty_is_incomplete(a)),
+            TypeExpr::Tuple(es, _) => es.iter().any(|e| self.ty_is_incomplete(e)),
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter().any(|p| self.ty_is_incomplete(p))
+                    || ret.as_deref().is_some_and(|r| self.ty_is_incomplete(r))
+            }
+            TypeExpr::Array { elem, .. } => self.ty_is_incomplete(elem),
+        }
+    }
+
+    /// Returns true iff `ty` carries generic type arguments (directly or nested inside containers/tuples).
+    pub(super) fn ty_has_generic_args(&self, ty: &TypeExpr) -> bool {
+        match ty {
+            TypeExpr::Named { args, .. } => !args.is_empty(),
+            TypeExpr::Dyn { args, .. } => !args.is_empty(),
+            TypeExpr::Tuple(es, _) => es.iter().any(|e| self.ty_has_generic_args(e)),
+            TypeExpr::Array { elem, .. } => self.ty_has_generic_args(elem),
+            TypeExpr::Fn { params, ret, .. } => {
+                params.iter().any(|p| self.ty_has_generic_args(p))
+                    || ret.as_deref().is_some_and(|r| self.ty_has_generic_args(r))
+            }
+        }
+    }
+
+    /// Resolves the authoritative pre-lowering type of `expr` (consulting `VerifiedHir.expr_type`
+    /// first, then unboxed `boxed_cells`, then pre-lowering syntactic inference) BEFORE
+    /// `lower_expr` can rewrite `expr` into a synthetic `NodeId::DUMMY` syscall call.
+    pub(super) fn infer_pre_lower_ty(
+        &self,
+        expr: &Expr,
+        expected: Option<&TypeExpr>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> Option<TypeExpr> {
+        if let ExprKind::Ident(s) = &expr.kind
+            && let Some(inner) = self.boxed_cells.get(s)
+        {
+            return Some(inner.clone());
+        }
+        if let Some(hty) = self.hir_expr_ty(expr)
+            && !self.ty_is_incomplete(&hty)
+        {
+            return Some(hty);
+        }
+        let pre = self.infer_expr_ty_expected(expr, expected, var_types);
+        if !self.ty_is_incomplete(&pre) {
+            return Some(pre);
+        }
+        self.hir_expr_ty(expr)
+            .or_else(|| (pre.display_name() != "Any").then_some(pre))
+    }
+
+    /// Picks the more specific of a pre-lowering type and a post-lowering inferred type,
+    /// ensuring lowered synthetic syscalls (`chan_bounded`, `chan_new`, `mutex_new`, `list_filled`)
+    /// never overwrite complete `VerifiedHir` / pre-lowering generic types.
+    pub(super) fn choose_more_specific_ty(
+        &self,
+        pre: Option<TypeExpr>,
+        post: TypeExpr,
+    ) -> TypeExpr {
+        if let Some(p) = pre {
+            if !self.ty_is_incomplete(&p) {
+                return p;
+            }
+            if p.display_name() != "Any" && self.ty_is_incomplete(&post) {
+                return p;
+            }
+        }
+        post
+    }
+
     /// Returns true iff `ty` contains no `Any`, `Self`, or unresolved type parameter.
-    fn ty_is_hir_usable(&self, ty: &TypeExpr) -> bool {
+    pub(super) fn ty_is_hir_usable(&self, ty: &TypeExpr) -> bool {
         match ty {
             TypeExpr::Named { name, args, .. } => {
                 if name == "Any" || name == "Self" {
@@ -610,7 +715,7 @@ impl LowerCtx {
             ExprKind::Ident(s) => {
                 if !s.starts_with('.') && s != "None" {
                     if let Some(t) = var_types.get(s)
-                        && (self.boxed_cells.contains_key(s) || t.display_name() != "Any")
+                        && (self.boxed_cells.contains_key(s) || !self.ty_is_incomplete(t))
                     {
                         return t.clone();
                     }
@@ -1939,6 +2044,9 @@ impl LowerCtx {
                     generic_ty("Result", vec![named_ty("Any"), arg_ty])
                 });
             }
+        }
+        if field == "from_raw" && args.len() == 1 && self.bitfields.contains_key(tname) {
+            return Some(named_ty(tname));
         }
         if let Some(bt) =
             self.infer_builtin_assoc_ret(tname, field, type_args, args, expected, var_types)
