@@ -702,6 +702,38 @@ impl CheckerCtx {
                 } else {
                     ens.clone()
                 };
+                // DEF-233: Record variant-conditional `ensures match result { Ok(v) => P, Err(_) => Q }`
+                // hygienically (capture-avoiding on arm binders) for `?` and `match` unwrapping!
+                if let Some(raw_arms) = Self::extract_result_match_ensures(&norm_ens, "result") {
+                    let mut sub_arms = Vec::with_capacity(raw_arms.len());
+                    for (tag, binder_opt, arm_body) in raw_arms {
+                        let mut arm_map = ens_map.clone();
+                        arm_map.remove("result");
+                        if let Some(ref b) = binder_opt {
+                            arm_map.remove(b);
+                        }
+                        let mut sub_body = substitute_expr_idents_with_non_callable_env(
+                            &arm_body,
+                            &arm_map,
+                            &fdecl_nc,
+                            &caller_nc,
+                        );
+                        if !inout_prev_map.is_empty() {
+                            rewrite_old_to_prev_in_expr(&mut sub_body, &inout_prev_map);
+                        }
+                        if !expr_contains_old(&sub_body) {
+                            sub_arms.push((tag, binder_opt, sub_body));
+                        }
+                    }
+                    if !sub_arms.is_empty() {
+                        self.fn_state
+                            .cur_variant_ensures
+                            .entry(call_ret.clone())
+                            .or_default()
+                            .extend(sub_arms);
+                    }
+                    continue;
+                }
                 let mut inst = substitute_expr_idents_with_non_callable_env(
                     &norm_ens,
                     &ens_map,

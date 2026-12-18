@@ -138,7 +138,285 @@ impl CheckerCtx {
         // Automatically discovers pairwise conservation laws (`a + b == C`, `a + b == total`,
         // `a - b == C`) across straight-line and `if/else` loop bodies with zero annotations!
         self.synthesize_relational_conservation_invariants(body, mutated, pre_env, cond.span, &mut out);
+        // Exact Finite-Orbit Geometric Progression Loop Invariant Synthesis:
+        // For loops like `var cap = 16; while cap < min_cap && cap < 2^62 { cap = cap * 2 }`,
+        // synthesizes the exact Z3-inductive finite orbit disjunction (`cap == 16 || ... || cap == 2^62`)
+        // plus `[16, 2^62]` bounds, independently re-verified at base + inductive step by Z3!
+        self.synthesize_finite_geometric_orbit_invariants(cond, body, mutated, pre_env, cond.span, &mut out);
         out
+    }
+
+    fn synthesize_finite_geometric_orbit_invariants(
+        &self,
+        cond: &Expr,
+        body: &Block,
+        mutated: &BTreeSet<String>,
+        pre_env: &L0Env,
+        sp: Span,
+        out: &mut Vec<Expr>,
+    ) {
+        fn collect_const_upper_bounds(e: &Expr, out: &mut Vec<(String, i128, bool)>) {
+            match &e.kind {
+                ExprKind::Binary {
+                    op: BinOp::And,
+                    left,
+                    right,
+                } => {
+                    collect_const_upper_bounds(left, out);
+                    collect_const_upper_bounds(right, out);
+                }
+                ExprKind::Binary {
+                    op: BinOp::Lt | BinOp::Le,
+                    left,
+                    right,
+                } => {
+                    let is_lt = matches!(&e.kind, ExprKind::Binary { op: BinOp::Lt, .. });
+                    if let (ExprKind::Ident(v), ExprKind::Int(u)) = (&left.kind, &right.kind)
+                        && *u > 0
+                    {
+                        out.push((v.clone(), *u as i128, is_lt));
+                    }
+                }
+                ExprKind::Binary {
+                    op: BinOp::Gt | BinOp::Ge,
+                    left,
+                    right,
+                } => {
+                    let is_lt = matches!(&e.kind, ExprKind::Binary { op: BinOp::Gt, .. });
+                    if let (ExprKind::Int(u), ExprKind::Ident(v)) = (&left.kind, &right.kind)
+                        && *u > 0
+                    {
+                        out.push((v.clone(), *u as i128, is_lt));
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn analyze_pure_mul_const_updates(
+            blk: &Block,
+            var: &str,
+            factor: &mut Option<i128>,
+        ) -> bool {
+            fn check_expr_no_escape(e: &Expr, var: &str) -> bool {
+                match &e.kind {
+                    ExprKind::Call { args, .. } => args.iter().all(|a| {
+                        !matches!(&a.value.kind, ExprKind::Ident(n) if n == var)
+                            && check_expr_no_escape(&a.value, var)
+                    }),
+                    ExprKind::Block(b) => b.stmts.iter().all(|s| check_stmt_no_mut(s, var))
+                        && b.tail.as_deref().is_none_or(|t| check_expr_no_escape(t, var)),
+                    ExprKind::If {
+                        cond,
+                        then_block,
+                        else_branch,
+                    } => {
+                        check_expr_no_escape(cond, var)
+                            && then_block.stmts.iter().all(|s| check_stmt_no_mut(s, var))
+                            && then_block.tail.as_deref().is_none_or(|t| check_expr_no_escape(t, var))
+                            && else_branch.as_deref().is_none_or(|eb| check_expr_no_escape(eb, var))
+                    }
+                    ExprKind::Binary { left, right, .. } => {
+                        check_expr_no_escape(left, var) && check_expr_no_escape(right, var)
+                    }
+                    ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => {
+                        check_expr_no_escape(expr, var)
+                    }
+                    ExprKind::Ident(_) | ExprKind::Int(_) | ExprKind::Bool(_) | ExprKind::Str(_) => {
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            fn check_stmt_no_mut(s: &Stmt, var: &str) -> bool {
+                match s {
+                    Stmt::Assign { target, .. } => {
+                        !matches!(&target.kind, ExprKind::Ident(n) if n == var)
+                    }
+                    Stmt::Expr { expr, .. } | Stmt::Let { value: expr, .. } => {
+                        check_expr_no_escape(expr, var)
+                    }
+                    _ => false,
+                }
+            }
+            for s in &blk.stmts {
+                match s {
+                    Stmt::Assign {
+                        target,
+                        op,
+                        value,
+                        ..
+                    } if matches!(&target.kind, ExprKind::Ident(n) if n == var) => {
+                        let k_opt = match op {
+                            AssignOp::MulSet => match &value.kind {
+                                ExprKind::Int(k) if *k >= 2 => Some(*k as i128),
+                                _ => None,
+                            },
+                            AssignOp::Set => match &value.kind {
+                                ExprKind::Binary {
+                                    op: BinOp::Mul,
+                                    left,
+                                    right,
+                                } => match (&left.kind, &right.kind) {
+                                    (ExprKind::Ident(n), ExprKind::Int(k))
+                                        if n == var && *k >= 2 =>
+                                    {
+                                        Some(*k as i128)
+                                    }
+                                    (ExprKind::Int(k), ExprKind::Ident(n))
+                                        if n == var && *k >= 2 =>
+                                    {
+                                        Some(*k as i128)
+                                    }
+                                    _ => None,
+                                },
+                                _ => None,
+                            },
+                            _ => None,
+                        };
+                        let Some(k) = k_opt else {
+                            return false;
+                        };
+                        if let Some(prev) = *factor {
+                            if prev != k {
+                                return false;
+                            }
+                        } else {
+                            *factor = Some(k);
+                        }
+                    }
+                    Stmt::Assign { value, .. } => {
+                        if !check_expr_no_escape(value, var) {
+                            return false;
+                        }
+                    }
+                    Stmt::Let { value, .. } | Stmt::Expr { expr: value, .. } => {
+                        if !check_expr_no_escape(value, var) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
+            }
+            blk.tail
+                .as_deref()
+                .is_none_or(|t| check_expr_no_escape(t, var))
+        }
+
+        let mut upper_bounds = Vec::new();
+        collect_const_upper_bounds(cond, &mut upper_bounds);
+        let mut seen_vars = BTreeSet::new();
+        for (v, upper, is_lt) in upper_bounds {
+            if !mutated.contains(&v) || !seen_vars.insert(v.clone()) {
+                continue;
+            }
+            let init_abs = pre_env.get_int(&v);
+            if init_abs.interval.min != init_abs.interval.max || init_abs.interval.min <= 0 {
+                continue;
+            }
+            let v0 = init_abs.interval.min;
+            if v0 > upper {
+                continue;
+            }
+            let mut factor: Option<i128> = None;
+            if !analyze_pure_mul_const_updates(body, &v, &mut factor) {
+                continue;
+            }
+            let Some(k) = factor else {
+                continue;
+            };
+            let mut orbit: Vec<i64> = Vec::new();
+            let mut cur = v0;
+            let mut valid = true;
+            while orbit.len() < 64 {
+                let Ok(cur64) = i64::try_from(cur) else {
+                    valid = false;
+                    break;
+                };
+                orbit.push(cur64);
+                let in_loop = if is_lt { cur < upper } else { cur <= upper };
+                if !in_loop {
+                    break;
+                }
+                let Some(next) = cur.checked_mul(k) else {
+                    valid = false;
+                    break;
+                };
+                if next > i64::MAX as i128 {
+                    valid = false;
+                    break;
+                }
+                cur = next;
+            }
+            if !valid || orbit.len() < 2 || orbit.len() >= 64 {
+                continue;
+            }
+            let min_v = orbit[0];
+            let max_v = *orbit.last().unwrap();
+            let v_expr = Expr {
+                kind: ExprKind::Ident(v.clone()),
+                span: sp,
+                id: Default::default(),
+            };
+            // Build exact finite-orbit disjunction `v == v0 || v == v1 || ... || v == vm`
+            let mut disj_opt: Option<Expr> = None;
+            for val in &orbit {
+                let eq = Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Eq,
+                        left: Box::new(v_expr.clone()),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Int(*val),
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                };
+                disj_opt = Some(match disj_opt {
+                    None => eq,
+                    Some(prev) => Expr {
+                        kind: ExprKind::Binary {
+                            op: BinOp::Or,
+                            left: Box::new(prev),
+                            right: Box::new(eq),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    },
+                });
+            }
+            if let Some(disj) = disj_opt {
+                out.push(disj);
+                out.push(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Ge,
+                        left: Box::new(v_expr.clone()),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Int(min_v),
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                });
+                out.push(Expr {
+                    kind: ExprKind::Binary {
+                        op: BinOp::Le,
+                        left: Box::new(v_expr),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Int(max_v),
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                });
+            }
+        }
     }
 
     fn synthesize_monotonic_step_invariants(

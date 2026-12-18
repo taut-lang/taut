@@ -505,3 +505,109 @@ pub fn test_def228_negative_fail_closed_bounded_and_relational_contracts() {
     let r13c = PureVerifier.check_source(bug13c, false)
     testing.assert_true(!r13c.ok && r13c.has_code(DiagCode.E0411), "DEF-228 bug 13c: overlapping pack_bits ranges must fail closed")
 }
+
+@test
+pub fn test_soundness_60_bounded_arithmetic_differential_gate() {
+    // 38 INVALID bounded-arithmetic & control-flow contracts: HARD ASSERT 0/38 WrongTrue!
+    let invalid_cases List[(Text, Text)] = [
+        // A1. Early-return `if` guards with fallthrough (DEF-230 family — 8)
+        ("inv_01_def230_bug_main", "pub pure fn bug_main(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    if x < y {\n        return x + 1\n    }\n    y\n}\n"),
+        ("inv_02_early_ret_else_bad", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    if x >= y {\n        return x\n    } else {\n        return y - 2\n    }\n}\n"),
+        ("inv_03_early_ret_nested_if", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    if x == 0 {\n        if y == 0 {\n            return 0\n        }\n    }\n    y\n}\n"),
+        ("inv_04_early_ret_after_var_mut", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    var z = x\n    if y == 0 {\n        return z\n    }\n    z = z - 1\n    z\n}\n"),
+        ("inv_05_two_early_guards_bad_tail", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    if x == 0 {\n        return 10\n    }\n    if y == 0 {\n        return 10\n    }\n    x - 1\n}\n"),
+        ("inv_06_early_ret_bad_branch_good_tail", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    if x == 5 {\n        return 0\n    }\n    x\n}\n"),
+        ("inv_07_early_ret_inside_if_fallthrough", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    var z = x\n    if y > 0 {\n        if x == 0 {\n            return 0\n        }\n        z = z - 1\n    }\n    z\n}\n"),
+        ("inv_08_early_ret_neg_cond_wrong", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= 0\n{\n    if x > y {\n        return x + 1\n    }\n    x - y\n}\n"),
+        // A2. 1-branch & 2-branch `if` mutations (DEF-231 family — 10)
+        ("inv_09_def231_s3_a_1arm_mut", "pub pure fn bug_s3_a(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    }\n    z\n}\n"),
+        ("inv_10_def231_s3_b_2arm_mut", "pub pure fn bug_s3_b(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    } else {\n        z = z + 2\n    }\n    z\n}\n"),
+        ("inv_11_1arm_mut_dec_ge", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    var z = x\n    if y > 0 {\n        z = z - 1\n    }\n    z\n}\n"),
+        ("inv_12_2arm_mut_else_only_bad", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    } else {\n        z = z - 1\n    }\n    z\n}\n"),
+        ("inv_13_nested_if_else_mut", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y > 0 {\n        if x > 0 {\n            z = z + 1\n        } else {\n            z = z + 2\n        }\n    }\n    z\n}\n"),
+        ("inv_14_compound_add_in_branch", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y > 0 {\n        z += 1\n    }\n    z\n}\n"),
+        ("inv_15_compound_sub_in_branch", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    var z = x\n    if y > 0 {\n        z -= 1\n    }\n    z\n}\n"),
+        ("inv_16_two_vars_swap_in_branch", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var a = x\n    var b = y\n    if x < y {\n        let t = a\n        a = b\n        b = t\n    }\n    discard b\n    a\n}\n"),
+        ("inv_17_alias_copy_then_mut_branch", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    let a = x\n    var b = a\n    if y > 0 {\n        b = b + 1\n    }\n    b\n}\n"),
+        ("inv_18_chained_elseif_mut", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y == 0 {\n        z = x\n    } else if y == 1 {\n        z = x + 1\n    } else {\n        z = x\n    }\n    z\n}\n"),
+        // A3. Block, `wrapping`, `match`, write-then-shadow mutations (8)
+        ("inv_19_block_mut", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    var z = x\n    {\n        z = z + 1\n    }\n    z\n}\n"),
+        ("inv_20_nested_block_mut_in_let", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    var z = x\n    let w = {\n        z = z + 1\n        0\n    }\n    discard w\n    z\n}\n"),
+        ("inv_21_block_write_then_shadow", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    var z = x\n    {\n        z = z + 1\n        let z = x\n        discard z\n    }\n    z\n}\n"),
+        ("inv_22_wrapping_block_mut", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    var z = x\n    wrapping {\n        z = z + 1\n    }\n    z\n}\n"),
+        ("inv_23_match_arm_mut", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    match y {\n        0 => { z = z + 1 }\n        _ => { z = z + 2 }\n    }\n    z\n}\n"),
+        ("inv_24_match_single_arm_mut", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    match y {\n        1 => { z = z + 1 }\n        _ => {}\n    }\n    z\n}\n"),
+        ("inv_25_tail_if_branch_mut_bad", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    var z = x\n    if y > 0 {\n        z = z - 1\n        z\n    } else {\n        z\n    }\n}\n"),
+        ("inv_26_param_shadow_bypass", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    let x = 0\n    x\n}\n"),
+        // A4. Loops (`while`, `for`, `break`, early-return inside loop — 6)
+        ("inv_27_while_break_unreach_bypass", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    while true {\n        break\n    }\n    0\n}\n"),
+        ("inv_28_while_mut_before_break", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    while y > 0 {\n        z = z + 1\n        break\n    }\n    z\n}\n"),
+        ("inv_29_while_if_mut_before_break", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    while y > 0 {\n        if y == 1 {\n            z = z + 1\n            break\n        }\n        break\n    }\n    z\n}\n"),
+        ("inv_30_while_early_ret_bad_fall", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var i = 0\n    while i < y {\n        if i == 5 {\n            return x\n        }\n        i += 1\n    }\n    0\n}\n"),
+        ("inv_31_while_dec_mut_fall", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    var z = x\n    var i = 0\n    while i < y {\n        z = z - 1\n        i += 1\n    }\n    z\n}\n"),
+        ("inv_32_for_loop_mut_bad", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    for i in 0..y {\n        discard i\n        z = z + 1\n    }\n    z\n}\n"),
+        // A5. Relational `ensures` & piecewise arithmetic violations (6)
+        ("inv_33_rel_sum_wrong_sign", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 10 && b >= 0 && b <= 10\n    ensures result == a + b\n{\n    a - b\n}\n"),
+        ("inv_34_piecewise_abs_wrong_sign", "pub pure fn f(x Int) Int\n    requires x >= -10 && x <= 10\n    ensures result >= 0\n{\n    if x < 0 {\n        x\n    } else {\n        x\n    }\n}\n"),
+        ("inv_35_piecewise_min_wrong_arm", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result <= x && result <= y\n{\n    if x <= y {\n        y\n    } else {\n        x\n    }\n}\n"),
+        ("inv_36_piecewise_clamp_high_bug", "pub pure fn f(x Int) Int\n    requires x >= -20 && x <= 20\n    ensures result >= 0 && result <= 10\n{\n    if x < 0 {\n        0\n    } else if x > 10 {\n        11\n    } else {\n        x\n    }\n}\n"),
+        ("inv_37_rel_conj_sneaky_fail", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result >= 0 && result <= 10\n{\n    x + 1\n}\n"),
+        ("inv_38_nested_early_ret_fall_bad", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    if x < y {\n        if x == 0 {\n            return y\n        }\n    }\n    x - 1\n}\n"),
+    ]
+    testing.assert_eq(len(invalid_cases), 38, "must have exactly 38 invalid cases")
+
+    var wrong_true = 0
+    var i = 0
+    while i < len(invalid_cases) {
+        let pair = invalid_cases[i]
+        let rep = PureVerifier.check_source(pair.1, false)
+        if rep.ok || rep.all_clauses_proved() {
+            wrong_true = v_inc(wrong_true)
+        }
+        testing.assert_true(!rep.ok && !rep.all_clauses_proved(), "WrongTrue on invalid case: " ++ pair.0)
+        i = v_inc(i)
+    }
+    testing.assert_eq(wrong_true, 0, "Stage-3 MUST achieve 0/38 WrongTrue on invalid corpus")
+
+    // 22 VALID bounded-arithmetic & control-flow contracts: measure exact auto-proof count
+    let valid_cases List[(Text, Text)] = [
+        ("val_01_early_ret_max", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x && result >= y\n{\n    if x > y {\n        return x\n    }\n    y\n}\n"),
+        ("val_02_early_ret_min", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result <= x && result <= y\n{\n    if x < y {\n        return x\n    }\n    y\n}\n"),
+        ("val_03_early_ret_clamp", "pub pure fn f(x Int) Int\n    requires x >= -50 && x <= 50\n    ensures result >= 0 && result <= 10\n{\n    if x > 10 {\n        return 10\n    }\n    if x < 0 {\n        return 0\n    }\n    x\n}\n"),
+        ("val_04_early_ret_abs", "pub pure fn f(x Int) Int\n    requires x >= -10 && x <= 10\n    ensures result >= 0\n{\n    if x < 0 {\n        return -x\n    }\n    x\n}\n"),
+        ("val_05_early_ret_after_let", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x + 1\n{\n    let d = x + 1\n    if y > d {\n        return y\n    }\n    d\n}\n"),
+        ("val_06_2arm_same_assign", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x + 1\n{\n    var z = x\n    if y > 0 {\n        z = x + 1\n    } else {\n        z = x + 1\n    }\n    z\n}\n"),
+        ("val_07_1arm_mut_inc_ge", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x && result <= x + 1\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    }\n    z\n}\n"),
+        ("val_08_2arm_mut_bounds", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x + 1 && result <= x + 2\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    } else {\n        z = z + 2\n    }\n    z\n}\n"),
+        ("val_09_block_inc_exact", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    var z = x\n    {\n        z = z + 1\n    }\n    z\n}\n"),
+        ("val_10_block_shadow_preserves_outer", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    var z = x\n    {\n        let z = 0\n        discard z\n    }\n    z\n}\n"),
+        ("val_11_tail_if_branch_mut_ge", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n        z\n    } else {\n        z\n    }\n}\n"),
+        ("val_12_piecewise_abs", "pub pure fn f(x Int) Int\n    requires x >= -10 && x <= 10\n    ensures result >= 0 && result <= 10\n{\n    if x < 0 {\n        -x\n    } else {\n        x\n    }\n}\n"),
+        ("val_13_piecewise_min", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result <= x && result <= y\n{\n    if x <= y {\n        x\n    } else {\n        y\n    }\n}\n"),
+        ("val_14_piecewise_max", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x && result >= y\n{\n    if x >= y {\n        x\n    } else {\n        y\n    }\n}\n"),
+        ("val_15_piecewise_clamp_rel", "pub pure fn f(x Int, lo Int, hi Int) Int\n    requires lo <= hi\n    ensures result >= lo && result <= hi\n{\n    if x < lo {\n        lo\n    } else if x > hi {\n        hi\n    } else {\n        x\n    }\n}\n"),
+        ("val_16_linear_sum_comm", "pub pure fn f(a Int, b Int) Int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == b + a && result >= 0 && result <= 100\n{\n    a + b\n}\n"),
+        ("val_17_linear_identity", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    x\n}\n"),
+        ("val_18_compound_add_exact", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 3\n{\n    var z = x\n    z += 3\n    z\n}\n"),
+        ("val_19_compound_sub_exact", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x - 2\n{\n    var z = x\n    z -= 2\n    z\n}\n"),
+        ("val_20_match_bounded_range", "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result >= 10 && result <= 30\n{\n    match x {\n        0 => 10\n        1 => 20\n        _ => 30\n    }\n}\n"),
+        ("val_21_early_ret_both_arms", "pub pure fn f(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x && result >= y\n{\n    if x >= y {\n        return x\n    } else {\n        return y\n    }\n}\n"),
+        ("val_22_nested_clamp_const", "pub pure fn f(x Int) Int\n    requires x >= -50 && x <= 150\n    ensures result >= 0 && result <= 100\n{\n    if x < 0 {\n        0\n    } else if x > 100 {\n        100\n    } else {\n        x\n    }\n}\n"),
+    ]
+    testing.assert_eq(len(valid_cases), 22, "must have exactly 22 valid cases")
+
+    var valid_proved = 0
+    var j = 0
+    while j < len(valid_cases) {
+        let pair = valid_cases[j]
+        let rep = PureVerifier.check_source(pair.1, false)
+        // A valid case must NEVER be spuriously refuted (E0414)!
+        testing.assert_eq(rep.clauses_refuted, 0, "valid case must not be refuted: " ++ pair.0)
+        if rep.ok && rep.all_clauses_proved() {
+            valid_proved = v_inc(valid_proved)
+        }
+        j = v_inc(j)
+    }
+    // Stage-3 pure-L0 auto-proves 20/22 valid cases (remaining 2 post-join relational cases fail closed cleanly)
+    testing.assert_true(valid_proved >= 20, "Stage-3 must auto-prove >= 20/22 valid corpus cases")
+}

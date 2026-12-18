@@ -1035,6 +1035,81 @@ impl CheckerCtx {
                 );
                 let inner_ty = self.resolve_base_type(&self.infer_expr_type(inner, var_types));
                 let fn_ret = cur_fn.ret_ty.as_ref().map(|t| self.resolve_base_type(t));
+                // DEF-233: Sound early-exit check on `?` when enclosing fn has variant-conditional
+                // `ensures match result { Ok(_) => ..., Err(_) => Q }`, PLUS unwrap `Ok`/`Some`
+                // payload postconditions from `inner` into `cur_try_unwrapped_preds`!
+                let (ok_tag_opt, early_tag_opt) = match &inner_ty {
+                    TypeExpr::Named { name, .. } if name == "Result" => (Some("Ok"), Some("Err")),
+                    TypeExpr::Named { name, .. } if name == "Option" => (Some("Some"), Some("None")),
+                    _ => (None, None),
+                };
+                if !self.fn_state.cur_fn_handled_by_lean
+                    && let Some(early_tag) = early_tag_opt
+                {
+                    for ens in &cur_fn.ensures {
+                        if let Some(var_arms) = Self::extract_result_match_ensures(ens, "result")
+                            && let Some((_, binder_opt, arm_body)) = var_arms
+                                .iter()
+                                .find(|(t, _, _)| t == early_tag || t == "_")
+                            && !matches!(&arm_body.kind, ExprKind::Bool(true))
+                        {
+                            if binder_opt.is_some() {
+                                self.acc.diagnostics.push(Diagnostic {
+                                    code: "V1005".into(),
+                                    message: format!(
+                                        "unproved `ensures` `{}` arm across `?` early return in `{}` (Fail-Closed)",
+                                        early_tag, cur_fn.name
+                                    ),
+                                    span: expr.span,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(),
+                                    counterexample_kind: None,
+                                });
+                            } else {
+                                self.check_predicate_obligation(
+                                    arm_body,
+                                    None,
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    &format!("ensures `{}` arm across `?` in `{}`", early_tag, cur_fn.name),
+                                    "V1004",
+                                    "V1005",
+                                    expr.span,
+                                );
+                            }
+                        }
+                    }
+                }
+                if let Some(ok_tag) = ok_tag_opt {
+                    let src_key = self
+                        .fn_state
+                        .cur_call_ret_syms
+                        .get(&(inner.span.start, inner.span.end))
+                        .cloned()
+                        .or_else(|| match &inner.kind {
+                            ExprKind::Ident(nm) => Some(nm.clone()),
+                            _ => None,
+                        });
+                    if let Some(sk) = src_key
+                        && let Some(var_arms) = self.fn_state.cur_variant_ensures.get(&sk).cloned()
+                    {
+                        let matched: Vec<(Option<String>, Expr)> = var_arms
+                            .into_iter()
+                            .filter(|(t, _, _)| t == ok_tag)
+                            .map(|(_, b, p)| (b, p))
+                            .collect();
+                        if !matched.is_empty() {
+                            let try_sym = self.fresh_internal_name("__try_ret");
+                            self.fn_state
+                                .cur_call_ret_syms
+                                .insert((expr.span.start, expr.span.end), try_sym.clone());
+                            self.fn_state
+                                .cur_try_unwrapped_preds
+                                .insert(try_sym, matched);
+                        }
+                    }
+                }
                 match &inner_ty {
                     TypeExpr::Named { name, args, .. } if name == "Result" => match &fn_ret {
                         Some(TypeExpr::Named { name: rn, args: rargs, .. }) if rn == "Result" => {

@@ -820,6 +820,58 @@ impl CheckerCtx {
                 &mut arm_smt_vars,
                 &mut arm_premises,
             );
+            // DEF-233: Propagate callee variant-conditional `ensures match result { Ok(v) => P, ... }`
+            // into matching `match` arms (`Ok(tx_in) => ...`, `Some(v) => ...`)!
+            if arm.patterns.len() == 1 {
+                let scrut_var_key = self
+                    .fn_state
+                    .cur_call_ret_syms
+                    .get(&(scrutinee.span.start, scrutinee.span.end))
+                    .cloned()
+                    .or_else(|| match &scrutinee.kind {
+                        ExprKind::Ident(nm) => Some(nm.clone()),
+                        _ => None,
+                    });
+                if let Some(sk) = scrut_var_key
+                    && let Some(var_arms) = self.fn_state.cur_variant_ensures.get(&sk).cloned()
+                {
+                    let pat_info: Option<(&str, Option<&str>)> = match &arm.patterns[0] {
+                        Pattern::Variant { name, binding, .. } => {
+                            let short = name.rsplit('.').next().unwrap_or(name.as_str());
+                            let b = binding.as_deref().filter(|s| *s != "_");
+                            Some((short, b))
+                        }
+                        Pattern::Ident(nm, _) if nm.rsplit('.').next() == Some("None") => {
+                            Some(("None", None))
+                        }
+                        _ => None,
+                    };
+                    if let Some((ptag, pbinder_opt)) = pat_info {
+                        for (etag, ebinder_opt, epred) in &var_arms {
+                            if etag == ptag {
+                                if let (Some(eb), Some(pb)) = (ebinder_opt, pbinder_opt) {
+                                    let inst = Self::subst_variant_binder(epred, eb, pb);
+                                    self.assume_instantiated_variant_pred(
+                                        &inst,
+                                        &mut arm_env,
+                                        &mut arm_smt_vars,
+                                        &mut arm_premises,
+                                        &arm_vars,
+                                    );
+                                } else if ebinder_opt.is_none() {
+                                    self.assume_instantiated_variant_pred(
+                                        epred,
+                                        &mut arm_env,
+                                        &mut arm_smt_vars,
+                                        &mut arm_premises,
+                                        &arm_vars,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             self.fn_state.cur_unsealed_records = fall_unsealed.clone();
             if let Some(g) = &arm.guard {
                 let mut guard_muts = BTreeSet::new();

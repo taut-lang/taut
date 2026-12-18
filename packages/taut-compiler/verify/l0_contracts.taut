@@ -327,6 +327,21 @@ impl L0Verifier {
     ) Interval {
         let prev = self.suppress_diags
         self.suppress_diags = true
+        var tmp_env = env.clone_env()
+        let iv = self.eval_expr(arena, eid, tmp_env, types, 0)
+        self.suppress_diags = prev
+        iv
+    }
+
+    pure fn eval_expr_silent_mut(
+        inout self,
+        arena syntax.AstArena,
+        eid syntax.ExprId,
+        inout env L0Env,
+        types TypeTable
+    ) Interval {
+        let prev = self.suppress_diags
+        self.suppress_diags = true
         let iv = self.eval_expr(arena, eid, env, types, 0)
         self.suppress_diags = prev
         iv
@@ -715,7 +730,9 @@ impl L0Verifier {
             match arena_get_expr(arena, ret_eid) {
                 Some(re) => {
                     if re.kind.tag() == syntax.ExprKind.ExIf.tag() && re.rhs.is_some() {
-                        var then_env = env.clone_env()
+                        var cond_env = env.clone_env()
+                        discard self.eval_expr_silent_mut(arena, re.cond, cond_env, types)
+                        var then_env = cond_env.clone_env()
                         refine_env_from_cond(arena, re.cond, true, then_env, 0)
                         let s_then = self.verify_ensures_on_branch_stmts(
                             arena,
@@ -725,18 +742,22 @@ impl L0Verifier {
                             types,
                             v_inc(depth)
                         )
-                        var else_env = env.clone_env()
+                        var else_env = cond_env.clone_env()
                         refine_env_from_cond(arena, re.cond, false, else_env, 0)
-                        let else_iv = self.eval_expr_silent(arena, re.rhs, else_env, types)
-                        let s_else = self.verify_ensures_on_expr(
-                            arena,
-                            ecid,
-                            else_env,
-                            re.rhs,
-                            else_iv,
-                            types,
-                            v_inc(depth)
-                        )
+                        let s_else = if expr_returns_all_paths(arena, re.rhs, 0) {
+                            AtomicCheckRes.proved(ProofTier.TierL0Interval, "else branch verified at explicit return", false)
+                        } else {
+                            let else_iv = self.eval_expr_silent(arena, re.rhs, else_env, types)
+                            self.verify_ensures_on_expr(
+                                arena,
+                                ecid,
+                                else_env,
+                                re.rhs,
+                                else_iv,
+                                types,
+                                v_inc(depth)
+                            )
+                        }
                         return combine_conj_status(s_then, s_else)
                     }
                     if re.kind.tag() == syntax.ExprKind.ExBlock.tag() {

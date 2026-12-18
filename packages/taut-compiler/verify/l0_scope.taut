@@ -1,0 +1,506 @@
+// packages/taut-compiler/verify/l0_scope.taut
+// Formally sound block-scope commit, outer-mutation collection, pattern-binding isolation,
+// and exact conservative `must_diverge` predicates for Stage-3 `L0Verifier` (`DEF-231`).
+
+import taut_compiler.syntax
+
+pure fn pat_ident_is_var_name(name Text) Bool {
+    if name.is_empty() || name == "_" {
+        return false
+    }
+    let b0 = name.byte_at(0)
+    !(b0 >= (b'A'.as(Int)) && b0 <= (b'Z'.as(Int)))
+}
+
+pure fn scope_push_unique(inout xs List[Text], name Text) {
+    if !name.is_empty() && name != "_" && !list_has_text(xs, name) {
+        xs.push(name)
+    }
+}
+
+pure fn scope_append_unique(inout dst List[Text], src List[Text]) {
+    var i = 0
+    while i < len(src) {
+        scope_push_unique(dst, src[i])
+        i = v_inc(i)
+    }
+}
+
+pure fn clone_text_list(xs List[Text]) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < len(xs) {
+        out.push(xs[i])
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Collects all local variable names bound by pattern `pid`.
+pub pure fn collect_pat_bound_names(arena syntax.AstArena, pid syntax.PatId, depth Int) List[Text] {
+    var out List[Text] = []
+    if depth > 16 || !pid.is_some() {
+        return out
+    }
+    let pn = match arena_get_pat(arena, pid) {
+        Some(n) => n
+        None => { return out }
+    }
+    let pk = pn.kind.tag()
+    if pk == syntax.PatKind.PatIdent.tag() {
+        if pat_ident_is_var_name(pn.name) {
+            scope_push_unique(out, pn.name)
+        }
+        return out
+    }
+    if pk == syntax.PatKind.PatBind.tag() {
+        if pat_ident_is_var_name(pn.name) {
+            scope_push_unique(out, pn.name)
+        }
+    }
+    var i = 0
+    while i < len(pn.sub_pats) {
+        scope_append_unique(out, collect_pat_bound_names(arena, pn.sub_pats[i], v_inc(depth)))
+        i = v_inc(i)
+    }
+    out
+}
+
+/// True iff `arms` contains at least one unguarded wildcard or catch-all identifier pattern.
+pub pure fn match_has_unguarded_wild(arena syntax.AstArena, arms List[syntax.MatchArmNode]) Bool {
+    var i = 0
+    while i < len(arms) {
+        let arm = arms[i]
+        if !arm.guard.is_some() && arm.pat.is_some() {
+            match arena_get_pat(arena, arm.pat) {
+                Some(pn) => {
+                    if pn.kind.tag() == syntax.PatKind.PatWild.tag() {
+                        return true
+                    }
+                    if pn.kind.tag() == syntax.PatKind.PatIdent.tag() && pat_ident_is_var_name(pn.name) {
+                        return true
+                    }
+                }
+                None => {}
+            }
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Conservative `must_diverge` predicate over a statement list:
+/// returns true ONLY when EVERY execution path through `stmts` unconditionally exits via
+/// `return`, `break`, or `continue` (NEVER true for one-armed `if` or `while`/`for` loops).
+pub pure fn stmt_list_diverges_all_paths(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    depth Int
+) Bool {
+    if depth > 16 {
+        return false
+    }
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                let k = st.kind.tag()
+                if k == syntax.StmtKind.StReturn.tag()
+                    || k == syntax.StmtKind.StBreak.tag()
+                    || k == syntax.StmtKind.StContinue.tag() {
+                    return true
+                }
+                if k == syntax.StmtKind.StExpr.tag() {
+                    if expr_diverges_all_paths(arena, st.expr, v_inc(depth)) {
+                        return true
+                    }
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    false
+}
+
+/// Conservative `must_diverge` predicate over an expression.
+pub pure fn expr_diverges_all_paths(arena syntax.AstArena, eid syntax.ExprId, depth Int) Bool {
+    if depth > 16 || !eid.is_some() {
+        return false
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return false }
+    }
+    let ek = en.kind.tag()
+    if ek == syntax.ExprKind.ExBreak.tag() || ek == syntax.ExprKind.ExContinue.tag() {
+        return true
+    }
+    if ek == syntax.ExprKind.ExBlock.tag()
+        || ek == syntax.ExprKind.ExWrapping.tag()
+        || ek == syntax.ExprKind.ExUnsafe.tag() {
+        return stmt_list_diverges_all_paths(arena, en.stmts, v_inc(depth))
+    }
+    if ek == syntax.ExprKind.ExIf.tag() && en.rhs.is_some() {
+        return stmt_list_diverges_all_paths(arena, en.stmts, v_inc(depth))
+            && expr_diverges_all_paths(arena, en.rhs, v_inc(depth))
+    }
+    if ek == syntax.ExprKind.ExMatch.tag() && len(en.arms) > 0 && match_has_unguarded_wild(arena, en.arms) {
+        var i = 0
+        while i < len(en.arms) {
+            if !expr_diverges_all_paths(arena, en.arms[i].body, v_inc(depth)) {
+                return false
+            }
+            i = v_inc(i)
+        }
+        return true
+    }
+    false
+}
+
+pure fn scope_expr_root_ident(arena syntax.AstArena, eid syntax.ExprId, depth Int) Text {
+    if depth > 12 || !eid.is_some() {
+        return ""
+    }
+    match arena_get_expr(arena, eid) {
+        Some(en) => {
+            if en.kind.tag() == syntax.ExprKind.ExIdent.tag() {
+                return en.text
+            }
+            if en.kind.tag() == syntax.ExprKind.ExField.tag()
+                || en.kind.tag() == syntax.ExprKind.ExIndex.tag()
+                || en.kind.tag() == syntax.ExprKind.ExTupleIdx.tag() {
+                return scope_expr_root_ident(arena, en.lhs, v_inc(depth))
+            }
+            ""
+        }
+        None => ""
+    }
+}
+
+/// Collects direct block-local `let`/`var` binding names declared in `stmts`.
+pub pure fn collect_block_local_decls(arena syntax.AstArena, stmts List[syntax.StmtId]) List[Text] {
+    var out List[Text] = []
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                let k = st.kind.tag()
+                if k == syntax.StmtKind.StLet.tag() || k == syntax.StmtKind.StVar.tag() {
+                    scope_push_unique(out, st.name)
+                    if st.pat.is_some() {
+                        scope_append_unique(out, collect_pat_bound_names(arena, st.pat, 0))
+                    }
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+/// Collects outer variable names mutated inside `stmts` BEFORE any local `let`/`var` shadows them.
+pub pure fn collect_outer_writes_stmts(
+    arena syntax.AstArena,
+    stmts List[syntax.StmtId],
+    shadowed List[Text],
+    depth Int
+) List[Text] {
+    var out List[Text] = []
+    if depth > 16 {
+        return out
+    }
+    var cur_shadow = clone_text_list(shadowed)
+    var i = 0
+    while i < len(stmts) {
+        match arena_get_stmt(arena, stmts[i]) {
+            Some(st) => {
+                let k = st.kind.tag()
+                if k == syntax.StmtKind.StLet.tag() || k == syntax.StmtKind.StVar.tag() {
+                    if st.expr.is_some() {
+                        scope_append_unique(out, collect_outer_writes_expr(arena, st.expr, cur_shadow, v_inc(depth)))
+                    }
+                    if len(st.else_body) > 0 {
+                        scope_append_unique(out, collect_outer_writes_stmts(arena, st.else_body, cur_shadow, v_inc(depth)))
+                    }
+                    scope_push_unique(cur_shadow, st.name)
+                    if st.pat.is_some() {
+                        scope_append_unique(cur_shadow, collect_pat_bound_names(arena, st.pat, 0))
+                    }
+                } else if k == syntax.StmtKind.StAssign.tag() {
+                    if st.expr.is_some() {
+                        scope_append_unique(out, collect_outer_writes_expr(arena, st.expr, cur_shadow, v_inc(depth)))
+                    }
+                    if st.lhs.is_some() {
+                        scope_append_unique(out, collect_outer_writes_expr(arena, st.lhs, cur_shadow, v_inc(depth)))
+                        let root = scope_expr_root_ident(arena, st.lhs, 0)
+                        if !root.is_empty() && !list_has_text(cur_shadow, root) {
+                            scope_push_unique(out, root)
+                        }
+                    }
+                } else if k == syntax.StmtKind.StExpr.tag()
+                    || k == syntax.StmtKind.StDiscard.tag()
+                    || k == syntax.StmtKind.StReturn.tag() {
+                    if st.expr.is_some() {
+                        scope_append_unique(out, collect_outer_writes_expr(arena, st.expr, cur_shadow, v_inc(depth)))
+                    }
+                } else if k == syntax.StmtKind.StWhile.tag() || k == syntax.StmtKind.StFor.tag() {
+                    if st.expr.is_some() {
+                        scope_append_unique(out, collect_outer_writes_expr(arena, st.expr, cur_shadow, v_inc(depth)))
+                    }
+                    var loop_shadow = clone_text_list(cur_shadow)
+                    if k == syntax.StmtKind.StFor.tag() {
+                        scope_push_unique(loop_shadow, st.name)
+                        if st.pat.is_some() {
+                            scope_append_unique(loop_shadow, collect_pat_bound_names(arena, st.pat, 0))
+                        }
+                    }
+                    scope_append_unique(out, collect_outer_writes_stmts(arena, st.body, loop_shadow, v_inc(depth)))
+                } else if k == syntax.StmtKind.StDefer.tag() || k == syntax.StmtKind.StPhase.tag() {
+                    if len(st.body) > 0 {
+                        scope_append_unique(out, collect_outer_writes_stmts(arena, st.body, cur_shadow, v_inc(depth)))
+                    }
+                }
+            }
+            None => {}
+        }
+        i = v_inc(i)
+    }
+    out
+}
+
+pub pure fn collect_outer_writes_expr(
+    arena syntax.AstArena,
+    eid syntax.ExprId,
+    shadowed List[Text],
+    depth Int
+) List[Text] {
+    var out List[Text] = []
+    if depth > 16 || !eid.is_some() {
+        return out
+    }
+    let en = match arena_get_expr(arena, eid) {
+        Some(n) => n
+        None => { return out }
+    }
+    let ek = en.kind.tag()
+    if ek == syntax.ExprKind.ExInt.tag()
+        || ek == syntax.ExprKind.ExFloat.tag()
+        || ek == syntax.ExprKind.ExBool.tag()
+        || ek == syntax.ExprKind.ExStr.tag()
+        || ek == syntax.ExprKind.ExIdent.tag() {
+        return out
+    }
+    if en.cond.is_some() {
+        scope_append_unique(out, collect_outer_writes_expr(arena, en.cond, shadowed, v_inc(depth)))
+    }
+    if en.lhs.is_some() {
+        scope_append_unique(out, collect_outer_writes_expr(arena, en.lhs, shadowed, v_inc(depth)))
+    }
+    if en.rhs.is_some() {
+        scope_append_unique(out, collect_outer_writes_expr(arena, en.rhs, shadowed, v_inc(depth)))
+    }
+    var ai = 0
+    while ai < len(en.args) {
+        scope_append_unique(out, collect_outer_writes_expr(arena, en.args[ai], shadowed, v_inc(depth)))
+        ai = v_inc(ai)
+    }
+    if len(en.stmts) > 0 {
+        scope_append_unique(out, collect_outer_writes_stmts(arena, en.stmts, shadowed, v_inc(depth)))
+    }
+    var mi = 0
+    while mi < len(en.arms) {
+        let arm = en.arms[mi]
+        var arm_shadow = clone_text_list(shadowed)
+        if arm.pat.is_some() {
+            scope_append_unique(arm_shadow, collect_pat_bound_names(arena, arm.pat, 0))
+        }
+        if arm.guard.is_some() {
+            scope_append_unique(out, collect_outer_writes_expr(arena, arm.guard, arm_shadow, v_inc(depth)))
+        }
+        if arm.body.is_some() {
+            scope_append_unique(out, collect_outer_writes_expr(arena, arm.body, arm_shadow, v_inc(depth)))
+        }
+        mi = v_inc(mi)
+    }
+    if ek == syntax.ExprKind.ExMethodCall.tag() {
+        if en.text == "push" || en.text == "pop" || en.text == "clear"
+            || en.text == "extend" || en.text == "append_range"
+            || en.text == "push_text" || en.text == "push_u32_le" || en.text == "push_u32_be" {
+            let root = scope_expr_root_ident(arena, en.lhs, 0)
+            if !root.is_empty() && !list_has_text(shadowed, root) {
+                scope_push_unique(out, root)
+            }
+        }
+    }
+    out
+}
+
+impl L0Env {
+    pub pure fn has_binding(self, name Text) Bool {
+        var i = 0
+        while i < len(self.bindings) {
+            if self.bindings[i].name == name {
+                return true
+            }
+            i = v_inc(i)
+        }
+        false
+    }
+
+    /// Resets a newly-bound inner variable (e.g. `match` pattern binding) inside a child env
+    /// without marking outer variables mutated.
+    pub pure fn reset_local_binding(inout self, name Text) {
+        self.set(name, Interval.top())
+        self.clear_var_len_bounds(name)
+        self.set_len(name, Interval.non_neg())
+        var kept_sym List[SymLinBinding] = []
+        var i = 0
+        while i < len(self.sym_lin) {
+            let b = self.sym_lin[i]
+            if b.name != name && !b.lin.mentions(name) {
+                kept_sym.push(b)
+            }
+            i = v_inc(i)
+        }
+        self.sym_lin = kept_sym
+        var kept_rel List[RelDiffBound] = []
+        var j = 0
+        while j < len(self.rel_le) {
+            let r = self.rel_le[j]
+            if r.lhs != name && r.rhs != name {
+                kept_rel.push(r)
+            }
+            j = v_inc(j)
+        }
+        self.rel_le = kept_rel
+    }
+
+    /// Soundly commits mutations and refinements from a finished lexical block `child` back into
+    /// outer `self` (`DEF-231`), without leaking inner shadowed `let`/`var` bindings!
+    /// Handles write-then-shadow (`{ z = z + 1; let z = 0 }`) fail-closed by widening outer `z` to Top.
+    pub pure fn commit_block_scope(
+        inout self,
+        child L0Env,
+        local_decls List[Text],
+        outer_written List[Text]
+    ) {
+        if child.is_unreachable() {
+            self.unreachable = true
+            return
+        }
+        // 1. Propagate every outer mutation (`child.mutated_vars \ local_decls` U `outer_written`)
+        var i = 0
+        while i < len(child.mutated_vars) {
+            let mv = child.mutated_vars[i]
+            if !list_has_text(local_decls, mv) {
+                self.mark_mutated(mv)
+            }
+            i = v_inc(i)
+        }
+        var wi = 0
+        while wi < len(outer_written) {
+            let wv = outer_written[wi]
+            self.mark_mutated(wv)
+            if list_has_text(local_decls, wv) {
+                // Pathological write-then-shadow: outer variable was mutated before a local `let`/`var`
+                // of the same name shadowed it; `child`'s final value belongs to the inner shadow, so
+                // conservatively widen outer `wv` to Top (fail-closed!).
+                self.set(wv, Interval.top())
+                self.clear_var_len_bounds(wv)
+                self.set_len(wv, Interval.non_neg())
+            }
+            wi = v_inc(wi)
+        }
+        // 2. Commit updated intervals for non-shadowed outer bindings
+        var bi = 0
+        while bi < len(self.bindings) {
+            let nm = self.bindings[bi].name
+            if !list_has_text(local_decls, nm) {
+                self.bindings[bi] = EnvBinding { name = nm, iv = child.get(nm) }
+            }
+            bi = v_inc(bi)
+        }
+        // 3. Commit updated container lengths for non-shadowed outer entries
+        var li = 0
+        while li < len(self.len_map) {
+            let nm = self.len_map[li].name
+            if !list_has_text(local_decls, nm) {
+                self.len_map[li] = EnvBinding { name = nm, iv = child.get_len(nm) }
+            }
+            li = v_inc(li)
+        }
+        // 4. Rebuild symbolic length bounds (`lt_len` / `le_len`): preserve outer shadowed bounds,
+        //    replace non-shadowed bounds with `child`'s updated bounds
+        var next_lt List[SymLenBound] = []
+        var k1 = 0
+        while k1 < len(self.lt_len) {
+            let b = self.lt_len[k1]
+            if list_has_text(local_decls, b.idx_var) || list_has_text(local_decls, b.arr_var) {
+                if !list_has_text(outer_written, b.idx_var) && !list_has_text(outer_written, b.arr_var) {
+                    next_lt.push(b)
+                }
+            }
+            k1 = v_inc(k1)
+        }
+        var k2 = 0
+        while k2 < len(child.lt_len) {
+            let b = child.lt_len[k2]
+            if !list_has_text(local_decls, b.idx_var) && !list_has_text(local_decls, b.arr_var) {
+                next_lt.push(b)
+            }
+            k2 = v_inc(k2)
+        }
+        self.lt_len = next_lt
+
+        var next_le List[SymLenBound] = []
+        var m1 = 0
+        while m1 < len(self.le_len) {
+            let b = self.le_len[m1]
+            if list_has_text(local_decls, b.idx_var) || list_has_text(local_decls, b.arr_var) {
+                if !list_has_text(outer_written, b.idx_var) && !list_has_text(outer_written, b.arr_var) {
+                    next_le.push(b)
+                }
+            }
+            m1 = v_inc(m1)
+        }
+        var m2 = 0
+        while m2 < len(child.le_len) {
+            let b = child.le_len[m2]
+            if !list_has_text(local_decls, b.idx_var) && !list_has_text(local_decls, b.arr_var) {
+                next_le.push(b)
+            }
+            m2 = v_inc(m2)
+        }
+        self.le_len = next_le
+
+        // 5. Commit symbolic affine bindings for non-shadowed outer variables (never leaking locals!)
+        var si = 0
+        while si < len(child.sym_lin) {
+            let sb = child.sym_lin[si]
+            if !list_has_text(local_decls, sb.name)
+                && self.has_binding(sb.name)
+                && !sb.lin.mentions_any(local_decls)
+                && !sb.lin.mentions_any(self.mutated_vars) {
+                self.set_sym_lin(sb.name, sb.lin)
+            }
+            si = v_inc(si)
+        }
+
+        // 6. Commit relational difference bounds over non-shadowed, unmutated outer variables
+        var ri = 0
+        while ri < len(child.rel_le) {
+            let rb = child.rel_le[ri]
+            if !list_has_text(local_decls, rb.lhs)
+                && !list_has_text(local_decls, rb.rhs)
+                && self.has_binding(rb.lhs)
+                && self.has_binding(rb.rhs)
+                && !self.is_mutated(rb.lhs)
+                && !self.is_mutated(rb.rhs) {
+                self.add_rel_le(rb.lhs, rb.rhs, rb.max_diff)
+            }
+            ri = v_inc(ri)
+        }
+    }
+}

@@ -492,6 +492,10 @@ impl CheckerCtx {
                                         && args.len() == 2
                                         && matches!(&args[0].value.kind, ExprKind::Ident(s) if s == vname)
                             );
+                            let lhs_is_int_for_lin = !self.fn_state.in_wrapping
+                                && expected_ty_opt
+                                    .as_ref()
+                                    .is_some_and(|t| self.is_repr_int_ty(t));
                             if is_self_push {
                                 let lk = format!("__len__{}", vname);
                                 let inc_expr = Expr {
@@ -504,8 +508,10 @@ impl CheckerCtx {
                                     id: Default::default(),
                                 };
                                 next_lin_env.apply_linear_assign(&lk, &inc_expr, None);
-                            } else {
+                            } else if lhs_is_int_for_lin {
                                 next_lin_env.apply_linear_assign(vname, &new_expr, None);
+                            } else {
+                                next_lin_env.eliminate_linear_var_matching(vname);
                             }
 
                             // Snapshot known-bits mask & multi-segment bitfield pack BEFORE wiping stale L0 facts for `vname`.

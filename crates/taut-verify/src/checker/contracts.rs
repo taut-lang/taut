@@ -90,6 +90,293 @@ impl CheckerCtx {
         }
     }
 
+    /// Recognizes variant-conditional postconditions `match result { Ok(v) => P, Err(_) => Q }`
+    /// or `match result { Some(v) => P, None => Q }`.
+    pub(super) fn extract_result_match_ensures(
+        ens: &Expr,
+        ret_sym: &str,
+    ) -> Option<Vec<(String, Option<String>, Expr)>> {
+        let ExprKind::Match { scrutinee, arms } = &ens.kind else {
+            return None;
+        };
+        if !matches!(&scrutinee.kind, ExprKind::Ident(s) if s == ret_sym) || arms.is_empty() {
+            return None;
+        }
+        let mut out = Vec::with_capacity(arms.len());
+        for arm in arms {
+            if arm.guard.is_some() || arm.patterns.len() != 1 {
+                return None;
+            }
+            match &arm.patterns[0] {
+                Pattern::Wildcard(_) => {
+                    out.push(("_".into(), None, arm.body.clone()));
+                }
+                Pattern::Ident(nm, _) => {
+                    let short = nm.rsplit('.').next().unwrap_or(nm);
+                    if short == "None" {
+                        out.push(("None".into(), None, arm.body.clone()));
+                    } else if short == "_" {
+                        out.push(("_".into(), None, arm.body.clone()));
+                    } else {
+                        return None;
+                    }
+                }
+                Pattern::Variant { name, binding, .. } => {
+                    let short = name.rsplit('.').next().unwrap_or(name);
+                    if !matches!(short, "Ok" | "Err" | "Some" | "None") {
+                        return None;
+                    }
+                    let b = binding.as_ref().filter(|s| s.as_str() != "_").cloned();
+                    out.push((short.to_string(), b, arm.body.clone()));
+                }
+                _ => return None,
+            }
+        }
+        Some(out)
+    }
+
+    /// Extracts `(variant_tag, payload_expr_opt)` from a concrete `Ok(e)`/`Err(e)`/`Some(e)`/`None`
+    /// expression (unwrapping single-tail blocks).
+    pub(super) fn extract_result_variant_ctor(te: &Expr) -> Option<(String, Option<&Expr>)> {
+        match &te.kind {
+            ExprKind::Block(b) if b.stmts.is_empty() => {
+                b.tail.as_deref().and_then(Self::extract_result_variant_ctor)
+            }
+            ExprKind::Ident(nm) => {
+                let short = nm.rsplit('.').next().unwrap_or(nm);
+                if short == "None" {
+                    Some(("None".into(), None))
+                } else {
+                    None
+                }
+            }
+            ExprKind::Field { target, field }
+                if matches!(&target.kind, ExprKind::Ident(t) if t == "Option")
+                    && field == "None" =>
+            {
+                Some(("None".into(), None))
+            }
+            ExprKind::Call { callee, args } if args.len() == 1 => {
+                let tag_opt = match &callee.kind {
+                    ExprKind::Ident(nm) => Some(nm.as_str()),
+                    ExprKind::Field { target, field }
+                        if matches!(&target.kind, ExprKind::Ident(t) if t == "Result" || t == "Option") =>
+                    {
+                        Some(field.as_str())
+                    }
+                    _ => None,
+                };
+                match tag_opt {
+                    Some(t @ ("Ok" | "Err" | "Some")) => Some((t.to_string(), Some(&args[0].value))),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Hygienically rewrites `Ident(binder)` -> `Ident(target)` inside `pred` (including receiver
+    /// of `binder.field`), preserving all other identifiers.
+    pub(super) fn subst_variant_binder(pred: &Expr, binder: &str, target: &str) -> Expr {
+        let mut smap = BTreeMap::new();
+        smap.insert(
+            binder.to_string(),
+            Expr {
+                kind: ExprKind::Ident(target.to_string()),
+                span: pred.span,
+                id: Default::default(),
+            },
+        );
+        let mut nc = BTreeSet::new();
+        nc.insert(binder.to_string());
+        nc.insert(target.to_string());
+        substitute_expr_idents_with_non_callable(pred, &smap, &nc)
+    }
+
+    /// Registers dotted field paths referenced in `pred` into `smt_int_vars` and assumes `pred` in
+    /// both `env` (L0) and `smt_premises` (L1).
+    pub(super) fn assume_instantiated_variant_pred(
+        &self,
+        pred: &Expr,
+        env: &mut L0Env,
+        smt_int_vars: &mut BTreeSet<String>,
+        smt_premises: &mut Vec<(Expr, BTreeMap<String, String>)>,
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) {
+        fn collect_field_paths(e: &Expr, out: &mut Vec<(String, Expr)>) {
+            match &e.kind {
+                ExprKind::Field { .. } => {
+                    if let Some(p) = expr_simple_path(e) {
+                        out.push((p, e.clone()));
+                    }
+                }
+                ExprKind::Binary { left, right, .. } => {
+                    collect_field_paths(left, out);
+                    collect_field_paths(right, out);
+                }
+                ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } => {
+                    collect_field_paths(expr, out);
+                }
+                ExprKind::Call { args, .. } => {
+                    for a in args {
+                        collect_field_paths(&a.value, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut fpaths = Vec::new();
+        collect_field_paths(pred, &mut fpaths);
+        for (fp, fexpr) in fpaths {
+            let fty = self.infer_expr_type(&fexpr, var_types);
+            if self.is_repr_int_ty(&fty) {
+                smt_int_vars.insert(fp);
+            }
+        }
+        env.assume_expr(pred, None);
+        env.assume_float_expr(pred, None);
+        push_smt_premise_conjuncts(smt_premises, pred.clone(), BTreeMap::new(), true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn check_variant_match_ensures_arm(
+        &mut self,
+        f: &FnDecl,
+        var_arms: &[(String, Option<String>, Expr)],
+        tag: &str,
+        payload_opt: Option<&Expr>,
+        env: &L0Env,
+        smt_int_vars: &BTreeSet<String>,
+        smt_premises: &[(Expr, BTreeMap<String, String>)],
+        var_types: &BTreeMap<String, TypeExpr>,
+        ens_span: Span,
+    ) {
+        let Some((_, binder_opt, body)) = var_arms
+            .iter()
+            .find(|(t, _, _)| t == tag || t == "_")
+        else {
+            self.acc.diagnostics.push(Diagnostic {
+                code: "V1004".into(),
+                message: format!(
+                    "postcondition `ensures` on `{}` has no matching arm for `{}`",
+                    f.name, tag
+                ),
+                span: ens_span,
+                notes: vec![],
+                counterexample: BTreeMap::new(),
+                counterexample_kind: None,
+            });
+            return;
+        };
+        if matches!(&body.kind, ExprKind::Bool(true)) {
+            let ob = format!("ensures `{}` arm on `{}`", tag, f.name);
+            self.push_proof(
+                ObligationKind::FunctionalContract,
+                ObligationCategory::Postcondition,
+                ProofTier::L0Fast,
+                ens_span,
+                ob,
+            );
+            return;
+        }
+        let mut arm_env = env.clone();
+        let mut arm_smt_vars = smt_int_vars.clone();
+        let mut arm_premises = smt_premises.to_vec();
+        let mut arm_var_types = var_types.clone();
+        let goal_expr = if let (Some(bname), Some(payload)) = (binder_opt, payload_opt) {
+            let sym = self.fresh_internal_name(&format!("__res_{}", bname));
+            let pty = self.infer_expr_type(payload, var_types);
+            arm_var_types.insert(sym.clone(), pty.clone());
+            self.assume_type_facts(&sym, &pty, &mut arm_env, &mut arm_smt_vars, &mut arm_premises);
+            if let Some((_, fields)) = self.unwrap_record_lit_or_update(payload, var_types) {
+                for (fname, fexpr) in fields {
+                    let fkey = format!("{}.{}", sym, fname);
+                    let fty = self.infer_expr_type(&fexpr, var_types);
+                    let fabs = self.eval_checked_expr_abs_int(&fexpr, env);
+                    arm_env.set_int(fkey.clone(), fabs);
+                    if self.is_repr_int_ty(&fty) {
+                        arm_smt_vars.insert(fkey.clone());
+                        if let Some(fp) = expr_simple_path(&fexpr) {
+                            arm_env.diffs.insert((fkey.clone(), fp.clone()), 0);
+                            arm_env.diffs.insert((fp.clone(), fkey.clone()), 0);
+                            arm_smt_vars.insert(fp);
+                        }
+                        if self.expr_smt_encodable(&fexpr) {
+                            arm_premises.push((
+                                Self::make_bind_eq(fkey, fexpr.clone(), fexpr.span),
+                                BTreeMap::new(),
+                            ));
+                        }
+                    } else if self.is_bool_ty(&fty) && self.expr_smt_encodable(&fexpr) {
+                        arm_premises.push((
+                            Self::make_bind_eq(fkey, fexpr.clone(), fexpr.span),
+                            BTreeMap::new(),
+                        ));
+                    }
+                }
+            } else if let Some(src_path) = expr_simple_path(payload) {
+                if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(&pty)
+                    && let Some(rec) = self.defs.records.get(&rname).cloned()
+                {
+                    for fd in &rec.fields {
+                        if self.is_repr_int_ty(&fd.ty) {
+                            let dst_k = format!("{}.{}", sym, fd.name);
+                            let src_k = format!("{}.{}", src_path, fd.name);
+                            arm_env.set_int(dst_k.clone(), env.get_int(&src_k));
+                            arm_env.diffs.insert((dst_k.clone(), src_k.clone()), 0);
+                            arm_env.diffs.insert((src_k.clone(), dst_k.clone()), 0);
+                            arm_smt_vars.insert(dst_k.clone());
+                            arm_smt_vars.insert(src_k.clone());
+                            arm_premises.push((
+                                Self::make_bind_eq(
+                                    dst_k,
+                                    Expr {
+                                        kind: ExprKind::Ident(src_k),
+                                        span: payload.span,
+                                        id: Default::default(),
+                                    },
+                                    payload.span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                        }
+                    }
+                } else if self.is_repr_int_ty(&pty) {
+                    arm_env.set_int(sym.clone(), self.eval_checked_expr_abs_int(payload, env));
+                    arm_env.diffs.insert((sym.clone(), src_path.clone()), 0);
+                    arm_env.diffs.insert((src_path.clone(), sym.clone()), 0);
+                    arm_smt_vars.insert(sym.clone());
+                    arm_smt_vars.insert(src_path);
+                    arm_premises.push((
+                        Self::make_bind_eq(sym.clone(), payload.clone(), payload.span),
+                        BTreeMap::new(),
+                    ));
+                }
+            } else if self.is_repr_int_ty(&pty) && self.expr_smt_encodable(payload) {
+                arm_env.set_int(sym.clone(), self.eval_checked_expr_abs_int(payload, env));
+                arm_smt_vars.insert(sym.clone());
+                arm_premises.push((
+                    Self::make_bind_eq(sym.clone(), payload.clone(), payload.span),
+                    BTreeMap::new(),
+                ));
+            }
+            Self::subst_variant_binder(body, bname, &sym)
+        } else {
+            body.clone()
+        };
+        self.check_predicate_obligation(
+            &goal_expr,
+            None,
+            &arm_env,
+            &arm_smt_vars,
+            &arm_premises,
+            &format!("ensures `{}` arm on `{}`", tag, f.name),
+            "V1004",
+            "V1005",
+            ens_span,
+        );
+    }
+
     pub(super) fn check_ensures(
         &mut self,
         f: &FnDecl,
@@ -132,6 +419,27 @@ impl CheckerCtx {
 
         let mut check_env = env.clone();
         check_env.remove_var_and_fields(&ret_sym);
+        // DEF-233: Variant-conditional `ensures match result { Ok(v) => P, Err(_) => Q }` /
+        // `match result { Some(v) => P, None => Q }`: discharge matching arm directly against the
+        // concrete variant payload (`Ok(e)`/`Err(e)`/`Some(e)`/`None`) without requiring Z3 to
+        // encode generic `Result[Record, Text]` datatypes!
+        if let Some(var_arms) = Self::extract_result_match_ensures(&ens_for_l0, &ret_sym)
+            && let Some(te) = tail_expr
+            && let Some((tag, payload_opt)) = Self::extract_result_variant_ctor(te)
+        {
+            self.check_variant_match_ensures_arm(
+                f,
+                &var_arms,
+                &tag,
+                payload_opt,
+                env,
+                smt_int_vars,
+                smt_premises,
+                var_types,
+                ens.span,
+            );
+            return;
+        }
         // DEF-98: Seed record return field type invariants (including `@distinct ... where` fields)
         // on `result.<field>` so `ensures result.idx.raw() >= -1` works across `if`/`match`/record returns.
         let mut ret_rec_smt_vars: BTreeSet<String> = BTreeSet::new();
