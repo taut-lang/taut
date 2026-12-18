@@ -18,6 +18,9 @@ pub struct Layer3CheckOutput {
     pub verified_proof_fn_spans: BTreeSet<(u32, usize, usize)>,
     pub erased_spec_fns: BTreeSet<String>,
     pub kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
+    /// Complete zero-Z3 De Bruijn dependent-type certificate bundle (`dep_kernel_proofs.json`)
+    /// captured when Layer-3 proof scripts / `@proof.inductive` declarations succeed.
+    pub dep_kernel_bundle: Option<taut_prove::dep_kernel::DepKernelCertBundle>,
 }
 
 /// Runs Layer-3 verification passes (Iris separation logic + De Bruijn LCF tactic engine)
@@ -141,7 +144,8 @@ pub(super) fn run_layer3_verification(
     }
 
     let mut decl_block_status: BTreeMap<(u32, usize, usize), (usize, bool)> = BTreeMap::new();
-    let results = crate::tactic::evaluate_program_proof_scripts_with_decl_spans(program);
+    let (results, dep_bundle) = crate::tactic::evaluate_program_proof_scripts_with_bundle(program);
+    let mut all_scripts_ok = true;
     for (fn_name, decl_span, block_span, res) in results {
         let dkey = (decl_span.file_id, decl_span.start, decl_span.end);
         let entry = decl_block_status.entry(dkey).or_insert((0, true));
@@ -171,6 +175,7 @@ pub(super) fn run_layer3_verification(
             ));
         } else {
             entry.1 = false;
+            all_scripts_ok = false;
             let fail_span = res
                 .trace
                 .iter()
@@ -208,6 +213,7 @@ pub(super) fn run_layer3_verification(
     // Every erased Layer-3 proof declaration MUST have at least one verified `proof { ... }`
     // block keyed by its own declaration span — empty `proof fn` bodies MUST fail `E0751`
     // and can NEVER inherit verification status from a same-named overload!
+    let mut missing_proof_block = false;
     for (dkey, (fname, dspan)) in erased_layer3_decls {
         match decl_block_status.get(&dkey).copied() {
             Some((count, true)) if count > 0 => {
@@ -215,6 +221,7 @@ pub(super) fn run_layer3_verification(
             }
             Some(_) => {}
             None => {
+                missing_proof_block = true;
                 diagnostics.push(Diagnostic {
                     code: "E0751".into(),
                     message: format!(
@@ -229,6 +236,9 @@ pub(super) fn run_layer3_verification(
                 });
             }
         }
+    }
+    if all_scripts_ok && !missing_proof_block {
+        out.dep_kernel_bundle = dep_bundle;
     }
     out
 }

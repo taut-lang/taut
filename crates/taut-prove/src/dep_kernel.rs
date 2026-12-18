@@ -2062,15 +2062,19 @@ pub fn compute_dep_kernel_bundle_sha256(decls_json: &str) -> String {
     format!("{:x}", h.finalize())
 }
 
-pub fn export_dep_kernel_bundle(dir: &Path, env: &KernelEnv) -> Result<usize, String> {
+pub fn write_dep_kernel_bundle(dir: &Path, bundle: &DepKernelCertBundle) -> Result<usize, String> {
     fs::create_dir_all(dir).map_err(|e| format!("failed to create `{}`: {}", dir.display(), e))?;
-    let bundle = env.build_cert_bundle();
     let count = bundle.decls.len();
-    let json = serde_json::to_string_pretty(&bundle)
+    let json = serde_json::to_string_pretty(bundle)
         .map_err(|e| format!("failed to serialize dep_kernel_proofs.json: {}", e))?;
     fs::write(dir.join("dep_kernel_proofs.json"), json)
         .map_err(|e| format!("failed to write dep_kernel_proofs.json: {}", e))?;
     Ok(count)
+}
+
+pub fn export_dep_kernel_bundle(dir: &Path, env: &KernelEnv) -> Result<usize, String> {
+    let bundle = env.build_cert_bundle();
+    write_dep_kernel_bundle(dir, &bundle)
 }
 
 /// Independently replays every inductive family and De Bruijn proof term inside

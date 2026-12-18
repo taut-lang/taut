@@ -234,8 +234,10 @@ pub struct KovaBuildArtifact {
     pub tailcalls: usize,
     pub kir_emit_ms: f64,
     pub tv_ms: f64,
+    pub tv_recognized: usize,
     pub tv_proved: usize,
     pub tv_skipped: usize,
+    pub tv_skip_breakdown: crate::translation_validation::KirTvSkipBreakdown,
     pub kova_compile_ms: f64,
     pub link_ms: f64,
     pub cache_hit: bool,
@@ -710,10 +712,12 @@ pub fn compile_owned_mir_with_kova(
     let mut meta_link_libs: Vec<String> = Vec::new();
     let mut meta_link_frameworks: Vec<String> = Vec::new();
     let mut exported_c_symbols: Vec<String> = Vec::new();
+    let mut ffi_export_map: BTreeMap<String, String> = BTreeMap::new();
     if let Some(meta) = &opts.meta {
         meta_c_sources = meta.c_sources.clone();
         meta_link_libs = meta.link_libs.clone();
         meta_link_frameworks = meta.link_frameworks.clone();
+        ffi_export_map = meta.ffi_exports.clone();
         for sym in meta.ffi_exports.values() {
             if !exported_c_symbols.contains(sym) {
                 exported_c_symbols.push(sym.clone());
@@ -847,8 +851,10 @@ pub fn compile_owned_mir_with_kova(
                     tailcalls,
                     kir_emit_ms,
                     tv_ms: 0.0,
+                    tv_recognized: 0,
                     tv_proved: 0,
                     tv_skipped: 0,
+                    tv_skip_breakdown: Default::default(),
                     kova_compile_ms: 0.0,
                     link_ms: 0.0,
                     cache_hit: true,
@@ -934,8 +940,10 @@ pub fn compile_owned_mir_with_kova(
         rt_profile,
         kir_emit_ms,
         tv_ms,
+        tv_recognized,
         tv_proved,
         tv_skipped,
+        tv_skip_breakdown,
         kova_compile_ms,
         fastbin_cache_path,
         is_direct_output,
@@ -991,6 +999,8 @@ pub fn compile_owned_mir_with_kova(
             0.0f64,
             0usize,
             0usize,
+            0usize,
+            crate::translation_validation::KirTvSkipBreakdown::default(),
             kova_compile_ms,
             fastbin_cache_path,
             false,
@@ -1023,15 +1033,26 @@ pub fn compile_owned_mir_with_kova(
     }
 
     let mut tv_ms = 0.0f64;
+    let mut tv_recognized = 0usize;
     let mut tv_proved = 0usize;
     let mut tv_skipped = 0usize;
+    let mut tv_skip_breakdown = crate::translation_validation::KirTvSkipBreakdown::default();
     if opts.validate_lowering {
         let t_tv = Instant::now();
         let tv_opts = crate::translation_validation::KirTvOptions { checked_overflow: opts.checked_overflow };
-        let tv = crate::translation_validation::validate_mir_vs_kir(&mir, &kir.kir_text, &tv_opts)?;
+        let emitted_set: BTreeSet<String> = kir.emitted_fns.iter().cloned().collect();
+        let tv = crate::translation_validation::validate_mir_vs_kir_with_metadata(
+            &mir,
+            &kir.kir_text,
+            &tv_opts,
+            &ffi_export_map,
+            Some(&emitted_set),
+        )?;
         tv_ms = t_tv.elapsed().as_secs_f64() * 1000.0;
+        tv_recognized = tv.recognized;
         tv_proved = tv.proved;
         tv_skipped = tv.skipped;
+        tv_skip_breakdown = tv.skip_breakdown.clone();
         if !tv.ok {
             let mut details = String::new();
             for fr in &tv.functions {
@@ -1205,8 +1226,10 @@ pub fn compile_owned_mir_with_kova(
                 tailcalls,
                 kir_emit_ms,
                 tv_ms,
+                tv_recognized,
                 tv_proved,
                 tv_skipped,
+                tv_skip_breakdown,
                 kova_compile_ms: 0.0,
                 link_ms: 0.0,
                 cache_hit: true,
@@ -1444,8 +1467,10 @@ pub fn compile_owned_mir_with_kova(
         rt_profile,
         kir_emit_ms,
         tv_ms,
+        tv_recognized,
         tv_proved,
         tv_skipped,
+        tv_skip_breakdown,
         kova_compile_ms,
         fastbin_cache_path,
         is_direct_output,
@@ -1760,8 +1785,10 @@ pub fn compile_owned_mir_with_kova(
         tailcalls,
         kir_emit_ms,
         tv_ms,
+        tv_recognized,
         tv_proved,
         tv_skipped,
+        tv_skip_breakdown,
         kova_compile_ms,
         link_ms,
         cache_hit: cache_hits == cache_total && (is_direct_output || cache_total > 1),

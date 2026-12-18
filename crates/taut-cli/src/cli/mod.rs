@@ -17,3 +17,4 @@ pub(crate) mod receipt;
 pub(crate) mod run_test;
 pub(crate) mod skill;
 pub(crate) mod tools;
+pub(crate) mod verify_proofs;

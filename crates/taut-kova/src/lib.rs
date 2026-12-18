@@ -7,7 +7,9 @@ pub mod analysis;
 pub mod analysis_emit;
 pub mod borrow_release;
 pub mod calls;
+pub mod calls_builtins;
 pub mod calls_method;
+pub mod calls_std;
 pub mod closure_rc;
 pub mod containers;
 pub mod driver;
@@ -81,8 +83,8 @@ pub use split::{
     KirUnit, KovaPkgMap, extract_kova_pkg_map, for_each_split_kir_unit, split_kir_by_package,
 };
 pub use translation_validation::{
-    KirTranslationValidationReport, KirTvFnResult, KirTvOptions, KirTvStatus, validate_mir_to_kir,
-    validate_mir_vs_kir,
+    KirTranslationValidationReport, KirTvFnResult, KirTvOptions, KirTvSkipBreakdown, KirTvStatus,
+    validate_mir_to_kir, validate_mir_vs_kir, validate_mir_vs_kir_with_metadata,
 };
 
 #[cfg(test)]

@@ -11,7 +11,7 @@
 //! - Signed `fptosi`/`sitofp` vs unsigned `fptoui`/`uitofp` on `Float <-> UInt64`
 //! - Wrong narrow cast sign/zero extension (`Int8..UInt32`) or corrupted arithmetic inside branches/loops
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use taut_mir::{BasicBlock, MirFunction, MirInst, MirProgram, MirTerminator, MirType, MirVal};
 
 pub use super::tv_trap::KirTvOptions;
@@ -37,13 +37,26 @@ pub struct KirTvFnResult {
     pub status: KirTvStatus,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KirTvSkipBreakdown {
+    /// MIR functions pruned before KIR emission (not present in the emitted KIR module).
+    pub not_emitted: usize,
+    /// Recognized KIR functions whose signature uses non-scalar or `inout` parameters outside QF_BV.
+    pub non_scalar_sig: usize,
+    /// Recognized scalar KIR functions whose body contains unsupported instructions/loops/calls.
+    pub unsupported_ir: usize,
+}
+
 #[derive(Debug, Clone)]
 pub struct KirTranslationValidationReport {
     pub ok: bool,
+    /// Number of MIR functions matched to a parsed KIR function definition.
+    pub recognized: usize,
     pub proved: usize,
     pub skipped: usize,
     pub failed: usize,
     pub unknown: usize,
+    pub skip_breakdown: KirTvSkipBreakdown,
     pub functions: Vec<KirTvFnResult>,
 }
 
@@ -618,19 +631,199 @@ pub(crate) struct ParsedKirFn {
     pub(crate) block_order: BTreeMap<String, usize>,
 }
 
+fn skip_kir_quoted_string(bytes: &[u8], open_quote: usize) -> Option<usize> {
+    let mut i = open_quote + 1;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' {
+            i = i.checked_add(2)?;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            return Some(i + 1);
+        }
+        i += 1;
+    }
+    None
+}
+
+fn skip_kir_paren_clause(bytes: &[u8], open_paren: usize) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut i = open_paren;
+    while i < bytes.len() {
+        if bytes[i] == b'"' {
+            i = skip_kir_quoted_string(bytes, i)?;
+            continue;
+        }
+        match bytes[i] {
+            b'(' => depth += 1,
+            b')' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(i + 1);
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Parses the `@symbol` name from any defined KIR function header line, regardless of
+/// leading or dotted codegen attributes (`fn.used`, `fn.naked.used`, `section "..."`,
+/// `used fn`, `section("...") fn`, `local`, `hidden`, `weak`, `cold`, `inline`, `noinline`,
+/// `export`, etc.), while strictly skipping `extern fn @...` declarations, comments, and
+/// non-function items (`data`/`bss`/`tls`/`module`).
+pub(crate) fn parse_kir_fn_def_header_sym(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with(';') || !trimmed.ends_with('{') {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    // 1. Parse optional leading visibility/linkage/attribute modifiers before `fn` / `fn.<attrs>`.
+    let mut found_fn = false;
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            return None;
+        }
+        let tok_start = i;
+        while i < len
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'('
+            && bytes[i] != b'@'
+            && bytes[i] != b'{'
+        {
+            i += 1;
+        }
+        let tok = &trimmed[tok_start..i];
+        if tok.is_empty() || tok == "extern" {
+            return None;
+        }
+        if tok == "fn"
+            || tok.strip_prefix("fn.").is_some_and(|rest| {
+                !rest.is_empty()
+                    && rest
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.')
+            })
+        {
+            found_fn = true;
+            break;
+        }
+        if matches!(tok, "section" | "link_section" | "align") {
+            if i < len && bytes[i] == b'(' {
+                i = skip_kir_paren_clause(bytes, i)?;
+                continue;
+            }
+            while i < len && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i < len && bytes[i] == b'"' {
+                i = skip_kir_quoted_string(bytes, i)?;
+                continue;
+            }
+            if tok == "align" {
+                let d0 = i;
+                while i < len && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                if i > d0 {
+                    continue;
+                }
+            }
+            return None;
+        }
+        if matches!(
+            tok,
+            "local"
+                | "hidden"
+                | "weak"
+                | "naked"
+                | "used"
+                | "cold"
+                | "inline"
+                | "noinline"
+                | "alwaysinline"
+                | "export"
+                | "pub"
+                | "internal"
+                | "private"
+                | "preserve_most"
+                | "preserve_all"
+        ) {
+            continue;
+        }
+        return None;
+    }
+    if !found_fn {
+        return None;
+    }
+
+    // 2. Scan post-`fn` clauses (e.g. `section ".text.boot"`, `section(".text.boot")`, `used`)
+    //    quote-aware and paren-aware until `@<symbol>(`.
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len || bytes[i] == b'{' {
+            return None;
+        }
+        if bytes[i] == b'"' {
+            i = skip_kir_quoted_string(bytes, i)?;
+            continue;
+        }
+        if bytes[i] == b'(' {
+            i = skip_kir_paren_clause(bytes, i)?;
+            continue;
+        }
+        if bytes[i] == b'@' {
+            let sym_start = i + 1;
+            let mut sym_end = sym_start;
+            while sym_end < len
+                && (bytes[sym_end].is_ascii_alphanumeric()
+                    || matches!(bytes[sym_end], b'_' | b'.' | b'$'))
+            {
+                sym_end += 1;
+            }
+            if sym_end == sym_start {
+                return None;
+            }
+            let mut lp = sym_end;
+            while lp < len && bytes[lp].is_ascii_whitespace() {
+                lp += 1;
+            }
+            if lp < len && bytes[lp] == b'(' {
+                return Some(&trimmed[sym_start..sym_end]);
+            }
+            return None;
+        }
+        while i < len
+            && !bytes[i].is_ascii_whitespace()
+            && bytes[i] != b'"'
+            && bytes[i] != b'('
+            && bytes[i] != b'@'
+            && bytes[i] != b'{'
+        {
+            i += 1;
+        }
+    }
+    None
+}
+
 fn parse_kir_functions(kir_text: &str) -> BTreeMap<String, ParsedKirFn> {
     let mut fns = BTreeMap::new();
     let lines: Vec<&str> = kir_text.lines().collect();
     let mut i = 0;
     while i < lines.len() {
         let l = lines[i].trim();
-        if let Some(rest) = l.strip_prefix("fn @") {
-            let sym = rest
-                .split('(')
-                .next()
-                .unwrap_or("")
-                .trim()
-                .to_string();
+        if let Some(sym_str) = parse_kir_fn_def_header_sym(l) {
+            let sym = sym_str.to_string();
             i += 1;
             let mut blocks: BTreeMap<String, ParsedKirBlock> = BTreeMap::new();
             let mut block_order: BTreeMap<String, usize> = BTreeMap::new();
@@ -802,6 +995,7 @@ pub(crate) fn eval_kir_non_term_line(
         || line.starts_with("br ")
         || line.starts_with("br.cold ")
         || line.starts_with("switch ")
+        || line.starts_with("tailcall ")
         || line.starts_with("trap")
         || line.starts_with("unreachable")
     {
@@ -1314,6 +1508,46 @@ fn eval_kir_block(
         if line.starts_with("trap") || line.starts_with("unreachable") {
             return Ok(SymOutcome::trapped());
         }
+        if let Some(rest) = line.strip_prefix("tailcall ") {
+            if let Some(at_pos) = rest.find('@') {
+                let after = &rest[at_pos + 1..];
+                if let Some(lp) = after.find('(') {
+                    let callee = after[..lp].trim();
+                    let rp = after.rfind(')').unwrap_or(after.len());
+                    let a_str = after[lp + 1..rp].trim();
+                    let args: Vec<&str> = if a_str.is_empty() {
+                        Vec::new()
+                    } else {
+                        a_str.split(',').map(str::trim).collect()
+                    };
+                    if call_depth < MAX_CALL_DEPTH
+                        && let Some(kcallee) = kir_fns.get(callee)
+                        && kcallee.params.len() == args.len()
+                    {
+                        let mut c_regs = BTreeMap::new();
+                        let mut c_widths = BTreeMap::new();
+                        for (pn, an) in kcallee.params.iter().zip(args.iter()) {
+                            c_regs.insert(pn.clone(), eval_kir_operand(an, &regs)?);
+                            c_widths.insert(pn.clone(), reg_widths.get(*an).copied().unwrap_or(64));
+                        }
+                        let cout = eval_kir_block(
+                            kcallee,
+                            &kcallee.entry_lbl,
+                            c_regs,
+                            c_widths,
+                            BTreeMap::new(),
+                            BvExpr::Const(0),
+                            kir_fns,
+                            0,
+                            call_depth + 1,
+                        )?;
+                        let combined_trap = bv_or(trap, cout.trap);
+                        return Ok(SymOutcome::with_trap(cout.val, combined_trap));
+                    }
+                }
+            }
+            return Err(format!("unsupported KIR tailcall `{}`", line));
+        }
         if line == "ret" {
             return Ok(SymOutcome::with_trap(BvExpr::Const(0), trap));
         }
@@ -1544,21 +1778,47 @@ pub(crate) fn run_z3_equivalence_query(
 // 5. Public Entrypoint: Validate MIR Program against Emitted Kova KIR
 // =================================================================================================
 
-fn kir_symbol_for_mir_fn(mir_name: &str, kir_fns: &BTreeMap<String, ParsedKirFn>) -> Option<String> {
-    let sanitized: String = mir_name
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
-        .collect();
-    for cand in [
-        format!("taut_fn_{}", sanitized),
-        sanitized.clone(),
-        if mir_name == "main" { "taut_main".into() } else { String::new() },
-    ] {
-        if !cand.is_empty() && kir_fns.contains_key(&cand) {
-            return Some(cand);
+fn kir_symbol_candidates_for_mir_fn(
+    mir_name: &str,
+    ffi_exports: &BTreeMap<String, String>,
+) -> Vec<String> {
+    let sanitize = |s: &str| -> String {
+        s.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .collect()
+    };
+    let sanitized = sanitize(mir_name);
+    let mut cands = Vec::with_capacity(4);
+    if let Some(exp) = ffi_exports.get(mir_name) {
+        let es = sanitize(exp);
+        if !es.is_empty() {
+            cands.push(es);
         }
     }
-    None
+    let prefixed = format!("taut_fn_{}", sanitized);
+    if !cands.contains(&prefixed) {
+        cands.push(prefixed);
+    }
+    if !sanitized.is_empty() && !cands.contains(&sanitized) {
+        cands.push(sanitized);
+    }
+    if mir_name == "main" {
+        let tm = "taut_main".to_string();
+        if !cands.contains(&tm) {
+            cands.push(tm);
+        }
+    }
+    cands
+}
+
+fn kir_symbol_for_mir_fn(
+    mir_name: &str,
+    kir_fns: &BTreeMap<String, ParsedKirFn>,
+    ffi_exports: &BTreeMap<String, String>,
+) -> Option<String> {
+    kir_symbol_candidates_for_mir_fn(mir_name, ffi_exports)
+        .into_iter()
+        .find(|cand| kir_fns.contains_key(cand))
 }
 
 /// Formally validates bit-for-bit `QF_BV` / `QF_FPBV` semantic equivalence (with wrapping
@@ -1579,18 +1839,54 @@ pub fn validate_mir_vs_kir(
     kir_text: &str,
     opts: &KirTvOptions,
 ) -> Result<KirTranslationValidationReport, String> {
+    validate_mir_vs_kir_with_metadata(mir, kir_text, opts, &BTreeMap::new(), None)
+}
+
+/// Full metadata-aware MIR <-> Kova KIR translation validation:
+/// - Resolves `@ffi.export("custom")` symbol overrides from `ffi_exports`.
+/// - When `emitted_kir_syms` is provided (from `KirModuleOutput::emitted_fns`), FAILS CLOSED
+///   with `KirTvStatus::Mismatch` if any emitted KIR function fails to parse in `parse_kir_functions`
+///   so codegen attributes can NEVER silently drop TV coverage again!
+pub fn validate_mir_vs_kir_with_metadata(
+    mir: &MirProgram,
+    kir_text: &str,
+    opts: &KirTvOptions,
+    ffi_exports: &BTreeMap<String, String>,
+    emitted_kir_syms: Option<&BTreeSet<String>>,
+) -> Result<KirTranslationValidationReport, String> {
     let kir_fns = parse_kir_functions(kir_text);
     let mir_fn_map: BTreeMap<String, &MirFunction> =
         mir.functions.iter().map(|f| (f.name.clone(), f)).collect();
     let mut results = Vec::new();
+    let mut recognized = 0usize;
     let mut proved = 0usize;
     let mut skipped = 0usize;
     let mut failed = 0usize;
     let mut unknown = 0usize;
+    let mut skip_breakdown = KirTvSkipBreakdown::default();
 
     for mfn in &mir.functions {
-        let Some(ksym) = kir_symbol_for_mir_fn(&mfn.name, &kir_fns) else {
+        let Some(ksym) = kir_symbol_for_mir_fn(&mfn.name, &kir_fns, ffi_exports) else {
+            if let Some(emitted) = emitted_kir_syms
+                && let Some(missing_sym) = kir_symbol_candidates_for_mir_fn(&mfn.name, ffi_exports)
+                    .into_iter()
+                    .find(|cand| emitted.contains(cand))
+            {
+                failed += 1;
+                results.push(KirTvFnResult {
+                    fn_name: mfn.name.clone(),
+                    kir_symbol: missing_sym.clone(),
+                    status: KirTvStatus::Mismatch {
+                        counterexample: format!(
+                            "FAIL-CLOSED: KIR TV parser failed to recognize emitted function `{}` (`@{}`)",
+                            mfn.name, missing_sym
+                        ),
+                    },
+                });
+                continue;
+            }
             skipped += 1;
+            skip_breakdown.not_emitted += 1;
             results.push(KirTvFnResult {
                 fn_name: mfn.name.clone(),
                 kir_symbol: String::new(),
@@ -1600,6 +1896,7 @@ pub fn validate_mir_vs_kir(
             });
             continue;
         };
+        recognized += 1;
         let kfn = &kir_fns[&ksym];
         if !mfn.inout_params.is_empty()
             || mfn.param_types.iter().any(|&t| !is_scalar_tv_mir_ty(t))
@@ -1607,6 +1904,7 @@ pub fn validate_mir_vs_kir(
             || kfn.params.len() != mfn.params.len()
         {
             skipped += 1;
+            skip_breakdown.non_scalar_sig += 1;
             results.push(KirTvFnResult {
                 fn_name: mfn.name.clone(),
                 kir_symbol: ksym,
@@ -1723,7 +2021,10 @@ pub fn validate_mir_vs_kir(
 
         match &status {
             KirTvStatus::ProvedEquivalent => proved += 1,
-            KirTvStatus::SkippedUnsupported { .. } => skipped += 1,
+            KirTvStatus::SkippedUnsupported { .. } => {
+                skipped += 1;
+                skip_breakdown.unsupported_ir += 1;
+            }
             KirTvStatus::Mismatch { .. } => failed += 1,
             KirTvStatus::Unknown { .. } => unknown += 1,
         }
@@ -1736,9 +2037,13 @@ pub fn validate_mir_vs_kir(
 
     // Also formally validate all emitted `Bytes.read_u{16,32,64}_le` align-1 microkernels via `QF_ABV`.
     for mk_res in super::tv_bytes_mk::validate_bytes_read_le_microkernels(&kir_fns)? {
+        recognized += 1;
         match &mk_res.status {
             KirTvStatus::ProvedEquivalent => proved += 1,
-            KirTvStatus::SkippedUnsupported { .. } => skipped += 1,
+            KirTvStatus::SkippedUnsupported { .. } => {
+                skipped += 1;
+                skip_breakdown.unsupported_ir += 1;
+            }
             KirTvStatus::Mismatch { .. } => failed += 1,
             KirTvStatus::Unknown { .. } => unknown += 1,
         }
@@ -1747,10 +2052,12 @@ pub fn validate_mir_vs_kir(
 
     Ok(KirTranslationValidationReport {
         ok: failed == 0 && unknown == 0,
+        recognized,
         proved,
         skipped,
         failed,
         unknown,
+        skip_breakdown,
         functions: results,
     })
 }

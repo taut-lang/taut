@@ -31,6 +31,7 @@ mod fn_check_loops;
 mod fn_check_pure_summary;
 mod fn_check_stmt_loops;
 mod fn_check_stmts;
+mod fn_check_stmts_destructure;
 mod fn_type_contracts;
 mod helpers;
 mod helpers_idents;
@@ -290,6 +291,10 @@ pub struct CheckReport {
     /// Concrete `FarkasUnsat` / algebraic kernel witnesses captured when proof recording is active (`--emit-proofs`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
+    /// Zero-Z3 Layer-3 De Bruijn dependent-type certificate bundle (`dep_kernel_proofs.json`)
+    /// captured when `proof fn` / `@proof.inductive` declarations are verified cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dep_kernel_bundle: Option<taut_prove::dep_kernel::DepKernelCertBundle>,
     /// Per-package `.tautmeta` separate-verification hit/miss statistics (`Wave 8C`).
     #[serde(
         default,
@@ -597,6 +602,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
     for (ob, rule) in l3_out.kernel_witnesses {
         ctx.record_farkas_audit(ob, rule);
     }
+    let l3_dep_kernel_bundle = l3_out.dep_kernel_bundle;
     ctx.defs.verified_layer3_proof_spans = Arc::new(l3_out.verified_proof_fn_spans);
 
     ctx.check_all_with_options(program, cfg.force_serial, cfg.bypass_fn_cache);
@@ -987,6 +993,7 @@ pub fn check_program_with_config(program: &Program, cfg: CheckConfig) -> CheckRe
         },
         summary,
         kernel_witnesses: ctx.acc.kernel_witnesses,
+        dep_kernel_bundle: l3_dep_kernel_bundle,
         meta_stats,
     };
     if let Some(plan) = meta_plan {

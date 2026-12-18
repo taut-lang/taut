@@ -636,7 +636,7 @@ impl IncrementalDb {
 /// Cache format/semantics version for `.taut-cache/verify_<ver>/<hash>.bin`.
 /// Bump whenever verifier semantics, serialized `VerifiedHir`, or proof attribution change so
 /// previously cached PASS reports from older verifier versions are explicitly invalidated.
-pub const VERIFY_CACHE_VERSION: &str = "v88";
+pub const VERIFY_CACHE_VERSION: &str = "v89";
 /// Cache format/semantics version for compact CLI summary sidecar `.taut-cache/verify_cli_summary_<ver>/<hash>.bin`.
 pub const CLI_SUMMARY_CACHE_VERSION: &str = "v3";
 /// Cache format/semantics version for `.taut-cache/mc_<ver>/<hash>.json`.

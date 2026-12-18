@@ -727,6 +727,8 @@ struct CachedCheckReportDisk {
     summary: VerificationSummary,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     kernel_witnesses: Vec<(String, taut_prove::proof_kernel::KernelRule)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    dep_kernel_bundle: Option<taut_prove::dep_kernel::DepKernelCertBundle>,
 }
 
 impl CachedCheckReportDisk {
@@ -740,6 +742,7 @@ impl CachedCheckReportDisk {
             mir: r.mir.clone(),
             summary: r.summary.clone(),
             kernel_witnesses: r.kernel_witnesses.clone(),
+            dep_kernel_bundle: r.dep_kernel_bundle.clone(),
         }
     }
 
@@ -760,6 +763,7 @@ impl CachedCheckReportDisk {
             semantic: SemanticIndex::default(),
             summary: self.summary,
             kernel_witnesses: self.kernel_witnesses,
+            dep_kernel_bundle: self.dep_kernel_bundle,
             meta_stats: Default::default(),
         }
     }
@@ -810,6 +814,7 @@ impl CliVerifySummaryDisk {
             semantic: SemanticIndex::default(),
             summary: self.summary,
             kernel_witnesses: Vec::new(),
+            dep_kernel_bundle: None,
             meta_stats: Default::default(),
         }
     }

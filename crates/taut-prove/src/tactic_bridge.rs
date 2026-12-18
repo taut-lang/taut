@@ -753,11 +753,14 @@ pub fn collect_tactic_blocks_in_block<'a>(
 
 /// Checks ALL `@proof.inductive` enums and `proof fn`s (plus inline `proof { ... }` blocks)
 /// in a `Program` (in declaration order so later inductives and theorems can cite earlier ones!),
-/// returning `(item_name, decl_span, block_span, ProofScriptResult)` so overloaded declarations
-/// with the same name never alias verification status.
-pub fn evaluate_program_proof_scripts_with_decl_spans(
+/// returning `(results, optional_dep_kernel_cert_bundle)` so callers can export `dep_kernel_proofs.json`
+/// for offline zero-Z3 & `--paranoid` dual-kernel replay without re-running the tactic engine.
+pub fn evaluate_program_proof_scripts_with_bundle(
     program: &Program,
-) -> Vec<(String, Span, Span, ProofScriptResult)> {
+) -> (
+    Vec<(String, Span, Span, ProofScriptResult)>,
+    Option<crate::dep_kernel::DepKernelCertBundle>,
+) {
     let mut env = build_default_proof_kernel_env();
     let mut out = Vec::new();
     for item in &program.items {
@@ -794,7 +797,22 @@ pub fn evaluate_program_proof_scripts_with_decl_spans(
             _ => {}
         }
     }
-    out
+    let bundle = if !out.is_empty() && out.iter().all(|(_, _, _, r)| r.ok) {
+        Some(env.build_cert_bundle())
+    } else {
+        None
+    };
+    (out, bundle)
+}
+
+/// Checks ALL `@proof.inductive` enums and `proof fn`s (plus inline `proof { ... }` blocks)
+/// in a `Program` (in declaration order so later inductives and theorems can cite earlier ones!),
+/// returning `(item_name, decl_span, block_span, ProofScriptResult)` so overloaded declarations
+/// with the same name never alias verification status.
+pub fn evaluate_program_proof_scripts_with_decl_spans(
+    program: &Program,
+) -> Vec<(String, Span, Span, ProofScriptResult)> {
+    evaluate_program_proof_scripts_with_bundle(program).0
 }
 
 /// Convenience wrapper returning `(item_name, block_span, ProofScriptResult)`.

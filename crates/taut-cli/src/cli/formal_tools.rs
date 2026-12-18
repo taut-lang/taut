@@ -346,14 +346,37 @@ pub(crate) struct ParanoidAuditSummary {
     pub(crate) kernel_verified: usize,
     pub(crate) dep_total: usize,
     pub(crate) dep_verified: usize,
+    pub(crate) dep_theorems: usize,
 }
 
 impl ParanoidAuditSummary {
     pub(crate) fn render_line(&self) -> String {
-        format!(
-            "Paranoid Dual-Kernel Audit: PASS (Rust `taut-kernel-v1` == Pure-Taut `taut-kernel`: {}/{} kernel cert(s), {}/{} dep cert(s))",
-            self.kernel_verified, self.kernel_total, self.dep_verified, self.dep_total
-        )
+        if self.dep_total > 0 {
+            format!(
+                "Paranoid Dual-Kernel Audit: PASS (Rust `taut-kernel-v1` == Pure-Taut `taut-kernel`: {}/{} kernel cert(s), {}/{} dep cert(s) [{} theorem(s)])",
+                self.kernel_verified,
+                self.kernel_total,
+                self.dep_verified,
+                self.dep_total,
+                self.dep_theorems,
+            )
+        } else {
+            format!(
+                "Paranoid Dual-Kernel Audit: PASS (Rust `taut-kernel-v1` == Pure-Taut `taut-kernel`: {}/{} kernel cert(s), {}/{} dep cert(s))",
+                self.kernel_verified, self.kernel_total, self.dep_verified, self.dep_total
+            )
+        }
+    }
+
+    pub(crate) fn to_receipt(&self) -> taut_verify::ParanoidAuditReceipt {
+        taut_verify::ParanoidAuditReceipt {
+            ok: true,
+            kernel_total: self.kernel_total,
+            kernel_verified: self.kernel_verified,
+            dep_total: self.dep_total,
+            dep_verified: self.dep_verified,
+            dep_theorems: self.dep_theorems,
+        }
     }
 
     pub(crate) fn to_json_value(&self) -> serde_json::Value {
@@ -365,6 +388,7 @@ impl ParanoidAuditSummary {
             "kernel_verified": self.kernel_verified,
             "dep_total": self.dep_total,
             "dep_verified": self.dep_verified,
+            "dep_theorems": self.dep_theorems,
         })
     }
 }
@@ -435,6 +459,7 @@ pub(crate) fn run_paranoid_dual_kernel_audit_dir(dir: &Path) -> Result<ParanoidA
         kernel_verified: 0,
         dep_total: 0,
         dep_verified: 0,
+        dep_theorems: 0,
     };
     let mut pure_bin: Option<PathBuf> = None;
 
@@ -481,6 +506,21 @@ pub(crate) fn run_paranoid_dual_kernel_audit_dir(dir: &Path) -> Result<ParanoidA
         }
         summary.dep_total = rust_dep.total;
         summary.dep_verified = rust_dep.verified;
+        if let Ok(raw_dp) = std::fs::read_to_string(&dp_path)
+            && let Ok(bundle) =
+                serde_json::from_str::<taut_verify::dep_kernel::DepKernelCertBundle>(&raw_dp)
+        {
+            summary.dep_theorems = bundle
+                .decls
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d,
+                        taut_verify::dep_kernel::KernelDecl::Def(def) if def.is_theorem
+                    )
+                })
+                .count();
+        }
         if rust_dep.total > 0 {
             let bin = match pure_bin.as_ref() {
                 Some(b) => b.clone(),
