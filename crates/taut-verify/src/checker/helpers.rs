@@ -792,6 +792,49 @@ pub(crate) fn expr_always_diverges(expr: &Expr) -> bool {
     }
 }
 
+/// Conservative `must_return` predicate (`DEF-230`): returns `true` ONLY when EVERY
+/// control-flow path through `stmts` unconditionally exits the enclosing function via
+/// `Stmt::Return` (or `panic`/`unreachable`). NEVER returns `true` for one-armed `if`,
+/// `while`/`for` loops, or `break`/`continue`.
+pub(crate) fn stmts_always_return(stmts: &[Stmt]) -> bool {
+    stmts.iter().any(stmt_always_returns)
+}
+
+pub(crate) fn stmt_always_returns(stmt: &Stmt) -> bool {
+    match stmt {
+        Stmt::Return { .. } => true,
+        Stmt::Expr { expr, .. } => expr_always_returns(expr),
+        _ => false,
+    }
+}
+
+pub(crate) fn block_always_returns(blk: &Block) -> bool {
+    stmts_always_return(&blk.stmts)
+        || blk.tail.as_deref().is_some_and(expr_always_returns)
+}
+
+pub(crate) fn expr_always_returns(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Block(b) | ExprKind::Unsafe(b) | ExprKind::Wrapping(b) => {
+            block_always_returns(b)
+        }
+        ExprKind::Call { callee, .. } => {
+            matches!(&callee.kind, ExprKind::Ident(name) if name == "panic" || name == "unreachable")
+        }
+        ExprKind::If {
+            then_block,
+            else_branch: Some(eb),
+            ..
+        } => block_always_returns(then_block) && expr_always_returns(eb),
+        ExprKind::Match { arms, .. } => {
+            !arms.is_empty()
+                && arms.iter().any(|a| a.guard.is_none())
+                && arms.iter().all(|a| expr_always_returns(&a.body))
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn expr_mentions_ident(expr: &Expr, ident: &str) -> bool {
     struct IdentFinder<'a> {
         ident: &'a str,

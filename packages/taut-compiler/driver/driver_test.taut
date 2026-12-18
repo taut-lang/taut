@@ -270,4 +270,23 @@ fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_acce
     assert !spec.verify_gate_all_clauses_proved(true, 1, 0)
     assert !spec.verify_gate_all_clauses_proved(true, 0, 1)
     assert !spec.verify_gate_all_clauses_proved(false, 0, 0)
+
+    // 7. DEF-230 & DEF-231 Stage-3 gate regression: early-return fallthrough + 1-arm/2-arm/block/match mutation MUST fail closed
+    let def230 = "pub pure fn bug_main(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result >= x\n{\n    if x < y {\n        return x + 1\n    }\n    y\n}\npub fn main() Int { bug_main(1, 0) }\n"
+    match CompilerPipeline.compile_source_to_kbc("def230_bug_main", def230, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
+    }
+
+    let def231_a = "pub pure fn bug_s3_a(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    }\n    z\n}\npub fn main() Int { bug_s3_a(0, 1) }\n"
+    match CompilerPipeline.compile_source_to_kbc("def231_s3_a", def231_a, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
+    }
+
+    let def231_b = "pub pure fn bug_s3_b(x Int, y Int) Int\n    requires x >= 0 && x <= 10 && y >= 0 && y <= 10\n    ensures result == x\n{\n    var z = x\n    if y > 0 {\n        z = z + 1\n    } else {\n        z = z + 2\n    }\n    z\n}\npub fn main() Int { bug_s3_b(0, 1) }\n"
+    match CompilerPipeline.compile_source_to_kbc("def231_s3_b", def231_b, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
+    }
 }

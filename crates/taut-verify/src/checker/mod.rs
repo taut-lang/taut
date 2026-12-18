@@ -55,7 +55,10 @@ mod types;
 mod visibility_hir;
 
 pub(crate) use state::CheckerCtx;
-pub(crate) use helpers::{block_always_diverges, expr_always_diverges, rename_ident_in_premises};
+pub(crate) use helpers::{
+    block_always_diverges, block_always_returns, expr_always_diverges, expr_always_returns,
+    rename_ident_in_premises, stmts_always_return,
+};
 pub(crate) use helpers_idents::{expr_simple_path, premise_mentions_target};
 pub(crate) use subst::{subst_fn_self, subst_type_expr, type_head_name};
 use state::{

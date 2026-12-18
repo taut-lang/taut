@@ -19,18 +19,24 @@ impl MigrationStep {
     }
 }
 
-/// Compile-time must-consume (`@linear`, `E0821`) SQLite transaction handle.
+/// Compile-time must-consume (`@linear`, `E0821`) and connection-owned (`DEF-233`, `E0440`)
+/// SQLite transaction handle.
 /// Dropping `SqliteTx` without calling `.commit(db)` or `.rollback(db)` (including via early `?`)
-/// is a compile-time error, preventing connections from leaking open transactions.
-/// Stores the connection pointer address (not a `Drop`-owning `SqliteDb` copy) so consuming
-/// `SqliteTx` never closes the caller's database handle and detects cross-handle misuse fail-closed.
+/// is a compile-time `E0821` error, and passing a mismatched `SqliteDb` (`tx1.commit(db2)`) is
+/// statically rejected at compile time via `requires self.conn_id == db.conn_id` (`E0440`).
+/// `conn_addr` remains package-private (`D-63` `E0235`) so external code cannot forge handles
+/// and runtime pointer identity provides defense-in-depth without owning a `Drop` copy of `SqliteDb`.
 @linear
 pub record SqliteTx {
-    conn_addr Int
+    pub conn_id Int
+    conn_addr   Int
 }
 
 impl SqliteTx {
-    fn check_conn(inout self, db SqliteDb) Result[Bool, Text] {
+    fn check_conn(inout self, db SqliteDb) Result[Bool, Text]
+        requires self.conn_id == db.conn_id
+        ensures self.conn_id == old(self.conn_id)
+    {
         if !db.is_open() {
             return Err("sqlite3 database is closed")
         }
@@ -42,19 +48,28 @@ impl SqliteTx {
     }
 
     /// Executes a SQL statement inside this active transaction (`inout self` keeps `SqliteTx` live).
-    pub fn exec(inout self, db SqliteDb, sql Text) Result[Int, Text] {
+    pub fn exec(inout self, db SqliteDb, sql Text) Result[Int, Text]
+        requires self.conn_id == db.conn_id
+        ensures self.conn_id == old(self.conn_id)
+    {
         discard self.check_conn(db)?
         db.exec(sql)
     }
 
     /// Executes an integer scalar query inside this active transaction.
-    pub fn query_int(inout self, db SqliteDb, sql Text) Result[Int, Text] {
+    pub fn query_int(inout self, db SqliteDb, sql Text) Result[Int, Text]
+        requires self.conn_id == db.conn_id
+        ensures self.conn_id == old(self.conn_id)
+    {
         discard self.check_conn(db)?
         db.query_int(sql)
     }
 
     /// Executes a text scalar query inside this active transaction.
-    pub fn query_text(inout self, db SqliteDb, sql Text) Result[Text, Text] {
+    pub fn query_text(inout self, db SqliteDb, sql Text) Result[Text, Text]
+        requires self.conn_id == db.conn_id
+        ensures self.conn_id == old(self.conn_id)
+    {
         discard self.check_conn(db)?
         db.query_text(sql)
     }
@@ -62,7 +77,9 @@ impl SqliteTx {
     /// Commits this transaction and consumes `self` (`@linear` E0821).
     /// If `COMMIT` fails (e.g., deferred constraint violation or lock error), unconditionally
     /// issues `ROLLBACK` so the connection is never left stuck inside an active transaction.
-    pub fn commit(self, db SqliteDb) Result[Int, Text] {
+    pub fn commit(self, db SqliteDb) Result[Int, Text]
+        requires self.conn_id == db.conn_id
+    {
         if !db.is_open() {
             return Err("sqlite3 database is closed")
         }
@@ -80,7 +97,9 @@ impl SqliteTx {
     }
 
     /// Rolls back this transaction and consumes `self` (`@linear` E0821).
-    pub fn rollback(self, db SqliteDb) Result[Int, Text] {
+    pub fn rollback(self, db SqliteDb) Result[Int, Text]
+        requires self.conn_id == db.conn_id
+    {
         if !db.is_open() {
             return Err("sqlite3 database is closed")
         }
@@ -108,11 +127,14 @@ pure fn _sql_escape_single_quotes(s Text) Text {
 }
 
 impl SqliteDb {
-    /// Starts an explicit `BEGIN IMMEDIATE` transaction returning a must-consume `@linear SqliteTx`.
-    pub fn begin_immediate(self) Result[SqliteTx, Text] {
+    /// Starts an explicit `BEGIN IMMEDIATE` transaction returning a must-consume `@linear SqliteTx`
+    /// statically bound to `self.conn_id` (`DEF-233`).
+    pub fn begin_immediate(self) Result[SqliteTx, Text]
+        ensures match result { Ok(tx) => tx.conn_id == self.conn_id, Err(_) => true }
+    {
         discard self.exec("BEGIN IMMEDIATE")?
         let addr = unsafe { self.raw.as(Int) }
-        Ok(SqliteTx { conn_addr = addr })
+        Ok(SqliteTx { conn_id = self.conn_id, conn_addr = addr })
     }
 
     fn apply_migration_step(

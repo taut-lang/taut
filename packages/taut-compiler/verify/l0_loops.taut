@@ -232,40 +232,104 @@ impl L0Verifier {
         }
 
         // Dry widening pass (suppresses diagnostics while finding loop-carried fixpoint)
+        let prev_hb = self.has_loop_break
+        let prev_hbl = self.has_loop_break_lbl
+        let prev_be = self.loop_break_env.clone_env()
+        let prev_hc = self.has_loop_cont
+        let prev_ce = self.loop_cont_env.clone_env()
+        var for_locals = collect_block_local_decls(arena, st.body)
+        if !idx_name.is_empty() && !list_has_text(for_locals, idx_name) {
+            for_locals.push(idx_name)
+        }
+        if !elem_name.is_empty() && !list_has_text(for_locals, elem_name) {
+            for_locals.push(elem_name)
+        }
+        let for_writes = collect_outer_writes_stmts(arena, st.body, for_locals, 0)
         let prev_sup = self.suppress_diags
         self.suppress_diags = true
         var loop_env = env.clone_env()
         var it = 0
         while it < 2 {
+            self.has_loop_break = false
+            self.has_loop_break_lbl = false
+            self.loop_break_env = L0Env.new()
+            self.has_loop_cont = false
+            self.loop_cont_env = L0Env.new()
             var body_env = loop_env.clone_env()
             if !idx_name.is_empty() {
+                body_env.reset_local_binding(idx_name)
                 body_env.set(idx_name, idx_iv)
                 if !idx_lt_arr.is_empty() { body_env.add_lt_len(idx_name, idx_lt_arr) }
             }
-            if !elem_name.is_empty() { body_env.set(elem_name, Interval.top()) }
+            if !elem_name.is_empty() {
+                body_env.reset_local_binding(elem_name)
+                body_env.set(elem_name, Interval.top())
+            }
             discard self.eval_stmt_list(arena, st.body, body_env, types, v_inc(depth))
-            loop_env = loop_env.widen(body_env)
+            if !body_env.is_unreachable() {
+                var step_out = loop_env.clone_env()
+                step_out.commit_block_scope(body_env, for_locals, for_writes)
+                loop_env = loop_env.widen(step_out)
+            }
+            if self.has_loop_cont {
+                var cont_out = loop_env.clone_env()
+                cont_out.commit_block_scope(self.loop_cont_env, for_locals, for_writes)
+                loop_env = loop_env.widen(cont_out)
+            }
             it = v_inc(it)
         }
         self.suppress_diags = prev_sup
 
         // Verified body pass on converged loop invariant
+        self.has_loop_break = false
+        self.has_loop_break_lbl = false
+        self.loop_break_env = L0Env.new()
+        self.has_loop_cont = false
+        self.loop_cont_env = L0Env.new()
         var verify_env = loop_env.clone_env()
         if !idx_name.is_empty() {
+            verify_env.reset_local_binding(idx_name)
             verify_env.set(idx_name, idx_iv)
             if !idx_lt_arr.is_empty() { verify_env.add_lt_len(idx_name, idx_lt_arr) }
         }
-        if !elem_name.is_empty() { verify_env.set(elem_name, Interval.top()) }
+        if !elem_name.is_empty() {
+            verify_env.reset_local_binding(elem_name)
+            verify_env.set(elem_name, Interval.top())
+        }
         discard self.eval_stmt_list(arena, st.body, verify_env, types, v_inc(depth))
-        env = loop_env
+        var post_env = loop_env.clone_env()
+        if self.has_loop_break {
+            var brk_out = loop_env.clone_env()
+            brk_out.commit_block_scope(self.loop_break_env, for_locals, for_writes)
+            post_env = post_env.join(brk_out)
+        }
+        let had_lbl_brk = self.has_loop_break && self.has_loop_break_lbl
+        let lbl_brk_env = self.loop_break_env.clone_env()
+        self.has_loop_break = prev_hb
+        self.has_loop_break_lbl = prev_hbl
+        self.loop_break_env = prev_be
+        self.has_loop_cont = prev_hc
+        self.loop_cont_env = prev_ce
+        if had_lbl_brk {
+            var lbl_out = loop_env.clone_env()
+            lbl_out.commit_block_scope(lbl_brk_env, for_locals, for_writes)
+            if !self.has_loop_break {
+                self.loop_break_env = lbl_out
+                self.has_loop_break = true
+            } else {
+                self.loop_break_env = self.loop_break_env.join(lbl_out)
+            }
+            self.has_loop_break_lbl = true
+        }
+        env = post_env
     }
 
-    /// Evaluates `match` expression by joining all arm intervals (including `comptime for` arms).
+    /// Evaluates `match` expression by joining all reachable arm intervals AND arm environments (`DEF-231`).
     pure fn eval_match_expr(
         inout self,
         arena syntax.AstArena,
         en syntax.ExprNode,
-        env L0Env,
+        inout env L0Env,
         types TypeTable,
         depth Int
     ) Interval {
@@ -273,33 +337,69 @@ impl L0Verifier {
         if len(en.arms) == 0 {
             return Interval.top()
         }
+        let base_env = env.clone_env()
         var joined = Interval.bottom()
+        var joined_env = base_env.clone_env()
+        var has_reachable = false
         var ai = 0
         while ai < len(en.arms) {
             let arm = en.arms[ai]
             if !arm.pat.is_some() {
-                let c_iv = self.eval_comptime_match_arm(arena, arm.body, env, types, v_inc(depth))
+                var arm_env = base_env.clone_env()
+                let c_iv = self.eval_comptime_match_arm(arena, arm.body, arm_env, types, v_inc(depth))
                 joined = joined.join(c_iv)
+                if !arm_env.is_unreachable() {
+                    if !has_reachable {
+                        joined_env = arm_env
+                        has_reachable = true
+                    } else {
+                        joined_env = joined_env.join(arm_env)
+                    }
+                }
             } else {
-                var arm_env = env.clone_env()
+                var arm_env = base_env.clone_env()
+                let pat_binds = collect_pat_bound_names(arena, arm.pat, 0)
+                var pi = 0
+                while pi < len(pat_binds) {
+                    arm_env.reset_local_binding(pat_binds[pi])
+                    pi = v_inc(pi)
+                }
                 if arm.guard.is_some() {
                     discard self.eval_expr(arena, arm.guard, arm_env, types, v_inc(depth))
                     refine_env_from_cond(arena, arm.guard, true, arm_env, 0)
                 }
                 let a_iv = self.eval_expr(arena, arm.body, arm_env, types, v_inc(depth))
-                joined = joined.join(a_iv)
+                let arm_div = expr_diverges_all_paths(arena, arm.body, 0) || arm_env.is_unreachable()
+                if !arm_div {
+                    var arm_out = base_env.clone_env()
+                    arm_out.commit_block_scope(arm_env, pat_binds, [])
+                    if !has_reachable {
+                        joined_env = arm_out
+                        has_reachable = true
+                        joined = a_iv
+                    } else {
+                        joined_env = joined_env.join(arm_out)
+                        joined = joined.join(a_iv)
+                    }
+                }
             }
             ai = v_inc(ai)
+        }
+        if has_reachable {
+            env = joined_env
+        } else if match_has_unguarded_wild(arena, en.arms) {
+            env.unreachable = true
+            return Interval.bottom()
         }
         if joined.empty { Interval.top() } else { joined }
     }
 
-    /// Evaluates `comptime for (nm, c) in CONST_LIST { ... => unquote(c) }` by joining each row's value.
+    /// Evaluates `comptime for (nm, c) in CONST_LIST { ... => unquote(c) }` by joining each row's value & env.
     pure fn eval_comptime_match_arm(
         inout self,
         arena syntax.AstArena,
         body_eid syntax.ExprId,
-        env L0Env,
+        inout env L0Env,
         types TypeTable,
         depth Int
     ) Interval {
@@ -377,24 +477,31 @@ impl L0Verifier {
         if !rhs_eid.is_some() {
             return Interval.top()
         }
-        // Evaluate `rhs_eid` for every constant row and join the resulting intervals
+        // Evaluate `rhs_eid` for every constant row and join both intervals and environments
+        let base_env = env.clone_env()
         var joined = Interval.bottom()
+        var joined_env = base_env.clone_env()
+        var has_row = false
         var ri = 0
         while ri < len(le.args) {
-            var row_env = env.clone_env()
+            var row_env = base_env.clone_env()
             match arena_get_expr(arena, le.args[ri]) {
                 Some(el) => {
                     if el.kind.tag() == syntax.ExprKind.ExTuple.tag() {
                         var ti = 0
                         while ti < len(el.args) && ti < len(bind_names) {
                             if !bind_names[ti].is_empty() && bind_names[ti] != "_" {
-                                let tiv = self.eval_expr(arena, el.args[ti], env, types, v_inc(depth))
+                                var eval_e = base_env.clone_env()
+                                let tiv = self.eval_expr(arena, el.args[ti], eval_e, types, v_inc(depth))
+                                row_env.reset_local_binding(bind_names[ti])
                                 row_env.set(bind_names[ti], tiv)
                             }
                             ti = v_inc(ti)
                         }
                     } else if len(bind_names) >= 1 && !bind_names[0].is_empty() {
-                        let eiv = self.eval_expr(arena, le.args[ri], env, types, v_inc(depth))
+                        var eval_e = base_env.clone_env()
+                        let eiv = self.eval_expr(arena, le.args[ri], eval_e, types, v_inc(depth))
+                        row_env.reset_local_binding(bind_names[0])
                         row_env.set(bind_names[0], eiv)
                     }
                 }
@@ -402,7 +509,20 @@ impl L0Verifier {
             }
             let r_iv = self.eval_expr(arena, rhs_eid, row_env, types, v_inc(depth))
             joined = joined.join(r_iv)
+            if !expr_diverges_all_paths(arena, rhs_eid, 0) && !row_env.is_unreachable() {
+                var row_out = base_env.clone_env()
+                row_out.commit_block_scope(row_env, bind_names, [])
+                if !has_row {
+                    joined_env = row_out
+                    has_row = true
+                } else {
+                    joined_env = joined_env.join(row_out)
+                }
+            }
             ri = v_inc(ri)
+        }
+        if has_row {
+            env = joined_env
         }
         if joined.empty { Interval.top() } else { joined }
     }

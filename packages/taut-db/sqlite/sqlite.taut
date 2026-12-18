@@ -48,8 +48,9 @@ pub const SQLITE_ROW  Int = 100
 pub const SQLITE_DONE Int = 101
 
 pub record SqliteDb {
-    raw        MutPtr[CVoid]
-    open_state AtomicInt
+    pub conn_id Int
+    raw         MutPtr[CVoid]
+    open_state  AtomicInt
 }
 
 /// Builds a `CREATE TABLE IF NOT EXISTS` DDL embedding Taut refinement `CHECK(...)` constraints.
@@ -92,7 +93,7 @@ pub fn sqlite_open(path Text) Result[SqliteDb, Text] {
             }
             Err("sqlite3_open failed")
         } else {
-            Ok(SqliteDb { raw = db, open_state = atomic_new(1) })
+            Ok(SqliteDb { conn_id = db.as(Int), raw = db, open_state = atomic_new(1) })
         }
     }
 }

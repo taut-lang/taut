@@ -483,6 +483,7 @@ impl CheckerCtx {
                     let mut allow_smt_bind_eq = true;
                     if was_shadowed {
                         env.remove_var_and_fields(name);
+                        self.fn_state.cur_variant_ensures.remove(name);
                         let prev_int_kind = self.fn_state.cur_int_var_kinds.remove(name);
                         self.fn_state.cur_elem_int_kinds.remove(name);
                         self.fn_state.cur_uint64_vars.remove(name);
@@ -553,6 +554,29 @@ impl CheckerCtx {
                         mutable_vars.remove(name);
                     }
                     self.assume_type_facts(name, &effective_ty, env, smt_int_vars, smt_premises);
+                    // DEF-233: Propagate variant-conditional postconditions (`let res = db.begin_immediate()`)
+                    // and `?`-unwrapped payload postconditions (`var tx = db.begin_immediate()?`) onto `name`!
+                    if let Some(ref csym) = call_ret_sym {
+                        if let Some(var_arms) = self.fn_state.cur_variant_ensures.get(csym).cloned() {
+                            self.fn_state.cur_variant_ensures.insert(name.clone(), var_arms);
+                        }
+                        if let Some(try_preds) = self.fn_state.cur_try_unwrapped_preds.remove(csym) {
+                            for (binder_opt, pred) in try_preds {
+                                let inst = if let Some(b) = binder_opt {
+                                    Self::subst_variant_binder(&pred, &b, name)
+                                } else {
+                                    pred
+                                };
+                                self.assume_instantiated_variant_pred(
+                                    &inst,
+                                    env,
+                                    smt_int_vars,
+                                    smt_premises,
+                                    var_types,
+                                );
+                            }
+                        }
+                    }
 
                     // Propagate concrete RecordLit fields or copied Ident record fields into `env` & `smt_premises`!
                     bind_bytestr_let_facts(name, value, env, smt_int_vars, smt_premises);
@@ -795,6 +819,8 @@ impl CheckerCtx {
                             } else if self.is_int_ty(&fty) {
                                 smt_int_vars.insert(dst_k.clone());
                                 if src != *name {
+                                    env.diffs.insert((dst_k.clone(), src_k.clone()), 0);
+                                    env.diffs.insert((src_k.clone(), dst_k.clone()), 0);
                                     smt_premises.push((
                                         Self::make_bind_eq(
                                             dst_k,

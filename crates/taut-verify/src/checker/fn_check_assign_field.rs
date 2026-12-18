@@ -294,10 +294,13 @@ impl CheckerCtx {
                                             linear_eqs: env.linear_eqs.clone(),
                                             ..Default::default()
                                         };
-                                        if bf_width_ok {
+                                        let field_is_int_for_lin = bf_width_ok
+                                            && !self.fn_state.in_wrapping
+                                            && field_decl.is_some_and(|f| self.is_repr_int_ty(&f.ty));
+                                        if field_is_int_for_lin {
                                             next_lin_env.apply_linear_assign(&fkey, &new_val_expr, None);
                                         } else {
-                                            next_lin_env.widen_var_and_fields(&fkey);
+                                            next_lin_env.eliminate_linear_var_matching(&fkey);
                                         }
                                         // Wipe stale L0 facts for `fkey` (`p.v`, `__len__p__v`, `__arr__p__v`) BEFORE storing post-assignment facts!
                                         env.widen_var_and_fields(&fkey);

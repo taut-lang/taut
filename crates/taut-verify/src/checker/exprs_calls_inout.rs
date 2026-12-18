@@ -309,11 +309,8 @@ impl CheckerCtx {
             ExprKind::Block(blk) => blk.tail.as_deref(),
             _ => Some(body),
         };
-        let body_diverges = matches!(&body.kind, ExprKind::Block(blk) if block_always_diverges(blk));
-        if !renamed_lam_enss.is_empty()
-            && !body_diverges
-            && (!lam_saw_return || tail_res_expr.is_some())
-        {
+        let body_diverges = expr_always_returns(body);
+        if !renamed_lam_enss.is_empty() && !body_diverges {
             let mut post_env = lam_env.clone();
             let mut post_smt_vars = lam_smt_vars.clone();
             let mut post_premises = lam_premises.clone();
@@ -390,7 +387,7 @@ impl CheckerCtx {
                 body.span,
             );
         }
-        if !lam_saw_return {
+        if !body_diverges {
             self.seal_unsealed_records(
                 None,
                 None,

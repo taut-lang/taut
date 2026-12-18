@@ -351,10 +351,15 @@ impl CheckerCtx {
                 alpha_body.stmts.last(),
                 Some(Stmt::Expr { expr, .. })
                     if matches!(&expr.kind, ExprKind::If { .. } | ExprKind::Match { .. })
-            );
+            ) || alpha_body.stmts.iter().any(|s| {
+                matches!(
+                    s,
+                    Stmt::Expr { expr, .. } if matches!(&expr.kind, ExprKind::If { .. })
+                )
+            });
             let has_exhaust_err = self.acc.diagnostics[..diag_before]
                 .iter()
-                .any(|d| d.code == "E0305" || d.code == "E0306");
+                .any(|d| d.code == "E0301" || d.code == "E0305" || d.code == "E0306");
             if has_branching_body && !has_exhaust_err {
                 let prev_adt = self.fn_state.cur_adt_vars.clone();
                 let prev_vtn = self.fn_state.cur_var_type_names.clone();
@@ -430,8 +435,9 @@ impl CheckerCtx {
     }
 
     /// Sound path-sensitive per-branch `ensures` verification over top-level `if` / exhaustive `match`
-    /// bodies: verifies `ens` independently on EVERY reachable branch with branch conditions, ADT
-    /// constructor equalities (`xs == Cons(h, t)`), and termination-guarded recursive IHs!
+    /// bodies and one-armed early-return guards (`if cond { return e1 }; rest`): verifies `ens`
+    /// independently on EVERY reachable exit path with branch conditions, ADT constructor equalities
+    /// (`xs == Cons(h, t)`), and termination-guarded recursive IHs!
     #[allow(clippy::too_many_arguments)]
     pub(super) fn try_prove_ensures_per_branch_block(
         &mut self,
@@ -444,6 +450,38 @@ impl CheckerCtx {
         base_var_types: &BTreeMap<String, TypeExpr>,
         base_mut_vars: &BTreeSet<String>,
     ) -> bool {
+        let prev_lean_fallback =
+            std::mem::replace(&mut self.fn_state.cur_fn_lean_fallback_active, false);
+        let prev_unsealed = self.fn_state.cur_unsealed_records.clone();
+        let ok = self.try_prove_ensures_per_branch_block_depth(
+            f_canon,
+            ens,
+            blk,
+            base_env,
+            base_smt_vars,
+            base_premises,
+            base_var_types,
+            base_mut_vars,
+            0,
+        );
+        self.fn_state.cur_fn_lean_fallback_active = prev_lean_fallback;
+        self.fn_state.cur_unsealed_records = prev_unsealed;
+        ok
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_prove_ensures_per_branch_block_depth(
+        &mut self,
+        f_canon: &FnDecl,
+        ens: &Expr,
+        blk: &Block,
+        base_env: &L0Env,
+        base_smt_vars: &BTreeSet<String>,
+        base_premises: &[(Expr, BTreeMap<String, String>)],
+        base_var_types: &BTreeMap<String, TypeExpr>,
+        base_mut_vars: &BTreeSet<String>,
+        depth: usize,
+    ) -> bool {
         let diag_save = self.acc.diagnostics.len();
         let proofs_save = self.acc.proofs.len();
         let mut env = base_env.clone();
@@ -454,16 +492,30 @@ impl CheckerCtx {
         let mut active_mut = None;
         let mut saw_ret = false;
 
-        // Split off trailing branching expression (either `blk.tail` or final `Stmt::Expr(If|Match)`)
+        // Split off trailing branching expression (either `blk.tail` or final `Stmt::Expr(If|Match|Block|Unsafe|Wrapping)`)
         let (prefix_stmts, branch_expr_opt, leaf_tail_opt): (&[Stmt], Option<&Expr>, Option<&Expr>) =
             if let Some(te) = blk.tail.as_deref() {
-                if matches!(&te.kind, ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_)) {
+                if matches!(
+                    &te.kind,
+                    ExprKind::If { .. }
+                        | ExprKind::Match { .. }
+                        | ExprKind::Block(_)
+                        | ExprKind::Unsafe(_)
+                        | ExprKind::Wrapping(_)
+                ) {
                     (&blk.stmts[..], Some(te), None)
                 } else {
                     (&blk.stmts[..], None, Some(te))
                 }
             } else if let Some((Stmt::Expr { expr, .. }, rest)) = blk.stmts.split_last() {
-                if matches!(&expr.kind, ExprKind::If { .. } | ExprKind::Match { .. } | ExprKind::Block(_)) {
+                if matches!(
+                    &expr.kind,
+                    ExprKind::If { .. }
+                        | ExprKind::Match { .. }
+                        | ExprKind::Block(_)
+                        | ExprKind::Unsafe(_)
+                        | ExprKind::Wrapping(_)
+                ) {
                     (rest, Some(expr), None)
                 } else {
                     (&blk.stmts[..], None, None)
@@ -471,6 +523,388 @@ impl CheckerCtx {
             } else {
                 (&blk.stmts[..], None, None)
             };
+
+        // DEF-230: If `prefix_stmts` contains a one-armed early-return guard `if cond { ... return ... }`
+        // followed by a continuation (`rest + tail`), verify BOTH the early-return exit (under `cond`)
+        // AND the fallthrough continuation (under `!cond`) independently so valid early-return guards
+        // prove cleanly while invalid fallthroughs fail closed!
+        if depth < 12
+            && let Some(guard_idx) = prefix_stmts.iter().position(|s| {
+                matches!(
+                    s,
+                    Stmt::Expr {
+                        expr: Expr {
+                            kind: ExprKind::If {
+                                then_block,
+                                else_branch: None,
+                                ..
+                            },
+                            ..
+                        },
+                        ..
+                    } if block_always_returns(then_block)
+                )
+            })
+        {
+            let before_guard = &prefix_stmts[..guard_idx];
+            if !before_guard.is_empty() {
+                let before_blk = Block {
+                    stmts: before_guard.to_vec(),
+                    tail: None,
+                    span: blk.span,
+                };
+                let _ = self.check_block(
+                    &before_blk,
+                    f_canon,
+                    &mut env,
+                    &mut smt_vars,
+                    &mut premises,
+                    &mut var_types,
+                    &mut mut_vars,
+                    &mut active_mut,
+                    &mut saw_ret,
+                );
+                if self.acc.diagnostics.len() > diag_save {
+                    self.acc.diagnostics.truncate(diag_save);
+                    self.acc.proofs.truncate(proofs_save);
+                    return false;
+                }
+                if stmts_always_return(before_guard) {
+                    return true;
+                }
+            }
+            if let Stmt::Expr {
+                expr:
+                    Expr {
+                        kind:
+                            ExprKind::If {
+                                cond,
+                                then_block,
+                                else_branch: None,
+                            },
+                        ..
+                    },
+                ..
+            } = &prefix_stmts[guard_idx]
+            {
+                self.check_expr(
+                    cond,
+                    f_canon,
+                    &mut env,
+                    &mut smt_vars,
+                    &mut premises,
+                    &var_types,
+                    &mut_vars,
+                    &active_mut,
+                    &mut saw_ret,
+                );
+                if self.acc.diagnostics.len() > diag_save {
+                    self.acc.diagnostics.truncate(diag_save);
+                    self.acc.proofs.truncate(proofs_save);
+                    return false;
+                }
+                if expr_always_returns(cond) {
+                    return true;
+                }
+                let cond_anf = self.replace_call_ret_syms(cond);
+                // Branch 1: early-return guard taken (`cond` holds)
+                let mut then_env = env.clone();
+                then_env.assume_expr(cond, None);
+                then_env.assume_float_expr(cond, None);
+                let mut then_premises = premises.clone();
+                then_premises.push((cond_anf.clone(), BTreeMap::new()));
+                let ok_then = self.try_prove_ensures_per_branch_block_depth(
+                    f_canon,
+                    ens,
+                    then_block,
+                    &then_env,
+                    &smt_vars,
+                    &then_premises,
+                    &var_types,
+                    &mut_vars,
+                    depth + 1,
+                );
+                if !ok_then {
+                    self.acc.diagnostics.truncate(diag_save);
+                    self.acc.proofs.truncate(proofs_save);
+                    return false;
+                }
+                // Branch 2: fallthrough continuation (`!cond` holds)
+                let neg_cond_raw = Expr {
+                    kind: ExprKind::Unary {
+                        op: UnOp::Not,
+                        expr: cond.clone(),
+                    },
+                    span: cond.span,
+                    id: Default::default(),
+                };
+                let neg_cond_anf = Expr {
+                    kind: ExprKind::Unary {
+                        op: UnOp::Not,
+                        expr: Box::new(cond_anf),
+                    },
+                    span: cond.span,
+                    id: Default::default(),
+                };
+                let mut fall_env = env.clone();
+                fall_env.assume_expr(&neg_cond_raw, None);
+                fall_env.assume_float_expr(&neg_cond_raw, None);
+                let mut fall_premises = premises.clone();
+                fall_premises.push((neg_cond_anf, BTreeMap::new()));
+                let rest_blk = Block {
+                    stmts: blk.stmts[guard_idx + 1..].to_vec(),
+                    tail: blk.tail.clone(),
+                    span: blk.span,
+                };
+                let ok_fall = self.try_prove_ensures_per_branch_block_depth(
+                    f_canon,
+                    ens,
+                    &rest_blk,
+                    &fall_env,
+                    &smt_vars,
+                    &fall_premises,
+                    &var_types,
+                    &mut_vars,
+                    depth + 1,
+                );
+                if !ok_fall {
+                    self.acc.diagnostics.truncate(diag_save);
+                    self.acc.proofs.truncate(proofs_save);
+                    return false;
+                }
+                return true;
+            }
+        }
+
+        // Sound path-sensitive split for non-returning `if cond { ... } [else { ... }]` statements
+        // followed by a continuation (`rest + tail`), e.g. `if rem == 1 && pos < nkeys { pos += 1 }; pos`.
+        // Verifies BOTH branches (with their exact post-branch mutated state) against `rest + tail`!
+        if depth < 6
+            && let Some(if_idx) = prefix_stmts.iter().position(|s| {
+                matches!(
+                    s,
+                    Stmt::Expr {
+                        expr: Expr {
+                            kind: ExprKind::If { .. },
+                            ..
+                        },
+                        ..
+                    }
+                )
+            })
+        {
+            let before_if = &prefix_stmts[..if_idx];
+            if !before_if.is_empty() {
+                let before_blk = Block {
+                    stmts: before_if.to_vec(),
+                    tail: None,
+                    span: blk.span,
+                };
+                let _ = self.check_block(
+                    &before_blk,
+                    f_canon,
+                    &mut env,
+                    &mut smt_vars,
+                    &mut premises,
+                    &mut var_types,
+                    &mut mut_vars,
+                    &mut active_mut,
+                    &mut saw_ret,
+                );
+                if self.acc.diagnostics.len() > diag_save {
+                    self.acc.diagnostics.truncate(diag_save);
+                    self.acc.proofs.truncate(proofs_save);
+                    return false;
+                }
+                if stmts_always_return(before_if) {
+                    return true;
+                }
+            }
+            if let Stmt::Expr {
+                expr:
+                    Expr {
+                        kind:
+                            ExprKind::If {
+                                cond,
+                                then_block,
+                                else_branch,
+                            },
+                        ..
+                    },
+                ..
+            } = &prefix_stmts[if_idx]
+            {
+                self.check_expr(
+                    cond,
+                    f_canon,
+                    &mut env,
+                    &mut smt_vars,
+                    &mut premises,
+                    &var_types,
+                    &mut_vars,
+                    &active_mut,
+                    &mut saw_ret,
+                );
+                if self.acc.diagnostics.len() > diag_save {
+                    self.acc.diagnostics.truncate(diag_save);
+                    self.acc.proofs.truncate(proofs_save);
+                    return false;
+                }
+                if expr_always_returns(cond) {
+                    return true;
+                }
+                let cond_anf = self.replace_call_ret_syms(cond);
+                let rest_blk = Block {
+                    stmts: blk.stmts[if_idx + 1..].to_vec(),
+                    tail: blk.tail.clone(),
+                    span: blk.span,
+                };
+                // Branch 1: `cond` holds
+                let mut then_env = env.clone();
+                then_env.assume_expr(cond, None);
+                then_env.assume_float_expr(cond, None);
+                let mut then_smt_vars = smt_vars.clone();
+                let mut then_premises = premises.clone();
+                then_premises.push((cond_anf.clone(), BTreeMap::new()));
+                let mut then_var_types = var_types.clone();
+                let mut then_mut_vars = mut_vars.clone();
+                let mut then_active_mut = active_mut.clone();
+                let mut then_saw_ret = false;
+                let ok_then = if block_always_returns(then_block) {
+                    self.try_prove_ensures_per_branch_block_depth(
+                        f_canon,
+                        ens,
+                        then_block,
+                        &then_env,
+                        &then_smt_vars,
+                        &then_premises,
+                        &then_var_types,
+                        &then_mut_vars,
+                        depth + 1,
+                    )
+                } else {
+                    let d_then = self.acc.diagnostics.len();
+                    let _ = self.check_block(
+                        then_block,
+                        f_canon,
+                        &mut then_env,
+                        &mut then_smt_vars,
+                        &mut then_premises,
+                        &mut then_var_types,
+                        &mut then_mut_vars,
+                        &mut then_active_mut,
+                        &mut then_saw_ret,
+                    );
+                    if self.acc.diagnostics.len() > d_then {
+                        false
+                    } else {
+                        self.try_prove_ensures_per_branch_block_depth(
+                            f_canon,
+                            ens,
+                            &rest_blk,
+                            &then_env,
+                            &then_smt_vars,
+                            &then_premises,
+                            &then_var_types,
+                            &then_mut_vars,
+                            depth + 1,
+                        )
+                    }
+                };
+                if !ok_then {
+                    self.acc.diagnostics.truncate(diag_save);
+                    self.acc.proofs.truncate(proofs_save);
+                    return false;
+                }
+                // Branch 2: `!cond` holds
+                let neg_cond_raw = Expr {
+                    kind: ExprKind::Unary {
+                        op: UnOp::Not,
+                        expr: cond.clone(),
+                    },
+                    span: cond.span,
+                    id: Default::default(),
+                };
+                let neg_cond_anf = Expr {
+                    kind: ExprKind::Unary {
+                        op: UnOp::Not,
+                        expr: Box::new(cond_anf),
+                    },
+                    span: cond.span,
+                    id: Default::default(),
+                };
+                let mut else_env = env.clone();
+                else_env.assume_expr(&neg_cond_raw, None);
+                else_env.assume_float_expr(&neg_cond_raw, None);
+                let mut else_smt_vars = smt_vars.clone();
+                let mut else_premises = premises.clone();
+                else_premises.push((neg_cond_anf, BTreeMap::new()));
+                let else_var_types = var_types.clone();
+                let else_mut_vars = mut_vars.clone();
+                let mut else_saw_ret = false;
+                let ok_else = if let Some(eb) = else_branch {
+                    if expr_always_returns(eb) {
+                        self.try_prove_ensures_per_branch_expr_depth(
+                            f_canon,
+                            ens,
+                            eb,
+                            &else_env,
+                            &else_smt_vars,
+                            &else_premises,
+                            &else_var_types,
+                            &else_mut_vars,
+                            depth + 1,
+                        )
+                    } else {
+                        let d_else = self.acc.diagnostics.len();
+                        self.check_expr(
+                            eb,
+                            f_canon,
+                            &mut else_env,
+                            &mut else_smt_vars,
+                            &mut else_premises,
+                            &else_var_types,
+                            &else_mut_vars,
+                            &active_mut,
+                            &mut else_saw_ret,
+                        );
+                        if self.acc.diagnostics.len() > d_else {
+                            false
+                        } else {
+                            self.try_prove_ensures_per_branch_block_depth(
+                                f_canon,
+                                ens,
+                                &rest_blk,
+                                &else_env,
+                                &else_smt_vars,
+                                &else_premises,
+                                &else_var_types,
+                                &else_mut_vars,
+                                depth + 1,
+                            )
+                        }
+                    }
+                } else {
+                    self.try_prove_ensures_per_branch_block_depth(
+                        f_canon,
+                        ens,
+                        &rest_blk,
+                        &else_env,
+                        &else_smt_vars,
+                        &else_premises,
+                        &else_var_types,
+                        &else_mut_vars,
+                        depth + 1,
+                    )
+                };
+                if !ok_else {
+                    self.acc.diagnostics.truncate(diag_save);
+                    self.acc.proofs.truncate(proofs_save);
+                    return false;
+                }
+                return true;
+            }
+        }
 
         if !prefix_stmts.is_empty() {
             let prefix_blk = Block {
@@ -494,13 +928,15 @@ impl CheckerCtx {
                 self.acc.proofs.truncate(proofs_save);
                 return false;
             }
-            if saw_ret {
+            // DEF-230: MUST check conservative `must_return` (`stmts_always_return`), NEVER
+            // `may_return` (`saw_ret`), so one-armed early returns or loops NEVER skip the tail!
+            if stmts_always_return(prefix_stmts) {
                 return true;
             }
         }
 
         if let Some(bexpr) = branch_expr_opt {
-            let ok = self.try_prove_ensures_per_branch_expr(
+            let ok = self.try_prove_ensures_per_branch_expr_depth(
                 f_canon,
                 ens,
                 bexpr,
@@ -509,6 +945,7 @@ impl CheckerCtx {
                 &premises,
                 &var_types,
                 &mut_vars,
+                depth + 1,
             );
             if !ok {
                 self.acc.diagnostics.truncate(diag_save);
@@ -528,7 +965,7 @@ impl CheckerCtx {
                 &mut premises,
                 &var_types,
                 &mut_vars,
-                &mut active_mut,
+                &active_mut,
                 &mut saw_ret,
             );
             if self.acc.diagnostics.len() > diag_save {
@@ -536,7 +973,8 @@ impl CheckerCtx {
                 self.acc.proofs.truncate(proofs_save);
                 return false;
             }
-            if saw_ret {
+            // DEF-230: Only short-circuit when `te` unconditionally returns on ALL paths.
+            if expr_always_returns(te) {
                 return true;
             }
             // Replace verified recursive calls inside `te` with their `__call_ret_*` symbols so
@@ -562,7 +1000,7 @@ impl CheckerCtx {
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn try_prove_ensures_per_branch_expr(
+    fn try_prove_ensures_per_branch_expr_depth(
         &mut self,
         f_canon: &FnDecl,
         ens: &Expr,
@@ -572,9 +1010,10 @@ impl CheckerCtx {
         base_premises: &[(Expr, BTreeMap<String, String>)],
         base_var_types: &BTreeMap<String, TypeExpr>,
         base_mut_vars: &BTreeSet<String>,
+        depth: usize,
     ) -> bool {
         match &expr.kind {
-            ExprKind::Block(blk) => self.try_prove_ensures_per_branch_block(
+            ExprKind::Block(blk) => self.try_prove_ensures_per_branch_block_depth(
                 f_canon,
                 ens,
                 blk,
@@ -583,7 +1022,46 @@ impl CheckerCtx {
                 base_premises,
                 base_var_types,
                 base_mut_vars,
+                depth,
             ),
+            ExprKind::Unsafe(blk) => {
+                let prev = self.fn_state.in_unsafe;
+                self.fn_state.in_unsafe = true;
+                let pre_kinds = self.snapshot_lexical_kind_maps();
+                let ok = self.try_prove_ensures_per_branch_block_depth(
+                    f_canon,
+                    ens,
+                    blk,
+                    base_env,
+                    base_smt_vars,
+                    base_premises,
+                    base_var_types,
+                    base_mut_vars,
+                    depth,
+                );
+                self.restore_lexical_kind_maps(pre_kinds, true);
+                self.fn_state.in_unsafe = prev;
+                ok
+            }
+            ExprKind::Wrapping(blk) => {
+                let prev = self.fn_state.in_wrapping;
+                self.fn_state.in_wrapping = true;
+                let pre_kinds = self.snapshot_lexical_kind_maps();
+                let ok = self.try_prove_ensures_per_branch_block_depth(
+                    f_canon,
+                    ens,
+                    blk,
+                    base_env,
+                    base_smt_vars,
+                    base_premises,
+                    base_var_types,
+                    base_mut_vars,
+                    depth,
+                );
+                self.restore_lexical_kind_maps(pre_kinds, true);
+                self.fn_state.in_wrapping = prev;
+                ok
+            }
             ExprKind::If {
                 cond,
                 then_block,
@@ -595,7 +1073,7 @@ impl CheckerCtx {
                 then_env.assume_float_expr(cond, None);
                 let mut then_premises = base_premises.to_vec();
                 then_premises.push(((**cond).clone(), BTreeMap::new()));
-                let ok_then = self.try_prove_ensures_per_branch_block(
+                let ok_then = self.try_prove_ensures_per_branch_block_depth(
                     f_canon,
                     ens,
                     then_block,
@@ -604,6 +1082,7 @@ impl CheckerCtx {
                     &then_premises,
                     base_var_types,
                     base_mut_vars,
+                    depth + 1,
                 );
                 if !ok_then {
                     return false;
@@ -623,7 +1102,7 @@ impl CheckerCtx {
                 let mut else_premises = base_premises.to_vec();
                 else_premises.push((neg_cond, BTreeMap::new()));
                 if let Some(eb) = else_branch {
-                    self.try_prove_ensures_per_branch_expr(
+                    self.try_prove_ensures_per_branch_expr_depth(
                         f_canon,
                         ens,
                         eb,
@@ -632,6 +1111,7 @@ impl CheckerCtx {
                         &else_premises,
                         base_var_types,
                         base_mut_vars,
+                        depth + 1,
                     )
                 } else {
                     let empty_blk = Block {
@@ -639,7 +1119,7 @@ impl CheckerCtx {
                         tail: None,
                         span: expr.span,
                     };
-                    self.try_prove_ensures_per_branch_block(
+                    self.try_prove_ensures_per_branch_block_depth(
                         f_canon,
                         ens,
                         &empty_blk,
@@ -648,6 +1128,7 @@ impl CheckerCtx {
                         &else_premises,
                         base_var_types,
                         base_mut_vars,
+                        depth + 1,
                     )
                 }
             }
@@ -690,7 +1171,7 @@ impl CheckerCtx {
                         &mut arm_smt_vars,
                         &mut arm_premises,
                     );
-                    let ok_arm = self.try_prove_ensures_per_branch_expr(
+                    let ok_arm = self.try_prove_ensures_per_branch_expr_depth(
                         f_canon,
                         ens,
                         &arm.body,
@@ -699,6 +1180,7 @@ impl CheckerCtx {
                         &arm_premises,
                         &arm_vars,
                         base_mut_vars,
+                        depth + 1,
                     );
                     self.fn_state.cur_adt_vars = prev_adt;
                     self.fn_state.cur_var_type_names = prev_vtn;
@@ -715,7 +1197,7 @@ impl CheckerCtx {
                     tail: Some(Box::new(expr.clone())),
                     span: expr.span,
                 };
-                self.try_prove_ensures_per_branch_block(
+                self.try_prove_ensures_per_branch_block_depth(
                     f_canon,
                     ens,
                     &single_blk,
@@ -724,6 +1206,7 @@ impl CheckerCtx {
                     base_premises,
                     base_var_types,
                     base_mut_vars,
+                    depth + 1,
                 )
             }
         }
