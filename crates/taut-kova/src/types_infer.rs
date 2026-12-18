@@ -6,6 +6,7 @@ use taut_mir::{BlockId, MirFunction, MirInst, MirTerminator, MirType, MirVal};
 
 use super::prep::KovaProgramMeta;
 use super::types::*;
+use super::val_map::MirValMap;
 
 /// Infer concrete `KirScalar` AND nominal type names (for per-record layouts & exact method dispatch)
 /// for every `MirVal` and local variable slot in `f`.
@@ -51,7 +52,7 @@ pub(crate) fn infer_func_types(
 
     // Track per-block enum variant narrowing (`EnumTagEq { dst: cond, target, variant }` + `Branch`)
     let mut bb_variant: BTreeMap<(BlockId, MirVal), String> = BTreeMap::new();
-    let mut tag_eq_map: BTreeMap<MirVal, (MirVal, String)> = BTreeMap::new();
+    let mut tag_eq_map: MirValMap<(MirVal, String)> = MirValMap::new();
     for bb in &f.blocks {
         for inst in &bb.insts {
             if let MirInst::EnumTagEq { dst, target, variant } = inst {
@@ -67,9 +68,17 @@ pub(crate) fn infer_func_types(
         }
     }
 
-    let mut val_tys: BTreeMap<MirVal, KirScalar> = BTreeMap::new();
-    let mut val_ty_names: BTreeMap<MirVal, String> = BTreeMap::new();
-    let mut const_texts: BTreeMap<MirVal, String> = BTreeMap::new();
+    let max_blk_id = f.blocks.iter().map(|b| b.id.0 as usize).max().unwrap_or(0);
+    let mut blk_by_id: Vec<Option<&taut_mir::BasicBlock>> = vec![None; max_blk_id.saturating_add(1)];
+    for bb in &f.blocks {
+        if let Some(slot) = blk_by_id.get_mut(bb.id.0 as usize) {
+            *slot = Some(bb);
+        }
+    }
+
+    let mut val_tys: MirValMap<KirScalar> = MirValMap::with_capacity(f.val_types.len().max(16));
+    let mut val_ty_names: MirValMap<String> = MirValMap::with_capacity(f.val_type_names.len().max(16));
+    let mut const_texts: MirValMap<String> = MirValMap::new();
     for (v, tname) in &f.val_type_names {
         merge_ty_name(&mut val_ty_names, *v, tname);
     }
@@ -79,7 +88,18 @@ pub(crate) fn infer_func_types(
         }
     }
 
-    for _ in 0..10 {
+    let mut prev_local_tys: BTreeMap<String, KirScalar> = BTreeMap::new();
+    let mut prev_local_ty_names_specs: usize = 0;
+    for iter_idx in 0..10 {
+        let prev_vt_edits = val_tys.edit_count();
+        let prev_vtn_edits = val_ty_names.edit_count();
+        if iter_idx > 0 {
+            prev_local_tys.clone_from(&local_tys);
+            prev_local_ty_names_specs = local_ty_names
+                .values()
+                .map(|s| ty_specificity(s) as usize)
+                .sum();
+        }
         for bb in &f.blocks {
             for bp in &bb.params {
                 if bp.ty != MirType::Any {
@@ -889,7 +909,7 @@ pub(crate) fn infer_func_types(
             // Propagate argument types & nominal type names BOTH forward & backward across CFG edges!
             match &bb.term {
                 MirTerminator::Jump { target, args } => {
-                    if let Some(tbb) = f.blocks.iter().find(|b| b.id == *target) {
+                    if let Some(tbb) = blk_by_id.get(target.0 as usize).copied().flatten() {
                         for (a, p) in args.iter().zip(tbb.params.iter()) {
                             if let Some(&at) = val_tys.get(a) {
                                 val_tys.entry(p.val).or_insert(at);
@@ -913,7 +933,7 @@ pub(crate) fn infer_func_types(
                     else_args,
                 } => {
                     val_tys.entry(*cond).or_insert(KirScalar::I1);
-                    if let Some(tbb) = f.blocks.iter().find(|b| b.id == *then_bb) {
+                    if let Some(tbb) = blk_by_id.get(then_bb.0 as usize).copied().flatten() {
                         for (a, p) in then_args.iter().zip(tbb.params.iter()) {
                             if let Some(&at) = val_tys.get(a) {
                                 val_tys.entry(p.val).or_insert(at);
@@ -928,7 +948,7 @@ pub(crate) fn infer_func_types(
                             }
                         }
                     }
-                    if let Some(ebb) = f.blocks.iter().find(|b| b.id == *else_bb) {
+                    if let Some(ebb) = blk_by_id.get(else_bb.0 as usize).copied().flatten() {
                         for (a, p) in else_args.iter().zip(ebb.params.iter()) {
                             if let Some(&at) = val_tys.get(a) {
                                 val_tys.entry(p.val).or_insert(at);
@@ -957,6 +977,18 @@ pub(crate) fn infer_func_types(
                 _ => {}
             }
         }
+        if iter_idx > 0
+            && val_tys.edit_count() == prev_vt_edits
+            && val_ty_names.edit_count() == prev_vtn_edits
+            && local_tys == prev_local_tys
+            && local_ty_names
+                .values()
+                .map(|s| ty_specificity(s) as usize)
+                .sum::<usize>()
+                == prev_local_ty_names_specs
+        {
+            break;
+        }
     }
 
     // Guarantee every referenced local slot has a concrete KIR type
@@ -973,6 +1005,11 @@ pub(crate) fn infer_func_types(
         }
     }
 
-    (val_tys, local_tys, val_ty_names, local_ty_names)
+    (
+        val_tys.into_btree_map(),
+        local_tys,
+        val_ty_names.into_btree_map(),
+        local_ty_names,
+    )
 }
 

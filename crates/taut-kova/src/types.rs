@@ -322,15 +322,42 @@ pub(crate) fn ty_specificity(s: &str) -> u8 {
     }
 }
 
-pub(crate) fn merge_ty_name<K: Ord>(map: &mut BTreeMap<K, String>, key: K, candidate: &str) {
+pub(crate) trait TyNameMap<K> {
+    fn get_ty_name(&self, key: &K) -> Option<&str>;
+    fn set_ty_name(&mut self, key: K, val: String);
+}
+
+impl<K: Ord> TyNameMap<K> for BTreeMap<K, String> {
+    #[inline]
+    fn get_ty_name(&self, key: &K) -> Option<&str> {
+        self.get(key).map(String::as_str)
+    }
+    #[inline]
+    fn set_ty_name(&mut self, key: K, val: String) {
+        self.insert(key, val);
+    }
+}
+
+impl TyNameMap<MirVal> for super::val_map::MirValMap<String> {
+    #[inline]
+    fn get_ty_name(&self, key: &MirVal) -> Option<&str> {
+        self.get(key).map(String::as_str)
+    }
+    #[inline]
+    fn set_ty_name(&mut self, key: MirVal, val: String) {
+        self.insert(key, val);
+    }
+}
+
+pub(crate) fn merge_ty_name<K, M: TyNameMap<K>>(map: &mut M, key: K, candidate: &str) {
     let cand = candidate.trim();
     let cand_spec = ty_specificity(cand);
     if cand_spec == 0 {
         return;
     }
-    let cur_spec = map.get(&key).map(|s| ty_specificity(s)).unwrap_or(0);
+    let cur_spec = map.get_ty_name(&key).map(ty_specificity).unwrap_or(0);
     if cand_spec > cur_spec {
-        map.insert(key, cand.to_string());
+        map.set_ty_name(key, cand.to_string());
     }
 }
 
@@ -712,7 +739,7 @@ pub(crate) fn is_known_byte_seq_ty_name(ty_name: Option<&str>) -> bool {
     matches!(head.as_str(), "Bytes" | "Text" | "String")
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct LayoutTables {
     /// Per-record ordered field definitions (`record_name -> [(field_name, field_type_name)]`).
     pub(crate) record_fields: BTreeMap<String, Vec<(String, String)>>,

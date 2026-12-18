@@ -3,6 +3,25 @@ use crate::span::Span;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod serde_span_pair_map {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer>(
+        map: &BTreeMap<(usize, usize), Vec<u32>>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(map.iter())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<(usize, usize), Vec<u32>>, D::Error> {
+        let entries: Vec<((usize, usize), Vec<u32>)> = Vec::deserialize(deserializer)?;
+        Ok(entries.into_iter().collect())
+    }
+}
+
 /// Per-file module visibility metadata recorded by `project.rs` when loading multi-file programs.
 /// Enforces default-qualified dotted imports (`import std.core as types` -> `types.xxx`) unless
 /// explicitly brought into unqualified scope via `import mod.*` or `import mod.{a, b}`.
@@ -17,6 +36,7 @@ pub struct FileVisibility {
     pub direct_items: BTreeMap<String, Vec<u32>>,
     /// Spans `(start, end)` inside this file resolved from an explicit qualified namespace access
     /// (e.g. `types.Positive`, `math.min`, `nn.Linear`) -> allowed defining package IDs.
+    #[serde(default, with = "serde_span_pair_map")]
     pub qualified_spans: BTreeMap<(usize, usize), Vec<u32>>,
     /// Imported module namespaces in this file (`ns_alias -> (included_pkg_ids, import_path)`)
     /// for actionable `E0108`/`E0106` diagnostics.

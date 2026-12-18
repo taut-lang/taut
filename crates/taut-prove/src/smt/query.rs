@@ -1760,6 +1760,12 @@ impl SmtQuery {
     }
 
     pub(super) fn solve_direct(&self) -> SmtOutcome {
+        if slice::opt_only_goal_has_unconstrained_int_symbol(self, &self.goal) {
+            taut_lean_smt::record_opt_prescreen_skip();
+            return SmtOutcome::Unknown(
+                "opt-only pre-screen: goal depends on unconstrained Int symbol".to_string(),
+            );
+        }
         // Sound Monotonicity Quantifier-Free Fast Path:
         // If the goal is quantifier-free and some premises contain `forall`/`exists` (such as
         // refined `List[RefinedElem]` element axioms), try solving without quantified premises first.
@@ -1809,6 +1815,16 @@ impl SmtQuery {
                 fast_q.allow_concrete_probe = false;
                 fast_q.need_model = false;
                 fast_q.premises = coi.premises;
+                if fast_q.speculative
+                    && !coi.lossy_connected
+                    && slice::opt_only_goal_has_unconstrained_int_symbol(&fast_q, &fast_q.goal)
+                {
+                    taut_lean_smt::record_opt_prescreen_skip();
+                    return SmtOutcome::Unknown(
+                        "opt-only pre-screen (post-COI): goal depends on unconstrained Int symbol"
+                            .to_string(),
+                    );
+                }
                 let fast_has_bv = fast_q.goal.contains("int2bv")
                     || fast_q.premises.iter().any(|p| p.contains("int2bv"));
                 if !fast_has_bv {
@@ -1919,8 +1935,13 @@ impl SmtQuery {
         }
 
         let shrink = fetch_model;
-        let initial_outcome =
-            taut_lean_smt::solve_smt_script(&script, &self.vars, fetch_model, shrink);
+        let initial_outcome = taut_lean_smt::solve_smt_script(
+            &script,
+            &self.vars,
+            fetch_model,
+            shrink,
+            self.speculative,
+        );
         if matches!(initial_outcome, SmtOutcome::Unknown(_))
             && (self.goal.contains("int2bv")
                 || self.premises.iter().any(|p| p.contains("int2bv"))

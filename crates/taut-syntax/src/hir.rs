@@ -250,6 +250,27 @@ pub fn mangle_top_fn_sym(
     }
 }
 
+mod serde_trait_impl_targets {
+    use super::ResolvedTraitImplMethod;
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::collections::BTreeMap;
+
+    pub fn serialize<S: Serializer>(
+        map: &BTreeMap<(String, String, String), ResolvedTraitImplMethod>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(map.iter())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<BTreeMap<(String, String, String), ResolvedTraitImplMethod>, D::Error> {
+        let entries: Vec<((String, String, String), ResolvedTraitImplMethod)> =
+            Vec::deserialize(deserializer)?;
+        Ok(entries.into_iter().collect())
+    }
+}
+
 /// Authoritative HIR record mapping a trait method in `impl Trait for Type` to its resolved
 /// inherent `Type.m` symbol and definition span (`D-76` cross-file inherent aggregation).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -540,7 +561,11 @@ pub struct VerifiedHir {
     pub opt_chain_wraps: BTreeMap<NodeId, bool>,
     /// Resolved trait-impl method targets `(target_head, iface_display, method_name) -> target`
     /// for cross-file `impl XTrait for Type {}` inherent method aggregation (`D-76`).
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "serde_trait_impl_targets"
+    )]
     pub trait_impl_method_targets: BTreeMap<(String, String, String), ResolvedTraitImplMethod>,
     /// `NodeId` -> compile-time evaluated `T.type.{size, align, name, offset_of(field)}` or
     /// `x.type.{...}` constant value (`D-76`, 0 runtime bytes, 0 RTTI).

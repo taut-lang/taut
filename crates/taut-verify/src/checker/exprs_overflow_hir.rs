@@ -73,6 +73,7 @@ impl CheckerCtx {
         q.need_model = false;
         if speculative {
             q.speculative = true;
+            q.opt_only_prescreen = true;
             q.rlimit = 60_000;
         }
         self.declare_query_vars(&mut q, smt_int_vars);

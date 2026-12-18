@@ -201,6 +201,7 @@ pub(crate) struct ParallelAnalysisCtx<'a> {
     pub(crate) flat_enums: &'a FlatEnumRegistry,
     pub(crate) unboxed_scalar_records: &'a BTreeSet<String>,
     pub(crate) fresh_record_return_fns: &'a BTreeSet<String>,
+    pub(crate) inout_preserves_unique: &'a BTreeMap<String, BTreeSet<usize>>,
     pub(crate) dead_return_fns: &'a BTreeSet<String>,
     pub(crate) fresh_enum_return_fns: &'a BTreeSet<String>,
     pub(crate) fresh_cow_return_fns: &'a BTreeSet<String>,
@@ -327,6 +328,7 @@ fn analyze_single_fn(
     let flat_enums = ctx.flat_enums;
     let unboxed_scalar_records = ctx.unboxed_scalar_records;
     let fresh_record_return_fns = ctx.fresh_record_return_fns;
+    let inout_preserves_unique = ctx.inout_preserves_unique;
     let dead_return_fns = ctx.dead_return_fns;
     let fresh_enum_return_fns = ctx.fresh_enum_return_fns;
     let fresh_cow_return_fns = ctx.fresh_cow_return_fns;
@@ -411,6 +413,7 @@ fn analyze_single_fn(
         &escaping_locals,
         &inout_param_map,
         fresh_record_return_fns,
+        inout_preserves_unique,
         layouts,
         unboxed_scalar_records,
     );

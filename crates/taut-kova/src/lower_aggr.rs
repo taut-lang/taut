@@ -49,6 +49,7 @@ pub(crate) struct AggregateEmitCtx<'a> {
     pub rec_rc: &'a RecRcPlan,
     pub enum_descs: &'a BTreeMap<String, super::rc_cleanup::EnumDropDescriptor>,
     pub needed_rec_drop_helpers: &'a mut BTreeSet<String>,
+    pub needed_cow_clone_helpers: &'a mut BTreeMap<String, super::record_cow::CowCloneHelperSpec>,
     pub enum_tag_blob_cache: &'a mut BTreeMap<i64, String>,
     pub data_blobs: &'a mut Vec<(String, Vec<u8>)>,
     pub extern_decls: &'a mut BTreeMap<String, String>,
@@ -708,10 +709,12 @@ pub(crate) fn emit_aggregate_inst(
                     emit_ensure_unique_record(
                         ctx.body_out,
                         ctx.extern_decls,
+                        ctx.needed_cow_clone_helpers,
                         &mut |p| (ctx.next_tmp)(p),
                         ctx.split_counter,
                         ctx.bb.id.0,
                         &treg,
+                        rec_tn,
                         nwords,
                         &field_tys,
                         Some(slot),
@@ -808,10 +811,10 @@ pub(crate) fn emit_aggregate_inst(
                 } else {
                     None
                 };
-                let oldf_opt = if old_drop_kind.is_some() {
-                    let oldf = (ctx.next_tmp)("oldf");
-                    let _ = writeln!(ctx.body_out, "    {} = load.ptr<as0> {}, align 8", oldf, ptr);
-                    Some(oldf)
+                let oldfi_opt = if old_drop_kind.is_some() {
+                    let oldfi = (ctx.next_tmp)("oldfi");
+                    let _ = writeln!(ctx.body_out, "    {} = load.i64 {}, align 8", oldfi, ptr);
+                    Some(oldfi)
                 } else {
                     None
                 };
@@ -822,7 +825,33 @@ pub(crate) fn emit_aggregate_inst(
                     reg_name(*val),
                     vty.align()
                 );
-                if let (Some(kind), Some(oldf)) = (old_drop_kind, oldf_opt) {
+                if let (Some(kind), Some(oldfi)) = (old_drop_kind, oldfi_opt) {
+                    let sid = *ctx.split_counter;
+                    *ctx.split_counter += 1;
+                    let drop_lbl = format!("fdrop_{}_{}", ctx.bb.id.0, sid);
+                    let done_lbl = format!("fdrop_done_{}_{}", ctx.bb.id.0, sid);
+                    let fdz = (ctx.next_tmp)("fdz");
+                    let fdnz = (ctx.next_tmp)("fdnz");
+                    let _ = writeln!(ctx.body_out, "    {} = const.i64 0", fdz);
+                    let _ = writeln!(
+                        ctx.body_out,
+                        "    {} = icmp.ne.i1 {}, {}",
+                        fdnz, oldfi, fdz
+                    );
+                    let _ = writeln!(
+                        ctx.body_out,
+                        "    br.cold {}, {}(), {}()",
+                        fdnz, drop_lbl, done_lbl
+                    );
+                    let _ = writeln!(ctx.body_out, "{}():", drop_lbl);
+                    *ctx.used_bcast = true;
+                    let oldf = (ctx.next_tmp)("oldf");
+                    let _ = writeln!(ctx.body_out, "    store %bcast, {}, align 8", oldfi);
+                    let _ = writeln!(
+                        ctx.body_out,
+                        "    {} = load.ptr<as0> %bcast, align 8",
+                        oldf
+                    );
                     match kind {
                         0 => {
                             ctx.extern_decls.insert(
@@ -874,6 +903,8 @@ pub(crate) fn emit_aggregate_inst(
                             );
                         }
                     }
+                    let _ = writeln!(ctx.body_out, "    jmp {}()", done_lbl);
+                    let _ = writeln!(ctx.body_out, "{}():", done_lbl);
                 }
                 let _ = writeln!(
                     ctx.body_out,

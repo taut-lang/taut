@@ -1258,13 +1258,23 @@ pub pure fn scale2(x Int) Int
         let full_bytes: u64 = std::fs::read_dir(&full_dir)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+            .filter(|e| {
+                matches!(
+                    e.path().extension().and_then(|s| s.to_str()),
+                    Some("bin" | "json")
+                )
+            })
             .map(|e| e.metadata().unwrap().len())
             .sum();
         let summary_bytes: u64 = std::fs::read_dir(&summary_dir)
             .unwrap()
             .filter_map(|e| e.ok())
-            .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json"))
+            .filter(|e| {
+                matches!(
+                    e.path().extension().and_then(|s| s.to_str()),
+                    Some("bin" | "json")
+                )
+            })
             .map(|e| e.metadata().unwrap().len())
             .sum();
         assert!(
@@ -1522,4 +1532,95 @@ pub pure fn f(x Int) Int
             !r_bad.ok,
             "P1-05: rev_bad cache entry was poisoned by concurrent rev_ok!"
         );
+    }
+
+    #[test]
+    fn def216_verified_hir_trait_impl_persists_and_hits_warm_disk_cache() {
+        let src = r#"
+pub trait Drop {
+    fn drop(inout self)
+}
+
+pub trait Measurable {
+    pure fn weight(self) Int
+}
+
+pub record Handle {
+    pub fd Int
+}
+
+impl Handle {
+    pub fn drop(inout self) {
+        self.fd = -1
+    }
+
+    pub pure fn weight(self) Int {
+        self.fd
+    }
+}
+
+impl Drop for Handle {}
+impl Measurable for Handle {}
+
+pub fn main() Int {
+    var h = Handle { fd = 7 }
+    h.weight()
+}
+"#;
+        let prog = parse(src).expect("parse def216 fixture");
+        let cache_dir = std::env::temp_dir().join(format!(
+            "taut_def216_verify_disk_cache_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&cache_dir);
+
+        let ser_err_before = crate::db_disk::cache_serialization_error_count();
+
+        // 1. Cold full check -> MISS, MUST persist non-empty `verify_<VER>/*.bin` with 0 serialization errors.
+        let (rep1, hit1) = check_program_cached_on_disk(&prog, &cache_dir);
+        assert!(rep1.ok, "def216 fixture must verify cleanly: {:?}", rep1.diagnostics);
+        assert!(!hit1, "cold check must miss");
+        assert!(
+            !rep1.mir.hir.trait_impl_method_targets.is_empty(),
+            "def216 fixture must exercise non-empty VerifiedHir::trait_impl_method_targets"
+        );
+        assert_eq!(
+            crate::db_disk::cache_serialization_error_count(),
+            ser_err_before,
+            "DEF-216: cache persistence must produce zero serialization errors"
+        );
+
+        // Verify JSON serialization of `VerifiedHir` & `CheckReport` also succeeds cleanly!
+        let hir_json = serde_json::to_vec(&rep1.mir.hir)
+            .expect("DEF-216: VerifiedHir with non-empty trait_impl_method_targets must serialize to JSON");
+        let hir_rt: taut_syntax::VerifiedHir =
+            serde_json::from_slice(&hir_json).expect("DEF-216: VerifiedHir JSON roundtrip");
+        assert_eq!(
+            hir_rt.trait_impl_method_targets,
+            rep1.mir.hir.trait_impl_method_targets
+        );
+
+        let full_dir = cache_dir.join(format!("verify_{}", VERIFY_CACHE_VERSION));
+        let full_entries: Vec<_> = std::fs::read_dir(&full_dir)
+            .expect("verify_<VER> directory must exist")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.metadata().map(|m| m.len() > 0).unwrap_or(false))
+            .collect();
+        assert!(
+            !full_entries.is_empty(),
+            "DEF-216: verify_{} must contain non-empty persisted cache entry",
+            VERIFY_CACHE_VERSION
+        );
+
+        // 2. Warm full check (as used by `taut build`) -> MUST HIT!
+        let (rep2, hit2) = check_program_cached_on_disk(&prog, &cache_dir);
+        assert!(hit2, "DEF-216: warm full check MUST hit persisted disk cache!");
+        assert!(rep2.ok);
+        assert_eq!(
+            rep2.mir.hir.trait_impl_method_targets,
+            rep1.mir.hir.trait_impl_method_targets,
+            "DEF-216: warm disk cache hit must preserve trait_impl_method_targets verbatim"
+        );
+
+        let _ = std::fs::remove_dir_all(&cache_dir);
     }

@@ -47,6 +47,7 @@ pub(crate) struct CallEmitCtx<'a> {
     pub(crate) rec_rc: &'a RecRcPlan,
     pub(crate) needed_rec_drop_helpers: &'a mut BTreeSet<String>,
     pub(crate) needed_rec_freeze_helpers: &'a mut BTreeSet<String>,
+    pub(crate) needed_cow_clone_helpers: &'a mut BTreeMap<String, super::record_cow::CowCloneHelperSpec>,
     pub(crate) custom_taut_drops: &'a mut super::closure_rc::CustomTautObjDropRegistry,
     pub(crate) unboxed_scalar_records: &'a BTreeSet<String>,
     pub(crate) borrowed_flat_loads: &'a BTreeSet<MirVal>,
@@ -121,6 +122,7 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
     let tracked_borrow_locals = ctx.tracked_borrow_locals;
     let record_drop_graph = ctx.record_drop_graph;
     let needed_rec_drop_helpers = &mut *ctx.needed_rec_drop_helpers;
+    let needed_cow_clone_helpers = &mut *ctx.needed_cow_clone_helpers;
     let unboxed_scalar_records = ctx.unboxed_scalar_records;
     let borrowed_flat_loads = ctx.borrowed_flat_loads;
     let flat_pod_enabled = ctx.flat_pod_enabled;
@@ -1150,10 +1152,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                         base_p = emit_ensure_unique_record(
                                             &mut body_out,
                                             &mut extern_decls,
+                                            needed_cow_clone_helpers,
                                             &mut next_tmp,
                                             &mut split_counter,
                                             bb.id.0,
                                             &base_p,
+                                            rec_tn,
                                             nw,
                                             &ftys,
                                             None,
@@ -1270,10 +1274,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                             let _ = emit_ensure_unique_record(
                                                 &mut body_out,
                                                 &mut extern_decls,
+                                                needed_cow_clone_helpers,
                                                 &mut next_tmp,
                                                 &mut split_counter,
                                                 bb.id.0,
                                                 &cur,
+                                                slot_tn,
                                                 nw,
                                                 &ftys,
                                                 None,
@@ -1321,10 +1327,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                             base_p = emit_ensure_unique_record(
                                                 &mut body_out,
                                                 &mut extern_decls,
+                                                needed_cow_clone_helpers,
                                                 &mut next_tmp,
                                                 &mut split_counter,
                                                 bb.id.0,
                                                 &base_p,
+                                                rec_tn,
                                                 nw,
                                                 &ftys,
                                                 None,
@@ -1362,10 +1370,12 @@ pub(crate) fn emit_call_or_method(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> 
                                             let _ = emit_ensure_unique_record(
                                                 &mut body_out,
                                                 &mut extern_decls,
+                                                needed_cow_clone_helpers,
                                                 &mut next_tmp,
                                                 &mut split_counter,
                                                 bb.id.0,
                                                 &cur_sub,
+                                                sub_tn.as_deref(),
                                                 snw,
                                                 &sftys,
                                                 None,

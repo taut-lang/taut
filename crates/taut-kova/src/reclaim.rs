@@ -601,7 +601,6 @@ pub(crate) fn compute_params_non_escaping_ro(
                 let is_raw_param = super::borrow_release::is_raw_ptr_param_ty(sig, pi);
                 let scan_raw = !shell_only
                     && (sig.params.get(pi) == Some(&KirScalar::Ptr) || is_raw_param)
-                    && !sig.inout_indices.contains(&pi)
                     && (raw_changed_prev || ((cur_pure_raw >> pi) & 1) != 0);
                 if !bit_live && !scan_raw {
                     continue;

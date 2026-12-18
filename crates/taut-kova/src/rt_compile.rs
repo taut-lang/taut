@@ -93,7 +93,7 @@ fn host_taut_target_str() -> &'static str {
 }
 
 const KOVA_PURE_RT_CACHE_VERSION: &str = "kova-pure-rt-v11-content-hash-def179a";
-const KOVA_PURE_RT_OPT_LEVEL: &str = "O2";
+const KOVA_PURE_RT_OPT_LEVEL: &str = "O3";
 
 fn current_compiler_exe_fingerprint() -> String {
     env::current_exe()

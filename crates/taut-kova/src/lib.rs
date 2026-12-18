@@ -45,6 +45,8 @@ pub mod tv_loop_cutpoint;
 pub mod tv_trap;
 pub mod types;
 pub mod types_infer;
+pub(crate) mod unit_cache;
+pub(crate) mod val_map;
 pub mod validate;
 pub mod validate_module;
 

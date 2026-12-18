@@ -39,6 +39,7 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
     let tracked_borrow_locals = ctx.tracked_borrow_locals;
     let record_drop_graph = ctx.record_drop_graph;
     let needed_rec_drop_helpers = &mut *ctx.needed_rec_drop_helpers;
+    let needed_cow_clone_helpers = &mut *ctx.needed_cow_clone_helpers;
     let unboxed_scalar_records = ctx.unboxed_scalar_records;
     let borrowed_flat_loads = ctx.borrowed_flat_loads;
     let flat_pod_enabled = ctx.flat_pod_enabled;
@@ -135,10 +136,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 let _ = emit_ensure_unique_record(
                                     &mut body_out,
                                     &mut extern_decls,
+                                    needed_cow_clone_helpers,
                                     &mut next_tmp,
                                     &mut split_counter,
                                     bb.id.0,
                                     &cur,
+                                    slot_tn,
                                     nw,
                                     &ftys,
                                     None,
@@ -209,10 +212,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                 let uniq = emit_ensure_unique_record(
                                     &mut body_out,
                                     &mut extern_decls,
+                                    needed_cow_clone_helpers,
                                     &mut next_tmp,
                                     &mut split_counter,
                                     bb.id.0,
                                     &base_p,
+                                    rec_tn,
                                     nw,
                                     &ftys,
                                     None,
@@ -931,10 +936,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                         let _ = emit_ensure_unique_record(
                                             &mut body_out,
                                             &mut extern_decls,
+                                            needed_cow_clone_helpers,
                                             &mut next_tmp,
                                             &mut split_counter,
                                             bb.id.0,
                                             &cur,
+                                            slot_tn,
                                             nw,
                                             &ftys,
                                             None,
@@ -973,10 +980,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                         let _ = emit_ensure_unique_record(
                                             &mut body_out,
                                             &mut extern_decls,
+                                            needed_cow_clone_helpers,
                                             &mut next_tmp,
                                             &mut split_counter,
                                             bb.id.0,
                                             &cur_sub,
+                                            sub_tn.as_deref(),
                                             snw,
                                             &sftys,
                                             None,
@@ -1024,10 +1033,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                         let _ = emit_ensure_unique_record(
                                             &mut body_out,
                                             &mut extern_decls,
+                                            needed_cow_clone_helpers,
                                             &mut next_tmp,
                                             &mut split_counter,
                                             bb.id.0,
                                             &cur_sub,
+                                            sub_tn.as_deref(),
                                             snw,
                                             &sftys,
                                             None,
@@ -1113,10 +1124,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                             let _ = emit_ensure_unique_record(
                                                 &mut body_out,
                                                 &mut extern_decls,
+                                                needed_cow_clone_helpers,
                                                 &mut next_tmp,
                                                 &mut split_counter,
                                                 bb.id.0,
                                                 &cur,
+                                                slot_tn,
                                                 nw,
                                                 &ftys,
                                                 None,
@@ -1164,10 +1177,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                             base_p = emit_ensure_unique_record(
                                                 &mut body_out,
                                                 &mut extern_decls,
+                                                needed_cow_clone_helpers,
                                                 &mut next_tmp,
                                                 &mut split_counter,
                                                 bb.id.0,
                                                 &base_p,
+                                                rec_tn,
                                                 nw,
                                                 &ftys,
                                                 None,
@@ -1199,10 +1214,12 @@ pub(crate) fn emit_method_call(ctx: &mut CallEmitCtx<'_>, inst: &MirInst) -> Res
                                             let _ = emit_ensure_unique_record(
                                                 &mut body_out,
                                                 &mut extern_decls,
+                                                needed_cow_clone_helpers,
                                                 &mut next_tmp,
                                                 &mut split_counter,
                                                 bb.id.0,
                                                 &cur_sub,
+                                                sub_tn.as_deref(),
                                                 snw,
                                                 &sftys,
                                                 None,

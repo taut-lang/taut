@@ -729,8 +729,249 @@ pub fn compile_owned_mir_with_kova(
         lib_export_mode: !matches!(opts.output_kind, KovaOutputKind::Executable),
     };
 
+    let no_split = env::var("TAUT_KOVA_NO_SPLIT").as_deref() == Ok("1");
+    let no_cache = env::var("TAUT_NO_CACHE").as_deref() == Ok("1");
+    let sanitize_env = env::var("TAUT_SANITIZE").unwrap_or_default();
+    let kova_fp = kova_bin_fingerprint(kova_bin.as_deref());
+    let inline_leaf_max_insts = resolve_kova_inline_leaf_max_insts(&opts.opt_level);
+    let has_c_sources = !opts.extra_c_sources.is_empty()
+        || !opts.link_libs.is_empty()
+        || !meta_c_sources.is_empty()
+        || !meta_link_libs.is_empty();
+
+    let can_try_incremental = !no_split
+        && !no_cache
+        && !target.is_wasm
+        && !opts.debug_info
+        && !opts.validate_lowering
+        && opts.emit_kir_path.is_none()
+        && matches!(opts.output_kind, KovaOutputKind::Executable | KovaOutputKind::SharedLib)
+        && opts.build_cache_dir.is_some()
+        && !kir_fn_to_pkg.is_empty();
+
+    let fastbin_link_salt: Vec<u8> = if can_try_incremental {
+        let mut sh = Sha256::new();
+        sh.update(opts.shared_soname.as_deref().unwrap_or("").as_bytes());
+        sh.update([
+            opts.debug_info as u8,
+            opts.print_return_value as u8,
+            opts.force_run_stats_main as u8,
+            opts.output_kind as u8,
+            opts.no_runtime as u8,
+        ]);
+        for p in &meta_c_sources {
+            sh.update(p.to_string_lossy().as_bytes());
+            if let Ok(b) = fs::read(p) {
+                sh.update(&b);
+            }
+        }
+        for l in &meta_link_libs {
+            sh.update(l.as_bytes());
+        }
+        for f in &meta_link_frameworks {
+            sh.update(f.as_bytes());
+        }
+        for p in &opts.extra_c_sources {
+            sh.update(p.to_string_lossy().as_bytes());
+            if let Ok(b) = fs::read(p) {
+                sh.update(&b);
+            }
+        }
+        for l in &opts.link_libs {
+            sh.update(l.as_bytes());
+        }
+        for d in &opts.link_dirs {
+            sh.update(d.as_bytes());
+        }
+        sh.finalize().to_vec()
+    } else {
+        Vec::new()
+    };
+
+    let mut fallback_prepared = None;
+    let mut incremental_ready = None;
+    if can_try_incremental
+        && let Some(cdir) = opts.build_cache_dir.as_deref()
+    {
+        match super::unit_cache::try_compile_incremental_mir_units(
+            &mir,
+            &emit_opts,
+            &kir_fn_to_pkg,
+            &pkg_buckets,
+            inline_leaf_max_insts,
+            kova_bin.as_deref(),
+            &target,
+            &opts.opt_level,
+            cdir,
+            &kova_fp,
+            &sanitize_env,
+            &fastbin_link_salt,
+            out_path,
+            wants_exec,
+        )? {
+            super::unit_cache::IncrementalBuildOutcome::FastbinHit {
+                cache_total,
+                kir_bytes,
+                emitted_fns,
+                nsw_ops,
+                ovf_ops,
+                tailcalls,
+                kir_emit_ms,
+            } => {
+                drop(emit_opts);
+                drop(mir);
+                let binary_bytes = fs::metadata(out_path).map(|m| m.len()).unwrap_or(0);
+                return Ok(KovaBuildArtifact {
+                    output_path: out_path.display().to_string(),
+                    target_name: target.display_name.to_string(),
+                    binary_bytes,
+                    kir_bytes,
+                    emitted_fns,
+                    nsw_ops,
+                    ovf_ops,
+                    tailcalls,
+                    kir_emit_ms,
+                    tv_ms: 0.0,
+                    tv_proved: 0,
+                    tv_skipped: 0,
+                    kova_compile_ms: 0.0,
+                    link_ms: 0.0,
+                    cache_hit: true,
+                    cache_hits: cache_total,
+                    cache_total,
+                });
+            }
+            super::unit_cache::IncrementalBuildOutcome::Compiled {
+                compiled_objs,
+                cache_hits,
+                cache_total,
+                kir_bytes,
+                emitted_fns,
+                nsw_ops,
+                ovf_ops,
+                tailcalls,
+                entry_returns_unit,
+                entry_returns_bool,
+                entry_returns_float,
+                uses_taut_rt,
+                uses_http,
+                uses_os,
+                has_non_kova_extern,
+                kir_emit_ms,
+                kova_compile_ms,
+                fastbin_cache_path,
+            } => {
+                incremental_ready = Some((
+                    compiled_objs,
+                    cache_hits,
+                    cache_total,
+                    kir_bytes,
+                    emitted_fns,
+                    nsw_ops,
+                    ovf_ops,
+                    tailcalls,
+                    entry_returns_unit,
+                    entry_returns_bool,
+                    entry_returns_float,
+                    uses_taut_rt,
+                    uses_http,
+                    uses_os,
+                    has_non_kova_extern,
+                    kir_emit_ms,
+                    kova_compile_ms,
+                    fastbin_cache_path,
+                ));
+            }
+            super::unit_cache::IncrementalBuildOutcome::FallbackMonolithic(prep) => {
+                fallback_prepared = Some(prep);
+            }
+        }
+    }
+
+    let (
+        compiled_objs,
+        cache_hits,
+        cache_total,
+        kir_bytes,
+        emitted_fns_len,
+        nsw_ops,
+        ovf_ops,
+        tailcalls,
+        entry_returns_unit,
+        entry_returns_bool,
+        entry_returns_float,
+        uses_taut_rt,
+        uses_http,
+        uses_os,
+        needs_rt_link,
+        kir_emit_ms,
+        tv_ms,
+        tv_proved,
+        tv_skipped,
+        kova_compile_ms,
+        fastbin_cache_path,
+        is_direct_output,
+    ) = if let Some((
+        compiled_objs,
+        cache_hits,
+        cache_total,
+        kir_bytes,
+        emitted_fns_len,
+        nsw_ops,
+        ovf_ops,
+        tailcalls,
+        entry_returns_unit,
+        entry_returns_bool,
+        entry_returns_float,
+        uses_taut_rt,
+        uses_http,
+        uses_os,
+        has_non_kova_extern,
+        kir_emit_ms,
+        kova_compile_ms,
+        fastbin_cache_path,
+    )) = incremental_ready
+    {
+        drop(emit_opts);
+        drop(mir);
+        if let Some(parent) = out_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| format!("failed to create dir: {e}"))?;
+        }
+        let needs_rt_link = wants_exec
+            && (uses_taut_rt || has_c_sources || has_non_kova_extern || opts.debug_info);
+        (
+            compiled_objs,
+            cache_hits,
+            cache_total,
+            kir_bytes,
+            emitted_fns_len,
+            nsw_ops,
+            ovf_ops,
+            tailcalls,
+            entry_returns_unit,
+            entry_returns_bool,
+            entry_returns_float,
+            uses_taut_rt,
+            uses_http,
+            uses_os,
+            needs_rt_link,
+            kir_emit_ms,
+            0.0f64,
+            0usize,
+            0usize,
+            kova_compile_ms,
+            fastbin_cache_path,
+            false,
+        )
+    } else {
     let t_kir = Instant::now();
-    let kir = emit_kir_from_mir(&mir, &emit_opts)?;
+    let kir = if let Some(prep) = fallback_prepared {
+        super::lower::finish_monolithic_kir_from_prepared(prep)?
+    } else {
+        emit_kir_from_mir(&mir, &emit_opts)?
+    };
     let kir_emit_ms = t_kir.elapsed().as_secs_f64() * 1000.0;
     // Free `KovaProgramMeta` immediately after KIR emission.
     drop(emit_opts);
@@ -793,11 +1034,9 @@ pub fn compile_owned_mir_with_kova(
     let uses_taut_rt = kir.uses_taut_rt;
     let uses_http = kir.kir_text.contains("taut_sys_http");
     let uses_os = kir.kir_text.contains("@taut_sys_");
-    let has_drop_helpers = kir.kir_text.contains("\nfn @__kova_drop_");
-    let has_c_sources = !opts.extra_c_sources.is_empty()
-        || !opts.link_libs.is_empty()
-        || !meta_c_sources.is_empty()
-        || !meta_link_libs.is_empty();
+    let has_drop_helpers = kir.kir_text.contains("\nfn @__kova_drop_")
+        || kir.kir_text.contains("\nfn @__kova_freeze_")
+        || kir.kir_text.contains("\nfn @__kova_cow_clone_");
     let has_non_kova_extern = kir.extern_fns.iter().any(|s| !s.starts_with("kova_rt_"));
     let needs_rt_link =
         wants_exec && (uses_taut_rt || has_c_sources || has_non_kova_extern || opts.debug_info);
@@ -812,8 +1051,6 @@ pub fn compile_owned_mir_with_kova(
             .collect::<BTreeSet<u32>>()
             .len()
     };
-    let no_split = env::var("TAUT_KOVA_NO_SPLIT").as_deref() == Ok("1");
-    let inline_leaf_max_insts = resolve_kova_inline_leaf_max_insts(&opts.opt_level);
     let can_split = distinct_user_pkgs >= 2
         && !target.is_wasm
         && opts.emit_kir_path.is_none()
@@ -825,10 +1062,6 @@ pub fn compile_owned_mir_with_kova(
     } else {
         1
     };
-
-    let no_cache = env::var("TAUT_NO_CACHE").as_deref() == Ok("1");
-    let sanitize_env = env::var("TAUT_SANITIZE").unwrap_or_default();
-    let kova_fp = kova_bin_fingerprint(kova_bin.as_deref());
 
     // Shared whole-build fastbin cache (`<build_cache_dir>/fastbin_v1_kova_<bucket>__<sha256>.out`).
     // Bypass when `--no-cache`, `--emit-kir`/`--dump-kir`, `--validate-lowering`, or macOS `-g`
@@ -1146,6 +1379,31 @@ pub fn compile_owned_mir_with_kova(
         0.0
     } else {
         t_kova.elapsed().as_secs_f64() * 1000.0
+    };
+    (
+        compiled_objs,
+        cache_hits,
+        cache_total,
+        kir_bytes,
+        emitted_fns_len,
+        nsw_ops,
+        ovf_ops,
+        tailcalls,
+        entry_returns_unit,
+        entry_returns_bool,
+        entry_returns_float,
+        uses_taut_rt,
+        uses_http,
+        uses_os,
+        needs_rt_link,
+        kir_emit_ms,
+        tv_ms,
+        tv_proved,
+        tv_skipped,
+        kova_compile_ms,
+        fastbin_cache_path,
+        is_direct_output,
+    )
     };
 
     let cleanup_compiled_objs = |objs: &[(PathBuf, bool)]| {

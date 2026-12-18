@@ -15,23 +15,80 @@ use super::calls::{emit_call_or_method, CallEmitCtx};
 use super::containers::{emit_container_inst, ContainerEmitCtx};
 use super::microkernel::MicrokernelSet;
 use super::drop_ir::{RecordDropGraph, emit_drop_managed_slot};
-use super::flat_enum::{compute_flat_enum_registry, compute_packed_pod_layouts};
+use super::flat_enum::{FlatEnumRegistry, PackedPodLayout, compute_flat_enum_registry, compute_packed_pod_layouts};
 use super::lower_aggr::{AggregateEmitCtx, emit_aggregate_inst};
 use super::lower_ops::{emit_scalar_or_mem_inst, ScalarOpCtx};
 use super::lower_par::{
-    FnPostEmitValidate, FnPreEmitPlan, ParallelAnalysisCtx, analyze_all_fns_par,
+    FnPostEmitValidate, FnPreEmitPlan, InferredFuncTypes, ParallelAnalysisCtx, analyze_all_fns_par,
     infer_all_func_types_par, validate_and_clean_fn_kir_par,
 };
 use super::reclaim::*;
+use super::record_cow::CowCloneHelperSpec;
 use super::ssa_opt::*;
 pub use super::types::{KirEmitOptions, KirModuleOutput};
 use super::types::*;
 use super::validate::{compute_fresh_record_return_fns, is_non_escaping_readonly_sig};
 
+/// Whole-program light summaries computed once before either monolithic or incremental per-unit
+/// KIR emission (`T3`).
+pub(crate) struct PreparedKovaModule<'a> {
+    pub(crate) mir: &'a MirProgram,
+    pub(crate) opts: &'a KirEmitOptions,
+    pub(crate) funcs: Vec<&'a taut_mir::MirFunction>,
+    pub(crate) sigs: BTreeMap<String, FnSig>,
+    pub(crate) layouts: LayoutTables,
+    pub(crate) inferred_funcs: Vec<InferredFuncTypes>,
+    pub(crate) flat_pod_enabled: BTreeSet<String>,
+    pub(crate) flat_i32_enabled: BTreeSet<String>,
+    pub(crate) flat_enums: FlatEnumRegistry,
+    pub(crate) packed_pod_layouts: BTreeMap<String, PackedPodLayout>,
+    pub(crate) unboxed_scalar_records: BTreeSet<String>,
+    pub(crate) fresh_record_return_fns: BTreeSet<String>,
+    pub(crate) inout_preserves_unique: BTreeMap<String, BTreeSet<usize>>,
+    pub(crate) dead_return_fns: BTreeSet<String>,
+    pub(crate) fresh_enum_return_fns: BTreeSet<String>,
+    pub(crate) fresh_cow_return_fns: BTreeSet<String>,
+    pub(crate) inline_int_ord_cmp: bool,
+    pub(crate) inline_scalar_eq_fns: BTreeSet<String>,
+    pub(crate) inline_unit_enum_eq_fns: BTreeSet<String>,
+    pub(crate) record_drop_graph: RecordDropGraph,
+    pub(crate) uses_taut_rt: bool,
+    pub(crate) module_uses_concurrency: bool,
+    pub(crate) entry_fn: Option<String>,
+    pub(crate) entry_returns_unit: bool,
+    pub(crate) entry_returns_bool: bool,
+    pub(crate) entry_returns_float: bool,
+}
+
+/// Output of lowering an arbitrary subset of functions from a `PreparedKovaModule`.
+pub(crate) struct LoweredSubsetKir {
+    pub(crate) body_out: String,
+    pub(crate) data_blobs: Vec<(String, Vec<u8>)>,
+    pub(crate) extern_decls: BTreeMap<String, String>,
+    pub(crate) needed_rec_drop_helpers: BTreeSet<String>,
+    pub(crate) needed_rec_freeze_helpers: BTreeSet<String>,
+    pub(crate) needed_cow_clone_helpers: BTreeMap<String, CowCloneHelperSpec>,
+    pub(crate) used_statics: BTreeSet<String>,
+    pub(crate) emitted_fns: Vec<String>,
+    pub(crate) nsw_ops: usize,
+    pub(crate) ovf_ops: usize,
+    pub(crate) tailcalls: usize,
+    pub(crate) switches: usize,
+    pub(crate) precond_assumes: usize,
+}
+
 pub fn emit_kir_from_mir(
     mir: &MirProgram,
     opts: &KirEmitOptions,
 ) -> Result<KirModuleOutput, String> {
+    let prep = prepare_kova_module(mir, opts)?;
+    finish_monolithic_kir_from_prepared(prep)
+}
+
+pub(crate) fn prepare_kova_module<'a>(
+    mir: &'a MirProgram,
+    opts: &'a KirEmitOptions,
+) -> Result<PreparedKovaModule<'a>, String> {
     let funcs = select_reachable_functions(mir, opts.root_fns.as_deref());
     if funcs.is_empty() {
         return Err("Kova backend: no reachable MIR functions to emit".to_string());
@@ -138,7 +195,7 @@ pub fn emit_kir_from_mir(
     );
     let flat_i32_enabled =
         compute_flat_i32_enabled(&funcs, &inferred_funcs, &sigs, uses_taut_rt);
-    let mut flat_enums = compute_flat_enum_registry(
+    let flat_enums = compute_flat_enum_registry(
         &funcs,
         &inferred_funcs,
         &sigs,
@@ -191,12 +248,21 @@ pub fn emit_kir_from_mir(
         &layouts,
         &unboxed_scalar_records,
     );
+    let inout_preserves_unique = super::record_cow::compute_inout_preserves_unique_params(
+        &funcs,
+        &inferred_funcs,
+        &sigs,
+        &fresh_record_return_fns,
+        &layouts,
+        &unboxed_scalar_records,
+    );
     if !uses_taut_rt
         && super::rec_rc::detect_aliased_heap_rec_needs_rt(
             &funcs,
             &inferred_funcs,
             &sigs,
             &fresh_record_return_fns,
+            &inout_preserves_unique,
             &layouts,
             &unboxed_scalar_records,
         )
@@ -246,28 +312,103 @@ pub fn emit_kir_from_mir(
     super::rc_cleanup::populate_graph_enum_descriptors(&mut record_drop_graph, &inferred_funcs, &sigs, &layouts, &flat_pod_enabled, &unboxed_scalar_records, opts.meta.as_ref());
     let record_drop_graph = record_drop_graph;
     layouts.prewarm_record_layouts(&funcs);
+    let module_uses_concurrency = super::closure_rc::detect_module_uses_concurrency(&funcs);
+    Ok(PreparedKovaModule {
+        mir,
+        opts,
+        funcs,
+        sigs,
+        layouts,
+        inferred_funcs,
+        flat_pod_enabled,
+        flat_i32_enabled,
+        flat_enums,
+        packed_pod_layouts,
+        unboxed_scalar_records,
+        fresh_record_return_fns,
+        inout_preserves_unique,
+        dead_return_fns,
+        fresh_enum_return_fns,
+        fresh_cow_return_fns,
+        inline_int_ord_cmp,
+        inline_scalar_eq_fns,
+        inline_unit_enum_eq_fns,
+        record_drop_graph,
+        uses_taut_rt,
+        module_uses_concurrency,
+        entry_fn,
+        entry_returns_unit,
+        entry_returns_bool,
+        entry_returns_float,
+    })
+}
+
+pub(crate) fn lower_fn_subset_to_kir(
+    prep: &PreparedKovaModule<'_>,
+    fn_indices: &[usize],
+    inferred_override: Option<Vec<InferredFuncTypes>>,
+    content_addressed_closures: bool,
+    emit_kir_bridge: bool,
+) -> Result<LoweredSubsetKir, String> {
+    let mir = prep.mir;
+    let opts = prep.opts;
+    let sigs = &prep.sigs;
+    let mut layouts = prep.layouts.clone();
+    let flat_pod_enabled = &prep.flat_pod_enabled;
+    let flat_i32_enabled = &prep.flat_i32_enabled;
+    let mut flat_enums = prep.flat_enums.clone();
+    let packed_pod_layouts = &prep.packed_pod_layouts;
+    let unboxed_scalar_records = &prep.unboxed_scalar_records;
+    let fresh_record_return_fns = &prep.fresh_record_return_fns;
+    let inout_preserves_unique = &prep.inout_preserves_unique;
+    let dead_return_fns = &prep.dead_return_fns;
+    let fresh_enum_return_fns = &prep.fresh_enum_return_fns;
+    let fresh_cow_return_fns = &prep.fresh_cow_return_fns;
+    let inline_int_ord_cmp = prep.inline_int_ord_cmp;
+    let inline_scalar_eq_fns = &prep.inline_scalar_eq_fns;
+    let inline_unit_enum_eq_fns = &prep.inline_unit_enum_eq_fns;
+    let record_drop_graph = &prep.record_drop_graph;
+    let uses_taut_rt = prep.uses_taut_rt;
+
+    let funcs: Vec<&taut_mir::MirFunction> = fn_indices.iter().map(|&i| prep.funcs[i]).collect();
+    let subset_inferred: Vec<InferredFuncTypes> = match inferred_override {
+        Some(v) => v,
+        None => fn_indices
+            .iter()
+            .map(|&i| prep.inferred_funcs[i].clone())
+            .collect(),
+    };
+
     let mut pre_emit_plans = {
         let par_ctx = ParallelAnalysisCtx {
-            sigs: &sigs,
+            sigs,
             layouts: &layouts,
-            flat_pod_enabled: &flat_pod_enabled,
-            flat_i32_enabled: &flat_i32_enabled,
+            flat_pod_enabled,
+            flat_i32_enabled,
             flat_enums: &flat_enums,
-            unboxed_scalar_records: &unboxed_scalar_records,
-            fresh_record_return_fns: &fresh_record_return_fns,
-            dead_return_fns: &dead_return_fns,
-            fresh_enum_return_fns: &fresh_enum_return_fns,
-            fresh_cow_return_fns: &fresh_cow_return_fns,
-            record_drop_graph: &record_drop_graph,
+            unboxed_scalar_records,
+            fresh_record_return_fns,
+            inout_preserves_unique,
+            dead_return_fns,
+            fresh_enum_return_fns,
+            fresh_cow_return_fns,
+            record_drop_graph,
             opts,
             uses_taut_rt,
         };
-        analyze_all_fns_par(&funcs, inferred_funcs, &par_ctx)?
+        analyze_all_fns_par(&funcs, subset_inferred, &par_ctx)?
     };
 
     let (mut needed_rec_drop_helpers, mut needed_rec_freeze_helpers) =
         (BTreeSet::<String>::new(), BTreeSet::<String>::new());
-    let mut custom_taut_drops = super::closure_rc::CustomTautObjDropRegistry::new(&funcs);
+    let mut needed_cow_clone_helpers: BTreeMap<String, CowCloneHelperSpec> = BTreeMap::new();
+    let mut custom_taut_drops = if content_addressed_closures {
+        super::closure_rc::CustomTautObjDropRegistry::new_content_addressed(
+            prep.module_uses_concurrency,
+        )
+    } else {
+        super::closure_rc::CustomTautObjDropRegistry::new(&prep.funcs)
+    };
     let mut extern_decls: BTreeMap<String, String> = BTreeMap::new();
     let mut microkernels = MicrokernelSet::default();
     let mut data_blobs: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1263,6 +1404,8 @@ pub fn emit_kir_from_mir(
                                     &mut body_out,
                                     &mut next_tmp,
                                     &mut used_bcast,
+                                    &mut split_counter,
+                                    bb.id.0,
                                     &mut extern_decls,
                                     &mut needed_rec_drop_helpers,
                                     &record_drop_graph,
@@ -1341,6 +1484,7 @@ pub fn emit_kir_from_mir(
                             rec_rc: &rec_rc,
                             enum_descs: &record_drop_graph.enum_descriptors,
                             needed_rec_drop_helpers: &mut needed_rec_drop_helpers,
+                            needed_cow_clone_helpers: &mut needed_cow_clone_helpers,
                             enum_tag_blob_cache: &mut enum_tag_blob_cache,
                             data_blobs: &mut data_blobs,
                             extern_decls: &mut extern_decls,
@@ -1450,6 +1594,7 @@ pub fn emit_kir_from_mir(
                             rec_rc: &rec_rc,
                             needed_rec_drop_helpers: &mut needed_rec_drop_helpers,
                             needed_rec_freeze_helpers: &mut needed_rec_freeze_helpers,
+                            needed_cow_clone_helpers: &mut needed_cow_clone_helpers,
                             custom_taut_drops: &mut custom_taut_drops,
                             unboxed_scalar_records: &unboxed_scalar_records,
                             borrowed_flat_loads: &borrowed_flat_loads,
@@ -1603,9 +1748,9 @@ pub fn emit_kir_from_mir(
     let validated_bodies = validate_and_clean_fn_kir_par(
         &funcs,
         fn_post_validate,
-        &sigs,
-        &unboxed_scalar_records,
-        &flat_pod_enabled,
+        sigs,
+        unboxed_scalar_records,
+        flat_pod_enabled,
         opts,
         uses_taut_rt,
     )?;
@@ -1626,25 +1771,82 @@ pub fn emit_kir_from_mir(
         }
     }
 
-    // Emit all referenced `cc(fast)` merged KIR runtime microkernels, pure-KIR recursive
-    // record drop/freeze helpers, on-demand pure-KIR runtime bridge shims (Wave 6C De-C),
-    // and flat `List[Enum]` data tables BEFORE assembling module header.
+    // Emit subset-local data tables, custom closure/cell drops, `cc(fast)` microkernels, and
+    // on-demand pure-KIR runtime bridge shims (shared drop/freeze/cow_clone helpers & static
+    // globals are emitted by the caller — either monolithic or shared helper unit!).
     flat_enums.emit_data_blobs(&mut data_blobs);
-    record_drop_graph.emit_needed_helpers(&needed_rec_drop_helpers, &mut extern_decls, &mut body_out);
     custom_taut_drops.emit_definitions(&mut extern_decls, &mut body_out);
-    record_drop_graph.emit_needed_freeze_helpers(&needed_rec_freeze_helpers, &mut extern_decls, &mut body_out);
     microkernels.emit_definitions(&mut extern_decls, &mut body_out);
+    if emit_kir_bridge {
+        super::kir_bridge::emit_needed_kir_bridge_helpers(&mut extern_decls, &mut body_out);
+    }
+
+    Ok(LoweredSubsetKir {
+        body_out,
+        data_blobs,
+        extern_decls,
+        needed_rec_drop_helpers,
+        needed_rec_freeze_helpers,
+        needed_cow_clone_helpers,
+        used_statics,
+        emitted_fns,
+        nsw_ops,
+        ovf_ops,
+        tailcalls,
+        switches,
+        precond_assumes,
+    })
+}
+
+pub(crate) fn finish_monolithic_kir_from_prepared(
+    mut prep: PreparedKovaModule<'_>,
+) -> Result<KirModuleOutput, String> {
+    let all_indices: Vec<usize> = (0..prep.funcs.len()).collect();
+    let inferred = std::mem::take(&mut prep.inferred_funcs);
+    let LoweredSubsetKir {
+        mut body_out,
+        data_blobs,
+        mut extern_decls,
+        needed_rec_drop_helpers,
+        needed_rec_freeze_helpers,
+        needed_cow_clone_helpers,
+        used_statics,
+        emitted_fns,
+        nsw_ops,
+        ovf_ops,
+        tailcalls,
+        switches,
+        precond_assumes,
+    } = lower_fn_subset_to_kir(&prep, &all_indices, Some(inferred), false, false)?;
+
+    prep.record_drop_graph.emit_needed_helpers(
+        &needed_rec_drop_helpers,
+        &mut extern_decls,
+        &mut body_out,
+    );
+    prep.record_drop_graph.emit_needed_freeze_helpers(
+        &needed_rec_freeze_helpers,
+        &mut extern_decls,
+        &mut body_out,
+    );
+    super::record_cow::emit_needed_cow_clone_helpers(
+        &needed_cow_clone_helpers,
+        &mut extern_decls,
+        &mut body_out,
+    );
+    // Emit any pure-KIR runtime bridge shims (`@kova_taut_rc_dec`, `@kova_taut_rc_inc`, etc.)
+    // newly referenced by the recursive drop/freeze/CoW-clone helpers above!
     super::kir_bridge::emit_needed_kir_bridge_helpers(&mut extern_decls, &mut body_out);
 
     let mut static_global_decls: Vec<String> = Vec::new();
     super::lower_ops::emit_static_global_decls_and_accessors(
-        &mir.static_globals,
+        &prep.mir.static_globals,
         &used_statics,
         &mut static_global_decls,
         &mut body_out,
     );
     let mut header = String::with_capacity(4096);
-    let _ = writeln!(header, "module \"{}\"", opts.module_name);
+    let _ = writeln!(header, "module \"{}\"", prep.opts.module_name);
     let has_rodata = !data_blobs.is_empty() || !static_global_decls.is_empty();
     for (dname, payload) in &data_blobs {
         let _ = writeln!(
@@ -1688,12 +1890,12 @@ pub fn emit_kir_from_mir(
 
     Ok(KirModuleOutput {
         kir_text,
-        entry_fn,
-        entry_returns_unit,
-        entry_returns_bool,
-        entry_returns_float,
+        entry_fn: prep.entry_fn,
+        entry_returns_unit: prep.entry_returns_unit,
+        entry_returns_bool: prep.entry_returns_bool,
+        entry_returns_float: prep.entry_returns_float,
         has_rodata,
-        uses_taut_rt,
+        uses_taut_rt: prep.uses_taut_rt,
         emitted_fns,
         extern_fns,
         nsw_ops,

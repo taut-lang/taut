@@ -1465,12 +1465,14 @@ impl CheckerCtx {
                             format!("array index in bounds 0..{} (elided)", len),
                         );
                     } else if expr_simple_path(target).is_some() {
+                        let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
                         match self.try_prove_list_index_l0_or_build_l1(
                             target,
                             index,
                             env,
                             smt_int_vars,
                             smt_premises,
+                            !is_checkfree,
                         ) {
                             Ok(Some(tier)) => {
                                 self.record_proved_safe_index(expr.id);
@@ -1501,6 +1503,7 @@ impl CheckerCtx {
                 } else if matches!(&target.kind, ExprKind::ByteStr(_))
                     || matches!(&tty, TypeExpr::Named { name, .. } if name == "Span" || name == "MutSpan")
                 {
+                    let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
                     self.check_span_or_bytestr_index_bounds(
                         expr,
                         target,
@@ -1508,9 +1511,11 @@ impl CheckerCtx {
                         env,
                         smt_int_vars,
                         smt_premises,
+                        is_checkfree,
                     );
                 } else if matches!(&tty, TypeExpr::Named { name, .. } if name == "List" || name == "Bytes") {
                     if let Some(lpath) = expr_simple_path(target) {
+                        let is_checkfree = cur_fn.attrs.iter().any(|a| a.name == "verify.checkfree");
                         let ob_text = format!(
                             "list index `{}[...]` proved in bounds `0 <= idx < len({})` (bounds-check elided)",
                             lpath, lpath
@@ -1521,6 +1526,7 @@ impl CheckerCtx {
                             env,
                             smt_int_vars,
                             smt_premises,
+                            !is_checkfree,
                         ) {
                             Ok(Some(tier)) => {
                                 self.record_proved_safe_index(expr.id);
@@ -1546,7 +1552,7 @@ impl CheckerCtx {
                                     env,
                                 );
                             }
-                            Err((base_q, goal_smt, q_prems)) => {
+                            Err((mut base_q, goal_smt, q_prems)) => {
                                 let oob_diag = self.check_list_index_oob_diag(
                                     target,
                                     &lpath,
@@ -1554,6 +1560,9 @@ impl CheckerCtx {
                                     cur_fn,
                                     env,
                                 );
+                                if oob_diag.is_some() {
+                                    base_q.opt_only_prescreen = false;
+                                }
                                 let ob = Self::make_pending_l1_safe_index(
                                     expr.id,
                                     false,

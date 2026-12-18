@@ -521,6 +521,7 @@ dependencies = [
  "cranelift-module",
  "cranelift-native",
  "serde_json",
+ "taut-kova",
  "taut-llvm",
  "taut-lower",
  "taut-mir",

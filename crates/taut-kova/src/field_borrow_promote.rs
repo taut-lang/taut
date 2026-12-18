@@ -571,7 +571,11 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                         Some(super::borrow_release::BorrowInstKind::RawPtrDerive {
                             dst,
                             parent,
-                        }) => {
+                        }) if !super::borrow_release::is_resolved_user_fn_call(
+                            inst,
+                            sigs,
+                            val_ty_names,
+                        ) => {
                             if let Some(roots) = val_origins.get(&parent).cloned() {
                                 if merge_v(&mut val_origins, dst, &roots) {
                                     pchanged = true;
@@ -601,7 +605,8 @@ pub(crate) fn promote_conflicting_cow_field_loads(
                             }
                             continue;
                         }
-                        None => {}
+                        Some(super::borrow_release::BorrowInstKind::RawPtrDerive { .. })
+                        | None => {}
                     }
                     match inst {
                         MirInst::StoreLocal { name, val } => {

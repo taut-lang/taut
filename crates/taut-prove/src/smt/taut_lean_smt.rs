@@ -125,12 +125,13 @@ impl SmtEngineStats {
 
     pub fn format_stats_line(self, z3_check_sats: usize, z3_spawns: usize) -> String {
         format!(
-            "[taut-smt-stats] engine={} taut_lean_proved={} taut_lean_sat={} taut_lean_fallback={} prefilter_skipped={} taut_lean_unavailable={} z3_calls={} z3_check_sats={} z3_spawns={} dual_checked={} dual_agreements={} z3_eliminated={:.1}%",
+            "[taut-smt-stats] engine={} taut_lean_proved={} taut_lean_sat={} taut_lean_fallback={} prefilter_skipped={} opt_prescreen_skipped={} taut_lean_unavailable={} z3_calls={} z3_check_sats={} z3_spawns={} dual_checked={} dual_agreements={} z3_eliminated={:.1}%",
             active_smt_engine().as_str(),
             self.taut_lean_proved,
             self.taut_lean_sat,
             self.taut_lean_unknown_fallback,
             self.taut_lean_prefilter_skipped,
+            opt_prescreen_skipped_count(),
             self.taut_lean_unavailable,
             self.z3_calls,
             z3_check_sats,
@@ -167,6 +168,17 @@ static TL_SMT_UNAVAILABLE: AtomicUsize = AtomicUsize::new(0);
 static Z3_SOLVE_CALLS: AtomicUsize = AtomicUsize::new(0);
 static DUAL_ORACLE_CHECKED: AtomicUsize = AtomicUsize::new(0);
 static DUAL_ORACLE_AGREEMENTS: AtomicUsize = AtomicUsize::new(0);
+static OPT_PRESCREEN_SKIPPED: AtomicUsize = AtomicUsize::new(0);
+
+/// Returns the process-global count of strictly opt-only speculative SMT queries skipped by the
+/// sound unconstrained-symbol pre-screen (`T4`).
+pub fn opt_prescreen_skipped_count() -> usize {
+    OPT_PRESCREEN_SKIPPED.load(Ordering::Relaxed)
+}
+
+pub(super) fn record_opt_prescreen_skip() {
+    OPT_PRESCREEN_SKIPPED.fetch_add(1, Ordering::Relaxed);
+}
 
 /// Returns a snapshot of process-global L1 SMT engine telemetry counters.
 pub fn smt_engine_stats() -> SmtEngineStats {
@@ -276,7 +288,23 @@ const AUTO_FASTPATH_MAX_BV_DECLS: usize = 8;
 const AUTO_FASTPATH_MAX_ASSERTS: usize = 36;
 const AUTO_FASTPATH_MAX_BRANCHES: usize = 2;
 
-fn within_auto_fastpath_budget(script: &str) -> bool {
+/// Fuel cap for strictly speculative opt-only queries under `TAUT_SMT_ENGINE=auto` (`T4`),
+/// preventing fallback-heavy speculative scripts from burning full solver fuel while preserving
+/// `taut-lean`'s fast-path wins on normal linear/BV speculative queries and leaving mandatory
+/// obligations, `TautLean`, and `Both` modes at full fuel (`DEFAULT_SMT2_FUEL = 10_000`).
+#[cfg(not(target_arch = "wasm32"))]
+const AUTO_SPECULATIVE_TAUT_LEAN_FUEL: u32 = 2_000;
+
+#[cfg(any(not(target_arch = "wasm32"), test))]
+fn auto_taut_lean_fuel(speculative: bool, env_fuel_override: bool) -> Option<u32> {
+    if speculative && !env_fuel_override {
+        Some(2_000)
+    } else {
+        None
+    }
+}
+
+fn within_auto_fastpath_budget(script: &str, _speculative: bool) -> bool {
     if script.len() > AUTO_FASTPATH_MAX_SCRIPT_BYTES {
         return false;
     }
@@ -302,11 +330,15 @@ pub(crate) fn is_script_eligible_for_taut_lean(script: &str) -> bool {
 
 /// Returns `true` if a script is eligible for `taut-lean` under the given `mode` (applying
 /// fast-path complexity bounds only in `Auto` mode so `TautLean` and `Both` never skip eligible queries).
-pub(super) fn is_script_eligible_for_mode(script: &str, mode: SmtEngineMode) -> bool {
+pub(super) fn is_script_eligible_for_mode(
+    script: &str,
+    mode: SmtEngineMode,
+    speculative: bool,
+) -> bool {
     if !is_script_eligible_for_taut_lean(script) {
         return false;
     }
-    if mode == SmtEngineMode::Auto && !within_auto_fastpath_budget(script) {
+    if mode == SmtEngineMode::Auto && !within_auto_fastpath_budget(script, speculative) {
         return false;
     }
     true
@@ -611,9 +643,10 @@ pub(super) fn try_solve_script_with_taut_lean_only(
     vars: &BTreeMap<String, SmtSort>,
     fetch_model: bool,
     shrink: bool,
+    speculative: bool,
 ) -> Option<SmtOutcome> {
     let mode = active_smt_engine();
-    if !is_script_eligible_for_mode(script, mode) {
+    if !is_script_eligible_for_mode(script, mode, speculative) {
         TL_SMT_PREFILTER_SKIPPED.fetch_add(1, Ordering::Relaxed);
         return None;
     }
@@ -621,7 +654,9 @@ pub(super) fn try_solve_script_with_taut_lean_only(
         TL_SMT_UNAVAILABLE.fetch_add(1, Ordering::Relaxed);
         return None;
     };
-    match crate::lean4::run_taut_lean_solve_smt2(&bin, script, None) {
+    let fuel = auto_taut_lean_fuel(speculative, std::env::var_os("TAUT_LEAN_SMT_FUEL").is_some())
+        .map(|_| AUTO_SPECULATIVE_TAUT_LEAN_FUEL);
+    match crate::lean4::run_taut_lean_solve_smt2(&bin, script, fuel) {
         TautLeanSmtOutcome::Unsat { .. } => {
             TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
             Some(SmtOutcome::Proved)
@@ -655,6 +690,7 @@ pub(super) fn try_solve_script_with_taut_lean_only(
     _vars: &BTreeMap<String, SmtSort>,
     _fetch_model: bool,
     _shrink: bool,
+    _speculative: bool,
 ) -> Option<SmtOutcome> {
     None
 }
@@ -704,9 +740,11 @@ pub(super) fn solve_smt_script(
     vars: &BTreeMap<String, SmtSort>,
     fetch_model: bool,
     shrink: bool,
+    speculative: bool,
 ) -> SmtOutcome {
     #[cfg(target_arch = "wasm32")]
     {
+        let _ = speculative;
         record_z3_call();
         run_z3_with_options(script, vars, fetch_model, shrink)
     }
@@ -718,9 +756,13 @@ pub(super) fn solve_smt_script(
                 run_z3_with_options(script, vars, fetch_model, shrink)
             }
             SmtEngineMode::Auto => {
-                if let Some(out) =
-                    try_solve_script_with_taut_lean_only(script, vars, fetch_model, shrink)
-                {
+                if let Some(out) = try_solve_script_with_taut_lean_only(
+                    script,
+                    vars,
+                    fetch_model,
+                    shrink,
+                    speculative,
+                ) {
                     return out;
                 }
                 record_z3_call();
@@ -741,7 +783,9 @@ pub(super) fn solve_smt_script(
                             .to_string(),
                     );
                 };
-                match crate::lean4::run_taut_lean_solve_smt2(&bin, script, None) {
+                let fuel = auto_taut_lean_fuel(speculative, std::env::var_os("TAUT_LEAN_SMT_FUEL").is_some())
+        .map(|_| AUTO_SPECULATIVE_TAUT_LEAN_FUEL);
+    match crate::lean4::run_taut_lean_solve_smt2(&bin, script, fuel) {
                     TautLeanSmtOutcome::Unsat { .. } => {
                         TL_SMT_PROVED.fetch_add(1, Ordering::Relaxed);
                         SmtOutcome::Proved
@@ -876,6 +920,25 @@ mod tests {
         assert!(!is_script_eligible_for_taut_lean(
             "(set-logic QF_NIA)\n(declare-const x Int)\n(assert (= (* x x) 4))\n(check-sat)\n"
         ));
+    }
+
+    #[test]
+    fn speculative_auto_fastpath_caps_fuel_while_preserving_mandatory_and_env_override() {
+        assert_eq!(auto_taut_lean_fuel(true, false), Some(2_000));
+        assert_eq!(auto_taut_lean_fuel(false, false), None);
+        assert_eq!(auto_taut_lean_fuel(true, true), None);
+
+        // Speculative linear/branched scripts within the Auto budget stay eligible so `taut-lean`
+        // keeps its fast-path wins, while scripts exceeding the budget route cleanly to Z3.
+        let simple = "(set-logic QF_LIA)\n\
+            (declare-const i Int)\n\
+            (declare-const n Int)\n\
+            (assert (>= i 0))\n\
+            (assert (< i n))\n\
+            (check-sat)\n";
+        assert!(is_script_eligible_for_mode(simple, SmtEngineMode::Auto, true));
+        assert!(is_script_eligible_for_mode(simple, SmtEngineMode::TautLean, true));
+        assert!(is_script_eligible_for_mode(simple, SmtEngineMode::Both, true));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

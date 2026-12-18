@@ -1115,6 +1115,374 @@ pub(super) fn classify_smt_logic(parts: &[&str]) -> &'static str {
     }
 }
 
+/// Parses an SMT-LIB2 integer constant literal (`0`, `42`, `(- 5)`) into an exact `i128`.
+fn parse_smt_int_literal(s: &str) -> Option<i128> {
+    let t = s.trim();
+    if t.is_empty() {
+        return None;
+    }
+    if t.bytes().all(|b| b.is_ascii_digit()) {
+        return t.parse::<i128>().ok();
+    }
+    if let Some(parts) = split_top_level_sexp(t)
+        && parts.len() == 2
+        && parts[0] == "-"
+        && parts[1].trim().bytes().all(|b| b.is_ascii_digit())
+    {
+        return parts[1].trim().parse::<i128>().ok().and_then(i128::checked_neg);
+    }
+    None
+}
+
+/// Checks whether an SMT-LIB2 token/S-expression is an integer constant literal (`0`, `42`, `(- 5)`).
+fn is_smt_int_literal(s: &str) -> bool {
+    parse_smt_int_literal(s).is_some()
+}
+
+/// Recursively collects strictly linear additive terms (`+` and `-` only) from `expr`.
+/// Returns `Err(())` immediately if `expr` contains any non-additive operator (`*`, `div`, `mod`,
+/// `rem`, `abs`, `ite`, `select`, `bvand`, `int2bv`, pure-fn call, etc.) so we fail closed.
+fn collect_strict_additive_terms(
+    expr: &str,
+    sign: i8,
+    counts: &mut BTreeMap<String, (usize, i8)>,
+) -> Result<(), ()> {
+    let s = expr.trim();
+    if s.is_empty() {
+        return Err(());
+    }
+    if is_smt_int_literal(s) {
+        return Ok(());
+    }
+    if s.starts_with('(') {
+        let parts = split_top_level_sexp(s).ok_or(())?;
+        if parts.is_empty() {
+            return Err(());
+        }
+        match parts[0] {
+            "+" if parts.len() >= 2 => {
+                for &arg in &parts[1..] {
+                    collect_strict_additive_terms(arg, sign, counts)?;
+                }
+                Ok(())
+            }
+            "-" if parts.len() == 2 => collect_strict_additive_terms(parts[1], -sign, counts),
+            "-" if parts.len() >= 3 => {
+                collect_strict_additive_terms(parts[1], sign, counts)?;
+                for &arg in &parts[2..] {
+                    collect_strict_additive_terms(arg, -sign, counts)?;
+                }
+                Ok(())
+            }
+            _ => Err(()),
+        }
+    } else {
+        let e = counts.entry(s.to_string()).or_insert((0, sign));
+        e.0 += 1;
+        Ok(())
+    }
+}
+
+/// Tightens `[eff_lo, eff_hi]` from a premise mentioning `sym` if and only if every conjunct
+/// mentioning `sym` is a simple constant-literal inequality (`>=`, `>`, `<=`, `<`).
+/// Returns `false` (fail-closed) on any equality, relational constraint, disjunction, negation,
+/// quantifier, array select, function call, or overflow.
+fn absorb_const_literal_bounds(
+    premise: &str,
+    sym: &str,
+    declared_user_syms: &BTreeSet<String>,
+    eff_lo: &mut Option<i128>,
+    eff_hi: &mut Option<i128>,
+) -> bool {
+    let Some(parts) = split_top_level_sexp(premise) else {
+        return false;
+    };
+    if parts.is_empty() {
+        return false;
+    }
+    if parts[0] == "and" && parts.len() >= 2 {
+        for &sub in &parts[1..] {
+            if !sub.contains(sym) {
+                continue;
+            }
+            let mut sub_free = BTreeSet::new();
+            collect_free_coi_symbols(sub, declared_user_syms, &mut sub_free);
+            if !sub_free.contains(sym) {
+                continue;
+            }
+            if !absorb_const_literal_bounds(sub, sym, declared_user_syms, eff_lo, eff_hi) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if parts.len() != 3 {
+        return false;
+    }
+    let op = parts[0];
+    let lhs = parts[1].trim();
+    let rhs = parts[2].trim();
+    let tighten_lo = |cur: &mut Option<i128>, bound: i128| {
+        *cur = Some(match *cur {
+            Some(prev) => prev.max(bound),
+            None => bound,
+        });
+    };
+    let tighten_hi = |cur: &mut Option<i128>, bound: i128| {
+        *cur = Some(match *cur {
+            Some(prev) => prev.min(bound),
+            None => bound,
+        });
+    };
+    if lhs == sym
+        && let Some(c) = parse_smt_int_literal(rhs)
+    {
+        match op {
+            ">=" => {
+                tighten_lo(eff_lo, c);
+                true
+            }
+            ">" => {
+                let Some(b) = c.checked_add(1) else {
+                    return false;
+                };
+                tighten_lo(eff_lo, b);
+                true
+            }
+            "<=" => {
+                tighten_hi(eff_hi, c);
+                true
+            }
+            "<" => {
+                let Some(b) = c.checked_sub(1) else {
+                    return false;
+                };
+                tighten_hi(eff_hi, b);
+                true
+            }
+            _ => false,
+        }
+    } else if rhs == sym
+        && let Some(c) = parse_smt_int_literal(lhs)
+    {
+        match op {
+            "<=" => {
+                tighten_lo(eff_lo, c);
+                true
+            }
+            "<" => {
+                let Some(b) = c.checked_add(1) else {
+                    return false;
+                };
+                tighten_lo(eff_lo, b);
+                true
+            }
+            ">=" => {
+                tighten_hi(eff_hi, c);
+                true
+            }
+            ">" => {
+                let Some(b) = c.checked_sub(1) else {
+                    return false;
+                };
+                tighten_hi(eff_hi, b);
+                true
+            }
+            _ => false,
+        }
+    } else {
+        false
+    }
+}
+
+enum OptGoalBounds<'a> {
+    /// `(and (>= E lo) (<= E hi))` with integer literals `lo <= hi`.
+    ClosedRange { lo: i128, hi: i128 },
+    /// `(and (>= E 0) (< E upper_expr))` (list/span bounds check).
+    IndexBounds {
+        upper_expr: &'a str,
+        upper_is_len_sym: bool,
+    },
+}
+
+/// Sound pre-screen for strictly optimization-only speculative bounds/range SMT queries (`T4`):
+///
+/// Returns `true` ONLY when:
+/// 1. `q.opt_only_prescreen && q.speculative && !q.need_model && !is_proof_recording()`
+///    (NEVER fires on mandatory `requires`/`ensures`/`assert`/refinements/casts/invariants/`@verify.checkfree`/`pending_oob_diag`!).
+/// 2. `goal_smt` has the exact two-sided bounds shape `(and (>= E 0) (< E L))` or
+///    `(and (>= E lo) (<= E hi))` where `E` is a strictly additive linear combination (`+`/`-` only).
+/// 3. Some `SmtSort::Int` symbol `sym` (NOT in `adt_vars`, `pure_fns`, `const_ints`) occurs with
+///    multiplicity `1` in `E`, does NOT occur in `L`, and in `q.premises` is constrained ONLY by
+///    constant-literal inequalities yielding a non-empty interval `[eff_lo, eff_hi]` (intersected
+///    with any `int_var_kinds`/`uint64_vars` scalar domain) whose width strictly exceeds the goal's
+///    target interval (or whose endpoints fall outside the target when `E == sym`), making the
+///    bounds goal mathematically unprovable on any reachable path.
+pub(super) fn opt_only_goal_has_unconstrained_int_symbol(q: &SmtQuery, goal_smt: &str) -> bool {
+    if !q.opt_only_prescreen || !q.speculative || q.need_model || is_proof_recording() {
+        return false;
+    }
+    if q.premises
+        .iter()
+        .any(|p| p.trim() == "false" || p.trim() == "(not true)")
+    {
+        return false;
+    }
+    let Some(and_parts) = split_top_level_sexp(goal_smt) else {
+        return false;
+    };
+    if and_parts.len() != 3 || and_parts[0] != "and" {
+        return false;
+    }
+    let Some(lhs_parts) = split_top_level_sexp(and_parts[1]) else {
+        return false;
+    };
+    let Some(rhs_parts) = split_top_level_sexp(and_parts[2]) else {
+        return false;
+    };
+    if lhs_parts.len() != 3 || rhs_parts.len() != 3 || lhs_parts[0] != ">=" {
+        return false;
+    }
+    let expr_l = lhs_parts[1].trim();
+    let lo_s = lhs_parts[2].trim();
+    let expr_r = rhs_parts[1].trim();
+    let hi_s = rhs_parts[2].trim();
+    if expr_l != expr_r {
+        return false;
+    }
+    let Some(goal_lo) = parse_smt_int_literal(lo_s) else {
+        return false;
+    };
+    let goal_bounds = match rhs_parts[0] {
+        "<" if goal_lo == 0 => OptGoalBounds::IndexBounds {
+            upper_expr: hi_s,
+            upper_is_len_sym: hi_s.starts_with("__len__") && !hi_s.contains(' '),
+        },
+        "<=" => {
+            let Some(goal_hi) = parse_smt_int_literal(hi_s) else {
+                return false;
+            };
+            if goal_lo > goal_hi {
+                return false;
+            }
+            OptGoalBounds::ClosedRange {
+                lo: goal_lo,
+                hi: goal_hi,
+            }
+        }
+        _ => return false,
+    };
+
+    let mut term_counts: BTreeMap<String, (usize, i8)> = BTreeMap::new();
+    if collect_strict_additive_terms(expr_l, 1, &mut term_counts).is_err() {
+        return false;
+    }
+    if term_counts.is_empty() {
+        return false;
+    }
+
+    let mut declared_user_syms: BTreeSet<String> = BTreeSet::new();
+    let mut candidate_int_domains: BTreeMap<String, (Option<i128>, Option<i128>)> =
+        BTreeMap::new();
+    for (k, &sort) in &q.vars {
+        let sym = smt_ident(k);
+        declared_user_syms.insert(sym.clone());
+        if sort == SmtSort::Int
+            && !q.adt_vars.contains_key(k)
+            && !q.pure_fns.contains_key(k)
+            && !q.const_ints.contains_key(k)
+        {
+            let dom = if let Some(&sk) = q.int_var_kinds.get(k) {
+                (sk.min_i128(), sk.max_i128())
+            } else if q.uint64_vars.contains(k) {
+                (Some(0), Some(u64::MAX as i128))
+            } else {
+                (None, None)
+            };
+            candidate_int_domains.insert(sym, dom);
+        }
+    }
+    for k in q.adt_vars.keys() {
+        declared_user_syms.insert(smt_ident(k));
+    }
+    for k in q.pure_fns.keys() {
+        declared_user_syms.insert(smt_ident(k));
+    }
+    for k in q.const_ints.keys() {
+        declared_user_syms.insert(smt_ident(k));
+    }
+
+    let mut upper_syms: BTreeSet<String> = BTreeSet::new();
+    if let OptGoalBounds::IndexBounds { upper_expr, .. } = goal_bounds {
+        collect_free_coi_symbols(upper_expr, &declared_user_syms, &mut upper_syms);
+    }
+
+    for (sym, &(count, _sign)) in &term_counts {
+        let Some(&(mut eff_lo, mut eff_hi)) = candidate_int_domains.get(sym) else {
+            continue;
+        };
+        if count != 1 || upper_syms.contains(sym) {
+            continue;
+        }
+        let mut has_other = false;
+        for p in &q.premises {
+            if !p.contains(sym.as_str()) {
+                continue;
+            }
+            let mut p_free = BTreeSet::new();
+            collect_free_coi_symbols(p, &declared_user_syms, &mut p_free);
+            if !p_free.contains(sym) {
+                continue;
+            }
+            if !absorb_const_literal_bounds(
+                p,
+                sym,
+                &declared_user_syms,
+                &mut eff_lo,
+                &mut eff_hi,
+            ) {
+                has_other = true;
+                break;
+            }
+        }
+        if has_other {
+            continue;
+        }
+        let (Some(lo), Some(hi)) = (eff_lo, eff_hi) else {
+            // Unbounded in at least one direction -> cannot fit any bounded target interval.
+            return true;
+        };
+        if lo > hi {
+            // Contradictory literal bounds on `sym` itself -> fail closed.
+            continue;
+        }
+        let Some(sym_span) = hi.checked_sub(lo) else {
+            return true;
+        };
+        match goal_bounds {
+            OptGoalBounds::ClosedRange { lo: g_lo, hi: g_hi } => {
+                if let Some(goal_span) = g_hi.checked_sub(g_lo)
+                    && sym_span > goal_span
+                {
+                    return true;
+                }
+                if expr_l == sym.as_str() && (lo < g_lo || hi > g_hi) {
+                    return true;
+                }
+            }
+            OptGoalBounds::IndexBounds { upper_is_len_sym, .. } => {
+                if upper_is_len_sym && sym_span >= i64::MAX as i128 {
+                    return true;
+                }
+                if expr_l == sym.as_str() && lo < 0 {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1334,5 +1702,121 @@ mod tests {
             split_top_level_sexp("(= |a)b| (ite c |x\"y| z))"),
             Some(vec!["=", "|a)b|", "(ite c |x\"y| z)"])
         );
+    }
+
+    #[test]
+    fn opt_only_prescreen_skips_unconstrained_and_one_sided_int_hints_and_fails_closed_otherwise() {
+        let mk_opt_query = || {
+            let mut q = SmtQuery::new(BTreeMap::new());
+            q.declare_int("idx");
+            q.declare_int("off");
+            q.declare_int("__len__xs");
+            q.speculative = true;
+            q.opt_only_prescreen = true;
+            q.need_model = false;
+            q
+        };
+
+        // 1. Completely unconstrained `idx` in BCE goal `(and (>= idx 0) (< idx __len__xs))` -> SKIP.
+        let q_unconstrained = mk_opt_query();
+        let bce_goal = "(and (>= idx 0) (< idx __len__xs))";
+        assert!(opt_only_goal_has_unconstrained_int_symbol(&q_unconstrained, bce_goal));
+
+        // 2. One-sided lower-bounded `idx` (`>= idx 0` only) -> still unbounded above -> SKIP.
+        let mut q_lower_only = mk_opt_query();
+        q_lower_only.premises.push("(>= idx 0)".into());
+        assert!(opt_only_goal_has_unconstrained_int_symbol(&q_lower_only, bce_goal));
+
+        // 3. Additive combination `(+ idx off)` with unconstrained `off` -> SKIP.
+        let mut q_add = mk_opt_query();
+        q_add.premises.push("(>= idx 0)".into());
+        q_add.premises.push("(< idx __len__xs)".into());
+        let add_goal = "(and (>= (+ idx off) 0) (< (+ idx off) __len__xs))";
+        assert!(opt_only_goal_has_unconstrained_int_symbol(&q_add, add_goal));
+
+        // 4. Speculative narrow range check `(and (>= idx (- 128)) (<= idx 127))` with one-sided
+        //    upper bound `(<= idx 127)` -> unbounded below -> SKIP.
+        let mut q_range = mk_opt_query();
+        q_range.premises.push("(<= idx 127)".into());
+        let range_goal = "(and (>= idx (- 128)) (<= idx 127))";
+        assert!(opt_only_goal_has_unconstrained_int_symbol(&q_range, range_goal));
+
+        // --- Fail-closed negative controls ---
+
+        // 5. Mandatory obligation (`opt_only_prescreen = false` OR `speculative = false` OR `need_model = true`):
+        //    NEVER skip!
+        let mut q_mandatory = mk_opt_query();
+        q_mandatory.opt_only_prescreen = false;
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(&q_mandatory, bce_goal));
+
+        let mut q_non_spec = mk_opt_query();
+        q_non_spec.speculative = false;
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(&q_non_spec, bce_goal));
+
+        let mut q_model = mk_opt_query();
+        q_model.need_model = true;
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(&q_model, bce_goal));
+
+        // 6. Narrow/unsigned int (`int_var_kinds` or `uint64_vars`):
+        //    - `U8` (`[0, 255]`) fits `[0, 300]` and `< __len__xs` (span 255 < i64::MAX) -> FAIL CLOSED (`false`).
+        //    - `U8` (`[0, 255]`) cast to `I8` (`[-128, 127]`, `hi=255 > 127`) -> unprovable (`true`).
+        //    - `U64` (`[0, u64::MAX]`, span > i64::MAX) in `< __len__xs` -> unprovable (`true`),
+        //      and `I64` (`[i64::MIN, i64::MAX]`) cast to `U32` (`[0, 4294967295]`) -> unprovable (`true`).
+        let mut q_u8 = mk_opt_query();
+        q_u8.set_int_var_kind("idx", taut_syntax::ScalarKind::U8);
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(
+            &q_u8,
+            "(and (>= idx 0) (<= idx 300))"
+        ));
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(&q_u8, bce_goal));
+        assert!(opt_only_goal_has_unconstrained_int_symbol(&q_u8, range_goal));
+
+        let mut q_u64 = mk_opt_query();
+        q_u64.uint64_vars.insert("idx".into());
+        assert!(opt_only_goal_has_unconstrained_int_symbol(&q_u64, bce_goal));
+
+        let mut q_i64_to_u32 = mk_opt_query();
+        q_i64_to_u32.premises.push("(>= idx (- 9223372036854775808))".into());
+        q_i64_to_u32.premises.push("(<= idx 9223372036854775807)".into());
+        assert!(opt_only_goal_has_unconstrained_int_symbol(
+            &q_i64_to_u32,
+            "(and (>= idx 0) (<= idx 4294967295))"
+        ));
+
+        // 7. Compile-time constant (`const_ints`) -> NEVER skip!
+        let mut q_const = mk_opt_query();
+        q_const.const_ints = std::sync::Arc::new(BTreeMap::from([("idx".into(), 0)]));
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(&q_const, range_goal));
+
+        // 8. Relational premise `(< idx __len__xs)` OR both-sided literal bounds -> NEVER skip!
+        let mut q_rel = mk_opt_query();
+        q_rel.premises.push("(>= idx 0)".into());
+        q_rel.premises.push("(< idx __len__xs)".into());
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(&q_rel, bce_goal));
+
+        let mut q_two_sided = mk_opt_query();
+        q_two_sided.premises.push("(>= idx 0)".into());
+        q_two_sided.premises.push("(<= idx 100)".into());
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(&q_two_sided, range_goal));
+
+        // 9. Self-cancelling `(- idx idx)` (multiplicity 2), `idx` in upper bound `(+ idx 1)`,
+        //    and non-additive operators (`mod`, `div`, `*`, `ite`) -> NEVER skip!
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(
+            &q_unconstrained,
+            "(and (>= (- idx idx) 0) (<= (- idx idx) 127))"
+        ));
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(
+            &q_unconstrained,
+            "(and (>= idx 0) (< idx (+ idx 1)))"
+        ));
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(
+            &q_unconstrained,
+            "(and (>= (mod idx 16) 0) (< (mod idx 16) __len__xs))"
+        ));
+
+        // 10. Explicit `false` premise -> NEVER skip!
+        let mut q_false = mk_opt_query();
+        q_false.premises.push("false".into());
+        assert!(!opt_only_goal_has_unconstrained_int_symbol(&q_false, bce_goal));
     }
 }

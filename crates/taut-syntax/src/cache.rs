@@ -50,8 +50,12 @@ pub const DEFAULT_LOW_WATERMARK_PCT: u64 = 80;
 /// Default minimum cooldown between automatic background GC triggers (10 minutes).
 /// Override via `TAUT_CACHE_GC_INTERVAL_SECS`.
 pub const DEFAULT_GC_INTERVAL_SECS: u64 = 600;
-/// Minimum age before a cache hit refreshes file `mtime` (1 hour, avoids hot write amplification).
-pub const LRU_TOUCH_INTERVAL: Duration = Duration::from_secs(3600);
+/// Minimum age before a cache hit refreshes file `mtime` (12 hours, avoids hot write amplification
+/// and APFS metadata journal contention across rapid builds while keeping 24h grace-window LRU accurate).
+pub const LRU_TOUCH_INTERVAL: Duration = Duration::from_secs(12 * 3600);
+/// Minimum age before high-volume per-function (`fn_v*`) cache hits refresh `mtime` (7 days,
+/// well below the 30-day cold expiry window while eliminating per-read `stat`+`utimes` storms).
+pub const FN_LRU_TOUCH_INTERVAL: Duration = Duration::from_secs(7 * 86_400);
 /// Minimum age before an orphan `*_tmp_*`/`*.tmp`/`*.ll` file is considered abandoned by background GC.
 pub const BACKGROUND_ORPHAN_TMP_MIN_AGE: Duration = Duration::from_secs(3600);
 /// Lock files older than this are treated as stale (from a crashed GC process) and reclaimed.
@@ -211,13 +215,57 @@ pub fn bucket_slug(readable_label: &str, canonical_identity: &str) -> String {
     format!("{}_{}", stem, short_stable_tag(canonical_identity))
 }
 
-/// Refreshes a cached file's `mtime` to `now` at most once per `LRU_TOUCH_INTERVAL` (1 hour)
+/// Refreshes a cached file's `mtime` to `now` at most once per `LRU_TOUCH_INTERVAL` (12 hours)
 /// so true access-based LRU keeps actively used stable packages hot without write amplification.
 pub fn touch_if_stale(path: &Path) {
     #[cfg(not(target_arch = "wasm32"))]
     touch_if_older_than(path, LRU_TOUCH_INTERVAL);
     #[cfg(target_arch = "wasm32")]
     let _ = path;
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn process_now_approx() -> SystemTime {
+    static NOW: std::sync::OnceLock<SystemTime> = std::sync::OnceLock::new();
+    *NOW.get_or_init(SystemTime::now)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static LAZY_TOUCH_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_LAZY_TOUCHES_PER_PROCESS: usize = 64;
+
+/// Reads a cached file in a single `open` + `fstat` + `read_to_end`, refreshing `mtime` ONLY
+/// when the file is older than `min_interval` AND the per-process touch budget has not been
+/// exhausted. Eliminates per-read `stat` + `clock_gettime` + `utimes` syscall storms across
+/// thousands of warm `fn_v*/*.bin` reads while preserving long-horizon 30-day LRU liveness.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_cached_with_lazy_touch(path: &Path, min_interval: Duration) -> std::io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut file = fs::File::open(path)?;
+    let meta = file.metadata().ok();
+    let cap = meta
+        .as_ref()
+        .map(|m| (m.len() as usize).saturating_add(1))
+        .unwrap_or(0);
+    let mut buf = Vec::with_capacity(cap);
+    file.read_to_end(&mut buf)?;
+    drop(file);
+    if let Some(m) = meta
+        && let Ok(mtime) = m.modified()
+    {
+        let now = process_now_approx();
+        if now.duration_since(mtime).unwrap_or(Duration::ZERO) >= min_interval
+            && LAZY_TOUCH_COUNT.load(std::sync::atomic::Ordering::Relaxed)
+                < MAX_LAZY_TOUCHES_PER_PROCESS
+            && LAZY_TOUCH_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+                < MAX_LAZY_TOUCHES_PER_PROCESS
+            && let Ok(wfile) = OpenOptions::new().write(true).open(path)
+        {
+            let _ = wfile.set_modified(now);
+        }
+    }
+    Ok(buf)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
