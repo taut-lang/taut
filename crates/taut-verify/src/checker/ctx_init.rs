@@ -213,27 +213,38 @@ impl CheckerCtx {
             }
         }
 
-        // Register built-in `Span[T]` record when `std.mem` is not explicitly imported so
-        // zero-alloc `b"..."` byte-span literals (`D-55`) work in freestanding / `--no-runtime` code.
-        if !records.contains_key("Span") {
-            if let Ok(prelude) = taut_syntax::parse(
-                "pub record Span[T] {\n    ptr Ptr[T]\n    len Int\n    where len >= 0\n}\n",
-            ) {
-                for item in prelude.items {
-                    if let Item::Record(r) = item {
-                        records.insert(r.name.clone(), r);
+        let no_prelude = taut_syntax::prelude::program_has_no_prelude(program);
+        let prelude_file_ids: BTreeSet<u32> = program
+            .source_files
+            .iter()
+            .enumerate()
+            .filter_map(|(fid, p)| {
+                taut_syntax::prelude::is_prelude_source_path(p).then_some(fid as u32)
+            })
+            .collect();
+
+        // Seed canonical `std/prelude/prelude.taut` declarations (`NonNegative`, core traits,
+        // `Span[T]`) from the process-cached single source of truth unless opted out via `@no_prelude`.
+        // User-defined local declarations always take precedence (`entry().or_insert()`).
+        if !no_prelude {
+            for item in taut_syntax::prelude::prelude_items() {
+                match item {
+                    Item::Interface(iface) if iface.is_pub => {
+                        interfaces
+                            .entry(iface.name.clone())
+                            .or_insert_with(|| iface.clone());
                     }
-                }
-            }
-        }
-        // Register standard prelude `StateMachine` interface if not explicitly defined/imported,
-        // so standalone executable `@verify.model_check` files and doctests work without boilerplate.
-        if !interfaces.contains_key("StateMachine") {
-            if let Ok(prelude) = taut_syntax::parse(
-                "pub trait StateMachine { type Event\n type Rejection\n pure fn step(self, event Self.Event) Result[Self, Self.Rejection] }",
-            ) {
-                if let Some(Item::Interface(iface)) = prelude.items.into_iter().next() {
-                    interfaces.insert("StateMachine".into(), iface);
+                    Item::Record(rec) if rec.is_pub => {
+                        records
+                            .entry(rec.name.clone())
+                            .or_insert_with(|| rec.clone());
+                    }
+                    Item::TypeAlias(ta) if ta.is_pub => {
+                        type_aliases
+                            .entry(ta.name.clone())
+                            .or_insert_with(|| ta.clone());
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1382,6 +1393,8 @@ impl CheckerCtx {
                 duplicate_const_names: Arc::new(duplicate_const_names),
                 single_shot_hof_params: Arc::new(single_shot_hof_params),
                 model_check_fns: Arc::new(model_check_fns),
+                prelude_file_ids: Arc::new(prelude_file_ids),
+                no_prelude,
             },
             smt: SmtConfigState {
                 smt_pure_fns: Arc::new(smt_pure_fns),

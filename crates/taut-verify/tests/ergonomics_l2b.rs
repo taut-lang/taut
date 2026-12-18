@@ -52,17 +52,21 @@ fn assert_no_unsupported(mir: &taut_mir::MirProgram, fn_name: &str) {
 fn d1_std_ops_prunes_into_and_defines_try_from() {
     let ops_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../std/core/ops.taut");
+    let prelude_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../std/prelude/prelude.taut");
     let src = std::fs::read_to_string(&ops_path).expect("read std/core/ops.taut");
+    let prelude_src =
+        std::fs::read_to_string(&prelude_path).expect("read std/prelude/prelude.taut");
     assert!(
-        !src.contains("pub trait Into["),
-        "std/core/ops.taut must NOT define redundant `pub trait Into[T]`"
+        !src.contains("pub trait Into[") && !prelude_src.contains("pub trait Into["),
+        "std/core/ops.taut and std/prelude/prelude.taut must NOT define redundant `pub trait Into[T]`"
     );
     assert!(
-        src.contains("pub trait TryFrom[T]"),
-        "std/core/ops.taut must define `pub trait TryFrom[T]`"
+        prelude_src.contains("pub trait TryFrom[T]") && src.contains("TryFrom"),
+        "std/prelude/prelude.taut must define `pub trait TryFrom[T]` and std/core/ops.taut must re-export it"
     );
     assert!(
-        src.contains("pure fn try_from(val T) Option[Self]"),
+        prelude_src.contains("pure fn try_from(val T) Option[Self]"),
         "TryFrom[T] must declare `pure fn try_from(val T) Option[Self]`"
     );
     let prog = taut_pkg::load_program_with_imports(&ops_path)

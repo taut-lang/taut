@@ -92,10 +92,7 @@ fn is_harness_candidate(prog: &Program, f: &FnDecl, opts: &AutoharnessOptions) -
     {
         return false;
     }
-    if f.attrs
-        .iter()
-        .any(|a| matches!(a.name.as_str(), "verify.trusted" | "verify.model_check"))
-    {
+    if f.attrs.iter().any(|a| a.name == "verify.model_check") {
         return false;
     }
     true

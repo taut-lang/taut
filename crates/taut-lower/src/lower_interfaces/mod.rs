@@ -554,18 +554,35 @@ where
             _ => {}
         }
     }
-    let has_bytestr = expanded.items.iter().any(item_contains_bytestr);
-    if has_bytestr
-        && !ctx.records.contains_key("Span")
-        && !ctx.generic_records.contains_key("Span")
-    {
-        if let Ok(prelude) = taut_syntax::parse(
-            "pub record Span[T] {\n    ptr Ptr[T]\n    len Int\n}\n",
-        ) {
-            for item in prelude.items {
-                if let Item::Record(r) = item {
-                    ctx.generic_records.insert(r.name.clone(), r);
+    // Seed canonical `std/prelude/prelude.taut` declarations (`Interface`, `Span[T]`, `NonNegative`)
+    // when not explicitly imported or shadowed, respecting `@no_prelude`.
+    if !taut_syntax::prelude::program_has_no_prelude(&expanded) {
+        let has_bytestr = expanded.items.iter().any(item_contains_bytestr);
+        for item in taut_syntax::prelude::prelude_items() {
+            match item {
+                Item::Interface(iface) if iface.is_pub => {
+                    ctx.interfaces
+                        .entry(iface.name.clone())
+                        .or_insert_with(|| iface.clone());
                 }
+                Item::Record(r)
+                    if r.is_pub
+                        && (r.name != "Span" || has_bytestr)
+                        && !ctx.records.contains_key(&r.name)
+                        && !ctx.generic_records.contains_key(&r.name) =>
+                {
+                    if r.type_params.is_empty() {
+                        ctx.records.insert(r.name.clone(), r.clone());
+                    } else {
+                        ctx.generic_records.insert(r.name.clone(), r.clone());
+                    }
+                }
+                Item::TypeAlias(ta) if ta.is_pub => {
+                    ctx.type_aliases
+                        .entry(ta.name.clone())
+                        .or_insert_with(|| ta.clone());
+                }
+                _ => {}
             }
         }
     }

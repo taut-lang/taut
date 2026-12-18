@@ -871,6 +871,98 @@ impl LowerCtx {
                 return call_expr;
             }
         }
+        if matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge) {
+            if let Some((mname, rargs, lbase)) = self.resolve_hir_op_target(expr_id, "cmp") {
+                let call_expr = self.finish_lower_op_method_call(
+                    mname,
+                    &rargs,
+                    &lbase,
+                    ll,
+                    Some(lr),
+                    var_types,
+                    sp,
+                );
+                return Expr {
+                    kind: ExprKind::Binary {
+                        op,
+                        left: Box::new(call_expr),
+                        right: Box::new(Expr {
+                            kind: ExprKind::Int(0),
+                            span: sp,
+                            id: Default::default(),
+                        }),
+                    },
+                    span: sp,
+                    id: Default::default(),
+                };
+            }
+            let post_lty = self.infer_expr_ty(&ll, var_types);
+            let lty = if self.distinct_type_name(&pre_lty).is_some()
+                || (pre_lty.display_name() != "Any"
+                    && (post_lty.display_name() == "Any"
+                        || self.distinct_type_name(&post_lty).is_some()))
+            {
+                pre_lty.clone()
+            } else {
+                post_lty
+            };
+            let lbase = self.resolve_alias(&lty);
+            let is_prim = matches!(
+                &lbase,
+                TypeExpr::Named { name, .. }
+                    if ScalarKind::from_name(name).is_some()
+                        || self.bitfields.contains_key(name)
+                        || matches!(
+                            name.as_str(),
+                            "Bool" | "Text" | "Any" | "Ptr" | "MutPtr" | "CStr"
+                        )
+            );
+            let distinct_cmp_owner = self
+                .distinct_type_name(&lty)
+                .filter(|orig| self.has_trait_impl_method(orig, "cmp"));
+            if (!is_prim || distinct_cmp_owner.is_some())
+                && let TypeExpr::Named { name, args: rargs, .. } = &lbase
+            {
+                let cmp_rhs = vec![CallArg { name: None, value: lr.clone() }];
+                let mname_opt = if let Some(ref orig) = distinct_cmp_owner {
+                    self.resolve_trait_impl_method(orig, "cmp", true, &[], &cmp_rhs, var_types)
+                } else {
+                    let lookup_name = self.resolve_method_lookup_name(&lty, name, "cmp");
+                    self.resolve_concrete_method(
+                        &lookup_name,
+                        "cmp",
+                        true,
+                        &[],
+                        &cmp_rhs,
+                        var_types,
+                    )
+                };
+                if let Some(mname) = mname_opt {
+                    let call_expr = self.finish_lower_op_method_call(
+                        mname,
+                        rargs,
+                        &lbase,
+                        ll,
+                        Some(lr),
+                        var_types,
+                        sp,
+                    );
+                    return Expr {
+                        kind: ExprKind::Binary {
+                            op,
+                            left: Box::new(call_expr),
+                            right: Box::new(Expr {
+                                kind: ExprKind::Int(0),
+                                span: sp,
+                                id: Default::default(),
+                            }),
+                        },
+                        span: sp,
+                        id: Default::default(),
+                    };
+                }
+            }
+        }
         if matches!(op, BinOp::Eq | BinOp::Ne) {
             if let Some((mname, rargs, lbase)) = self.resolve_hir_op_target(expr_id, "eq") {
                 if self.derived_eq_unit_enum_eq_syms.contains(&mname) {

@@ -180,12 +180,7 @@ fn fn_trusts_entry_contracts_for_tv(f: &taut_syntax::FnDecl) -> bool {
     let has_excluded_attr = f.attrs.iter().any(|a| {
         matches!(
             a.name.as_str(),
-            "ffi.export"
-                | "verify.skip"
-                | "verify.trusted"
-                | "verify.assume"
-                | "__taut_async_poll"
-                | "__taut_async_ctor"
+            "ffi.export" | "__taut_async_poll" | "__taut_async_ctor"
         )
     });
     !is_naked
@@ -326,7 +321,7 @@ fn extract_fn_decl_requires(
 
 /// Extracts verified source-level `FnDecl.requires` preconditions (keyed by MIR function name)
 /// strictly for functions inside the internal verified trust boundary (never for `@ffi.export`,
-/// `unsafe`, `main`, `@verify.skip`/`trusted`/`assume`, etc.).
+/// `unsafe`, `main`, `@ffi.export`, `@codegen.used`, etc.).
 pub(super) fn extract_fn_requires_map(program: &Program) -> BTreeMap<String, Vec<BvExpr>> {
     let mut aliases = BTreeMap::new();
     for item in &program.items {
@@ -938,7 +933,7 @@ fn type_expr_head_name(ty: &taut_syntax::TypeExpr) -> Option<&str> {
 
 /// Computes `(has_roots, reachable_fn_names, ir_refs)` reusing the emitter's MIR reachability
 /// (`opt_abi::compute_reachable_mir_fns`) plus conservative AST discovery of `@codegen.used` /
-/// `@ffi.export` / `@test` / `@ffi.callback` / `Drop` roots, function-pointer callbacks, closures,
+/// `@ffi.export` / `@test` / `Drop` roots, function-pointer callbacks, closures,
 /// vtables, and resolved method edges, so TV NEVER falsely treats a live function as dead-pruned!
 pub(super) fn compute_live_pruning_sets(
     program: &Program,
@@ -990,9 +985,7 @@ pub(super) fn compute_live_pruning_sets(
                 if f.name == "main"
                     || taut_syntax::layout::extract_export_name(&f.attrs, &f.name).is_some()
                     || taut_syntax::has_codegen_used_attr(&f.attrs)
-                    || f.attrs
-                        .iter()
-                        .any(|a| matches!(a.name.as_str(), "test" | "ffi.callback"))
+                    || f.attrs.iter().any(|a| a.name == "test")
                 {
                     roots.insert(f.name.clone());
                 }

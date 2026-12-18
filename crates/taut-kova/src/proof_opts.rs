@@ -7,7 +7,7 @@
 //! arithmetic to `.nsw` with zero runtime instructions (erased by Kova's Legalizer).
 //!
 //! Soundness invariants (strictly aligned with `DEF-145`):
-//! - External/FFI/unsafe/test/entry/`@verify.skip`/`@verify.trusted`/`@verify.assume`/`@codegen.used`
+//! - External/FFI/unsafe/test/entry/`@codegen.naked`/`@codegen.used`
 //!   functions are excluded during extraction in `taut_lower::kova_prep`.
 //! - In `--lib` export mode (`opts.lib_export_mode`), `pub fn` entry contracts are skipped.
 //! - `UInt64`/`USize` parameters only receive signed range assumptions when an explicit upper bound

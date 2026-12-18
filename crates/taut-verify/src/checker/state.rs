@@ -83,6 +83,10 @@ pub(crate) struct TypeDefsState {
     pub(crate) single_shot_hof_params: Arc<BTreeMap<String, BTreeSet<usize>>>,
     /// Function names referenced by `@verify.model_check(...)` protocols (exempt from `W0451`).
     pub(crate) model_check_fns: Arc<BTreeSet<String>>,
+    /// `file_id`s belonging to `std/prelude/prelude.taut` (always visible unless `no_prelude`).
+    pub(crate) prelude_file_ids: Arc<BTreeSet<u32>>,
+    /// `true` when any item in the program opted out of implicit prelude resolution via `@no_prelude`.
+    pub(crate) no_prelude: bool,
 }
 
 impl TypeDefsState {
@@ -139,6 +143,8 @@ impl TypeDefsState {
             duplicate_const_names: Arc::clone(&self.duplicate_const_names),
             single_shot_hof_params: Arc::clone(&self.single_shot_hof_params),
             model_check_fns: Arc::clone(&self.model_check_fns),
+            prelude_file_ids: Arc::clone(&self.prelude_file_ids),
+            no_prelude: self.no_prelude,
         }
     }
 

@@ -1,0 +1,33 @@
+# Canonical `std.prelude` single source of truth & uniform `@derive_impl(Ord)` (`refactor/std-prelude-and-ghost-attr-purge`)
+pkg std.core, fn derive_ord_impl(info TypeInfo) Text #std-prelude
+pkg std.net.ws, fn base64_encode(data Bytes) Text pure #std-prelude
+pkg std.prelude, fn derive_default_impl(info TypeInfo) Text #std-prelude
+pkg std.prelude, fn derive_display_impl(info TypeInfo) Text #std-prelude
+pkg std.prelude, fn derive_enum_name_impl(info TypeInfo) Text #std-prelude
+pkg std.prelude, fn derive_eq_impl(info TypeInfo) Text #std-prelude
+pkg std.prelude, fn derive_from_repr_impl(info TypeInfo) Text #std-prelude
+pkg std.prelude, fn derive_hash_impl(info TypeInfo) Text #std-prelude
+pkg std.prelude, fn derive_name_impl(info TypeInfo) Text #std-prelude
+pkg std.prelude, fn derive_ord_impl(info TypeInfo) Text #std-prelude
+pkg std.prelude, record Span[T] (opaque) where len >= 0 #std-prelude
+pkg std.prelude, trait Add { fn add(self, other Self) Self pure } #std-prelude
+pkg std.prelude, trait Default { fn default() Self pure } #std-prelude
+pkg std.prelude, trait Display { fn display(self) Text pure } #std-prelude
+pkg std.prelude, trait Div { fn div(self, other Self) Self pure } #std-prelude
+pkg std.prelude, trait Drop { fn drop(inout self) Unit } #std-prelude
+pkg std.prelude, trait Eq { fn eq(self, other Self) Bool pure } #std-prelude
+pkg std.prelude, trait From[T] { fn from(val T) Self pure } #std-prelude
+pkg std.prelude, trait Hash { fn hash(self) NonNegative pure } #std-prelude
+pkg std.prelude, trait Index { type Key; type Output; fn index(self, key Self.Key) Self.Output pure } #std-prelude
+pkg std.prelude, trait IndexMut: Index { fn index_set(inout self, key Self.Key, val Self.Output) Unit } #std-prelude
+pkg std.prelude, trait MatMul { fn matmul(self, other Self) Self pure } #std-prelude
+pkg std.prelude, trait Mul { fn mul(self, other Self) Self pure } #std-prelude
+pkg std.prelude, trait Neg { fn neg(self) Self pure } #std-prelude
+pkg std.prelude, trait Ord: Eq { fn cmp(self, other Self) Int pure } #std-prelude
+pkg std.prelude, trait PartialOrd { fn partial_cmp(self, other Self) Option[Int] pure } #std-prelude
+pkg std.prelude, trait Rem { fn rem(self, other Self) Self pure } #std-prelude
+pkg std.prelude, trait StateMachine { type Event; type Rejection; fn step(self, event Self.Event) Result[Self, Self.Rejection] pure } #std-prelude
+pkg std.prelude, trait Sub { fn sub(self, other Self) Self pure } #std-prelude
+pkg std.prelude, trait TryFrom[T] { fn try_from(val T) Option[Self] pure } #std-prelude
+pkg std.prelude, trait Zero { fn zero() Self pure } #std-prelude
+pkg std.prelude, type NonNegative = Int where self >= 0 #std-prelude

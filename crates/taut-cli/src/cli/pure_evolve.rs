@@ -507,16 +507,7 @@ fn build_program_schema_json(
 
     let mut entities_json = Vec::new();
     for (eid, ver, r) in collect_schema_entities(prog) {
-        let mut reserved_tags = Vec::new();
-        for a in &r.attrs {
-            if a.name == "evolve.reserved" {
-                for arg in &a.args {
-                    if let Some(t) = attr_int(&arg.value) {
-                        reserved_tags.push(t);
-                    }
-                }
-            }
-        }
+        let reserved_tags: Vec<i64> = Vec::new();
 
         let mut fields_json = Vec::new();
         for (idx, f) in r.fields.iter().filter(|f| !f.is_ghost).enumerate() {

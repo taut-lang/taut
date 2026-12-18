@@ -21,6 +21,7 @@ pub mod lexer;
 pub mod literate;
 pub mod node_id;
 pub mod parser;
+pub mod prelude;
 pub mod span;
 pub mod virtual_std;
 
@@ -152,6 +153,7 @@ pub fn is_builtin_attr_name(name: &str) -> bool {
             | "layout.niche"
             | "doc"
             | "embed"
+            | "no_prelude"
             | "builtin_attr"
             | "comptime.check"
     )

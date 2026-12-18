@@ -2,7 +2,7 @@
 //!
 //! Collects raw counts across the 3 orthogonal formal health dimensions:
 //!   1. Residual Trap Density (bounds / overflow / div-zero / narrowing-cast / unwrap per KLOC)
-//!   2. Trust-Cone Surface Ratio (proved clean functions vs unsafe / extern / @verify.trusted / assumptions)
+//!   2. Trust-Cone Surface Ratio (proved clean functions vs unsafe / extern / `@verify.opaque` assumptions)
 //!   3. Proof Engine Breakdown (`D-53` strictly non-conflating: L0-fast, L1-SMT, Proof-Kernel re-checked, Lean 4 pinned)
 //!
 //! `taut check --trust-report` feeds `TrustConeRawInput` JSON into Pure-Taut
@@ -18,7 +18,7 @@ use taut_prove::{
     LeanFunctionReceiptStatus, LeanReceiptStateCounts, ObligationCategory, ObligationClassCounts,
     ObligationKind,
 };
-use taut_syntax::{Attr, Span, ast::*};
+use taut_syntax::{Span, ast::*};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TrustConeRawInput {
@@ -157,13 +157,6 @@ fn count_unwrap_block(b: &Block) -> usize {
     counter.0
 }
 
-fn fn_has_attr(attrs: &[Attr], target: &str) -> bool {
-    let short = target.rsplit('.').next().unwrap_or(target);
-    attrs.iter().any(|a| {
-        a.name == target || a.name == short || a.name.ends_with(&format!(".{}", short))
-    })
-}
-
 fn count_target_loc(prog: &Program, opts: &TrustReportOptions) -> usize {
     let mut active_fids: BTreeSet<u32> = BTreeSet::new();
     let mut fallback_max_line: usize = 0;
@@ -279,7 +272,7 @@ pub fn extract_trust_cone_raw(
     );
 
     let mut unwrap_residual = 0usize;
-    let mut trusted_fns = 0usize;
+    let trusted_fns = 0usize;
     let mut inspect_fn = |f: &FnDecl| {
         if !is_in_scope(prog, f.span.file_id, opts) {
             return;
@@ -291,9 +284,6 @@ pub fn extract_trust_cone_raw(
             return;
         }
         unwrap_residual += count_unwrap_block(&f.body);
-        if fn_has_attr(&f.attrs, "verify.trusted") {
-            trusted_fns += 1;
-        }
     };
     for item in &prog.items {
         match item {

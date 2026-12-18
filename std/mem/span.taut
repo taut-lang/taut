@@ -5,14 +5,7 @@
 //   - `@mem.no_heap` & `@mem.no_cow` enforced on all query, byte, and element accessors
 
 import std.verify
-
-/// Immutable non-owning contiguous view over `len` elements of type `T`.
-/// Caller is responsible for ensuring the backing storage outlives this `Span[T]`.
-pub record Span[T] {
-    ptr Ptr[T]
-    len Int
-    where len >= 0
-}
+pub import std.prelude.{Span}
 
 /// Mutable non-owning contiguous view over `len` elements of type `T`.
 /// Caller is responsible for ensuring the backing storage outlives this `MutSpan[T]`

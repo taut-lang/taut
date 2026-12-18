@@ -458,7 +458,7 @@ pub fn build_attribute_families() -> Vec<AttributeFamilyRow> {
         AttributeFamilyRow {
             namespace: "@verify.*".into(),
             source_module: "std.verify".into(),
-            sample_attrs: vec!["@verify.model_check".into(), "@verify.checkfree".into(), "@verify.opaque".into(), "@verify.total".into()],
+            sample_attrs: vec!["@verify.model_check".into(), "@verify.checkfree".into(), "@verify.opaque".into(), "@verify.lean".into()],
             comptime_checked: true,
             negative_control_e0216: true,
         },
@@ -500,7 +500,7 @@ pub fn build_attribute_families() -> Vec<AttributeFamilyRow> {
         AttributeFamilyRow {
             namespace: "@web.*".into(),
             source_module: "packages/taut-web".into(),
-            sample_attrs: vec!["@web.get".into(), "@web.post".into(), "@web.route".into()],
+            sample_attrs: vec!["@web.get".into(), "@web.post".into(), "@web.ws".into()],
             comptime_checked: true,
             negative_control_e0216: true,
         },

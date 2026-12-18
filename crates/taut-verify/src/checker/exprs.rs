@@ -815,6 +815,22 @@ impl CheckerCtx {
                             });
                         } else if (l_text || r_text) && expr.id.is_valid() {
                             self.acc.hir.text_cmp_nodes.insert(expr.id);
+                        } else if !l_int && !r_int && !l_float && !r_float && !l_text && !r_text {
+                            if !self.types_compatible(&lt, &rt) {
+                                self.acc.diagnostics.push(Diagnostic {
+                                    code: "E0205".into(),
+                                    message: format!(
+                                        "cannot compare `{}` and `{}`",
+                                        lt.display_name(),
+                                        rt.display_name()
+                                    ),
+                                    span: expr.span,
+                                    notes: vec![],
+                                    counterexample: BTreeMap::new(), counterexample_kind: None,
+                                });
+                            } else if let Some(cmp_m) = self.resolve_op_method(&raw_lt, "cmp") {
+                                self.record_hir_op_call(expr, raw_lt.clone(), "cmp", &cmp_m, cmp_m.span);
+                            }
                         }
                     }
                     BinOp::Eq | BinOp::Ne => {

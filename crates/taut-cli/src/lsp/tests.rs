@@ -2085,3 +2085,118 @@ pub fn use_calls() Int {
             hover
         );
     }
+
+    #[test]
+    fn lsp_goto_definition_and_hover_resolve_std_prelude_symbols() {
+        let src = r#"@derive(Eq, Ord, Hash, Display)
+pub record Item {
+    pub x Int
+}
+pub enum Ev { Step }
+pub enum Rej { Bad }
+impl StateMachine for Item {
+    type Event = Ev
+    type Rejection = Rej
+    pub pure fn step(self, e Ev) Result[Item, Rej] { Ok(self) }
+}
+pub pure fn use_span(s Span[UInt8]) Int { 0 }
+"#;
+        // Line 0: `@derive(Eq, Ord, Hash, Display)`
+        //   Eq: col 8, Ord: col 12, Hash: col 17, Display: col 23
+        // Line 6: `impl StateMachine for Item {` -> StateMachine: col 5
+        // Line 11: `pub pure fn use_span(s Span[UInt8]) Int { 0 }` -> Span: col 23
+        let uri = "file:///taut-virtual-lsp/prelude_nav.taut";
+        let mut input = Vec::new();
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": uri, "languageId": "taut", "version": 1, "text": src } }
+        })));
+        let probes: &[(i64, &str, u32, u32)] = &[
+            (2, "Eq", 0, 8),
+            (3, "Ord", 0, 12),
+            (4, "Hash", 0, 17),
+            (5, "Display", 0, 23),
+            (6, "StateMachine", 6, 5),
+            (7, "Span", 11, 23),
+        ];
+        for &(id, _, line, ch) in probes {
+            input.extend_from_slice(&frame(&json!({
+                "jsonrpc": "2.0",
+                "id": id,
+                "method": "textDocument/definition",
+                "params": { "textDocument": { "uri": uri }, "position": { "line": line, "character": ch } }
+            })));
+        }
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 20,
+            "method": "textDocument/hover",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": 0, "character": 12 } }
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0",
+            "id": 21,
+            "method": "textDocument/hover",
+            "params": { "textDocument": { "uri": uri }, "position": { "line": 11, "character": 23 } }
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "id": 30, "method": "shutdown", "params": null
+        })));
+        input.extend_from_slice(&frame(&json!({
+            "jsonrpc": "2.0", "method": "exit", "params": null
+        })));
+
+        let mut out = Vec::new();
+        let mut srv = LspServer::new();
+        assert!(srv.run_loop(&mut input.as_slice(), &mut out));
+        let msgs = read_all_messages(&out);
+
+        for &(id, sym, _, _) in probes {
+            let def = &msgs
+                .iter()
+                .find(|m| m.get("id") == Some(&json!(id)))
+                .unwrap()["result"];
+            let target_uri = def["uri"]
+                .as_str()
+                .unwrap_or_else(|| panic!("expected definition location for `{sym}`, got: {def:?}"));
+            assert!(
+                target_uri.ends_with("std/prelude/prelude.taut"),
+                "definition for `{sym}` must jump into canonical std/prelude/prelude.taut, got: {target_uri}"
+            );
+            let expected_line = taut_syntax::prelude::prelude_item_span(sym)
+                .unwrap()
+                .line
+                .saturating_sub(1);
+            assert_eq!(
+                def["range"]["start"]["line"],
+                json!(expected_line),
+                "definition line mismatch for `{sym}`: {def:?}"
+            );
+        }
+
+        let hover_ord = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(20)))
+            .unwrap()["result"]["contents"]["value"]
+            .as_str()
+            .expect("expected hover for Ord");
+        assert!(
+            hover_ord.contains("trait Ord"),
+            "expected `trait Ord` in prelude hover, got:\n{}",
+            hover_ord
+        );
+        let hover_span = msgs
+            .iter()
+            .find(|m| m.get("id") == Some(&json!(21)))
+            .unwrap()["result"]["contents"]["value"]
+            .as_str()
+            .expect("expected hover for Span");
+        assert!(
+            hover_span.contains("record Span"),
+            "expected `record Span` in prelude hover, got:\n{}",
+            hover_span
+        );
+    }

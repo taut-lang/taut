@@ -399,13 +399,7 @@ fn extract_fn_entry_contracts(
     meta: &mut KovaProgramMeta,
 ) {
     let has_ffi_export = f.attrs.iter().any(|a| a.name == "ffi.export");
-    let has_naked = f.attrs.iter().any(|a| a.name == "ffi.naked");
-    let has_unverified_attr = f.attrs.iter().any(|a| {
-        matches!(
-            a.name.as_str(),
-            "verify.skip" | "verify.trusted" | "verify.assume"
-        )
-    });
+    let has_naked = taut_syntax::has_codegen_naked_attr(&f.attrs);
     let has_used_attr = taut_syntax::has_codegen_used_attr(&f.attrs);
     // DEF-145 trust-boundary guard: never trust contracts across external/FFI/unsafe/entry boundaries.
     if has_naked
@@ -415,7 +409,6 @@ fn extract_fn_entry_contracts(
         || f.name == "main"
         || f.name.starts_with("__")
         || has_ffi_export
-        || has_unverified_attr
         || has_used_attr
     {
         return;

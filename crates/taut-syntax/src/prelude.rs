@@ -1,0 +1,260 @@
+//! Canonical `std.prelude` single source of truth (`std/prelude/prelude.taut`).
+//!
+//! Replaces all scattered hardcoded Rust prelude/derive string injections (`derive.rs`,
+//! `ctx_init.rs`, `checker/mod.rs`, `lower_interfaces/mod.rs`) with a single process-cached
+//! (`OnceLock`) parse of `std/prelude/prelude.taut`.
+//!
+//! Zero OS/IO dependencies, zero runtime functions, and zero cold-verify overhead:
+//! declarations (`NonNegative`, core traits, `Span[T]`) are indexed directly without
+//! inflating `Program.items`, while `@derive_impl` comptime generators are invoked on demand
+//! only when a `record` or `enum` actually requests an unexpanded prelude derive.
+
+use crate::ast::*;
+use crate::span::Span;
+use std::collections::BTreeSet;
+use std::sync::OnceLock;
+
+/// Embedded canonical source of `std/prelude/prelude.taut`.
+pub const STD_PRELUDE_SRC: &str = include_str!("../../../std/prelude/prelude.taut");
+
+/// Process-global parsed AST of `std/prelude/prelude.taut` (parsed once, ~0.1 ms total).
+pub fn std_prelude_program() -> &'static Program {
+    static PRELUDE: OnceLock<Program> = OnceLock::new();
+    PRELUDE.get_or_init(|| {
+        crate::parser::parse_with_file_id(STD_PRELUDE_SRC, 0)
+            .expect("embedded std/prelude/prelude.taut must parse cleanly")
+    })
+}
+
+/// All parsed top-level items declared in `std/prelude/prelude.taut`.
+pub fn prelude_items() -> &'static [Item] {
+    &std_prelude_program().items
+}
+
+/// Comptime functions (`@derive_impl` generators and private helpers) from `std/prelude/prelude.taut`.
+pub fn prelude_comptime_items() -> Vec<Item> {
+    prelude_items()
+        .iter()
+        .filter(|it| matches!(it, Item::Fn(f) if f.is_comptime))
+        .cloned()
+        .collect()
+}
+
+/// All public type/trait/alias names declared in `std/prelude/prelude.taut`.
+pub fn prelude_type_names() -> &'static BTreeSet<String> {
+    static NAMES: OnceLock<BTreeSet<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut out = BTreeSet::new();
+        for item in prelude_items() {
+            match item {
+                Item::Interface(i) if i.is_pub => {
+                    out.insert(i.name.clone());
+                }
+                Item::Record(r) if r.is_pub => {
+                    out.insert(r.name.clone());
+                }
+                Item::TypeAlias(ta) if ta.is_pub => {
+                    out.insert(ta.name.clone());
+                }
+                Item::Enum(e) if e.is_pub => {
+                    out.insert(e.name.clone());
+                }
+                _ => {}
+            }
+        }
+        out
+    })
+}
+
+/// All `@derive_impl(<Trait>)` trait names provided by `std/prelude/prelude.taut`.
+pub fn prelude_derive_names() -> &'static BTreeSet<String> {
+    static DERIVES: OnceLock<BTreeSet<String>> = OnceLock::new();
+    DERIVES.get_or_init(|| {
+        let mut out = BTreeSet::new();
+        for item in prelude_items() {
+            if let Item::Fn(f) = item
+                && f.is_comptime
+            {
+                for attr in &f.attrs {
+                    if attr.name == "derive_impl" {
+                        for arg in &attr.args {
+                            if let ExprKind::Ident(n) | ExprKind::Str(n) = &arg.value.kind {
+                                out.insert(n.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        out
+    })
+}
+
+/// Looks up a public declaration in `std/prelude/prelude.taut` by name (for LSP hover/navigation).
+pub fn prelude_item_by_name(name: &str) -> Option<&'static Item> {
+    for item in prelude_items() {
+        match item {
+            Item::Interface(i) if i.is_pub && i.name == name => return Some(item),
+            Item::Record(r) if r.is_pub && r.name == name => return Some(item),
+            Item::TypeAlias(ta) if ta.is_pub && ta.name == name => return Some(item),
+            Item::Enum(e) if e.is_pub && e.name == name => return Some(item),
+            Item::Fn(f) if f.is_pub && f.name == name => return Some(item),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Returns the exact source `Span` inside `std/prelude/prelude.taut` for a prelude symbol.
+pub fn prelude_item_span(name: &str) -> Option<Span> {
+    match prelude_item_by_name(name)? {
+        Item::Interface(i) => Some(i.span),
+        Item::Record(r) => Some(r.span),
+        Item::TypeAlias(ta) => Some(ta.span),
+        Item::Enum(e) => Some(e.span),
+        Item::Fn(f) => Some(f.span),
+        _ => None,
+    }
+}
+
+/// Returns `true` if `path` refers to the canonical `std/prelude/prelude.taut` source file.
+pub fn is_prelude_source_path(path: &str) -> bool {
+    let norm = path.replace('\\', "/");
+    norm == "std/prelude/prelude.taut"
+        || norm.ends_with("/std/prelude/prelude.taut")
+        || norm == "std/prelude.taut"
+}
+
+/// Returns `true` if any top-level item in `program` opts out of implicit prelude resolution
+/// via `@no_prelude`.
+pub fn program_has_no_prelude(program: &Program) -> bool {
+    let has_attr = |attrs: &[Attr]| attrs.iter().any(|a| a.name == "no_prelude");
+    for item in &program.items {
+        let matched = match item {
+            Item::Fn(d) => has_attr(&d.attrs),
+            Item::Record(d) => has_attr(&d.attrs),
+            Item::Enum(d) => has_attr(&d.attrs),
+            Item::Interface(d) => has_attr(&d.attrs),
+            Item::Impl(d) => has_attr(&d.attrs),
+            Item::TypeAlias(d) => has_attr(&d.attrs),
+            Item::ExternFn(d) => has_attr(&d.attrs),
+            Item::Const(d) => has_attr(&d.attrs),
+            Item::Bitfield(d) => has_attr(&d.attrs),
+            Item::Union(d) => has_attr(&d.attrs),
+            Item::Macro(d) => has_attr(&d.attrs),
+            Item::AttrDecl(d) => has_attr(&d.attrs),
+            Item::Import { .. } | Item::ComptimeBlock(_) | Item::MacroCall { .. } => false,
+        };
+        if matched {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn prelude_parses_cleanly_with_zero_runtime_fns_and_all_core_symbols() {
+        let prog = std_prelude_program();
+        let runtime_fns: Vec<&str> = prog
+            .items
+            .iter()
+            .filter_map(|it| match it {
+                Item::Fn(f) if !f.is_comptime => Some(f.name.as_str()),
+                Item::Impl(imp) => imp
+                    .methods
+                    .iter()
+                    .find(|m| !m.is_comptime)
+                    .map(|m| m.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            runtime_fns.is_empty(),
+            "std/prelude/prelude.taut must remain zero-runtime-fn for zero cold-verify overhead, found: {:?}",
+            runtime_fns
+        );
+
+        let types = prelude_type_names();
+        for req in [
+            "NonNegative",
+            "Display",
+            "Eq",
+            "Ord",
+            "PartialOrd",
+            "Hash",
+            "Default",
+            "Zero",
+            "Add",
+            "Sub",
+            "Mul",
+            "Div",
+            "Rem",
+            "MatMul",
+            "Neg",
+            "Index",
+            "IndexMut",
+            "From",
+            "TryFrom",
+            "Drop",
+            "StateMachine",
+            "Span",
+        ] {
+            assert!(
+                types.contains(req),
+                "std/prelude/prelude.taut missing required symbol `{}`",
+                req
+            );
+            assert!(
+                prelude_item_span(req).is_some(),
+                "prelude_item_span missing `{}`",
+                req
+            );
+        }
+
+        let derives = prelude_derive_names();
+        for req_d in [
+            "Eq", "Ord", "Hash", "Display", "Default", "FromRepr", "Name", "EnumName",
+        ] {
+            assert!(
+                derives.contains(req_d),
+                "std/prelude/prelude.taut missing `@derive_impl({})`",
+                req_d
+            );
+        }
+
+        // Ensure zero ghost attr references remain inside std/prelude/prelude.taut.
+        assert!(
+            !STD_PRELUDE_SRC.contains("\"redact\""),
+            "std/prelude/prelude.taut must not query undeclared ghost attr `redact`"
+        );
+    }
+
+    #[test]
+    fn no_prelude_opt_out_skips_implicit_derive_expansion() {
+        let mut prog = crate::parse(
+            r#"
+@no_prelude
+@derive(Eq, Ord)
+pub record Isolated {
+    pub x Int
+}
+"#,
+        )
+        .expect("parse @no_prelude record");
+        assert!(program_has_no_prelude(&prog));
+        crate::expand_program(&mut prog).expect("expand @no_prelude");
+        let generated_impls = prog
+            .items
+            .iter()
+            .filter(|it| matches!(it, Item::Impl(_)))
+            .count();
+        assert_eq!(
+            generated_impls, 0,
+            "@no_prelude must suppress automatic prelude @derive expansion"
+        );
+    }
+}

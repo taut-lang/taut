@@ -58,13 +58,13 @@
 | `@gpu.*` | `taut_gpu / taut_nn.gpu` | `@gpu.kernel`, `@gpu.struct`, `@gpu.graph`, `@gpu.schedule` | YES | YES |
 | `@mem.*` | `std.mem` | `@mem.fip`, `@mem.arena`, `@mem.no_heap`, `@mem.no_cow` | YES | YES |
 | `@ffi.*` | `std.ffi` | `@ffi.repr`, `@ffi.packed`, `@ffi.align`, `@ffi.export` | YES | YES |
-| `@verify.*` | `std.verify` | `@verify.model_check`, `@verify.checkfree`, `@verify.opaque`, `@verify.total` | YES | YES |
+| `@verify.*` | `std.verify` | `@verify.model_check`, `@verify.checkfree`, `@verify.opaque`, `@verify.lean` | YES | YES |
 | `@lock.*` | `std.lock` | `@lock.level`, `@lock.guard` | YES | YES |
 | `@sync.*` | `std.sync` | `@sync.role`, `@sync.stream`, `@sync.view` | YES | YES |
 | `@evolve.*` | `taut_evolve.evolve` | `@evolve.version`, `@evolve.migrate` | YES | YES |
 | `@proof.*` | `std.proof` | `@proof.inductive`, `@proof.lemma` | YES | YES |
 | `@db.* / @ddl.*` | `taut_db.ddl` | `@db.table`, `@ddl.primary_key`, `@ddl.index` | YES | YES |
-| `@web.*` | `packages/taut-web` | `@web.get`, `@web.post`, `@web.route` | YES | YES |
+| `@web.*` | `packages/taut-web` | `@web.get`, `@web.post`, `@web.ws` | YES | YES |
 
 ### Live Diagnostic Error Code Family Negative Controls (`compile_fail`)
 

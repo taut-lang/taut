@@ -248,25 +248,18 @@ impl ProofOptPlan {
         }
 
         let has_ffi_export = f.attrs.iter().any(|a| a.name == "ffi.export");
-        let has_unverified_attr = f.attrs.iter().any(|a| {
-            matches!(
-                a.name.as_str(),
-                "verify.skip" | "verify.trusted" | "verify.assume"
-            )
-        });
         let has_used_attr = taut_syntax::has_codegen_used_attr(&f.attrs);
         let has_arena = f.attrs.iter().any(|a| a.name == "mem.arena");
         let has_no_cow = (mfn.is_no_cow || f.attrs.iter().any(|a| a.name == "mem.no_cow"))
             && taut_mir::mir_fn_body_may_cow(mfn);
 
-        // Never trust entry `requires` contracts across external/FFI/unsafe/unverified/entry boundaries!
+        // Never trust entry `requires` contracts across external/FFI/unsafe/entry boundaries!
         let trust_entry_contracts = !is_naked
             && !f.is_unsafe
             && !f.is_test
             && f.name != "main"
             && !is_user_pub_method
             && !has_ffi_export
-            && !has_unverified_attr
             && !has_used_attr
             && !(env.lib_export_mode && f.is_pub)
             && !is_async_poll

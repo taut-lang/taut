@@ -5,7 +5,7 @@
 //! 2. Payload-bearing algebraic `enum` ADTs & tag-discriminated `match`
 //! 3. `List[T]` length tracking & Fail-Closed bounds-safe indexing (`0 <= idx < len`)
 //! 4. IEEE-754 `Float` / `Float32` SMT FP verification (Fail-Closed on `NaN`/`Inf`/`0.0`)
-//! 5. Self-recursive `pure fn` with well-founded `@verify.decreases` termination & `inout` + `old(...)`
+//! 5. Self-recursive `pure fn` with well-founded `decreases` termination & `inout` + `old(...)`
 
 use taut_prove::{MirVerifyOutcome, verify_program_via_mir_m5};
 use taut_syntax::parse;
@@ -273,10 +273,10 @@ pub record Counter {
     val Int
 }
 
-@decreases(n)
 pub pure fn sum_to_ok(n Int) Int
     requires n >= 0 && n <= 1000
     ensures result >= n && result <= n * 1000
+    decreases n
 {
     if n == 0 {
         0
@@ -285,9 +285,9 @@ pub pure fn sum_to_ok(n Int) Int
     }
 }
 
-@decreases(n)
 pub pure fn bad_non_decreasing_refuted(n Int) Int
     requires n >= 0 && n <= 100
+    decreases n
 {
     if n == 0 {
         0

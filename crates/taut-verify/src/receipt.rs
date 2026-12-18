@@ -113,7 +113,7 @@ pub struct ReceiptFunctionCoverage {
     pub postcondition_proved: usize,
     /// Anchored to independent Lean domain theorem(s) via `@verify.lean`.
     pub domain_theorem_pinned: usize,
-    /// Contains unverified trust boundaries (`unsafe`, `extern`, `@verify.assume`) or unknown/refuted obligations.
+    /// Contains unverified trust boundaries (`unsafe`, `extern`, `@verify.opaque`) or unknown/refuted obligations.
     pub unverified: usize,
     /// Local `ensures` obligations discharged via Lean 4 kernel receipts consumed during `taut check`.
     pub lean4_certified_contracts: usize,
@@ -869,10 +869,6 @@ pub fn build_verification_receipt(
                 continue;
             }
             let file = display_file(program, f.span.file_id);
-            let is_skipped = f
-                .attrs
-                .iter()
-                .any(|a| matches!(a.name.as_str(), "verify.skip" | "verify.trusted"));
             let mut fn_proved_lean4 = 0usize;
             let mut fn_proved_z3_l0 = 0usize;
             let mut fn_has_z3 = false;
@@ -922,11 +918,11 @@ pub fn build_verification_receipt(
                 symbol: sym.clone(),
                 file,
                 is_pub: f.is_pub,
-                applicable: usize::from(!is_skipped),
+                applicable: 1,
                 proved_lean4: fn_proved_lean4,
                 proved_z3_l0: fn_proved_z3_l0,
                 unknown: fn_unknown,
-                skipped: usize::from(is_skipped),
+                skipped: 0,
                 refuted: fn_refuted,
                 trust_boundaries: tb.into_iter().collect(),
             });

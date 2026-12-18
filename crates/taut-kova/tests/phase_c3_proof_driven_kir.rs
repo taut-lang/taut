@@ -196,7 +196,7 @@ pub fn main() Int {
     let (mir, meta) = verify_and_prepare(src);
 
     // 1. Default executable mode: ONLY `pub_helper` (2 assumes) gets `assume.precond`!
-    //    `ffi_entry` (@ffi.export), `skipped_fn` (@verify.skip), and `u64_unbounded_hi` (UInt64 without `<= i64::MAX`)
+    //    `ffi_entry` (@ffi.export), `unsafe_entry` (`unsafe fn`), and `u64_unbounded_hi` (UInt64 without `<= i64::MAX`)
     //    MUST NOT emit any `assume.precond`!
     assert!(
         !meta.fn_entry_param_ranges.contains_key("ffi_entry"),

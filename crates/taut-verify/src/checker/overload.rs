@@ -116,6 +116,7 @@ impl CheckerCtx {
                 }
                 ("hash", 0) if self.type_implements(recv_ty, "Hash") => Some(named_ty("Int")),
                 ("eq", 1) if self.type_implements(recv_ty, "Eq") => Some(named_ty("Bool")),
+                ("cmp", 1) if self.type_implements(recv_ty, "Ord") => Some(named_ty("Int")),
                 _ => None,
             };
         }
@@ -142,6 +143,7 @@ impl CheckerCtx {
             }
             ("hash", 0) if self.type_implements(recv_ty, "Hash") => Some(named_ty("Int")),
             ("eq", 1) if self.type_implements(recv_ty, "Eq") => Some(named_ty("Bool")),
+            ("cmp", 1) if self.type_implements(recv_ty, "Ord") => Some(named_ty("Int")),
             _ => None,
         }
     }

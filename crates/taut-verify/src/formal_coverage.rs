@@ -630,10 +630,7 @@ pub fn build_formal_coverage_report(
         let mut fn_tb_count = 0usize;
 
         let has_opaque = f.attrs.iter().any(|a| a.name == "verify.opaque");
-        let has_assume = f
-            .attrs
-            .iter()
-            .any(|a| matches!(a.name.as_str(), "verify.assume" | "verify.trusted" | "verify.skip"));
+        let has_assume = false;
         let has_lean_attr = f
             .attrs
             .iter()
@@ -692,19 +689,6 @@ pub fn build_formal_coverage_report(
                 col: f.span.col,
                 symbol: sym.clone(),
                 detail: format!("`@verify.opaque` hides body of `{}`", sym),
-            });
-        }
-        if has_assume {
-            tb_summary.verify_assume += 1;
-            fn_tb_count += 1;
-            fn_trust_labels.insert("verify.assume".into());
-            trust_sites.insert(TrustBoundarySite {
-                kind: "verify_assume".into(),
-                file: file.clone(),
-                line: f.span.line,
-                col: f.span.col,
-                symbol: sym.clone(),
-                detail: format!("`@verify.assume`/`skip`/`trusted` on `{}`", sym),
             });
         }
         for a in &f.attrs {
