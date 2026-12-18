@@ -69,6 +69,9 @@ pub struct KovaProgramMeta {
     /// Verified `std/ffi/ffi.taut` lexical-scoped slice view functions (`D-19` / `E0808`),
     /// where `taut-verify` statically guarantees callbacks cannot escape the raw slice pointer.
     pub std_ffi_scoped_view_fns: BTreeSet<String>,
+    /// Record/enum type names (full, short, and monomorphized base) with custom user `impl Drop`
+    /// destructors. Moving-match payload slot-zeroing and raw shell-free MUST skip these types.
+    pub drop_types: BTreeSet<String>,
 }
 
 fn is_std_ffi_scoped_view_base_name(name: &str) -> bool {
@@ -328,6 +331,18 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                     .next()
                     .unwrap_or(&target_base)
                     .to_string();
+                if imp.interface.as_ref().is_some_and(|iface| {
+                    let iname = type_expr_base_name(iface);
+                    let ibase = iname.split('[').next().unwrap_or(&iname);
+                    let ishort = ibase.rsplit('.').next().unwrap_or(ibase);
+                    ishort == "Drop"
+                }) {
+                    meta.drop_types.insert(target_base.clone());
+                    meta.drop_types.insert(target_short.clone());
+                    if let Some(mono_base) = target_short.split("__mono__").next() {
+                        meta.drop_types.insert(mono_base.to_string());
+                    }
+                }
                 for m in &imp.methods {
                     collect_ffi_attrs(&m.attrs, m.span.file_id, prog, target_os, &mut meta);
                     let mangled = format!("__m__{}__{}", target_short, m.name);

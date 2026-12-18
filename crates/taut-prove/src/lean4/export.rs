@@ -834,8 +834,18 @@ pub fn export_program_to_lean4_with_context(
         }
 
         let fn_is_pure = f.is_pure || inferred_pure_fns.contains(&f.name);
-        if !emitted_def && !is_lemma
-            && loops::try_emit_loop_invariant_theorems(
+        if !emitted_def && !is_lemma {
+            let loop_dctx = CallDepCtx {
+                known_globals: &known_globals,
+                overloaded: &overloaded_names,
+                layout: Some(&layout),
+                local_types: &fn_local_types,
+                record_field_types: &record_field_types,
+                repr_tag_fns: &emitted_repr_tag_fns,
+                repr_from_tag_fns: &emitted_repr_from_tag_fns,
+                lifted_method_fns: &emitted_lifted_method_fns,
+            };
+            if loops::try_emit_loop_invariant_theorems(
                 f,
                 fn_key,
                 &fname,
@@ -848,11 +858,14 @@ pub fn export_program_to_lean4_with_context(
                 &pure_callees,
                 &ctx.inferred_loop_invariants,
                 &render_ctx,
+                &loop_dctx,
+                &fn_index,
+                &can_emit_def,
                 &mut lean,
                 &mut obligations,
-            )
-        {
-            continue;
+            ) {
+                continue;
+            }
         }
 
         if !emitted_def && !is_lemma && f.params.iter().any(|p| p.is_inout) {

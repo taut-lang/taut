@@ -75,7 +75,13 @@ pub fn prepare_owned_ssa_mir_meta_and_pkgs_for_kova(
     );
     prepared.vtables = Vec::new();
     prepared.dyn_interfaces = BTreeMap::new();
-    let meta = extract_program_meta(&prepared.program, target_os);
+    let mut meta = extract_program_meta(&prepared.program, target_os);
+    for ds in &prepared.drop_impls {
+        meta.drop_types.insert(ds.target_type.clone());
+        if let Some(base) = ds.target_type.split("__mono__").next() {
+            meta.drop_types.insert(base.to_string());
+        }
+    }
     let pkg_map = extract_kova_pkg_map(&prepared.program);
     prepared.program.source_files = Vec::new();
     prepared.program.file_packages = Vec::new();
@@ -110,7 +116,13 @@ pub fn prepare_ssa_mir_meta_and_pkgs_for_kova(
     );
     prepared.vtables.clear();
     prepared.dyn_interfaces.clear();
-    let meta = extract_program_meta(&prepared.program, target_os);
+    let mut meta = extract_program_meta(&prepared.program, target_os);
+    for ds in &prepared.drop_impls {
+        meta.drop_types.insert(ds.target_type.clone());
+        if let Some(base) = ds.target_type.split("__mono__").next() {
+            meta.drop_types.insert(base.to_string());
+        }
+    }
     let pkg_map = extract_kova_pkg_map(&prepared.program);
     let mir = taut_mir::lower_program_to_ssa_mir(
         &prepared.program,

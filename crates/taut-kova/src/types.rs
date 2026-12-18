@@ -68,6 +68,14 @@ pub fn max_tailcall_args_for_kova_target(target_name: &str) -> usize {
         || t.contains("x86_64-pc-windows")
         || t.contains("arm32")
         || t.contains("thumb")
+        || t.contains("cortex-m")
+        || (!t.contains("arm64")
+            && !t.contains("aarch64")
+            && (t == "arm"
+                || t.starts_with("arm-")
+                || t.ends_with("-arm")
+                || t.contains("-arm-")
+                || t.starts_with("armv")))
     {
         4
     } else if t.contains("x86_64") || t.contains("amd64") || t.contains("x64") || t.contains("xtensa") {

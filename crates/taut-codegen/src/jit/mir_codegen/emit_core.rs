@@ -56,6 +56,7 @@ pub(super) fn compile_fn_impl(
         env.record_names,
         env.enum_names,
         env.enum_tags,
+        env.drop_enum_types,
         env.unit_enum_data_ids,
         env.fn_metas,
         env.extern_fns,
@@ -834,7 +835,12 @@ impl<'a, 'b, 'e> MirJitEmitter<'a, 'b, 'e> {
             } => {
                 let tv = self.get_val(*target)?;
                 let iv = self.builder.ins().iconst(types::I64, *index as i64);
-                let res = self.call_2(self.env.rt.rc_get_field, tv, iv);
+                let res = if self.rc.moving_enum_loads.contains(dst) {
+                    let one = self.builder.ins().iconst(types::I64, 1);
+                    self.call_3(self.env.rt.rc_take_slot, tv, iv, one)
+                } else {
+                    self.call_2(self.env.rt.rc_get_field, tv, iv)
+                };
                 self.val_map.insert(*dst, res);
             }
             MirInst::AllocTuple { dst, elems } => {

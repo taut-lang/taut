@@ -430,8 +430,18 @@ impl CAbiArch {
             if matches!(first, "i386" | "i486" | "i586" | "i686" | "x86")
                 || first.starts_with("riscv32")
                 || first.starts_with("wasm32")
-                || (first.starts_with("arm") && !first.starts_with("arm64"))
-                || first.starts_with("thumb")
+                || first.starts_with("xtensa")
+                || (!tl.contains("aarch64")
+                    && !tl.contains("arm64")
+                    && ((first.starts_with("arm") && !first.starts_with("arm64"))
+                        || first.starts_with("thumb")
+                        || tl.contains("cortex-m")
+                        || tl.contains("stm32")
+                        || tl.contains("rp2040")
+                        || tl.ends_with("-arm")
+                        || tl.contains("-arm-")))
+                || tl.contains("esp32c3")
+                || tl.contains("esp32c6")
             {
                 return Self::X86_32;
             }

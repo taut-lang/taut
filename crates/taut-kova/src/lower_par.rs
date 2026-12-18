@@ -449,6 +449,21 @@ fn analyze_single_fn(
         opts.meta.as_ref(),
         uses_taut_rt,
     );
+    let moving_enum_slot_unwraps = super::moving_enum::compute_moving_enum_slot_unwraps(
+        f,
+        &val_tys,
+        &val_ty_names,
+        &escaping_locals,
+        &dead_return_enum_allocs,
+        &moving_tuple_unwraps,
+        record_drop_graph,
+        layouts,
+        unboxed_scalar_records,
+        flat_pod_enabled,
+        flat_enums,
+        opts.meta.as_ref(),
+        uses_taut_rt,
+    );
     let mut mvs_cow = compute_mvs_cow_info(
         f,
         sigs,
@@ -460,6 +475,7 @@ fn analyze_single_fn(
         &unique_local_records,
         &freeable_enum_plan.after_field_load,
         moving_tuple_unwraps,
+        moving_enum_slot_unwraps,
         flat_pod_enabled,
         flat_enums,
         layouts,
@@ -1137,7 +1153,7 @@ fn analyze_single_fn(
         }
     }
 
-    let non_invariant_ptr_vals = collect_non_invariant_ptr_vals(
+    let mut non_invariant_ptr_vals = collect_non_invariant_ptr_vals(
         f,
         sigs,
         &agg_slots,
@@ -1145,6 +1161,17 @@ fn analyze_single_fn(
         &escaping_locals,
         &stack_array_locals,
     );
+    if !mvs_cow.moving_enum_slot_unwraps.is_empty() {
+        for bb in &f.blocks {
+            for inst in &bb.insts {
+                if let MirInst::EnumFieldLoad { dst, target, .. } = inst
+                    && mvs_cow.moving_enum_slot_unwraps.contains(dst)
+                {
+                    non_invariant_ptr_vals.insert(*target);
+                }
+            }
+        }
+    }
     let val_use_counts = super::record_cow::compute_val_use_counts(f);
     let (fresh_temp_recs, fresh_temp_lists, fresh_temp_enums) =
         super::record_cow::compute_fresh_temp_vals(

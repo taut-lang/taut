@@ -1347,23 +1347,43 @@ pub(crate) fn compute_freeable_enum_plan(
         for inst in &bb.insts {
             match inst {
                 MirInst::AllocEnum { dst, fields, .. }
-                    if !fields.is_empty() && !dead_return_enum_allocs.contains(dst) =>
+                    if !fields.is_empty()
+                        && !dead_return_enum_allocs.contains(dst)
+                        && !super::moving_enum::ty_has_custom_drop(
+                            val_ty_names.get(dst).map(String::as_str),
+                            meta,
+                        ) =>
                 {
                     def_bb_of.insert(*dst, bb.id);
                 }
                 MirInst::LoadIndex { dst, target, .. }
-                    if flat_enums.is_scalar_payload_list(val_ty_names.get(target).map(String::as_str)) =>
+                    if flat_enums.is_scalar_payload_list(val_ty_names.get(target).map(String::as_str))
+                        && !super::moving_enum::ty_has_custom_drop(
+                            val_ty_names.get(dst).map(String::as_str),
+                            meta,
+                        ) =>
                 {
                     // `kova_taut_flat_enum_load` returns a fresh `hdr=1` box for payload variants
                     // (or `.rodata` `hdr=0` singleton for unit variants, safely ignored by `free_words`).
                     def_bb_of.insert(*dst, bb.id);
                 }
-                MirInst::Call { dst, callee, .. } if fresh_enum_return_fns.contains(callee) => {
+                MirInst::Call { dst, callee, .. }
+                    if fresh_enum_return_fns.contains(callee)
+                        && !super::moving_enum::ty_has_custom_drop(
+                            val_ty_names.get(dst).map(String::as_str),
+                            meta,
+                        ) =>
+                {
                     def_bb_of.insert(*dst, bb.id);
                 }
                 MirInst::MethodCall { dst, receiver, method, .. } => {
                     if let Some(rname) = val_ty_names.get(receiver).map(|s| strip_type_generics(s)) {
-                        if fresh_enum_return_fns.contains(&format!("__m__{}__{}", rname, method)) {
+                        if fresh_enum_return_fns.contains(&format!("__m__{}__{}", rname, method))
+                            && !super::moving_enum::ty_has_custom_drop(
+                                val_ty_names.get(dst).map(String::as_str),
+                                meta,
+                            )
+                        {
                             def_bb_of.insert(*dst, bb.id);
                         }
                     }
