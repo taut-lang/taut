@@ -120,22 +120,22 @@ fn test_rate_limiter_sql_safety_json_and_workflow() {
         None => {}
     }
 
-    // 10. Live SQLite Migration Runner applying `@derive(SqlDdl)` + CHECK constraint enforcement!
+    // 10. Live SQLite Migration Runner (owned by `taut_db.sqlite`) applying `@derive(SqlDdl)` + CHECK constraints!
     match sqlite.sqlite_open(":memory:") {
         Ok(db) => {
             let steps = [
-                MigrationStep {
-                    version = 1,
-                    name = "create_service_accounts",
-                    up_sql = AccountEntity.sql_create_table("sqlite"),
-                }
+                sqlite.MigrationStep.new(
+                    1,
+                    "create_service_accounts",
+                    AccountEntity.sql_create_table("sqlite")
+                )
             ]
-            match run_sqlite_migrations(db, steps) {
+            match db.run_migrations(steps) {
                 Ok(n1) => { assert n1 == 1 }
                 Err(_) => { assert false }
             }
             // Idempotent re-run applies 0 new migrations
-            match run_sqlite_migrations(db, steps) {
+            match db.run_migrations(steps) {
                 Ok(n2) => { assert n2 == 0 }
                 Err(_) => { assert false }
             }

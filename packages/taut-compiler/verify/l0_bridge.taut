@@ -79,6 +79,32 @@ impl KernelProofBridge {
         tk.BvBoundsChecker.new().verify(cert).is_verified()
     }
 
+    /// Certifies relational `lhs - rhs <= req_max_diff` from `lhs - rhs <= actual_max_diff`
+    /// via an independent multi-variable `taut-kernel` Farkas UNSAT certificate:
+    /// `(lhs - rhs <= actual_max_diff) /\ (-lhs + rhs <= -(req_max_diff + 1))` with weights `[1, 1]`.
+    pub pure fn certify_diff_farkas(
+        lhs_var Text,
+        rhs_var Text,
+        actual_max_diff Int,
+        req_max_diff Int
+    ) Bool {
+        if lhs_var == rhs_var || actual_max_diff > req_max_diff || req_max_diff == VERIFY_I64_MAX {
+            return false
+        }
+        let req_plus1 = match tk.I64Math.checked_add(req_max_diff, 1) {
+            Some(v) => v
+            None => { return false }
+        }
+        let neg_rhs = match tk.I64Math.checked_sub(0, req_plus1) {
+            Some(v) => v
+            None => { return false }
+        }
+        let r0 = tk.FarkasRow.new([tk.FarkasTerm.named(lhs_var, 1), tk.FarkasTerm.named(rhs_var, -1)], actual_max_diff)
+        let r1 = tk.FarkasRow.new([tk.FarkasTerm.named(lhs_var, -1), tk.FarkasTerm.named(rhs_var, 1)], neg_rhs)
+        let cert = tk.FarkasCert.new([r0, r1], [1, 1])
+        tk.FarkasChecker.new().verify(cert).is_verified()
+    }
+
     /// Certifies divisor `d != 0` via `taut-kernel` `BvBoundsChecker` with `forbid = [0, 0]`.
     pub pure fn certify_bv_nonzero_divisor(d_lo Int, d_hi Int) Bool {
         if !iv_div_nonzero(d_lo, d_hi) {
@@ -105,15 +131,28 @@ pub record SymLenBound {
 }
 
 pub record L0Env {
-    pub bindings List[EnvBinding]
-    pub len_map  List[EnvBinding]
-    pub lt_len   List[SymLenBound]
-    pub le_len   List[SymLenBound]
+    pub bindings     List[EnvBinding]
+    pub len_map      List[EnvBinding]
+    pub lt_len       List[SymLenBound]
+    pub le_len       List[SymLenBound]
+    pub sym_lin      List[SymLinBinding]
+    pub rel_le       List[RelDiffBound]
+    pub mutated_vars List[Text]
+    pub unreachable  Bool
 }
 
 impl L0Env {
     pub pure fn new() L0Env {
-        L0Env { bindings = [], len_map = [], lt_len = [], le_len = [] }
+        L0Env {
+            bindings = []
+            len_map = []
+            lt_len = []
+            le_len = []
+            sym_lin = []
+            rel_le = []
+            mutated_vars = []
+            unreachable = false
+        }
     }
 
     pub pure fn clone_env(self) L0Env {
@@ -141,7 +180,34 @@ impl L0Env {
             les.push(self.le_len[m])
             m = v_inc(m)
         }
-        L0Env { bindings = bs, len_map = ls, lt_len = sls, le_len = les }
+        var syms List[SymLinBinding] = []
+        var s = 0
+        while s < len(self.sym_lin) {
+            syms.push(self.sym_lin[s])
+            s = v_inc(s)
+        }
+        var rels List[RelDiffBound] = []
+        var r = 0
+        while r < len(self.rel_le) {
+            rels.push(self.rel_le[r])
+            r = v_inc(r)
+        }
+        var muts List[Text] = []
+        var u = 0
+        while u < len(self.mutated_vars) {
+            muts.push(self.mutated_vars[u])
+            u = v_inc(u)
+        }
+        L0Env {
+            bindings = bs
+            len_map = ls
+            lt_len = sls
+            le_len = les
+            sym_lin = syms
+            rel_le = rels
+            mutated_vars = muts
+            unreachable = self.unreachable
+        }
     }
 
     pub pure fn add_lt_len(inout self, idx_var Text, arr_var Text) {
@@ -356,6 +422,12 @@ impl L0Env {
     }
 
     pub pure fn join(self, other L0Env) L0Env {
+        if self.is_unreachable() {
+            return other.clone_env()
+        }
+        if other.is_unreachable() {
+            return self.clone_env()
+        }
         var out = self.clone_env()
         var i = 0
         while i < len(out.bindings) {
@@ -371,6 +443,10 @@ impl L0Env {
         }
         out.lt_len = self.merge_sym_bounds(other, true)
         out.le_len = self.merge_sym_bounds(other, false)
+        out.mutated_vars = merge_mutated_vars(self.mutated_vars, other.mutated_vars)
+        out.sym_lin = merge_sym_lins(self.sym_lin, other.sym_lin, out.mutated_vars)
+        out.rel_le = merge_rel_bounds(self, other, out.mutated_vars)
+        out.unreachable = false
         out
     }
 
@@ -390,6 +466,10 @@ impl L0Env {
         }
         out.lt_len = self.merge_sym_bounds(next, true)
         out.le_len = self.merge_sym_bounds(next, false)
+        out.mutated_vars = merge_mutated_vars(self.mutated_vars, next.mutated_vars)
+        out.sym_lin = merge_sym_lins(self.sym_lin, next.sym_lin, out.mutated_vars)
+        out.rel_le = merge_rel_bounds(self, next, out.mutated_vars)
+        out.unreachable = self.unreachable && next.unreachable
         out
     }
 }
@@ -440,6 +520,14 @@ pub pure fn refine_env_from_cond(
     let cn = match arena_get_expr(arena, cond_id) {
         Some(n) => n
         None => { return }
+    }
+    if cn.kind.tag() == syntax.ExprKind.ExBool.tag() {
+        let bv = cn.text == "true"
+        let eff = if polarity { bv } else { !bv }
+        if !eff {
+            env.unreachable = true
+        }
+        return
     }
     if cn.kind.tag() == syntax.ExprKind.ExUnary.tag() && cn.un_op.tag() == syntax.UnOpKind.UnNot.tag() {
         refine_env_from_cond(arena, cn.lhs, !polarity, env, v_inc(depth))
@@ -565,12 +653,16 @@ pub pure fn refine_env_from_cond(
                             env.set(rname, env.get(rname).refine_le(l_iv.hi))
                         }
                     }
+                    return
                 }
                 None => {}
             }
         }
         None => {}
     }
+
+    // Form 3: relational difference constraint `lhs - rhs <= k` (e.g. `a <= b`, `x < lo`, `a == b + k`)
+    refine_rel_from_cmp(arena, cn.lhs, cn.rhs, op_tag, env)
 }
 
 /// Extracts variable name from `x` or `@distinct` unwrapping `x.raw()`.

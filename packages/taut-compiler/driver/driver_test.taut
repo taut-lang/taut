@@ -195,3 +195,79 @@ fn test_receipt_auditor_formatter_and_lsp_integration() {
         Err(_) => { assert false }
     }
 }
+
+@test
+fn test_def228_stage3_gate_rejects_5_buggy_bounded_relational_contracts_and_accepts_valid() {
+    // --- Positive controls: valid relational & bounded-arithmetic contracts -> GatePassed + .kbc ---
+    let ok_id = "pub pure fn id_ok(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    x\n}\npub fn main() Int { id_ok(7) }\n"
+    match CompilerPipeline.compile_source_to_kbc("ok_id", ok_id, true, false) {
+        Err(_) => { assert false }
+        Ok(res) => {
+            assert res.3.tag() == spec.GateVerdict.GatePassed.tag()
+            assert res.4.ok && res.4.all_clauses_proved() && res.4.clauses_proved.raw() == 1
+            assert len(res.0) > 0
+        }
+    }
+
+    let ok_clamp = "pub pure fn clamp_ok(x Int, lo Int, hi Int) Int\n    requires lo <= hi\n    ensures result >= lo && result <= hi\n{\n    if x < lo { lo } else if x > hi { hi } else { x }\n}\npub pure fn add_ok(a Int, b Int) Int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == a + b && result >= 0 && result <= 100\n{\n    a + b\n}\npub fn main() Int { clamp_ok(add_ok(20, 22), 0, 50) }\n"
+    match CompilerPipeline.compile_source_to_kbc("ok_clamp_add", ok_clamp, true, false) {
+        Err(_) => { assert false }
+        Ok(res) => {
+            assert res.3.tag() == spec.GateVerdict.GatePassed.tag()
+            assert res.4.ok && res.4.all_clauses_proved() && res.4.clauses_proved.raw() == 2
+            assert len(res.0) > 0
+        }
+    }
+
+    // --- Negative controls: ALL 5 buggy bounded-arithmetic / relational contracts MUST fail closed ---
+    // 1. Minimal DEF-228 reproducer: `ensures result == x` with body `0`
+    let bug1 = "pub pure fn f(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x\n{\n    0\n}\npub fn main() Int { f(5) }\n"
+    let s1 = CompilerPipeline.check_source(bug1, false)
+    assert !s1.ok && !s1.all_clauses_proved() && s1.clauses_refuted.raw() >= 1
+    match CompilerPipeline.compile_source_to_kbc("bug1_zero", bug1, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
+    }
+
+    // 2. Wrong constant: `ensures result == x + 1` with body `x + 2`
+    let bug2 = "pub pure fn bad_const(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result == x + 1\n{\n    x + 2\n}\npub fn main() Int { bad_const(3) }\n"
+    let s2 = CompilerPipeline.check_source(bug2, false)
+    assert !s2.ok && !s2.all_clauses_proved() && s2.clauses_refuted.raw() >= 1
+    match CompilerPipeline.compile_source_to_kbc("bug2_const", bug2, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
+    }
+
+    // 3. Wrong sign/operator: `ensures result == a + b` with body `a - b`
+    let bug3 = "pub pure fn bad_op(a Int, b Int) Int\n    requires a >= 0 && a <= 50 && b >= 0 && b <= 50\n    ensures result == a + b\n{\n    a - b\n}\npub fn main() Int { bad_op(10, 5) }\n"
+    let s3 = CompilerPipeline.check_source(bug3, false)
+    assert !s3.ok && !s3.all_clauses_proved() && s3.clauses_refuted.raw() >= 1
+    match CompilerPipeline.compile_source_to_kbc("bug3_op", bug3, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
+    }
+
+    // 4. Off-by-one violating upper bound: `ensures result >= 0 && result <= 10` with body `x + 1`
+    let bug4 = "pub pure fn bad_upper(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures result >= 0 && result <= 10\n{\n    x + 1\n}\npub fn main() Int { bad_upper(10) }\n"
+    let s4 = CompilerPipeline.check_source(bug4, false)
+    assert !s4.ok && !s4.all_clauses_proved() && s4.clauses_refuted.raw() >= 1
+    match CompilerPipeline.compile_source_to_kbc("bug4_upper", bug4, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0414") }
+    }
+
+    // 5. Unsupported / complex relational `ensures` that L0 cannot prove -> fail-closed E0411 (ZERO .kbc!)
+    let bug5 = "pub pure fn unproved_rel(x Int) Int\n    requires x >= 0 && x <= 10\n    ensures (result + x) % 2 == 0\n{\n    x\n}\npub fn main() Int { unproved_rel(4) }\n"
+    let s5 = CompilerPipeline.check_source(bug5, false)
+    assert !s5.ok && !s5.all_clauses_proved() && s5.clauses_unsupported.raw() >= 1
+    match CompilerPipeline.compile_source_to_kbc("bug5_unsupported", bug5, false, false) {
+        Ok(_) => { assert false }
+        Err(msg) => { assert msg.contains("FAIL-CLOSED") && msg.contains("E0411") }
+    }
+
+    // 6. Verify `verify_gate_all_clauses_proved` kernel rejects any non-zero refuted/unsupported count
+    assert spec.verify_gate_all_clauses_proved(true, 0, 0)
+    assert !spec.verify_gate_all_clauses_proved(true, 1, 0)
+    assert !spec.verify_gate_all_clauses_proved(true, 0, 1)
+    assert !spec.verify_gate_all_clauses_proved(false, 0, 0)
+}
