@@ -611,7 +611,36 @@ fn validate_rewritten_old_snapshots(
             }
             Ok(())
         }
-        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
+        ExprKind::Field { target, field } => {
+            if let ExprKind::Index { target: arr_t, index } = &target.kind {
+                if let Some(flat) = flatten_smt_field_path(arr_t, subst)
+                    && flat.starts_with("old__")
+                {
+                    let fak = format!("__arr__{}__f_{}", flat, field);
+                    let lk = format!("__len__{}", flat);
+                    if !scope_has_declared(scope, &fak) || !scope_has_declared(scope, &lk) {
+                        return Err(format!(
+                            "missing entry-state SoA array snapshot `{}`/`{}` for `old(...)` in SMT",
+                            fak, lk
+                        ));
+                    }
+                    return validate_rewritten_old_snapshots(index, subst, scope);
+                }
+                validate_rewritten_old_snapshots(arr_t, subst, scope)?;
+                return validate_rewritten_old_snapshots(index, subst, scope);
+            }
+            if let Some(flat) = flatten_smt_field_path(expr, subst)
+                && flat.starts_with("old__")
+                && !scope_has_declared(scope, &flat)
+            {
+                return Err(format!(
+                    "missing entry-state field snapshot `{}` for `old(...)` in SMT",
+                    flat
+                ));
+            }
+            Ok(())
+        }
+        ExprKind::TupleIndex { .. } => {
             if let Some(flat) = flatten_smt_field_path(expr, subst)
                 && flat.starts_with("old__")
                 && !scope_has_declared(scope, &flat)

@@ -24,6 +24,8 @@ pub(crate) struct SmtStateSnapshot {
     uint64_vars: BTreeSet<String>,
     int_var_kinds: BTreeMap<String, ScalarKind>,
     elem_int_kinds: BTreeMap<String, ScalarKind>,
+    array_elem_sorts: BTreeMap<String, crate::smt::SmtArrayElemSort>,
+    map_vars: BTreeSet<String>,
 }
 
 impl SmtStateSnapshot {
@@ -37,6 +39,8 @@ impl SmtStateSnapshot {
             uint64_vars: ctx.fn_state.cur_uint64_vars.clone(),
             int_var_kinds: ctx.fn_state.cur_int_var_kinds.clone(),
             elem_int_kinds: ctx.fn_state.cur_elem_int_kinds.clone(),
+            array_elem_sorts: ctx.fn_state.cur_array_elem_sorts.clone(),
+            map_vars: ctx.fn_state.cur_map_vars.clone(),
         }
     }
 
@@ -49,6 +53,8 @@ impl SmtStateSnapshot {
         ctx.fn_state.cur_uint64_vars = self.uint64_vars;
         ctx.fn_state.cur_int_var_kinds = self.int_var_kinds;
         ctx.fn_state.cur_elem_int_kinds = self.elem_int_kinds;
+        ctx.fn_state.cur_array_elem_sorts = self.array_elem_sorts;
+        ctx.fn_state.cur_map_vars = self.map_vars;
     }
 }
 

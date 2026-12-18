@@ -1011,29 +1011,28 @@ impl CheckerCtx {
                                     let lk = format!("__len__{}", lpath_flat);
                                     let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", lpath_flat));
                                     self.copy_elem_int_kind(&prev_ak, &lpath);
-                                    let elem_rec_opt = match &list_ty {
-                                        TypeExpr::Named { name: tn, args: ta, .. } if tn == "List" => {
-                                            ta.first().and_then(|et| match self.resolve_base_type(et) {
-                                                TypeExpr::Named { name: rn, .. } => self.defs.records.get(&rn).cloned(),
-                                                _ => None,
-                                            })
-                                        }
-                                        TypeExpr::Array { elem, .. } => match self.resolve_base_type(elem) {
-                                            TypeExpr::Named { name: rn, .. } => self.defs.records.get(&rn).cloned(),
-                                            _ => None,
-                                        },
-                                        _ => None,
-                                    };
+                                    if let Some(esort) = self.container_smt_array_elem_sort(&list_ty) {
+                                        self.fn_state
+                                            .cur_array_elem_sorts
+                                            .insert(ak.clone(), esort.clone());
+                                        self.fn_state
+                                            .cur_array_elem_sorts
+                                            .insert(prev_ak.clone(), esort);
+                                    } else {
+                                        self.copy_array_elem_sort(&prev_ak, &ak);
+                                    }
                                     let mut soa_prevs: Vec<(String, String, String)> = Vec::new();
-                                    if let Some(ref erec) = elem_rec_opt {
-                                        for ef in &erec.fields {
-                                            if self.is_repr_int_ty(&ef.ty) {
-                                                let fak = format!("__arr__{}__f_{}", lpath_flat, ef.name);
-                                                let prev_fak = self.fresh_internal_name(&format!("__arr__ssa_{}__f_{}", lpath_flat, ef.name));
-                                                rename_ident_in_premises(smt_premises, &fak, &prev_fak);
-                                                soa_prevs.push((ef.name.clone(), fak, prev_fak));
-                                            }
-                                        }
+                                    for (ef_name, ef_sort) in self.list_elem_record_soa_fields(&list_ty) {
+                                        let fak = format!("__arr__{}__f_{}", lpath_flat, ef_name);
+                                        let prev_fak = self.fresh_internal_name(&format!("__arr__ssa_{}__f_{}", lpath_flat, ef_name));
+                                        self.fn_state
+                                            .cur_array_elem_sorts
+                                            .insert(fak.clone(), ef_sort.clone());
+                                        self.fn_state
+                                            .cur_array_elem_sorts
+                                            .insert(prev_fak.clone(), ef_sort);
+                                        rename_ident_in_premises(smt_premises, &fak, &prev_fak);
+                                        soa_prevs.push((ef_name, fak, prev_fak));
                                     }
                                     rename_ident_in_premises(smt_premises, &ak, &prev_ak);
                                     let store_val_ty = self.infer_expr_type(value, var_types);
@@ -1060,8 +1059,21 @@ impl CheckerCtx {
                                             span: *span,
                                          id: Default::default() },
                                     };
-                                    if (ln == "List" || ln == "Bytes" || ln == "Array")
-                                        && self.is_int_ty(&store_val_ty)
+                                    let container_esort = self.container_smt_array_elem_sort(&list_ty);
+                                    let store_esort = self.smt_array_elem_sort_of_ty(&store_val_ty);
+                                    let direct_store_ok = (ln == "List" || ln == "Bytes" || ln == "Array")
+                                        && matches!(
+                                            container_esort,
+                                            Some(
+                                                crate::smt::SmtArrayElemSort::Int
+                                                    | crate::smt::SmtArrayElemSort::Bool
+                                                    | crate::smt::SmtArrayElemSort::Adt(_)
+                                            )
+                                        )
+                                        && container_esort.as_ref() == Some(&store_esort)
+                                        && (matches!(store_esort, crate::smt::SmtArrayElemSort::Int)
+                                            || matches!(op, AssignOp::Set));
+                                    if direct_store_ok
                                         && self.expr_smt_encodable(index)
                                         && self.expr_smt_encodable(&eff_val)
                                     {

@@ -32,6 +32,9 @@ impl SmtQuery {
         let eq_premise = with_active_adt_registry(&self.adt_registry, || -> Result<String, String> {
             with_active_adt_vars(&self.adt_vars, || {
             with_active_bound_vars(&all_bound_vars, || {
+            with_active_map_vars(&self.map_vars, || {
+            with_active_array_elem_sorts(&self.array_elem_sorts, || {
+            with_active_var_type_names(&self.var_type_names, || {
             with_active_const_int_kinds(&self.const_int_kinds, || {
             with_active_int_var_kinds(&self.int_var_kinds, || {
                 with_active_elem_int_kinds(&self.elem_int_kinds, || -> Result<(), String> {
@@ -44,6 +47,9 @@ impl SmtQuery {
                     }
                     Ok(())
                 })
+            })
+            })
+            })
             })
             })
             })
@@ -591,21 +597,31 @@ impl SmtQuery {
             .chain(self.adt_vars.keys())
             .cloned()
             .collect();
+        let mut old_declared_vars = bound_vars.clone();
+        for (k, s) in &self.array_elem_sorts {
+            if *s != SmtArrayElemSort::Unsupported {
+                old_declared_vars.insert(k.clone());
+            }
+        }
         let old_roots = derive_old_roots(&self.old_roots, &self.vars, &self.adt_vars);
         let mut imm_vars = self.immutable_vars.clone();
         imm_vars.extend(self.const_ints.keys().cloned());
-        with_active_old_scope(&old_roots, &imm_vars, &bound_vars, || {
+        with_active_old_scope(&old_roots, &imm_vars, &old_declared_vars, || {
             with_active_adt_registry(&self.adt_registry, || {
                 with_active_adt_vars(&self.adt_vars, || {
                     with_active_bound_vars(&bound_vars, || {
                         with_active_bool_vars(&bool_vars, || {
                             with_active_map_vars(&self.map_vars, || {
-                                with_active_const_int_kinds(&self.const_int_kinds, || {
-                                    with_active_int_var_kinds(&self.int_var_kinds, || {
-                                        with_active_elem_int_kinds(&self.elem_int_kinds, || {
-                                            encode_expr_with_float_env_and_aliases(
-                                                expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
-                                            )
+                                with_active_array_elem_sorts(&self.array_elem_sorts, || {
+                                    with_active_var_type_names(&self.var_type_names, || {
+                                        with_active_const_int_kinds(&self.const_int_kinds, || {
+                                            with_active_int_var_kinds(&self.int_var_kinds, || {
+                                                with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                                                    encode_expr_with_float_env_and_aliases(
+                                                        expr, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                                                    )
+                                                })
+                                            })
                                         })
                                     })
                                 })
@@ -682,18 +698,40 @@ impl SmtQuery {
                 with_active_bound_vars(&bound_vars, || {
                     with_active_bool_vars(&bool_vars, || {
                         with_active_map_vars(&self.map_vars, || {
-                            with_active_const_int_kinds(&self.const_int_kinds, || {
-                                with_active_int_var_kinds(&self.int_var_kinds, || {
-                                    with_active_elem_int_kinds(&self.elem_int_kinds, || {
-                                        encode_block_with_float_env_and_aliases(
-                                            blk, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
-                                        )
+                            with_active_array_elem_sorts(&self.array_elem_sorts, || {
+                                with_active_var_type_names(&self.var_type_names, || {
+                                    with_active_const_int_kinds(&self.const_int_kinds, || {
+                                        with_active_int_var_kinds(&self.int_var_kinds, || {
+                                            with_active_elem_int_kinds(&self.elem_int_kinds, || {
+                                                encode_block_with_float_env_and_aliases(
+                                                    blk, eff_subst, &fvars, &ffns, &fparams, &self.type_aliases, eff_default,
+                                                )
+                                            })
+                                        })
                                     })
                                 })
                             })
                         })
                     })
                 })
+            })
+        })
+    }
+
+    fn coerce_query_term_to_bool(
+        &self,
+        expr: &Expr,
+        term: String,
+        subst: &BTreeMap<String, String>,
+    ) -> String {
+        let bool_vars: BTreeSet<String> = self
+            .vars
+            .iter()
+            .filter_map(|(k, v)| (*v == SmtSort::Bool).then(|| k.clone()))
+            .collect();
+        with_active_bool_vars(&bool_vars, || {
+            with_active_array_elem_sorts(&self.array_elem_sorts, || {
+                coerce_smt_term_to_bool_with_subst(expr, term, subst)
             })
         })
     }
@@ -735,7 +773,7 @@ impl SmtQuery {
             expr_float_sort_with_aliases(&canon, eff_subst, &fvars, &ffns, &self.type_aliases, default_fp);
         let rhs_coerced = match lhs_sort {
             Some(target) if target.is_float_like() => coerce_to_float_sort(rhs_s, rhs_sort, target),
-            Some(SmtSort::Bool) => coerce_smt_term_to_bool(&canon, rhs_s),
+            Some(SmtSort::Bool) => self.coerce_query_term_to_bool(&canon, rhs_s, eff_subst),
             _ => rhs_s,
         };
         self.premises
@@ -826,7 +864,8 @@ impl SmtQuery {
         let canon = self.canonicalize_expr_calls_with_subst(expr, subst);
         if self.is_expr_declared(&canon, subst) {
             if let Ok(s) = self.encode_expr(&canon, subst) {
-                self.premises.push(coerce_smt_term_to_bool(&canon, s));
+                let coerced = self.coerce_query_term_to_bool(&canon, s, subst);
+                self.premises.push(coerced);
                 self.raw_premises.push((canon, subst.clone()));
                 return Ok(());
             }
@@ -910,17 +949,21 @@ impl SmtQuery {
                 if s == "None"
                     || bound.contains(s)
                     || s.starts_with("__len__")
-                    || s.starts_with("__arr__")
                     || s.starts_with("__set__")
                     || s.starts_with("old__")
                 {
                     return true;
                 }
+                if s.starts_with("__arr__") {
+                    return is_array_ident_sort_supported(&self.array_elem_sorts, s, subst);
+                }
                 if let Some(rep) = subst.get(s) {
+                    if rep.starts_with("__arr__") {
+                        return is_array_ident_sort_supported(&self.array_elem_sorts, rep, subst);
+                    }
                     return rep.starts_with('(')
                         || bound.contains(rep)
                         || rep.starts_with("__len__")
-                        || rep.starts_with("__arr__")
                         || self.vars.contains_key(rep)
                         || self.adt_vars.contains_key(rep);
                 }
@@ -935,12 +978,17 @@ impl SmtQuery {
                 let old_roots = derive_old_roots(&self.old_roots, &self.vars, &self.adt_vars);
                 let mut imm_vars = self.immutable_vars.clone();
                 imm_vars.extend(self.const_ints.keys().cloned());
-                let declared_vars: BTreeSet<String> = self
+                let mut declared_vars: BTreeSet<String> = self
                     .vars
                     .keys()
                     .chain(self.adt_vars.keys())
                     .cloned()
                     .collect();
+                for (k, s) in &self.array_elem_sorts {
+                    if *s != SmtArrayElemSort::Unsupported {
+                        declared_vars.insert(k.clone());
+                    }
+                }
                 let bound_vec: Vec<String> = bound.iter().cloned().collect();
                 let rew = with_active_adt_registry(&self.adt_registry, || {
                     with_active_old_scope(&old_roots, &imm_vars, &declared_vars, || {
@@ -990,11 +1038,8 @@ impl SmtQuery {
                     return false;
                 }
                 if let ExprKind::Index { target: arr_t, index } = &target.kind {
-                    let arr_ok = flatten_smt_field_path(arr_t, subst).is_some()
-                        || matches!(&arr_t.kind, ExprKind::Old(inner) if flatten_smt_field_path(inner, subst).is_some());
-                    if arr_ok {
-                        return self.expr_vars_declared(index, subst, bound);
-                    }
+                    return is_soa_field_sort_supported(&self.array_elem_sorts, arr_t, field, subst)
+                        && self.expr_vars_declared(index, subst, bound);
                 }
                 if let Some((full, is_raw)) = resolve_smt_field_path(
                     &Expr {
@@ -1051,24 +1096,24 @@ impl SmtQuery {
                 false
             }
             ExprKind::Index { target, index } => {
-                let target_ok = matches!(&target.kind, ExprKind::Ident(_))
-                    || flatten_smt_field_path(target, subst).is_some()
-                    || matches!(&target.kind, ExprKind::Old(inner_t) if self.expr_vars_declared(
-                        &Expr {
-                            kind: ExprKind::Old(Box::new(Expr {
-                                kind: ExprKind::Index {
-                                    target: inner_t.clone(),
-                                    index: Box::new(Expr { kind: ExprKind::Int(0), span: index.span, id: Default::default() }),
-                                },
+                let target_ok = is_index_target_sort_supported(&self.array_elem_sorts, target, subst)
+                    && (!matches!(&target.kind, ExprKind::Old(_))
+                        || matches!(&target.kind, ExprKind::Old(inner_t) if self.expr_vars_declared(
+                            &Expr {
+                                kind: ExprKind::Old(Box::new(Expr {
+                                    kind: ExprKind::Index {
+                                        target: inner_t.clone(),
+                                        index: Box::new(Expr { kind: ExprKind::Int(0), span: index.span, id: Default::default() }),
+                                    },
+                                    span: expr.span,
+                                    id: Default::default(),
+                                })),
                                 span: expr.span,
                                 id: Default::default(),
-                            })),
-                            span: expr.span,
-                            id: Default::default(),
-                        },
-                        subst,
-                        bound,
-                    ));
+                            },
+                            subst,
+                            bound,
+                        )));
                 target_ok && self.expr_vars_declared(index, subst, bound)
             }
             ExprKind::Unary { expr: inner, .. } | ExprKind::Cast { expr: inner, .. } => {
@@ -1203,7 +1248,6 @@ impl SmtQuery {
                             | "read_u32_be"
                             | "read_u64_le"
                             | "read_u64_be"
-                            | "get"
                     ) && args.len() == 1
                     {
                         if matches!(&target.kind, ExprKind::Ident(_) | ExprKind::Field { .. }) {
@@ -1212,6 +1256,17 @@ impl SmtQuery {
                         if is_smt_bytes_value_call(target) {
                             return self.expr_vars_declared(target, subst, bound)
                                 && self.expr_vars_declared(&args[0].value, subst, bound);
+                        }
+                    }
+                    if field == "get" && args.len() == 1 {
+                        if is_smt_bytes_value_call(target) {
+                            return self.expr_vars_declared(target, subst, bound)
+                                && self.expr_vars_declared(&args[0].value, subst, bound);
+                        }
+                        if with_active_var_type_names(&self.var_type_names, || {
+                            is_active_bytes_var(target, subst, &self.type_aliases)
+                        }) {
+                            return self.expr_vars_declared(&args[0].value, subst, bound);
                         }
                     }
                 }
@@ -1406,7 +1461,8 @@ impl SmtQuery {
                 missing
             ));
         }
-        self.goal = coerce_smt_term_to_bool(&canon, self.encode_expr(&canon, subst)?);
+        let encoded = self.encode_expr(&canon, subst)?;
+        self.goal = self.coerce_query_term_to_bool(&canon, encoded, subst);
         self.raw_goal = Some((canon, subst.clone()));
         Ok(())
     }
@@ -1576,6 +1632,12 @@ impl SmtQuery {
                         .then(|| ename.clone())
                 })
                 .collect();
+            collect_adt_array_needed_enums(
+                &self.array_elem_sorts,
+                &self.adt_registry,
+                &used_tokens,
+                &mut needed_adts,
+            );
             for s in self
                 .premises
                 .iter()
@@ -1686,6 +1748,13 @@ impl SmtQuery {
                 }
             }
         }
+        emit_typed_array_and_oob_decls(
+            &self.array_elem_sorts,
+            &self.adt_registry,
+            &used_tokens,
+            &mut emitted_consts,
+            &mut body,
+        )?;
         for (name, sort) in &all_vars {
             let sym = smt_ident(name);
             if !used_tokens.contains(&sym) {

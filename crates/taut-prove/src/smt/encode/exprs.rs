@@ -415,7 +415,7 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     }
                 }
                 UnOp::Not => {
-                    let inner_b = coerce_smt_term_to_bool(expr, inner);
+                    let inner_b = coerce_smt_term_to_bool_with_subst(expr, inner, subst);
                     Ok(format!("(not {})", inner_b))
                 }
                 UnOp::BitNot => {
@@ -642,26 +642,26 @@ pub(in crate::smt) fn encode_expr_with_mode(
             }
             let sym = match op {
                 BinOp::And => {
-                    let lb = coerce_smt_term_to_bool(left, l);
-                    let rb = coerce_smt_term_to_bool(right, r);
+                    let lb = coerce_smt_term_to_bool_with_subst(left, l, subst);
+                    let rb = coerce_smt_term_to_bool_with_subst(right, r, subst);
                     return Ok(format!("(and {} {})", lb, rb));
                 }
                 BinOp::Or => {
-                    let lb = coerce_smt_term_to_bool(left, l);
-                    let rb = coerce_smt_term_to_bool(right, r);
+                    let lb = coerce_smt_term_to_bool_with_subst(left, l, subst);
+                    let rb = coerce_smt_term_to_bool_with_subst(right, r, subst);
                     return Ok(format!("(or {} {})", lb, rb));
                 }
                 BinOp::Implies => {
-                    let lb = coerce_smt_term_to_bool(left, l);
-                    let rb = coerce_smt_term_to_bool(right, r);
+                    let lb = coerce_smt_term_to_bool_with_subst(left, l, subst);
+                    let rb = coerce_smt_term_to_bool_with_subst(right, r, subst);
                     return Ok(format!("(=> {} {})", lb, rb));
                 }
                 BinOp::Eq => {
-                    let (lb, rb) = align_bool_int_pair(left, l, right, r);
+                    let (lb, rb) = align_bool_int_pair_with_subst(left, l, right, r, subst);
                     return Ok(format!("(= {} {})", lb, rb));
                 }
                 BinOp::Ne => {
-                    let (lb, rb) = align_bool_int_pair(left, l, right, r);
+                    let (lb, rb) = align_bool_int_pair_with_subst(left, l, right, r, subst);
                     return Ok(format!("(not (= {} {}))", lb, rb));
                 }
                 BinOp::Lt => "<",
@@ -688,7 +688,7 @@ pub(in crate::smt) fn encode_expr_with_mode(
             then_block,
             else_branch,
         } => {
-            let c = coerce_smt_term_to_bool(
+            let c = coerce_smt_term_to_bool_with_subst(
                 cond,
                 encode_expr_with_mode(
                     cond,
@@ -700,6 +700,7 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     default_fp,
                     BlockMode::ValueExpr,
                 )?,
+                subst,
             );
             let t = encode_stmts(
                 &then_block.stmts,
@@ -726,7 +727,7 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 None => return Err("if without else in pure SMT expression".into()),
             };
             let (t, e) = match (then_block.tail.as_deref(), else_branch.as_deref()) {
-                (Some(te), Some(ee)) => align_bool_int_pair(te, t, ee, e),
+                (Some(te), Some(ee)) => align_bool_int_pair_with_subst(te, t, ee, e, subst),
                 _ => (t, e),
             };
             Ok(format!("(ite {} {} {})", c, t, e))
@@ -820,10 +821,18 @@ pub(in crate::smt) fn encode_expr_with_mode(
             )?;
             match &target.kind {
                 ExprKind::Ident(v) if v.starts_with("__arr__") => {
-                    let arr_s = subst
-                        .get(v)
-                        .map(|r| smt_ident(r))
-                        .unwrap_or_else(|| smt_ident(v));
+                    let raw_arr = subst.get(v).map(String::as_str).unwrap_or(v.as_str());
+                    let esort = active_array_elem_sort(raw_arr)
+                        .or_else(|| active_array_elem_sort(v));
+                    if matches!(esort, Some(SmtArrayElemSort::Unsupported))
+                        || (esort.is_none() && is_soa_field_array_sym(raw_arr))
+                    {
+                        return Err(format!(
+                            "unsupported or undeclared array `{}` in SMT (Fail-Closed)",
+                            raw_arr
+                        ));
+                    }
+                    let arr_s = smt_ident(raw_arr);
                     Ok(format!("(select {} {})", arr_s, idx_s))
                 }
                 ExprKind::Ident(v) => {
@@ -831,30 +840,29 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     let flat = v_res.replace('.', "__");
                     let ak = format!("__arr__{}", flat);
                     let lk = format!("__len__{}", flat);
-                    let arr_s = subst
-                        .get(&ak)
-                        .map(|r| smt_ident(r))
-                        .unwrap_or_else(|| smt_ident(&ak));
+                    let raw_arr = subst.get(&ak).map(String::as_str).unwrap_or(ak.as_str());
+                    let esort = active_array_elem_sort(raw_arr)
+                        .or_else(|| active_array_elem_sort(&ak));
+                    let arr_s = smt_ident(raw_arr);
                     let len_s = subst
                         .get(&lk)
                         .map(|r| smt_ident(r))
                         .unwrap_or_else(|| smt_ident(&lk));
-                    // Runtime list indexing returns `0` when `idx < 0 || idx >= len(list)`!
-                    Ok(encode_list_get_guarded(&arr_s, &len_s, &idx_s))
+                    encode_list_get_guarded_with_sort(&arr_s, &len_s, &idx_s, esort.as_ref())
                 }
                 ExprKind::Field { .. } => {
                     if let Some(flat) = flatten_smt_field_path(target, subst) {
                         let ak = format!("__arr__{}", flat);
                         let lk = format!("__len__{}", flat);
-                        let arr_s = subst
-                            .get(&ak)
-                            .map(|r| smt_ident(r))
-                            .unwrap_or_else(|| smt_ident(&ak));
+                        let raw_arr = subst.get(&ak).map(String::as_str).unwrap_or(ak.as_str());
+                        let esort = active_array_elem_sort(raw_arr)
+                            .or_else(|| active_array_elem_sort(&ak));
+                        let arr_s = smt_ident(raw_arr);
                         let len_s = subst
                             .get(&lk)
                             .map(|r| smt_ident(r))
                             .unwrap_or_else(|| smt_ident(&lk));
-                        Ok(encode_list_get_guarded(&arr_s, &len_s, &idx_s))
+                        encode_list_get_guarded_with_sort(&arr_s, &len_s, &idx_s, esort.as_ref())
                     } else {
                         Err("complex array field target in SMT".into())
                     }
@@ -864,15 +872,15 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     if let Some(flat) = flatten_smt_field_path(&rew_target, subst) {
                         let ak = format!("__arr__{}", flat);
                         let lk = format!("__len__{}", flat);
-                        let arr_s = subst
-                            .get(&ak)
-                            .map(|r| smt_ident(r))
-                            .unwrap_or_else(|| smt_ident(&ak));
+                        let raw_arr = subst.get(&ak).map(String::as_str).unwrap_or(ak.as_str());
+                        let esort = active_array_elem_sort(raw_arr)
+                            .or_else(|| active_array_elem_sort(&ak));
+                        let arr_s = smt_ident(raw_arr);
                         let len_s = subst
                             .get(&lk)
                             .map(|r| smt_ident(r))
                             .unwrap_or_else(|| smt_ident(&lk));
-                        Ok(encode_list_get_guarded(&arr_s, &len_s, &idx_s))
+                        encode_list_get_guarded_with_sort(&arr_s, &len_s, &idx_s, esort.as_ref())
                     } else {
                         Err("complex old(...) array target in SMT".into())
                     }
@@ -1209,7 +1217,7 @@ pub(in crate::smt) fn encode_expr_with_mode(
                             coerce_to_float_sort(r, r_s, tf),
                         )
                     } else {
-                        (l, r)
+                        align_bool_int_pair_with_subst(&args[0].value, l, &args[1].value, r, subst)
                     };
                     return Ok(format!("(= {} {})", lf, rf));
                 }
@@ -1225,65 +1233,10 @@ pub(in crate::smt) fn encode_expr_with_mode(
                     )?;
                     return Ok(format!("((as const (Array Int Int)) {})", v_s));
                 }
-                if fname == "__smt_store" && args.len() == 3 {
-                    let a_s = encode_expr_with_float_env_and_aliases(
-                        &args[0].value,
-                        subst,
-                        float_vars,
-                        float_fns,
-                        fn_param_sorts,
-                        type_aliases,
-                        None,
-                    )?;
-                    let i_s = encode_expr_with_float_env_and_aliases(
-                        &args[1].value,
-                        subst,
-                        float_vars,
-                        float_fns,
-                        fn_param_sorts,
-                        type_aliases,
-                        None,
-                    )?;
-                    let v_s = encode_expr_with_float_env_and_aliases(
-                        &args[2].value,
-                        subst,
-                        float_vars,
-                        float_fns,
-                        fn_param_sorts,
-                        type_aliases,
-                        None,
-                    )?;
-                    return Ok(format!("(store {} {} {})", a_s, i_s, v_s));
-                }
-                if fname == "__smt_list_get" && args.len() == 3 {
-                    let a_s = encode_expr_with_float_env_and_aliases(
-                        &args[0].value,
-                        subst,
-                        float_vars,
-                        float_fns,
-                        fn_param_sorts,
-                        type_aliases,
-                        None,
-                    )?;
-                    let l_s = encode_expr_with_float_env_and_aliases(
-                        &args[1].value,
-                        subst,
-                        float_vars,
-                        float_fns,
-                        fn_param_sorts,
-                        type_aliases,
-                        None,
-                    )?;
-                    let i_s = encode_expr_with_float_env_and_aliases(
-                        &args[2].value,
-                        subst,
-                        float_vars,
-                        float_fns,
-                        fn_param_sorts,
-                        type_aliases,
-                        None,
-                    )?;
-                    return Ok(encode_list_get_guarded(&a_s, &l_s, &i_s));
+                if let Some(res) = try_encode_array_builtin_call(
+                    fname, args, subst, float_vars, float_fns, fn_param_sorts, type_aliases,
+                ) {
+                    return res;
                 }
                 if let Some(res) = try_encode_map_builtin_call(
                     fname, args, subst, float_vars, float_fns, fn_param_sorts, type_aliases,
@@ -1672,7 +1625,10 @@ pub(in crate::smt) fn encode_expr_with_mode(
                 ) {
                     return res;
                 }
-                if field == "get" && args.len() == 1
+                if field == "get"
+                    && args.len() == 1
+                    && (is_smt_bytes_value_call(target)
+                        || is_active_bytes_var(target, subst, type_aliases))
                     && let Ok((a_s, l_s)) = encode_bytes_expr_arr_len(
                         target, subst, float_vars, float_fns, fn_param_sorts, type_aliases,
                     )
@@ -1994,7 +1950,7 @@ pub(in crate::smt) fn encode_match_arms(
             format!("(or {})", conds.join(" "))
         };
         let cond = if let Some(guard) = &arm.guard {
-            let guard_s = coerce_smt_term_to_bool(
+            let guard_s = coerce_smt_term_to_bool_with_subst(
                 guard,
                 encode_expr_with_mode(
                     guard,
@@ -2006,6 +1962,7 @@ pub(in crate::smt) fn encode_match_arms(
                     default_fp,
                     BlockMode::ValueExpr,
                 )?,
+                &arm_subst,
             );
             if pat_cond == "true" {
                 guard_s

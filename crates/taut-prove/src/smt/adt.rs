@@ -387,6 +387,12 @@ impl SmtAdtRegistry {
                 None
             }
             ExprKind::Field { target, field } => {
+                if matches!(&target.kind, ExprKind::Index { .. })
+                    && let Some(super::SmtArrayElemSort::Adt(en)) =
+                        super::encode::resolve_active_expr_array_elem_sort(expr, subst)
+                {
+                    return Some(en);
+                }
                 if let ExprKind::Ident(en) = &target.kind
                     && self.lookup_qualified(en, field).is_some()
                 {
@@ -403,6 +409,24 @@ impl SmtAdtRegistry {
                     if let Some(en) = active_adt_var(&p) {
                         return Some(en);
                     }
+                }
+                None
+            }
+            ExprKind::Index { .. } => {
+                if let Some(super::SmtArrayElemSort::Adt(en)) =
+                    super::encode::resolve_active_expr_array_elem_sort(expr, subst)
+                {
+                    return Some(en);
+                }
+                None
+            }
+            ExprKind::Call { callee, .. }
+                if matches!(&callee.kind, ExprKind::Ident(f) if f == "__smt_list_get") =>
+            {
+                if let Some(super::SmtArrayElemSort::Adt(en)) =
+                    super::encode::resolve_active_expr_array_elem_sort(expr, subst)
+                {
+                    return Some(en);
                 }
                 None
             }

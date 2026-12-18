@@ -1628,6 +1628,215 @@ std::thread_local! {
         const { std::cell::RefCell::new(None) };
     static ACTIVE_SMT_MAP_VARS: std::cell::RefCell<Option<*const BTreeSet<String>>> =
         const { std::cell::RefCell::new(None) };
+    static ACTIVE_SMT_ARRAY_ELEM_SORTS: std::cell::RefCell<
+        Option<*const BTreeMap<String, SmtArrayElemSort>>,
+    > = const { std::cell::RefCell::new(None) };
+    static ACTIVE_SMT_VAR_TYPE_NAMES: std::cell::RefCell<
+        Option<*const BTreeMap<String, String>>,
+    > = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs `f` with `var_type_names` installed as the active map from variable/field paths to
+/// their Taut nominal type names (used to distinguish `Bytes`/`BytesSlice` `.get(i)` from
+/// non-`Bytes` `.get(...)` methods such as `List[UInt8].get`, `BitVec.get`, `Map.get`).
+pub(in crate::smt) fn with_active_var_type_names<R>(
+    var_type_names: &BTreeMap<String, String>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeMap<String, String> = var_type_names;
+    ACTIVE_SMT_VAR_TYPE_NAMES.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(
+            &'a std::cell::RefCell<Option<*const BTreeMap<String, String>>>,
+            Option<*const BTreeMap<String, String>>,
+        );
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+pub(in crate::smt) fn is_bytes_type_name<'a>(
+    mut name: &'a str,
+    type_aliases: &'a BTreeMap<String, TypeAliasDecl>,
+) -> bool {
+    for _ in 0..8 {
+        if matches!(name, "Bytes" | "BytesSlice") {
+            return true;
+        }
+        if let Some(ta) = type_aliases.get(name)
+            && let TypeExpr::Named { name: base, args, .. } = &ta.base
+            && args.is_empty()
+        {
+            name = base.as_str();
+            continue;
+        }
+        break;
+    }
+    false
+}
+
+pub(in crate::smt) fn is_active_bytes_var(
+    target: &Expr,
+    subst: &BTreeMap<String, String>,
+    type_aliases: &BTreeMap<String, TypeAliasDecl>,
+) -> bool {
+    let path = match &target.kind {
+        ExprKind::Ident(v) => Some(subst.get(v).cloned().unwrap_or_else(|| v.clone())),
+        ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
+            resolve_smt_field_path(target, subst).map(|(p, _)| p)
+        }
+        ExprKind::Old(inner) => match &inner.kind {
+            ExprKind::Ident(v) => {
+                let res = subst.get(v).map(String::as_str).unwrap_or(v.as_str());
+                Some(if res.starts_with("old__") {
+                    res.to_string()
+                } else {
+                    format!("old__{}", res)
+                })
+            }
+            ExprKind::Field { .. } | ExprKind::TupleIndex { .. } => {
+                resolve_smt_field_path(inner, subst).map(|(p, _)| {
+                    if p.starts_with("old__") {
+                        p
+                    } else {
+                        format!("old__{}", p.replace('.', "__"))
+                    }
+                })
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let Some(path) = path else {
+        return false;
+    };
+    let flat = path.replace('.', "__");
+    ACTIVE_SMT_VAR_TYPE_NAMES.with(|cell| {
+        cell.borrow().is_some_and(|ptr| {
+            // SAFETY: `with_active_var_type_names` restores the previous pointer via RAII guard before returning.
+            let map = unsafe { &*ptr };
+            let tname = map
+                .get(&path)
+                .or_else(|| map.get(&flat))
+                .or_else(|| path.strip_prefix("old__").and_then(|r| map.get(r)));
+            tname.is_some_and(|tn| is_bytes_type_name(tn, type_aliases))
+        })
+    })
+}
+
+/// Runs `f` with `sorts` installed as the active exact element sort map for tracked array
+/// symbols (`__arr__*`), including `List[Record]` SoA field arrays (`__arr__<flat>__f_<field>`).
+pub(in crate::smt) fn with_active_array_elem_sorts<R>(
+    sorts: &BTreeMap<String, SmtArrayElemSort>,
+    f: impl FnOnce() -> R,
+) -> R {
+    let ptr: *const BTreeMap<String, SmtArrayElemSort> = sorts;
+    ACTIVE_SMT_ARRAY_ELEM_SORTS.with(|cell| {
+        let prev = cell.replace(Some(ptr));
+        struct Reset<'a>(
+            &'a std::cell::RefCell<Option<*const BTreeMap<String, SmtArrayElemSort>>>,
+            Option<*const BTreeMap<String, SmtArrayElemSort>>,
+        );
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.replace(self.1);
+            }
+        }
+        let _guard = Reset(cell, prev);
+        f()
+    })
+}
+
+pub(in crate::smt) fn active_array_elem_sort(name: &str) -> Option<SmtArrayElemSort> {
+    ACTIVE_SMT_ARRAY_ELEM_SORTS.with(|cell| {
+        cell.borrow().and_then(|ptr| {
+            // SAFETY: `with_active_array_elem_sorts` restores the previous pointer via RAII guard before returning.
+            let map = unsafe { &*ptr };
+            map.get(name)
+                .or_else(|| map.get(&smt_ident(name)))
+                .cloned()
+        })
+    })
+}
+
+pub(in crate::smt) fn is_soa_field_array_sym(name: &str) -> bool {
+    name.starts_with("__arr__") && name.contains("__f_")
+}
+
+pub(in crate::smt) fn lookup_array_elem_sort_in_map(
+    map: &BTreeMap<String, SmtArrayElemSort>,
+    arr_sym: &str,
+    subst: &BTreeMap<String, String>,
+) -> Option<SmtArrayElemSort> {
+    let resolved = subst.get(arr_sym).map(String::as_str).unwrap_or(arr_sym);
+    map.get(resolved)
+        .or_else(|| map.get(&smt_ident(resolved)))
+        .or_else(|| map.get(arr_sym))
+        .or_else(|| map.get(&smt_ident(arr_sym)))
+        .cloned()
+}
+
+pub(in crate::smt) fn resolve_active_expr_array_elem_sort(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+) -> Option<SmtArrayElemSort> {
+    match &expr.kind {
+        ExprKind::Field { target, field } => {
+            let ExprKind::Index { target: arr_t, .. } = &target.kind else {
+                return None;
+            };
+            let ak = if let Some(flat) = flatten_smt_field_path(arr_t, subst) {
+                format!("__arr__{}__f_{}", flat, field)
+            } else if let ExprKind::Old(inner_arr) = &arr_t.kind {
+                let flat = flatten_smt_field_path(inner_arr, subst)?;
+                format!("__arr__old__{}__f_{}", flat, field)
+            } else {
+                return None;
+            };
+            let resolved = subst.get(&ak).map(String::as_str).unwrap_or(ak.as_str());
+            active_array_elem_sort(resolved).or_else(|| active_array_elem_sort(&ak))
+        }
+        ExprKind::Index { target, .. } => {
+            let ak = match &target.kind {
+                ExprKind::Ident(v) if v.starts_with("__arr__") => v.clone(),
+                ExprKind::Ident(v) => {
+                    let v_res = subst.get(v).map(String::as_str).unwrap_or(v.as_str());
+                    format!("__arr__{}", v_res.replace('.', "__"))
+                }
+                ExprKind::Field { .. } => {
+                    let flat = flatten_smt_field_path(target, subst)?;
+                    format!("__arr__{}", flat)
+                }
+                ExprKind::Old(inner_t) => {
+                    let flat = flatten_smt_field_path(inner_t, subst)?;
+                    format!("__arr__old__{}", flat)
+                }
+                _ => return None,
+            };
+            let resolved = subst.get(&ak).map(String::as_str).unwrap_or(ak.as_str());
+            active_array_elem_sort(resolved).or_else(|| active_array_elem_sort(&ak))
+        }
+        ExprKind::Call { callee, args }
+            if matches!(&callee.kind, ExprKind::Ident(f) if f == "__smt_list_get")
+                && args.len() == 3 =>
+        {
+            if let ExprKind::Ident(arr_ident) = &args[0].value.kind {
+                let resolved = subst
+                    .get(arr_ident)
+                    .map(String::as_str)
+                    .unwrap_or(arr_ident.as_str());
+                active_array_elem_sort(resolved).or_else(|| active_array_elem_sort(arr_ident))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
 
 /// Runs `f` with `map_vars` installed as the active set of flattened stdlib `Map[Int-repr, Int-repr]`
@@ -1665,8 +1874,8 @@ pub(super) fn is_active_map_var(flat: &str) -> bool {
 }
 
 /// Runs `f` with `bool_vars` installed as the active set of SMT `Bool`-sorted variables,
-/// allowing sort alignment when `List[Bool]` indexing (`flags[i]`, encoded as SMT `Int`)
-/// is compared against or merged with a `Bool` variable.
+/// allowing sort alignment when legacy untyped `List[Bool]` indexing (`flags[i]`, encoded as SMT
+/// `Int`) is compared against or merged with a `Bool` variable.
 pub(in crate::smt) fn with_active_bool_vars<R>(
     bool_vars: &BTreeSet<String>,
     f: impl FnOnce() -> R,
@@ -1699,18 +1908,31 @@ pub(super) fn is_active_bool_var(name: &str) -> bool {
 }
 
 /// Returns `true` when `expr` encodes to an SMT `Int` term even when Taut types it as `Bool`
-/// (e.g. `flags[i]` on `List[Bool]`, which lowers via `(Array Int Int)` with `0`/`1`, or
-/// `__smt_list_get(...)`).
-pub(in crate::smt) fn expr_encodes_as_int_in_bool_ctx(expr: &Expr) -> bool {
+/// (e.g. untyped `List[Bool]` indexing `flags[i]` in standalone `taut-prove` queries without
+/// `array_elem_sorts`, which lowers via `(Array Int Int)` with `0`/`1`).
+/// Typed `SmtArrayElemSort::Bool` and `SmtArrayElemSort::Adt(_)` arrays already produce native
+/// SMT `Bool` / `TautAdt_*` terms and MUST NOT be coerced with `(not (= ... 0))`.
+pub(in crate::smt) fn expr_encodes_as_int_in_bool_ctx_with_subst(
+    expr: &Expr,
+    subst: &BTreeMap<String, String>,
+) -> bool {
     match &expr.kind {
-        ExprKind::Index { .. } => true,
-        ExprKind::Call { callee, .. } => {
-            matches!(&callee.kind, ExprKind::Ident(f) if f == "__smt_list_get")
+        ExprKind::Index { .. } => !matches!(
+            resolve_active_expr_array_elem_sort(expr, subst),
+            Some(SmtArrayElemSort::Bool | SmtArrayElemSort::Adt(_))
+        ),
+        ExprKind::Call { callee, .. }
+            if matches!(&callee.kind, ExprKind::Ident(f) if f == "__smt_list_get") =>
+        {
+            !matches!(
+                resolve_active_expr_array_elem_sort(expr, subst),
+                Some(SmtArrayElemSort::Bool | SmtArrayElemSort::Adt(_))
+            )
         }
         ExprKind::Block(b) => b
             .tail
             .as_deref()
-            .is_some_and(expr_encodes_as_int_in_bool_ctx),
+            .is_some_and(|t| expr_encodes_as_int_in_bool_ctx_with_subst(t, subst)),
         ExprKind::If {
             then_block,
             else_branch,
@@ -1719,10 +1941,10 @@ pub(in crate::smt) fn expr_encodes_as_int_in_bool_ctx(expr: &Expr) -> bool {
             let t_int = then_block
                 .tail
                 .as_deref()
-                .is_some_and(expr_encodes_as_int_in_bool_ctx);
+                .is_some_and(|t| expr_encodes_as_int_in_bool_ctx_with_subst(t, subst));
             let e_int = else_branch
                 .as_deref()
-                .is_some_and(expr_encodes_as_int_in_bool_ctx);
+                .is_some_and(|e| expr_encodes_as_int_in_bool_ctx_with_subst(e, subst));
             t_int && e_int
         }
         _ => false,
@@ -1736,9 +1958,54 @@ pub(super) fn expr_encodes_as_bool_term_with_subst(
     match &expr.kind {
         ExprKind::Ident(v) => {
             if let Some(rep) = subst.get(v) {
-                return rep == "true" || rep == "false" || is_active_bool_var(rep);
+                return rep == "true"
+                    || rep == "false"
+                    || is_active_bool_var(rep)
+                    || is_active_bool_var(&smt_ident(rep));
             }
-            is_active_bool_var(v)
+            is_active_bool_var(v) || is_active_bool_var(&smt_ident(v))
+        }
+        ExprKind::Field { target, .. } => {
+            if matches!(&target.kind, ExprKind::Index { .. }) {
+                return matches!(
+                    resolve_active_expr_array_elem_sort(expr, subst),
+                    Some(SmtArrayElemSort::Bool)
+                );
+            }
+            if let Some((full, is_raw)) = resolve_smt_field_path(expr, subst) {
+                if is_raw {
+                    return full == "true"
+                        || full == "false"
+                        || is_active_bool_var(&full)
+                        || is_active_bool_var(&smt_ident(&full));
+                }
+                return is_active_bool_var(&full) || is_active_bool_var(&smt_ident(&full));
+            }
+            false
+        }
+        ExprKind::TupleIndex { .. } => {
+            if let Some((full, is_raw)) = resolve_smt_field_path(expr, subst) {
+                if is_raw {
+                    return full == "true"
+                        || full == "false"
+                        || is_active_bool_var(&full)
+                        || is_active_bool_var(&smt_ident(&full));
+                }
+                return is_active_bool_var(&full) || is_active_bool_var(&smt_ident(&full));
+            }
+            false
+        }
+        ExprKind::Index { .. } => matches!(
+            resolve_active_expr_array_elem_sort(expr, subst),
+            Some(SmtArrayElemSort::Bool)
+        ),
+        ExprKind::Call { callee, .. }
+            if matches!(&callee.kind, ExprKind::Ident(f) if f == "__smt_list_get") =>
+        {
+            matches!(
+                resolve_active_expr_array_elem_sort(expr, subst),
+                Some(SmtArrayElemSort::Bool)
+            )
         }
         ExprKind::Block(b) | ExprKind::Wrapping(b) => b
             .tail
@@ -1764,7 +2031,23 @@ pub(super) fn expr_encodes_as_bool_term_with_subst(
 pub(super) fn expr_encodes_as_bool_term(expr: &Expr) -> bool {
     match &expr.kind {
         ExprKind::Bool(_) => true,
-        ExprKind::Ident(v) => is_active_bool_var(v),
+        ExprKind::Ident(v) => is_active_bool_var(v) || is_active_bool_var(&smt_ident(v)),
+        ExprKind::Field { target, .. } => {
+            if matches!(&target.kind, ExprKind::Index { .. }) {
+                return matches!(
+                    resolve_active_expr_array_elem_sort(expr, &BTreeMap::new()),
+                    Some(SmtArrayElemSort::Bool)
+                );
+            }
+            if let Some((full, _)) = resolve_smt_field_path(expr, &BTreeMap::new()) {
+                return is_active_bool_var(&full) || is_active_bool_var(&smt_ident(&full));
+            }
+            false
+        }
+        ExprKind::Index { .. } => matches!(
+            resolve_active_expr_array_elem_sort(expr, &BTreeMap::new()),
+            Some(SmtArrayElemSort::Bool)
+        ),
         ExprKind::Unary { op: UnOp::Not, .. } => true,
         ExprKind::Binary { op, .. } => matches!(
             op,
@@ -1797,8 +2080,15 @@ pub(super) fn expr_encodes_as_bool_term(expr: &Expr) -> bool {
         }
         ExprKind::Call { callee, args } => match &callee.kind {
             ExprKind::Ident(f) => {
-                matches!(f.as_str(), "__smt_set_contains" | "set_contains" | "map_contains")
-                    && args.len() == 2
+                (f == "__smt_list_get"
+                    && matches!(
+                        resolve_active_expr_array_elem_sort(expr, &BTreeMap::new()),
+                        Some(SmtArrayElemSort::Bool)
+                    ))
+                    || (matches!(
+                        f.as_str(),
+                        "__smt_set_contains" | "set_contains" | "map_contains"
+                    ) && args.len() == 2)
             }
             ExprKind::Field { field, .. } => {
                 matches!(field.as_str(), "contains_key" | "has") && args.len() == 1
@@ -1810,22 +2100,41 @@ pub(super) fn expr_encodes_as_bool_term(expr: &Expr) -> bool {
 }
 
 /// Coerces an SMT term produced for `expr` to SMT sort `Bool` when `expr` encodes as `Int`
-/// (e.g. `List[Bool]` indexing `flags[i]` -> `(not (= <term> 0))`).
-pub(in crate::smt) fn coerce_smt_term_to_bool(expr: &Expr, term: String) -> String {
-    if expr_encodes_as_int_in_bool_ctx(expr) {
+/// (e.g. untyped `List[Bool]` indexing `flags[i]` -> `(not (= <term> 0))`).
+pub(in crate::smt) fn coerce_smt_term_to_bool_with_subst(
+    expr: &Expr,
+    term: String,
+    subst: &BTreeMap<String, String>,
+) -> String {
+    if expr_encodes_as_int_in_bool_ctx_with_subst(expr, subst) {
         format!("(not (= {} 0))", term)
     } else {
         term
     }
 }
 
-pub(super) fn align_bool_int_pair(le: &Expr, l: String, re: &Expr, r: String) -> (String, String) {
-    if expr_encodes_as_bool_term(le) && expr_encodes_as_int_in_bool_ctx(re) {
+pub(in crate::smt) fn coerce_smt_term_to_bool(expr: &Expr, term: String) -> String {
+    coerce_smt_term_to_bool_with_subst(expr, term, &BTreeMap::new())
+}
+
+pub(super) fn align_bool_int_pair_with_subst(
+    le: &Expr,
+    l: String,
+    re: &Expr,
+    r: String,
+    subst: &BTreeMap<String, String>,
+) -> (String, String) {
+    if expr_encodes_as_bool_term_with_subst(le, subst)
+        && expr_encodes_as_int_in_bool_ctx_with_subst(re, subst)
+    {
         (l, format!("(not (= {} 0))", r))
-    } else if expr_encodes_as_bool_term(re) && expr_encodes_as_int_in_bool_ctx(le) {
+    } else if expr_encodes_as_bool_term_with_subst(re, subst)
+        && expr_encodes_as_int_in_bool_ctx_with_subst(le, subst)
+    {
         (format!("(not (= {} 0))", l), r)
     } else {
         (l, r)
     }
 }
+
 

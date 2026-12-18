@@ -527,6 +527,7 @@ impl CheckerCtx {
                         self.fn_state.cur_variant_ensures.remove(name);
                         let prev_int_kind = self.fn_state.cur_int_var_kinds.remove(name);
                         self.fn_state.cur_elem_int_kinds.remove(name);
+                        self.fn_state.cur_adt_vars.remove(name);
                         self.fn_state.cur_map_vars.remove(name);
                         self.fn_state.cur_uint64_vars.remove(name);
                         self.fn_state.cur_float_sorts.remove(name);
@@ -535,8 +536,13 @@ impl CheckerCtx {
                         smt_int_vars.remove(name);
                         let dot_pfx = format!("{}.", name);
                         let flat_pfx = format!("{}__", name);
+                        let arr_key = format!("__arr__{}", name);
+                        let arr_pfx = format!("__arr__{}__", name);
                         self.fn_state.cur_int_var_kinds.retain(|k, _| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_elem_int_kinds.retain(|k, _| !k.starts_with(&dot_pfx));
+                        self.fn_state.cur_adt_vars.retain(|k, _| !k.starts_with(&dot_pfx));
+                        self.fn_state.cur_array_elem_sorts.remove(&arr_key);
+                        self.fn_state.cur_array_elem_sorts.retain(|k, _| !k.starts_with(&arr_pfx));
                         self.fn_state.cur_map_vars.retain(|k| !k.starts_with(&flat_pfx));
                         self.fn_state.cur_uint64_vars.retain(|k| !k.starts_with(&dot_pfx));
                         self.fn_state.cur_float_sorts.retain(|k, _| !k.starts_with(&dot_pfx));
@@ -677,27 +683,51 @@ impl CheckerCtx {
                                          id: Default::default() },
                                         BTreeMap::new(),
                                     ));
-                                    let is_int_seq = match self.resolve_base_type(&fty) {
-                                        TypeExpr::Named { name: tn, args: ta, .. } if tn == "List" => {
-                                            ta.first().is_some_and(|e| self.is_int_ty(e))
-                                        }
-                                        TypeExpr::Named { name: tn, .. } if tn == "Bytes" => true,
-                                        TypeExpr::Array { elem, .. } => self.is_int_ty(&elem),
-                                        _ => false,
-                                    };
-                                    if is_int_seq {
+                                    let seq_sort = self.container_smt_array_elem_sort(&fty);
+                                    if matches!(
+                                        seq_sort,
+                                        Some(
+                                            crate::smt::SmtArrayElemSort::Int
+                                                | crate::smt::SmtArrayElemSort::Bool
+                                                | crate::smt::SmtArrayElemSort::Adt(_)
+                                        )
+                                    ) {
                                         let dst_ak = format!("__arr__{}__{}", name, fname);
                                         let src_ak = format!("__arr__{}", fp.replace('.', "__"));
+                                        if let Some(esort) = seq_sort {
+                                            self.fn_state
+                                                .cur_array_elem_sorts
+                                                .insert(dst_ak.clone(), esort.clone());
+                                            self.fn_state
+                                                .cur_array_elem_sorts
+                                                .entry(src_ak.clone())
+                                                .or_insert(esort);
+                                        }
                                         smt_premises.push((
-                                            Expr {
-                                                kind: ExprKind::Binary {
-                                                    op: BinOp::Eq,
-                                                    left: Box::new(Expr { kind: ExprKind::Ident(dst_ak), span: fexpr.span, id: Default::default() }),
-                                                    right: Box::new(Expr { kind: ExprKind::Ident(src_ak), span: fexpr.span, id: Default::default() }),
-                                                },
-                                                span: fexpr.span,
-                                                id: Default::default(),
-                                            },
+                                            Self::make_bind_eq(
+                                                dst_ak,
+                                                Expr { kind: ExprKind::Ident(src_ak), span: fexpr.span, id: Default::default() },
+                                                fexpr.span,
+                                            ),
+                                            BTreeMap::new(),
+                                        ));
+                                    }
+                                    for (ef_name, ef_sort) in self.list_elem_record_soa_fields(&fty) {
+                                        let dst_fak = format!("__arr__{}__{}__f_{}", name, fname, ef_name);
+                                        let src_fak = format!("__arr__{}__f_{}", fp.replace('.', "__"), ef_name);
+                                        self.fn_state
+                                            .cur_array_elem_sorts
+                                            .insert(dst_fak.clone(), ef_sort.clone());
+                                        self.fn_state
+                                            .cur_array_elem_sorts
+                                            .entry(src_fak.clone())
+                                            .or_insert(ef_sort);
+                                        smt_premises.push((
+                                            Self::make_bind_eq(
+                                                dst_fak,
+                                                Expr { kind: ExprKind::Ident(src_fak), span: fexpr.span, id: Default::default() },
+                                                fexpr.span,
+                                            ),
                                             BTreeMap::new(),
                                         ));
                                     }
@@ -874,7 +904,7 @@ impl CheckerCtx {
                                         BTreeMap::new(),
                                     ));
                                 }
-                            } else if let TypeExpr::Named { name: fty_name, args: fty_args, .. } =
+                            } else if let TypeExpr::Named { name: fty_name, .. } =
                                 self.resolve_base_type(&fty)
                                 && (fty_name == "List" || fty_name == "Bytes")
                                 && src != *name
@@ -902,36 +932,54 @@ impl CheckerCtx {
                                     ),
                                     BTreeMap::new(),
                                 ));
-                                let dst_ak = format!("__arr__{}", dst_flat);
-                                let src_ak = format!("__arr__{}", src_flat);
-                                smt_premises.push((
-                                    Self::make_bind_eq(
-                                        dst_ak,
-                                        Expr { kind: ExprKind::Ident(src_ak), span: *span, id: Default::default() },
-                                        *span,
-                                    ),
-                                    BTreeMap::new(),
-                                ));
-                                // Propagate SoA record-element arrays `__arr__{flat}__f_{ef}` for `List[Record]`!
-                                if fty_name == "List"
-                                    && let Some(elem_ty) = fty_args.first()
-                                    && let TypeExpr::Named { name: ername, .. } = self.resolve_base_type(elem_ty)
-                                    && let Some(erec) = self.defs.records.get(&ername).cloned()
-                                {
-                                    for ef in &erec.fields {
-                                        if self.is_repr_int_ty(&ef.ty) {
-                                            let dst_fak = format!("__arr__{}__f_{}", dst_flat, ef.name);
-                                            let src_fak = format!("__arr__{}__f_{}", src_flat, ef.name);
-                                            smt_premises.push((
-                                                Self::make_bind_eq(
-                                                    dst_fak,
-                                                    Expr { kind: ExprKind::Ident(src_fak), span: *span, id: Default::default() },
-                                                    *span,
-                                                ),
-                                                BTreeMap::new(),
-                                            ));
-                                        }
+                                let seq_sort = self.container_smt_array_elem_sort(&fty);
+                                if matches!(
+                                    seq_sort,
+                                    Some(
+                                        crate::smt::SmtArrayElemSort::Int
+                                            | crate::smt::SmtArrayElemSort::Bool
+                                            | crate::smt::SmtArrayElemSort::Adt(_)
+                                    )
+                                ) {
+                                    let dst_ak = format!("__arr__{}", dst_flat);
+                                    let src_ak = format!("__arr__{}", src_flat);
+                                    if let Some(esort) = seq_sort {
+                                        self.fn_state
+                                            .cur_array_elem_sorts
+                                            .insert(dst_ak.clone(), esort.clone());
+                                        self.fn_state
+                                            .cur_array_elem_sorts
+                                            .entry(src_ak.clone())
+                                            .or_insert(esort);
                                     }
+                                    smt_premises.push((
+                                        Self::make_bind_eq(
+                                            dst_ak,
+                                            Expr { kind: ExprKind::Ident(src_ak), span: *span, id: Default::default() },
+                                            *span,
+                                        ),
+                                        BTreeMap::new(),
+                                    ));
+                                }
+                                // Propagate SoA record-element arrays `__arr__{flat}__f_{ef}` for `List[Record]`!
+                                for (ef_name, ef_sort) in self.list_elem_record_soa_fields(&fty) {
+                                    let dst_fak = format!("__arr__{}__f_{}", dst_flat, ef_name);
+                                    let src_fak = format!("__arr__{}__f_{}", src_flat, ef_name);
+                                    self.fn_state
+                                        .cur_array_elem_sorts
+                                        .insert(dst_fak.clone(), ef_sort.clone());
+                                    self.fn_state
+                                        .cur_array_elem_sorts
+                                        .entry(src_fak.clone())
+                                        .or_insert(ef_sort);
+                                    smt_premises.push((
+                                        Self::make_bind_eq(
+                                            dst_fak,
+                                            Expr { kind: ExprKind::Ident(src_fak), span: *span, id: Default::default() },
+                                            *span,
+                                        ),
+                                        BTreeMap::new(),
+                                    ));
                                 }
                             } else if self.is_std_int_map_ty(&fty) && src != *name {
                                 let dst_flat = dst_k.replace('.', "__");

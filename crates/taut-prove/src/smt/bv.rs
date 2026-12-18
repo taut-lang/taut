@@ -1140,7 +1140,14 @@ fn expr_contains_bitwise_op_rec(
 /// Returns `true` when the query's goal, bindings, premises, or transitively called pure helpers
 /// contain bitwise, bit-packing, bitfield, or wrapping operations suited for exact 64-bit `QF_BV`.
 pub(super) fn query_prefers_qfbv(q: &SmtQuery) -> bool {
-    if q.uses_ieee_fp() || !q.adt_vars.is_empty() {
+    if q.uses_ieee_fp()
+        || !q.adt_vars.is_empty()
+        || q.goal.contains("TautAdt_")
+        || q.goal.contains("TautCtor_")
+        || q.premises
+            .iter()
+            .any(|p| p.contains("TautAdt_") || p.contains("TautCtor_"))
+    {
         return false;
     }
     let Some((goal_expr, _)) = q.raw_goal.as_ref() else {

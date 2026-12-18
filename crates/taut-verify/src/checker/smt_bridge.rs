@@ -213,6 +213,8 @@ impl CheckerCtx {
 
     pub(super) fn clear_var_and_field_kinds(&mut self, name: &str) {
         let dot_pfx = format!("{}.", name);
+        let arr_key = format!("__arr__{}", name.replace('.', "__"));
+        let arr_pfx = format!("{}__", arr_key);
         self.fn_state.cur_int_var_kinds.remove(name);
         self.fn_state
             .cur_int_var_kinds
@@ -221,23 +223,36 @@ impl CheckerCtx {
         self.fn_state
             .cur_elem_int_kinds
             .retain(|k, _| !k.starts_with(&dot_pfx));
+        self.fn_state.cur_array_elem_sorts.remove(&arr_key);
+        self.fn_state
+            .cur_array_elem_sorts
+            .retain(|k, _| !k.starts_with(&arr_pfx));
     }
 
     pub(super) fn snapshot_lexical_kind_maps(
         &self,
-    ) -> (BTreeMap<String, ScalarKind>, BTreeMap<String, ScalarKind>) {
+    ) -> (
+        BTreeMap<String, ScalarKind>,
+        BTreeMap<String, ScalarKind>,
+        BTreeMap<String, crate::smt::SmtArrayElemSort>,
+    ) {
         (
             self.fn_state.cur_int_var_kinds.clone(),
             self.fn_state.cur_elem_int_kinds.clone(),
+            self.fn_state.cur_array_elem_sorts.clone(),
         )
     }
 
     pub(super) fn restore_lexical_kind_maps(
         &mut self,
-        saved: (BTreeMap<String, ScalarKind>, BTreeMap<String, ScalarKind>),
+        saved: (
+            BTreeMap<String, ScalarKind>,
+            BTreeMap<String, ScalarKind>,
+            BTreeMap<String, crate::smt::SmtArrayElemSort>,
+        ),
         preserve_non_shadowed_user_keys: bool,
     ) {
-        let (saved_int, saved_elem) = saved;
+        let (saved_int, saved_elem, saved_arr_sorts) = saved;
         let merge_back = |cur: &BTreeMap<String, ScalarKind>,
                           mut base: BTreeMap<String, ScalarKind>| {
             for (k, &v) in cur {
@@ -253,10 +268,148 @@ impl CheckerCtx {
         };
         self.fn_state.cur_int_var_kinds = merge_back(&self.fn_state.cur_int_var_kinds, saved_int);
         self.fn_state.cur_elem_int_kinds = merge_back(&self.fn_state.cur_elem_int_kinds, saved_elem);
+        let mut next_arr_sorts = saved_arr_sorts;
+        for (k, v) in &self.fn_state.cur_array_elem_sorts {
+            if !next_arr_sorts.contains_key(k)
+                && (preserve_non_shadowed_user_keys
+                    || k.starts_with("__arr__ssa_")
+                    || k.starts_with("__arr__old__"))
+            {
+                next_arr_sorts.insert(k.clone(), v.clone());
+            }
+        }
+        self.fn_state.cur_array_elem_sorts = next_arr_sorts;
     }
 
     pub(crate) fn is_repr_int_ty(&self, ty: &TypeExpr) -> bool {
         self.repr_scalar_kind_of_ty(ty).is_some_and(|k| k.is_int())
+    }
+
+    pub(crate) fn is_repr_bool_ty(&self, ty: &TypeExpr) -> bool {
+        matches!(
+            self.resolve_repr_type(ty),
+            TypeExpr::Named { ref name, ref args, .. } if name == "Bool" && args.is_empty()
+        )
+    }
+
+    pub(crate) fn repr_adt_enum_of_ty(&self, ty: &TypeExpr) -> Option<String> {
+        if let TypeExpr::Named { name, args, .. } = self.resolve_repr_type(ty)
+            && args.is_empty()
+            && self.smt.adt_registry.enums.contains_key(&name)
+        {
+            Some(name)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn smt_array_elem_sort_of_ty(&self, ty: &TypeExpr) -> crate::smt::SmtArrayElemSort {
+        if self.is_repr_int_ty(ty) {
+            crate::smt::SmtArrayElemSort::Int
+        } else if self.is_repr_bool_ty(ty) {
+            crate::smt::SmtArrayElemSort::Bool
+        } else if let Some(ename) = self.repr_adt_enum_of_ty(ty) {
+            crate::smt::SmtArrayElemSort::Adt(ename)
+        } else if matches!(
+            self.resolve_repr_type(ty),
+            TypeExpr::Named { ref name, ref args, .. }
+                if args.is_empty() && self.smt.smt_bitfields.contains_key(name)
+        ) {
+            crate::smt::SmtArrayElemSort::Int
+        } else {
+            crate::smt::SmtArrayElemSort::Unsupported
+        }
+    }
+
+    pub(crate) fn container_smt_array_elem_sort(
+        &self,
+        ty: &TypeExpr,
+    ) -> Option<crate::smt::SmtArrayElemSort> {
+        match self.resolve_repr_type(ty) {
+            TypeExpr::Array { elem, .. } => Some(self.smt_array_elem_sort_of_ty(&elem)),
+            TypeExpr::Named { name, args, .. } => {
+                if matches!(name.as_str(), "List" | "Span" | "MutSpan") && args.len() == 1 {
+                    Some(self.smt_array_elem_sort_of_ty(&args[0]))
+                } else if matches!(name.as_str(), "Bytes" | "BytesSlice") && args.is_empty() {
+                    Some(crate::smt::SmtArrayElemSort::Int)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub(crate) fn record_elem_soa_fields(
+        &self,
+        elem_ty: &TypeExpr,
+    ) -> Vec<(String, crate::smt::SmtArrayElemSort)> {
+        let TypeExpr::Named { name: ername, args: eargs, .. } = self.resolve_repr_type(elem_ty)
+        else {
+            return Vec::new();
+        };
+        let Some(erec) = self.defs.records.get(&ername) else {
+            return Vec::new();
+        };
+        let mut tp_subst = BTreeMap::new();
+        if !erec.type_params.is_empty() && eargs.len() == erec.type_params.len() {
+            for (tp, arg) in erec.type_params.iter().zip(eargs.iter()) {
+                tp_subst.insert(tp.clone(), arg.clone());
+            }
+        }
+        let mut out = Vec::new();
+        for ef in &erec.fields {
+            let fty = if tp_subst.is_empty() {
+                ef.ty.clone()
+            } else {
+                subst_type_expr(&ef.ty, &tp_subst)
+            };
+            let esort = self.smt_array_elem_sort_of_ty(&fty);
+            if esort != crate::smt::SmtArrayElemSort::Unsupported {
+                out.push((ef.name.clone(), esort));
+            }
+        }
+        out
+    }
+
+    pub(crate) fn list_elem_record_soa_fields(
+        &self,
+        ty: &TypeExpr,
+    ) -> Vec<(String, crate::smt::SmtArrayElemSort)> {
+        match self.resolve_repr_type(ty) {
+            TypeExpr::Array { elem, .. } => self.record_elem_soa_fields(&elem),
+            TypeExpr::Named { name, args, .. }
+                if matches!(name.as_str(), "List" | "Span" | "MutSpan") && args.len() == 1 =>
+            {
+                self.record_elem_soa_fields(&args[0])
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub(crate) fn register_container_array_sorts(&mut self, var_name: &str, ty: &TypeExpr) {
+        if var_name == "_" {
+            return;
+        }
+        let flat = var_name.replace('.', "__");
+        if let Some(esort) = self.container_smt_array_elem_sort(ty) {
+            self.fn_state
+                .cur_array_elem_sorts
+                .insert(format!("__arr__{}", flat), esort);
+        }
+        for (fname, fsort) in self.list_elem_record_soa_fields(ty) {
+            self.fn_state
+                .cur_array_elem_sorts
+                .insert(format!("__arr__{}__f_{}", flat, fname), fsort);
+        }
+    }
+
+    pub(crate) fn copy_array_elem_sort(&mut self, dst: &str, src: &str) {
+        if let Some(esort) = self.fn_state.cur_array_elem_sorts.get(src).cloned() {
+            self.fn_state
+                .cur_array_elem_sorts
+                .insert(dst.to_string(), esort);
+        }
     }
 
     pub(super) fn scalar_kind_of_name(&self, name: &str) -> Option<ScalarKind> {
@@ -348,6 +501,11 @@ impl CheckerCtx {
         for (ev, &esk) in &self.fn_state.cur_elem_int_kinds {
             if ev != "_" {
                 q.set_elem_int_kind(ev.clone(), esk);
+            }
+        }
+        for (av, esort) in &self.fn_state.cur_array_elem_sorts {
+            if av != "_" {
+                q.set_array_elem_sort(av.clone(), esort.clone());
             }
         }
         for mv in &self.fn_state.cur_map_vars {

@@ -1340,20 +1340,64 @@ pub(in crate::smt) fn infer_smt_index_elem_scalar_kind(
 /// Avoids wrapping atomic indices (e.g. quantifier variable `k`) in `(let ((__tn_idx k)) ...)` so Z3
 /// E-matching triggers on `(select arr k)` fire immediately inside `forall` invariants!
 pub(in crate::smt) fn encode_list_get_guarded(arr_s: &str, len_s: &str, idx_s: &str) -> String {
+    encode_list_get_guarded_with_fallback(arr_s, len_s, idx_s, "0")
+}
+
+pub(in crate::smt) fn encode_list_get_guarded_with_fallback(
+    arr_s: &str,
+    len_s: &str,
+    idx_s: &str,
+    oob_fallback: &str,
+) -> String {
     if !idx_s.starts_with('(') {
         format!(
-            "(ite (and (>= {i} 0) (< {i} {l})) (select {a} {i}) 0)",
+            "(ite (and (>= {i} 0) (< {i} {l})) (select {a} {i}) {d})",
             i = idx_s,
             l = len_s,
-            a = arr_s
+            a = arr_s,
+            d = oob_fallback
         )
     } else {
         format!(
-            "(let ((__tn_idx {i})) (ite (and (>= __tn_idx 0) (< __tn_idx {l})) (select {a} __tn_idx) 0))",
+            "(let ((__tn_idx {i})) (ite (and (>= __tn_idx 0) (< __tn_idx {l})) (select {a} __tn_idx) {d}))",
             i = idx_s,
             l = len_s,
-            a = arr_s
+            a = arr_s,
+            d = oob_fallback
         )
+    }
+}
+
+/// Exact sort-typed bounds-guarded array read for `Int`, `Bool`, and ADT-sorted arrays,
+/// failing closed on `SmtArrayElemSort::Unsupported` or unregistered ADT enum names.
+pub(in crate::smt) fn encode_list_get_guarded_with_sort(
+    arr_s: &str,
+    len_s: &str,
+    idx_s: &str,
+    elem_sort: Option<&SmtArrayElemSort>,
+) -> Result<String, String> {
+    match elem_sort {
+        None | Some(SmtArrayElemSort::Int) => {
+            Ok(encode_list_get_guarded_with_fallback(arr_s, len_s, idx_s, "0"))
+        }
+        Some(SmtArrayElemSort::Bool) => Ok(encode_list_get_guarded_with_fallback(
+            arr_s, len_s, idx_s, "false",
+        )),
+        Some(SmtArrayElemSort::Adt(ename)) => {
+            let Some(reg) = super::adt::active_adt_registry() else {
+                return Err(format!("missing ADT registry for array sort `{}`", ename));
+            };
+            let Some(decl) = reg.enums.get(ename) else {
+                return Err(format!("unregistered ADT enum `{}` in array read", ename));
+            };
+            let oob_sym = format!("__tn_oob_{}", decl.sort_sym);
+            Ok(encode_list_get_guarded_with_fallback(
+                arr_s, len_s, idx_s, &oob_sym,
+            ))
+        }
+        Some(SmtArrayElemSort::Unsupported) => {
+            Err(format!("unsupported array element sort for `{}` (Fail-Closed)", arr_s))
+        }
     }
 }
 

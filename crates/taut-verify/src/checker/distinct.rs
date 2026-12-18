@@ -873,6 +873,7 @@ impl CheckerCtx {
             self.declare_query_vars(&mut q, smt_int_vars);
             if let ExprKind::Ident(sym) = &resolved_arg.kind
                 && !smt_int_vars.contains(sym)
+                && !self.fn_state.cur_adt_vars.contains_key(sym)
                 && !self.fn_state.cur_bool_vars.contains(sym)
                 && !self.fn_state.cur_float_sorts.contains_key(sym)
             {

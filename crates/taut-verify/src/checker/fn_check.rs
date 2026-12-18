@@ -34,6 +34,7 @@ impl CheckerCtx {
         let prev_uint64s = std::mem::take(&mut self.fn_state.cur_uint64_vars);
         let prev_int_kinds = std::mem::take(&mut self.fn_state.cur_int_var_kinds);
         let prev_elem_int_kinds = std::mem::take(&mut self.fn_state.cur_elem_int_kinds);
+        let prev_array_elem_sorts = std::mem::take(&mut self.fn_state.cur_array_elem_sorts);
         let prev_map_vars = std::mem::take(&mut self.fn_state.cur_map_vars);
         let prev_shadowed_consts = std::mem::take(&mut self.fn_state.cur_shadowed_consts);
         let prev_used_idents = std::mem::take(&mut self.fn_state.cur_used_idents);
@@ -1670,6 +1671,7 @@ impl CheckerCtx {
         self.fn_state.cur_uint64_vars = prev_uint64s;
         self.fn_state.cur_int_var_kinds = prev_int_kinds;
         self.fn_state.cur_elem_int_kinds = prev_elem_int_kinds;
+        self.fn_state.cur_array_elem_sorts = prev_array_elem_sorts;
         self.fn_state.cur_map_vars = prev_map_vars;
         self.fn_state.cur_shadowed_consts = prev_shadowed_consts;
         self.fn_state.cur_used_idents = prev_used_idents;
@@ -1971,23 +1973,59 @@ impl CheckerCtx {
                 if fn_has_old_array && is_indexable {
                     let ak = format!("__arr__{}", flat_path);
                     let old_ak = format!("__arr__old__{}", flat_path);
-                    self.fn_state.cur_used_idents.insert(old_ak.clone());
-                    self.fn_state.cur_old_arr_vars.insert(old_ak.clone());
-                    if let Some(esk) = self.container_elem_scalar_kind(ty) {
-                        self.fn_state.cur_elem_int_kinds.insert(old_ak.clone(), esk);
+                    let elem_sort = self.container_smt_array_elem_sort(ty);
+                    if let Some(esort) = elem_sort.clone() {
+                        self.fn_state
+                            .cur_array_elem_sorts
+                            .insert(ak.clone(), esort.clone());
+                        self.fn_state
+                            .cur_array_elem_sorts
+                            .insert(old_ak.clone(), esort.clone());
+                        if esort != crate::smt::SmtArrayElemSort::Unsupported {
+                            self.fn_state.cur_used_idents.insert(old_ak.clone());
+                            if esort == crate::smt::SmtArrayElemSort::Int {
+                                self.fn_state.cur_old_arr_vars.insert(old_ak.clone());
+                            }
+                            if let Some(esk) = self.container_elem_scalar_kind(ty) {
+                                self.fn_state.cur_elem_int_kinds.insert(old_ak.clone(), esk);
+                            }
+                            smt_premises.push((
+                                Self::make_bind_eq(
+                                    old_ak,
+                                    Expr {
+                                        kind: ExprKind::Ident(ak),
+                                        span,
+                                        id: Default::default(),
+                                    },
+                                    span,
+                                ),
+                                BTreeMap::new(),
+                            ));
+                        }
                     }
-                    smt_premises.push((
-                        Self::make_bind_eq(
-                            old_ak,
-                            Expr {
-                                kind: ExprKind::Ident(ak),
+                    for (ef_name, ef_sort) in self.list_elem_record_soa_fields(ty) {
+                        let fak = format!("__arr__{}__f_{}", flat_path, ef_name);
+                        let old_fak = format!("__arr__old__{}__f_{}", flat_path, ef_name);
+                        self.fn_state.cur_used_idents.insert(old_fak.clone());
+                        self.fn_state
+                            .cur_array_elem_sorts
+                            .insert(fak.clone(), ef_sort.clone());
+                        self.fn_state
+                            .cur_array_elem_sorts
+                            .insert(old_fak.clone(), ef_sort);
+                        smt_premises.push((
+                            Self::make_bind_eq(
+                                old_fak,
+                                Expr {
+                                    kind: ExprKind::Ident(fak),
+                                    span,
+                                    id: Default::default(),
+                                },
                                 span,
-                                id: Default::default(),
-                            },
-                            span,
-                        ),
-                        BTreeMap::new(),
-                    ));
+                            ),
+                            BTreeMap::new(),
+                        ));
+                    }
                 }
             }
             // Note: do NOT `return` early here! `Span` / `MutSpan` / `Bytes` are defined as

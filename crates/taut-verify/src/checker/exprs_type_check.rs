@@ -978,6 +978,7 @@ impl CheckerCtx {
                     self.declare_query_vars(&mut q, smt_int_vars);
                     for v in &extra_smt_vars {
                         if v != "_"
+                            && !self.fn_state.cur_adt_vars.contains_key(v)
                             && !self.fn_state.cur_float_sorts.contains_key(v)
                             && !self.fn_state.cur_bool_vars.contains(v)
                         {

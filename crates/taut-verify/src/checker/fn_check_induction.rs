@@ -364,6 +364,7 @@ impl CheckerCtx {
                 let prev_adt = self.fn_state.cur_adt_vars.clone();
                 let prev_vtn = self.fn_state.cur_var_type_names.clone();
                 let prev_sub = self.fn_state.cur_adt_subterms.clone();
+                let prev_arr_sorts = self.fn_state.cur_array_elem_sorts.clone();
                 self.fn_state.cur_adt_vars = pre_body_adt_vars.clone();
                 self.fn_state.cur_adt_subterms.clear();
                 let proofs_before_branch = self.acc.proofs.len();
@@ -380,6 +381,7 @@ impl CheckerCtx {
                 self.fn_state.cur_adt_vars = prev_adt;
                 self.fn_state.cur_var_type_names = prev_vtn;
                 self.fn_state.cur_adt_subterms = prev_sub;
+                self.fn_state.cur_array_elem_sorts = prev_arr_sorts;
                 if ok_branch {
                     self.acc.diagnostics.truncate(diag_before);
                     let branch_all_l0 = self.acc.proofs.len() > proofs_before_branch
@@ -1153,6 +1155,7 @@ impl CheckerCtx {
                     let prev_adt = self.fn_state.cur_adt_vars.clone();
                     let prev_vtn = self.fn_state.cur_var_type_names.clone();
                     let prev_sub = self.fn_state.cur_adt_subterms.clone();
+                    let prev_arr_sorts = self.fn_state.cur_array_elem_sorts.clone();
                     for bname in &bound_names {
                         if let Some(bty) = arm_vars.get(bname).cloned() {
                             self.assume_type_facts(
@@ -1185,6 +1188,7 @@ impl CheckerCtx {
                     self.fn_state.cur_adt_vars = prev_adt;
                     self.fn_state.cur_var_type_names = prev_vtn;
                     self.fn_state.cur_adt_subterms = prev_sub;
+                    self.fn_state.cur_array_elem_sorts = prev_arr_sorts;
                     if !ok_arm {
                         return false;
                     }
@@ -1634,6 +1638,7 @@ impl CheckerCtx {
         }
         if let TypeExpr::Array { elem, len, span } = ty {
             if var_name != "_" {
+                self.register_container_array_sorts(var_name, ty);
                 if let Some(esk) = self.repr_scalar_kind_of_ty(elem).filter(|sk| sk.is_int()) {
                     self.fn_state
                         .cur_elem_int_kinds
@@ -1732,6 +1737,10 @@ impl CheckerCtx {
             }
             if name == "List" && args.len() == 1 {
                 if var_name != "_" {
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
+                    self.register_container_array_sorts(var_name, ty);
                     let lk = format!("__len__{}", var_name.replace('.', "__"));
                     let cur = env.get_int(&lk);
                     env.set_int(
@@ -1757,6 +1766,10 @@ impl CheckerCtx {
             }
             if matches!(name.as_str(), "Span" | "MutSpan") && args.len() == 1 {
                 if var_name != "_" {
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
+                    self.register_container_array_sorts(var_name, ty);
                     let lk = format!("__len__{}", var_name.replace('.', "__"));
                     let cur = env.get_int(&lk);
                     env.set_int(
@@ -1777,6 +1790,10 @@ impl CheckerCtx {
             }
             if matches!(name.as_str(), "Bytes" | "BytesSlice") && args.is_empty() {
                 if var_name != "_" {
+                    self.fn_state
+                        .cur_var_type_names
+                        .insert(var_name.to_string(), name.clone());
+                    self.register_container_array_sorts(var_name, ty);
                     let lk = format!("__len__{}", var_name.replace('.', "__"));
                     let cur = env.get_int(&lk);
                     env.set_int(

@@ -306,6 +306,22 @@ impl CheckerCtx {
                         let prev_lk = self.fresh_internal_name(&format!("__ssa_{}", lk));
                         let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
                         self.copy_elem_int_kind(&prev_ak, v);
+                        self.copy_array_elem_sort(&prev_ak, &ak);
+                        for (ef_name, ef_sort) in self.list_elem_record_soa_fields(pty) {
+                            let fak = format!("__arr__{}__f_{}", flat, ef_name);
+                            let prev_fak = self.fresh_internal_name(&format!(
+                                "__arr__ssa_{}__f_{}",
+                                flat, ef_name
+                            ));
+                            self.fn_state
+                                .cur_array_elem_sorts
+                                .insert(fak.clone(), ef_sort.clone());
+                            self.fn_state
+                                .cur_array_elem_sorts
+                                .insert(prev_fak.clone(), ef_sort);
+                            rename_ident_in_premises(smt_premises, &fak, &prev_fak);
+                            inout_prev_map.insert(fak, prev_fak);
+                        }
                         smt_int_vars.insert(lk.clone());
                         smt_int_vars.insert(prev_lk.clone());
                         rename_ident_in_premises(smt_premises, &ak, &prev_ak);
@@ -1037,7 +1053,7 @@ impl CheckerCtx {
                     preserved_frame_eqs.push((fk.clone(), prev_fk.clone()));
                 }
                 inout_prev_map.insert(fk, prev_fk);
-            } else if let TypeExpr::Named { name: fty_name, args: fty_args, .. } =
+            } else if let TypeExpr::Named { name: fty_name, .. } =
                 self.resolve_base_type(&fld.ty)
             {
                 if fty_name == "List" || fty_name == "Bytes" {
@@ -1052,13 +1068,49 @@ impl CheckerCtx {
                     let is_unmodified = precise_mod_fields
                         .as_ref()
                         .is_some_and(|mfs| !field_path_is_modified(mfs, &rel));
+                    // Snapshot SoA field arrays `__arr__{flat}__f_{ef}` for `List[Record]` BEFORE
+                    // renaming `ak` so `key_matches_var("__arr__x__f_f", "__arr__x")` never drops
+                    // already-snapshotted SoA premises.
+                    for (ef_name, ef_sort) in self.list_elem_record_soa_fields(&fld.ty) {
+                        let fak = format!("__arr__{}__f_{}", flat, ef_name);
+                        let in_pre_fak = pre_refs.contains(&fak);
+                        if !in_pre_fak
+                            && !fk_old
+                            && !old_refs.contains(&fak)
+                            && !non_inout_refs.contains(&fak)
+                        {
+                            continue;
+                        }
+                        let prev_fak = self.fresh_internal_name(&format!(
+                            "__arr__ssa_{}__f_{}",
+                            flat, ef_name
+                        ));
+                        self.fn_state
+                            .cur_array_elem_sorts
+                            .insert(fak.clone(), ef_sort.clone());
+                        self.fn_state
+                            .cur_array_elem_sorts
+                            .insert(prev_fak.clone(), ef_sort);
+                        if in_pre_fak {
+                            rename_ident_in_premises(smt_premises, &fak, &prev_fak);
+                        }
+                        if is_unmodified {
+                            preserved_frame_eqs.push((fak.clone(), prev_fak.clone()));
+                        }
+                        inout_prev_map.insert(fak, prev_fak);
+                    }
                     if need_ak {
                         let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
                         self.copy_elem_int_kind(&prev_ak, &fk);
+                        self.copy_array_elem_sort(&prev_ak, &ak);
                         if in_pre_ak {
                             rename_ident_in_premises(smt_premises, &ak, &prev_ak);
                         }
-                        if is_unmodified {
+                        let ak_supported = !matches!(
+                            self.container_smt_array_elem_sort(&fld.ty),
+                            Some(crate::smt::SmtArrayElemSort::Unsupported)
+                        );
+                        if is_unmodified && ak_supported {
                             preserved_frame_eqs.push((ak.clone(), prev_ak.clone()));
                         }
                         inout_prev_map.insert(ak, prev_ak);
@@ -1086,38 +1138,6 @@ impl CheckerCtx {
                             preserved_frame_eqs.push((lk.clone(), prev_lk.clone()));
                         }
                         inout_prev_map.insert(lk, prev_lk);
-                    }
-                    // Also snapshot SoA field arrays `__arr__{flat}__f_{ef}` for `List[Record]`
-                    // ONLY when referenced in pre-state premises, callee `old(...)`, or non-inout args!
-                    if fty_name == "List"
-                        && let Some(elem_ty) = fty_args.first()
-                        && let TypeExpr::Named { name: ername, .. } = self.resolve_base_type(elem_ty)
-                        && let Some(erec) = self.defs.records.get(&ername).cloned()
-                    {
-                        for ef in &erec.fields {
-                            if self.is_repr_int_ty(&ef.ty) {
-                                let fak = format!("__arr__{}__f_{}", flat, ef.name);
-                                let in_pre_fak = pre_refs.contains(&fak);
-                                if !in_pre_fak
-                                    && !fk_old
-                                    && !old_refs.contains(&fak)
-                                    && !non_inout_refs.contains(&fak)
-                                {
-                                    continue;
-                                }
-                                let prev_fak = self.fresh_internal_name(&format!(
-                                    "__arr__ssa_{}__f_{}",
-                                    flat, ef.name
-                                ));
-                                if in_pre_fak {
-                                    rename_ident_in_premises(smt_premises, &fak, &prev_fak);
-                                }
-                                if is_unmodified {
-                                    preserved_frame_eqs.push((fak.clone(), prev_fak.clone()));
-                                }
-                                inout_prev_map.insert(fak, prev_fak);
-                            }
-                        }
                     }
                 } else if self.is_std_int_map_ty(&fld.ty) {
                     let flat = fk.replace('.', "__");

@@ -726,6 +726,13 @@ pub struct SmtQuery {
     /// encoded algebraically via `__set__<flat>` (`(Array Int Bool)`) and `__arr__map__<flat>`
     /// (`(Array Int Int)`).
     pub map_vars: BTreeSet<String>,
+    /// Explicit SMT element sorts for tracked array symbols (`__arr__*`), covering both direct
+    /// container arrays (`__arr__<flat>`) and `List[Record]` / `Array[Record, N]` SoA field
+    /// arrays (`__arr__<flat>__f_<field>`), plus their SSA (`__arr__ssa_*`) and `old`
+    /// (`__arr__old__*`) snapshots. Prevents any non-`Int` element/field (`Bool`, ADT `enum`,
+    /// `Float`, `Text`, `Option`, `Result`, nested `Record`, etc.) from being misdeclared or
+    /// encoded as `(Array Int Int)`.
+    pub array_elem_sorts: BTreeMap<String, SmtArrayElemSort>,
     /// Compile-time integer constants visible in pure expressions (`const NAME = ...`).
     pub const_ints: Arc<BTreeMap<String, i64>>,
     /// Exact integer scalar width & signedness for compile-time integer constants.
@@ -766,6 +773,19 @@ pub struct SmtQuery {
     /// skips the redundant Stage-1 Z3 call in `Auto` mode and lets `auto_opaque` advance directly
     /// to exact Stage-2 verification (NEVER used in `Both`/`Z3`, NEVER returns `Counterexample`).
     pub(super) skip_z3_on_weakened_sat: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum SmtArrayElemSort {
+    /// `(Array Int Int)` with OOB fallback `0`.
+    Int,
+    /// `(Array Int Bool)` with OOB fallback `false`.
+    Bool,
+    /// `(Array Int TautAdt_<esym>)` with auto-declared OOB fallback `__tn_oob_TautAdt_<esym>`.
+    Adt(String),
+    /// Non-SMT element/field type (`Float`, `Text`, `Option`, `Result`, nested `Record`, `List`,
+    /// `Map`, generic `T`, etc.): fails closed rather than defaulting to `(Array Int Int)`.
+    Unsupported,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -869,6 +889,7 @@ impl SmtQuery {
             int_var_kinds: BTreeMap::new(),
             elem_int_kinds: BTreeMap::new(),
             map_vars: BTreeSet::new(),
+            array_elem_sorts: BTreeMap::new(),
             const_ints: Arc::new(BTreeMap::new()),
             const_int_kinds: Arc::new(BTreeMap::new()),
             bitfields: Arc::new(BTreeMap::new()),
@@ -1002,6 +1023,10 @@ impl SmtQuery {
 
     pub fn set_elem_int_kind(&mut self, name: impl Into<String>, kind: taut_syntax::ScalarKind) {
         self.elem_int_kinds.insert(name.into(), kind);
+    }
+
+    pub fn set_array_elem_sort(&mut self, name: impl Into<String>, sort: SmtArrayElemSort) {
+        self.array_elem_sorts.insert(name.into(), sort);
     }
 }
 
