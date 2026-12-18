@@ -1103,6 +1103,7 @@ impl CheckerCtx {
                 );
                 let actual_ty = self.infer_expr_type_expected(ret_expr, Some(ret_ty), &var_types);
                 self.record_hir_expr_type(ret_expr, &actual_ty);
+                self.upgrade_hir_expr_type_from_expected(ret_expr, &actual_ty, ret_ty);
                 if !self.is_reported_dot_variant_expr(ret_expr)
                     && !self.types_compatible(ret_ty, &actual_ty)
                 {

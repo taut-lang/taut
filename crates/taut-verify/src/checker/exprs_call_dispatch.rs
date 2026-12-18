@@ -180,7 +180,7 @@ impl CheckerCtx {
                     } else if let Some(res) = self.resolve_method_overload(&vty, "call", &[], args, var_types, expr.span) {
                         match res {
                             Ok(cm) => {
-                                let inst = self.instantiate_method_from_args(&cm, true, args, var_types);
+                                let (inst, inferred_targs) = self.instantiate_method_from_args_with_targs(&cm, true, args, var_types);
                                 self.fn_state.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
                                 self.record_hir_method_call(
                                     expr,
@@ -188,7 +188,7 @@ impl CheckerCtx {
                                     "call",
                                     true,
                                     &inst,
-                                    Vec::new(),
+                                    inferred_targs,
                                     cm.span,
                                 );
                                 self.check_method_call_contract(
@@ -849,7 +849,7 @@ impl CheckerCtx {
                     if let Some(res) = self.resolve_assoc_method_overload(fname, "new", &[], args, var_types, expr.span) {
                         match res {
                             Ok(mdecl) => {
-                                let inst = self.instantiate_assoc_method_from_args(&mdecl, args, var_types);
+                                let (inst, inferred_targs) = self.instantiate_assoc_method_from_args_with_targs(&mdecl, args, var_types);
                                 self.fn_state.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
                                 self.record_hir_method_call(
                                     expr,
@@ -857,7 +857,7 @@ impl CheckerCtx {
                                     "new",
                                     false,
                                     &inst,
-                                    Vec::new(),
+                                    inferred_targs,
                                     mdecl.span,
                                 );
                                 self.check_method_call_contract(
@@ -969,7 +969,7 @@ impl CheckerCtx {
                 } else if let Some(res) = self.resolve_method_overload(&raw_cty, "call", &[], args, var_types, expr.span) {
                     match res {
                         Ok(cm) => {
-                            let inst = self.instantiate_method_from_args(&cm, true, args, var_types);
+                            let (inst, inferred_targs) = self.instantiate_method_from_args_with_targs(&cm, true, args, var_types);
                             self.fn_state.cur_resolved_calls.insert((expr.span.start, expr.span.end), inst.clone());
                             self.record_hir_method_call(
                                 expr,
@@ -977,7 +977,7 @@ impl CheckerCtx {
                                 "call",
                                 true,
                                 &inst,
-                                Vec::new(),
+                                inferred_targs,
                                 cm.span,
                             );
                             self.check_method_call_contract(

@@ -14,17 +14,30 @@ use super::move_and_drop::{
 use super::plan_verify::verify_mir_rc_plan;
 use super::stack_promote::compute_stack_promoted_and_immortal_slots;
 use super::{ConsumeSite, MirRcConfig, MirRcHooks, MirRcPlan, SlotOwnership, ValOwnership};
+use crate::verify::MirVerifyError;
 use crate::{MirFunction, MirInst, MirTerminator, MirVal};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Computes the canonical `MirRcPlan` for `mfn` over `reachable` blocks, enforcing all Perceus
-/// ownership, borrow-across-mutation, lexical `DropLocal`, move-out, and frontier-drop invariants.
+/// Finalizes `plan` by unconditionally verifying all 9 Perceus RC invariants across debug, test,
+/// and release builds (fail-closed).
+pub(crate) fn finalize_verified_rc_plan(
+    mfn: &MirFunction,
+    reachable: &[usize],
+    plan: MirRcPlan,
+) -> Result<MirRcPlan, Vec<MirVerifyError>> {
+    verify_mir_rc_plan(mfn, reachable, &plan)?;
+    Ok(plan)
+}
+
+/// Computes the canonical `MirRcPlan` for `mfn` over `reachable` blocks, unconditionally
+/// verifying all 9 Perceus ownership, borrow-across-mutation, lexical `DropLocal`, move-out,
+/// moving tuple/enum load, and frontier-drop invariants in both debug and release builds.
 pub fn analyze_mir_rc_plan(
     mfn: &MirFunction,
     reachable: &[usize],
     hooks: &dyn MirRcHooks,
     config: MirRcConfig<'_>,
-) -> MirRcPlan {
+) -> Result<MirRcPlan, Vec<MirVerifyError>> {
     let fn_returns_rc = hooks.fn_returns_rc();
 
     // 1. Collect all local slots & detect mutated params / address-taken slots.
@@ -660,14 +673,7 @@ pub fn analyze_mir_rc_plan(
         zero_only_transfer_vals: drop_audit.zero_only_transfer_vals,
     };
 
-    debug_assert!(
-        verify_mir_rc_plan(mfn, reachable, &plan).is_ok(),
-        "MirRcPlan violated Perceus RC invariants in `{}`: {:?}",
-        mfn.name,
-        verify_mir_rc_plan(mfn, reachable, &plan)
-    );
-
-    plan
+    finalize_verified_rc_plan(mfn, reachable, plan)
 }
 
 /// Identifies RC `MirInst::TupleLoad` instructions unpacking a dying same-block `FreshOwned`

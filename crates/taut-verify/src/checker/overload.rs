@@ -1204,15 +1204,15 @@ impl CheckerCtx {
         }
     }
 
-    pub(super) fn instantiate_method_from_args(
+    pub(super) fn instantiate_method_from_args_with_targs(
         &self,
         m: &FnDecl,
         has_self: bool,
         args: &[CallArg],
         var_types: &BTreeMap<String, TypeExpr>,
-    ) -> FnDecl {
+    ) -> (FnDecl, Vec<TypeExpr>) {
         if m.type_params.is_empty() {
-            return m.clone();
+            return (m.clone(), Vec::new());
         }
         let explicit_params = if has_self && m.params.first().is_some_and(|p| p.name == "self") {
             &m.params[1..]
@@ -1243,6 +1243,15 @@ impl CheckerCtx {
                 self.unify_type_pattern(&p.ty, &aty, &m.type_params, &mut subst);
             }
         }
+        let inferred_targs: Vec<TypeExpr> = if m.type_params.iter().any(|tp| subst.contains_key(tp))
+        {
+            m.type_params
+                .iter()
+                .map(|tp| subst.get(tp).cloned().unwrap_or_else(|| named_ty("Any")))
+                .collect()
+        } else {
+            Vec::new()
+        };
         for tp in &m.type_params {
             subst.entry(tp.clone()).or_insert_with(|| named_ty("Any"));
         }
@@ -1255,7 +1264,27 @@ impl CheckerCtx {
             out.ret_ty = Some(subst_type_expr(rt, &subst));
         }
         out.type_params.clear();
-        out
+        (out, inferred_targs)
+    }
+
+    pub(super) fn instantiate_method_from_args(
+        &self,
+        m: &FnDecl,
+        has_self: bool,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> FnDecl {
+        self.instantiate_method_from_args_with_targs(m, has_self, args, var_types)
+            .0
+    }
+
+    pub(super) fn instantiate_assoc_method_from_args_with_targs(
+        &self,
+        m: &FnDecl,
+        args: &[CallArg],
+        var_types: &BTreeMap<String, TypeExpr>,
+    ) -> (FnDecl, Vec<TypeExpr>) {
+        self.instantiate_method_from_args_with_targs(m, false, args, var_types)
     }
 
     pub(super) fn instantiate_assoc_method_from_args(
@@ -1264,7 +1293,8 @@ impl CheckerCtx {
         args: &[CallArg],
         var_types: &BTreeMap<String, TypeExpr>,
     ) -> FnDecl {
-        self.instantiate_method_from_args(m, false, args, var_types)
+        self.instantiate_method_from_args_with_targs(m, false, args, var_types)
+            .0
     }
 
     pub(super) fn is_const_param_kind_name(name: &str) -> bool {

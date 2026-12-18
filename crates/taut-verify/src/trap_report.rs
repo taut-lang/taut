@@ -789,7 +789,8 @@ pub fn collect_residual_traps(
         if gc.type_args.is_empty() {
             continue;
         }
-        let stps = scope_tps_for_span(gc.span);
+        let mut stps = scope_tps_for_span(gc.span);
+        stps.insert("Any".to_string());
         if gc
             .type_args
             .iter()
@@ -801,7 +802,8 @@ pub fn collect_residual_traps(
             .push_back((gc.callee_name.clone(), gc.type_args.clone()));
     }
     for mc in hir.method_calls.values() {
-        let stps = scope_tps_for_span(mc.span);
+        let mut stps = scope_tps_for_span(mc.span);
+        stps.insert("Any".to_string());
         if type_expr_contains_any_name(&mc.receiver_ty, &stps)
             || mc
                 .type_args

@@ -357,6 +357,7 @@ impl CheckerCtx {
             );
             let actual_ty = self.infer_expr_type_expected(&a.value, Some(&eff_pty), var_types);
             self.record_hir_expr_type(&a.value, &actual_ty);
+            self.upgrade_hir_expr_type_from_expected(&a.value, &actual_ty, &eff_pty);
             if let Some(ap) = extract_access_path(&a.value) {
                 if p.is_inout {
                     for (prev_p, _, prev_lbl) in &excl_inout_paths {
@@ -803,6 +804,7 @@ impl CheckerCtx {
             );
             let actual_ty = self.infer_expr_type_expected(&a.value, Some(&expected_pty), var_types);
             self.record_hir_expr_type(&a.value, &actual_ty);
+            self.upgrade_hir_expr_type_from_expected(&a.value, &actual_ty, &expected_pty);
             if let TypeExpr::Dyn { interface, .. } = &expected_pty {
                 if !self.type_implements(&actual_ty, interface) {
                     self.acc.diagnostics.push(Diagnostic {

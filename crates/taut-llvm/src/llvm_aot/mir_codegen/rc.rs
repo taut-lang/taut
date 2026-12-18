@@ -263,7 +263,7 @@ pub(super) fn analyze_llvm_rc_plan(
     extern_fns: &BTreeMap<String, ExternFnDecl>,
     stack_promotable_vars: Option<&BTreeSet<String>>,
     is_sret_fn: bool,
-) -> MirRcPlan {
+) -> Result<MirRcPlan, String> {
     let fn_returns_rc = f
         .ret_ty
         .as_ref()
@@ -289,5 +289,15 @@ pub(super) fn analyze_llvm_rc_plan(
         params: f.params.iter().map(|p| (p.name.clone(), p.is_inout)).collect(),
         rmw_move_out_loads: BTreeMap::new(),
     };
-    analyze_mir_rc_plan(mfn, reachable, &hooks, config)
+    analyze_mir_rc_plan(mfn, reachable, &hooks, config).map_err(|errs| {
+        let msgs: Vec<String> = errs
+            .iter()
+            .map(|e| format!("bb{}: {}", e.block.0, e.message))
+            .collect();
+        format!(
+            "MIR Perceus RC plan verification failed in `{}`: {}",
+            mfn.name,
+            msgs.join("; ")
+        )
+    })
 }
