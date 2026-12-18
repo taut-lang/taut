@@ -679,3 +679,434 @@ pub(crate) fn emit_custom_list_clear(
     );
     emitted_tys.insert(dst, KirScalar::Ptr);
 }
+
+/// Resolved custom `impl ops.Drop` invocation metadata attached to a `RecordDropDescriptor`
+/// or `EnumDropDescriptor` (sourced canonically from `MirProgram::drop_impls` / `VerifiedHir`).
+#[derive(Debug, Clone)]
+pub(crate) struct CustomDropCall {
+    pub(crate) kir_sym: String,
+    pub(crate) is_inout_self: bool,
+    pub(crate) ret: KirRet,
+}
+
+/// Build the lookup map `type_key -> CustomDropCall` from `MirProgram::drop_impls` (and
+/// `KovaProgramMeta::drop_impls` fallback) filtered to functions present in `sigs`.
+pub(crate) fn resolve_custom_drop_calls(
+    mir_drop_impls: &[taut_syntax::ResolvedDropImpl],
+    meta: Option<&crate::prep::KovaProgramMeta>,
+    sigs: &BTreeMap<String, FnSig>,
+) -> BTreeMap<String, CustomDropCall> {
+    let mut out: BTreeMap<String, CustomDropCall> = BTreeMap::new();
+    let mut register = |ds: &taut_syntax::ResolvedDropImpl| {
+        let Some(sig) = sigs.get(&ds.fn_name) else {
+            return;
+        };
+        let call = CustomDropCall {
+            kir_sym: sig.kir_name.clone(),
+            is_inout_self: ds.is_inout_self,
+            ret: sig.ret,
+        };
+        let target = ds.target_type.trim();
+        let norm = crate::drop_ir::normalize_drop_ty_name(target);
+        let short = target.rsplit('.').next().unwrap_or(target);
+        out.insert(target.to_string(), call.clone());
+        out.entry(norm).or_insert_with(|| call.clone());
+        out.entry(short.to_string()).or_insert(call);
+    };
+    for ds in mir_drop_impls {
+        register(ds);
+    }
+    if let Some(m) = meta {
+        for ds in m.drop_impls.values() {
+            register(ds);
+        }
+    }
+    out
+}
+
+/// Emit the custom `ops.Drop::drop` invocation hook at the start of `do_drop:` inside
+/// `@__kova_drop_rec_*` or `@__kova_drop_enum_*`. Preserves `%hp == 1` during user `drop`
+/// execution (so in-place field writes inside `drop(inout self)` avoid CoW cloning), handles
+/// `*self = replacement` slot writes and resurrection (`%hdr_post > 1`), and concludes in
+/// `do_drop_children:` with `store %hp, %z, align 8`.
+pub(crate) fn emit_custom_drop_hook(
+    cd: &CustomDropCall,
+    helper_name: &str,
+    extern_decls: &mut BTreeMap<String, String>,
+    out: &mut String,
+) {
+    let ret_sig = match cd.ret {
+        KirRet::Void => "()".to_string(),
+        KirRet::Scalar(sc) => format!("({})", sc.kir_name()),
+    };
+    extern_decls
+        .entry(cd.kir_sym.clone())
+        .or_insert_with(|| format!("extern fn @{}(ptr<as0>) -> {} cc(c)", cd.kir_sym, ret_sig));
+    let emit_call = |arg_reg: &str, out: &mut String| match cd.ret {
+        KirRet::Void => {
+            let _ = writeln!(out, "    call.void @{}({})", cd.kir_sym, arg_reg);
+        }
+        KirRet::Scalar(sc) => {
+            let _ = writeln!(
+                out,
+                "    %_cd_ret = call.{} @{}({})",
+                sc.kir_name(),
+                cd.kir_sym,
+                arg_reg
+            );
+        }
+    };
+    if cd.is_inout_self {
+        out.push_str(
+            "    %dslot = stack_slot.ptr<as0> 8, align 8\n\
+             \x20   store %dslot, %p, align 8\n",
+        );
+        emit_call("%dslot", out);
+        let _ = writeln!(
+            out,
+            "    %dp_i = load.i64 %dslot, align 8\n\
+             \x20   %dp_ne_p = icmp.ne.i1 %dp_i, %pi\n\
+             \x20   %dp_nz = icmp.ne.i1 %dp_i, %z\n\
+             \x20   %dp_drop = and.i1 %dp_ne_p, %dp_nz\n\
+             \x20   br %dp_drop, drop_replaced(), chk_resurrect()\n\
+             drop_replaced():\n\
+             \x20   %dp_ptr = load.ptr<as0> %dslot, align 8\n\
+             \x20   call.void @{}(%dp_ptr)\n\
+             \x20   jmp chk_resurrect()",
+            helper_name
+        );
+    } else {
+        emit_call("%p", out);
+        out.push_str("    jmp chk_resurrect()\n");
+    }
+    out.push_str(
+        "chk_resurrect():\n\
+         \x20   %hdr_post = load.i64 %hp, align 8\n\
+         \x20   %post_gt1 = icmp.sgt.i1 %hdr_post, %c1\n\
+         \x20   %resurrect = and.i1 %is1, %post_gt1\n\
+         \x20   br %resurrect, dec_resurrect(), do_drop_children()\n\
+         dec_resurrect():\n\
+         \x20   %nh_res = sub.i64 %hdr_post, %c1\n\
+         \x20   store %hp, %nh_res, align 8\n\
+         \x20   jmp done()\n\
+         do_drop_children():\n\
+         \x20   store %hp, %z, align 8\n",
+    );
+}
+
+/// Reachability selector for Kova KIR emission: starts from `root_fns` and runs a fixpoint over
+/// `mir.drop_impls` (and `meta.drop_impls`) so every reachable custom-`Drop` record/enum retains
+/// its destructor without pulling in unused std/package destructors.
+pub(crate) fn select_reachable_functions<'a>(
+    mir: &'a taut_mir::MirProgram,
+    root_fns: Option<&[String]>,
+    meta: Option<&crate::prep::KovaProgramMeta>,
+) -> Vec<&'a taut_mir::MirFunction> {
+    let Some(roots) = root_fns else {
+        return mir.functions.iter().collect();
+    };
+    let mut root_set: BTreeSet<String> = roots.iter().cloned().collect();
+    let fn_names: BTreeSet<&str> = mir.functions.iter().map(|f| f.name.as_str()).collect();
+    let mut all_drops: Vec<&taut_syntax::ResolvedDropImpl> = mir.drop_impls.iter().collect();
+    if all_drops.is_empty()
+        && let Some(m) = meta
+    {
+        all_drops.extend(m.drop_impls.values());
+    }
+    let mut variant_to_enums: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    if let Some(m) = meta {
+        for (ename, vname) in m.enum_variant_fields.keys() {
+            variant_to_enums
+                .entry(vname.clone())
+                .or_default()
+                .push(ename.clone());
+            variant_to_enums
+                .entry(format!("{}.{}", ename, vname))
+                .or_default()
+                .push(ename.clone());
+            let eshort = ename.rsplit('.').next().unwrap_or(ename.as_str());
+            variant_to_enums
+                .entry(format!("{}.{}", eshort, vname))
+                .or_default()
+                .push(ename.clone());
+        }
+    }
+    let push_type_tokens = |raw: &str, out: &mut BTreeSet<String>| {
+        let mut tok = String::new();
+        let mut flush = |tok: &mut String| {
+            if !tok.is_empty() {
+                let s = tok.rsplit('.').next().unwrap_or(tok.as_str()).to_string();
+                out.insert(tok.clone());
+                out.insert(s);
+                tok.clear();
+            }
+        };
+        for ch in raw.chars() {
+            if ch.is_ascii_alphanumeric() || matches!(ch, '_' | '.') {
+                tok.push(ch);
+            } else {
+                flush(&mut tok);
+            }
+        }
+        flush(&mut tok);
+    };
+    let mut reach = taut_mir::compute_reachable_mir_fns(
+        mir,
+        &taut_mir::MirReachabilityOptions {
+            roots: root_set.clone(),
+            conservative_method_suffix: true,
+            ..Default::default()
+        },
+    );
+    if !all_drops.is_empty() {
+        loop {
+            let mut ref_types: BTreeSet<String> = BTreeSet::new();
+            for f in &mir.functions {
+                if !reach.reachable_fns.contains(&f.name) {
+                    continue;
+                }
+                for (_, pt) in &f.params {
+                    push_type_tokens(pt, &mut ref_types);
+                }
+                push_type_tokens(&f.ret_ty, &mut ref_types);
+                if let Some(m) = meta {
+                    if let Some(rt) = m.fn_ret_tys.get(&f.name) {
+                        push_type_tokens(rt, &mut ref_types);
+                    }
+                    if let Some(lmap) = m.fn_local_tys.get(&f.name) {
+                        for lt in lmap.values() {
+                            push_type_tokens(lt, &mut ref_types);
+                        }
+                    }
+                }
+                for bb in &f.blocks {
+                    for inst in &bb.insts {
+                        match inst {
+                            taut_mir::MirInst::AllocRecord { record, .. } => {
+                                push_type_tokens(record, &mut ref_types);
+                            }
+                            taut_mir::MirInst::AllocEnum { variant, .. }
+                            | taut_mir::MirInst::EnumTagEq { variant, .. } => {
+                                if let Some(en_list) = variant_to_enums.get(variant) {
+                                    for en in en_list {
+                                        push_type_tokens(en, &mut ref_types);
+                                    }
+                                }
+                                if let Some((pfx, _)) = variant.rsplit_once('.') {
+                                    push_type_tokens(pfx, &mut ref_types);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            if let Some(m) = meta {
+                let mut exp_work: Vec<String> = ref_types.iter().cloned().collect();
+                let mut expanded: BTreeSet<String> = BTreeSet::new();
+                while let Some(ty) = exp_work.pop() {
+                    if !expanded.insert(ty.clone()) {
+                        continue;
+                    }
+                    if let Some(fields) = m.record_fields.get(&ty) {
+                        for (_, ft) in fields {
+                            let before = ref_types.len();
+                            push_type_tokens(ft, &mut ref_types);
+                            if ref_types.len() > before {
+                                for nt in ref_types.difference(&expanded) {
+                                    exp_work.push(nt.clone());
+                                }
+                            }
+                        }
+                    }
+                    for ((ename, _), vfields) in &m.enum_variant_fields {
+                        let eshort = ename.rsplit('.').next().unwrap_or(ename.as_str());
+                        if ename == &ty || eshort == ty.as_str() {
+                            for ft in vfields {
+                                let before = ref_types.len();
+                                push_type_tokens(ft, &mut ref_types);
+                                if ref_types.len() > before {
+                                    for nt in ref_types.difference(&expanded) {
+                                        exp_work.push(nt.clone());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            let mut added = false;
+            for ds in &all_drops {
+                if !fn_names.contains(ds.fn_name.as_str()) {
+                    continue;
+                }
+                let short = ds
+                    .target_type
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(ds.target_type.as_str());
+                if (ref_types.contains(&ds.target_type) || ref_types.contains(short))
+                    && root_set.insert(ds.fn_name.clone())
+                {
+                    added = true;
+                }
+            }
+            if !added {
+                break;
+            }
+            reach = taut_mir::compute_reachable_mir_fns(
+                mir,
+                &taut_mir::MirReachabilityOptions {
+                    roots: root_set.clone(),
+                    conservative_method_suffix: true,
+                    ..Default::default()
+                },
+            );
+        }
+    }
+    mir.functions
+        .iter()
+        .filter(|f| reach.reachable_fns.contains(&f.name))
+        .collect()
+}
+
+/// Emit lexical-scope-exit drop for a managed custom-`Drop` local at `MirInst::DropLocal { name }`
+/// (matching LLVM AOT and Cranelift JIT RAII drop timing), zeroing its stack slot immediately so
+/// function-exit cleanup is a guaranteed null no-op. Defers to function exit if any un-retained
+/// SSA value derived from `name` remains used after `(bb, ii)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_scoped_custom_drop_local(
+    f: &taut_mir::MirFunction,
+    bb: &taut_mir::BasicBlock,
+    ii: usize,
+    name: &str,
+    perceus_plan: &taut_mir::perceus::MirPerceusPlan,
+    slot_regs: &BTreeMap<String, (String, KirScalar)>,
+    local_ty_names: &BTreeMap<String, String>,
+    val_local_origin: &BTreeMap<MirVal, String>,
+    val_field_origin: &BTreeMap<MirVal, (MirVal, String)>,
+    record_drop_graph: &RecordDropGraph,
+    layouts: &LayoutTables,
+    unboxed_scalar_records: &BTreeSet<String>,
+    meta: Option<&crate::prep::KovaProgramMeta>,
+    body_out: &mut String,
+    next_tmp: &mut dyn FnMut(&str) -> String,
+    needed_rec_drop_helpers: &mut BTreeSet<String>,
+) {
+    if !perceus_plan.is_managed(name) {
+        return;
+    }
+    let Some((slot, KirScalar::Ptr)) = slot_regs.get(name) else {
+        return;
+    };
+    let ltn = local_ty_names.get(name).map(String::as_str);
+    if !crate::moving_enum::ty_has_custom_drop(ltn, meta) {
+        return;
+    }
+    // Collect all SSA values directly loaded or field-projected from `name`.
+    let mut derived: BTreeSet<MirVal> = BTreeSet::new();
+    for (&v, ln) in val_local_origin {
+        if ln == name {
+            derived.insert(v);
+        }
+    }
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for (&v, (parent, _)) in val_field_origin {
+            if derived.contains(parent) && derived.insert(v) {
+                changed = true;
+            }
+        }
+    }
+    if !derived.is_empty() {
+        // Check remaining instructions & terminator in `bb`, plus all blocks reachable from `bb`
+        // without passing through a `StoreLocal { name, .. }`.
+        let mut live_after = false;
+        for inst in &bb.insts[ii + 1..] {
+            crate::ssa_opt::visit_inst_uses(inst, |u| {
+                if derived.contains(&u) {
+                    live_after = true;
+                }
+            });
+        }
+        crate::ssa_opt::visit_term_uses(&bb.term, |u| {
+            if derived.contains(&u) {
+                live_after = true;
+            }
+        });
+        if live_after {
+            return;
+        }
+        let blk_map: BTreeMap<BlockId, &taut_mir::BasicBlock> =
+            f.blocks.iter().map(|b| (b.id, b)).collect();
+        let mut succ_stack: Vec<BlockId> = Vec::new();
+        let push_term_succs = |t: &taut_mir::MirTerminator, st: &mut Vec<BlockId>| match t {
+            taut_mir::MirTerminator::Jump { target, .. } => st.push(*target),
+            taut_mir::MirTerminator::Branch {
+                then_bb, else_bb, ..
+            } => {
+                st.push(*then_bb);
+                st.push(*else_bb);
+            }
+            _ => {}
+        };
+        push_term_succs(&bb.term, &mut succ_stack);
+        let mut seen: BTreeSet<BlockId> = BTreeSet::new();
+        while let Some(nbid) = succ_stack.pop() {
+            if !seen.insert(nbid) {
+                continue;
+            }
+            let Some(nbb) = blk_map.get(&nbid) else {
+                continue;
+            };
+            let mut overwritten = false;
+            for inst in &nbb.insts {
+                crate::ssa_opt::visit_inst_uses(inst, |u| {
+                    if derived.contains(&u) {
+                        live_after = true;
+                    }
+                });
+                if live_after {
+                    return;
+                }
+                if let taut_mir::MirInst::StoreLocal { name: sn, .. } = inst
+                    && sn == name
+                {
+                    overwritten = true;
+                    break;
+                }
+            }
+            if !overwritten {
+                crate::ssa_opt::visit_term_uses(&nbb.term, |u| {
+                    if derived.contains(&u) {
+                        live_after = true;
+                    }
+                });
+                if live_after {
+                    return;
+                }
+                push_term_succs(&nbb.term, &mut succ_stack);
+            }
+        }
+    }
+
+    let dlv = next_tmp("dlv");
+    let dlz = next_tmp("dlz");
+    let _ = writeln!(body_out, "    {} = load.ptr<as0> {}, align 8", dlv, slot);
+    super::emit_drop_rec_or_enum_reg(
+        body_out,
+        needed_rec_drop_helpers,
+        record_drop_graph,
+        layouts,
+        unboxed_scalar_records,
+        &dlv,
+        ltn,
+        false,
+    );
+    let _ = writeln!(
+        body_out,
+        "    {} = const.i64 0\n    store {}, {}, align 8",
+        dlz, slot, dlz
+    );
+}

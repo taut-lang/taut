@@ -12,7 +12,7 @@
 use super::prep::KovaProgramMeta;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use taut_mir::{BasicBlock, BlockId, MirFunction, MirInst, MirProgram, MirTerminator, MirType, MirVal};
+use taut_mir::{BasicBlock, BlockId, MirFunction, MirInst, MirTerminator, MirType, MirVal};
 
 #[derive(Debug, Clone)]
 pub struct KirEmitOptions {
@@ -1126,26 +1126,7 @@ pub(crate) fn for_each_method_extra_inout_local(
     }
 }
 
-pub(crate) fn select_reachable_functions<'a>(
-    mir: &'a MirProgram,
-    root_fns: Option<&[String]>,
-) -> Vec<&'a MirFunction> {
-    let Some(roots) = root_fns else {
-        return mir.functions.iter().collect();
-    };
-    let reach = taut_mir::compute_reachable_mir_fns(
-        mir,
-        &taut_mir::MirReachabilityOptions {
-            roots: roots.iter().cloned().collect(),
-            conservative_method_suffix: true,
-            ..Default::default()
-        },
-    );
-    mir.functions
-        .iter()
-        .filter(|f| reach.reachable_fns.contains(&f.name))
-        .collect()
-}
+pub(crate) use super::rec_rc::select_reachable_functions;
 
 pub(crate) use super::types_infer::infer_func_types;
 

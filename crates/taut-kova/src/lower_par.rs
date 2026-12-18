@@ -1092,6 +1092,10 @@ fn analyze_single_fn(
                     } if (!escaped_vals.contains(dst)
                         || (*stack_promoted && !closure_cell_caps.contains(dst)))
                         && !disallowed_loop_agg_slots.contains(dst)
+                        && !super::moving_enum::ty_has_custom_drop(
+                            Some(record.as_str()),
+                            opts.meta.as_ref(),
+                        )
                         && !is_unboxed_scalar_rec(record, unboxed_scalar_records)
                         && !inline_pod_plan.inline_alloc_fields.contains_key(dst) =>
                     {
@@ -1106,6 +1110,10 @@ fn analyze_single_fn(
                         if !escaped_vals.contains(dst)
                             && !disallowed_loop_agg_slots.contains(dst)
                             && !dead_return_enum_allocs.contains(dst)
+                            && !super::moving_enum::ty_has_custom_drop(
+                                val_ty_names.get(dst).map(String::as_str),
+                                opts.meta.as_ref(),
+                            )
                             && !fields.is_empty() =>
                     {
                         let sname = emit_hdr_slot(
@@ -1464,6 +1472,8 @@ pub(crate) fn validate_and_clean_fn_kir_par(
         if item.fn_kir.contains(" = freeze.") {
             item.fn_kir = eliminate_kir_freezes(&item.fn_kir);
         }
+        // Always-on release-mode independent emitted-KIR RC/drop balance & CFG verifier (`Phase 4.2b`).
+        crate::rc_verify::verify_emitted_kir_rc_balance(&item.fn_kir)?;
         Ok(item.fn_kir)
     };
 

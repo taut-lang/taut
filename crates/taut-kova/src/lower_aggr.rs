@@ -922,8 +922,13 @@ pub(crate) fn emit_aggregate_inst(
             ..
         } => {
             let tag = ctx.layouts.tag_for(variant);
+            let is_custom_drop_enum = super::moving_enum::ty_has_custom_drop(
+                ctx.val_ty_names.get(dst).map(String::as_str),
+                ctx.opts.meta.as_ref(),
+            );
             if ctx.uses_taut_rt
-                && (fields.is_empty() || ctx.dead_return_enum_allocs.contains(dst))
+                && ((fields.is_empty() && !is_custom_drop_enum)
+                    || ctx.dead_return_enum_allocs.contains(dst))
             {
                 let use_tag = if ctx.dead_return_enum_allocs.contains(dst) {
                     0

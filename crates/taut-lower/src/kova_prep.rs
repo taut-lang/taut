@@ -70,8 +70,12 @@ pub struct KovaProgramMeta {
     /// where `taut-verify` statically guarantees callbacks cannot escape the raw slice pointer.
     pub std_ffi_scoped_view_fns: BTreeSet<String>,
     /// Record/enum type names (full, short, and monomorphized base) with custom user `impl Drop`
-    /// destructors. Moving-match payload slot-zeroing and raw shell-free MUST skip these types.
+    /// destructors. Moving-match payload slot-zeroing, POD/unboxed scalar optimizations, and raw
+    /// shell-free MUST skip these types.
     pub drop_types: BTreeSet<String>,
+    /// Authoritative resolved `ops.Drop` specs propagated from `VerifiedHir` / `PreparedProgram`
+    /// keyed by canonical target type name (and unambiguous short / mono names).
+    pub drop_impls: BTreeMap<String, taut_syntax::ResolvedDropImpl>,
 }
 
 fn is_std_ffi_scoped_view_base_name(name: &str) -> bool {
@@ -145,9 +149,70 @@ pub fn current_target_os_tag(target_spec: Option<&str>) -> &'static str {
 }
 
 /// Extract per-record field layouts, `extern "C"` declarations, and `@ffi.c_src`/`@ffi.link`
-/// attributes from a verified `Program`.
+/// attributes from a verified `Program` (legacy entrypoint with empty pre-resolved `drop_impls`).
 pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta {
+    extract_program_meta_with_drops(prog, target_os, &[])
+}
+
+/// Extract per-record field layouts, `extern "C"` declarations, `@ffi.c_src`/`@ffi.link`
+/// attributes, and canonical resolved `ops.Drop` metadata from a prepared `Program`.
+///
+/// Pre-populates `meta.drop_types` and `meta.drop_impls` BEFORE classifying `flat_pod_records`
+/// so custom-`Drop` scalar records are never flattened into POD layouts (`Phase 4.2b`).
+pub fn extract_program_meta_with_drops(
+    prog: &Program,
+    target_os: &str,
+    drop_impls: &[taut_syntax::ResolvedDropImpl],
+) -> KovaProgramMeta {
     let mut meta = KovaProgramMeta::default();
+    for ds in drop_impls {
+        let target_base = &ds.target_type;
+        let target_short = target_base
+            .split('[')
+            .next()
+            .unwrap_or(target_base.as_str())
+            .rsplit('.')
+            .next()
+            .unwrap_or(target_base.as_str())
+            .to_string();
+        meta.drop_types.insert(target_base.clone());
+        meta.drop_types.insert(target_short.clone());
+        if let Some(mono_base) = target_short.split("__mono__").next() {
+            meta.drop_types.insert(mono_base.to_string());
+        }
+        meta.drop_impls.insert(target_base.clone(), ds.clone());
+        meta.drop_impls
+            .entry(target_short)
+            .or_insert_with(|| ds.clone());
+    }
+    // Unverified raw-AST fallback (when called directly on an unlowered `Program` without
+    // `PreparedProgram::drop_impls`): seed `drop_types` before `Item::Record` classification.
+    if drop_impls.is_empty() {
+        for item in &prog.items {
+            if let Item::Impl(imp) = item
+                && imp.interface.as_ref().is_some_and(|iface| {
+                    let iname = type_expr_base_name(iface);
+                    let ibase = iname.split('[').next().unwrap_or(&iname);
+                    taut_syntax::is_drop_trait_name(ibase)
+                })
+            {
+                let target_base = type_expr_base_name(&imp.target_ty);
+                let target_short = target_base
+                    .split('[')
+                    .next()
+                    .unwrap_or(&target_base)
+                    .rsplit('.')
+                    .next()
+                    .unwrap_or(&target_base)
+                    .to_string();
+                meta.drop_types.insert(target_base);
+                meta.drop_types.insert(target_short.clone());
+                if let Some(mono_base) = target_short.split("__mono__").next() {
+                    meta.drop_types.insert(mono_base.to_string());
+                }
+            }
+        }
+    }
     let layout_eng = taut_syntax::layout::LayoutEngine::from_program(prog);
     let ty_kova_name = |ty: &TypeExpr| -> String {
         type_expr_base_name(&layout_eng.erase_niche_option_ty(ty))
@@ -215,6 +280,7 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                     && r.type_params.is_empty()
                     && !fields.is_empty()
                     && fields.len() <= 12
+                    && !taut_syntax::type_name_matches_drop_set(&r.name, &meta.drop_types)
                     && fields.iter().all(|(_, tn)| {
                         let s = tn.rsplit('.').next().unwrap_or(tn.as_str());
                         matches!(
@@ -331,18 +397,6 @@ pub fn extract_program_meta(prog: &Program, target_os: &str) -> KovaProgramMeta 
                     .next()
                     .unwrap_or(&target_base)
                     .to_string();
-                if imp.interface.as_ref().is_some_and(|iface| {
-                    let iname = type_expr_base_name(iface);
-                    let ibase = iname.split('[').next().unwrap_or(&iname);
-                    let ishort = ibase.rsplit('.').next().unwrap_or(ibase);
-                    ishort == "Drop"
-                }) {
-                    meta.drop_types.insert(target_base.clone());
-                    meta.drop_types.insert(target_short.clone());
-                    if let Some(mono_base) = target_short.split("__mono__").next() {
-                        meta.drop_types.insert(mono_base.to_string());
-                    }
-                }
                 for m in &imp.methods {
                     collect_ffi_attrs(&m.attrs, m.span.file_id, prog, target_os, &mut meta);
                     let mangled = format!("__m__{}__{}", target_short, m.name);

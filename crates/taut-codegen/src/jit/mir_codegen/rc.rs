@@ -239,21 +239,10 @@ impl MirRcHooks for JitRcHooks<'_> {
             || self.types.is_val_rc(elem_val)
     }
     fn enum_val_has_custom_drop(&self, enum_val: MirVal) -> bool {
-        if self.drop_enum_types.is_empty() {
-            return false;
-        }
-        match self.types.val_kinds.get(&enum_val) {
-            Some(MirValKind::Enum { name }) => {
-                if self.drop_enum_types.contains(name) {
-                    return true;
-                }
-                let base = name.split("__mono__").next().unwrap_or(name);
-                let base = base.split('[').next().unwrap_or(base);
-                self.drop_enum_types.contains(base)
-            }
-            // Fail closed if enum concrete type is unresolved while any enum Drop exists.
-            _ => true,
-        }
+        taut_mir::rc_analysis::enum_val_has_custom_drop_in_kinds(
+            self.types.val_kinds.get(&enum_val),
+            self.drop_enum_types,
+        )
     }
 }
 

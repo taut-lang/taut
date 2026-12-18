@@ -1479,6 +1479,7 @@ impl CheckerCtx {
                 );
                 concrete_m.name = format!("{}::{}::{}", tname, iname, im.name);
                 let diag_before = self.acc.diagnostics.len();
+                let mut resolved_drop_sym: Option<String> = None;
                 if is_aggregated {
                     let span_key = (impl_m.span.file_id, impl_m.span.start, impl_m.span.end);
                     let lowered_sym = self
@@ -1496,6 +1497,7 @@ impl CheckerCtx {
                                 &self.defs.type_aliases,
                             )
                         });
+                    resolved_drop_sym = Some(lowered_sym.clone());
                     self.acc.hir.trait_impl_method_targets.insert(
                         (tname.clone(), iface_ty.display_name(), im.name.clone()),
                         taut_syntax::ResolvedTraitImplMethod {
@@ -1519,6 +1521,35 @@ impl CheckerCtx {
                     }
                 } else {
                     self.check_fn(&concrete_m);
+                }
+                if taut_syntax::is_drop_trait_name(&iname) && im.name == "drop" {
+                    let mut combined_tps = Vec::new();
+                    for tp in &imp.type_params {
+                        if !combined_tps.contains(tp) {
+                            combined_tps.push(tp.clone());
+                        }
+                    }
+                    for tp in &impl_m.type_params {
+                        if !combined_tps.contains(tp) {
+                            combined_tps.push(tp.clone());
+                        }
+                    }
+                    let drop_fn_name = resolved_drop_sym.unwrap_or_else(|| {
+                        taut_syntax::mangle_interface_method_sym(&tname, iface_ty, &im.name)
+                    });
+                    let is_inout_self = concrete_m.params.first().is_some_and(|p| p.is_inout);
+                    let is_enum = self.defs.enums.contains_key(&tname);
+                    self.acc.hir.drop_impls.insert(
+                        tname.clone(),
+                        taut_syntax::ResolvedDropImpl {
+                            target_type: tname.clone(),
+                            type_params: combined_tps,
+                            fn_name: drop_fn_name,
+                            is_inout_self,
+                            is_enum,
+                            def_span: impl_m.span,
+                        },
+                    );
                 }
                 if self.acc.diagnostics.len() == diag_before {
                     let ob = format!(

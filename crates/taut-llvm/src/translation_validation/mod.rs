@@ -993,8 +993,7 @@ pub(super) fn compute_live_pruning_sets(
             taut_syntax::Item::Impl(imp) => {
                 let target_name = type_expr_head_name(&imp.target_ty).unwrap_or("");
                 let iface_name = imp.interface.as_ref().and_then(type_expr_head_name);
-                let is_drop = iface_name
-                    .is_some_and(|n| n == "Drop" || n.ends_with(".Drop"));
+                let is_drop = iface_name.is_some_and(taut_syntax::is_drop_trait_name);
                 let mut impl_fn_names = Vec::new();
                 for m in &imp.methods {
                     let candidates = [

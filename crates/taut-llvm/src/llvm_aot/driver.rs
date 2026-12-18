@@ -500,6 +500,18 @@ fn compile_with_options_impl(
                     .as_ref()
                     .map(|m| m.hir.text_cmp_nodes.clone())
                     .unwrap_or_default(),
+                drop_impls: opts
+                    .verified_mir
+                    .as_ref()
+                    .map(|m| {
+                        m.hir
+                            .drop_impls
+                            .values()
+                            .filter(|d| d.type_params.is_empty())
+                            .cloned()
+                            .collect()
+                    })
+                    .unwrap_or_default(),
             };
             let tv = crate::translation_validation::validate_program_lowering_with_hints(
                 program,

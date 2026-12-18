@@ -112,6 +112,8 @@ pub(crate) struct RecordDropDescriptor {
     pub(crate) nested_rec_slots: Vec<(usize, String)>,
     /// Direct non-POD enum field `(slot_idx, enum_descriptor_key)` dropped via `@__kova_drop_enum_*`.
     pub(crate) enum_slots: Vec<(usize, String)>,
+    /// Optional user `impl ops.Drop` destructor invoked before child field drops & heap free.
+    pub(crate) custom_drop: Option<super::rec_rc::CustomDropCall>,
 }
 
 pub(crate) const FLAT_SHELL_DROP_KEY: &str = "__kova_flat_shell";
@@ -134,6 +136,8 @@ pub(crate) struct RecordDropGraph {
     pub(crate) boxed_enum_names: BTreeSet<String>,
     /// Integer/unit-only scalar types (from `LayoutTables::int_scalar_types`) excluded from boxed enum fallback.
     pub(crate) int_scalar_types: BTreeSet<String>,
+    /// Resolved custom `impl ops.Drop` invocation specs keyed by target type name.
+    pub(crate) custom_drops: BTreeMap<String, super::rec_rc::CustomDropCall>,
 }
 
 pub(crate) fn sanitize_drop_ident(raw: &str) -> String {
@@ -143,8 +147,25 @@ pub(crate) fn sanitize_drop_ident(raw: &str) -> String {
 }
 
 impl RecordDropGraph {
+    pub(crate) fn custom_drop_for(&self, ty: &str) -> Option<&super::rec_rc::CustomDropCall> {
+        let t = ty.trim();
+        if let Some(c) = self.custom_drops.get(t) {
+            return Some(c);
+        }
+        let base = strip_type_generics(t);
+        if let Some(c) = self.custom_drops.get(&base) {
+            return Some(c);
+        }
+        let norm = normalize_drop_ty_name(t);
+        self.custom_drops
+            .get(&norm)
+            .or_else(|| self.custom_drops.get(&strip_type_generics(&norm)))
+    }
+
     pub(crate) fn build(
         meta: Option<&KovaProgramMeta>,
+        mir_drop_impls: &[taut_syntax::ResolvedDropImpl],
+        sigs: &BTreeMap<String, FnSig>,
         flat_pod_enabled: &BTreeSet<String>,
         layouts: &LayoutTables,
         unboxed_scalar_records: &BTreeSet<String>,
@@ -152,6 +173,7 @@ impl RecordDropGraph {
         let mut graph = Self::default();
         graph.boxed_enum_names = layouts.boxed_enum_names.clone();
         graph.int_scalar_types = layouts.int_scalar_types.clone();
+        graph.custom_drops = super::rec_rc::resolve_custom_drop_calls(mir_drop_impls, meta, sigs);
         graph.descriptors.insert(
             FLAT_SHELL_DROP_KEY.to_string(),
             RecordDropDescriptor {
@@ -162,6 +184,7 @@ impl RecordDropGraph {
                 chan_slots: Vec::new(),
                 nested_rec_slots: Vec::new(),
                 enum_slots: Vec::new(),
+                custom_drop: None,
             },
         );
         let Some(m) = meta else {
@@ -260,7 +283,8 @@ impl RecordDropGraph {
             let has_cow = direct_cow.get(rname).is_some_and(|v| !v.is_empty());
             let has_lrec = direct_list_rec.get(rname).is_some_and(|v| !v.is_empty());
             let has_nested = raw_nested.get(rname).is_some_and(|v| !v.is_empty());
-            if has_cow || has_lrec || has_nested {
+            let has_custom_drop = graph.custom_drop_for(rname).is_some();
+            if has_cow || has_lrec || has_nested || has_custom_drop {
                 needs_drop.insert(rname.clone());
             }
         }
@@ -285,6 +309,7 @@ impl RecordDropGraph {
                         .collect()
                 })
                 .unwrap_or_default();
+            let custom_drop = graph.custom_drop_for(rname).cloned();
             let helper_name = format!("__kova_drop_rec_{}", sanitize_drop_ident(rname));
             graph.descriptors.insert(
                 rname.clone(),
@@ -296,6 +321,7 @@ impl RecordDropGraph {
                     chan_slots: Vec::new(),
                     nested_rec_slots: nested,
                     enum_slots: Vec::new(),
+                    custom_drop,
                 },
             );
         }
@@ -668,9 +694,18 @@ impl RecordDropGraph {
                  \x20   %cm2 = const.i64 -2\n\
                  \x20   %is_stk = icmp.eq.i1 %hdr, %cm2\n\
                  \x20   br %is_stk, do_drop(), done()\n\
-                 do_drop():\n\
-                 \x20   store %hp, %z, align 8\n",
+                 do_drop():\n",
             );
+            if let Some(cd) = &desc.custom_drop {
+                super::rec_rc::emit_custom_drop_hook(
+                    cd,
+                    &desc.helper_name,
+                    extern_decls,
+                    out,
+                );
+            } else {
+                out.push_str("    store %hp, %z, align 8\n");
+            }
             for (idx, &slot) in desc.cow_slots.iter().enumerate() {
                 let _ = writeln!(out, "    %co{} = const.i64 {}", idx, slot * 8);
                 let _ = writeln!(out, "    %cp{} = ptr_add.ptr<as0> %p, %co{}", idx, idx);
@@ -832,7 +867,13 @@ impl RecordDropGraph {
                 }) {
                     need_rc_dec = true;
                 }
-                super::rc_cleanup::emit_enum_drop_helper(edesc, self, &self.enum_descriptors, out);
+                super::rc_cleanup::emit_enum_drop_helper(
+                    edesc,
+                    self,
+                    &self.enum_descriptors,
+                    extern_decls,
+                    out,
+                );
             }
         }
         if !closed_chans.is_empty() {

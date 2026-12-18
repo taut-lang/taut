@@ -856,18 +856,8 @@ pub(crate) fn compute_mvs_cow_info(
                 MirInst::Call {
                     dst, callee, args, ..
                 } => {
-                    if matches!(
-                        callee.as_str(),
-                        "push"
-                            | "bytes_set"
-                            | "bytes_push"
-                            | "bytes_push_text"
-                            | "bytes_append"
-                            | "bytes_append_range"
-                            | "bytes_clear"
-                            | "list_pop_shrink"
-                            | "list_clear"
-                    ) && !args.is_empty()
+                    if taut_mir::rc_analysis::is_consuming_cow_container_call(callee.as_str())
+                        && !args.is_empty()
                     {
                         if let Some((ftarget, ffield)) = val_field_origin.get(&args[0]) {
                             let same_origin = |a: MirVal, b: MirVal| -> bool {
@@ -2056,12 +2046,8 @@ pub(crate) fn validate_fn_kir_soundness(
                                 }
                             }
                         }
-                    } else if matches!(
-                        callee.as_str(),
-                        "push" | "bytes_set" | "bytes_push" | "bytes_append" | "bytes_append_range"
-                            | "bytes_clear" | "bytes_write_u16_le" | "bytes_write_u32_le"
-                            | "bytes_write_u64_le" | "list_pop_shrink" | "list_clear" | "list_extend"
-                    ) && !args.is_empty()
+                    } else if taut_mir::rc_analysis::is_consuming_cow_container_call(callee.as_str())
+                        && !args.is_empty()
                         && !mvs_cow.field_rmw_call_dsts.contains(dst)
                         && is_aliased(&args[0])
                         && is_cow_val(&args[0], callee.starts_with("bytes_").then_some("Bytes"))

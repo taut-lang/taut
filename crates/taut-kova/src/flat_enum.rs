@@ -188,7 +188,10 @@ pub(crate) fn compute_flat_enum_registry(
         if matches!(base.as_str(), "Option" | "Result") {
             continue;
         }
-        if m.int_scalar_types.contains(ename) || m.int_scalar_types.contains(&base) {
+        if m.int_scalar_types.contains(ename)
+            || m.int_scalar_types.contains(&base)
+            || super::moving_enum::ty_has_custom_drop(Some(ename), Some(m))
+        {
             continue;
         }
         by_enum

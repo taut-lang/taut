@@ -72,18 +72,24 @@ pub(crate) fn list_elem_is_taut_obj_cow_rc(
 }
 
 /// Builtins guaranteed to allocate a fresh `rc == 1` (or immortal `rc < 0`) `TautObj` COW handle
-/// without ever returning an un-`rc_inc`'d borrowed argument. Derived directly from `CORE_SYSCALLS`
+/// without ever returning an un-`rc_inc`'d borrowed argument. Routes through the single
+/// authoritative `taut_mir::rc_analysis::classify_common_builtin_rc_return` + `CORE_SYSCALLS`
 /// (`taut_lower::common::lookup_core_syscall`) plus Kova-specific constructor aliases.
 pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
+    if let Some(cls) = taut_mir::rc_analysis::classify_common_builtin_rc_return(callee) {
+        return matches!(cls, taut_mir::rc_analysis::BuiltinRcReturn::FreshOwned)
+            && !taut_mir::rc_analysis::is_consuming_cow_builtin(callee)
+            && !matches!(
+                callee,
+                "rc_freeze_immortal" | "chan_recv" | "chan_try_recv" | "weak_upgrade"
+            );
+    }
     if let Some(spec) = taut_lower::common::lookup_core_syscall(callee) {
         return spec.returns_rc
             && !taut_mir::rc_analysis::is_consuming_cow_builtin(callee)
             && !matches!(
                 callee,
-                "rc_freeze_immortal"
-                    | "chan_recv"
-                    | "chan_try_recv"
-                    | "weak_upgrade"
+                "rc_freeze_immortal" | "chan_recv" | "chan_try_recv" | "weak_upgrade"
             )
             && !callee.starts_with("simd_")
             && !callee.starts_with("gpu_shared_");
@@ -98,7 +104,6 @@ pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
             | "__m__Bytes__with_capacity"
             | "__m__Bytes__filled"
             | "__m__Bytes__zeroed"
-            | "bytes_new"
             | "bytes_new_cap"
             | "bytes_with_capacity"
             | "bytes_zeroed"
@@ -106,8 +111,6 @@ pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
             | "bytes_copy_slice"
             | "bytes_to_hex"
             | "bytes_clone"
-            | "text_concat"
-            | "__mir_str_concat"
             | "Text.from_int"
             | "Text.from_float"
             | "Text.from_byte"
@@ -121,8 +124,6 @@ pub(crate) fn is_fresh_cow_builtin(callee: &str) -> bool {
             | "text_from_cstr"
             | "text_from_bytes"
             | "text_clone"
-            | "__mir_slice"
-            | "__mir_format_str"
             | "List.filled"
             | "list_filled"
             | "list_clone"
@@ -1376,6 +1377,8 @@ pub(crate) struct EnumDropDescriptor {
     pub(crate) helper_name: String,
     /// `(variant_tag, [(payload_field_index, drop_kind)])` for every droppable variant.
     pub(crate) variant_arms: Vec<(i64, Vec<(usize, EnumPayloadDropKind)>)>,
+    /// Optional user `impl ops.Drop` destructor invoked before payload drops & heap free.
+    pub(crate) custom_drop: Option<super::rec_rc::CustomDropCall>,
 }
 
 fn sanitize_ident(raw: &str) -> String {
@@ -1433,6 +1436,11 @@ pub(crate) fn populate_graph_enum_descriptors(
         }
     };
     if let Some(m) = meta {
+        for ds in m.drop_impls.values() {
+            if ds.is_enum {
+                push_cand_with_lists(&ds.target_type);
+            }
+        }
         for (ename, _) in m.enum_variant_fields.keys() {
             push_cand_with_lists(ename);
         }
@@ -1559,6 +1567,7 @@ pub(crate) fn populate_graph_enum_descriptors(
                         chan_slots,
                         nested_rec_slots: tuple_slots,
                         enum_slots: eslots,
+                        custom_drop: None,
                     },
                 );
                 promoted.insert(rname.clone());
@@ -1599,6 +1608,7 @@ pub(crate) fn populate_graph_enum_descriptors(
                             chan_slots: Vec::new(),
                             nested_rec_slots: nslots,
                             enum_slots: Vec::new(),
+                            custom_drop: None,
                         },
                     );
                     promoted.insert(rname);
@@ -1901,6 +1911,7 @@ fn resolve_or_insert_tuple_drop_descriptor(
             chan_slots: chans,
             nested_rec_slots: nested,
             enum_slots: eslots,
+            custom_drop: None,
         },
     );
     Some(tkey)
@@ -1971,7 +1982,11 @@ pub(crate) fn resolve_or_insert_enum_drop_descriptor(
         }
     }
 
-    if raw_variants.is_empty() {
+    let custom_drop = record_drop_graph
+        .custom_drop_for(&tn)
+        .or_else(|| record_drop_graph.custom_drop_for(&base))
+        .cloned();
+    if raw_variants.is_empty() && custom_drop.is_none() {
         return None;
     }
 
@@ -1983,6 +1998,7 @@ pub(crate) fn resolve_or_insert_enum_drop_descriptor(
             _key: key.clone(),
             helper_name: helper_name.clone(),
             variant_arms: Vec::new(),
+            custom_drop: custom_drop.clone(),
         },
     );
 
@@ -2032,7 +2048,7 @@ pub(crate) fn resolve_or_insert_enum_drop_descriptor(
         }
     }
 
-    if variant_arms.is_empty() {
+    if variant_arms.is_empty() && custom_drop.is_none() {
         enum_descs.remove(&key);
         return None;
     }
@@ -2050,6 +2066,7 @@ pub(crate) fn emit_enum_drop_helper(
     desc: &EnumDropDescriptor,
     record_drop_graph: &RecordDropGraph,
     enum_descs: &BTreeMap<String, EnumDropDescriptor>,
+    extern_decls: &mut BTreeMap<String, String>,
     out: &mut String,
 ) {
     let _ = writeln!(out, "\nfn @{}(ptr<as0>) -> () cc(c) {{", desc.helper_name);
@@ -2079,10 +2096,18 @@ pub(crate) fn emit_enum_drop_helper(
          \x20   %cm2 = const.i64 -2\n\
          \x20   %is_stk = icmp.eq.i1 %hdr, %cm2\n\
          \x20   br %is_stk, do_drop(), done()\n\
-         do_drop():\n\
-         \x20   store %hp, %z, align 8\n\
-         \x20   %tag = load.i64 %p, align 8\n",
+         do_drop():\n",
     );
+    if let Some(cd) = &desc.custom_drop {
+        super::rec_rc::emit_custom_drop_hook(cd, &desc.helper_name, extern_decls, out);
+    } else {
+        out.push_str("    store %hp, %z, align 8\n");
+    }
+    if desc.variant_arms.is_empty() {
+        out.push_str("    jmp after_arms()\n");
+    } else {
+        out.push_str("    %tag = load.i64 %p, align 8\n");
+    }
 
     for (ai, (vtag, drops)) in desc.variant_arms.iter().enumerate() {
         let hit_lbl = format!("arm_hit_{}", ai);

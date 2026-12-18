@@ -698,3 +698,92 @@ pub fn single_trap_chain(
     }
     None
 }
+
+/// Returns the dominance region `dom_region(def_bb)` — all `reachable` blocks dominated by
+/// `def_bb` (including `def_bb` itself) — over a pre-built `succs` adjacency map.
+pub fn compute_dom_region_by_succs(
+    entry: BlockId,
+    def_bb: BlockId,
+    reachable: &BTreeSet<BlockId>,
+    succs: &BTreeMap<BlockId, Vec<BlockId>>,
+) -> BTreeSet<BlockId> {
+    let mut without_def = BTreeSet::new();
+    if entry != def_bb {
+        let mut st = vec![entry];
+        while let Some(c) = st.pop() {
+            if c == def_bb || !without_def.insert(c) {
+                continue;
+            }
+            if let Some(ns) = succs.get(&c) {
+                st.extend(ns.iter().copied());
+            }
+        }
+    }
+    reachable
+        .iter()
+        .copied()
+        .filter(|b| *b == def_bb || !without_def.contains(b))
+        .collect()
+}
+
+/// Returns all `reachable` blocks STRICTLY dominated by `def_bb` (excluding `def_bb` itself)
+/// over a pre-built `succs` adjacency map.
+pub fn compute_strictly_dominated_by_succs(
+    entry: BlockId,
+    def_bb: BlockId,
+    reachable: &BTreeSet<BlockId>,
+    succs: &BTreeMap<BlockId, Vec<BlockId>>,
+) -> BTreeSet<BlockId> {
+    let mut reg = compute_dom_region_by_succs(entry, def_bb, reachable, succs);
+    reg.remove(&def_bb);
+    reg
+}
+
+/// True iff `hdr` is a genuine natural loop header (dominates at least one of its reachable
+/// predecessors in `preds`, i.e., has an incoming back-edge).
+pub fn is_loop_header_by_succs(
+    entry: BlockId,
+    hdr: BlockId,
+    reachable: &BTreeSet<BlockId>,
+    preds: &BTreeMap<BlockId, Vec<BlockId>>,
+    succs: &BTreeMap<BlockId, Vec<BlockId>>,
+) -> bool {
+    let Some(ps) = preds.get(&hdr) else {
+        return false;
+    };
+    let dom = compute_dom_region_by_succs(entry, hdr, reachable, succs);
+    ps.iter().any(|p| dom.contains(p))
+}
+
+/// True iff `target_bb` is reachable from `from_bb` via `>= 1` CFG edges in `succs` WITHOUT
+/// visiting `avoid_bb`.
+pub fn can_reach_avoiding_by_succs(
+    from_bb: BlockId,
+    target_bb: BlockId,
+    avoid_bb: BlockId,
+    succs: &BTreeMap<BlockId, Vec<BlockId>>,
+) -> bool {
+    if target_bb == avoid_bb {
+        return false;
+    }
+    let mut visited: BTreeSet<BlockId> = BTreeSet::new();
+    let mut stack: Vec<BlockId> = succs
+        .get(&from_bb)
+        .map(|ss| ss.iter().copied().filter(|&b| b != avoid_bb).collect())
+        .unwrap_or_default();
+    while let Some(cur) = stack.pop() {
+        if cur == target_bb {
+            return true;
+        }
+        if visited.insert(cur)
+            && let Some(ns) = succs.get(&cur)
+        {
+            for &nxt in ns {
+                if nxt != avoid_bb && !visited.contains(&nxt) {
+                    stack.push(nxt);
+                }
+            }
+        }
+    }
+    false
+}
