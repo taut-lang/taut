@@ -159,6 +159,101 @@ fn is_non_capturing_kova_taut_call_arg(
     false
 }
 
+/// Returns `true` iff `sym` is a compiler-generated out-of-line record CoW clone helper
+/// `@__kova_cow_clone_<Key>` (`record_cow::emit_needed_cow_clone_helpers`, `DEF-215b`).
+///
+/// Its body allocates a fresh heap record (`@kova_taut_alloc_words`), copies words from `%src`
+/// (arg 0) without capturing or returning `%src`, and returns the fresh heap pointer. Callers
+/// MUST still enforce `!arg_points_to_tainted_slot` so cloning a stack slot that holds another
+/// stack address fails closed with `DEF-139`.
+fn is_non_capturing_cow_clone_src_sym(sym: &str) -> bool {
+    sym.strip_prefix("__kova_cow_clone_")
+        .is_some_and(|rest| !rest.is_empty())
+}
+
+/// Extracts the unit-scoping suffix (`"_uXXXXXXXX"`, 8 lowercase hex digits) from a split
+/// Kova KIR unit header `module "<name>_uXXXXXXXX"` emitted by `split::assemble_kir_unit`.
+/// Returns `None` for monolithic modules or any non-canonical module name.
+fn extract_unit_microkernel_suffix(kir_text: &str) -> Option<&str> {
+    for line in kir_text.lines() {
+        let t = line.trim();
+        if t.is_empty() || t.starts_with(';') {
+            continue;
+        }
+        let rest = t.strip_prefix("module \"")?;
+        let mod_name = rest.strip_suffix('"')?;
+        if mod_name.len() > 10 {
+            let suffix = &mod_name[mod_name.len() - 10..];
+            let bytes = suffix.as_bytes();
+            if bytes[0] == b'_'
+                && bytes[1] == b'u'
+                && bytes[2..]
+                    .iter()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+            {
+                return Some(suffix);
+            }
+        }
+        return None;
+    }
+    None
+}
+
+/// Parses the symbol name from a defined KIR function header (`[local|hidden|weak|naked|used] fn[.attr] @name(...) {`).
+fn parse_defined_fn_name(trimmed: &str) -> Option<&str> {
+    if !trimmed.ends_with('{') {
+        return None;
+    }
+    let mut rest = trimmed;
+    loop {
+        rest = rest.trim_start();
+        let tok = rest.split_whitespace().next()?;
+        if matches!(tok, "local" | "hidden" | "weak" | "naked" | "used") {
+            rest = &rest[tok.len()..];
+            continue;
+        }
+        if tok != "fn" && !tok.starts_with("fn.") {
+            return None;
+        }
+        rest = &rest[tok.len()..];
+        break;
+    }
+    let at_pos = rest.find('@')?;
+    let (fname, _) = rest[at_pos + 1..].split_once('(')?;
+    let fname = fname.trim();
+    if fname.is_empty() { None } else { Some(fname) }
+}
+
+/// Resolves a unit-local renamed microkernel symbol (`@<base>_uXXXXXXXX`) emitted by
+/// `split::assemble_kir_unit` back to `<base>`, failing closed unless:
+///   1. The module header carries the exact `_uXXXXXXXX` unit tag,
+///   2. `sym` is locally defined (`fn @sym(...)`) inside this same unit (never an external call),
+///   3. `<base>` belongs to the compiler-generated `FnKind::Microkernel` prefixes
+///      (`kova_taut_*`, `__kova_mk_*`, `__kova_cold_*`).
+fn strip_unit_microkernel_suffix<'a>(
+    sym: &'a str,
+    unit_suffix: Option<&str>,
+    defined_fns: &BTreeSet<&str>,
+) -> &'a str {
+    let Some(suffix) = unit_suffix else {
+        return sym;
+    };
+    if !defined_fns.contains(sym) {
+        return sym;
+    }
+    let Some(base) = sym.strip_suffix(suffix) else {
+        return sym;
+    };
+    if base.starts_with("kova_taut_")
+        || base.starts_with("__kova_mk_")
+        || base.starts_with("__kova_cold_")
+    {
+        base
+    } else {
+        sym
+    }
+}
+
 /// Returns `true` iff passing a `stack_slot`-derived register at argument position `arg_idx`
 /// (out of `arg_count` arguments) to `sym` may escape, capture, or return that stack address:
 ///   - Explicit non-capturing `kova_taut_*` runtime helpers (`is_non_capturing_kova_taut_call_arg`).
@@ -166,6 +261,8 @@ fn is_non_capturing_kova_taut_call_arg(
 ///     Perceus destructors dropping children of stack `agg_slots` (`ptr[-8] == -2`) synchronously.
 ///   - Final `src` pointer arg of flat-POD read-copy microkernels & cold trampolines, ONLY when
 ///     the source slot is NOT tainted with any `stack_slot` pointer (`!arg_points_to_tainted_slot`).
+///   - Arg 0 `src` pointer of 1- or 2-arg `@__kova_cow_clone_*` out-of-line CoW clone helpers,
+///     ONLY when the source slot is NOT tainted with any `stack_slot` pointer.
 fn call_arg_may_escape_stack_slot(
     sym: &str,
     is_void_call: bool,
@@ -183,6 +280,14 @@ fn call_arg_may_escape_stack_slot(
         && is_non_capturing_flat_pod_src_sym(sym)
         && arg_count >= 2
         && arg_idx + 1 == arg_count
+    {
+        return false;
+    }
+    if !arg_points_to_tainted_slot
+        && !is_void_call
+        && is_non_capturing_cow_clone_src_sym(sym)
+        && (arg_count == 1 || arg_count == 2)
+        && arg_idx == 0
     {
         return false;
     }
@@ -253,8 +358,23 @@ pub(crate) fn fn_has_escaping_stack_slot(
 /// Fail-closed KIR validator (`DEF-139`): rejects any `tailcall` that passes a `stack_slot`-derived
 /// pointer (directly or transitively via `ptr_add`/arithmetic/casts/block-params/`%bcast` roundtrip)
 /// or occurs in a function where a `stack_slot` address escaped into non-local memory or a call.
+///
+/// Tracks a sound 3-tier pointer-indirection taint lattice to fixed point:
+///   - `stack_regs` (`R1`): registers that may hold a `stack_slot`-derived value.
+///   - `tainted_slots` (`S1`) / `tainted_slot_regs` (`R2`): direct slots storing an `R1` value,
+///     and registers that may point into an `S1` slot (dereferencing `R2` yields `R1`).
+///   - `tainted_ptr_slots` (`S2`) / `tainted_ptr_slot_regs` (`R3`): direct slots storing an `R2`
+///     value (depth >= 2 stack-pointer chain, e.g. `%s3 -> %s2 -> %s1`), and registers that may
+///     point into an `S2` slot (dereferencing `R3` conservatively yields `R1 ∩ R2 ∩ R3`, covering
+///     all indirection depths `k >= 2` while keeping depth-1 scalar field loads from untainted
+///     stack aggregates precise).
 pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(), String> {
-    fn check_fn<'a>(fname: &str, lines: &[&'a str]) -> Result<(), String> {
+    fn check_fn<'a>(
+        fname: &str,
+        lines: &[&'a str],
+        unit_suffix: Option<&str>,
+        defined_fns: &BTreeSet<&str>,
+    ) -> Result<(), String> {
         let mut has_tc = false;
         let mut has_slot = false;
         for &l in lines {
@@ -272,6 +392,8 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
         let mut stack_regs: BTreeSet<&'a str> = BTreeSet::new();
         let mut tainted_slots: BTreeSet<&'a str> = BTreeSet::new();
         let mut tainted_slot_regs: BTreeSet<&'a str> = BTreeSet::new();
+        let mut tainted_ptr_slots: BTreeSet<&'a str> = BTreeSet::new();
+        let mut tainted_ptr_slot_regs: BTreeSet<&'a str> = BTreeSet::new();
         for &l in lines {
             if l.ends_with(':') {
                 if let Some((lbl, rest)) = l.split_once('(')
@@ -307,10 +429,25 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                                     tainted_slot_regs.insert(dst);
                                     changed = true;
                                 }
+                                if tainted_slot_regs.contains(val) && tainted_ptr_slots.insert(dst)
+                                {
+                                    tainted_ptr_slot_regs.insert(dst);
+                                    changed = true;
+                                }
                             } else if !escaped {
                                 escaped = true;
                                 changed = true;
                             }
+                        }
+                    }
+                } else if l.starts_with("atomic_store.") {
+                    if let Some((_, rest)) = l.split_once(' ') {
+                        let mut parts = rest.split(',');
+                        let _dst = parts.next();
+                        let val = parts.next().map(str::trim).unwrap_or("");
+                        if stack_regs.contains(val) && !escaped {
+                            escaped = true;
+                            changed = true;
                         }
                     }
                 } else if let Some((lhs, rhs)) = l.split_once(" = ") {
@@ -326,7 +463,15 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                             if stack_regs.insert(dst) {
                                 changed = true;
                             }
+                        }
+                        if tainted_ptr_slots.contains(ptr) || tainted_ptr_slot_regs.contains(ptr) {
+                            if stack_regs.insert(dst) {
+                                changed = true;
+                            }
                             if tainted_slot_regs.insert(dst) {
+                                changed = true;
+                            }
+                            if tainted_ptr_slot_regs.insert(dst) {
                                 changed = true;
                             }
                         }
@@ -335,6 +480,8 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                             && let Some((sym, rest)) = after.split_once('(')
                             && let Some((args_s, _)) = rest.split_once(')')
                         {
+                            let canon_sym =
+                                strip_unit_microkernel_suffix(sym, unit_suffix, defined_fns);
                             let args: Vec<&str> = args_s
                                 .split(',')
                                 .map(str::trim)
@@ -343,7 +490,7 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                             if args.iter().enumerate().any(|(idx, a)| {
                                 stack_regs.contains(a)
                                     && call_arg_may_escape_stack_slot(
-                                        sym,
+                                        canon_sym,
                                         false,
                                         idx,
                                         args.len(),
@@ -371,8 +518,20 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                         && !op.starts_with("icmp.")
                         && !op.starts_with("fcmp.")
                     {
+                        if (op.starts_with("atomic_cas.") || op.starts_with("atomic_rmw."))
+                            && rhs
+                                .split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')'))
+                                .filter(|t| t.starts_with('%'))
+                                .skip(1)
+                                .any(|t| stack_regs.contains(t))
+                            && !escaped
+                        {
+                            escaped = true;
+                            changed = true;
+                        }
                         let mut has_stack_op = false;
                         let mut has_tainted_slot_op = false;
+                        let mut has_tainted_ptr_slot_op = false;
                         for t in rhs.split(|c: char| c.is_whitespace() || matches!(c, ',' | '(' | ')')) {
                             if t.starts_with('%') {
                                 if stack_regs.contains(t) {
@@ -381,12 +540,18 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                                 if tainted_slot_regs.contains(t) {
                                     has_tainted_slot_op = true;
                                 }
+                                if tainted_ptr_slot_regs.contains(t) {
+                                    has_tainted_ptr_slot_op = true;
+                                }
                             }
                         }
                         if has_stack_op && stack_regs.insert(dst) {
                             changed = true;
                         }
                         if has_tainted_slot_op && tainted_slot_regs.insert(dst) {
+                            changed = true;
+                        }
+                        if has_tainted_ptr_slot_op && tainted_ptr_slot_regs.insert(dst) {
                             changed = true;
                         }
                     }
@@ -397,6 +562,8 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                         && let Some((sym, rest)) = after.split_once('(')
                         && let Some((args_s, _)) = rest.split_once(')')
                     {
+                        let canon_sym =
+                            strip_unit_microkernel_suffix(sym, unit_suffix, defined_fns);
                         let args: Vec<&str> = args_s
                             .split(',')
                             .map(str::trim)
@@ -405,7 +572,7 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                         if args.iter().enumerate().any(|(idx, a)| {
                             stack_regs.contains(a)
                                 && call_arg_may_escape_stack_slot(
-                                    sym,
+                                    canon_sym,
                                     is_void_call,
                                     idx,
                                     args.len(),
@@ -426,7 +593,10 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                         escaped = true;
                         changed = true;
                     }
-                } else if l.starts_with("jmp ") || l.starts_with("br ") || l.starts_with("switch ")
+                } else if l.starts_with("jmp ")
+                    || l.starts_with("br ")
+                    || l.starts_with("br.")
+                    || l.starts_with("switch ")
                 {
                     let mut rest = l;
                     while let Some(lp) = rest.find('(') {
@@ -443,6 +613,11 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
                                         changed = true;
                                     }
                                     if tainted_slot_regs.contains(a) && tainted_slot_regs.insert(p) {
+                                        changed = true;
+                                    }
+                                    if tainted_ptr_slot_regs.contains(a)
+                                        && tainted_ptr_slot_regs.insert(p)
+                                    {
                                         changed = true;
                                     }
                                 }
@@ -482,6 +657,16 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
         Ok(())
     }
 
+    let unit_suffix = extract_unit_microkernel_suffix(kir_text);
+    let mut defined_fns: BTreeSet<&str> = BTreeSet::new();
+    if unit_suffix.is_some() {
+        for line in kir_text.lines() {
+            if let Some(fname) = parse_defined_fn_name(line.trim()) {
+                defined_fns.insert(fname);
+            }
+        }
+    }
+
     let mut cur_fn: Option<&str> = None;
     let mut fn_lines: Vec<&str> = Vec::new();
     for line in kir_text.lines() {
@@ -491,18 +676,13 @@ pub(crate) fn validate_module_no_stack_slot_tailcall(kir_text: &str) -> Result<(
         }
         if trimmed == "}" {
             if let Some(fname) = cur_fn.take() {
-                check_fn(fname, &fn_lines)?;
+                check_fn(fname, &fn_lines, unit_suffix, &defined_fns)?;
             }
             fn_lines.clear();
             continue;
         }
         if cur_fn.is_none() {
-            if let Some(first_tok) = trimmed.split_whitespace().next()
-                && (first_tok == "fn" || first_tok.starts_with("fn."))
-                && trimmed.ends_with('{')
-                && let Some(at_pos) = trimmed.find('@')
-                && let Some((fname, _)) = trimmed[at_pos + 1..].split_once('(')
-            {
+            if let Some(fname) = parse_defined_fn_name(trimmed) {
                 cur_fn = Some(fname);
                 fn_lines.clear();
             }
@@ -1479,5 +1659,402 @@ entry(ptr<as0> %p):
 ";
         validate_module_no_loop_agg_slot_managed_store(ok_non_loop)
             .expect("non-loop agg_slot store must pass DEF-208 validator");
+    }
+
+    #[test]
+    fn def139_unit_scoped_microkernels_and_fail_closed_negative_controls() {
+        // Positive (exact `kova @taut_fn_build_rv32m_overlay` split-unit shape):
+        // Unit-local renamed microkernels (`_u6ab8e299`) defined in the same split unit
+        // MUST resolve back to their canonical non-capturing allowlist entries.
+        let ok_split_unit = "\
+module \"kova_u6ab8e299\"
+fn @taut_fn_build_rv32m_overlay(ptr<as0>, i64) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %xs, i64 %v):
+    %pkbuf = stack_slot.noescape.ptr<as0> 32, align 8
+    store %pkbuf, %v, align 8
+    %xs2 = call.ptr<as0> @__kova_mk_flat_pod_push_4_u6ab8e299(%xs, %pkbuf)
+    %w = const.i64 32
+    %xs3 = call.ptr<as0> @__kova_cold_flat_pod_push_u6ab8e299(%xs2, %w, %pkbuf)
+    call.void @kova_taut_rc_dec_u6ab8e299(%pkbuf)
+    tailcall @taut_fn___m__TargetOverlay__feat(%xs3)
+}
+fn @__kova_mk_flat_pod_push_4_u6ab8e299(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(fast) {
+entry(ptr<as0> %xs, ptr<as0> %src):
+    ret %xs
+}
+fn @__kova_cold_flat_pod_push_u6ab8e299(ptr<as0>, i64, ptr<as0>) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %xs, i64 %w, ptr<as0> %src):
+    ret %xs
+}
+fn @kova_taut_rc_dec_u6ab8e299(ptr<as0>) -> () cc(c) {
+entry(ptr<as0> %p):
+    ret
+}
+";
+        validate_module_no_stack_slot_tailcall(ok_split_unit)
+            .expect("DEF-139: unit-scoped non-capturing microkernels defined in split unit must pass");
+
+        // End-to-end `split_kir_by_package` round-trip: every emitted split unit MUST pass
+        // `validate_module_extern_call_sigs` (including `validate_module_no_stack_slot_tailcall`).
+        let mono_two_pkg = "\
+module \"split_def139_test\"
+extern fn @finish(ptr<as0>) -> (ptr<as0>) cc(c)
+fn @pkg_a__build(ptr<as0>, i64) -> (ptr<as0>) cc(c) {
+entry(ptr<as0> %xs, i64 %v):
+    %pkbuf = stack_slot.noescape.ptr<as0> 32, align 8
+    store %pkbuf, %v, align 8
+    %xs2 = call.ptr<as0> @__kova_mk_flat_pod_push_4(%xs, %pkbuf)
+    tailcall @finish(%xs2)
+}
+fn @pkg_b__other(i64) -> (i64) cc(c) {
+entry(i64 %x):
+    ret %x
+}
+fn @__kova_mk_flat_pod_push_4(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(fast) {
+entry(ptr<as0> %xs, ptr<as0> %src):
+    ret %xs
+}
+";
+        let mut pkg_map = std::collections::BTreeMap::new();
+        pkg_map.insert("pkg_a__build".to_string(), 1u32);
+        pkg_map.insert("pkg_b__other".to_string(), 2u32);
+        let mut pkg_buckets = std::collections::BTreeMap::new();
+        pkg_buckets.insert(1u32, "pkg_a".to_string());
+        pkg_buckets.insert(2u32, "pkg_b".to_string());
+        let units = super::super::split::split_kir_by_package(
+            mono_two_pkg,
+            "split_def139_test",
+            &pkg_map,
+            &pkg_buckets,
+            0,
+        )
+        .expect("expected 2-package split");
+        assert!(units.len() >= 2);
+        for u in &units {
+            super::validate_module_extern_call_sigs(&u.kir_text).unwrap_or_else(|e| {
+                panic!(
+                    "split unit `{}` must pass full module validator, got: {e}\n{}",
+                    u.bucket, u.kir_text
+                )
+            });
+        }
+
+        // Negative controls: unit-scoped stripping MUST remain strictly fail-closed!
+        for (label, kir) in [
+            (
+                "tainted_slot_in_unit_mk",
+                "module \"kova_u6ab8e299\"\n\
+                 fn @bad(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %xs):\n\
+                     %inner = stack_slot.ptr<as0> 8, align 8\n\
+                     %pkbuf = stack_slot.ptr<as0> 32, align 8\n\
+                     store %pkbuf, %inner, align 8\n\
+                     %xs2 = call.ptr<as0> @__kova_mk_flat_pod_push_4_u6ab8e299(%xs, %pkbuf)\n\
+                     tailcall @finish(%xs2)\n\
+                 }\n\
+                 fn @__kova_mk_flat_pod_push_4_u6ab8e299(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(fast) {\n\
+                 entry(ptr<as0> %xs, ptr<as0> %src):\n\
+                     ret %xs\n\
+                 }\n",
+            ),
+            (
+                "unit_scoped_value_words_push_vals",
+                "module \"kova_u6ab8e299\"\n\
+                 fn @bad(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %xs):\n\
+                     %s = stack_slot.ptr<as0> 8, align 8\n\
+                     %xs2 = call.ptr<as0> @__kova_mk_flat_pod_push_vals_4_u6ab8e299(%xs, %s)\n\
+                     tailcall @finish(%xs2)\n\
+                 }\n\
+                 fn @__kova_mk_flat_pod_push_vals_4_u6ab8e299(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(fast) {\n\
+                 entry(ptr<as0> %xs, ptr<as0> %v):\n\
+                     ret %xs\n\
+                 }\n",
+            ),
+            (
+                "unit_scoped_capturing_kova_taut_push_ptr",
+                "module \"kova_u6ab8e299\"\n\
+                 fn @bad(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %xs):\n\
+                     %s = stack_slot.ptr<as0> 8, align 8\n\
+                     %xs2 = call.ptr<as0> @kova_taut_push_ptr_u6ab8e299(%xs, %s)\n\
+                     tailcall @finish(%xs2)\n\
+                 }\n\
+                 fn @kova_taut_push_ptr_u6ab8e299(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %xs, ptr<as0> %v):\n\
+                     ret %xs\n\
+                 }\n",
+            ),
+            (
+                "mismatched_unit_tag",
+                "module \"kova_u6ab8e299\"\n\
+                 fn @bad(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %xs):\n\
+                     %pkbuf = stack_slot.noescape.ptr<as0> 32, align 8\n\
+                     %xs2 = call.ptr<as0> @__kova_mk_flat_pod_push_4_u11111111(%xs, %pkbuf)\n\
+                     tailcall @finish(%xs2)\n\
+                 }\n\
+                 fn @__kova_mk_flat_pod_push_4_u11111111(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(fast) {\n\
+                 entry(ptr<as0> %xs, ptr<as0> %src):\n\
+                     ret %xs\n\
+                 }\n",
+            ),
+            (
+                "extern_undefined_unit_mk",
+                "module \"kova_u6ab8e299\"\n\
+                 extern fn @__kova_mk_flat_pod_push_4_u6ab8e299(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(fast)\n\
+                 fn @bad(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %xs):\n\
+                     %pkbuf = stack_slot.noescape.ptr<as0> 32, align 8\n\
+                     %xs2 = call.ptr<as0> @__kova_mk_flat_pod_push_4_u6ab8e299(%xs, %pkbuf)\n\
+                     tailcall @finish(%xs2)\n\
+                 }\n",
+            ),
+            (
+                "user_fn_with_unit_tag_suffix",
+                "module \"kova_u6ab8e299\"\n\
+                 fn @bad(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %xs):\n\
+                     %pkbuf = stack_slot.noescape.ptr<as0> 32, align 8\n\
+                     %xs2 = call.ptr<as0> @taut_fn_helper_u6ab8e299(%xs, %pkbuf)\n\
+                     tailcall @finish(%xs2)\n\
+                 }\n\
+                 fn @taut_fn_helper_u6ab8e299(ptr<as0>, ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %xs, ptr<as0> %src):\n\
+                     ret %xs\n\
+                 }\n",
+            ),
+        ] {
+            let err = validate_module_no_stack_slot_tailcall(kir).expect_err(&format!(
+                "DEF-139 negative control `{label}` MUST be rejected"
+            ));
+            assert!(err.contains("DEF-139"), "unexpected error for `{label}`: {err}");
+        }
+    }
+
+    #[test]
+    fn def139_depth1_flat_load_slot_precision_and_multilevel_chain_soundness() {
+        // Positive (exact `kova @taut_fn_isel_backedge_params_live_on_alt_edge` shape):
+        // `%flraw` holds pure scalar fields (`KirInst`), `%m144 = %flraw + 8` is stored into
+        // local `%slot22`, then `%m153 = load %slot22` reads `%m144` and `%m154 = load (%m153 + 8)`
+        // reads a pure `i64` field (`ty_extra`) passed as index to `@__kova_cold_index_set_i64`.
+        let ok_flat_load_via_local = "\
+fn @taut_fn_isel_backedge_params_live_on_alt_edge(ptr<as0>, ptr<as0>, i64, i1) -> (i1) cc(c) {
+entry(ptr<as0> %vis, ptr<as0> %fpep, i64 %p3, i1 %fast):
+    %slot22 = stack_slot.noescape.ptr<as0> 8, align 8
+    %flraw_144 = stack_slot.noescape.ptr<as0> 40, align 8
+    %fl1_144 = const.i64 -2
+    store %flraw_144, %fl1_144, align 8
+    %fl8_144 = const.i64 8
+    %m144 = ptr_add.ptr<as0> %flraw_144, %fl8_144
+    br %fast, bb_fast(), bb_loop()
+bb_fast():
+    tailcall @taut_fn_isel_block_uses_val_in_range(%vis, %fpep, %p3)
+bb_loop():
+    %w0 = load.i32 %fpep, align 4
+    %x0 = sext.i64 %w0
+    store %m144, %x0, align 8
+    %o8 = const.i64 8
+    %f1p = ptr_add.ptr<as0> %m144, %o8
+    store %f1p, %x0, align 8
+    store %slot22, %m144, align 8
+    %m153 = load.ptr<as0> %slot22, align 8
+    %fptr_135 = ptr_add.ptr<as0> %m153, %o8
+    %m154 = load.i64 %fptr_135, align 8
+    %c16 = const.i64 16
+    %m157 = ashr.i64 %m154, %c16
+    %c65535 = const.i64 65535
+    %m159 = and.i64 %m157, %c65535
+    %one = const.i64 1
+    %updp = call.ptr<as0> @__kova_cold_index_set_i64(%vis, %m159, %one)
+    %r = const.i1 0
+    ret %r
+}
+";
+        validate_module_no_stack_slot_tailcall(ok_flat_load_via_local).expect(
+            "DEF-139: scalar field loaded through depth-1 local slot pointing to untainted flat_load_slot must pass",
+        );
+
+        // Negative controls: depth-1 pointer escape, depth-2 / depth-3 chains (including reversed
+        // store order), tainted inner slot, `br.cold` block-param escape, `@__kova_cow_clone_*`
+        // tainted/misplaced args, and `atomic_store`/`atomic_cas` MUST ALL fail closed!
+        for (label, kir) in [
+            (
+                "depth1_loaded_ptr_in_tailcall",
+                "fn @bad() -> (ptr<as0>) cc(c) {\n\
+                 entry():\n\
+                     %slot22 = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     %flraw = stack_slot.noescape.ptr<as0> 40, align 8\n\
+                     %c8 = const.i64 8\n\
+                     %m144 = ptr_add.ptr<as0> %flraw, %c8\n\
+                     store %slot22, %m144, align 8\n\
+                     %m153 = load.ptr<as0> %slot22, align 8\n\
+                     tailcall @finish(%m153)\n\
+                 }\n",
+            ),
+            (
+                "depth1_loaded_ptr_in_capturing_call",
+                "fn @bad(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %xs):\n\
+                     %slot22 = stack_slot.noescape.ptr<as0> 8, align 8\n\
+                     %flraw = stack_slot.noescape.ptr<as0> 40, align 8\n\
+                     %c8 = const.i64 8\n\
+                     %m144 = ptr_add.ptr<as0> %flraw, %c8\n\
+                     store %slot22, %m144, align 8\n\
+                     %m153 = load.ptr<as0> %slot22, align 8\n\
+                     %xs2 = call.ptr<as0> @kova_taut_push_ptr(%xs, %m153)\n\
+                     tailcall @finish(%xs2)\n\
+                 }\n",
+            ),
+            (
+                "depth2_chain_s3_s2_s1_tailcall",
+                "fn @bad() -> (ptr<as0>) cc(c) {\n\
+                 entry():\n\
+                     %s1 = stack_slot.ptr<as0> 8, align 8\n\
+                     %s2 = stack_slot.ptr<as0> 8, align 8\n\
+                     %s3 = stack_slot.ptr<as0> 8, align 8\n\
+                     store %s2, %s1, align 8\n\
+                     store %s3, %s2, align 8\n\
+                     %p2 = load.ptr<as0> %s3, align 8\n\
+                     %p1 = load.ptr<as0> %p2, align 8\n\
+                     tailcall @finish(%p1)\n\
+                 }\n",
+            ),
+            (
+                "depth2_chain_reversed_store_order_via_alias",
+                "fn @bad(ptr<as0>) -> (ptr<as0>) cc(c) {\n\
+                 entry(ptr<as0> %vis):\n\
+                     %s1 = stack_slot.ptr<as0> 8, align 8\n\
+                     %s2 = stack_slot.ptr<as0> 8, align 8\n\
+                     %s3 = stack_slot.ptr<as0> 8, align 8\n\
+                     store %s3, %s2, align 8\n\
+                     store %s2, %s1, align 8\n\
+                     %z = const.i64 0\n\
+                     %a3 = ptr_add.ptr<as0> %s3, %z\n\
+                     %p2 = load.ptr<as0> %a3, align 8\n\
+                     %a2 = ptr_add.ptr<as0> %p2, %z\n\
+                     %p1 = load.i64 %a2, align 8\n\
+                     %u = call.ptr<as0> @__kova_cold_index_set_i64(%vis, %p1, %z)\n\
+                     tailcall @finish(%u)\n\
+                 }\n",
+            ),
+            (
+                "depth3_chain_s4_s3_s2_s1",
+                "fn @bad() -> (ptr<as0>) cc(c) {\n\
+                 entry():\n\
+                     %s1 = stack_slot.ptr<as0> 8, align 8\n\
+                     %s2 = stack_slot.ptr<as0> 8, align 8\n\
+                     %s3 = stack_slot.ptr<as0> 8, align 8\n\
+                     %s4 = stack_slot.ptr<as0> 8, align 8\n\
+                     store %s2, %s1, align 8\n\
+                     store %s3, %s2, align 8\n\
+                     store %s4, %s3, align 8\n\
+                     %p3 = load.ptr<as0> %s4, align 8\n\
+                     %p2 = load.ptr<as0> %p3, align 8\n\
+                     %p1 = load.ptr<as0> %p2, align 8\n\
+                     tailcall @finish(%p1)\n\
+                 }\n",
+            ),
+            (
+                "tainted_inner_flat_load_slot",
+                "fn @bad() -> (i64) cc(c) {\n\
+                 entry():\n\
+                     %inner = stack_slot.ptr<as0> 8, align 8\n\
+                     %flraw = stack_slot.ptr<as0> 40, align 8\n\
+                     %slot22 = stack_slot.ptr<as0> 8, align 8\n\
+                     store %flraw, %inner, align 8\n\
+                     %c8 = const.i64 8\n\
+                     %m144 = ptr_add.ptr<as0> %flraw, %c8\n\
+                     store %slot22, %m144, align 8\n\
+                     %m153 = load.ptr<as0> %slot22, align 8\n\
+                     %v = load.i64 %m153, align 8\n\
+                     tailcall @finish(%v)\n\
+                 }\n",
+            ),
+            (
+                "br_cold_block_param_tailcall_escape",
+                "fn @bad(i1) -> (ptr<as0>) cc(c) {\n\
+                 entry(i1 %rsh):\n\
+                     %agg = stack_slot.noescape.ptr<as0> 32, align 8\n\
+                     br.cold %rsh, slow(), done(%agg)\n\
+                 slow():\n\
+                     %c = call.ptr<as0> @__kova_cow_clone_BigRec(%agg)\n\
+                     jmp done(%c)\n\
+                 done(ptr<as0> %runiq):\n\
+                     tailcall @finish(%runiq)\n\
+                 }\n",
+            ),
+            (
+                "cow_clone_tainted_stack_slot",
+                "fn @bad(i64) -> (i64) cc(c) {\n\
+                 entry(i64 %z):\n\
+                     %inner = stack_slot.ptr<as0> 8, align 8\n\
+                     %agg = stack_slot.ptr<as0> 32, align 8\n\
+                     store %agg, %inner, align 8\n\
+                     %c = call.ptr<as0> @__kova_cow_clone_BigRec(%agg, %z)\n\
+                     tailcall @finish(%z)\n\
+                 }\n",
+            ),
+            (
+                "cow_clone_stack_ptr_as_skip_arg1",
+                "fn @bad(ptr<as0>, i64) -> (i64) cc(c) {\n\
+                 entry(ptr<as0> %rec, i64 %z):\n\
+                     %s = stack_slot.ptr<as0> 8, align 8\n\
+                     %c = call.ptr<as0> @__kova_cow_clone_BigRec(%rec, %s)\n\
+                     tailcall @finish(%z)\n\
+                 }\n",
+            ),
+            (
+                "cow_clone_void_call",
+                "fn @bad(i64) -> (i64) cc(c) {\n\
+                 entry(i64 %z):\n\
+                     %agg = stack_slot.ptr<as0> 32, align 8\n\
+                     call.void @__kova_cow_clone_BigRec(%agg)\n\
+                     tailcall @finish(%z)\n\
+                 }\n",
+            ),
+            (
+                "atomic_store_stack_ptr",
+                "fn @bad(ptr<as0>, i64) -> (i64) cc(c) {\n\
+                 entry(ptr<as0> %dst, i64 %z):\n\
+                     %s = stack_slot.ptr<as0> 8, align 8\n\
+                     atomic_store.seq_cst.i64 %dst, %s\n\
+                     tailcall @finish(%z)\n\
+                 }\n",
+            ),
+            (
+                "atomic_cas_stack_ptr",
+                "fn @bad(ptr<as0>, i64) -> (i64) cc(c) {\n\
+                 entry(ptr<as0> %dst, i64 %z):\n\
+                     %s = stack_slot.ptr<as0> 8, align 8\n\
+                     %old = atomic_cas.seq_cst.i64 %dst, %z, %s\n\
+                     tailcall @finish(%z)\n\
+                 }\n",
+            ),
+        ] {
+            let err = validate_module_no_stack_slot_tailcall(kir).expect_err(&format!(
+                "DEF-139 negative control `{label}` MUST be rejected"
+            ));
+            assert!(err.contains("DEF-139"), "unexpected error for `{label}`: {err}");
+        }
+
+        // Positive control for `@__kova_cow_clone_*` on untainted stack slot + scalar tailcall:
+        let ok_untainted_cow_clone = "\
+fn @ok_cow_clone(i1, i64) -> (i64) cc(c) {
+entry(i1 %rsh, i64 %v):
+    %agg = stack_slot.noescape.ptr<as0> 32, align 8
+    store %agg, %v, align 8
+    %skip = const.i64 0
+    br.cold %rsh, slow(), done(%agg)
+slow():
+    %c = call.ptr<as0> @__kova_cow_clone_BigRec(%agg, %skip)
+    jmp done(%c)
+done(ptr<as0> %runiq):
+    %out = load.i64 %runiq, align 8
+    tailcall @finish(%out)
+}
+";
+        validate_module_no_stack_slot_tailcall(ok_untainted_cow_clone)
+            .expect("DEF-139: untainted stack slot read by @__kova_cow_clone_* with scalar tailcall must pass");
     }
 }

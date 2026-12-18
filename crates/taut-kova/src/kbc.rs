@@ -1552,6 +1552,12 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
             if is_br {
                 f.arg_pool[pool_pos] = target_bid as i32;
             } else {
+                if target_bid > u16::MAX as usize {
+                    return Err(format!(
+                        "kbc line {}: OP_JMP target block `{}` (bb{}) in @{} exceeds 16-bit target limit (65535)",
+                        line, bname, target_bid, f.name
+                    ));
+                }
                 let old = f.insts[inst_idx];
                 let ty = (old.ty_extra as u32) & 0xffff;
                 f.insts[inst_idx].ty_extra = (ty | ((target_bid as u32) << 16)) as i32;
@@ -1567,6 +1573,12 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
         let callee_idx = *fn_index
             .get(callee)
             .ok_or_else(|| format!("kbc: undefined callee `@{}`", callee))?;
+        if callee_idx > u16::MAX as usize {
+            return Err(format!(
+                "kbc: callee `@{}` (fn#{}) exceeds 16-bit call target limit (65535)",
+                callee, callee_idx
+            ));
+        }
         let old = funcs[fi].insts[ii];
         let ty = (old.ty_extra as u32) & 0xffff;
         funcs[fi].insts[ii].ty_extra = (ty | ((callee_idx as u32) << 16)) as i32;
@@ -1581,6 +1593,12 @@ pub fn encode_kir_text_to_kbc(src: &str) -> Result<Vec<u8>, String> {
         } else {
             return Err(format!("kbc: undefined data or function symbol `@{}`", sym));
         };
+        if target_idx > u16::MAX as usize {
+            return Err(format!(
+                "kbc: symbol `@{}` (idx#{}) exceeds 16-bit sym_addr index limit (65535)",
+                sym, target_idx
+            ));
+        }
         let old = funcs[fi].insts[ii];
         let ty = (old.ty_extra as u32) & 0xffff;
         funcs[fi].insts[ii].ty_extra = (ty | ((target_idx as u32) << 16)) as i32;
@@ -1716,4 +1734,26 @@ fn push_u32(out: &mut Vec<u8>, v: u32) {
 fn push_lp_str(out: &mut Vec<u8>, s: &str) {
     push_u32(out, s.len() as u32);
     out.extend_from_slice(s.as_bytes());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::encode_kir_text_to_kbc;
+    use std::fmt::Write as _;
+
+    #[test]
+    fn kbc_rejects_op_jmp_target_exceeding_16bit_limit_fail_closed() {
+        let mut kir = String::with_capacity(2_000_000);
+        kir.push_str("module \"kbc_u16_guard\"\nfn @big() -> () cc(c) {\nentry():\n    jmp b65536()\n");
+        for i in 1..=65536usize {
+            let _ = writeln!(kir, "b{i}():\n    ret");
+        }
+        kir.push_str("}\n");
+        let err = encode_kir_text_to_kbc(&kir)
+            .expect_err("OP_JMP target bb65536 MUST fail closed instead of wrapping to bb0");
+        assert!(
+            err.contains("16-bit target limit (65535)") && err.contains("bb65536"),
+            "unexpected kbc error: {err}"
+        );
+    }
 }

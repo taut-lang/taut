@@ -1327,3 +1327,60 @@ pub fn spawn_var_cell_list(n Int) Int {
         "R4 P1: cross-thread closure capturing var `Cell[List[Item]]` must freeze payload at +40:\n{cell_body}"
     );
 }
+
+#[test]
+fn exit_epilogue_drops_avoid_quadratic_sdrop_cfg_explosion_while_overwrites_keep_cold_guard() {
+    let src = r#"
+pub fn multi_exit_managed(k Int) Int {
+    var a List[Int] = [1, 2]
+    var b List[Int] = [3, 4]
+    var c List[Int] = [5, 6]
+    if k == 0 { return len(a) }
+    if k == 1 { return len(b) }
+    if k == 2 { return len(c) }
+    if k == 3 {
+        a = [7, 8, 9]
+        return len(a) + len(b)
+    }
+    len(a) + len(b) + len(c)
+}
+"#;
+    let prog = taut_syntax::parse(src).expect("parse multi_exit_managed");
+    let rep = taut_verify::check_program(&prog);
+    assert!(rep.ok, "verify failed: {:?}", rep.diagnostics);
+    let (mir, meta) =
+        crate::prepare_ssa_mir_and_meta_for_kova(&prog, &rep, None).expect("prep MIR");
+    let kir = crate::emit_kir_from_mir(
+        &mir,
+        &crate::KirEmitOptions {
+            module_name: "exit_sdrop_cfg_guard".into(),
+            meta: Some(meta),
+            ..crate::KirEmitOptions::default()
+        },
+    )
+    .expect("emit KIR");
+    let start = kir
+        .kir_text
+        .find("fn @taut_fn_multi_exit_managed(")
+        .expect("missing multi_exit_managed");
+    let rest = &kir.kir_text[start..];
+    let body = &rest[..rest.find("\n}\n").unwrap_or(rest.len())];
+    // Overwrite `a = [7, 8, 9]` keeps its 1 `sdrop_` cold guard, whereas the 5 return epilogues
+    // (dropping 3 locals each = 15 drops) MUST emit straight-line `@kova_taut_rc_dec` calls
+    // rather than 15 x 2 = 30 extra `sdrop_` basic blocks.
+    let sdrop_done_blocks = body
+        .lines()
+        .filter(|l| {
+            let t = l.trim();
+            t.starts_with("sdrop_done_") && t.ends_with(':')
+        })
+        .count();
+    assert_eq!(
+        sdrop_done_blocks, 1,
+        "expected exactly 1 overwrite sdrop_done_ block and 0 exit-epilogue sdrop blocks (got {sdrop_done_blocks}):\n{body}"
+    );
+    assert!(
+        body.contains("call.void @kova_taut_rc_dec("),
+        "expected managed slot drops in multi_exit_managed:\n{body}"
+    );
+}

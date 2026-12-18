@@ -1400,12 +1400,18 @@ pub(crate) fn lower_fn_subset_to_kir(
                                 && !is_inplace_self_store
                                 && exit_drop_liveness.overwrite_may_be_live(bb.id, ii)
                             {
+                                let null_guard_cold = f
+                                    .blocks
+                                    .len()
+                                    .saturating_add(split_counter.saturating_mul(2))
+                                    < 32_000;
                                 emit_drop_managed_slot(
                                     &mut body_out,
                                     &mut next_tmp,
                                     &mut used_bcast,
                                     &mut split_counter,
                                     bb.id.0,
+                                    null_guard_cold,
                                     &mut extern_decls,
                                     &mut needed_rec_drop_helpers,
                                     &record_drop_graph,
