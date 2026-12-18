@@ -806,9 +806,19 @@ impl L0Env {
                             };
                             for (p, s) in fdecl.params.iter().zip(slots.iter()) {
                                 let a_expr = &s.arg.value;
-                                call_env.set_int(p.name.clone(), self.eval_abs_int(a_expr, self_var));
                                 if let Some((am, ap)) = self.eval_bit_mask_inner(a_expr, self_var, depth + 1) {
                                     call_env.set_bit_mask(p.name.clone(), am, ap);
+                                    let iv = if let Some(v) = expr_var_name(a_expr, self_var) {
+                                        self.get_int(&v)
+                                    } else {
+                                        AbsInt::from_interval(Interval {
+                                            min: am as i128,
+                                            max: ap as i128,
+                                        })
+                                    };
+                                    call_env.set_int(p.name.clone(), iv);
+                                } else {
+                                    call_env.set_int(p.name.clone(), self.eval_abs_int(a_expr, self_var));
                                 }
                             }
                             if let Some(res_mask) = call_env.eval_bit_mask_inner(body_expr, None, depth + 1) {

@@ -2049,3 +2049,129 @@ fn family_e_extra_collection_soundness_hardening() {
         FAMILY_E_EXTRA_HARDENING_CASES,
     );
 }
+
+#[test]
+fn deep_pure_call_chain_and_large_record_no_exponential_blowup() {
+    // Regression for CI timeout on `packages/taut-compiler/mir/kbc_rt_abi.taut` (`KbcRtSyms::allocate`):
+    // 1. `L0Env::eval_pure_fn_call_summary` must evaluate arguments ONCE (`O(D)`), never 4^D on
+    //    depth-24 nested pure call expressions like `inc(inc(...(x)...))`.
+    // 2. `infer_definitional_pure_method_ensures` must bound AST size, nested call depth, and
+    //    giant record field counts so large ABI/state records never flood callers with huge terms.
+    let ok_src = r#"
+pub pure fn step_inc(i Int) Int
+    ensures result >= 0
+{
+    if i < 0 { 0 } else if i < 9223372036854775807 { i + 1 } else { i }
+}
+
+pub record BigSyms {
+    pub f0 Int
+    pub f1 Int
+    pub f2 Int
+    pub f3 Int
+    pub f4 Int
+    pub f5 Int
+    pub f6 Int
+    pub f7 Int
+    pub f8 Int
+    pub f9 Int
+    pub f10 Int
+    pub f11 Int
+    pub f12 Int
+    pub f13 Int
+    pub f14 Int
+    pub f15 Int
+    pub f16 Int
+    pub f17 Int
+    pub f18 Int
+    pub f19 Int
+    pub f20 Int
+}
+
+impl BigSyms {
+    pub pure fn allocate(base Int) BigSyms {
+        let i0 = base
+        let i1 = step_inc(i0)
+        let i2 = step_inc(i1)
+        let i3 = step_inc(i2)
+        let i4 = step_inc(i3)
+        let i5 = step_inc(i4)
+        let i6 = step_inc(i5)
+        let i7 = step_inc(i6)
+        let i8 = step_inc(i7)
+        let i9 = step_inc(i8)
+        let i10 = step_inc(i9)
+        let i11 = step_inc(i10)
+        let i12 = step_inc(i11)
+        let i13 = step_inc(i12)
+        let i14 = step_inc(i13)
+        let i15 = step_inc(i14)
+        let i16 = step_inc(i15)
+        let i17 = step_inc(i16)
+        let i18 = step_inc(i17)
+        let i19 = step_inc(i18)
+        let i20 = step_inc(i19)
+        BigSyms {
+            f0 = i0, f1 = i1, f2 = i2, f3 = i3, f4 = i4, f5 = i5, f6 = i6,
+            f7 = i7, f8 = i8, f9 = i9, f10 = i10, f11 = i11, f12 = i12, f13 = i13,
+            f14 = i14, f15 = i15, f16 = i16, f17 = i17, f18 = i18, f19 = i19, f20 = i20,
+        }
+    }
+}
+
+pub pure fn add1(i Int) Int
+    ensures result == i + 1
+{
+    i + 1
+}
+
+pub pure fn deep_chain_ok(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result == x + 20
+{
+    let s = BigSyms.allocate(x)
+    discard s.f20
+    add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(x))))))))))))))))))))
+}
+"#;
+    let bad_src = r#"
+pub pure fn add1(i Int) Int
+    ensures result == i + 1
+{
+    i + 1
+}
+
+pub pure fn deep_chain_bad(x Int) Int
+    requires x >= 0 && x <= 100
+    ensures result >= x + 21
+{
+    add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(add1(x))))))))))))))))))))
+}
+"#;
+    let t0 = std::time::Instant::now();
+    let ok_rep = verify_uncached(ok_src, false);
+    let ok_elapsed = t0.elapsed();
+    assert!(
+        ok_rep.ok,
+        "deep_chain_ok should prove cleanly, got: {:?}",
+        ok_rep.diagnostics
+    );
+    assert!(
+        ok_elapsed < std::time::Duration::from_secs(5),
+        "deep_chain_ok took {:?} (expected linear < 5s, no 4^D blowup)",
+        ok_elapsed
+    );
+
+    let t1 = std::time::Instant::now();
+    let bad_rep = verify_uncached(bad_src, false);
+    let bad_elapsed = t1.elapsed();
+    assert!(
+        !bad_rep.ok,
+        "deep_chain_bad mutant MUST be rejected (0 WrongTrue)"
+    );
+    assert!(
+        bad_elapsed < std::time::Duration::from_secs(5),
+        "deep_chain_bad took {:?} (expected linear < 5s, no 4^D blowup)",
+        bad_elapsed
+    );
+}

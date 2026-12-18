@@ -262,6 +262,21 @@ impl CheckerCtx {
                 }
                 if let TypeExpr::Named { name: rname, .. } = self.resolve_base_type(pty) {
                     if let Some(rec) = self.defs.records.get(&rname).cloned() {
+                        let mut pre_refs = BTreeSet::new();
+                        for (p, s) in smt_premises.iter() {
+                            collect_expr_var_refs(p, s, &mut pre_refs);
+                        }
+                        let mut non_inout_refs = BTreeSet::new();
+                        let empty_subst = BTreeMap::new();
+                        for (pn, arg_e) in param_arg_map {
+                            if !inout_param_names.contains(pn) {
+                                collect_expr_var_refs(arg_e, &empty_subst, &mut non_inout_refs);
+                            }
+                        }
+                        let (old_needs_all, old_refs) = matching_param_name
+                            .as_deref()
+                            .map(|pn| Self::collect_callee_old_refs_for_param(&fdecl.ensures, pn, v, span))
+                            .unwrap_or((false, BTreeSet::new()));
                         let mut visited_recs = BTreeSet::new();
                         visited_recs.insert(rname.clone());
                         self.snapshot_record_fields_for_inout_call(
@@ -269,6 +284,10 @@ impl CheckerCtx {
                             "",
                             &rec,
                             &precise_mod_fields,
+                            &pre_refs,
+                            &non_inout_refs,
+                            old_needs_all,
+                            &old_refs,
                             &mut preserved_frame_eqs,
                             &mut inout_prev_map,
                             &mut visited_recs,
@@ -822,9 +841,134 @@ impl CheckerCtx {
         }
     }
 
+    /// Collects all SMT/field symbols referenced inside `old(...)` in `ensures` for an `inout`
+    /// parameter `param_name` mapped to caller path `root_var`. Returns `(needs_all_fields, refs)`.
+    fn collect_callee_old_refs_for_param(
+        ensures: &[Expr],
+        param_name: &str,
+        root_var: &str,
+        span: Span,
+    ) -> (bool, BTreeSet<String>) {
+        fn build_path_expr(path: &str, span: Span) -> Expr {
+            let mut segs = path.split('.');
+            let first = segs.next().unwrap_or(path);
+            let mut cur = Expr {
+                kind: ExprKind::Ident(first.to_string()),
+                span,
+                id: Default::default(),
+            };
+            for seg in segs {
+                cur = Expr {
+                    kind: ExprKind::Field {
+                        target: Box::new(cur),
+                        field: seg.to_string(),
+                    },
+                    span,
+                    id: Default::default(),
+                };
+            }
+            cur
+        }
+        fn has_bare_non_field_ident(e: &Expr, target: &str) -> bool {
+            match &e.kind {
+                ExprKind::Ident(s) => s == target,
+                ExprKind::Field { target: t, .. } => {
+                    if matches!(&t.kind, ExprKind::Ident(s) if s == target) {
+                        false
+                    } else {
+                        has_bare_non_field_ident(t, target)
+                    }
+                }
+                ExprKind::Unary { expr, .. }
+                | ExprKind::Cast { expr, .. }
+                | ExprKind::Old(expr)
+                | ExprKind::Try(expr)
+                | ExprKind::Await(expr) => has_bare_non_field_ident(expr, target),
+                ExprKind::Binary { left, right, .. } => {
+                    has_bare_non_field_ident(left, target) || has_bare_non_field_ident(right, target)
+                }
+                ExprKind::Index { target: t, index } => {
+                    has_bare_non_field_ident(t, target) || has_bare_non_field_ident(index, target)
+                }
+                ExprKind::Call { callee, args } => {
+                    let receiver_method_on_target = matches!(
+                        &callee.kind,
+                        ExprKind::Field { target: t, field }
+                            if matches!(&t.kind, ExprKind::Ident(s) if s == target)
+                                && !matches!(field.as_str(), "len" | "byte_len" | "is_empty")
+                    );
+                    receiver_method_on_target
+                        || has_bare_non_field_ident(callee, target)
+                        || args.iter().any(|a| has_bare_non_field_ident(&a.value, target))
+                }
+                ExprKind::If {
+                    cond,
+                    then_block,
+                    else_branch,
+                } => {
+                    has_bare_non_field_ident(cond, target)
+                        || then_block
+                            .tail
+                            .as_deref()
+                            .is_some_and(|t| has_bare_non_field_ident(t, target))
+                        || else_branch
+                            .as_deref()
+                            .is_some_and(|eb| has_bare_non_field_ident(eb, target))
+                }
+                _ => false,
+            }
+        }
+        struct OldCollector<'a> {
+            param_name: &'a str,
+            root_expr: Expr,
+            needs_all: bool,
+            refs: BTreeSet<String>,
+        }
+        impl<'ast> AstVisitor<'ast> for OldCollector<'_> {
+            fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+            fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+            fn visit_expr(&mut self, e: &'ast Expr) {
+                if self.needs_all {
+                    return;
+                }
+                if let ExprKind::Old(inner) = &e.kind {
+                    if has_bare_non_field_ident(inner, self.param_name) {
+                        self.needs_all = true;
+                        return;
+                    }
+                    let mut subst_map = BTreeMap::new();
+                    subst_map.insert(self.param_name.to_string(), self.root_expr.clone());
+                    let sub = substitute_expr_idents_with_non_callable(
+                        inner,
+                        &subst_map,
+                        &BTreeSet::new(),
+                    );
+                    collect_expr_var_refs(&sub, &BTreeMap::new(), &mut self.refs);
+                    return;
+                }
+                walk_expr(self, e);
+            }
+        }
+        let mut c = OldCollector {
+            param_name,
+            root_expr: build_path_expr(root_var, span),
+            needs_all: false,
+            refs: BTreeSet::new(),
+        };
+        for ens in ensures {
+            c.visit_expr(ens);
+            if c.needs_all {
+                break;
+            }
+        }
+        (c.needs_all, c.refs)
+    }
+
     /// Recursively snapshots record fields (including nested records and `List`/`Bytes` fields)
     /// across an `inout` call, emitting exact frame equalities `fk == prev_fk` whenever
     /// `precise_mod_fields` proves the relative dotted field path is untouched by the callee.
+    /// Demand-driven against `pre_refs` / `old_refs` / `non_inout_refs` so large compiler/state
+    /// structs never accumulate dead SSA premises or O(fields * premises) rename traversals.
     #[allow(clippy::too_many_arguments)]
     fn snapshot_record_fields_for_inout_call(
         &mut self,
@@ -832,6 +976,10 @@ impl CheckerCtx {
         rel_prefix: &str,
         rec: &RecordDecl,
         precise_mod_fields: &Option<BTreeSet<String>>,
+        pre_refs: &BTreeSet<String>,
+        non_inout_refs: &BTreeSet<String>,
+        old_needs_all: bool,
+        old_refs: &BTreeSet<String>,
         preserved_frame_eqs: &mut Vec<(String, String)>,
         inout_prev_map: &mut BTreeMap<String, String>,
         visited_recs: &mut BTreeSet<String>,
@@ -856,6 +1004,14 @@ impl CheckerCtx {
                 || self.is_bool_ty(&fld.ty)
                 || gv_sort.is_some()
             {
+                let in_pre = pre_refs.contains(&fk);
+                if !in_pre
+                    && !old_needs_all
+                    && !old_refs.contains(&fk)
+                    && !non_inout_refs.contains(&fk)
+                {
+                    continue;
+                }
                 let prev_fk = self.fresh_internal_name(&format!(
                     "__ssa_{}",
                     fk.replace('.', "_")
@@ -871,7 +1027,9 @@ impl CheckerCtx {
                     smt_int_vars.insert(prev_fk.clone());
                     self.propagate_int_var_kind(&prev_fk, &fk, Some(&fld.ty));
                 }
-                rename_ident_in_premises(smt_premises, &fk, &prev_fk);
+                if in_pre {
+                    rename_ident_in_premises(smt_premises, &fk, &prev_fk);
+                }
                 let is_unmodified = precise_mod_fields
                     .as_ref()
                     .is_some_and(|mfs| !field_path_is_modified(mfs, &rel));
@@ -886,35 +1044,51 @@ impl CheckerCtx {
                     let flat = fk.replace('.', "__");
                     let lk = format!("__len__{}", flat);
                     let ak = format!("__arr__{}", flat);
-                    let prev_lk = self.fresh_internal_name(&format!("__ssa_{}", lk));
-                    let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
-                    self.copy_elem_int_kind(&prev_ak, &fk);
-                    smt_int_vars.insert(lk.clone());
-                    smt_int_vars.insert(prev_lk.clone());
-                    rename_ident_in_premises(smt_premises, &ak, &prev_ak);
-                    rename_ident_in_premises(smt_premises, &lk, &prev_lk);
-                    smt_premises.push((
-                        Expr {
-                            kind: ExprKind::Binary {
-                                op: BinOp::Ge,
-                                left: Box::new(Expr { kind: ExprKind::Ident(prev_lk.clone()), span, id: Default::default() }),
-                                right: Box::new(Expr { kind: ExprKind::Int(0), span, id: Default::default() }),
-                            },
-                            span,
-                            id: Default::default(),
-                        },
-                        BTreeMap::new(),
-                    ));
+                    let fk_old = old_needs_all || old_refs.contains(&fk);
+                    let in_pre_lk = pre_refs.contains(&lk);
+                    let in_pre_ak = pre_refs.contains(&ak);
+                    let need_lk = in_pre_lk || fk_old || old_refs.contains(&lk) || non_inout_refs.contains(&lk);
+                    let need_ak = in_pre_ak || fk_old || old_refs.contains(&ak) || non_inout_refs.contains(&ak);
                     let is_unmodified = precise_mod_fields
                         .as_ref()
                         .is_some_and(|mfs| !field_path_is_modified(mfs, &rel));
-                    if is_unmodified {
-                        preserved_frame_eqs.push((lk.clone(), prev_lk.clone()));
-                        preserved_frame_eqs.push((ak.clone(), prev_ak.clone()));
+                    if need_ak {
+                        let prev_ak = self.fresh_internal_name(&format!("__arr__ssa_{}", flat));
+                        self.copy_elem_int_kind(&prev_ak, &fk);
+                        if in_pre_ak {
+                            rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                        }
+                        if is_unmodified {
+                            preserved_frame_eqs.push((ak.clone(), prev_ak.clone()));
+                        }
+                        inout_prev_map.insert(ak, prev_ak);
                     }
-                    inout_prev_map.insert(lk, prev_lk);
-                    inout_prev_map.insert(ak, prev_ak);
-                    // Also snapshot SoA field arrays `__arr__{flat}__f_{ef}` for `List[Record]`!
+                    if need_lk {
+                        let prev_lk = self.fresh_internal_name(&format!("__ssa_{}", lk));
+                        smt_int_vars.insert(lk.clone());
+                        smt_int_vars.insert(prev_lk.clone());
+                        if in_pre_lk {
+                            rename_ident_in_premises(smt_premises, &lk, &prev_lk);
+                        }
+                        smt_premises.push((
+                            Expr {
+                                kind: ExprKind::Binary {
+                                    op: BinOp::Ge,
+                                    left: Box::new(Expr { kind: ExprKind::Ident(prev_lk.clone()), span, id: Default::default() }),
+                                    right: Box::new(Expr { kind: ExprKind::Int(0), span, id: Default::default() }),
+                                },
+                                span,
+                                id: Default::default(),
+                            },
+                            BTreeMap::new(),
+                        ));
+                        if is_unmodified {
+                            preserved_frame_eqs.push((lk.clone(), prev_lk.clone()));
+                        }
+                        inout_prev_map.insert(lk, prev_lk);
+                    }
+                    // Also snapshot SoA field arrays `__arr__{flat}__f_{ef}` for `List[Record]`
+                    // ONLY when referenced in pre-state premises, callee `old(...)`, or non-inout args!
                     if fty_name == "List"
                         && let Some(elem_ty) = fty_args.first()
                         && let TypeExpr::Named { name: ername, .. } = self.resolve_base_type(elem_ty)
@@ -923,11 +1097,21 @@ impl CheckerCtx {
                         for ef in &erec.fields {
                             if self.is_repr_int_ty(&ef.ty) {
                                 let fak = format!("__arr__{}__f_{}", flat, ef.name);
+                                let in_pre_fak = pre_refs.contains(&fak);
+                                if !in_pre_fak
+                                    && !fk_old
+                                    && !old_refs.contains(&fak)
+                                    && !non_inout_refs.contains(&fak)
+                                {
+                                    continue;
+                                }
                                 let prev_fak = self.fresh_internal_name(&format!(
                                     "__arr__ssa_{}__f_{}",
                                     flat, ef.name
                                 ));
-                                rename_ident_in_premises(smt_premises, &fak, &prev_fak);
+                                if in_pre_fak {
+                                    rename_ident_in_premises(smt_premises, &fak, &prev_fak);
+                                }
                                 if is_unmodified {
                                     preserved_frame_eqs.push((fak.clone(), prev_fak.clone()));
                                 }
@@ -939,19 +1123,34 @@ impl CheckerCtx {
                     let flat = fk.replace('.', "__");
                     let sk = format!("__set__{}", flat);
                     let ak = format!("__arr__map__{}", flat);
-                    let prev_sk = self.fresh_internal_name(&format!("__set__ssa_{}", flat));
-                    let prev_ak = self.fresh_internal_name(&format!("__arr__map__ssa_{}", flat));
-                    rename_ident_in_premises(smt_premises, &sk, &prev_sk);
-                    rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                    let fk_old = old_needs_all || old_refs.contains(&fk);
+                    let in_pre_sk = pre_refs.contains(&sk);
+                    let in_pre_ak = pre_refs.contains(&ak);
+                    let need_sk = in_pre_sk || fk_old || old_refs.contains(&sk) || non_inout_refs.contains(&sk);
+                    let need_ak = in_pre_ak || fk_old || old_refs.contains(&ak) || non_inout_refs.contains(&ak);
                     let is_unmodified = precise_mod_fields
                         .as_ref()
                         .is_some_and(|mfs| !field_path_is_modified(mfs, &rel));
-                    if is_unmodified {
-                        preserved_frame_eqs.push((sk.clone(), prev_sk.clone()));
-                        preserved_frame_eqs.push((ak.clone(), prev_ak.clone()));
+                    if need_sk {
+                        let prev_sk = self.fresh_internal_name(&format!("__set__ssa_{}", flat));
+                        if in_pre_sk {
+                            rename_ident_in_premises(smt_premises, &sk, &prev_sk);
+                        }
+                        if is_unmodified {
+                            preserved_frame_eqs.push((sk.clone(), prev_sk.clone()));
+                        }
+                        inout_prev_map.insert(sk, prev_sk);
                     }
-                    inout_prev_map.insert(sk, prev_sk);
-                    inout_prev_map.insert(ak, prev_ak);
+                    if need_ak {
+                        let prev_ak = self.fresh_internal_name(&format!("__arr__map__ssa_{}", flat));
+                        if in_pre_ak {
+                            rename_ident_in_premises(smt_premises, &ak, &prev_ak);
+                        }
+                        if is_unmodified {
+                            preserved_frame_eqs.push((ak.clone(), prev_ak.clone()));
+                        }
+                        inout_prev_map.insert(ak, prev_ak);
+                    }
                 } else if let Some(sub_rec) = self.defs.records.get(&fty_name).cloned()
                     && visited_recs.insert(fty_name.clone())
                 {
@@ -960,6 +1159,10 @@ impl CheckerCtx {
                         &rel,
                         &sub_rec,
                         precise_mod_fields,
+                        pre_refs,
+                        non_inout_refs,
+                        old_needs_all,
+                        old_refs,
                         preserved_frame_eqs,
                         inout_prev_map,
                         visited_recs,

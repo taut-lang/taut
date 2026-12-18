@@ -253,9 +253,69 @@ fn expr_has_escaping_control_flow(e: &Expr) -> bool {
     v.0
 }
 
+fn expr_within_node_budget(e: &Expr, budget: &mut usize) -> bool {
+    struct BudgetVisitor<'a>(&'a mut usize);
+    impl<'ast> AstVisitor<'ast> for BudgetVisitor<'_> {
+        fn visit_type_expr(&mut self, _ty: &'ast TypeExpr) {}
+        fn visit_pattern(&mut self, _pat: &'ast Pattern) {}
+        fn visit_expr(&mut self, e: &'ast Expr) {
+            if *self.0 == 0 {
+                return;
+            }
+            *self.0 -= 1;
+            walk_expr(self, e);
+        }
+    }
+    let mut v = BudgetVisitor(budget);
+    v.visit_expr(e);
+    *budget > 0
+}
+
+fn expr_nested_call_depth(e: &Expr) -> usize {
+    match &e.kind {
+        ExprKind::Call { callee, args } => {
+            let mut max_sub = expr_nested_call_depth(callee);
+            for a in args {
+                max_sub = max_sub.max(expr_nested_call_depth(&a.value));
+            }
+            1 + max_sub
+        }
+        ExprKind::Unary { expr, .. } | ExprKind::Cast { expr, .. } | ExprKind::Old(expr) => {
+            expr_nested_call_depth(expr)
+        }
+        ExprKind::Binary { left, right, .. } => {
+            expr_nested_call_depth(left).max(expr_nested_call_depth(right))
+        }
+        ExprKind::Field { target, .. } => expr_nested_call_depth(target),
+        ExprKind::Index { target, index } => {
+            expr_nested_call_depth(target).max(expr_nested_call_depth(index))
+        }
+        ExprKind::If {
+            cond,
+            then_block,
+            else_branch,
+        } => {
+            let mut d = expr_nested_call_depth(cond);
+            if let Some(t) = &then_block.tail {
+                d = d.max(expr_nested_call_depth(t));
+            }
+            if let Some(eb) = else_branch {
+                d = d.max(expr_nested_call_depth(eb));
+            }
+            d
+        }
+        ExprKind::Block(b) => b
+            .tail
+            .as_deref()
+            .map(expr_nested_call_depth)
+            .unwrap_or(0),
+        _ => 0,
+    }
+}
+
 pub(super) fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
     let tail = f.body.tail.as_ref()?;
-    if expr_has_escaping_control_flow(tail) {
+    if f.body.stmts.len() > 24 || expr_has_escaping_control_flow(tail) {
         return None;
     }
     let param_names: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
@@ -281,6 +341,9 @@ pub(super) fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
                 } else {
                     substitute_expr_idents_with_non_callable(value, &env_map, &param_nc)
                 };
+                if !expr_within_node_budget(&inlined_val, &mut 128usize) {
+                    return None;
+                }
                 if ty
                     .as_ref()
                     .is_some_and(type_expr_is_definitely_non_callable)
@@ -294,11 +357,15 @@ pub(super) fn inline_simple_pure_tail(f: &FnDecl) -> Option<Expr> {
             _ => return None,
         }
     }
-    if env_map.is_empty() {
-        Some((**tail).clone())
+    let res = if env_map.is_empty() {
+        (**tail).clone()
     } else {
-        Some(substitute_expr_idents_with_non_callable(tail, &env_map, &param_nc))
+        substitute_expr_idents_with_non_callable(tail, &env_map, &param_nc)
+    };
+    if !expr_within_node_budget(&res, &mut 192usize) {
+        return None;
     }
+    Some(res)
 }
 
 /// Normalizes an alpha-renamed pure helper body containing simple immutable `let` bindings
@@ -387,6 +454,9 @@ pub(super) fn normalize_guard_returns_to_expr(f_canon: &FnDecl, alpha_body: &Blo
                     return None;
                 }
                 let inlined_val = subst_if_needed(value, env_map, nc);
+                if !expr_within_node_budget(&inlined_val, &mut 128usize) {
+                    return None;
+                }
                 let mut next_env = env_map.clone();
                 let mut next_nc = nc.clone();
                 if ty
@@ -438,14 +508,21 @@ pub(super) fn normalize_guard_returns_to_expr(f_canon: &FnDecl, alpha_body: &Blo
         }
     }
 
-    norm_slice(
+    if alpha_body.stmts.len() > 24 {
+        return None;
+    }
+    let out = norm_slice(
         &alpha_body.stmts,
         alpha_body.tail.as_deref(),
         &param_names,
         &BTreeMap::new(),
         &param_nc,
         0,
-    )
+    )?;
+    if !expr_within_node_budget(&out, &mut 192usize) {
+        return None;
+    }
+    Some(out)
 }
 
 fn is_pure_param_affine_expr(
@@ -605,7 +682,9 @@ pub(super) fn project_record_field_expr(
 }
 
 /// Checks that `e` is a strictly total, non-recursive, call-safe pure scalar expression
-/// over `params`, scalar record fields `p.field`, constants, and SMT-known pure functions.
+/// over `params`, scalar record fields `p.field`, constants, and SMT-known pure functions,
+/// bounded in AST size and nested call depth to keep caller verification deterministic & linear.
+#[allow(clippy::too_many_arguments)]
 fn is_pure_definitional_scalar_expr(
     e: &Expr,
     params: &BTreeSet<&str>,
@@ -613,10 +692,13 @@ fn is_pure_definitional_scalar_expr(
     consts: &BTreeMap<String, (ConstDecl, Option<i64>, Option<f64>)>,
     smt_pure_fns: &BTreeMap<String, FnDecl>,
     depth: usize,
+    call_depth: usize,
+    budget: &mut usize,
 ) -> bool {
-    if depth > 16 {
+    if depth > 10 || call_depth > 3 || *budget == 0 {
         return false;
     }
+    *budget -= 1;
     match &e.kind {
         ExprKind::Int(_) | ExprKind::Bool(_) => true,
         ExprKind::Ident(n) => params.contains(n.as_str()) || consts.contains_key(n),
@@ -633,6 +715,8 @@ fn is_pure_definitional_scalar_expr(
             consts,
             smt_pure_fns,
             depth + 1,
+            call_depth,
+            budget,
         ),
         ExprKind::Binary { op, left, right }
             if !matches!(op, BinOp::Div | BinOp::Mod | BinOp::Concat) =>
@@ -644,6 +728,8 @@ fn is_pure_definitional_scalar_expr(
                 consts,
                 smt_pure_fns,
                 depth + 1,
+                call_depth,
+                budget,
             ) && is_pure_definitional_scalar_expr(
                 right,
                 params,
@@ -651,6 +737,8 @@ fn is_pure_definitional_scalar_expr(
                 consts,
                 smt_pure_fns,
                 depth + 1,
+                call_depth,
+                budget,
             )
         }
         ExprKind::If {
@@ -665,6 +753,8 @@ fn is_pure_definitional_scalar_expr(
                 consts,
                 smt_pure_fns,
                 depth + 1,
+                call_depth,
+                budget,
             ) && is_pure_definitional_scalar_expr(
                 then_block.tail.as_deref().unwrap(),
                 params,
@@ -672,6 +762,8 @@ fn is_pure_definitional_scalar_expr(
                 consts,
                 smt_pure_fns,
                 depth + 1,
+                call_depth,
+                budget,
             ) && is_pure_definitional_scalar_expr(
                 eb,
                 params,
@@ -679,9 +771,14 @@ fn is_pure_definitional_scalar_expr(
                 consts,
                 smt_pure_fns,
                 depth + 1,
+                call_depth,
+                budget,
             )
         }
         ExprKind::Call { callee, args } => {
+            if call_depth >= 3 {
+                return false;
+            }
             if let ExprKind::Ident(fnm) = &callee.kind
                 && smt_pure_fns.contains_key(fnm)
             {
@@ -693,6 +790,8 @@ fn is_pure_definitional_scalar_expr(
                         consts,
                         smt_pure_fns,
                         depth + 1,
+                        call_depth + 1,
+                        budget,
                     )
                 });
             }
@@ -771,7 +870,16 @@ pub(super) fn infer_definitional_pure_method_ensures(
         id: Default::default(),
     };
     if is_int_or_bool_ty(ret_ty) {
-        if is_pure_definitional_scalar_expr(&norm, &params, &rec_scalar_fields, consts, smt_pure_fns, 0) {
+        if is_pure_definitional_scalar_expr(
+            &norm,
+            &params,
+            &rec_scalar_fields,
+            consts,
+            smt_pure_fns,
+            0,
+            0,
+            &mut 48usize,
+        ) {
             return vec![Expr {
                 kind: ExprKind::Binary {
                     op: BinOp::Eq,
@@ -786,6 +894,7 @@ pub(super) fn infer_definitional_pure_method_ensures(
     }
     if let Some(rn) = resolve_name(ret_ty)
         && let Some(rec) = records.get(&rn)
+        && rec.fields.len() <= 12
     {
         let mut out = Vec::new();
         for fld in &rec.fields {
@@ -793,7 +902,16 @@ pub(super) fn infer_definitional_pure_method_ensures(
                 continue;
             }
             if let Some(proj) = project_record_field_expr(&norm, &fld.name, rec, 0)
-                && is_pure_definitional_scalar_expr(&proj, &params, &rec_scalar_fields, consts, smt_pure_fns, 0)
+                && is_pure_definitional_scalar_expr(
+                    &proj,
+                    &params,
+                    &rec_scalar_fields,
+                    consts,
+                    smt_pure_fns,
+                    0,
+                    0,
+                    &mut 48usize,
+                )
             {
                 out.push(Expr {
                     kind: ExprKind::Binary {
@@ -1473,7 +1591,9 @@ impl CheckerCtx {
                 }
                 _ => {}
             }
-        } else if let Some(rec) = self.defs.records.get(ret_name).cloned() {
+        } else if let Some(rec) = self.defs.records.get(ret_name).cloned()
+            && rec.fields.len() <= 12
+        {
             // Case 3: Pure record-returning helpers (`fn make_range(...) SpanRange { ... }`,
             // `if a <= b { SpanRange { ... } } else { SpanRange { ... } }`) — project exact
             // scalar/bool field definitions onto `result.<field>` for zero-annotation callers!
@@ -1488,7 +1608,11 @@ impl CheckerCtx {
                 let Some(proj) = project_record_field_expr(&norm_e, &fld.name, &rec, 0) else {
                     continue;
                 };
-                if expr_has_escaping_control_flow(&proj) || !self.expr_smt_encodable(&proj) {
+                if expr_has_escaping_control_flow(&proj)
+                    || !expr_within_node_budget(&proj, &mut 64usize)
+                    || expr_nested_call_depth(&proj) > 3
+                    || !self.expr_smt_encodable(&proj)
+                {
                     continue;
                 }
                 let mut free = BTreeSet::new();
