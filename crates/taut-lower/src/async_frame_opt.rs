@@ -460,6 +460,7 @@ pub fn optimize_async_frame(
     // 4. Fail-closed sequential fallback when suspend-state count exceeds exact analysis budget.
     if num_states > MAX_EXACT_SUSPEND_STATES {
         return build_sequential_fallback_plan(
+            blocks,
             &var_names,
             params,
             rc_vars,
@@ -783,9 +784,10 @@ pub fn optimize_async_frame(
     };
 
     // 11. Unconditional O(V + S) fail-closed invariant audit (both debug & release!).
-    if let Err(msg) = verify_async_frame_plan(&plan, rc_vars) {
+    if let Err(msg) = verify_async_frame_plan(&plan, blocks, rc_vars) {
         debug_assert!(false, "async frame plan invariant violation: {}", msg);
         return build_sequential_fallback_plan(
+            blocks,
             &var_names,
             params,
             rc_vars,
@@ -848,6 +850,7 @@ fn pack_partition(
 /// Fail-closed sequential non-overlapping fallback when suspend states exceed `MAX_EXACT_SUSPEND_STATES`.
 #[allow(clippy::too_many_arguments)]
 fn build_sequential_fallback_plan(
+    blocks: &[AsyncCfgBlock],
     var_names: &[String],
     params: &[String],
     rc_vars: &BTreeSet<String>,
@@ -883,6 +886,20 @@ fn build_sequential_fallback_plan(
     let total_slots = next_slot.max(ASYNC_HEADER_SLOTS);
     let bitmap = RcBitmap::from_rc_indices(total_slots as usize, &rc_slot_indices);
 
+    // Map each Await state `pstate` to its `bind_var` so fallback checkout NEVER overwrites the
+    // freshly bound child-future result (`mir_prep.rs` binds `bname` before `emit_checkout_state_slots`).
+    let mut await_state_bind_var: BTreeMap<usize, &str> = BTreeMap::new();
+    for (&bi, &pstate) in &await_states {
+        if let Some(blk) = blocks.get(bi)
+            && let AsyncCfgTerm::Await {
+                bind_var: Some(bname),
+                ..
+            } = &blk.term
+        {
+            await_state_bind_var.insert(pstate, bname.as_str());
+        }
+    }
+
     let param_set: BTreeSet<&str> = params.iter().map(String::as_str).collect();
     let mut live_at_state: Vec<Vec<String>> = Vec::with_capacity(num_states);
     if num_states > 0 {
@@ -893,8 +910,18 @@ fn build_sequential_fallback_plan(
                 .cloned()
                 .collect(),
         );
-        for _ in 1..num_states {
-            live_at_state.push(var_names.to_vec());
+        for s in 1..num_states {
+            if let Some(&bname) = await_state_bind_var.get(&s) {
+                live_at_state.push(
+                    var_names
+                        .iter()
+                        .filter(|v| v.as_str() != bname)
+                        .cloned()
+                        .collect(),
+                );
+            } else {
+                live_at_state.push(var_names.to_vec());
+            }
         }
     }
     let mut final_ref = referenced_vars.clone();
@@ -929,6 +956,7 @@ fn build_sequential_fallback_plan(
 /// Independent fail-closed O(V + S) verifier for `AsyncFramePlan`.
 pub fn verify_async_frame_plan(
     plan: &AsyncFramePlan,
+    blocks: &[AsyncCfgBlock],
     rc_vars: &BTreeSet<String>,
 ) -> Result<(), String> {
     if plan.total_slots < ASYNC_HEADER_SLOTS {
@@ -999,6 +1027,28 @@ pub fn verify_async_frame_plan(
         if bit_is_set(s as usize) != expected_rc {
             return Err(format!(
                 "rc_mask bit mismatch at slot {s}: expected_rc={expected_rc}"
+            ));
+        }
+    }
+
+    // 4. Verify no `Await` state lists its own `bind_var` in `live_at_state[pstate]`,
+    //    guaranteeing `mir_prep` checkout never clobbers the freshly awaited child result.
+    for (&bi, &pstate) in &plan.await_states {
+        let Some(live_vars) = plan.live_at_state.get(pstate) else {
+            return Err(format!(
+                "await state {pstate} (bb{bi}) out of bounds for live_at_state (len {})",
+                plan.live_at_state.len()
+            ));
+        };
+        if let Some(blk) = blocks.get(bi)
+            && let AsyncCfgTerm::Await {
+                bind_var: Some(bname),
+                ..
+            } = &blk.term
+            && live_vars.iter().any(|v| v == bname)
+        {
+            return Err(format!(
+                "await state {pstate} (bb{bi}) must not include bind_var `{bname}` in live_at_state"
             ));
         }
     }
@@ -1168,5 +1218,82 @@ pub async fn rc_then_scalar(host Text) Int {
         assert!(!cfg.opt_stats.fallback_sequential, "StateBitSet handles 71 states exactly");
         assert_eq!(cfg.total_slots, 5, "only 1 scalar live at any state (`seed` at S0, `acc` at S1..S70 -> 1 shared slot)");
         assert!(cfg.opt_stats.is_exact_optimal());
+    }
+
+    #[test]
+    fn sequential_fallback_excludes_await_bind_var_and_verifier_rejects_inclusion() {
+        let src = r#"
+pub async fn two_awaits_in_loop(seed Int, label Text) Int {
+    var acc = seed
+    var i = 0
+    while i < 2 {
+        let first = yield_val(acc + len(label)).await
+        let second = yield_val(first + 1).await
+        acc = second
+        i += 1
+    }
+    acc
+}
+"#;
+        let cfg = build_cfg_for_fn(src, "two_awaits_in_loop");
+        let var_names: Vec<String> = cfg.var_types.keys().cloned().collect();
+        let params = vec!["seed".to_string(), "label".to_string()];
+        let num_states = 1 + cfg.await_states.len() + cfg.preempt_states.len();
+        let naive_slots = ASYNC_HEADER_SLOTS + (var_names.len() as i64);
+
+        let mut plan = build_sequential_fallback_plan(
+            &cfg.blocks,
+            &var_names,
+            &params,
+            &cfg.rc_vars,
+            &cfg.referenced_vars,
+            cfg.await_states.clone(),
+            cfg.preempt_states.clone(),
+            num_states,
+            naive_slots,
+        );
+        assert!(plan.stats.fallback_sequential);
+        verify_async_frame_plan(&plan, &cfg.blocks, &cfg.rc_vars)
+            .expect("sequential fallback plan must pass verifier");
+
+        // Verify each await state excludes its own `bind_var` while keeping other vars live,
+        // and that PreemptBackEdge states still retain all vars.
+        let mut checked_bind_states = 0usize;
+        let mut first_await_state = None;
+        for (&bi, &pstate) in &plan.await_states {
+            if let AsyncCfgTerm::Await {
+                bind_var: Some(bname),
+                ..
+            } = &cfg.blocks[bi].term
+            {
+                checked_bind_states += 1;
+                if first_await_state.is_none() {
+                    first_await_state = Some((pstate, bname.clone()));
+                }
+                assert!(
+                    !plan.live_at_state[pstate].contains(bname),
+                    "fallback state {pstate} must exclude bind_var `{bname}`: {:?}",
+                    plan.live_at_state[pstate]
+                );
+                assert!(
+                    plan.live_at_state[pstate].contains(&"label".to_string()),
+                    "fallback state {pstate} must still keep non-bind vars live"
+                );
+            }
+        }
+        assert_eq!(checked_bind_states, 2, "expected 2 bound await states");
+        for &rstate in plan.preempt_states.values() {
+            assert_eq!(plan.live_at_state[rstate].len(), var_names.len());
+        }
+
+        // Negative control: injecting `bind_var` back into `live_at_state[pstate]` MUST fail closed!
+        let (bad_state, bad_bind) = first_await_state.expect("await state with bind_var");
+        plan.live_at_state[bad_state].push(bad_bind.clone());
+        let err = verify_async_frame_plan(&plan, &cfg.blocks, &cfg.rc_vars)
+            .expect_err("verifier must reject await state containing its own bind_var");
+        assert!(
+            err.contains("bind_var") && err.contains(&bad_bind),
+            "unexpected verifier error: {err}"
+        );
     }
 }
